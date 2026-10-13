@@ -13,7 +13,7 @@ use crate::pinned::{PinnedCorpus, Upstream};
 
 /// https://github.com/storytold/photocraft-corpus: our Photoshop-authored oracle PSDs
 /// (`photoshop/`). Bump through a PR after committing there.
-pub const PHOTOCRAFT_CORPUS_COMMIT: &str = "f5b1178cab15309e05b7b504545df3c701f6d8fd";
+pub const PHOTOCRAFT_CORPUS_COMMIT: &str = "c08e9b5af6d2d222d8c76582e9549b434fd5932c";
 /// https://github.com/storytold/photocraft-corpus: our GIMP-authored XCF oracles (`gimp/`). Its own
 /// pin, so that set can move without refetching `photoshop/`. Bump through a PR after committing there.
 pub const PHOTOCRAFT_CORPUS_GIMP_COMMIT: &str = "fbe9227a48d06de87061e527541209a178fd685c";
@@ -48,7 +48,7 @@ pub const PNGSUITE_URL: &str = "http://www.schaik.com/pngsuite/PngSuite-2017jul1
 /// download against this committed digest before extraction.
 pub const PNGSUITE_SHA256: &str = "0294b244c95a8342c01b00010cf34abdcabc7c6a34fd0fe1bd963917537bfdc8";
 
-/// `corpus/photoshop`: 258 PSDs authored with Photoshop by the photocraft-corpus generator.
+/// `corpus/photoshop`: 262 PSDs authored with Photoshop by the photocraft-corpus generator.
 pub const PHOTOSHOP: PinnedCorpus = PinnedCorpus {
     name: "photoshop",
     dest: "photoshop",
