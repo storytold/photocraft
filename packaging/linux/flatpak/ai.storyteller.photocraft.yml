@@ -39,6 +39,10 @@ finish-args:
   # The user's CUPS settings, read-only: their default printer and saved options (lpoptions)
   # and a print server named in their client.conf, which lp reaches over the network.
   - --filesystem=~/.cups:ro
+  # Cursor theme: without the cursor-shape protocol (e.g. GNOME 46) winit loads the theme itself.
+  # The sandbox sets no XCURSOR_PATH and ships no cursor themes, so without this the pointer
+  # turns invisible over the window. The host's themes are mounted under /run/host.
+  - --env=XCURSOR_PATH=/run/host/user-share/icons:/run/host/share/icons
   # Open/Save dialogs go through the file-chooser portal (rfd's xdg-portal backend) and
   # drag-and-drop through the document portal, so picked files work anywhere without broad
   # filesystem access. Pictures and Documents are granted so files passed by path (the command
