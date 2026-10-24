@@ -1,17 +1,18 @@
 //! The save waiting on a format's options: JPEG, TIFF, Targa and DDS Options are one hosted
 //! dialog (`HostedFormatOptions`) and one parked save, so the park, the cancel and the write are
-//! written once here and each format keeps its start facts and its answer.
+//! written once here and each format keeps its start facts and its answer. DPX Options is its own
+//! hosted dialog (`DpxOptionsDialog`) over the same parked save.
 //!
 //! A save [`park`]s behind the dialog and returns. `dialogs::run` draws the dialog and [`take`]
 //! (a `dialogs::TAKERS` entry) takes its answer: OK writes the save through the format's `finish`
 //! and journals it, Cancel drops it.
 
-use craft::ui::dialog::{DialogId, DialogResult};
+use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{FormatOptions, HostedFormatOptions};
 use photocraft_doc::DocId;
 use serde_json::{Value, json};
 
-use super::{dds_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
+use super::{dds_options_ui, dpx_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
 use crate::{ExportSettings, PhotocraftApp};
 
 /// A save waiting on a format's options.
@@ -40,6 +41,8 @@ pub enum ParkedFormat {
     Targa,
     /// DDS Options.
     Dds,
+    /// DPX Options.
+    Dpx,
 }
 
 impl ParkedSave {
@@ -59,7 +62,7 @@ impl ParkedSave {
 
 /// Parks `save` behind `dialog` and opens it; the id of the dialog. Refuses while another save
 /// waits.
-pub fn park(app: &mut PhotocraftApp, save: ParkedSave, dialog: HostedFormatOptions) -> Result<DialogId, String> {
+pub fn park<D: StackDialog>(app: &mut PhotocraftApp, save: ParkedSave, dialog: D) -> Result<DialogId, String> {
     if app.parked_save.is_some() {
         return Err(crate::SAVE_OPTIONS_OPEN.into());
     }
@@ -73,14 +76,25 @@ pub fn park(app: &mut PhotocraftApp, save: ParkedSave, dialog: HostedFormatOptio
 /// taken once, so a second pass in the same frame finds nothing and changes nothing.
 pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     jpeg_options_ui::poll_estimate(app, ctx);
-    let Some(result) = app.framework.dialogs.take::<HostedFormatOptions>() else { return };
+    let dpx = app.framework.dialogs.take::<dpx_options_ui::DpxOptionsDialog>();
+    let hosted = app.framework.dialogs.take::<HostedFormatOptions>();
+    if dpx.is_none() && hosted.is_none() {
+        return;
+    }
     let Some(save) = app.parked_save.take() else { return };
     // A mismatched or unknown answer drops the save as a cancel does.
-    match result {
-        DialogResult::Ok(FormatOptions::Jpeg(options)) if matches!(save.format, ParkedFormat::Jpeg(_)) => jpeg_options_ui::finish(app, ctx, save, options),
-        DialogResult::Ok(FormatOptions::Tiff(options)) if matches!(save.format, ParkedFormat::Tiff(_)) => tiff_options_ui::finish(app, ctx, save, options),
-        DialogResult::Ok(FormatOptions::Targa(options)) if matches!(save.format, ParkedFormat::Targa) => targa_options_ui::finish(app, ctx, save, options),
-        DialogResult::Ok(FormatOptions::Dds(options)) if matches!(save.format, ParkedFormat::Dds) => dds_options_ui::finish(app, ctx, save, options),
+    match (hosted, dpx) {
+        (Some(DialogResult::Ok(FormatOptions::Jpeg(options))), _) if matches!(save.format, ParkedFormat::Jpeg(_)) => {
+            jpeg_options_ui::finish(app, ctx, save, options)
+        }
+        (Some(DialogResult::Ok(FormatOptions::Tiff(options))), _) if matches!(save.format, ParkedFormat::Tiff(_)) => {
+            tiff_options_ui::finish(app, ctx, save, options)
+        }
+        (Some(DialogResult::Ok(FormatOptions::Targa(options))), _) if matches!(save.format, ParkedFormat::Targa) => {
+            targa_options_ui::finish(app, ctx, save, options)
+        }
+        (Some(DialogResult::Ok(FormatOptions::Dds(options))), _) if matches!(save.format, ParkedFormat::Dds) => dds_options_ui::finish(app, ctx, save, options),
+        (_, Some(DialogResult::Ok(result))) if matches!(save.format, ParkedFormat::Dpx) => dpx_options_ui::finish(app, ctx, save, &result),
         _ => canceled(app),
     }
     // Save All's own turn came earlier in this pass: a save of its run that the answer just wrote
@@ -96,7 +110,7 @@ fn canceled(app: &mut PhotocraftApp) {
 
 /// The `formatOptions` dialog of the control API: parks a save of `params.path` as Save As
 /// does (no copy, recorded as `file.saveAs`) behind the options of `params.format` (`jpeg`,
-/// `tiff`, `targa` or `dds`). The request opens the prompt for the format it names, whatever the
+/// `tiff`, `targa`, `dds` or `dpx`). The request opens the prompt for the format it names, whatever the
 /// path's extension.
 pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context, params: &Value) -> Result<DialogId, String> {
     let format = params.get("format").and_then(Value::as_str).ok_or("formatOptions: `format` must be a string")?;
@@ -107,6 +121,7 @@ pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context, params: &Value) -> Re
         "tiff" => tiff_options_ui::park_dialog(app, path, false, record),
         "targa" => targa_options_ui::park_dialog(app, path, false, record),
         "dds" => dds_options_ui::park_dialog(app, path, false, record),
+        "dpx" => dpx_options_ui::park_dialog(app, path, false, record),
         other => Err(format!("unknown format options `{other}`")),
     }
 }

@@ -1073,6 +1073,7 @@ pub mod delete_layer_prompt;
 pub mod discard_ui;
 pub mod disk_change_prompt;
 pub mod distort_ui;
+pub mod dpx_options_ui;
 #[cfg(test)]
 mod droplet_ok_validation_tests;
 #[cfg(test)]
