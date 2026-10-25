@@ -34,9 +34,11 @@ pub fn tool_gradient_t(shape: GradientShape, from: (f32, f32), to: (f32, f32), x
     tool_gradient_pos(shape, from, to, x, y).0
 }
 
-/// [`tool_gradient_t`] together with the pixel's distance from the gradient's centre (pixels):
-/// the sweep of an Angle gradient (like a Radial's rings) is centred on `from`.
-fn tool_gradient_pos(shape: GradientShape, from: (f32, f32), to: (f32, f32), x: f32, y: f32) -> (f32, f32) {
+/// [`tool_gradient_t`] together with the pixel's distance from the gradient's centre (pixels)
+/// and the square pixel's full-width projection across the drag's direction (|ux| + |uy|, 1 for
+/// an axis-aligned drag): the sweep of an Angle gradient (like a Radial's rings) is centred on
+/// `from`, and its seam runs along the drag.
+fn tool_gradient_pos(shape: GradientShape, from: (f32, f32), to: (f32, f32), x: f32, y: f32) -> (f32, f32, f32) {
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
     let len = (dx * dx + dy * dy).sqrt().max(1e-6);
     let (ux, uy) = (dx / len, dy / len);
@@ -50,18 +52,19 @@ fn tool_gradient_pos(shape: GradientShape, from: (f32, f32), to: (f32, f32), x: 
         GradientShape::Diamond => (along.abs() + across.abs()) / len,
         GradientShape::Angle => (across.atan2(along) / std::f32::consts::TAU).rem_euclid(1.0),
     };
-    (t.clamp(0.0, 1.0), (px * px + py * py).sqrt())
+    (t.clamp(0.0, 1.0), (px * px + py * py).sqrt(), ux.abs() + uy.abs())
 }
 
 /// [`tool_gradient_t`] with an Angle gradient's 0/1 wrap seam anti-aliased as the compositor's
 /// `effects::gradient_seam` (the engine's live-gradient parity tests keep the two in step): the
 /// ramp position `t`, the position past the seam the pixel also covers (`t` itself when `weight`
-/// is 0) and `weight`, the fraction of the pixel beyond the seam.
+/// is 0) and `weight`, the fraction of the pixel beyond the seam. The band is half the pixel's
+/// extent across the seam (its square projection on the seam's normal), as a fraction of the
+/// sweep at the pixel's distance `r` from the centre.
 pub fn tool_gradient_seam(shape: GradientShape, from: (f32, f32), to: (f32, f32), x: f32, y: f32) -> (f32, f32, f32) {
-    let (t, r) = tool_gradient_pos(shape, from, to, x, y);
-    // Half the pixel's angular width as a fraction of the sweep: half a pixel of arc at r
-    // (capped at half the ramp, for pixels at the sweep's centre where the arc is unbounded).
-    let half = (0.5 / (std::f32::consts::TAU * r.max(1e-6))).min(0.5);
+    let (t, r, across) = tool_gradient_pos(shape, from, to, x, y);
+    // Capped at half the ramp, for pixels at the sweep's centre where the arc is unbounded.
+    let half = (0.5 * across / (std::f32::consts::TAU * r.max(1e-6))).min(0.5);
     let d = t.min(1.0 - t);
     let (wrap, weight) = if shape == GradientShape::Angle && d < half { (if t >= 0.5 { t - 1.0 } else { t + 1.0 }, 0.5 - 0.5 * (d / half)) } else { (t, 0.0) };
     (t, wrap, weight)
@@ -261,9 +264,22 @@ pub fn paint_gradient(
             let mut c = sample_stops(stops, t);
             if seam > 0.0 {
                 // The seam of an Angle gradient's sweep is anti-aliased like the compositor's
-                // (the engine's live-gradient parity tests keep the two in step).
+                // (the engine's live-gradient parity tests keep the two in step): the weight is
+                // area coverage, so the two sides mix premultiplied by alpha and convert back
+                // to straight (effects::seam_mix).
                 let past = sample_stops(stops, wrap);
-                c = std::array::from_fn(|i| c[i] + (past[i] - c[i]) * seam);
+                let pm = |mut v: [f32; 4]| {
+                    let alpha = v[3];
+                    v[..3].iter_mut().for_each(|ch| *ch *= alpha);
+                    v
+                };
+                let (a, b) = (pm(c), pm(past));
+                let mut m = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * seam);
+                if m[3] > 0.0 {
+                    let alpha = m[3];
+                    m[..3].iter_mut().for_each(|ch| *ch /= alpha);
+                }
+                c = m;
             }
             if dither {
                 // One quantisation step of monochromatic noise breaks 8-bit banding without speckle.
@@ -658,6 +674,54 @@ mod tests {
                 let t = tool_gradient_t(GradientShape::Angle, (8.0, 7.5), (18.0, 7.5), x as f32 + 0.5, y as f32 + 0.5);
                 assert!((at(x, y) - t).abs() < 0.51 / 255.0, "({x},{y}) left the plain ramp: {} vs {t}", at(x, y));
             }
+        }
+    }
+
+    #[test]
+    fn angle_gradient_seam_band_follows_the_pixels_diagonal_projection() {
+        // A square pixel reaches |ux| + |uy| = √2 half-pixels across a 45° drag's seam, so
+        // centres up to 0.707 px clear of it still straddle; an axis-aligned drag's band stays
+        // half a pixel. As the compositor's gradient_seam (the parity tests keep them in step).
+        let (s, c) = (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2);
+        // Centres `h` px off the 45° seam through (16, 16), 50 px along it.
+        let at = |h: f32| {
+            let (x, y) = (16.0 + 50.0 * c + h * s, 16.0 - 50.0 * c + h * s);
+            tool_gradient_seam(GradientShape::Angle, (16.0, 16.0), (16.0 + c, 16.0 - c), x, y).2
+        };
+        assert!((at(0.0) - 0.5).abs() < 1e-4, "{}", at(0.0));
+        assert!(at(0.6) > 0.0 && at(0.6) < 0.5, "{}", at(0.6));
+        assert_eq!(at(0.8), 0.0);
+        // The axis-aligned drag keeps its half-pixel band.
+        let axis = |h: f32| tool_gradient_seam(GradientShape::Angle, (16.0, 16.0), (26.0, 16.0), 66.0, 16.0 + h).2;
+        assert!(axis(0.4) > 0.0, "{}", axis(0.4));
+        assert_eq!(axis(0.6), 0.0);
+    }
+
+    /// A seam pixel between the ramp's transparent and opaque sides stores the opaque colour at
+    /// half alpha (the seam weight is area coverage, mixed premultiplied), so it composites to
+    /// half its colour — straight mixing would store a half-intensity colour compositing to a
+    /// quarter.
+    #[test]
+    fn angle_gradient_paint_seam_mixes_premultiplied() {
+        let stops = &[(0.0, [0.0, 0.0, 0.0, 0.0]), (1.0, [1.0, 1.0, 1.0, 1.0])];
+        let mut s = Surface::new(PixelFormat::RGBA8);
+        paint_gradient(
+            &mut s,
+            Rect::new(0, 0, 17, 16),
+            (8.0, 7.5),
+            (18.0, 7.5),
+            GradientShape::Angle,
+            stops,
+            false,
+            1.0,
+            BlendMode::Normal,
+            false,
+            None,
+            false,
+        );
+        for x in 8..17 {
+            let p = s.pixel(x, 7);
+            assert!((p[3] - 0.5).abs() < 0.51 / 255.0 && p[0] > 0.99, "seam pixel ({x},7): {p:?}");
         }
     }
 
