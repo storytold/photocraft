@@ -1801,6 +1801,26 @@ impl Document {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_pdf_import_field_changes_its_key() {
+        let base = PdfImportOptions::default();
+        let variants = [
+            base,
+            PdfImportOptions { mode: PdfImportMode::Render, ..base },
+            PdfImportOptions { page: 2, ..base },
+            PdfImportOptions { dpi: 72.0, ..base },
+            PdfImportOptions { crop_box: PdfBox::Media, ..base },
+            PdfImportOptions { color_mode: ColorMode::Cmyk, ..base },
+            PdfImportOptions { depth: SampleType::U16, ..base },
+            PdfImportOptions { anti_alias: false, ..base },
+            PdfImportOptions { pixel_size: Some((1, 2)), ..base },
+            PdfImportOptions { pixel_size: Some((2, 1)), ..base },
+            PdfImportOptions { image: Some(1), ..base },
+        ];
+        let keys: std::collections::HashSet<_> = variants.iter().map(PdfImportOptions::key_bytes).collect();
+        assert_eq!(keys.len(), variants.len());
+    }
+
     fn doc() -> Document {
         Document::with_background("t", Size::new(100, 50), ColorMode::Rgb, SampleType::U8, Color::WHITE)
     }
