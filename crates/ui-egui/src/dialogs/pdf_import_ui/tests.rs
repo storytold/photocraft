@@ -131,6 +131,7 @@ fn opening_a_pdf_shows_the_dialog_with_photoshop_defaults() {
     assert_eq!(f.get("antiAlias"), Some(&json!(true)));
     assert_eq!(f.get("resolution"), Some(&json!(300.0)));
     assert_eq!(f.get("mode"), Some(&json!("rgb")));
+    assert_eq!(f.get("layers"), Some(&json!("auto")));
     assert_eq!(f.get("depth"), Some(&json!(8)));
     assert_eq!(f.get("constrain"), Some(&json!(false)));
     assert_eq!(f.get("suppressWarnings"), Some(&json!(false)));
@@ -258,7 +259,7 @@ fn ok_with_nothing_selected_keeps_the_dialog_up() {
 }
 
 #[test]
-fn a_one_image_pdf_opens_like_an_image_without_asking() {
+fn a_one_image_pdf_opens_read_only_without_asking() {
     let mut app = app();
     assert!(!wants_dialog("scan.pdf", &image_pdf(100, 50, 200.0)));
     app.open_file("/tmp/pc-test/scan.pdf", &image_pdf(100, 50, 200.0)).expect("open");

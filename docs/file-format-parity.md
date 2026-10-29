@@ -16,8 +16,8 @@ dispatch), `crates/psd`, `crates/raw`, `crates/heif`, `crates/affinity`. More de
 **Summary.** By count, 13 of Photoshop's 31 formats are fully supported in the directions Photoshop supports them, 5 partially (50%,
 measured). Weighted by use (PSD/PSB 40%, JPEG 15%, PNG 15%, TIFF 10%, camera raw 8%, WebP/AVIF/
 HEIF/JXL 6%, PDF 3%, everything else 3%), presence is ~80% and ready-for-real-work ~60%: PSD
-is broad but not yet reliable against Photoshop (gap G1), and Photoshop PDF, AVIF read and JPEG
-XL are missing (gap G10). Remaining: 300–500 h including PSD fidelity.
+is broad but not yet reliable against Photoshop (gap G1). PDF import is partial; advanced PDF
+output, AVIF read and JPEG XL remain gaps (G10). Remaining: 300–500 h including PSD fidelity.
 
 ## Photoshop's formats
 
@@ -166,6 +166,25 @@ unchanged by the description; it is PDF 1.4 metadata that PDF/X-1a allows.
 
 Embedded SVG and PDF-compatible AI/PDF/EPS payloads can use an explicit VectorCraft editor choice, including nested PSB contents. AI/PDF/EPS working copies retain their format on save-back; a separate source-bound SVG display preview does not replace the native payload. Placement, shared instances, masks and Undo/Redo use existing smart-object transactions, with native bytes and previews persisted through .pcraft and PSD/PSB saves. Unsupported editor features may still change; standalone EPS/DCS import and lossless Adobe round-trip compatibility remain unverified. See [workflow, safety and validation limits](embedded-vector-editing.md). No corpus floor or parity percentage is changed.
 
+## Photoshop PDF editing data
+
+`PieceInfo / AdobePhotoshop / Private / StandardImageFileData` contains Photoshop's TIFF-style
+tagged layer records, not a complete PSD. The importer supplies the composite header and image
+resources to the PSD reader, including an ICC profile stored only on CompositeImage.
+The same Hayro parser serves both preservation and rendering; bounded raw/Flate decoding handles
+private streams. A typed channel-decoding failure rejects the editable import instead of
+silently publishing incomplete layers. Auto falls back only when editing data is absent.
+
+Smart objects retain their page/image, layer choice, crop, resolution, colour mode, depth,
+anti-aliasing and explicit pixel size across native saves, cache regeneration, source updates
+and PSD export. Different projections of shared PDF bytes use separate Edit Contents documents.
+Passwords remain transient; password-supplied embedded placement stores selected native contents,
+and linked placement is refused rather than saving a credential-dependent source.
+
+2026-10-29 runtime evidence: Rein.pdf opens at 4876×3076, CMYK/16 through this consolidated importer.
+The existing MediaBox clipping limitation is intentionally retained: the earlier workaround
+required an eager second parser and would weaken the bounded renderer architecture.
+
 ## Revision history
 
 The original reference row retains its source date and historical totals; current totals are in the status and Actions row above.
@@ -227,6 +246,7 @@ The original reference entry retains its source date and historical totals; curr
 | 2026-10-14 | minor | 32-bit Hue/Saturation as Photoshop does it: the raised saturation isn't clipped (saturated colours leave 0..1) and the slider is cut to whole 8-bit levels, and Colorize builds its colour with the saturation times 1 − \|Lightness\| (8 and 16 bits unchanged): photoshop rgb32 hue-saturation and hue-saturation-colorize pass |
 | 2026-10-14 | minor | Lab documents round each adjustment layer's result on the stored L, a, b to whole samples, as Photoshop stores them (the native Lab path): photoshop lab8 curves.psd passes |
 | 2026-10-15 | minor | PSD smart filters: Clouds, Difference Clouds, Fibers and Lens Flare open as editable filters with their seeds, colours and lens, and save like Photoshop (checked against a Photoshop 27 file); render filters on a smart object work within the object, so a flare sits where Photoshop puts it |
+| 2026-10-29 | minor | Photoshop-preserved PDF editing data, strict channel integrity, native/PSD smart projection persistence and PDF source protection consolidated onto #6990; renderer and existing limitations retained |
 | 2026-10-15 | minor | DDS textures save (#1327): uncompressed or BC1/BC2/BC3 (DXT1/3/5) from a clean-room block encoder, optional box-filtered mip chain, legacy header; DDS Options in Save As and Save a Copy, `ddsCompression`/`ddsMipmaps` for scripts, the CLI and MCP |
 | 2026-10-16 | minor | PSD smart filters: Perspective Warp (`perspectiveWarpTransform`: `vertices`, `warpedVertices`, `quads` of vertex indices, document pixels) opens as `layer.smartObjects.perspectiveWarp`, one plane per quad, and re-renders warped; save writes the original item with only the geometry rewritten, or a new one in Photoshop's layout; inconsistent descriptors stay verbatim (FILE-215-2, #6268) |
 | 2026-10-16 | minor | PSD smart filters: Hue/Saturation (`HStr`: `Clrz`, `Adjs` = master `Hst2` plus one per edited range with `LclR` and its four range sliders, all longs, measured on a Photoshop-saved file) opens as `image.adjustments.hueSaturation`, re-renders with the smart object and saves in Photoshop's layout; layouts outside it stay verbatim (FILE-215-2, #6267) |

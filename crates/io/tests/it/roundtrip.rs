@@ -132,6 +132,7 @@ fn text_shape_smart_raw_blocks_survive() {
             interpolation: Default::default(),
             drawn_interpolation: None,
             perspective: None,
+            pdf_import: None,
         }),
     );
     smart.psd_blocks = vec![(*b"PlLd", Arc::new(vec![0; 4])), (*b"vmsk", Arc::new(vec![5; 8])), (*b"luni", Arc::new(vec![0; 8]))];

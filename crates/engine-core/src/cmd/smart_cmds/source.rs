@@ -615,7 +615,7 @@ mod tests {
 
     #[test]
     fn a_source_larger_than_the_limit_is_returned_but_not_cached() {
-        let key = cache_key(b"oversize", PixelFormat::RGBA8);
+        let key = cache_key(b"oversize", PixelFormat::RGBA8, None);
         let img = image(256);
         let bytes = super::super::stack_cache::surface_bytes(&img.surface);
         cache_put_within(key, img.clone(), bytes - 1);

@@ -153,6 +153,9 @@ pub(crate) struct ExportArgs {
 // Other inputs ignore these.
 #[derive(Args)]
 pub(crate) struct PdfArgs {
+    /// PDF input: preserve authored layers automatically, require layers, or render the page
+    #[arg(long, value_name = "auto|layers|render", value_parser = ["auto", "layers", "render"], help_heading = "PDF input")]
+    pub(crate) layers: Option<String>,
     /// PDF input: the page to open, from 1 (default 1)
     #[arg(long, value_name = "N", help_heading = "PDF input")]
     pub(crate) page: Option<u64>,
@@ -191,6 +194,7 @@ impl PdfArgs {
                 p.insert(key.into(), v);
             }
         };
+        put("layers", self.layers.clone().map(Into::into));
         put("page", self.page.map(Into::into));
         put("image", self.image.map(Into::into));
         put("resolution", self.resolution.map(Into::into));

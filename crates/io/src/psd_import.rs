@@ -1341,6 +1341,7 @@ pub fn psd_to_document_with(file: &PsdFile, ctl: &photocraft_raster::Interrupt) 
 /// file). The file's channel data may still be in its source ([`PsdFile::from_source`]): the
 /// fourth value is a failure to read it, which fails the open (a layer is never left empty
 /// because its file became unreadable while it opened).
+/// `preflighted` means the caller already checked the PSD memory estimate against its allowance.
 pub(crate) fn psd_to_document_owned(
     mut file: PsdFile,
     ctl: &photocraft_raster::Interrupt,
@@ -1355,7 +1356,7 @@ pub(crate) fn psd_to_document_owned(
             (b.signature, b.key, Arc::new(data))
         })
         .collect();
-    psd_to_document_global(&file, ctl, decoded, global, true)
+    psd_to_document_global(&file, ctl, decoded, global, preflighted)
 }
 
 /// Whether `file` stores spot planes the way earlier PhotoCraft versions (releases 0.1.0 to

@@ -431,6 +431,11 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 ## File-format gaps
 
 ### G10. Missing and partial file formats
+- **Progress (2026-11-05):** Photoshop-preserved PDF layers open through Auto/Layers alongside
+  #11414's page/image raster importer (successor to #6990). Corrupt preserved records and
+  damaged channels require explicit Render. Native saves and PSD smart contents retain the
+  selected projection; PDF sources stay read-only, including the single-image shortcut.
+  General PDF-object editing and layered PDF export remain open.
 - **Progress (2026-10-26):** Embedded SVG/PDF-compatible AI/PDF/EPS smart objects can be edited in VectorCraft, including nested PSD payloads. AI/PDF/EPS working copies retain their format with a separate source-bound SVG display preview; native bytes and previews persist through .pcraft and PSD/PSB saves. This does not add standalone EPS/DCS import or establish lossless Adobe round-trip compatibility. See [workflow and limits](embedded-vector-editing.md); estimates and parity percentages are unchanged.
 - **Missing:** JPEG Options' Matte and progressive Scans (FILE-215-19 partial), TIFF Options' JPEG compression, Pixel Order and Byte Order (the rest landed 2026-11-02, #8827), Photoshop PDF vector/text/multi-page
   write (FILE-215-10; read landed through the Import PDF dialog, #2541; a single flattened page saves via Save As / Save a Copy / CLI,
@@ -654,6 +659,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | 2026-11-03 | minor | G8: Type › OpenType › Numerals submenu landed (TYPE-218-5); `.pcraft` keeps figure tags, PSD only `OldStyle`/`onum` for now; Stylistic Sets and font-feature greying still missing |
 | 2026-10-11 | minor | G8: Character panel OpenType buttons landed (TYPE-218-5, #3752); Numerals and Stylistic Sets submenus still missing |
 | 2026-10-17 | minor | G10: PDF read shipped (io::pdf_import, Import PDF dialog as Photoshop's, #2541); FILE-215-10 still partial for the write side |
+| 2026-10-29 | minor | G10: Photoshop PDF preserved layers consolidated with Import PDF (#6990); native/PSD smart projection persistence and source safety; FILE-215-10 remains partial |
 | 2026-10-11 | minor | G10: one-page flattened PDF write shipped (io::pdf, #3401); FILE-215-10 now partial |
 | 2026-10-10 | minor | G2: recorded Tilt-Shift computation/filtered-proxy measurements and limits; gap and estimate remain open
 | 2026-10-11 | minor | G14 Sony metadata/crop progress recorded without closing camera colour or tone gaps |

@@ -211,6 +211,34 @@ The transport is the framework's control server (`craft::automation::server` in 
 - `app.quit`
 - `agents.settings`: the agent settings the window applies now, saved or not, in their saved form (`readRoot`, `writeRoot`, `controlPort`, `allowAgentControl`, `whenAppClosed`). `photocraft-cli mcp` checks the folders in it against its automation roots before it uses the window
 
+## PDF import
+
+`file.openAs`, `file.placeEmbedded` and `file.placeLinked` accept
+`"layers":"auto|layers|render"`. This is independent of `"mode"`, which remains the raster
+colour model (`rgb`, `gray`, `cmyk`, `lab`). CLI `convert` and `info` expose `--layers`.
+
+- `auto` (default): recover Photoshop-preserved editing data, or use the existing page renderer
+  when no Photoshop data exists.
+- `layers`: require Photoshop editing data; absence, malformed records or damaged channels fail.
+- `render`: deliberately rasterise the selected page through the existing renderer.
+
+The existing `page`, `resolution`, `crop`, `mode`, `depth`, `antiAlias`, `name`, `password`,
+`image` and `suppressWarnings` fields remain available. Explicit `image` extraction takes the
+Images path, not the layer path. Raster size/colour choices do not reinterpret preserved layers.
+For example: `file.openAs {"path":"label.pdf","layers":"render","page":2,"resolution":144,"crop":"cropBox"}`.
+
+PDF sources never become the document's Save target, including one-image shortcuts.
+Batch same-file exports are refused even for a disguised extension or hard-link alias.
+Placed PDFs retain the full projection in native files and render-cache identity; Replace
+Contents/Relink preserves each shared instance's selection, and Edit Contents commits only
+matching projections. PSD export stores selected PSB contents rather than an ambiguous whole PDF.
+Passwords are not persisted: password-supplied embedded placement stores selected native
+contents; linked placement asks the caller to use embedded placement instead.
+For an open Edit Contents document, scoped `doc.save {}` commits into its parent in memory,
+including after parent undo/redo. It needs no filesystem write grant. Supplying `path` remains
+an explicit export governed by the workspace capability; generic ambient-path `file.save`
+stays blocked in headless automation.
+
 ## Engine commands
 
 Change the UI language without restarting with `prefs.set`:

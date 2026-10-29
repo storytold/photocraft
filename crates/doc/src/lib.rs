@@ -665,6 +665,9 @@ pub struct SmartObject {
     /// Newly placed compressed SVGs re-render as vectors. Legacy objects keep native-size raster placement.
     pub svgz_as_vector: bool,
     pub transform: Affine,
+    /// PDF source selection used by decoding, refresh and Edit Contents.
+    /// Retained for both embedded and linked sources when saving native documents.
+    pub pdf_import: Option<PdfImportOptions>,
     pub smart_filters: Vec<SmartFilter>,
     /// Rendered appearance.
     pub cache: Option<Surface>,
@@ -722,6 +725,7 @@ impl SmartObject {
             interpolation: None,
             drawn_interpolation: None,
             perspective: None,
+            pdf_import: None,
         }
     }
 

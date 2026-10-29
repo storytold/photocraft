@@ -26,6 +26,7 @@ use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Label;
 use craft::ui::text::{NumberField, TextField};
 use egui::{Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use photocraft_doc::PdfImportMode;
 use photocraft_io::pdf_import::{self, CropTo, PdfImage, PdfInfo, PdfOpenOptions};
 use photocraft_raster::Interrupt;
 use serde_json::Value;
@@ -426,6 +427,11 @@ pub fn options(f: &DialogFields, n: usize, images: bool, password: Option<&str>)
     let depth = if f.int("depth") == Some(16) { photocraft_color::SampleType::U16 } else { photocraft_color::SampleType::U8 };
     let sized = pixel_size_field(f);
     PdfOpenOptions {
+        layer_mode: match s(f, "layers", "auto") {
+            "layers" => PdfImportMode::Layers,
+            "render" => PdfImportMode::Render,
+            _ => PdfImportMode::Auto,
+        },
         page: if images { 1 } else { n },
         image: images.then_some(n),
         crop: CropTo::from_id(s(f, "crop", "boundingBox")).unwrap_or_default(),
@@ -815,6 +821,7 @@ fn right_column(ui: &mut egui::Ui, f: &mut DialogFields, st: &mut Held, t: &Toke
         ui.painter().text(pos2(r.right() - 4.0, r.center().y), egui::Align2::RIGHT_CENTER, tl!(label), egui::FontId::proportional(12.0), t.text_dim);
         add(&mut ui);
     };
+    let preserve_layers = s(f, "layers", "auto") == "layers";
     ui.add_enabled_ui(!images, |ui| {
         group(ui, t, tl!("Page Options"), |ui| {
             field(ui, "Name:", &mut |ui| {
