@@ -134,6 +134,14 @@ impl Smoother {
 
     /// Feed one input point; returns the brush positions to paint through.
     pub fn push(&mut self, p: StrokePoint, out: &mut Vec<StrokePoint>) {
+        self.push_part(p, 1.0, out);
+    }
+
+    /// [`Self::push`] for a point that is only `part` (0..=1) of a pointer sample: a piece of the
+    /// arc a [`CornerCurve`] lays between two samples. Input without timestamps takes one step per
+    /// sample, so a piece takes that part of a step, and how many pieces an arc is split into
+    /// doesn't change how strongly it is smoothed. Timed input steps by time and ignores `part`.
+    fn push_part(&mut self, p: StrokePoint, part: f64, out: &mut Vec<StrokePoint>) {
         // A point without a position is dropped: kept, it would make every later smoothed position NaN.
         if !(p.x.is_finite() && p.y.is_finite()) {
             return;
@@ -186,7 +194,8 @@ impl Smoother {
             // Each of `iters` moves covers `steps / iters` steps' worth of pull.
             (iters as usize, 1.0 - (1.0 - a).powf(steps.min(64.0) / iters))
         } else {
-            (1, 1.0 - amount.min(0.95))
+            // Untimed input keeps its per-point pull; a piece of an arc takes `part` of it.
+            (1, 1.0 - amount.min(0.95).powf(part.clamp(0.0, 1.0)))
         };
         let mut cur = pos;
         for _ in 0..iters {
@@ -209,8 +218,14 @@ impl Smoother {
     /// smoothing holds the brush back from the last input point, `None` when they coincide (or
     /// smoothing is off). The canvas draws it, as Photoshop does for Pulled String Mode.
     pub fn string(&self) -> Option<([f64; 2], [f64; 2])> {
-        let (pos, last) = (self.pos?, self.last_input?);
-        (self.active() && (pos.x != last.x || pos.y != last.y)).then_some(([pos.x, pos.y], [last.x, last.y]))
+        let last = self.last_input?;
+        self.string_to([last.x, last.y])
+    }
+
+    /// [`Self::string`], ending at `pointer` instead of the last input point.
+    fn string_to(&self, pointer: [f64; 2]) -> Option<([f64; 2], [f64; 2])> {
+        let pos = self.pos?;
+        (self.active() && [pos.x, pos.y] != pointer).then_some(([pos.x, pos.y], pointer))
     }
 
     /// End of stroke: with Catch-Up On Stroke End the brush finishes at the last pointer position
@@ -287,11 +302,12 @@ impl CornerCurve {
         Self { max_gap_ms, ..Self::default() }
     }
 
-    /// Feed one point; appends the path points up to the newest one whose heading is known.
-    fn push(&mut self, p: StrokePoint, out: &mut Vec<StrokePoint>) {
+    /// Feed one point; appends the path points up to the newest one whose heading is known, each
+    /// with the part of a pointer sample it stands for (see [`Smoother::push_part`]).
+    fn push(&mut self, p: StrokePoint, out: &mut Vec<(StrokePoint, f64)>) {
         let Some(b) = self.last else {
             self.last = Some(p);
-            out.push(p);
+            out.push((p, 1.0));
             return;
         };
         let len = (p.x - b.x).hypot(p.y - b.y);
@@ -302,7 +318,7 @@ impl CornerCurve {
                 self.start_vel = None;
             }
             self.last = Some(p);
-            out.push(p);
+            out.push((p, 1.0));
             return;
         }
         if self.max_gap_ms.is_some_and(|g| p.time - b.time > g) {
@@ -311,7 +327,7 @@ impl CornerCurve {
             let h = knot(&b, &p);
             self.start_vel = Some(((p.x - b.x) / h, (p.y - b.y) / h));
             self.last = Some(p);
-            out.push(p);
+            out.push((p, 1.0));
             return;
         }
         if let (true, Some(a)) = (self.pending, self.prev) {
@@ -326,7 +342,7 @@ impl CornerCurve {
     }
 
     /// Draws the waiting arc, with a natural end (see [`Self::arc`]).
-    fn finish(&mut self, out: &mut Vec<StrokePoint>) {
+    fn finish(&mut self, out: &mut Vec<(StrokePoint, f64)>) {
         if let (true, Some(a), Some(b)) = (self.pending, self.prev, self.last) {
             self.start_vel = Some(self.arc(a, b, None, out));
         }
@@ -337,7 +353,7 @@ impl CornerCurve {
     /// points after `a` up to and including `b`; returns the velocity it arrives with. An end
     /// without a velocity (the stroke's first point, the newest one) is natural: it bends as the
     /// other end does, not straight along the chord, which put a slight S into the first arc.
-    fn arc(&self, a: StrokePoint, b: StrokePoint, end_vel: Option<(f64, f64)>, out: &mut Vec<StrokePoint>) -> (f64, f64) {
+    fn arc(&self, a: StrokePoint, b: StrokePoint, end_vel: Option<(f64, f64)>, out: &mut Vec<(StrokePoint, f64)>) -> (f64, f64) {
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let len = dx.hypot(dy);
         let h = len.sqrt();
@@ -366,19 +382,23 @@ impl CornerCurve {
         let n = ((reach / CURVE_STEP_PX).ceil() as usize).clamp(1, MAX_CURVE_STEPS);
         let arrive = (e.0 * 3.0 / h, e.1 * 3.0 / h);
         if bend.is_nan() || bend <= 0.05 || n == 1 {
-            out.push(b);
+            out.push((b, 1.0));
             return arrive;
         }
+        let part = 1.0 / n as f64;
         for i in 1..n {
             let f = i as f64 / n as f64;
             let g = 1.0 - f;
             let (w0, w1, w2, w3) = (g * g * g, 3.0 * g * g * f, 3.0 * g * f * f, f * f * f);
-            // Only the position follows the arc; pose and time run evenly from `a` to `b`.
+            // Only the position follows the arc; pose and time run evenly from `a` to `b`, barrel
+            // rotation the shorter way round (as `pull` turns it), not back through 180° at 0°/360°.
             let x = w0 * a.x + w1 * c1.0 + w2 * c2.0 + w3 * b.x;
             let y = w0 * a.y + w1 * c1.1 + w2 * c2.1 + w3 * b.y;
-            out.push(StrokePoint { x, y, ..lerp_pt(&a, &b, f) });
+            let dr = (b.rotation - a.rotation + 540.0).rem_euclid(360.0) - 180.0;
+            let rotation = (a.rotation + dr * f as f32).rem_euclid(360.0);
+            out.push((StrokePoint { x, y, rotation, ..lerp_pt(&a, &b, f) }, part));
         }
-        out.push(b);
+        out.push((b, part));
         arrive
     }
 }
@@ -975,7 +995,7 @@ pub struct DabGenerator {
     /// The brush the step length is read from, apart from the builder so the walker can read it
     /// while its callback has the builder.
     step_brush: std::sync::Arc<BrushSettings>,
-    curve_buf: Vec<StrokePoint>,
+    curve_buf: Vec<(StrokePoint, f64)>,
 }
 
 impl DabGenerator {
@@ -988,9 +1008,13 @@ impl DabGenerator {
 
     /// See [`Smoother::string`]; it ends at the pointer itself, not at the newest point the
     /// [`CornerCurve`] has passed on.
+    /// While the arc into the newest point waits, the smoother hasn't seen that point yet, so
+    /// the string still runs from the brush to it.
     pub fn smoothing_string(&self) -> Option<([f64; 2], [f64; 2])> {
-        let pointer = self.curve.as_ref().and_then(|c| c.last);
-        self.smoother.string().map(|(brush, p)| (brush, pointer.map_or(p, |q| [q.x, q.y])))
+        match self.curve.as_ref().and_then(|c| c.last) {
+            Some(q) => self.smoother.string_to([q.x, q.y]),
+            None => self.smoother.string(),
+        }
     }
 
     pub fn new(brush: &BrushSettings, zoom: f32) -> Self {
@@ -1036,6 +1060,11 @@ impl DabGenerator {
     /// The curve goes first, through the pointer's own samples: run after the smoother, it had
     /// to bend around the straight runs the smoother's catch-up steps lay towards each sample.
     fn smooth(&mut self, p: StrokePoint, sm: &mut Vec<StrokePoint>) {
+        // A point without a position is dropped before the curve too: kept, it would bend the
+        // arcs on either side of it into NaN.
+        if !(p.x.is_finite() && p.y.is_finite()) {
+            return;
+        }
         let Some(curve) = self.curve.as_mut() else {
             self.smoother.push(p, sm);
             return;
@@ -1043,8 +1072,8 @@ impl DabGenerator {
         let mut cv = std::mem::take(&mut self.curve_buf);
         cv.clear();
         curve.push(p, &mut cv);
-        for q in &cv {
-            self.smoother.push(*q, sm);
+        for &(q, part) in &cv {
+            self.smoother.push_part(q, part, sm);
         }
         self.curve_buf = cv;
     }
@@ -1067,8 +1096,8 @@ impl DabGenerator {
         if let Some(curve) = self.curve.as_mut() {
             curve.finish(&mut cv);
         }
-        for q in &cv {
-            self.smoother.push(*q, &mut sm);
+        for &(q, part) in &cv {
+            self.smoother.push_part(q, part, &mut sm);
         }
         self.smoother.finish(&mut sm);
         self.walk(&sm, dabs, dual);
@@ -1298,3 +1327,48 @@ mod streaming_tests {
 #[cfg(test)]
 #[path = "smoothing_lag_tests.rs"]
 mod smoothing_lag_tests;
+
+#[cfg(test)]
+mod corner_curve_tests {
+    use super::*;
+
+    #[test]
+    fn arc_turns_the_barrel_the_shorter_way_across_zero() {
+        let mut c = CornerCurve::new(None);
+        let mut out = Vec::new();
+        c.push(StrokePoint { rotation: 350.0, ..StrokePoint::new(0.0, 0.0, 1.0) }, &mut out);
+        c.push(StrokePoint { rotation: 10.0, ..StrokePoint::new(100.0, 0.0, 1.0) }, &mut out);
+        c.push(StrokePoint { rotation: 10.0, ..StrokePoint::new(100.0, 100.0, 1.0) }, &mut out);
+        assert!(out.len() > 3, "the corner is an arc of several pieces: {}", out.len());
+        for (p, _) in &out {
+            assert!(p.rotation >= 350.0 || p.rotation <= 10.0, "rotation {} goes the long way round", p.rotation);
+        }
+    }
+
+    #[test]
+    fn untimed_arc_pieces_add_up_to_one_smoothing_step() {
+        let cfg = Smoothing { amount: 0.6, ..Default::default() };
+        let (a, b) = (StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(100.0, 0.0, 1.0));
+        let (mut whole, mut pieces) = (Smoother::new(&cfg, 1.0), Smoother::new(&cfg, 1.0));
+        let mut out = Vec::new();
+        whole.push(a, &mut out);
+        whole.push(b, &mut out);
+        pieces.push(a, &mut out);
+        for _ in 0..4 {
+            pieces.push_part(b, 0.25, &mut out);
+        }
+        let (w, p) = (whole.pos.unwrap(), pieces.pos.unwrap());
+        assert!((w.x - p.x).abs() < 1e-9, "one step {} vs four quarter steps {}", w.x, p.x);
+    }
+
+    #[test]
+    fn the_string_shows_while_the_first_arc_waits() {
+        let brush = BrushSettings { smoothing: Smoothing { amount: 0.5, ..Default::default() }, ..Default::default() };
+        let mut g = DabGenerator::new(&brush, 1.0);
+        let (mut d, mut dd) = (Vec::new(), Vec::new());
+        g.push(&[StrokePoint::new(0.0, 0.0, 1.0)], &mut d, &mut dd);
+        assert_eq!(g.smoothing_string(), None);
+        g.push(&[StrokePoint::new(50.0, 0.0, 1.0)], &mut d, &mut dd);
+        assert_eq!(g.smoothing_string(), Some(([0.0, 0.0], [50.0, 0.0])));
+    }
+}

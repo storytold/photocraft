@@ -2260,6 +2260,9 @@ fn rounded_corners_bend_only_one_way_round_a_touchpad_circle() {
         // The samples turn clockwise on screen (y down): a positive cross product.
         let against =
             steps.windows(2).map(|w| (w[0].0 * w[1].1 - w[0].1 * w[1].0).atan2(w[0].0 * w[1].0 + w[0].1 * w[1].1).to_degrees()).fold(0.0, |m: f64, t| m.min(t));
+        let turned: f64 = steps.windows(2).map(|w| (w[0].0 * w[1].1 - w[0].1 * w[1].0).atan2(w[0].0 * w[1].0 + w[0].1 * w[1].1).to_degrees()).sum();
+        assert!(steps.len() >= 3, "Smoothing {amount}: only {} dab steps drawn for the circle", steps.len());
+        assert!(turned > 180.0, "Smoothing {amount}: the stroke turns only {turned:.0}° round the circle");
         assert!(against > -0.05, "Smoothing {amount}: a step turns {against:.2}° against the circle");
     }
 }
