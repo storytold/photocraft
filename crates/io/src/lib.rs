@@ -882,6 +882,37 @@ fn import_for_open_with_as(
     Ok((result, damaged))
 }
 
+/// Admits a PSD-shaped layer source before any pixel or pattern decoding.
+pub(crate) fn admit_psd(
+    est: &psd_budget::PsdMemoryEstimate,
+    ctl: &photocraft_raster::Interrupt,
+    opts: &ImportOptions,
+) -> Result<psd_gate::AdmissionGuard, IoError> {
+    ctl.check().map_err(|_| IoError::Cancelled)?;
+    if psd_gate::is_holding_admission() {
+        memory::nested_import_local_bound(est.total_bytes, opts.psd_max_pixel_bytes, opts.psd_approved_estimate)?;
+        let guard = psd_gate::acquire_decode_admission(ctl)?;
+        psd_gate::consume_attempt_allowance(est.total_bytes)?;
+        return Ok(guard);
+    }
+    // Refuse before waiting, then recheck fresh capacity after acquiring the decode gate.
+    let evaluate = || {
+        memory::evaluate_psd_admission(
+            est.total_bytes,
+            est.tile_bytes,
+            opts.psd_max_pixel_bytes,
+            opts.psd_high_memory_approved,
+            opts.psd_approved_estimate,
+            memory::MemorySnapshot::current(),
+        )
+    };
+    evaluate()?;
+    let guard = psd_gate::acquire_decode_admission(ctl)?;
+    let outcome = evaluate()?;
+    psd_gate::set_active_attempt_budget(outcome.authorized_total.saturating_sub(est.total_bytes));
+    Ok(guard)
+}
+
 /// The PSD/PSB part of an import, from a parse that takes [`PsdFile::from_bytes_and_merged_recovering`]'s
 /// `want` and `recover`: of the file's bytes, or of the file itself ([`import_file_for_open_with`]).
 fn import_psd(

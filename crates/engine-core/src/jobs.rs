@@ -1487,12 +1487,14 @@ impl Session {
         confirm_damage: bool,
         approved_estimate: Option<u64>,
         expected_fingerprint: Option<SourceFingerprint>,
+        pdf: Option<photocraft_io::pdf_import::PdfOpenOptions>,
     ) -> Result<Started> {
-        self.start_open_approved_with_background(name, source, confirm_damage, approved_estimate, expected_fingerprint, true)
+        self.start_open_approved_with_background(name, source, confirm_damage, approved_estimate, expected_fingerprint, true, pdf)
     }
 
     /// [`Self::start_open_approved`] with an explicit choice between a background worker and
     /// inline work.
+    #[allow(clippy::too_many_arguments)]
     pub fn start_open_approved_with_background(
         &mut self,
         name: &str,
@@ -1501,6 +1503,7 @@ impl Session {
         approved_estimate: Option<u64>,
         expected_fingerprint: Option<SourceFingerprint>,
         background: bool,
+        pdf: Option<photocraft_io::pdf_import::PdfOpenOptions>,
     ) -> Result<Started> {
         self.start_open_inner(name, source, confirm_damage, true, approved_estimate, expected_fingerprint, background, None, None)
     }

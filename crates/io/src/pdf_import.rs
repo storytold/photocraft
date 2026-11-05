@@ -542,7 +542,7 @@ pub(super) fn import_pdf_inner(name: &str, bytes: &[u8], opts: &PdfOpenOptions, 
     let page = page_of(&pdf, opts.page)?;
     if opts.layer_mode != photocraft_doc::PdfImportMode::Render {
         // Named like a rendered page: the chosen name or the file's stem, `-N.pdf` on a multi-page file.
-        match crate::pdf_layers::import_page(&page_name(name, opts.name.as_deref(), opts.page, count), page, ctl) {
+        match crate::pdf_layers::import_page(&page_name(name, opts.name.as_deref(), opts.page, count), page, import_options, ctl) {
             Ok(result) => return Ok(result),
             Err(crate::pdf_layers::LayeredPdfError::Absent) if opts.layer_mode == photocraft_doc::PdfImportMode::Auto => {}
             Err(error) => return Err(error.into_io()),
