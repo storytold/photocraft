@@ -178,6 +178,7 @@ The optional `Private` entry may be absent even when the application dictionary 
 Auto renders that page, while Layers requires actual editing data. A present malformed
 entry still errors. The 512 MiB source-file cap applies to Auto/Layers preservation, not
 explicit Render; the renderer retains its own decoded-resource limits.
+Oversized preservation inputs report explicit Render as the page-appearance recovery path.
 
 Recovered layers use the PSD memory-admission policy, including decoded pattern charges,
 caller limits, high-memory approval and a capacity recheck after acquiring the decoder gate.
@@ -185,6 +186,9 @@ Approving a queued import retains its selected PDF page and layer options. These
 not remove the ordinary PDF raster import limitations tracked by #11466 and #11467.
 Selected background pages and their approval retries share the dialog's immutable source
 allocation rather than retaining one whole PDF copy per page.
+Guide-layout cancellation also releases PDF source state for indirectly removed dialogs.
+Extracted-image conversion reuses a 256-row floating-point scratch buffer for native Gray/RGB
+and alpha, rather than holding a full-image floating-point copy.
 
 Smart objects retain their page/image, layer choice, crop, resolution, colour mode, depth,
 anti-aliasing and explicit pixel size across native saves, cache regeneration, source updates
