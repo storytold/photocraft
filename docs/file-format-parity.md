@@ -174,15 +174,24 @@ resources to the PSD reader, including an ICC profile stored only on CompositeIm
 The same Hayro parser serves both preservation and rendering; bounded raw/Flate decoding handles
 private streams. A typed channel-decoding failure rejects the editable import instead of
 silently publishing incomplete layers. Auto falls back only when editing data is absent.
+The optional `Private` entry may be absent even when the application dictionary exists:
+Auto renders that page, while Layers requires actual editing data. A present malformed
+entry still errors. The 512 MiB source-file cap applies to Auto/Layers preservation, not
+explicit Render; the renderer retains its own decoded-resource limits.
 
 Recovered layers use the PSD memory-admission policy, including decoded pattern charges,
 caller limits, high-memory approval and a capacity recheck after acquiring the decoder gate.
 Approving a queued import retains its selected PDF page and layer options. These checks do
 not remove the ordinary PDF raster import limitations tracked by #11466 and #11467.
+Selected background pages and their approval retries share the dialog's immutable source
+allocation rather than retaining one whole PDF copy per page.
 
 Smart objects retain their page/image, layer choice, crop, resolution, colour mode, depth,
 anti-aliasing and explicit pixel size across native saves, cache regeneration, source updates
 and PSD export. Different projections of shared PDF bytes use separate Edit Contents documents.
+An absent projection in a loaded shared PDF family means the default import, not every page.
+Committing a nondefault selection gives its native contents a distinct family identity so
+repeat saves and parent undo/redo cannot claim an unprojected sibling.
 Passwords remain transient; password-supplied embedded placement stores selected native contents,
 and linked placement is refused rather than saving a credential-dependent source.
 

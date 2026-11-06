@@ -20,6 +20,28 @@ enum ProfileRead {
     Failed,
 }
 
+/// Ordinary opens borrow their input; Import PDF already owns one buffer shared by all pages.
+enum DecodeBytes<'a> {
+    Borrowed(&'a [u8]),
+    Shared(&'a std::sync::Arc<Vec<u8>>),
+}
+
+impl DecodeBytes<'_> {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Borrowed(bytes) => bytes,
+            Self::Shared(bytes) => bytes.as_slice(),
+        }
+    }
+
+    fn job_source(&self) -> photocraft_engine::jobs::OpenSource {
+        match self {
+            Self::Borrowed(bytes) => jobs_ui::bytes(bytes),
+            Self::Shared(bytes) => photocraft_engine::jobs::OpenSource::Bytes(std::sync::Arc::clone(bytes)),
+        }
+    }
+}
+
 impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
     /// first, capped at Preferences › File Handling › Recent File List Contains. The list lives in
@@ -160,7 +182,8 @@ impl PhotocraftApp {
     }
 
     /// Opens a PDF page or embedded image chosen in Import PDF (`pdf` holds the dialog's
-    /// answers). The document is untitled: Save goes to Save As, never into the PDF.
+    /// answers), retaining its shared source for background work and memory approval retries.
+    /// The document is untitled: Save goes to Save As, never into the PDF.
     pub(crate) fn open_pdf_choice(
         &mut self,
         name: &str,
@@ -181,7 +204,7 @@ impl PhotocraftApp {
     fn open_decoded(
         &mut self,
         name: &str,
-        bytes: &[u8],
+        source: DecodeBytes<'_>,
         path: Option<&str>,
         pdf: Option<photocraft_io::pdf_import::PdfOpenOptions>,
         extra: Vec<String>,
