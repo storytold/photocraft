@@ -204,6 +204,7 @@ fn native_vector_display_preview_roundtrips_separately_from_original_payload() {
     assert_eq!(smart.source, SmartSource::Embedded { file_name: "Artwork.ai".into(), bytes: source });
 }
 
+/// Verifies every PDF projection field round-trips and older manifests default missing metadata to None.
 #[test]
 fn a_bundle_opens_even_when_optional_link_size_metadata_is_invalid() {
     let mut doc = sample();

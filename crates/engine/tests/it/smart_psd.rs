@@ -75,6 +75,8 @@ fn keep(name: &str, bytes: &[u8]) {
     }
 }
 
+/// PSD round-trips preserve smart filters, masks, placement, and editable contents at every depth.
+/// Re-rendered pixels remain within tolerance, and repeated export does not duplicate source data.
 #[test]
 fn rotated_text_and_shape_smart_object_survives_a_second_save() {
     for extension in ["psd", "psb"] {

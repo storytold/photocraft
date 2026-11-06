@@ -613,6 +613,7 @@ mod tests {
         SourceImage { surface: Arc::new(s), bounds: Rect::new(0, 0, side, side) }
     }
 
+    /// Oversized images are not cached, while an image exactly at the byte limit is retained.
     #[test]
     fn a_source_larger_than_the_limit_is_returned_but_not_cached() {
         let key = cache_key(b"oversize", PixelFormat::RGBA8, None);

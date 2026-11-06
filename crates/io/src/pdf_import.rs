@@ -223,6 +223,7 @@ pub struct PdfOpenOptions {
 
 /// Prints every option but the password (logs and error messages carry `{opts:?}`).
 impl std::fmt::Debug for PdfOpenOptions {
+    /// Formats the import options while replacing any supplied password with a redaction marker.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PdfOpenOptions")
             .field("page", &self.page)
@@ -242,6 +243,7 @@ impl std::fmt::Debug for PdfOpenOptions {
 }
 
 impl Default for PdfOpenOptions {
+    /// Opens page 1 with automatic layer preservation, bounding-box crop, default resolution, and antialiased 8-bit RGB rendering.
     fn default() -> Self {
         PdfOpenOptions {
             layer_mode: PdfImportMode::Auto,
@@ -739,6 +741,7 @@ fn load_error(e: OpenError, password: Option<&str>) -> IoError {
     }
 }
 
+/// Looks up a one-based page number, reporting an empty PDF or an out-of-range selection.
 fn page_of<'a>(pdf: &'a Pdf, page: usize) -> Result<&'a Page<'a>, IoError> {
     let n = pdf.pages().len();
     if n == 0 {
@@ -752,15 +755,18 @@ fn norm(r: craft_pdf::syntax::object::Rect) -> [f32; 4] {
     [r.x0.min(r.x1) as f32, r.y0.min(r.y1) as f32, r.x0.max(r.x1) as f32, r.y0.max(r.y1) as f32]
 }
 
+/// Intersects two ordered boxes, clamping disjoint axes to zero extent.
 fn inter(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let (x0, y0) = (a[0].max(b[0]), a[1].max(b[1]));
     [x0, y0, a[2].min(b[2]).max(x0), a[3].min(b[3]).max(y0)]
 }
 
+/// Returns whether an ordered box has strictly positive width and height.
 fn has_area(b: [f32; 4]) -> bool {
     b[2] > b[0] && b[3] > b[1]
 }
 
+/// Converts a PDF box's single-precision coordinates to a double-precision rectangle.
 fn to_pt(b: [f32; 4]) -> PtRect {
     PtRect::new(f64::from(b[0]), f64::from(b[1]), f64::from(b[2]), f64::from(b[3]))
 }
@@ -776,6 +782,7 @@ fn page_bounds(p: &Page) -> ([f32; 4], [f32; 4]) {
     (media, if has_area(crop) { crop } else { media })
 }
 
+/// Collects normalized page boxes and rotation, using the crop box for absent or empty optional boxes.
 fn page_info(p: &Page) -> PdfPage {
     let (media, crop) = page_bounds(p);
     let get = |key: &[u8]| p.raw().get::<craft_pdf::syntax::object::Rect>(key).map(norm).map(|b| inter(b, media)).filter(|b| has_area(*b)).unwrap_or(crop);
@@ -934,6 +941,7 @@ fn image_fits(w: u32, h: u32) -> bool {
     w > 0 && h > 0 && w <= MAX_IMAGE_SIDE && h <= MAX_IMAGE_SIDE && u64::from(w) * u64::from(h) <= MAX_IMAGE_PIXELS
 }
 
+/// Reports that one image exceeds the supported side-length or pixel-count limit.
 fn image_error(what: &str, w: u32, h: u32) -> IoError {
     IoError::Pdf(format!(
         "PDF: {what} of {w} × {h} px is past the {MAX_IMAGE_SIDE} px / {} MP limit, so the page can't be opened",
@@ -941,14 +949,17 @@ fn image_error(what: &str, w: u32, h: u32) -> IoError {
     ))
 }
 
+/// Reports that the page's combined image decoding exceeds its pixel budget.
 fn total_error() -> IoError {
     IoError::Pdf(format!("PDF: the page's images decode to more than {} MP together, so it can't be opened", MAX_PAGE_IMAGE_PIXELS / 1_000_000))
 }
 
+/// Rejects image decoding when missing dimensions prevent a bounded allocation.
 fn no_size(what: &str) -> IoError {
     IoError::Pdf(format!("PDF: {what} doesn't declare its size, so its decoding can't be bounded; the page can't be opened"))
 }
 
+/// Reports why a codec's decoded dimensions cannot be checked before decoding.
 fn unchecked(what: &str, codec: &str, why: &str) -> IoError {
     IoError::Pdf(format!("PDF: {what} is a {codec} image whose size can't be checked before decoding ({why}), so the page can't be opened"))
 }
@@ -982,6 +993,7 @@ enum Encoded {
 }
 
 impl Encoded {
+    /// Returns the dimensions the codec will build, independent of the PDF image dictionary.
     fn size(self) -> (u32, u32) {
         match self {
             Encoded::Jpx(j) => j.size,
@@ -1000,6 +1012,7 @@ impl Encoded {
         u64::from(w) * u64::from(h) * planes
     }
 
+    /// Describes the codec-specific dimensions and, for JPX, component count used by preflight.
     fn describe(self) -> String {
         let (w, h) = self.size();
         match self {
@@ -1387,14 +1400,17 @@ fn jbig2_segment(d: &[u8], at: usize) -> Result<Jbig2Segment<'_>, &'static str> 
     Ok(Jbig2Segment { number, kind: flags & 0x3F, data, next: end })
 }
 
+/// Reads a big-endian 16-bit integer at the byte offset, returning `None` for a short slice.
 fn be16(d: &[u8], at: usize) -> Option<u16> {
     d.get(at..at + 2)?.try_into().ok().map(u16::from_be_bytes)
 }
 
+/// Reads a big-endian 32-bit integer at the byte offset, returning `None` for a short slice.
 fn be32(d: &[u8], at: usize) -> Option<u32> {
     d.get(at..at + 4)?.try_into().ok().map(u32::from_be_bytes)
 }
 
+/// Reads a big-endian 64-bit integer at the byte offset, returning `None` for a short slice.
 fn be64(d: &[u8], at: usize) -> Option<u64> {
     d.get(at..at + 8)?.try_into().ok().map(u64::from_be_bytes)
 }
@@ -1826,6 +1842,7 @@ struct Walk {
 }
 
 impl Walk {
+    /// Counts a newly visited XObject and rejects walks exceeding the object-count limit.
     fn count(&mut self) -> Result<(), IoError> {
         self.seen += 1;
         if self.seen > MAX_XOBJECTS {
@@ -1884,6 +1901,7 @@ impl Walk {
         self.nested(stream.dict().get::<Dict<'_>>(b"Resources"), depth)
     }
 
+    /// Walks an optional nested resource dictionary at the next depth, doing nothing when it is absent.
     fn nested(&mut self, resources: Option<Dict<'_>>, depth: usize) -> Result<(), IoError> {
         match resources {
             Some(r) => self.resources(Sub::of(&r), depth + 1),
@@ -2191,6 +2209,7 @@ fn image_bounds(transform: Affine, (w, h): (u32, u32)) -> PtRect {
 }
 
 impl Marks {
+    /// Adds a finite, positive-area rectangle to the mark bounds after intersecting it with the current clip.
     fn mark(&mut self, r: PtRect) {
         let r = match self.clips.last() {
             Some(c) => r.intersect(*c),
@@ -2271,6 +2290,7 @@ impl<'a> Device<'a> for Marks {
         self.paths = self.paths.saturating_add(1);
     }
 
+    /// Pushes the clip path's bounding box intersected with the preceding clip.
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
         let r = clip_path.path.bounding_box();
         let r = match self.clips.last() {
@@ -2280,6 +2300,7 @@ impl<'a> Device<'a> for Marks {
         self.clips.push(r);
     }
 
+    /// Ignores transparency-group compositing because this device collects bounds and placements rather than pixels.
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
 
     // Every glyph the interpreter reports counts, invisible (OCR) text included.
@@ -2316,6 +2337,7 @@ impl<'a> Device<'a> for Marks {
         self.clips.pop();
     }
 
+    /// Leaves mark collection unchanged when an ignored transparency group ends.
     fn pop_transparency_group(&mut self) {}
 }
 

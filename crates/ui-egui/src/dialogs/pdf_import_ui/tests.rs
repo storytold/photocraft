@@ -37,6 +37,7 @@ fn image_pdf(w: u32, h: u32, placed: f32) -> Vec<u8> {
     write(objs)
 }
 
+/// Serialize fixture objects with numbered references, byte offsets and a catalog-root trailer.
 fn write(objs: Vec<Vec<u8>>) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -67,6 +68,7 @@ fn app() -> Box<PhotocraftApp> {
     )
 }
 
+/// Build three differently sized pages with distinct colored rectangles for selection tests.
 fn three_pages() -> Vec<u8> {
     pdf(&[(612.0, 792.0, "1 0 0 rg 72 72 468 648 re f"), (595.0, 420.0, "0 1 0 rg 30 30 535 360 re f"), (300.0, 300.0, "0 0 1 rg 20 20 260 260 re f")])
 }
@@ -116,6 +118,7 @@ fn held(app: &PhotocraftApp) -> Arc<Mutex<Held>> {
     Arc::clone(&app.pdf_import.first().expect("a held PDF").held)
 }
 
+/// Opening a multipage PDF holds its source and presents defaults without creating documents.
 #[test]
 fn opening_a_pdf_shows_the_dialog_with_photoshop_defaults() {
     let mut app = app();
@@ -143,6 +146,7 @@ fn opening_a_pdf_shows_the_dialog_with_photoshop_defaults() {
     assert_eq!(st.path.as_deref(), Some("/tmp/pc-test/multi.pdf"));
 }
 
+/// Confirmed pages open in reverse order as source-protected documents and record the PDF in recents.
 #[test]
 fn ok_opens_the_selected_pages_in_reverse_order_as_unsaved_documents() {
     let mut app = app();
@@ -163,6 +167,7 @@ fn ok_opens_the_selected_pages_in_reverse_order_as_unsaved_documents() {
     assert!(app.ui.recent_files.iter().any(|p| p.ends_with("multi.pdf")), "the PDF goes to Open Recent");
 }
 
+/// Dialog naming, crop, resolution, color mode and depth are applied to the selected page.
 #[test]
 fn the_name_field_and_the_page_options_reach_the_documents() {
     let mut app = app();
@@ -187,6 +192,7 @@ fn the_name_field_and_the_page_options_reach_the_documents() {
     assert_eq!((o.mode, o.depth, o.name.as_deref()), (photocraft_color::ColorMode::Grayscale, photocraft_color::SampleType::U16, Some("Foo")));
 }
 
+/// Cancel closes the import dialog and releases its held source without opening a document.
 #[test]
 fn cancel_opens_nothing_and_lets_the_file_go() {
     let mut app = app();
@@ -245,6 +251,7 @@ fn two_pdfs_keep_their_own_dialogs_and_files() {
     assert!(app.pdf_import.is_empty());
 }
 
+/// Confirming an empty selection retains the dialog and source while showing an error.
 #[test]
 fn ok_with_nothing_selected_keeps_the_dialog_up() {
     let mut app = app();
@@ -258,6 +265,7 @@ fn ok_with_nothing_selected_keeps_the_dialog_up() {
     assert_eq!(app.pdf_import.len(), 1);
 }
 
+/// An image-only PDF bypasses the dialog but remains source-protected at its native pixel size.
 #[test]
 fn a_one_image_pdf_opens_read_only_without_asking() {
     let mut app = app();
@@ -302,6 +310,7 @@ fn pair_pdf() -> Vec<u8> {
     write(objs)
 }
 
+/// Images mode extracts the selected embedded raster at its native dimensions.
 #[test]
 fn images_mode_opens_the_embedded_images() {
     let mut app = app();
@@ -315,6 +324,7 @@ fn images_mode_opens_the_embedded_images() {
     assert_eq!(doc.layers[0].name, "Background");
 }
 
+/// Inline and background file imports stay untitled and source-protected, including repeated opens.
 #[test]
 fn what_import_pdf_opens_from_a_file_stays_untitled() {
     let dir = std::env::temp_dir().join(format!("photocraft-pdf-untitled-{}", std::process::id()));
@@ -343,6 +353,7 @@ fn what_import_pdf_opens_from_a_file_stays_untitled() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A PDF signature inside an SVG comment must not divert the SVG through PDF import.
 #[test]
 fn an_svg_mentioning_pdf_opens_as_an_svg() {
     let svg = b"<?xml version=\"1.0\"?>\n<!-- exported from %PDF-1.4 source -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"4\"><rect width=\"8\" height=\"4\" fill=\"red\"/></svg>";
@@ -355,6 +366,7 @@ fn an_svg_mentioning_pdf_opens_as_an_svg() {
     assert_eq!(st.path.as_deref(), Some("/tmp/pc-test/drawing.svg"));
 }
 
+/// Memory-size labels use Photoshop-style units and three significant digits for each pixel format.
 #[test]
 fn size_label_prints_three_significant_digits_like_photoshop() {
     assert_eq!(size_label(2550, 2856, "rgb", 8), "20.8M");
@@ -538,6 +550,7 @@ fn clicking_thumbnails_selects_pages() {
     assert!(h.query_all_by_label("1 of 3 page(s) selected").next().is_some());
 }
 
+/// Failed thumbnails are skipped on later frames, allowing remaining pages through until size changes.
 #[test]
 fn a_failed_thumbnail_is_not_retried_and_does_not_hold_back_the_rest() {
     // Pages 1–3 each carry an inline image past the decode budget, so their thumbnails are

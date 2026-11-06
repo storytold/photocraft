@@ -174,6 +174,7 @@ fn stale_hash_content_identity_wrong_parent_deleted_and_locked_reject() {
     fails_without_edit(&mut s, params);
 }
 
+/// External SVG updates and exports reject linked sources and conflicting internal editors.
 #[test]
 fn linked_sources_and_internal_editor_conflicts_reject_without_reads() {
     let (mut s, id) = session(8);

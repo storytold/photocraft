@@ -1801,6 +1801,7 @@ impl Document {
 mod tests {
     use super::*;
 
+    /// Checks that every persisted PDF projection choice produces a distinct cache identity.
     #[test]
     fn every_pdf_import_field_changes_its_key() {
         let base = PdfImportOptions::default();

@@ -640,6 +640,7 @@ fn legacy_conversion_refuses_before_waiting_for_the_decode_gate() {
     handle.join().expect("worker thread");
 }
 
+/// Includes every pattern block variant in the owned conversion budget before global blocks are moved.
 #[test]
 fn unicode_names_preserve_empty_lossy_and_terminator_policy() {
     let names: &[&[u16]] = &[&[], &[0xd800, 65, 0, 0], &[0xd83d, 0xde00], &[65, 0, 66]];

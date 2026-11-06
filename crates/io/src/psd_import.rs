@@ -1748,6 +1748,8 @@ fn legacy_admission(est: &crate::psd_budget::PsdMemoryEstimate, ctl: &photocraft
     crate::admit_psd(&estimate, ctl, &crate::ImportOptions::default()).map(Some)
 }
 
+/// Converts a PSD using supplied global blocks and optional decoded merged pixels after memory admission.
+/// Returns document, warnings, damage state, and any fatal error; cancellation during conversion returns `None`.
 fn psd_to_document_global(
     file: &PsdFile,
     ctl: &photocraft_raster::Interrupt,

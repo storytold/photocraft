@@ -20,6 +20,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
+/// Recognizes existing files supported by the document importers or readable raster codecs.
 pub(crate) fn is_input(p: &Path) -> bool {
     p.is_file() && p.file_name().is_some_and(|name| photocraft_engine::file_cmds::openable_name(&name.to_string_lossy()))
 }

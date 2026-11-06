@@ -100,6 +100,7 @@ enum Slot {
 }
 
 impl Slot {
+    /// Borrow the rendered thumbnail, if this slot completed successfully.
     fn ready(&self) -> Option<&Thumb> {
         match self {
             Slot::Ready(t) => Some(t),
@@ -107,6 +108,7 @@ impl Slot {
         }
     }
 
+    /// Whether this thumbnail still needs a render attempt.
     fn is_pending(&self) -> bool {
         matches!(self, Slot::Pending)
     }

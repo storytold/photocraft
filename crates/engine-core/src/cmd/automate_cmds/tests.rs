@@ -621,6 +621,7 @@ fn statistics_makes_a_stack_mode_smart_object() {
     assert!(s.execute("file.scripts.statistics", json!({"mode": "average", "input": dir})).is_err());
 }
 
+/// Statistics embeds one top-level layer per input and preserves pixels with or without alignment.
 #[test]
 fn contact_sheet_places_thumbnails_with_captions() {
     let dir = tmp("contact");
