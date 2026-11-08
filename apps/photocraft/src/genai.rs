@@ -239,14 +239,18 @@ impl GenerativeAi for CraftAi {
         let images = Request::new(self.role.capability.clone())
             .with_input(InputRole::Source, Payload::inline("image/png", request.source_png).map_err(failure)?)
             .with_input(InputRole::Mask, Payload::inline("image/png", request.mask_png).map_err(failure)?);
-        let mut req = images.clone().with_input(InputRole::Prompt, Payload::text(request.prompt));
+        // After the source, mask and prompt, in the order added: the shared layer numbers them
+        // from there, and a route that takes none refuses the plan here, before consent.
+        let references = request.references.into_iter().map(|png| Payload::inline("image/png", png).map_err(failure)).collect::<Result<Vec<_>, _>>()?;
+        let with_prompt = |prompt: Payload| references.iter().cloned().fold(images.clone().with_input(InputRole::Prompt, prompt), |r, png| r.with_input(InputRole::Reference, png));
+        let mut req = with_prompt(Payload::text(request.prompt));
         let mut plan = self.client.plan(&self.role, req.clone()).map_err(failure)?;
         // A blank fill removes what is there. The engine says so as an instruction, which FLUX
         // Fill doesn't follow: it paints what the prompt describes, so it is given a description.
         if request.blank
             && let Some(described) = photocraft_engine::genai::blank_description(plan.model().as_str())
         {
-            req = images.with_input(InputRole::Prompt, Payload::text(described));
+            req = with_prompt(Payload::text(described));
             plan = self.client.plan(&self.role, req.clone()).map_err(failure)?;
         }
         // OpenAI picks its own quality unless told, and fills came back soft; other adapters
@@ -268,6 +272,7 @@ impl GenerativeAi for CraftAi {
                         InputRole::Source => SentInput::Source,
                         InputRole::Mask => SentInput::Mask,
                         InputRole::Prompt => SentInput::Prompt,
+                        InputRole::Reference => SentInput::Reference,
                         _ => SentInput::Other,
                     },
                     kind: match i.kind {

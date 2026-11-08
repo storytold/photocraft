@@ -138,6 +138,7 @@ pub(super) fn item_text(input: SentInput, sizes: &[u64]) -> String {
     let what = match input {
         SentInput::Source => tl!("The picture around the selection"),
         SentInput::Mask => tl!("The selection's shape"),
+        SentInput::Reference => tl!("A reference picture"),
         SentInput::Prompt => return tl!("Your prompt").to_owned(),
         SentInput::Other => tl!("Other data"),
     };
