@@ -19,3 +19,22 @@ fn skipped_colour_matching_and_another_framing_are_said() {
     assert_eq!(skipped_note(Some(&json!([{"colour": {"state": "matched"}}]))), None);
     assert_eq!(skipped_note(None), None);
 }
+
+/// A disclosure of the source, mask and prompt plus `references` reference pictures.
+fn disclosure_with(references: usize) -> Disclosure {
+    let item = |input, kind, bytes| SentItem { input, kind, bytes: Some(bytes) };
+    let mut items = vec![item(SentInput::Source, SentKind::Image, 100), item(SentInput::Mask, SentKind::Image, 50), item(SentInput::Prompt, SentKind::Text, 5)];
+    items.extend((0..references).map(|k| item(SentInput::Reference, SentKind::Image, 1000 + k as u64)));
+    Disclosure { destination: "https://fake.example".into(), connection: "Fake".into(), model: "Fake 1".into(), local: false, items }
+}
+
+#[test]
+fn one_consent_prompt_lists_every_reference_any_waiting_fill_sends() {
+    // The first fill sends none, the second two: the prompt still lists both of the second's.
+    let asked = super::super::consent::asked(vec![1, 2], &[disclosure_with(0), disclosure_with(2)]).unwrap();
+    let inputs: Vec<SentInput> = asked.items.iter().map(|(input, _)| *input).collect();
+    assert_eq!(inputs, [SentInput::Source, SentInput::Mask, SentInput::Prompt, SentInput::Reference, SentInput::Reference]);
+    assert_eq!(asked.items[3].1, [1000], "only the fill that sends it has a size");
+    assert_eq!(asked.items[0].1, [100, 100]);
+    assert_eq!(super::super::consent::item_text(SentInput::Reference, &[1000]), "A reference picture · 1 KB");
+}

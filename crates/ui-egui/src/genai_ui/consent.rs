@@ -33,7 +33,7 @@ pub struct Asked {
     connection: String,
     model: String,
     /// Each kind of data sent, with every waiting fill's size of it.
-    items: Vec<(SentInput, Vec<u64>)>,
+    pub(super) items: Vec<(SentInput, Vec<u64>)>,
 }
 
 /// The open prompt's [`Asked`], read by its rows each pass, and the prompt's dialog id.
@@ -58,10 +58,13 @@ fn waiting(app: &PhotocraftApp) -> Option<(Vec<u64>, Vec<Disclosure>)> {
     Some((ids, disclosures))
 }
 
-/// What the prompt lists for `ids` waiting with `disclosures`.
-fn asked(ids: Vec<u64>, disclosures: &[Disclosure]) -> Option<Asked> {
+/// What the prompt lists for `ids` waiting with `disclosures`: each kind of data sent, with every
+/// waiting fill's size of it. Fills can send different numbers of reference pictures, so the list
+/// follows the fill that sends the most: nothing any of them sends is left off.
+pub(super) fn asked(ids: Vec<u64>, disclosures: &[Disclosure]) -> Option<Asked> {
     let first = disclosures.first()?;
-    let items = first
+    let most = disclosures.iter().max_by_key(|d| d.items.len())?;
+    let items = most
         .items
         .iter()
         .enumerate()
