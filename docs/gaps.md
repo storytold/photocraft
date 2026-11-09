@@ -509,6 +509,7 @@ what an agent can't finish alone.
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-11 | minor | G10: generic EPS and AI read and serve as smart-object contents, rasterized through the PDF reader (#11631); no estimate changed |
+| 2026-11-09 | minor | G1: baseline JPEGs up to 65,535 px a side open (was 2^30 px), a band of rows at a time into the layer; the #12473 map (48,000 × 34,200 px) opens in 3.5 s at a 7.9 GB peak; no estimate changed |
 | 2026-11-08 | minor | G9: Units & Rulers › Column Size takes effect as the Columns width unit of Image Size and Canvas Size (#6214); preferences that do nothing 10 → 8 of 199 |
 | 2026-10-27 | minor | G5: Warp mode edits Photoshop's Cylinder warp (#4112): the Warp menu lists it after the presets, five handles set its silhouettes, edges, ellipse depths and wrap as in the reference (Bend, H and V stay greyed), and a smart object's stored cylinder opens in Warp mode as a cylinder and commits back as one; no estimate changed |
 | 2026-11-07 | minor | G14: Hasselblad 3FR/FFF, the X2D II 100C's uncompressed CFA, decodes; compressed 3FR still opens as the embedded preview |
