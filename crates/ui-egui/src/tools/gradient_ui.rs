@@ -229,11 +229,20 @@ pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, 
     let mut shown = (*doc).clone();
     if cmd == cmds::CREATE {
         let mut l = cmds::new_layer(&app.session, &doc, &p).ok()?;
-        l.id = PREVIEW_LAYER;
         // Where the committed layer will go (above the topmost of several selected layers,
-        // #17516), so the preview doesn't jump on release.
-        let anchor = app.session.active().and_then(|st| cmds::create_anchor(st).or(st.active_layer));
-        photocraft_engine::layer_place::insert_new(&mut shown, anchor, l, photocraft_engine::layer_place::Place::AutoEditable);
+        // #17516; an empty active layer is converted in place, #12015), so the preview doesn't
+        // jump on release.
+        let top = app.session.active().and_then(cmds::create_anchor);
+        let active = app.session.active().and_then(|st| st.active_layer);
+        let convert = cmds::convert_target(&shown, active).filter(|old| top.is_none_or(|t| t == *old));
+        if let Some(old) = convert {
+            let id = cmds::convert_in_place(&mut shown, old, l).ok()?;
+            let at = shown.layer_mut(id)?;
+            at.id = PREVIEW_LAYER;
+        } else {
+            l.id = PREVIEW_LAYER;
+            photocraft_engine::layer_place::insert_new(&mut shown, top.or(active), l, photocraft_engine::layer_place::Place::AutoEditable);
+        }
     } else {
         let l = doc.layer(layer)?;
         let f = edited_fill(app, l, doc.bounds(), cmd, &p)?;
