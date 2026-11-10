@@ -463,7 +463,6 @@ pub fn reads_the_pixels(id: &str) -> bool {
     matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged")
 }
 
-
 /// `None` for other commands or when not transforming.
 pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json::Value, String>> {
     let warping = app.ui.transform.as_ref()?.session.warp().is_some();
