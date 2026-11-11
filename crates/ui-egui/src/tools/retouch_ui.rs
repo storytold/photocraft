@@ -1082,3 +1082,7 @@ mod spot_healing_alt_click_tests;
 #[cfg(test)]
 #[path = "history_brush_mask_channel_alert_tests.rs"]
 mod history_brush_mask_channel_alert_tests;
+
+#[cfg(test)]
+#[path = "art_history_hold_tests.rs"]
+mod art_history_hold_tests;
