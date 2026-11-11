@@ -1028,8 +1028,7 @@ impl DabGenerator {
         }
         Self {
             smoother: Smoother::new(&brush.smoothing, zoom),
-            curve: (brush.smoothing.enabled && brush.smoothing.amount > 0.0)
-                .then(|| CornerCurve::new(interval.map(|iv| iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64))),
+            curve: brush.smoothing.enabled.then(|| CornerCurve::new(interval.map(|iv| iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64))),
             walker,
             dual_walker: dual_on.then(|| PathWalker::new(None)),
             builder: DabBuilder::new(&brush),

@@ -1339,7 +1339,8 @@ fn tail_preview_shows_the_stroke_as_finishing_it_would() {
     render_stroke(&mut done, &b, &pts, None, false, 1.0);
     assert!((0..60).all(|y| (0..120).all(|x| live.rgba(x, y) == done.rgba(x, y))));
     // Without smoothing (and past the first dab) finishing adds nothing.
-    let mut r = StrokeRenderer::new(&brush(), Some(fmt), 1.0);
+    let unsmoothed = BrushSettings { smoothing: Smoothing { enabled: false, ..Default::default() }, ..brush() };
+    let mut r = StrokeRenderer::new(&unsmoothed, Some(fmt), 1.0);
     r.push(&pts);
     assert!(r.tail_preview().is_none());
 }
@@ -2135,13 +2136,28 @@ fn smoothing_rounds_the_corners_of_a_fast_stroke() {
         smoothing: Smoothing { enabled, amount, catch_up_on_end, ..Default::default() },
         ..brush()
     };
-    let polygon = sharpest_turn(&dabs_of(&b(false, 0.1, true), &fast_circle()));
+    let polygon = sharpest_turn(&dabs_of(&b(false, 0.0, true), &fast_circle()));
     assert!(polygon > 25.0, "smoothing off keeps the corners ({polygon:.1}°)");
-    for amount in [0.05, 0.2, 0.5] {
+    for amount in [0.0, 0.05, 0.2, 0.5] {
         // Without the end catch-up, which jumps straight to the last pointer position.
         let d = dabs_of(&b(true, amount, false), &fast_circle());
-        let drawn: f64 = d.windows(2).map(|w| (w[1].center.x - w[0].center.x).hypot(w[1].center.y - w[0].center.y)).sum();
-        assert!(drawn > 200.0, "Smoothing {amount}: only {drawn:.0} px of the ~497 px circle drawn");
+        // Net angle about the circle centre (100, 100), unwrapped per step.
+        let swept: f64 = d
+            .windows(2)
+            .map(|w| {
+                let at = |c: &Dab| (c.center.y - 100.0).atan2(c.center.x - 100.0);
+                let step = at(&w[1]) - at(&w[0]);
+                if step > std::f64::consts::PI {
+                    step - std::f64::consts::TAU
+                } else if step < -std::f64::consts::PI {
+                    step + std::f64::consts::TAU
+                } else {
+                    step
+                }
+            })
+            .sum::<f64>()
+            .abs();
+        assert!(swept > std::f64::consts::PI, "Smoothing {amount}: the stroke sweeps only {:.0}° of the circle", swept.to_degrees());
         let turn = sharpest_turn(&d);
         assert!(turn < 6.0, "Smoothing {amount}: the sharpest turn between dabs is {turn:.1}°");
         // With it, the stroke still ends at the last pointer position.
@@ -2201,6 +2217,24 @@ fn rounded_corners_do_not_replay_a_long_build_up_pause() {
 }
 
 #[test]
+fn build_up_accumulates_on_a_smoothed_hold() {
+    let b = |build_up| BrushSettings {
+        build_up,
+        build_up_rate: 20.0,
+        flow: 0.05,
+        size: 20.0,
+        hardness: 1.0,
+        smoothing: Smoothing { enabled: true, amount: 0.05, catch_up: true, ..Default::default() },
+        ..brush()
+    };
+    let mut a = StrokePoint::new(50.0, 50.0, 1.0);
+    a.time = 0.0;
+    let z = StrokePoint { time: 2000.0, ..a };
+    let (on, off) = (dabs_of(&b(true), &[a, z]).len(), dabs_of(&b(false), &[a, z]).len());
+    assert!(on > off, "smoothed hold: build-up on {on} dabs, off {off}");
+}
+
+#[test]
 fn rounded_corners_survive_hostile_points() {
     let b = BrushSettings { size: 10.0, spacing: 0.1, smoothing: Smoothing { amount: 0.5, ..Default::default() }, ..brush() };
     let pts = [
@@ -2252,7 +2286,7 @@ fn rounded_corners_bend_only_one_way_round_a_touchpad_circle() {
         (212.3, 536.6, 1301.7),
     ];
     let pts: Vec<StrokePoint> = recorded.iter().map(|&(time, x, y)| StrokePoint { time, ..StrokePoint::new(x, y, 1.0) }).collect();
-    for amount in [0.05, 0.1, 0.5] {
+    for amount in [0.0, 0.05, 0.1, 0.5] {
         let b = BrushSettings { size: 10.0, spacing: 0.1, smoothing: Smoothing { amount, catch_up_on_end: false, ..Default::default() }, ..brush() };
         let d = dabs_of(&b, &pts);
         let steps: Vec<(f64, f64)> =
