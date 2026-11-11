@@ -1046,3 +1046,7 @@ mod remove_subtract_mode_tests;
 #[cfg(test)]
 #[path = "../spot_healing_alt_click_tests.rs"]
 mod spot_healing_alt_click_tests;
+
+#[cfg(test)]
+#[path = "art_history_hold_tests.rs"]
+mod art_history_hold_tests;
