@@ -1062,3 +1062,7 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
         PathRef::TypePath(_) | PathRef::Pen => return,
     };
 }
+
+#[cfg(test)]
+#[path = "../path_selection_shift_constrain_tests.rs"]
+mod path_selection_shift_constrain_tests;
