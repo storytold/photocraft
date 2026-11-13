@@ -182,6 +182,7 @@ pub(crate) mod params {
             ..ParamFamily::new(|key| key == crate::view_cmds::dialogs::DATA_SETS, crate::view_cmds::dialogs::data_sets_run)
         },
         ParamFamily {
+            check: Some(conditional_mode_change_dialog::check),
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == conditional_mode_change_dialog::COMMAND, conditional_mode_change_dialog::run)
         },
