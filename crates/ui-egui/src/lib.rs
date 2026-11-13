@@ -1147,6 +1147,9 @@ mod home_screen_way_back_tests;
 #[cfg(test)]
 mod lasso_click_tests;
 #[cfg(test)]
+#[path = "tools/quick_selection_reset_tests.rs"]
+mod quick_selection_reset_tests;
+#[cfg(test)]
 mod reset_tip_tests;
 #[cfg(test)]
 mod rotate_steps_tests;
