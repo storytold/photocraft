@@ -32,8 +32,8 @@ pub struct Asked {
     destination: String,
     connection: String,
     model: String,
-    /// Each kind of data sent, with every waiting fill's size of it.
-    pub(super) items: Vec<(SentInput, Vec<u64>)>,
+    /// Each kind of data sent, with every waiting fill's size of it (`None`: that fill doesn't send it).
+    pub(super) items: Vec<(SentInput, Vec<Option<u64>>)>,
 }
 
 /// The open prompt's [`Asked`], read by its rows each pass, and the prompt's dialog id.
@@ -69,7 +69,7 @@ pub(super) fn asked(ids: Vec<u64>, disclosures: &[Disclosure]) -> Option<Asked> 
         .iter()
         .enumerate()
         .map(|(i, item)| {
-            let sizes = disclosures.iter().filter_map(|d| d.items.get(i).filter(|x| x.input == item.input).and_then(|x| x.bytes)).collect();
+            let sizes = disclosures.iter().map(|d| d.items.get(i).filter(|x| x.input == item.input).and_then(|x| x.bytes)).collect();
             (item.input, sizes)
         })
         .collect();
@@ -136,8 +136,9 @@ fn size(bytes: u64) -> String {
     if b >= K * K { format!("{:.1} MB", b / (K * K)) } else { format!("{:.0} KB", (b / K).ceil().max(1.0)) }
 }
 
-/// What a disclosed item is, in words, with its size in each fill that waits (in order).
-pub(super) fn item_text(input: SentInput, sizes: &[u64]) -> String {
+/// What a disclosed item is, in words, with its size in each fill that waits (in order). A fill
+/// that does not send it shows a dash in its place, so each size stays lined up with its fill.
+pub(super) fn item_text(input: SentInput, sizes: &[Option<u64>]) -> String {
     let what = match input {
         SentInput::Source => tl!("The picture around the selection"),
         SentInput::Mask => tl!("The selection's shape"),
@@ -148,7 +149,7 @@ pub(super) fn item_text(input: SentInput, sizes: &[u64]) -> String {
     if sizes.is_empty() {
         return what.to_owned();
     }
-    format!("{what} · {}", sizes.iter().map(|b| size(*b)).collect::<Vec<_>>().join(", "))
+    format!("{what} · {}", sizes.iter().map(|b| b.map_or_else(|| "–".to_owned(), size)).collect::<Vec<_>>().join(", "))
 }
 
 /// A consent term as the prompt offers it.

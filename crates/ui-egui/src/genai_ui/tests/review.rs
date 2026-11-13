@@ -34,7 +34,9 @@ fn one_consent_prompt_lists_every_reference_any_waiting_fill_sends() {
     let asked = super::super::consent::asked(vec![1, 2], &[disclosure_with(0), disclosure_with(2)]).unwrap();
     let inputs: Vec<SentInput> = asked.items.iter().map(|(input, _)| *input).collect();
     assert_eq!(inputs, [SentInput::Source, SentInput::Mask, SentInput::Prompt, SentInput::Reference, SentInput::Reference]);
-    assert_eq!(asked.items[3].1, [1000], "only the fill that sends it has a size");
-    assert_eq!(asked.items[0].1, [100, 100]);
-    assert_eq!(super::super::consent::item_text(SentInput::Reference, &[1000]), "A reference picture · 1 KB");
+    assert_eq!(asked.items[3].1, [None, Some(1000)], "only the fill that sends it has a size");
+    assert_eq!(asked.items[0].1, [Some(100), Some(100)]);
+    assert_eq!(super::super::consent::item_text(SentInput::Reference, &[Some(1000)]), "A reference picture · 1 KB");
+    // A fill that sends no reference keeps its place, so the size stays with the fill that sends it.
+    assert_eq!(super::super::consent::item_text(SentInput::Reference, &asked.items[3].1), "A reference picture · –, 1 KB");
 }
