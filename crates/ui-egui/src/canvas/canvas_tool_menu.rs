@@ -2176,3 +2176,6 @@ mod line_menu_tests;
 
 #[cfg(test)]
 mod document_switch_tests;
+
+#[cfg(test)]
+mod ellipse_menu_tests;
