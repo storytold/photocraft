@@ -2482,3 +2482,6 @@ mod document_switch_tests;
 #[cfg(test)]
 #[path = "eyedropper_copy_hex_32bit_tests.rs"]
 mod eyedropper_copy_hex_32bit_tests;
+
+#[cfg(test)]
+mod ellipse_menu_tests;
