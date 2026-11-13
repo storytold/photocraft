@@ -378,8 +378,8 @@ fn reset_asks_first_and_yes_restores_the_defaults_with_no_folder() {
         h.run_steps(3);
         let shown = ["input", "columns", "units"].map(|key| field(&h, id, key));
         if yes {
-            assert_eq!(shown, [json!(""), json!(5), json!("inches")], "Yes restores the defaults");
-            assert_eq!(field(&h, id, "width"), json!(8.0), "the size is not converted");
+            assert_eq!(shown, [json!(""), json!(5), json!("cm")], "Yes restores the defaults");
+            assert_eq!(field(&h, id, "width"), json!(20.32), "the size is not converted");
         } else {
             assert_eq!(shown, [json!("/tmp/sheets"), json!(3), json!("pixels")], "No changes nothing");
         }
