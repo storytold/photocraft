@@ -169,3 +169,7 @@ pub(crate) fn choose(app: &mut PhotocraftApp, id: DialogId) {
 #[cfg(test)]
 #[path = "lens_batch_profile_tests.rs"]
 mod lens_batch_profile_tests;
+
+#[cfg(test)]
+#[path = "lens_batch_source_tests.rs"]
+mod lens_batch_source_tests;
