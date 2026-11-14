@@ -311,3 +311,7 @@ mod spell_order_ui_tests;
 #[cfg(test)]
 #[path = "../type_spell_keys_tests.rs"]
 mod spell_keys_tests;
+
+#[cfg(test)]
+#[path = "../type_spell_sticky_tests.rs"]
+mod spell_sticky_tests;
