@@ -72,7 +72,9 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
     crate::dialogs::params::open_param(app, id, fields, fixed, move |fields: &mut DialogFields| {
         derive(&key, fields);
         // Data Sets export starts without a destination, so Enter must not write into the working directory.
-        let ready = key != DATA_SETS || fields.text("dir").is_some_and(|dir| !dir.trim().is_empty());
+        // Lens Correction greys OK while it has nothing to correct (#13986).
+        let ready = (key != DATA_SETS || fields.text("dir").is_some_and(|dir| !dir.trim().is_empty()))
+            && (key != crate::dialogs::lens_batch_ui::COMMAND || crate::dialogs::lens_batch_ui::missing(fields).is_none());
         let dialog = ParamDialog::command(key.clone(), title.clone(), params.clone()).ok_enabled(ready).values(Bind::bound(fields));
         if image_processor {
             image_processor_ui::settings_footer(dialog)
