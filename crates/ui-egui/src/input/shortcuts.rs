@@ -8,6 +8,10 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
+#[cfg(test)]
+#[path = "shortcut_modifier_order_tests.rs"]
+mod shortcut_modifier_order_tests;
+
 /// Parse `Cmd+Shift+N` style strings. `Cmd` maps to ⌘ on macOS and Ctrl elsewhere.
 pub fn parse(s: &str) -> Option<KeyboardShortcut> {
     Chord::parse(s).ok().map(|c| c.to_egui_shortcut())
@@ -18,7 +22,23 @@ pub fn parse(s: &str) -> Option<KeyboardShortcut> {
 /// `pretty("Enter")` is `↩`/`Enter`.
 pub fn pretty(s: &str) -> String {
     match Chord::parse(s) {
-        Ok(chord) => chord.display(Platform::current()),
+        Ok(chord) => {
+            let display = chord.display(Platform::current());
+            if cfg!(target_os = "macos") {
+                return display;
+            }
+            let mut parts = display.split('+').collect::<Vec<_>>();
+            if parts.len() > 1 {
+                let modifier_count = parts.len() - 1;
+                parts[..modifier_count].sort_by_key(|part| match *part {
+                    "Alt" => 0,
+                    "Shift" => 1,
+                    "Ctrl" => 2,
+                    _ => 3,
+                });
+            }
+            parts.join("+")
+        }
         Err(_) => lone_key(s),
     }
 }
@@ -26,7 +46,18 @@ pub fn pretty(s: &str) -> String {
 /// A key text that is no chord (`Alt`, `Enter` as the options bar writes them), in the platform's symbols.
 fn lone_key(s: &str) -> String {
     let mac = cfg!(target_os = "macos");
-    s.split('+')
+    let mut parts = s.split('+').collect::<Vec<_>>();
+    if !mac && parts.len() > 1 {
+        let modifier_count = parts.len() - 1;
+        parts[..modifier_count].sort_by_key(|part| match *part {
+            "Alt" => 0,
+            "Shift" => 1,
+            "Cmd" | "Ctrl" => 2,
+            _ => 3,
+        });
+    }
+    parts
+        .into_iter()
         .map(|p| match (p, mac) {
             ("Cmd", true) => "⌘".to_string(),
             ("Cmd", false) => "Ctrl".to_string(),
