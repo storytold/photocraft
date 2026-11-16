@@ -465,21 +465,47 @@ fn split_csv(line: &str, delim: u8) -> Vec<String> {
 }
 
 /// Apply each data set to a copy of the document and export it, as a layered PSD by default.
-/// Returns the files and encoder warnings, with optional skip/stop results for missing images.
+/// Returns the files and encoder warnings, with optional skip/stop results for missing images. From
+/// the desktop app ([`Session::start`]) the files are made and written on a worker, with progress
+/// ("Exporting Data Set 2 of 40: Spring") and Cancel between data sets (#13768); the files written
+/// before a cancel stay, and none is left half written (each is written whole, then moved into
+/// place). Each one is a whole-document export, seconds each on a large one, and the window froze
+/// for all of them.
 fn export_as_files(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = p.get("dir").and_then(Value::as_str).ok_or_else(|| bad("file.export.dataSetsAsFiles", "need `dir`"))?.to_string();
-    // The directory appears only once the batch has been planned, as it always did, so a batch
-    // rejected for colliding names still leaves no directory behind.
-    let mut made_dir = false;
-    let report = export_data_sets_report_with(s, p, |name, bytes| {
-        if !made_dir {
-            std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("mkdir `{dir}`: {e}")))?;
-            made_dir = true;
-        }
-        crate::file_cmds::write_file(&format!("{dir}/{name}"), bytes)
-    })?;
-    let files: Vec<String> = report.files.iter().map(|name| format!("{dir}/{name}")).collect();
-    Ok(report.json(files))
+    // Planned here, before the job starts: a batch with colliding names or a refused image path
+    // fails at once and writes nothing.
+    let export = DataSetExport::plan(s, p)?;
+    let label = "Export Data Sets as Files";
+    crate::jobs::run(
+        s,
+        label,
+        false,
+        move |ctx| {
+            ctx.progress(0.0, label);
+            let n = export.len();
+            // The directory appears only once the batch has been planned, as it always did, so a
+            // batch rejected for colliding names still leaves no directory behind.
+            let mut made_dir = false;
+            let report = export.run(
+                |i, name| {
+                    ctx.check()?;
+                    ctx.progress(i as f32 / n.max(1) as f32, &format!("Exporting Data Set {} of {n}: {name}", i + 1));
+                    Ok(())
+                },
+                |name, bytes| {
+                    if !made_dir {
+                        std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("mkdir `{dir}`: {e}")))?;
+                        made_dir = true;
+                    }
+                    crate::file_cmds::write_file(&format!("{dir}/{name}"), bytes)
+                },
+            )?;
+            let files: Vec<String> = report.files.iter().map(|name| format!("{dir}/{name}")).collect();
+            Ok(report.json(files))
+        },
+        |_, v| Ok(v),
+    )
 }
 
 /// What a data-set export with a `missingImage` mode does when a set's Pixel Replacement image
@@ -544,143 +570,183 @@ pub fn export_data_sets_with(s: &Session, p: &Value, write: impl FnMut(&str, &[u
 /// [`export_data_sets_with`] that also says which sets a missing replacement image left out or
 /// stopped at (`missingImage`, #13767). `start` resumes a batch at that 0-based position: the
 /// sets before it are not written, and `{index}` keeps counting from the first set.
-pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<DataSetsExportReport> {
-    let missing = match p.get("missingImage") {
-        None | Some(Value::Null) => MissingImage::Error,
-        Some(v) => match v.as_str() {
-            Some("error") => MissingImage::Error,
-            Some("skip") => MissingImage::Skip,
-            Some("stop") => MissingImage::Stop,
-            _ => return Err(bad("file.export.dataSetsAsFiles", "`missingImage` must be \"error\", \"skip\" or \"stop\"")),
-        },
-    };
-    let start = match p.get("start") {
-        None | Some(Value::Null) => 0,
-        Some(v) => {
-            v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("file.export.dataSetsAsFiles", "`start` must be a whole number from 0"))?
-        }
-    };
+pub fn export_data_sets_report_with(s: &Session, p: &Value, write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<DataSetsExportReport> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let original = st.doc.clone();
-    let vars = original.variables.clone();
-    let wanted: Option<Vec<String>> = p.get("dataSets").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
-    let sets: Vec<DataSet> = vars.data_sets.iter().filter(|d| wanted.as_ref().is_none_or(|w| w.contains(&d.name))).cloned().collect();
-    if sets.is_empty() {
-        return Err(bad("file.export.dataSetsAsFiles", "no data sets to export"));
-    }
-    if start >= sets.len() {
-        return Err(bad("file.export.dataSetsAsFiles", format!("`start` {start} is past the last of {} data sets", sets.len())));
-    }
-    // Judge every image path before anything is written, as Apply Data Set does.
-    for set in &sets {
-        authorize_pixel_paths(s, set)?;
-    }
-    // The dialog writes only PSD (#13754); the command's `format` keeps every other format for
-    // agents and scripts. Omitted or null means a layered PSD. Checked after the image paths so a
-    // refused path keeps its error. A value that is not a string is an error, never silently
-    // ignored. The format becomes each file's extension, so it is a bare name (`png`, `.jpg`), as
-    // in Export Layers to Files: a separator or `..` in it would place files outside `dir`.
-    let format: String = match p.get("format") {
-        None | Some(Value::Null) => "psd".into(),
-        Some(Value::String(f)) => crate::file_cmds::bare_format(f)
-            .ok_or_else(|| bad("file.export.dataSetsAsFiles", format!("`format` is a format name such as `psd` or `png`, not `{f}`")))?,
-        Some(other) => return Err(bad("file.export.dataSetsAsFiles", format!("`format` is a format name, not {other}"))),
-    };
-    let is_psd = format == "psd";
-    // A PSD's extension is `.psd` (default) or `.PSD`: only the case changes (#13754). Another
-    // format names its files after the format; `extension` is PSD-only.
-    let extension = match p.get("extension") {
-        None | Some(Value::Null) => format.as_str(),
-        Some(other) if !is_psd => {
-            return Err(bad("file.export.dataSetsAsFiles", format!("`extension` applies to PSD only, not to format `{format}` (got {other})")));
-        }
-        Some(Value::String(e)) if matches!(e.as_str(), ".psd" | "psd") => "psd",
-        Some(Value::String(e)) if matches!(e.as_str(), ".PSD" | "PSD") => "PSD",
-        Some(other) => return Err(bad("file.export.dataSetsAsFiles", format!("`extension` is `.psd` or `.PSD`, not {other}"))),
-    };
-    // Every format is written through the shared save path as Save As writes it: the document's
-    // own encoding (a JPEG at its quality, a WebP lossy or lossless as it was opened), with the
-    // File Handling preferences that apply to PSD/PSB (image previews, Maximize Compatibility)
-    // and .pcraft (full-size composite). Ask When Saving has no dialog here, so it saves them,
-    // as Save As does. The command takes no other save params.
-    let file_handling = &s.prefs().file_handling;
-    let save = crate::file_cmds::SaveOpts {
-        image_previews: file_handling.image_previews != crate::prefs::Ask::Never,
-        psd_maximize_compatibility: file_handling.maximize_psd_compatibility != crate::prefs::Ask::Never,
-        pcraft_full_composite: file_handling.pcraft_full_composite,
-        ..Default::default()
-    };
+    let export = DataSetExport::plan(s, p)?;
     // Callers outside `Session::execute` (headless workspace exports) carry the session's gate
     // and the document's path into `encode` and `apply_to_doc`: a PSD embeds no file a linked
     // smart object names, and stored relative paths resolve as they do through the command.
     let _authorization = crate::jobs::render_authorization_scope(s.authorize);
     let _document = crate::doc_path::scope(st.path.as_deref().map(std::path::Path::new));
-    // Filename template: `{name}` (sanitised data-set name), `{index}` (1-based). Default `{name}`.
-    let template = p.get("naming").and_then(Value::as_str).unwrap_or("{name}");
-    // A document name is not a path: a separator in it, or a stem of `.` / `..` before a `/` in
-    // the template, must not leave `dir`.
-    let doc_stem: String = original
-        .name
-        .rsplit_once('.')
-        .map_or(original.name.as_str(), |(a, _)| a)
-        .chars()
-        .map(|c| if c.is_control() || "/\\<>:\"|?*".contains(c) { '_' } else { c })
-        .collect();
-    let doc_stem = if matches!(doc_stem.as_str(), "" | "." | "..") { "_".to_string() } else { doc_stem };
-    // Plan the whole batch before writing: sanitised names or a constant template may collide.
-    // Match the case-insensitive comparison used by the other batch exporters.
-    let mut claimed = std::collections::HashMap::new();
-    let mut names = Vec::new();
-    for (n, set) in sets.iter().enumerate() {
-        let safe: String = set.name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-        let stem = template.replace("{name}", &safe).replace("{index}", &format!("{:03}", n + 1)).replace("{document}", &doc_stem);
-        // Each folder the template makes is checked too: `{document}/{name}` of `nul.psd` would
-        // otherwise write into the `nul` device.
-        let name: String = format!("{stem}.{extension}")
-            .split_inclusive(['/', '\\'])
-            .map(|part| {
-                let sep = ["/", "\\"].into_iter().find(|s| part.ends_with(s)).unwrap_or("");
-                crate::file_cmds::portable_device_name(part.strip_suffix(sep).unwrap_or(part).to_string()) + sep
-            })
-            .collect();
-        if let Some(first) = claimed.insert(name.to_lowercase(), &set.name) {
-            return Err(bad(
-                "file.export.dataSetsAsFiles",
-                format!("data sets `{first}` and `{}` resolve to the same output `{name}`; include {{index}} in `naming` to use distinct filenames", set.name),
-            ));
-        }
-        names.push(name);
-    }
-    let prefix = format!("{format}: ");
-    let mut report = DataSetsExportReport::default();
-    for (n, (set, name)) in sets.iter().zip(&names).enumerate().skip(start) {
-        let mut doc = (*original).clone();
-        match apply_to_doc(&mut doc, &vars, set) {
-            Ok(()) => {}
-            // Only a replacement file that does not exist: one that can't be read or decoded is
-            // still an error in every mode.
-            Err(EngineError::Other(m)) if missing != MissingImage::Error && m.starts_with(DATA_SET_FILE_MISSING) => {
-                if missing == MissingImage::Skip {
-                    report.skipped.push(set.name.clone());
-                    continue;
-                }
-                report.stopped = Some(StoppedDataSet { name: set.name.clone(), index: n, remaining: sets.len() - n - 1, error: m });
-                break;
+    export.run(|_, _| Ok(()), write)
+}
+
+/// A planned `file.export.dataSetsAsFiles`: the data sets to export from a snapshot of the
+/// document, each with its file name, checked and named before anything is written. Runs on any
+/// thread ([`DataSetExport::run`]).
+struct DataSetExport {
+    original: Arc<Document>,
+    vars: Variables,
+    sets: Vec<DataSet>,
+    names: Vec<String>,
+    format: String,
+    save: crate::file_cmds::SaveOpts,
+    missing: MissingImage,
+    /// The 0-based position the batch resumes at (`start`).
+    start: usize,
+}
+
+impl DataSetExport {
+    fn plan(s: &Session, p: &Value) -> Result<Self> {
+        let missing = match p.get("missingImage") {
+            None | Some(Value::Null) => MissingImage::Error,
+            Some(v) => match v.as_str() {
+                Some("error") => MissingImage::Error,
+                Some("skip") => MissingImage::Skip,
+                Some("stop") => MissingImage::Stop,
+                _ => return Err(bad("file.export.dataSetsAsFiles", "`missingImage` must be \"error\", \"skip\" or \"stop\"")),
+            },
+        };
+        let start = match p.get("start") {
+            None | Some(Value::Null) => 0,
+            Some(v) => {
+                v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("file.export.dataSetsAsFiles", "`start` must be a whole number from 0"))?
             }
-            Err(e) => return Err(e),
+        };
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        let original = st.doc.clone();
+        let vars = original.variables.clone();
+        let wanted: Option<Vec<String>> =
+            p.get("dataSets").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
+        let sets: Vec<DataSet> = vars.data_sets.iter().filter(|d| wanted.as_ref().is_none_or(|w| w.contains(&d.name))).cloned().collect();
+        if sets.is_empty() {
+            return Err(bad("file.export.dataSetsAsFiles", "no data sets to export"));
         }
-        // The shared encoder: linked-file resolution against the document, the encoder's
-        // warnings and the allocation checkpoint apply as in Save As. `encode` names its format
-        // (`psd: …`); the data set's name replaces it. Other errors (memory) keep their kind.
-        let (bytes, warnings) = crate::file_cmds::encode(&doc, &format, save).map_err(|e| match e {
-            EngineError::Other(m) => EngineError::Other(format!("export `{}`: {}", set.name, m.strip_prefix(prefix.as_str()).unwrap_or(&m))),
-            other => other,
-        })?;
-        write(name, &bytes)?;
-        report.files.push(name.clone());
-        report.warnings.extend(warnings.into_iter().map(|w| format!("{}: {w}", set.name)));
+        if start >= sets.len() {
+            return Err(bad("file.export.dataSetsAsFiles", format!("`start` {start} is past the last of {} data sets", sets.len())));
+        }
+        // Judge every image path before anything is written, as Apply Data Set does.
+        for set in &sets {
+            authorize_pixel_paths(s, set)?;
+        }
+        // The dialog writes only PSD (#13754); the command's `format` keeps every other format for
+        // agents and scripts. Omitted or null means a layered PSD. Checked after the image paths so a
+        // refused path keeps its error. A value that is not a string is an error, never silently
+        // ignored. The format becomes each file's extension, so it is a bare name (`png`, `.jpg`), as
+        // in Export Layers to Files: a separator or `..` in it would place files outside `dir`.
+        let format: String = match p.get("format") {
+            None | Some(Value::Null) => "psd".into(),
+            Some(Value::String(f)) => crate::file_cmds::bare_format(f)
+                .ok_or_else(|| bad("file.export.dataSetsAsFiles", format!("`format` is a format name such as `psd` or `png`, not `{f}`")))?,
+            Some(other) => return Err(bad("file.export.dataSetsAsFiles", format!("`format` is a format name, not {other}"))),
+        };
+        let is_psd = format == "psd";
+        // A PSD's extension is `.psd` (default) or `.PSD`: only the case changes (#13754). Another
+        // format names its files after the format; `extension` is PSD-only.
+        let extension = match p.get("extension") {
+            None | Some(Value::Null) => format.as_str(),
+            Some(other) if !is_psd => {
+                return Err(bad("file.export.dataSetsAsFiles", format!("`extension` applies to PSD only, not to format `{format}` (got {other})")));
+            }
+            Some(Value::String(e)) if matches!(e.as_str(), ".psd" | "psd") => "psd",
+            Some(Value::String(e)) if matches!(e.as_str(), ".PSD" | "PSD") => "PSD",
+            Some(other) => return Err(bad("file.export.dataSetsAsFiles", format!("`extension` is `.psd` or `.PSD`, not {other}"))),
+        };
+        // Every format is written through the shared save path as Save As writes it: the document's
+        // own encoding (a JPEG at its quality, a WebP lossy or lossless as it was opened), with the
+        // File Handling preferences that apply to PSD/PSB (image previews, Maximize Compatibility)
+        // and .pcraft (full-size composite). Ask When Saving has no dialog here, so it saves them,
+        // as Save As does. The command takes no other save params.
+        let file_handling = &s.prefs().file_handling;
+        let save = crate::file_cmds::SaveOpts {
+            image_previews: file_handling.image_previews != crate::prefs::Ask::Never,
+            psd_maximize_compatibility: file_handling.maximize_psd_compatibility != crate::prefs::Ask::Never,
+            pcraft_full_composite: file_handling.pcraft_full_composite,
+            ..Default::default()
+        };
+        // Filename template: `{name}` (sanitised data-set name), `{index}` (1-based). Default `{name}`.
+        let template = p.get("naming").and_then(Value::as_str).unwrap_or("{name}");
+        // A document name is not a path: a separator in it, or a stem of `.` / `..` before a `/` in
+        // the template, must not leave `dir`.
+        let doc_stem: String = original
+            .name
+            .rsplit_once('.')
+            .map_or(original.name.as_str(), |(a, _)| a)
+            .chars()
+            .map(|c| if c.is_control() || "/\\<>:\"|?*".contains(c) { '_' } else { c })
+            .collect();
+        let doc_stem = if matches!(doc_stem.as_str(), "" | "." | "..") { "_".to_string() } else { doc_stem };
+        // Plan the whole batch before writing: sanitised names or a constant template may collide.
+        // Match the case-insensitive comparison used by the other batch exporters.
+        let mut claimed = std::collections::HashMap::new();
+        let mut names = Vec::new();
+        for (n, set) in sets.iter().enumerate() {
+            let safe: String = set.name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+            let stem = template.replace("{name}", &safe).replace("{index}", &format!("{:03}", n + 1)).replace("{document}", &doc_stem);
+            // Each folder the template makes is checked too: `{document}/{name}` of `nul.psd` would
+            // otherwise write into the `nul` device.
+            let name: String = format!("{stem}.{extension}")
+                .split_inclusive(['/', '\\'])
+                .map(|part| {
+                    let sep = ["/", "\\"].into_iter().find(|s| part.ends_with(s)).unwrap_or("");
+                    crate::file_cmds::portable_device_name(part.strip_suffix(sep).unwrap_or(part).to_string()) + sep
+                })
+                .collect();
+            if let Some(first) = claimed.insert(name.to_lowercase(), &set.name) {
+                return Err(bad(
+                    "file.export.dataSetsAsFiles",
+                    format!(
+                        "data sets `{first}` and `{}` resolve to the same output `{name}`; include {{index}} in `naming` to use distinct filenames",
+                        set.name
+                    ),
+                ));
+            }
+            names.push(name);
+        }
+        Ok(Self { original, vars, sets, names, format, save, missing, start })
     }
-    Ok(report)
+
+    /// How many files the export writes at most (the sets from `start` on).
+    fn len(&self) -> usize {
+        self.sets.len() - self.start
+    }
+
+    /// Exports each data set from `start` in turn: `before_each` gets its place in the export and
+    /// its name first (a job checks for a cancel and reports progress there), then `write` its file
+    /// name and bytes.
+    fn run(&self, mut before_each: impl FnMut(usize, &str) -> Result<()>, mut write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<DataSetsExportReport> {
+        let prefix = format!("{}: ", self.format);
+        let mut report = DataSetsExportReport::default();
+        for (n, (set, name)) in self.sets.iter().zip(&self.names).enumerate().skip(self.start) {
+            before_each(n - self.start, &set.name)?;
+            let mut doc = (*self.original).clone();
+            match apply_to_doc(&mut doc, &self.vars, set) {
+                Ok(()) => {}
+                // Only a replacement file that does not exist: one that can't be read or decoded is
+                // still an error in every mode.
+                Err(EngineError::Other(m)) if self.missing != MissingImage::Error && m.starts_with(DATA_SET_FILE_MISSING) => {
+                    if self.missing == MissingImage::Skip {
+                        report.skipped.push(set.name.clone());
+                        continue;
+                    }
+                    report.stopped = Some(StoppedDataSet { name: set.name.clone(), index: n, remaining: self.sets.len() - n - 1, error: m });
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+            // The shared encoder: linked-file resolution against the document, the encoder's
+            // warnings and the allocation checkpoint apply as in Save As. `encode` names its format
+            // (`psd: …`); the data set's name replaces it. Other errors (memory) keep their kind.
+            let (bytes, warnings) = crate::file_cmds::encode(&doc, &self.format, self.save).map_err(|e| match e {
+                EngineError::Other(m) => EngineError::Other(format!("export `{}`: {}", set.name, m.strip_prefix(prefix.as_str()).unwrap_or(&m))),
+                other => other,
+            })?;
+            write(name, &bytes)?;
+            report.files.push(name.clone());
+            report.warnings.extend(warnings.into_iter().map(|w| format!("{}: {w}", set.name)));
+        }
+        Ok(report)
+    }
 }
 
 fn list(s: &mut Session) -> Result<Value> {
