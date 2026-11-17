@@ -1170,3 +1170,6 @@ mod file_info_categories_tests;
 
 #[cfg(test)]
 mod quick_mask_exit_alert_tests;
+
+#[cfg(test)]
+mod pattern_stamp_reset_defaults_tests;
