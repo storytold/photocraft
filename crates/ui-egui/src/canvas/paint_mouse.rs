@@ -261,6 +261,8 @@ const QUICK_SELECTION_TIP: (f32, f32) = (1.0, 0.25);
 /// The Quick Selection tool's size on first use and after Reset Tool (#12929): 30 px. A reset
 /// keeps its hardness, spacing and angle (#12929).
 const QUICK_SELECTION_SIZE: f32 = 30.0;
+/// The Pattern Stamp's tip after Reset Tool (#12868): a 21 px soft round at 25 % spacing.
+const PATTERN_STAMP_TIP: (f32, f32, f32) = (21.0, 0.0, 0.25);
 
 /// Quick Selection's brush the first time it is picked (#12928, #12929): its own tip at 30 px, with
 /// the session's own fields of `current`.
@@ -277,8 +279,9 @@ pub(crate) fn first_quick_selection_brush(current: &BrushSettings) -> BrushSetti
 /// [`CLONE_STAMP_TIP`] and the Art History Brush's [`ART_HISTORY_BRUSH_TIP`], both with no
 /// smoothing, the Remove tool's size [`REMOVE_TOOL_SIZE`], the Smudge tool's [`SMUDGE_TOOL_TIP`],
 /// the Color Replacement tool's [`COLOR_REPLACEMENT_TIP`] and the Pencil's [`PENCIL_TOOL_TIP`].
-/// Quick Selection gets [`QUICK_SELECTION_SIZE`] but keeps its hardness, spacing and angle
-/// (#12929); the other tools keep the default tip.
+/// The Pattern Stamp's [`PATTERN_STAMP_TIP`] comes back on Reset Tool only (#12868). Quick
+/// Selection gets [`QUICK_SELECTION_SIZE`] but keeps its hardness, spacing and angle (#12929);
+/// the other tools keep the default tip.
 pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings {
     let mut brush = BrushSettings { smoothing: first_smoothing(), ..BrushSettings::default() };
     match tool {
@@ -332,6 +335,10 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
             brush.smoothing.amount = 0.0;
             // Its preset scales size with pen pressure while both bar toggles are off (#18333).
             crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
+        }
+        Tool::PatternStamp => {
+            (brush.size, brush.hardness, brush.spacing) = PATTERN_STAMP_TIP;
+            brush.smoothing.amount = 0.0;
         }
         Tool::Remove => brush.size = REMOVE_TOOL_SIZE,
         Tool::AdjustmentBrush => (brush.size, brush.hardness) = ADJUSTMENT_BRUSH_TIP,

@@ -1365,3 +1365,6 @@ mod shape_stroke_width_alert_title_tests;
 
 #[cfg(test)]
 mod view_menu_no_document_tests;
+
+#[cfg(test)]
+mod pattern_stamp_reset_defaults_tests;
