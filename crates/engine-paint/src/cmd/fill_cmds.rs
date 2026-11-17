@@ -180,6 +180,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let area = sel.as_ref().map_or(board, |m| m.content_bounds().intersect(&doc_bounds));
     let mut out = json!({ "contents": contents });
     let restore = contents == "history";
+    let how = How { mode, opacity, preserve, restore, threshold, inks, bitmap, table: table.clone() };
     // The History source document, kept for the fill: its surface is read a tile at a time.
     let history_doc;
     let source = match contents {
@@ -277,12 +278,30 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             let mirror = flag(p, "mirror", false)?;
             let rotate = flag(p, "rotationAdaptation", false)?;
             let lid = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
-            let surf = st.doc.layer(lid).and_then(|l| l.surface()).ok_or_else(|| EngineError::Other("Content-Aware fill needs a pixel layer".into()))?;
+            let surf = st.doc.layer(lid).and_then(|l| l.surface()).ok_or_else(|| EngineError::Other("Content-Aware fill needs a pixel layer".into()))?.clone();
             let seed = p.get("seed").and_then(Value::as_u64).unwrap_or(1);
             // The native Boolean enables quarter-turn candidates, within the existing mosaic cap.
             let rotations = if rotate { photocraft_algo::content_aware::rotation_level("full") } else { Vec::new() };
             let options = FillOptions { rotations, scale, mirror, ..content_aware_options(adapt, seed) };
-            content_aware(surf, sel, doc_bounds, &options)?
+            let (sel, p) = (sel.clone(), p.clone());
+            // A background job when started with `Session::start`, as Content-Aware Fill's own
+            // workspace is: filling a large selection takes seconds (18 s on an 84 MP photo), and
+            // the dialog stayed on screen with the window frozen meanwhile.
+            return crate::jobs::run(
+                s,
+                "Fill",
+                true,
+                move |ctx| {
+                    ctx.progress(0.0, "Fill");
+                    content_aware(&surf, &sel, doc_bounds, &options)
+                },
+                move |s, source| {
+                    if !area.is_empty() {
+                        apply(s, id, &p, area, &source, &how)?;
+                    }
+                    Ok(out)
+                },
+            );
         }
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
@@ -306,34 +325,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         (_, source) => source,
     };
     if !area.is_empty() {
-        // The document's own CMYK profile converts the fill colour, like the compositor and brush.
-        let cmyk = crate::brush_cmds::doc_cmyk_space(s);
-        photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
-            s.edit("Fill", |doc, _| {
-                let sel = doc.selection.clone();
-                if inks {
-                    let blend = Blend { mode, opacity, keep_alpha: false, restore, threshold: false };
-                    // A pattern reaches the first ink only; the others come out white, as the reference fills them.
-                    let white = Source::Color([1.0; 4]);
-                    for (k, surf) in photocraft_engine_core::multichannel_cmds::inks_mut(doc).enumerate() {
-                        let src = if k > 0 && matches!(source, Source::Pixels(..)) { &white } else { &source };
-                        ink_fill(surf, area, src, sel.as_ref(), blend)?;
-                    }
-                    return Ok(());
-                }
-                let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
-                let pre = table.as_ref().map(|_| surf.clone());
-                blend_into(surf, area, &source, sel.as_ref(), Blend { mode, opacity, keep_alpha: preserve || lock, restore, threshold })?;
-                if bitmap {
-                    snap_black_white(surf, area, sel.as_ref())?;
-                }
-                // Patterns, history, Content-Aware and the other blend modes snap per pixel.
-                if let (Some(t), Some(pre)) = (&table, &pre) {
-                    keep_in_color_table(t, pre, surf, area, preserve || lock);
-                }
-                Ok(())
-            })
-        })?;
+        apply(s, id, p, area, &source, &how)?;
     }
     if let Some(entry) = remembered
         && s.prefs().dialogs.get(REMEMBERED_COLOR) != Some(&entry)
@@ -341,6 +333,60 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         s.prefs.edit(|prefs| prefs.dialogs.insert(REMEMBERED_COLOR.into(), entry));
     }
     Ok(out)
+}
+
+/// How Fill blends its contents: the dialog's mode, opacity and Preserve Transparency, whether a
+/// History fill restores transparency too, and how the document takes it (ink channels, Bitmap,
+/// an Indexed colour table).
+#[derive(Clone)]
+struct How {
+    mode: BlendMode,
+    opacity: f32,
+    preserve: bool,
+    restore: bool,
+    threshold: bool,
+    inks: bool,
+    bitmap: bool,
+    table: Option<photocraft_doc::ColorTable>,
+}
+
+/// `source` blended into the target over `area` (weighted by the selection), as one history step.
+fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: Rect, source: &Source, how: &How) -> Result<()> {
+    // The document's own CMYK profile converts the fill colour, like the compositor and brush.
+    let cmyk = crate::brush_cmds::doc_cmyk_space(s);
+    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+        s.edit("Fill", |doc, _| {
+            let sel = doc.selection.clone();
+            if how.inks {
+                let blend = Blend { mode: how.mode, opacity: how.opacity, keep_alpha: false, restore: how.restore, threshold: false };
+                // A pattern reaches the first ink only; the others come out white, as the reference fills them.
+                let white = Source::Color([1.0; 4]);
+                for (k, surf) in photocraft_engine_core::multichannel_cmds::inks_mut(doc).enumerate() {
+                    let src = if k > 0 && matches!(source, Source::Pixels(..)) { &white } else { source };
+                    ink_fill(surf, area, src, sel.as_ref(), blend)?;
+                }
+                return Ok(());
+            }
+            let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
+            let pre = how.table.as_ref().map(|_| surf.clone());
+            blend_into(
+                surf,
+                area,
+                source,
+                sel.as_ref(),
+                Blend { mode: how.mode, opacity: how.opacity, keep_alpha: how.preserve || lock, restore: how.restore, threshold: how.threshold },
+            )?;
+            if how.bitmap {
+                snap_black_white(surf, area, sel.as_ref())?;
+            }
+            // Patterns, history, Content-Aware and the other blend modes snap per pixel.
+            if let (Some(t), Some(pre)) = (&how.table, &pre) {
+                keep_in_color_table(t, pre, surf, area, how.preserve || lock);
+            }
+            Ok(())
+        })
+    })?;
+    Ok(())
 }
 
 /// The colour table a fill on `p`'s target must stay inside: an Indexed Color document's, when the
