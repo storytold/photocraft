@@ -234,6 +234,7 @@ pub(crate) fn shown(ctx: &egui::Context) {
 /// reopening of the panel is not a selection (#19661). A dock the shell reveals for the pointer at the window edge asks
 /// for the panel, so a selection made there still moves the focus.
 pub(crate) fn frame_end(app: &PhotocraftApp, ctx: &egui::Context) {
+    adjustments::keep_shown(ctx);
     if !adjustments::was_shown(ctx) {
         adjustments::answer_selection(app, ctx);
     }

@@ -44,6 +44,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 pub(crate) mod black_white_presets;
+pub(crate) mod channel_keys;
 mod session;
 pub mod values;
 
@@ -546,6 +547,9 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             if setup.gray_picker_unavailable {
                 panel = panel.picker_enabled(craft::imaging::ui::adjust::TonePicker::Gray, false);
             }
+            if !context.is_dialog() {
+                panel = panel.channel_keys(channel_keys::commands());
+            }
             let out = panel.show(ui);
             // Options… is the column's second footer button, read like Auto (the first); Properties shows none.
             let in_dialog = context.is_dialog();
@@ -593,6 +597,9 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             // dialog sizes itself to its content, so there it stays square and grows with the dialog's width.
             if let Some(reserve) = setup.fill_reserve {
                 panel = panel.fill_height(reserve);
+            }
+            if !context.is_dialog() {
+                panel = panel.channel_keys(channel_keys::commands());
             }
             let out = panel.show(ui);
             follow_clipping(setup, out.clipping, cx.clipping);
