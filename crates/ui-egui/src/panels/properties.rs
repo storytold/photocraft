@@ -480,9 +480,15 @@ fn tabbed_adjustment_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, laye
 fn adjustment_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &photocraft_doc::Adjustment) {
     let mark = adjustments::widget_mark(ui);
     crate::adjust_editors::layer_editor(app, ui, id, adj);
+    let below = ui.cursor().top();
     adjustments::auto_select_field(app, ui, adj, mark);
     ui.add_space(6.0);
     super::adjustment_bottom_row::row(app, ui, id, adj);
+    // The editor above sizes itself to leave these controls in view (Curves' graph).
+    let height = ui.cursor().top() - below;
+    if height.is_finite() && !craft::ui::runtime::measure::active(ui.ctx()) {
+        ui.ctx().data_mut(|d| d.insert_temp(crate::adjust_editors::controls_below_id(), height.max(0.0)));
+    }
 }
 
 #[cfg(test)]

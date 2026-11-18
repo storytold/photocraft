@@ -50,7 +50,7 @@ pub mod values;
 #[cfg(test)]
 mod curves_preset_menu_tests;
 
-pub(crate) use session::{PropertiesAdjust, layer_key, show_live};
+pub(crate) use session::{PropertiesAdjust, controls_below_id, layer_key, show_live};
 pub use session::{layer_editor, layer_reset};
 
 /// Kinds with an Image › Adjustments dialog edited here (Color Lookup has its own editor in `adjust_ui`; Invert has
@@ -279,6 +279,8 @@ pub struct EditorSetup {
     pub tone: Option<ColorBalanceTone>,
     /// The Smart Filter the dialog edits is not reachable from the active document: the editor shows no controls.
     pub stale: bool,
+    /// The height the Properties panel shows under the editor: Curves sizes its graph to the panel less this.
+    pub fill_reserve: Option<f32>,
     /// The last clipping report from the Levels editor. This is shared across the per-pass setup clones so a
     /// release report clears the overlay while an automation-set value remains until the editor reports a change.
     pub reported_clipping: Arc<std::sync::Mutex<Option<LevelsClip>>>,
@@ -306,6 +308,7 @@ impl Default for EditorSetup {
             swatches: [[0.0; 3], [1.0; 3]],
             tone: None,
             stale: false,
+            fill_reserve: None,
             reported_clipping: Arc::new(std::sync::Mutex::new(None)),
             curves_current: None,
             white_balance: None,
@@ -586,6 +589,11 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             }
             if let Some(top) = setup.curve_field_levels {
                 panel = panel.field_levels(top);
+            }
+            // In Properties the graph takes the panel's width and the height left under the panel's other controls. The
+            // dialog sizes itself to its content, so there it stays square and grows with the dialog's width.
+            if let Some(reserve) = setup.fill_reserve {
+                panel = panel.fill_height(reserve);
             }
             let out = panel.show(ui);
             let mut edit = out.edit.map(|curves| AdjustValue::Curves { curves });

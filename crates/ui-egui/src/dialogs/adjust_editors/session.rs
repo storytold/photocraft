@@ -63,6 +63,12 @@ fn reset_is_own_step(kind: &str) -> bool {
     kind == "vibrance"
 }
 
+/// Where the Properties panel keeps the height of its controls under an adjustment's editor, measured in the pass
+/// before (`EditorSetup::fill_reserve`).
+pub(crate) fn controls_below_id() -> egui::Id {
+    egui::Id::unique("photocraft.properties.adjustment-controls-below")
+}
+
 /// Kinds that draw a histogram behind their controls.
 fn has_histogram(kind: &str) -> bool {
     matches!(kind, "levels" | "curves" | "threshold")
@@ -269,6 +275,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
             .then(|| crate::layer_picker::white_balance_armed(app) == Some(id)),
         curve_field_levels: curve_field_levels(depth),
         depth,
+        fill_reserve: Some(ui.ctx().data(|d| d.get_temp::<f32>(controls_below_id())).unwrap_or(0.0)),
         ..Default::default()
     };
     let armed = crate::layer_picker::armed(app).filter(|(layer, _)| *layer == id).map(|(_, picker)| picker);
