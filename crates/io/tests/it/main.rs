@@ -36,6 +36,7 @@ mod guides_v2;
 mod heif;
 mod heif_unsupported;
 mod ignore_rotation_metadata;
+mod jxl;
 mod krita_corpus;
 mod lab16;
 mod large_files;
