@@ -331,7 +331,13 @@ pub(crate) mod params {
                 let params = crate::filter_dialog::command_params(&result.key, &result.fields);
                 // Refuse blank Define Pattern and Brush Preset names before checking the step.
                 let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
-                named.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))
+                named.and_then(|()| {
+                    match conditional_mode_change_dialog::editor_answer(app, &result.key, &result.fields) {
+                        Some(params) => crate::actions::check_editor(app, id, conditional_mode_change_dialog::COMMAND, &params),
+                        None => crate::actions::check_editor(app, id, &result.key, &params),
+                    }
+                    .map_err(Label::from)
+                })
             } else {
                 match family_for(&result.key).and_then(|family| family.check) {
                     Some(check) => check(app, &result),
