@@ -662,6 +662,13 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // By identity: a later window's close in this pass may shift the document's index.
             minimized_active = Some((id, app.session.documents()[doc].doc.id));
         }
+        if let Some((_, r)) = app.ui.document_windows.floating.iter_mut().find(|(g, _)| g.id == id)
+            && WindowHost::of(ui.ctx()).viewport_of(output.response.id).is_none()
+            && output.response.rect.is_finite()
+            && output.response.rect.width() > 0.0
+        {
+            *r = output.response.rect;
+        }
         if output.close_requested.is_some() {
             if own {
                 // A New Window for Document is a second view: closing it leaves the document open.
