@@ -5,7 +5,7 @@
 //! layer (or group) between a base and its clipped layers never becomes their (empty) base.
 //! Artboards are never nested or clipped: a new one goes to the top level.
 
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerPath, MAX_GROUP_DEPTH};
+use photocraft_doc::{Document, LabelColor, Layer, LayerContent, LayerId, LayerPath, MAX_GROUP_DEPTH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -59,11 +59,17 @@ pub fn insertion_point(doc: &Document, anchor: Option<LayerId>, layer: &Layer, p
 
 /// Inserts `layer` at its [`insertion_point`], clipped when it lands inside a clipping mask (a
 /// flag it already has is kept unless nothing is below it to clip to; an artboard is never
-/// clipped); returns its id. Never fails: a slot that can't be reached puts
-/// the layer on top of the stack.
+/// clipped); returns its id. A layer without a color label that lands inside a group with one
+/// takes the group's color, so a color-coded group stays color-coded as layers are added to it
+/// (#15740). Never fails: a slot that can't be reached puts the layer on top of the stack.
 pub fn insert_new(doc: &mut Document, anchor: Option<LayerId>, mut layer: Layer, place: Place) -> LayerId {
     let id = layer.id;
     let (parent, index) = insertion_point(doc, anchor, &layer, place);
+    if layer.label == LabelColor::None
+        && let Some(group) = doc.layer_at(&parent).filter(|_| !parent.is_empty())
+    {
+        layer.label = group.label;
+    }
     let sib = if parent.is_empty() { Some(&mut *doc.layers) } else { doc.layer_at_mut(&parent).and_then(Layer::children_mut) };
     if let Some(sib) = sib {
         let mut index = index.min(sib.len());

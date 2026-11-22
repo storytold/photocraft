@@ -81,7 +81,8 @@ fn layer_color_every_color_and_reset_target_only_the_requested_layer() {
     s.select_layer(leaf).unwrap();
     s.execute("layer.new.layer", json!({"name": "Created later"})).unwrap();
     let st = s.active().unwrap();
-    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().label, LabelColor::None);
+    // A layer made later in the colored group takes the group's color (#15740).
+    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().label, LabelColor::Green);
     assert!(matches!(st.doc.layer(outer).unwrap().content, LayerContent::Group(_)));
     assert_eq!(st.doc.depth, SampleType::U8);
 }

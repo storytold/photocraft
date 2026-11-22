@@ -1,4 +1,4 @@
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, MAX_GROUP_DEPTH};
+use photocraft_doc::{Document, LabelColor, Layer, LayerContent, LayerId, MAX_GROUP_DEPTH};
 use serde_json::{Value, json};
 
 use super::*;
@@ -258,4 +258,40 @@ fn a_clipped_layer_placed_above_an_artboard_stays_clipped() {
     let root: Vec<LayerId> = d.layers.iter().map(|x| x.id).collect();
     assert_eq!(root.iter().position(|x| *x == l), root.iter().position(|x| *x == board).map(|i| i + 1));
     assert!(d.layer(l).unwrap().clipped);
+}
+
+/// #15740: a new layer in a color-coded group takes the group's color, whatever kind it is; a color asked for
+/// keeps its own, and a layer outside the group or in an uncolored one stays uncolored.
+#[test]
+fn a_new_layer_in_a_colored_group_takes_its_color() {
+    let label = |s: &Session, l: LayerId| doc(s).layer(l).unwrap().label;
+    let (mut s, _, _) = session();
+    let colored = id(s.execute("layer.new.group", json!({})).unwrap());
+    s.execute("layer.setLabelColor", json!({"color": "yellow"})).unwrap();
+    let yellow = label(&s, colored);
+    assert_ne!(yellow, LabelColor::None);
+    for (cmd, p) in [
+        ("layer.new.layer", json!({})),
+        ("layer.newAdjustmentLayer.brightnessContrast", json!({})),
+        ("layer.newFillLayer.solidColor", json!({"color": "#ff0000"})),
+        ("layer.new.group", json!({})),
+    ] {
+        select(&mut s, colored);
+        let l = id(s.execute(cmd, p).unwrap());
+        assert!(children(&s, colored).contains(&l), "{cmd} goes inside the group");
+        assert_eq!(label(&s, l), yellow, "{cmd} takes the group's color");
+    }
+    select(&mut s, colored);
+    let red = id(s.execute("layer.new.layer", json!({"color": "red"})).unwrap());
+    assert_ne!(label(&s, red), yellow, "a color asked for wins");
+
+    s.execute("select.deselectLayers", json!({})).unwrap();
+    let plain = id(s.execute("layer.new.group", json!({})).unwrap());
+    let inside_plain = id(s.execute("layer.new.layer", json!({})).unwrap());
+    assert!(children(&s, plain).contains(&inside_plain));
+    assert_eq!(label(&s, inside_plain), LabelColor::None, "an uncolored group gives no color");
+    s.execute("select.deselectLayers", json!({})).unwrap();
+    let outside = id(s.execute("layer.new.layer", json!({})).unwrap());
+    assert!(top(&s).contains(&outside));
+    assert_eq!(label(&s, outside), LabelColor::None, "a layer outside any group stays uncolored");
 }
