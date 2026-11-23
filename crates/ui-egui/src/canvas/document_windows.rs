@@ -360,6 +360,8 @@ pub(crate) fn invert_resize_for_ctrl_alt_zoom(input: &egui::InputState) -> bool 
 fn close_window(app: &mut PhotocraftApp, id: u64) {
     app.ui.window_views.remove(&id);
     app.ui.document_windows.close_window(id);
+    let key = egui::Id::unique(("floating document viewport", id));
+    app.ctx().data_mut(|d| d.remove_temp::<egui::ViewportId>(key));
 }
 
 /// Puts `app.ui.document_windows` in step with the open documents: a document no group holds joins the docked
@@ -707,6 +709,13 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
             }
         }
+        if output.focus_gained
+            && let Some(pos) = app.ui.document_windows.floating.iter().position(|(g, _)| g.id == id)
+            && pos + 1 < app.ui.document_windows.floating.len()
+        {
+            let entry = app.ui.document_windows.floating.remove(pos);
+            app.ui.document_windows.floating.push(entry);
+        }
         if output.focused {
             return_facts.ambiguous_focus |= return_facts.focused_document.is_some_and(|focused| focused != document);
             return_facts.focused_document = Some(document);
@@ -883,7 +892,12 @@ fn dropped_on_main(ui: &egui::Ui, window: u64, bar: Rect, target: Option<Rect>) 
 /// window keeps the normal rect.
 fn follow_os_window(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, container: egui::Id) {
     let host = WindowHost::of(ctx);
-    let Some(facts) = host.viewport_of(container).and_then(|viewport| host.facts(viewport)) else { return };
+    let viewport = host.viewport_of(container);
+    if let Some(vp) = viewport {
+        let key = egui::Id::unique(("floating document viewport", window));
+        ctx.data_mut(|d| d.insert_temp(key, vp));
+    }
+    let Some(facts) = viewport.and_then(|vp| host.facts(vp)) else { return };
     if facts.state != WindowState::Normal {
         return;
     }
@@ -959,6 +973,32 @@ fn frontmost_visible(app: &PhotocraftApp, ctx: &egui::Context, minimized: u64) -
             if main_minimized { None } else { super::tabs::main_canvas_document(app).filter(|&doc| app.session.active_index() != Some(doc)) }
         }
     })
+}
+
+/// Whether the floating window `window` is currently minimized in its OS window.
+pub(crate) fn is_minimized(ctx: &egui::Context, window: u64) -> bool {
+    let key = egui::Id::unique(("floating document viewport", window));
+    let Some(viewport) = ctx.data(|d| d.get_temp::<egui::ViewportId>(key)) else { return false };
+    let host = WindowHost::of(ctx);
+    host.facts(viewport).is_some_and(|f| f.state == WindowState::Minimized)
+}
+
+/// The current bounds of the floating window `window` if it is maximized in its OS window.
+///
+/// A maximized window keeps its normal placement rectangle in `app.ui.document_windows.floating`
+/// for restoration, so hit testing (such as layer drop) uses its live viewport bounds while maximized.
+pub(crate) fn maximized_bounds(ctx: &egui::Context, window: u64) -> Option<Rect> {
+    let key = egui::Id::unique(("floating document viewport", window));
+    let viewport = ctx.data(|d| d.get_temp::<egui::ViewportId>(key))?;
+    let host = WindowHost::of(ctx);
+    let facts = host.facts(viewport)?;
+    if facts.state == WindowState::Maximized {
+        let bounds = facts.outer.unwrap_or(facts.inner);
+        if bounds.is_finite() && bounds.width() > 0.0 && bounds.height() > 0.0 {
+            return Some(bounds);
+        }
+    }
+    None
 }
 
 /// The title bar of a floating document window with the app-drawn frame (`Frame::Integrated`, the default on Windows
