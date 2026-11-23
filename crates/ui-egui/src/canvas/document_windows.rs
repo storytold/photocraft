@@ -975,30 +975,17 @@ fn frontmost_visible(app: &PhotocraftApp, ctx: &egui::Context, minimized: u64) -
     })
 }
 
-/// Whether the floating window `window` is currently minimized in its OS window.
-pub(crate) fn is_minimized(ctx: &egui::Context, window: u64) -> bool {
-    let key = egui::Id::unique(("floating document viewport", window));
-    let Some(viewport) = ctx.data(|d| d.get_temp::<egui::ViewportId>(key)) else { return false };
-    let host = WindowHost::of(ctx);
-    host.facts(viewport).is_some_and(|f| f.state == WindowState::Minimized)
-}
-
-/// The current bounds of the floating window `window` if it is maximized in its OS window.
-///
-/// A maximized window keeps its normal placement rectangle in `app.ui.document_windows.floating`
-/// for restoration, so hit testing (such as layer drop) uses its live viewport bounds while maximized.
-pub(crate) fn maximized_bounds(ctx: &egui::Context, window: u64) -> Option<Rect> {
+/// The viewport facts for the floating window `window`, if it is rendered in an OS window.
+pub(crate) fn viewport_facts(ctx: &egui::Context, window: u64) -> Option<craft::ui::runtime::windows::WindowFacts> {
     let key = egui::Id::unique(("floating document viewport", window));
     let viewport = ctx.data(|d| d.get_temp::<egui::ViewportId>(key))?;
     let host = WindowHost::of(ctx);
-    let facts = host.facts(viewport)?;
-    if facts.state == WindowState::Maximized {
-        let bounds = facts.outer.unwrap_or(facts.inner);
-        if bounds.is_finite() && bounds.width() > 0.0 && bounds.height() > 0.0 {
-            return Some(bounds);
-        }
-    }
-    None
+    host.facts(viewport)
+}
+
+/// Whether the floating window `window` is currently minimized in its OS window.
+pub(crate) fn is_minimized(ctx: &egui::Context, window: u64) -> bool {
+    viewport_facts(ctx, window).is_some_and(|f| f.state == WindowState::Minimized)
 }
 
 /// The title bar of a floating document window with the app-drawn frame (`Frame::Integrated`, the default on Windows
