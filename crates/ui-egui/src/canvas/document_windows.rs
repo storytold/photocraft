@@ -693,7 +693,12 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             ui.ctx().data_mut(|data| data.remove::<ScreenModeReturn>(return_key));
         }
         let brought_forward = the_user_brought_it_forward(ui.ctx(), id, output.response.id);
-        if (output.focus_gained || picked_return) && returning.is_none() && app.session.active_index() != Some(doc) {
+        if (output.focus_gained || picked_return)
+            && returning.is_none()
+            && !app.canvas_tools.mover.dragging()
+            && crate::layer_transfer::pointer_if_armed(app, ui.ctx()).is_none()
+            && app.session.active_index() != Some(doc)
+        {
             if !brought_forward && !picked_return {
                 // The keyboard went to a window the app opened itself: that is not a choice of document. The
                 // document that was active when the command ran stays active, and its own window is the one to
