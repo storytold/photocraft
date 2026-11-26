@@ -180,7 +180,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 super::tabs::close_document(app, ui.ctx(), doc_id);
             }
         }
-        if output.focus_gained {
+        if output.focus_gained && !app.canvas_tools.mover.dragging() && crate::layer_transfer::pointer_if_armed(app, ui.ctx()).is_none() {
             if app.session.active_index() != Some(doc) {
                 if sampling_press {
                     // Sampling keeps the session's active document. Its next non-sampling gesture or genuine keyboard

@@ -272,6 +272,7 @@ pub(crate) fn modifiers(app: &mut PhotocraftApp, mods: Modifiers) {
 pub(crate) fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     super::document_area::each_pass(app, ui.ctx());
     super::document_area(app, ui);
+    crate::layer_transfer::finish(app, ui.ctx());
 }
 
 /// One pass with no input: what a tool change cancels, a document switch drops.

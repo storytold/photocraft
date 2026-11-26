@@ -36,7 +36,6 @@ pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.ui.task_bar_shown = None;
     } else {
         crate::distort_ui::drop_foreign(app, ui.ctx());
-        crate::layer_transfer::prepare(app, ui.ctx());
         if app.home_screen_up() {
             // The Home screen hides the tabs: a floating window dropped on it docks nowhere (#16415).
             app.dock_drop_rect = None;
@@ -46,7 +45,6 @@ pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         } else {
             crate::panels::region_versions::show_canvas(app, ui, documents);
         }
-        crate::layer_transfer::finish(app, ui.ctx());
         // The Shift+Alt+right-click HUD Color Picker (#6098), while its gesture is held.
         crate::color_hud::show(app, ui);
     }
@@ -68,6 +66,7 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     publish_shown(app);
     crate::cas_transform::tick(app, ctx);
     crate::background_redraw::poll_all(app);
+    crate::layer_transfer::prepare(app, ctx);
     // Pen pressure/tilt for the tools' events (mouse = 1.0), unless Preferences › Tools › Use Tablet Pressure is off;
     // the pen's eraser end selects the Eraser.
     app.stylus.use_pressure = app.session.prefs().tools.use_tablet_pressure;
@@ -225,7 +224,7 @@ fn documents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
 /// The document the single canvas of the main window shows: the active document while the full-screen modes show it
 /// in place of the floating windows (#16846), else the active docked document or the first docked one.
-pub(super) fn single_canvas_document(app: &PhotocraftApp) -> Option<usize> {
+pub(crate) fn single_canvas_document(app: &PhotocraftApp) -> Option<usize> {
     if super::document_windows::full_screen_shows_active(app) {
         return app.session.active_index();
     }
