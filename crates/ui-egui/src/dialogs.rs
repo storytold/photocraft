@@ -328,10 +328,11 @@ pub(crate) mod params {
             let Some(result) = dialog_mut(app, id).and_then(HostedParamDialog::take_ok) else { continue };
             let answer = if crate::actions::is_editor(app, id) {
                 // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
-                // values OK runs.
+                // values OK runs. Conditional Mode Change shows its alerts there too (#13681).
+                let alert = if result.key == conditional_mode_change_dialog::COMMAND { conditional_mode_change_dialog::check(app, &result) } else { Ok(()) };
                 let params = crate::filter_dialog::command_params(&result.key, &result.fields);
                 // Refuse blank Define Pattern and Brush Preset names before checking the step.
-                let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
+                let named = alert.and_then(|()| params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields)));
                 named.and_then(|()| {
                     match conditional_mode_change_dialog::editor_answer(app, &result.key, &result.fields) {
                         Some(params) => crate::actions::check_editor(app, id, conditional_mode_change_dialog::COMMAND, &params),
