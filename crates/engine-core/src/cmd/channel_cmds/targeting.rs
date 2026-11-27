@@ -163,17 +163,17 @@ fn edits_mask(id: &str) -> bool {
 /// layer needs a mask. None when another precondition applies. Channel Mixer checks every target
 /// but the filter mask itself, a layer mask included (#14406).
 pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
-    // Brightness/Contrast refuses a hidden pixel layer, judged on the call's own params so that a
-    // channel target or a `"layer"` they name counts, not only the active layer (#14359).
-    if id == crate::adjust_cmds::BRIGHTNESS_CONTRAST_ID
-        && let Some(r) = crate::adjust_cmds::brightness_contrast_enabled_with(s, p)
-    {
-        return Some(r);
-    }
-    if id == crate::adjust_cmds::CHANNEL_MIXER_ID
-        && let Some(r) = crate::adjust_cmds::channel_mixer_enabled_with(s, p)
-    {
-        return Some(r);
+    // Brightness/Contrast and Black & White refuse a hidden pixel layer, judged on the call's own
+    // params so that a channel target or a `"layer"` they name counts, not only the active layer
+    // (#14359, #14401).
+    let own = match id {
+        crate::adjust_cmds::BRIGHTNESS_CONTRAST_ID => crate::adjust_cmds::brightness_contrast_enabled_with(s, p),
+        crate::adjust_cmds::CHANNEL_MIXER_ID => crate::adjust_cmds::channel_mixer_enabled_with(s, p),
+        crate::adjust_cmds::BLACK_WHITE_ID => crate::adjust_cmds::black_white_enabled_with(s, p),
+        _ => None,
+    };
+    if own.is_some() {
+        return own;
     }
     match target_of(p) {
         // The commands that paint, fill, filter or adjust the filter mask need a smart object with
