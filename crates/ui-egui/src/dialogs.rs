@@ -202,7 +202,7 @@ pub(crate) mod params {
             ..ParamFamily::new(filter_dialog::offers_profile_load, filter_dialog::run)
         },
         ParamFamily {
-            check: Some(filter_dialog::check),
+            check: Some(conditional_mode_change_dialog::check_target),
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(conditional_mode_change_dialog::owns_target, conditional_mode_change_dialog::run_target)
         },
