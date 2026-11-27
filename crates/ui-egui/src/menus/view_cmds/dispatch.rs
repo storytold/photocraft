@@ -61,7 +61,14 @@ pub fn handles(id: &str) -> bool {
         || is_context_task_bar(id)
         || matches!(
             id,
-            "view.extras" | "view.flipHorizontal" | "view.pixelAspectRatioCorrection" | "view.patternPreview" | "view.pixelArtPreview" | "view.rotateView"
+            "view.extras"
+                | "view.flipHorizontal"
+                | "view.pixelAspectRatioCorrection"
+                | "view.patternPreview"
+                | "view.pixelArtPreview"
+                | "view.rotateView"
+                | "view.rotateLeft"
+                | "view.rotateRight"
         )
 }
 
@@ -81,7 +88,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         // Standard again before the next pass (`leave_full_screen_without_document`).
         "view.screenMode.cycle" | "view.screenMode.cycleBack" => app.ui.text_edit.is_none() && doc,
         "view.screenMode.fullScreen" | "view.screenMode.fullScreenWithMenuBar" => doc,
-        "view.rotateView" => doc,
+        "view.rotateView" | "view.rotateLeft" | "view.rotateRight" => doc,
         i if i.starts_with("window.arrange.") => arrange_command(&i["window.arrange.".len()..]).is_some_and(|command| {
             let windows = &app.ui.document_windows;
             command.arrangement().enabled(app.session.documents().len(), windows.docked.len(), windows.floating.len())
@@ -291,6 +298,13 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     if id == "view.rotateView" {
         return rotate_command(app, p);
     }
+    if let Some(clockwise) = match id {
+        "view.rotateRight" => Some(true),
+        "view.rotateLeft" => Some(false),
+        _ => None,
+    } {
+        return rotate_step(app, clockwise);
+    }
     // One store: the font picker reads the same preference.
     if let Some(k) = id.strip_prefix("type.fontPreviewSize.") {
         app.run("prefs.set", json!({"values": {"type.fontPreview": k}}))?;
@@ -367,6 +381,21 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         }
         _ => Err(format!("unhandled {id}")),
     }
+}
+
+/// Degrees View › Rotate View Left and Right turn the view on screen: fine enough to level a shot by eye.
+const ROTATE_STEP_DEG: f32 = 5.0;
+
+/// View › Rotate View Right (`clockwise`) and Left: turn the active document's view [`ROTATE_STEP_DEG`] on screen,
+/// from its angle (a 7° view turns to 12°), the other way in the view's angle when View › Flip Horizontal mirrors
+/// it, so the image still turns the way the command says.
+fn rotate_step(app: &mut PhotocraftApp, clockwise: bool) -> Result<Value, String> {
+    let i = app.session.active_index().ok_or("no document open")?;
+    let flip = app.ui.view.flip_horizontal;
+    let v = app.ui.views.get_mut(i).ok_or("no document open")?;
+    let step = if clockwise == flip { -ROTATE_STEP_DEG } else { ROTATE_STEP_DEG };
+    v.rotation = wrap_deg(v.rotation + step);
+    Ok(json!({"rotation": v.rotation}))
 }
 
 /// `view.rotateView`: set or add degrees on the active document's camera.

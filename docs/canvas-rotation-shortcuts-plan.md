@@ -2,12 +2,12 @@
 
 Refs https://github.com/storytold/photocraft/issues/4911
 
-View > Rotate View Left and Rotate View Right turn the active canvas camera by 15 degrees.
+View > Rotate View Left and Rotate View Right turn the active canvas camera by 5 degrees (15 at first; 5 levels a shot by eye).
 The default bindings are Alt+Shift+, and Alt+Shift+. (Option+Shift on macOS).
 They can be changed or removed in Edit > Keyboard Shortcuts, under View.
 
 Each key press, including keyboard repeats, adds one relative step. An existing 7-degree
-angle becomes 22 degrees after rotating right; it is not snapped to the nearest grid angle.
+angle becomes 12 degrees after rotating right; it is not snapped to the nearest grid angle.
 Angles wrap in the existing (-180, 180] range. Left/right describe the visible direction,
 including when View > Flip Horizontal is enabled.
 

@@ -142,14 +142,15 @@ pub(crate) fn clone_overlay_raw_keys(app: &mut PhotocraftApp, ctx: &egui::Contex
 /// Whether Shift and Alt are both down as the platform's keyboard state has them. On Windows a ⇧⌥ < / > press (a
 /// system key, Alt without Ctrl) can leave the window's modifiers reading neither, though both are still held: the
 /// whole source image Shift+Alt shows went away after the key, and the next press no longer turned the source.
-/// Elsewhere the window's modifiers are the only record: false.
+/// Elsewhere the window's modifiers are the only record: false. Tests read none: the harness has no Windows keyboard,
+/// and the computer's own would leak in.
 pub(crate) fn shift_alt_down() -> bool {
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", not(test)))]
     {
         use winsafe::co::VK;
         winsafe::GetKeyState(VK::SHIFT).0 && winsafe::GetKeyState(VK::MENU).0
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(not(target_os = "windows"), test))]
     {
         false
     }
@@ -159,14 +160,14 @@ pub(crate) fn shift_alt_down() -> bool {
 /// Alt on a layout with AltGr also presses the left Ctrl for the platform, so the left Ctrl counts only without the
 /// right Alt: Shift+AltGr+< stays Rotate View Left.
 fn ctrl_shift_alt_down() -> bool {
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", not(test)))]
     {
         use winsafe::co::VK;
         let down = |vk| winsafe::GetKeyState(vk).0;
         let ctrl = down(VK::RCONTROL) || (down(VK::LCONTROL) && !down(VK::RMENU));
         ctrl && shift_alt_down()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(not(target_os = "windows"), test))]
     {
         false
     }

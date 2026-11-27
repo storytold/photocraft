@@ -1,4 +1,4 @@
-//! #4911: Rotate View Left and Right turn the active view 15 degrees on screen, wrap at 180, and leave the
+//! #4911: Rotate View Left and Right turn the active view 5 degrees on screen, wrap at 180, and leave the
 //! document, its history, the zoom, the centre and every other tab alone; the default keys fire them.
 
 use egui::{Key, Modifiers};
@@ -6,7 +6,6 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::testing;
-use crate::shortcut_dispatch::fire_bridged;
 
 /// An app with `count` new documents, the last one active.
 fn app_docs(count: usize) -> Box<PhotocraftApp> {
@@ -24,9 +23,10 @@ fn rotation(app: &PhotocraftApp) -> f64 {
     testing::view(app).expect("the canvas shows the document").rotation
 }
 
-/// Fires the menu row `id` and runs the frames in which the canvas takes it.
+/// Runs the menu row `id` and the frames in which the canvas shows it.
 fn fire_row(app: &mut PhotocraftApp, id: &str) {
-    assert_eq!(fire_bridged(&testing::ctx(app), id), Some(true), "{id}: the runtime takes it");
+    let ctx = testing::ctx(app);
+    crate::shortcut_dispatch::dispatch(app, &ctx, id);
     testing::frame(app);
     testing::frame(app);
 }
@@ -42,15 +42,15 @@ fn rotation_steps_are_relative_wrap_and_change_only_the_view() {
     for _ in 0..3 {
         fire_row(&mut app, "view.rotateRight");
     }
-    assert_eq!(rotation(&app), 52.0);
+    assert_eq!(rotation(&app), 22.0);
     fire_row(&mut app, "view.rotateLeft");
-    assert_eq!(rotation(&app), 37.0);
-    app.ui.views[1].rotation = 175.0;
+    assert_eq!(rotation(&app), 17.0);
+    app.ui.views[1].rotation = 178.0;
     testing::frame(&mut app);
     fire_row(&mut app, "view.rotateRight");
-    assert_eq!(rotation(&app), -170.0);
+    assert_eq!(rotation(&app), -177.0);
     fire_row(&mut app, "view.rotateLeft");
-    assert_eq!(rotation(&app), 175.0);
+    assert_eq!(rotation(&app), 178.0);
     fire_row(&mut app, "view.resetView");
     assert_eq!(rotation(&app), 0.0);
     assert_eq!(app.ui.views[0].rotation, 0.0, "the other tab keeps its view");
@@ -76,8 +76,8 @@ fn the_default_keys_rotate_the_view() {
     for _ in 0..3 {
         testing::key(&mut app, Key::Period, Modifiers::ALT | Modifiers::SHIFT);
     }
-    assert_eq!(rotation(&app), 45.0, "Alt+Shift+. turns clockwise");
+    assert_eq!(rotation(&app), 15.0, "Alt+Shift+. turns clockwise");
     testing::key(&mut app, Key::Comma, Modifiers::ALT | Modifiers::SHIFT);
-    assert_eq!(rotation(&app), 30.0, "Alt+Shift+, turns back");
+    assert_eq!(rotation(&app), 10.0, "Alt+Shift+, turns back");
     assert_eq!(app.session.active().unwrap().history.past_len(), 0);
 }

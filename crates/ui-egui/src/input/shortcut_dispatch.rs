@@ -117,8 +117,8 @@ pub(crate) const RUNTIME_COMMANDS: &[(&str, Bridged)] = &[
     ("view.fitArtboardOnScreen", Bridged::View(ViewCommands::FitArtboard)),
     ("view.fitLayersOnScreen", Bridged::View(ViewCommands::FitLayers)),
     ("view.fillScreen", Bridged::View(ViewCommands::FillScreen)),
-    ("view.rotateLeft", Bridged::View(ViewCommands::RotateCounterclockwise)),
-    ("view.rotateRight", Bridged::View(ViewCommands::RotateClockwise)),
+    // Rotate View Left and Right are PhotoCraft's own (`view_cmds::dispatch`): they turn 5 degrees, not the canvas's
+    // 15.
     ("view.resetView", Bridged::View(ViewCommands::ResetRotation)),
     ("tools.temporary.hand", Bridged::Momentary(MomentaryCommands::Hand)),
     ("tools.temporary.zoomIn", Bridged::Momentary(MomentaryCommands::ZoomIn)),
