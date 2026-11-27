@@ -84,7 +84,7 @@ pub(crate) fn clone_overlay_key(app: &mut PhotocraftApp, direction: Option<[f64;
     true
 }
 
-/// ⇧⌥-arrows and ⇧⌥-Enter reach [`clone_overlay_key`], and ⇧⌥ < / > and [ / ] reach [`clone_transform_key`],
+/// ⇧⌥-arrows and ⇧⌥-Enter reach [`clone_overlay_key`], and ⌃⇧⌥ < / > and [ / ] reach [`clone_transform_key`],
 /// wherever keyboard focus is (a frame changed on the timeline leaves it there, where the arrows would step frames
 /// and Enter press a control), unless text is being typed, a dialog is open or a stroke is under way. A key it uses,
 /// and its release, leave the frame's input. Runs from `raw_input_hook`, before any widget sees the keys.
@@ -97,8 +97,8 @@ pub(crate) fn clone_overlay_raw_keys(app: &mut PhotocraftApp, ctx: &egui::Contex
     {
         return;
     }
-    // Without Ctrl the platform also types the key's character ("<", "]"…) after a ⇧⌥ < / > / [ / ] press: it goes
-    // with the key, so it is dropped too, and no shortcut or control sees a "<" typed.
+    // Where Ctrl+Alt types a character (an AltGr layout), the platform sends it after a ⌃⇧⌥ < / > / [ / ] press: it
+    // goes with the key, so it is dropped too, and no shortcut or control sees it typed.
     let mut typed_by_used_key = false;
     raw.events.retain(|event| {
         if let egui::Event::Text(text) = event {
@@ -113,14 +113,13 @@ pub(crate) fn clone_overlay_raw_keys(app: &mut PhotocraftApp, ctx: &egui::Contex
             (mods.shift, mods.alt) = (true, true);
         }
         if let Some(change) = TransformKey::of(*key) {
-            // Ctrl (⌘ on the Mac) makes the step fine.
-            if !(mods.shift && mods.alt) {
+            // Ctrl (⌘ on the Mac) with Shift and Alt: Shift+Alt alone keeps its own commands (Rotate View Left and Right
+            // on < and >, Add Layer Below and Above to Selection on [ and ]).
+            let held = ((m.ctrl || m.mac_cmd) && m.shift && m.alt) || ctrl_shift_alt_down();
+            if !held || !*pressed {
                 return true;
             }
-            if !*pressed {
-                return true;
-            }
-            let used = clone_transform_key(app, change, mods.ctrl || mods.cmd);
+            let used = clone_transform_key(app, change);
             typed_by_used_key = used;
             return !used;
         }
@@ -156,7 +155,24 @@ pub(crate) fn shift_alt_down() -> bool {
     }
 }
 
-/// What ⇧⌥ with < / > and [ / ] does to the clone source.
+/// Whether Ctrl, Shift and Alt are all down as the platform's keyboard state has them (see [`shift_alt_down`]). Right
+/// Alt on a layout with AltGr also presses the left Ctrl for the platform, so the left Ctrl counts only without the
+/// right Alt: Shift+AltGr+< stays Rotate View Left.
+fn ctrl_shift_alt_down() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use winsafe::co::VK;
+        let down = |vk| winsafe::GetKeyState(vk).0;
+        let ctrl = down(VK::RCONTROL) || (down(VK::LCONTROL) && !down(VK::RMENU));
+        ctrl && shift_alt_down()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// What ⌃⇧⌥ with < / > and [ / ] does to the clone source.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum TransformKey {
     /// < : turn it counter-clockwise.
@@ -183,14 +199,14 @@ impl TransformKey {
     }
 }
 
-/// Turns the clone source 1° (0.1° `fine`) or scales its W and H by 1 % (0.1 % `fine`), through `cloneSource.set`.
-/// Returns true when the key was used: with a source set.
-pub(crate) fn clone_transform_key(app: &mut PhotocraftApp, change: TransformKey, fine: bool) -> bool {
+/// Turns the clone source 0.1° or scales its W and H by 0.1 %, through `cloneSource.set`: a fine step, to match a frame
+/// that moved a little; holding the key repeats it. Returns true when the key was used: with a source set.
+pub(crate) fn clone_transform_key(app: &mut PhotocraftApp, change: TransformKey) -> bool {
     let slot = app.session.presets().clone.active().clone();
     if slot.source.is_none() {
         return false;
     }
-    let step = if fine { 0.1 } else { 1.0 };
+    let step = 0.1;
     // Tenths, so steps of 0.1 add up without drift.
     let tenths = |v: f64| (v * 10.0).round() / 10.0;
     let params = match change {

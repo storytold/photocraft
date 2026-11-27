@@ -938,9 +938,9 @@ fn page_keys_step_the_timeline(focus_timeline: bool) {
     assert!(!h.state().ui.timeline.playing(), "the focused Play button was not pressed");
 }
 
-/// ⇧⌥ < / > turn the clone source and ⇧⌥ [ / ] scale it; with Ctrl held each step is finer.
+/// Ctrl+Shift+Alt < / > turn the clone source and [ / ] scale it, a fine step each; Shift+Alt alone keeps Rotate View.
 #[test]
-fn shift_alt_angle_brackets_turn_and_brackets_scale_the_clone_source_with_a_fine_step() {
+fn ctrl_shift_alt_angle_brackets_turn_and_brackets_scale_the_clone_source_and_shift_alt_rotates_the_view() {
     use photocraft_engine::presets::PresetsExt as _;
     let mut h = harness();
     h.state_mut().ui.tool = crate::state::Tool::CloneStamp;
@@ -952,38 +952,39 @@ fn shift_alt_angle_brackets_turn_and_brackets_scale_the_clone_source_with_a_fine
         h.key_press_modifiers(m, key);
         h.run_steps(2);
     };
-    let (coarse, fine) = (Modifiers::SHIFT | Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT | Modifiers::CTRL);
+    let keys = Modifiers::CTRL | Modifiers::SHIFT | Modifiers::ALT;
 
     let start = slot(&h).rotation;
-    press(&mut h, coarse, Key::Comma);
+    press(&mut h, keys, Key::Comma);
     let turned = slot(&h).rotation;
-    assert!(turned > start, "< turns it counter-clockwise: {start} → {turned}");
-    press(&mut h, fine, Key::Comma);
-    let finer = slot(&h).rotation;
-    assert!(finer > turned && finer - turned < turned - start, "Ctrl makes the step finer: {start} → {turned} → {finer}");
-    press(&mut h, coarse, Key::Period);
-    assert!(slot(&h).rotation < finer, "> turns it back clockwise");
+    assert!(turned > start && turned - start < 1.0, "< turns it counter-clockwise by a fine step: {start} → {turned}");
+    press(&mut h, keys, Key::Period);
+    assert!(slot(&h).rotation < turned, "> turns it back clockwise");
 
     let start = slot(&h).scale;
-    press(&mut h, coarse, Key::CloseBracket);
+    press(&mut h, keys, Key::CloseBracket);
     let grown = slot(&h).scale;
-    assert!(grown[0] > start[0] && grown[1] > start[1], "] makes it larger: {start:?} → {grown:?}; status {}", h.state().ui.status);
-    press(&mut h, fine, Key::CloseBracket);
-    let finer = slot(&h).scale;
-    assert!(finer[0] > grown[0] && finer[0] - grown[0] < grown[0] - start[0], "Ctrl makes the step finer: {start:?} → {grown:?} → {finer:?}");
-    press(&mut h, coarse, Key::OpenBracket);
-    assert!(slot(&h).scale[0] < finer[0], "[ makes it smaller");
+    assert!(grown[0] > start[0] && grown[1] > start[1] && grown[0] - start[0] < 1.0, "] makes it a little larger: {start:?} → {grown:?}; status {}", h.state().ui.status);
+    press(&mut h, keys, Key::OpenBracket);
+    assert!(slot(&h).scale[0] < grown[0], "[ makes it smaller");
+
+    // Shift+Alt alone: Rotate View Left, the clone source unchanged.
+    let (source, view) = (slot(&h).rotation, h.state().ui.views[0].rotation);
+    press(&mut h, Modifiers::SHIFT | Modifiers::ALT, Key::Comma);
+    assert_eq!(slot(&h).rotation, source, "Shift+Alt+< leaves the clone source");
+    assert_ne!(h.state().ui.views[0].rotation, view, "Shift+Alt+< rotates the view");
 }
 
 
-/// Without Ctrl, ⇧⌥< also types "<": the turn takes the key and the character it typed, so nothing else gets a "<".
+/// Where Ctrl+Alt types (an AltGr layout), ⌃⇧⌥< also types a character: the turn takes the key and that character, so
+/// nothing else gets it.
 #[test]
-fn shift_alt_angle_bracket_takes_the_character_it_types_too() {
+fn ctrl_shift_alt_angle_bracket_takes_the_character_it_types_too() {
     let mut h = harness();
     h.state_mut().ui.tool = crate::state::Tool::CloneStamp;
     h.state_mut().run("cloneSource.set", json!({"source": [10, 10]})).unwrap();
     h.run_steps(2);
-    let m = Modifiers::SHIFT | Modifiers::ALT;
+    let m = Modifiers::CTRL | Modifiers::SHIFT | Modifiers::ALT;
     let key = |pressed| egui::Event::Key { key: Key::Comma, physical_key: Some(Key::Comma), pressed, repeat: false, modifiers: m };
     let mut raw = egui::RawInput { events: vec![key(true), egui::Event::Text("<".into()), egui::Event::Text("a".into()), key(false)], ..Default::default() };
     let ctx = h.ctx.clone();
