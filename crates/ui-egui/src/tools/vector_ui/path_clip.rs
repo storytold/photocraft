@@ -323,6 +323,17 @@ mod tests {
         drop(a);
     }
 
+    /// The keyboard route, as a person's ⌘C takes it: the modifier goes down first (the frames
+    /// between switch the overlay to Direct Selection's look), then C fires Edit › Copy, which
+    /// the intercept routes to the component clipboard, not the pixel copy.
+    #[test]
+    fn the_cmd_c_keystroke_copies_the_component() {
+        let (mut app, _id) = two_squares_inner_selected();
+        crate::canvas::testing::modifiers(&mut app, egui::Modifiers::COMMAND);
+        crate::canvas::testing::key(&mut app, egui::Key::C, egui::Modifiers::COMMAND);
+        assert!(app.session.path_clipboard.is_some(), "⌘C took the component onto the path clipboard");
+    }
+
     /// Paste As (`as`: pixels/path/shape) and explicit params keep their own dispatch even with a
     /// path clip set: the one-clipboard paste intercept only takes the plain paste.
     #[test]
