@@ -143,7 +143,11 @@ pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
         app.dialog_dropper_tool = Some(DropperTool::Kept);
         return;
     }
-    app.dialog_dropper_tool = Some(DropperTool::Replaced(app.ui.tool));
+    // A temporary tool in effect (a held letter, the pen's eraser end) stands in for the selected tool: the picker
+    // replaces the selected one, and the temporary one ends here, so its release changes nothing.
+    app.dialog_dropper_tool = Some(DropperTool::Replaced(crate::tool_memory::selected(app)));
+    app.ui.spring = None;
+    app.stylus.tool_before_eraser = None;
     app.ui.tool = Tool::Eyedropper;
     crate::tool_memory::ended_by_tool(app);
 }

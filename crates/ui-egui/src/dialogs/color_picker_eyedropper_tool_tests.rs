@@ -285,3 +285,31 @@ fn the_pen_eraser_through_the_close_gives_back_the_tool_from_before_the_picker()
     assert_eq!(h.state().ui.tool, Tool::Eraser, "the eraser end is still down");
     assert_eq!(h.state().stylus.tool_before_eraser, Some(Tool::Brush), "the tip gives back the Brush");
 }
+
+/// A tool letter held when the picker opens (Brush selected, V held: Move for now): the picker replaces the selected
+/// Brush, not the temporary Move, so Brush comes back when it closes, whether the letter came up before or not.
+#[test]
+fn a_letter_held_when_the_picker_opens_gives_back_the_selected_tool() {
+    for release_first in [true, false] {
+        let mut h = harness(Tool::Brush);
+        let app = h.state_mut();
+        app.ui.tool = Tool::Move;
+        app.ui.spring =
+            Some(crate::spring_tools::Spring { previous: Tool::Brush, tool: Tool::Move, keys: vec!['v'], since: 0.0, up: None, used: true, released: false });
+        open(h.state_mut(), "foreground");
+        h.run_steps(4);
+        assert_eq!(h.state().ui.tool, Tool::Eyedropper, "release first {release_first}: the Eyedropper while open");
+        let ctx = h.ctx.clone();
+        if release_first {
+            crate::spring_tools::released(h.state_mut(), 'v', 1.0);
+            crate::spring_tools::tick(h.state_mut(), &ctx);
+            assert_eq!(h.state().ui.tool, Tool::Eyedropper, "the release leaves the picker's Eyedropper");
+        }
+        close_with(&mut h, "Cancel");
+        if !release_first {
+            crate::spring_tools::released(h.state_mut(), 'v', 1.0);
+            crate::spring_tools::tick(h.state_mut(), &ctx);
+        }
+        assert_eq!(h.state().ui.tool, Tool::Brush, "release first {release_first}: the selected Brush comes back, not the held Move");
+    }
+}
