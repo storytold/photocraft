@@ -43,7 +43,12 @@ pub(crate) fn filter_mask_surface(doc: &mut Document, id: LayerId) -> Result<&mu
 /// Re-renders smart object `id` after its filter mask was painted, filled or filtered, so the
 /// stroke shows (where the mask is black the smart filters don't). Part of the same history step.
 pub(crate) fn refresh_after_filter_mask_edit(doc: &mut Document, id: LayerId) -> Result<()> {
-    if matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Smart(_))) { refresh_or_fail(doc, id) } else { Ok(()) }
+    if let Some(LayerContent::Smart(sm)) = doc.layer(id).map(|l| &l.content) {
+        refuse_kept_filter(sm, None)?;
+        refresh_or_fail(doc, id)
+    } else {
+        Ok(())
+    }
 }
 
 fn smart_mut_of(l: &mut Layer) -> Result<&mut SmartObject> {
@@ -77,6 +82,7 @@ pub(crate) fn add_smart_filter_in(
     let renderable = source_bytes(&doc.metadata, &smart(doc, id)?.source).is_some();
     let sm = smart_mut(doc, id)?;
     if renderable {
+        refuse_kept_filter(sm, None)?;
         if let Some(sel) = selection
             && sm.filter_mask.is_none()
         {
@@ -101,12 +107,19 @@ pub(crate) fn add_smart_filter_in(
 /// started with `Session::start`, so the window keeps drawing (with progress, cancellable) while
 /// a long filter stack recomputes.
 pub(super) fn edit_filters(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut SmartObject) -> Result<()>) -> Result<Value> {
+    edit_filters_excluding(s, p, label, |sm| {
+        f(sm)?;
+        Ok(None)
+    })
+}
+
+fn edit_filters_excluding(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut SmartObject) -> Result<Option<usize>>) -> Result<Value> {
     let id = layer_param(s, p)?;
     let current = smart(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     let mut edited = current.clone();
-    f(&mut edited)?;
-    if let Some(name) = kept_filter_left(current, &edited) {
-        return Err(other(format!("the {name} smart filter is not supported, so changing the smart filters would lose its effect; delete it first")));
+    let removed = f(&mut edited)?;
+    if !edited.smart_filters.is_empty() {
+        refuse_kept_filter(current, removed)?;
     }
     crate::jobs::edit_job(
         s,
@@ -119,17 +132,18 @@ pub(super) fn edit_filters(s: &mut Session, p: &Value, label: &str, f: impl FnOn
     )
 }
 
-/// A filter this build can't apply that shows now and that `edited` still holds. Its effect lives
-/// only in the pixels the file came with, and a re-render skips it, so it would be lost for good,
-/// also once shown again (#15448). Only an edit that removes it may re-render the object.
-fn kept_filter_left(current: &SmartObject, edited: &SmartObject) -> Option<String> {
-    let held = |f: &photocraft_doc::SmartFilter| edited.smart_filters.iter().any(|e| e.command == f.command && e.params == f.params);
-    current
+/// A visible filter this build cannot re-render keeps its effect only in cached pixels.
+fn refuse_kept_filter(sm: &SmartObject, removed: Option<usize>) -> Result<()> {
+    if let Some((_, filter)) = sm
         .smart_filters
         .iter()
-        .filter(|f| current.filters_enabled && f.visible && crate::commands::find(&f.command).is_none() && held(f))
-        .map(|f| f.params.get("name").and_then(Value::as_str).unwrap_or(&f.command).to_string())
-        .next()
+        .enumerate()
+        .find(|(index, f)| sm.filters_enabled && f.visible && Some(*index) != removed && crate::commands::find(&f.command).is_none())
+    {
+        let name = filter.params.get("name").and_then(Value::as_str).unwrap_or(&filter.command);
+        return Err(other(format!("the {name} smart filter is not supported, so changing the smart filters would lose its effect; delete it first")));
+    }
+    Ok(())
 }
 
 fn filter_index(cmd: &str, p: &Value, sm: &SmartObject) -> Result<usize> {
@@ -225,7 +239,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     edit_filters(s, p, "Edit Smart Filter", |sm| {
         let i = filter_index(CMD, p, sm)?;
         let f = &mut sm.smart_filters[i];
-        if f.command == photocraft_io::smart_map::UNSUPPORTED_FILTER {
+        if crate::commands::find(&f.command).is_none() {
             return Err(bad(CMD, "this smart filter isn't implemented in PhotoCraft: it is kept as is (it can only be deleted)"));
         }
         if let Some(params) = shape_params {
@@ -276,13 +290,13 @@ pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn delete_filter(s: &mut Session, p: &Value) -> Result<Value> {
-    edit_filters(s, p, "Delete Smart Filter", |sm| {
+    edit_filters_excluding(s, p, "Delete Smart Filter", |sm| {
         let i = filter_index("layer.smartFilter.delete", p, sm)?;
         sm.smart_filters.remove(i);
         if sm.smart_filters.is_empty() {
             sm.filter_mask = None;
         }
-        Ok(())
+        Ok(Some(i))
     })
 }
 
@@ -317,7 +331,11 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
     let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let src = smart(doc, from)?;
-    smart(doc, to).map_err(|_| bad(CMD, "smart filters can only be dropped on a smart object"))?;
+    let dst = smart(doc, to).map_err(|_| bad(CMD, "smart filters can only be dropped on a smart object"))?;
+    refuse_kept_filter(dst, None)?;
+    if !copy {
+        refuse_kept_filter(src, None)?;
+    }
     let n = src.smart_filters.len();
     if n == 0 {
         return Err(other("the smart object has no smart filters"));
