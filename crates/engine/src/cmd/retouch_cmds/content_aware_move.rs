@@ -317,6 +317,23 @@ fn selects_something(s: &Surface) -> bool {
     s.default_pixel().first().copied().unwrap_or(0.0) > 0.0 || !s.content_bounds().is_empty()
 }
 
+/// `sel` kept only over `landed` (the part of the canvas the moved content reaches). Past it nothing is selected,
+/// whatever `sel`'s default pixel says, so an inverted selection does not select what the move did not cover.
+fn clip_to_landed(sel: Surface, landed: Rect) -> Surface {
+    let inverted = sel.default_pixel().first().copied().unwrap_or(0.0) > 0.0;
+    if !inverted && landed.contains_rect(&sel.content_bounds()) {
+        return sel;
+    }
+    let mut out = Surface::with_default(sel.format(), &vec![0.0; sel.channels().max(1)]);
+    // An inverted selection selects everything past its tiles, so its whole landed area is read; otherwise only
+    // the tiles have anything to keep.
+    let r = if inverted { landed } else { landed.intersect(&sel.content_bounds()) };
+    if !r.is_empty() {
+        out.write_interleaved(r, &sel.to_interleaved(r));
+    }
+    out
+}
+
 /// Where the content of `area` lands on `canvas`: moved by `offset`, or (Transform On Drop) the
 /// bounds of the area mapped by `map`; either way clipped to the canvas (what lands outside is
 /// dropped).
@@ -721,15 +738,11 @@ pub(super) fn content_aware_move(s: &mut Session, p: &Value) -> Result<Value> {
                 } else {
                     doc.selection.as_ref().map(|sel| crate::layer_multi_cmds::shift_surface(sel, dx, dy))
                 };
-                // What was dragged past the canvas edge is dropped from the selection too, plain or
+                // The selection is only where the content landed: what was dragged past the canvas edge is
+                // dropped, and so is what no content reached (an inverted selection's default pixel selects
+                // the strip the move vacates, which holds nothing of the moved content). Plain or
                 // transformed; nothing left means no selection.
-                doc.selection = followed.and_then(|f| {
-                    if plan.canvas.contains_rect(&f.content_bounds()) {
-                        Some(f)
-                    } else {
-                        Some(photocraft_algo::resample::crop_surface(&f, plan.canvas)).filter(selects_something)
-                    }
-                });
+                doc.selection = followed.and_then(|f| Some(clip_to_landed(f, plan.dest)).filter(selects_something));
                 Ok(())
             })?;
             s.hint_damage(damage);

@@ -3541,8 +3541,16 @@ fn content_aware_move_keeps_an_inverted_selection() {
     let r = s.execute("paint.contentAwareMove", json!({"offset": [20, 0]}));
     assert!(r.is_ok(), "{r:?}");
     assert!(s.active().unwrap().doc.selection.is_some(), "the inverted selection survives the move");
-    assert!(selected(&s, 10, 10), "a pixel far from the hole is still selected");
+    // The canvas moved 20 px right: its left 20 px hold none of the moved content, so they are not selected
+    // (a later edit must not reach the strip the move vacated), while a pixel the content landed on stays selected.
+    assert!(!selected(&s, 10, 10) && !selected(&s, 19, 63) && !selected(&s, 0, 0), "the vacated strip is not selected");
+    assert!(selected(&s, 20, 0) && selected(&s, 30, 10), "pixels the content landed on stay selected");
     assert!(selected(&s, 120, 30), "so is the old position of the hole");
+    // The hole moved with the content, past the right edge.
+    assert!(selected(&s, 127, 30), "the hole is no longer on the canvas");
+    // One Undo restores the whole selection, strip included.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(selected(&s, 10, 10) && !selected(&s, 120, 30), "undo brings back the inverted selection and its hole");
 }
 
 #[test]
