@@ -1,0 +1,198 @@
+//! #13767: File › Export › Data Sets as Files with a data set whose Pixel Replacement image is
+//! missing. The form asks, naming the set, whether to export the remaining sets: Yes leaves that
+//! set out and goes on (asking again at the next missing image), No stops with the files written
+//! so far. A missing image in the last set keeps today's error (not measured). Agents get the same
+//! choice without a prompt through the command's `missingImage` and `start` parameters, and the
+//! result lists the sets left out (`skipped`) or stopped at (`stopped`).
+use crate::PhotocraftApp;
+use craft::ui::dialog::{DialogId, StandardPrompt};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+const EXPORT: &str = "file.export.dataSetsAsFiles";
+
+/// A fresh scratch folder for one test, holding `ok.png` (a real image) and an `out` folder to come.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("pc-13767-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let png = photocraft_io::export(&s.active().unwrap().doc, "png", &Default::default()).unwrap().bytes;
+    std::fs::write(dir.join("ok.png"), png).unwrap();
+    dir
+}
+
+/// A document whose raster layer `photo` is bound to a Pixel Replacement variable, with one data
+/// set per entry of `images` ("Data Set 1", …): `true` names `ok.png`, `false` a file that is not there.
+fn app(dir: &Path, images: &[bool]) -> (Box<PhotocraftApp>, egui::Context) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({"name": "photo"})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("image.variables.define", json!({"defs": [{"name": "photo", "layer": layer, "type": "pixelReplacement"}]})).unwrap();
+    let sets: Vec<Value> = images
+        .iter()
+        .enumerate()
+        .map(|(i, ok)| {
+            let file = if *ok { dir.join("ok.png") } else { dir.join(format!("missing-{}.png", i + 1)) };
+            json!({"name": format!("Data Set {}", i + 1), "values": [{"variable": "photo", "kind": "pixels", "value": file}]})
+        })
+        .collect();
+    app.run("image.variables.dataSets", json!({"dataSets": sets})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    (app, ctx)
+}
+
+/// The files in `dir`, by name, sorted.
+fn files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir).map(|r| r.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// Opens the form through the menu and confirms it with `out` as the destination.
+fn export_from_form(app: &mut PhotocraftApp, ctx: &egui::Context, out: &Path) {
+    let reply = crate::menus::invoke(app, ctx, EXPORT, json!({})).unwrap();
+    let want = reply["dialog"].as_str().unwrap().to_owned();
+    let dialog = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|d| d.value().to_string() == want).unwrap();
+    app.framework.dialogs.set_json_field(ctx, dialog, "dir", json!(out)).unwrap();
+    crate::dialogs::confirm(app, ctx, dialog).unwrap();
+}
+
+/// The open missing-image question and its message.
+fn question(app: &PhotocraftApp) -> Option<(DialogId, String)> {
+    let id = crate::dialogs::alerts::prompt_tagged::<crate::view_cmds::dialogs::DataSetsMissingImage>(app)?;
+    let prompt = app.framework.dialogs.get::<StandardPrompt>()?;
+    let host = app.framework.host();
+    let buttons: Vec<String> = prompt.shown_buttons(host).into_iter().map(|(_, label)| label).collect();
+    Some((id, format!("{} | {} | {}", prompt.shown_title(host), prompt.shown_message(host), buttons.join(" / "))))
+}
+
+fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, yes: bool) {
+    if !yes {
+        app.framework.dialogs.set_json_field(ctx, id, "choice", json!("cancel")).unwrap();
+    }
+    crate::dialogs::confirm(app, ctx, id).unwrap();
+}
+
+#[test]
+fn the_form_asks_yes_no_naming_the_set_and_yes_exports_the_others() {
+    let dir = scratch("yes");
+    let out = dir.join("out");
+    let (mut app, ctx) = app(&dir, &[true, false, true]);
+    export_from_form(&mut app, &ctx, &out);
+
+    let (id, message) = question(&app).expect("a missing image asks");
+    assert!(message.contains("Data Set 2"), "{message}");
+    assert_eq!(files(&out), ["Data_Set_1.png"], "the sets before it are written before the question");
+    assert!(message.ends_with("| Yes / No"), "Yes and No: {message}");
+
+    answer(&mut app, &ctx, id, true);
+    assert!(question(&app).is_none());
+    assert_eq!(files(&out), ["Data_Set_1.png", "Data_Set_3.png"], "Yes leaves set 2 out and writes set 3");
+    assert!(app.ui.status.contains("Data Set 2") && !app.ui.status_error, "the status lists the skipped set: {}", app.ui.status);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn no_stops_with_the_files_written_so_far() {
+    let dir = scratch("no");
+    let out = dir.join("out");
+    let (mut app, ctx) = app(&dir, &[true, false, true]);
+    export_from_form(&mut app, &ctx, &out);
+    let (id, _) = question(&app).unwrap();
+    answer(&mut app, &ctx, id, false);
+    assert!(question(&app).is_none());
+    assert_eq!(files(&out), ["Data_Set_1.png"], "No writes nothing more");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn several_missing_images_in_a_row_ask_once_each_in_every_combination() {
+    for (answers, want) in
+        [(vec![true, true], vec!["Data_Set_1.png", "Data_Set_4.png"]), (vec![true, false], vec!["Data_Set_1.png"]), (vec![false], vec!["Data_Set_1.png"])]
+    {
+        let dir = scratch(&format!("row-{answers:?}").replace([' ', ',', '[', ']'], ""));
+        let out = dir.join("out");
+        let (mut app, ctx) = app(&dir, &[true, false, false, true]);
+        export_from_form(&mut app, &ctx, &out);
+        let mut asked = Vec::new();
+        for yes in &answers {
+            let (id, message) = question(&app).expect("asked");
+            asked.push(message);
+            answer(&mut app, &ctx, id, *yes);
+        }
+        assert!(question(&app).is_none(), "{answers:?}: no further question");
+        assert_eq!(files(&out), want, "{answers:?}");
+        assert!(asked[0].contains("Data Set 2"), "{asked:?}");
+        if let Some(second) = asked.get(1) {
+            assert!(second.contains("Data Set 3"), "{asked:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn a_missing_image_in_the_last_set_keeps_todays_error() {
+    let dir = scratch("last");
+    let out = dir.join("out");
+    let (mut app, ctx) = app(&dir, &[true, false]);
+    export_from_form(&mut app, &ctx, &out);
+    assert!(question(&app).is_none(), "not measured: no question for the last set");
+    assert_eq!(files(&out), ["Data_Set_1.png"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_command_reports_skipped_and_stopped_sets_without_a_prompt() {
+    let dir = scratch("cmd");
+    let (mut app, _) = app(&dir, &[true, false, true]);
+    let out = |n: &str| dir.join(n).to_string_lossy().into_owned();
+
+    // Default: today's error, after Data Set 1.
+    let e = app.run(EXPORT, json!({"dir": out("error")})).unwrap_err();
+    assert!(e.starts_with(photocraft_engine::DATA_SET_FILE_MISSING), "{e}");
+    assert_eq!(files(&dir.join("error")), ["Data_Set_1.png"]);
+
+    let r = app.run(EXPORT, json!({"dir": out("skip"), "missingImage": "skip"})).unwrap();
+    assert_eq!(r["skipped"], json!(["Data Set 2"]));
+    assert_eq!(r["count"], json!(2));
+    assert!(r.get("stopped").is_none());
+    assert_eq!(files(&dir.join("skip")), ["Data_Set_1.png", "Data_Set_3.png"]);
+
+    let r = app.run(EXPORT, json!({"dir": out("stop"), "missingImage": "stop", "naming": "{index}"})).unwrap();
+    assert_eq!(r["stopped"]["name"], json!("Data Set 2"));
+    assert_eq!(r["stopped"]["index"], json!(1));
+    assert_eq!(r["stopped"]["remaining"], json!(1));
+    assert!(r["stopped"]["error"].as_str().unwrap().starts_with(photocraft_engine::DATA_SET_FILE_MISSING));
+    assert_eq!(r["skipped"], json!([]));
+    assert_eq!(files(&dir.join("stop")), ["001.png"]);
+
+    // `start` resumes after the stop and keeps the numbering of the whole batch.
+    let r = app.run(EXPORT, json!({"dir": out("stop"), "missingImage": "stop", "naming": "{index}", "start": 2})).unwrap();
+    assert_eq!(r["count"], json!(1));
+    assert_eq!(files(&dir.join("stop")), ["001.png", "003.png"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn bad_missing_image_and_start_params_are_errors_not_panics() {
+    let dir = scratch("bad");
+    let (mut app, _) = app(&dir, &[true, false]);
+    let out = dir.join("out").to_string_lossy().into_owned();
+    for params in [
+        json!({"dir": out, "missingImage": "maybe"}),
+        json!({"dir": out, "missingImage": 3}),
+        json!({"dir": out, "start": 2}),
+        json!({"dir": out, "start": -1}),
+        json!({"dir": out, "start": 1.5}),
+        json!({"dir": out, "start": "1"}),
+        json!({"dir": out, "start": u64::MAX}),
+    ] {
+        assert!(app.run(EXPORT, params.clone()).is_err(), "{params}");
+    }
+    assert!(files(&dir.join("out")).is_empty(), "a refused batch writes nothing");
+    let _ = std::fs::remove_dir_all(dir);
+}

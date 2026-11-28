@@ -1076,6 +1076,89 @@ pub(crate) fn batch_check(app: &mut PhotocraftApp, result: &ParamResult) -> Resu
     Err(Label::from(message))
 }
 
+/// File › Export › Data Sets as Files (#13767).
+pub(crate) const DATA_SETS: &str = "file.export.dataSetsAsFiles";
+
+/// The Data Sets as Files form's OK: runs the export with `missingImage: "stop"`, so a data set
+/// whose replacement image is missing asks whether to export the remaining sets.
+pub(crate) fn data_sets_run(app: &mut PhotocraftApp, ctx: &egui::Context, mut result: ParamResult) {
+    result.fields.set("missingImage", FieldValue::Text("stop".into()));
+    let doc = app.session.active().map(|st| st.doc.id);
+    let params = crate::dialogs::filter_dialog::command_params(DATA_SETS, &result.fields);
+    match crate::dialogs::filter_dialog::run_command(app, ctx, DATA_SETS, result) {
+        Ok(reply) => data_sets_went_on(app, doc, params, Vec::new(), &reply),
+        Err(error) => crate::notices::error(app, error),
+    }
+}
+
+/// The question a missing replacement image asks: the document, the export's parameters, the set
+/// it stopped at and where the batch resumes, and the sets skipped so far.
+pub(crate) struct DataSetsMissingImage {
+    pub(crate) doc: Option<photocraft_doc::DocId>,
+    pub(crate) params: Value,
+    pub(crate) name: String,
+    pub(crate) resume: usize,
+    pub(crate) skipped: Vec<String>,
+}
+
+/// After one run of the export: a set it stopped at asks Yes / No, unless it was the last set
+/// (not measured: today's error stands). A finished export lists the sets skipped in the status bar.
+fn data_sets_went_on(app: &mut PhotocraftApp, doc: Option<photocraft_doc::DocId>, params: Value, skipped: Vec<String>, reply: &Value) {
+    let Some(stopped) = reply.get("stopped").filter(|s| s.is_object()) else {
+        if !skipped.is_empty() {
+            app.ui.status = crate::i18n::fmt(tl!("Data sets not exported (replacement file not found): {names}"), &[("names", &skipped.join(", "))]);
+            app.ui.status_error = false;
+        }
+        return;
+    };
+    let name = stopped.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let index = stopped.get("index").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+    let remaining = stopped.get("remaining").and_then(Value::as_u64).unwrap_or(0);
+    let (Some(index), true) = (index, remaining > 0) else {
+        let error = stopped.get("error").and_then(Value::as_str).unwrap_or(photocraft_engine::DATA_SET_FILE_MISSING).to_owned();
+        crate::notices::error(app, error);
+        return;
+    };
+    let message = crate::i18n::fmt(tl!("“{name}” was not exported: its replacement file was not found. Export the remaining data sets?"), &[("name", &name)]);
+    let tag = DataSetsMissingImage { doc, params, name, resume: index.saturating_add(1), skipped };
+    let prompt = craft::ui::dialog::StandardPrompt::custom(message)
+        .title(tl!("Data Sets as Files"))
+        .icon(craft::behavior::IconId::new("info"))
+        .button(craft::ui::dialog::PromptChoice::Proceed, tl!("Yes"))
+        .button(craft::ui::dialog::PromptChoice::Cancel, tl!("No"))
+        .tag(tag);
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        crate::dialogs::alerts::report_error(app, tl!("Data Sets as Files stopped: another question is open"));
+    }
+}
+
+/// The `PROMPTS` entry of the missing-image question: Yes skips that set and exports the rest
+/// (asking again at the next missing image), No stops with the files written so far.
+pub(crate) fn data_sets_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut craft::ui::dialog::PromptAnswer) -> bool {
+    let Some(mut pending) = answer.take_tag::<DataSetsMissingImage>() else { return false };
+    pending.skipped.push(pending.name.clone());
+    if answer.choice != craft::ui::dialog::PromptChoice::Proceed {
+        app.ui.status = crate::i18n::fmt(tl!("Data Sets as Files stopped at “{name}”"), &[("name", &pending.name)]);
+        app.ui.status_error = false;
+        return true;
+    }
+    let mut params = pending.params.clone();
+    if let Some(map) = params.as_object_mut() {
+        map.insert("start".into(), json!(pending.resume));
+        map.insert("missingImage".into(), json!("stop"));
+    }
+    let run = |app: &mut PhotocraftApp| app.run(DATA_SETS, params.clone());
+    let outcome = match pending.doc {
+        Some(doc) => app.with_document(doc, run),
+        None => run(app),
+    };
+    match outcome {
+        Ok(reply) => data_sets_went_on(app, pending.doc, pending.params, pending.skipped, &reply),
+        Err(error) => crate::notices::error(app, error),
+    }
+    true
+}
+
 #[cfg(test)]
 #[path = "batch_ok_validation_tests.rs"]
 mod batch_ok_validation_tests;
