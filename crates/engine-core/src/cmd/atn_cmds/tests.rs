@@ -3778,6 +3778,28 @@ fn save_as_into_a_folder_imports_as_a_folder_step_and_saves_back() {
 }
 
 #[test]
+fn save_as_into_a_folder_recorded_without_didr_imports_as_a_folder_step() {
+    // #17197: Photoshop CS6 writes no `DIDr`. Its `In` is the folder alone, ending with a path
+    // separator, which no path to a file does.
+    let file = one_action(vec![
+        item("save", "Save", Some(save_as("Google WebPShop", "C:\\out\\"))),
+        item("save", "Save", Some(save_as("PNGF", "/out/web/"))),
+        // As a Copy stays kept, as it does with `DIDr`.
+        item("save", "Save", Some(save_as("PNGF", "C:\\out\\").with("Cpy ", D::Boolean(true)))),
+    ]);
+    let imp = import(&atn::write(&file).unwrap()).unwrap();
+    let steps = &imp.actions[0].steps;
+    assert_eq!(
+        steps[..2],
+        [
+            ActionStep::new("file.saveAs", json!({"folder": "C:\\out\\", "extension": "webp"})),
+            ActionStep::new("file.saveAs", json!({"folder": "/out/web/", "extension": "png"})),
+        ]
+    );
+    assert_eq!(steps[2].command, PHOTOSHOP_STEP);
+}
+
+#[test]
 fn saves_round_trip_through_photoshop_events() {
     let steps = vec![
         ActionStep::new("file.saveAs", json!({"path": "/out/result.psd"})),
