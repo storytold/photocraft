@@ -655,6 +655,8 @@ pub struct PhotocraftApp {
     /// When (in `egui::InputState::time`) to try saving unsaved work for recovery again after a
     /// failed attempt; the app closes only once it succeeded.
     window_recovery_retry: Option<f64>,
+    /// When unsaved work is next saved for recovery after a panic in GPU work (`None`: nothing to do; see `gpu_status`).
+    gpu_panic_recovery: Option<f64>,
     /// The render state the GPU canvas was built on, kept after it is dropped so Retry GPU can
     /// build a new one on the same device (see `gpu_status::choose_recovery`, #6577).
     gpu_render_state: Option<eframe::egui_wgpu::RenderState>,

@@ -768,9 +768,11 @@ impl GpuCanvas {
         let bgl = &res.encode_bgl;
         // A float canvas keeps values above 1.0 (32-bit documents, for the 32-bit preview).
         let keep_hdr = i32::from(format == FORMAT_HIGH);
-        // Last-resort guard: a wgpu panic (e.g. polling a device lost mid-refresh) marks the
-        // device lost instead of taking the app and its documents down.
+        // Last-resort guard: a panic (e.g. polling a device lost mid-refresh) is recorded instead of
+        // taking the app and its documents down.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            test_hooks::panic_in_refresh();
             comp.render(device, queue, doc, region, |enc, out| {
                 for t in &d.tiles {
                     let [tx, ty, tw, th] = t.rect.map(|v| v as i32);
@@ -808,10 +810,15 @@ impl GpuCanvas {
                 }
             })
         }));
-        let Ok(result) = result else {
-            self.health.mark(photocraft_gpu::Fault::Lost("the GPU compositor stopped (internal error)".into()));
-            res.docs.remove(&key);
-            return Err(photocraft_gpu::Unsupported("GPU device lost".into()));
+        let result = match result {
+            Ok(result) => result,
+            Err(payload) => {
+                // A wgpu panic (a device lost mid-refresh) and a bug in the CPU work around it look alike: the device is
+                // asked, and only a lost one takes the loss path.
+                self.health.note_panic(payload.as_ref(), Some(device));
+                res.docs.remove(&key);
+                return Err(photocraft_gpu::Unsupported("the GPU compositor stopped (internal error)".into()));
+            }
         };
         // Lost during the refresh: its output can't be trusted.
         let result = match self.fault() {
@@ -1156,6 +1163,20 @@ pub(crate) mod test_hooks {
 
     pub(crate) fn arm_upload_panic_with(message: &str) {
         PANIC_NEXT_UPLOAD.with(|c| *c.borrow_mut() = Some(message.to_string()));
+    }
+
+    thread_local! {
+        static PANIC_NEXT_REFRESH: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn arm_refresh_panic_with(message: &str) {
+        PANIC_NEXT_REFRESH.with(|c| *c.borrow_mut() = Some(message.to_string()));
+    }
+
+    pub(super) fn panic_in_refresh() {
+        if let Some(message) = PANIC_NEXT_REFRESH.with(|c| c.borrow_mut().take()) {
+            std::panic::panic_any(message);
+        }
     }
 
     pub(super) fn panic_like_a_removed_device() {
