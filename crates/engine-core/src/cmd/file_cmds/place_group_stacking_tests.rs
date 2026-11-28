@@ -14,7 +14,15 @@ fn session() -> (Session, [LayerId; 4]) {
     s.execute("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
     let id = |v: Value| LayerId(v["layer"].as_u64().unwrap());
     let paint = id(s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap());
-    s.execute("edit.fill", json!({"color": "#808080"})).unwrap();
+    // Edit › Fill lives in the paint crate; fill the new layer gray directly.
+    s.edit("Fill", |doc, active| {
+        let fmt = doc.pixel_format();
+        let area = photocraft_geom::Rect { x0: 0, y0: 0, x1: 100, y1: 100 };
+        let gray = photocraft_raster::from_rgba(&fmt, [0.5, 0.5, 0.5, 1.0]);
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(area, &gray);
+        Ok(())
+    })
+    .unwrap();
     let group = id(s.execute("layer.new.group", json!({"name": "Grp"})).unwrap());
     let normal = id(s.execute("layer.new.layer", json!({"name": "Normal"})).unwrap());
     let locked = id(s.execute("layer.new.layer", json!({"name": "Locked"})).unwrap());
