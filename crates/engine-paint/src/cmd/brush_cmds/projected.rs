@@ -114,6 +114,12 @@ pub(crate) fn to_view(target: &Surface, proj: &ViewProjection, r: Rect, iw: i32,
 /// Write `post − pre` (view space, over `damage`) back into the equirect `target` of `size`
 /// (width, height), scaled by the equirect `selection` coverage when there is one. Returns the
 /// equirect damage.
+///
+/// `pre` is the target resampled into the view, so it is smoother than the target wherever the view shows fewer
+/// pixels than the target has: adding the change alone keeps that finer detail under the stroke. `cover` (one value
+/// per pixel of `damage`, 0 to 1) is how much of the target the stroke replaces, as the Clone Stamp's coverage times
+/// its opacity: that much of the detail goes too, so a solid stroke leaves only what it painted, as it does in the
+/// flat view. Tools that adjust what is under them (Blur, Dodge) pass none and keep it.
 pub(crate) fn write_back(
     target: &mut Surface,
     proj: &ViewProjection,
@@ -121,6 +127,7 @@ pub(crate) fn write_back(
     damage: Rect,
     (iw, ih): (i32, i32),
     selection: Option<&Surface>,
+    cover: Option<&[f32]>,
 ) -> Rect {
     if damage.is_empty() {
         return Rect::EMPTY;
@@ -140,8 +147,10 @@ pub(crate) fn write_back(
     let (dw, dh) = (i64::from(damage.width()), i64::from(damage.height()));
     let (bw, bh) = ((dw + B - 1) / B, (dh + B - 1) / B);
     let mut blocks = vec![false; (bw * bh).max(0) as usize];
+    let cover = cover.filter(|c| c.len() as i64 == dw * dh);
+    let pre_buf = cover.map(|_| pre.read_region(damage));
     for (i, px) in diff.chunks(n).enumerate() {
-        if px.iter().any(|v| *v != 0.0) {
+        if px.iter().any(|v| *v != 0.0) || cover.is_some_and(|c| c[i] > 0.0) {
             let (x, y) = (i as i64 % dw, i as i64 / dw);
             blocks[((y / B) * bw + x / B) as usize] = true;
         }
@@ -183,6 +192,7 @@ pub(crate) fn write_back(
             .map(|(j, line)| {
                 let y = rect.y0 + j as i32;
                 let mut b = vec![0f32; n];
+                let (mut was, mut a) = (vec![0f32; n], [0f32]);
                 let mut touched = false;
                 for (i, x) in (rect.x0..rect.x1).enumerate() {
                     let Some([vx, vy]) = proj.equirect_to_view(f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(iw), f64::from(ih)) else { continue };
@@ -197,8 +207,16 @@ pub(crate) fn write_back(
                         continue;
                     }
                     sample_buf(&diff, damage, n, vx, vy, &mut b);
+                    if let (Some(cover), Some(pre_buf)) = (cover, &pre_buf) {
+                        sample_buf(cover, damage, 1, vx, vy, &mut a);
+                        sample_buf(pre_buf, damage, n, vx, vy, &mut was);
+                    }
                     for c in 0..n {
-                        let d = b[c] * k;
+                        // The detail the view didn't show, `target − pre`, goes as far as the stroke covers. Alpha
+                        // only where the stroke changed it, so a stroke on a transparency-locked layer keeps its alpha.
+                        let keeps = Some(c) == alpha && b[c] == 0.0;
+                        let lost = if keeps { 0.0 } else { a[0].clamp(0.0, 1.0) * (line[i * n + c] - was[c]) };
+                        let d = (b[c] - if lost.is_finite() { lost } else { 0.0 }) * k;
                         if d != 0.0 && d.is_finite() {
                             touched = true;
                             let v = line[i * n + c] + d;
@@ -219,14 +237,24 @@ pub(crate) fn write_back(
 
 /// What a live projected stroke paints with.
 pub(crate) enum PreviewKind {
-    Brush { brush: Box<photocraft_paint::BrushSettings>, lock: bool },
+    Brush {
+        brush: Box<photocraft_paint::BrushSettings>,
+        lock: bool,
+    },
+    /// The Clone Stamp: the rotated source in view space, painted through the stroke coverage.
+    Clone {
+        source: Surface,
+        brush: Box<photocraft_paint::BrushSettings>,
+        mode: photocraft_color::BlendMode,
+        lock: bool,
+    },
 }
 
 /// A projected stroke shown while it is drawn (View › 360° View): the
 /// target resampled into the whole view once, then every update renders the stroke so far with
-/// the real brush engine on a copy, and hands back an
+/// the real brush engine (or the Clone Stamp's coverage and source) on a copy, and hands back an
 /// RGBA8 overlay of what changed. Only view-sized buffers are touched, whatever the document
-/// size; the commit (`paint.projectedStroke`) reprojects on release.
+/// size; the commit (`paint.projectedStroke` / `paint.projectedClone`) reprojects on release.
 pub struct ProjectedPreview {
     pre: Surface,
     view: Rect,
@@ -258,6 +286,10 @@ impl ProjectedPreview {
         Ok(Self { pre: to_view(surf, &proj, view, iw, ih), view, sel, kind: PreviewKind::Brush { brush: Box::new(brush), lock } })
     }
 
+    pub(crate) fn with(pre: Surface, view: Rect, sel: Option<Surface>, kind: PreviewKind) -> Self {
+        Self { pre, view, sel, kind }
+    }
+
     /// Render `points` (view pixels, `[x, y, pressure]`). `None` when nothing shows yet or the
     /// target isn't RGB/gray.
     pub fn render(&self, points: &[[f64; 3]]) -> Option<PreviewOverlay> {
@@ -268,6 +300,17 @@ impl ProjectedPreview {
         let mut post = self.pre.clone();
         let damage = match &self.kind {
             PreviewKind::Brush { brush, lock } => photocraft_paint::render_stroke(&mut post, brush, &pts, self.sel.as_ref(), *lock, 1.0),
+            PreviewKind::Clone { source, brush, mode, lock } => {
+                let stroke = photocraft_paint::Stroke { brush: (**brush).clone(), points: pts };
+                let (bounds, cov) = photocraft_paint::retouch::stroke_coverage(&stroke);
+                let work = bounds.intersect(&self.view);
+                if work.is_empty() {
+                    return None;
+                }
+                let cov = crop_cov(&cov, bounds, work);
+                let paint = photocraft_paint::retouch::Region::read(source, work);
+                photocraft_paint::retouch::apply_coverage(&mut post, work, &cov, brush.opacity, self.sel.as_ref(), *lock, &paint, *mode)
+            }
         }
         .intersect(&self.view);
         if damage.is_empty() {
@@ -275,6 +318,20 @@ impl ProjectedPreview {
         }
         overlay(&self.pre, &post, damage)
     }
+}
+
+/// `cov` (row-major over `from`) cut to `to` (inside `from`).
+pub(crate) fn crop_cov(cov: &[f32], from: Rect, to: Rect) -> Vec<f32> {
+    if from == to {
+        return cov.to_vec();
+    }
+    let fw = from.width() as usize;
+    let mut out = Vec::with_capacity(to.width() as usize * to.height() as usize);
+    for y in to.y0..to.y1 {
+        let row = (y - from.y0) as usize * fw;
+        out.extend_from_slice(&cov[row + (to.x0 - from.x0) as usize..row + (to.x1 - from.x0) as usize]);
+    }
+    out
 }
 
 /// What the stroke changed over `r`, as an overlay: painted pixels as they now are (their own
@@ -357,22 +414,79 @@ pub fn paint_projected_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let pre = to_view(surf, &proj, work, iw, ih);
         let mut post = pre.clone();
-        let damage = photocraft_paint::render_stroke(&mut post, &brush, &pts, None, lock, 1.0).intersect(&work);
+        let mut stroke = photocraft_paint::StrokeRenderer::new(&brush, Some(post.format()), 1.0);
+        stroke.push(&pts);
+        stroke.finish();
+        let damage = stroke.composite(&pre, &mut post, None, lock, true).intersect(&work);
         if damage.is_empty() {
             return Ok(Rect::EMPTY);
         }
-        Ok(write_back(surf, &proj, (&pre, &post), damage, (iw, ih), selection.as_ref()))
+        // How much of the target the stroke replaces: its coverage at the brush's opacity.
+        let cover: Vec<f32> = stroke.coverage_in(damage).into_iter().map(|c| (c * brush.opacity).clamp(0.0, 1.0)).collect();
+        Ok(write_back(surf, &proj, (&pre, &post), damage, (iw, ih), selection.as_ref(), Some(&cover)))
     })?;
     Ok(damage_json(s, dmg))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn rgba(s: &Session, x: i32, y: i32) -> [f32; 4] {
         let d = s.active().unwrap();
         d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)
+    }
+
+    /// A 1440 × 720 document whose active layer is one-pixel stripes, white at alpha 1 and black at alpha `low`:
+    /// finer than a 160 px wide view at a 90° field of view (2.25 image pixels to a view pixel) can show.
+    pub(crate) fn striped(low: f32) -> Session {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 1440, "height": 720, "background": "transparent"})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("stripes", |doc, _| {
+            let rect = doc.bounds();
+            let surf = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+            let fmt = surf.format();
+            let mut data = Vec::new();
+            for _ in 0..720 {
+                for x in 0..1440 {
+                    let c = if x % 2 == 0 { [1.0, 1.0, 1.0, 1.0] } else { [0.0, 0.0, 0.0, low] };
+                    data.extend(photocraft_raster::from_rgba(&fmt, c));
+                }
+            }
+            surf.write_region(rect, &data);
+            Ok(())
+        })
+        .unwrap();
+        s
+    }
+
+    /// How far the pixels of row 360 from `x0` to `x1` stray from `want`, at most.
+    pub(crate) fn stray(s: &Session, x0: i32, x1: i32, want: [f32; 4]) -> f32 {
+        (x0..x1).flat_map(|x| rgba(s, x, 360).into_iter().zip(want).map(|(a, b)| (a - b).abs())).fold(0.0, f32::max)
+    }
+
+    /// A solid stroke in a view coarser than the image leaves only its colour, as in the flat view: the stripes the
+    /// view was too coarse to show don't show through it. On a transparency-locked layer the stripes' alpha stays.
+    #[test]
+    fn a_solid_stroke_hides_detail_the_view_could_not_show() {
+        let paint = |s: &mut Session| {
+            let p = json!({
+                "points": [[80, 60], [80, 60]],
+                "size": 30, "hardness": 1.0, "color": "#ff0000",
+                "projection": {"yaw": 0.0, "pitch": 0.0, "fov": 90.0, "width": 160, "height": 120}
+            });
+            s.execute("paint.projectedStroke", p).unwrap();
+        };
+        let mut s = striped(1.0);
+        paint(&mut s);
+        let off = stray(&s, 710, 730, [1.0, 0.0, 0.0, 1.0]);
+        assert!(off < 0.02, "the stripes show through the stroke by {off}");
+        let mut s = striped(0.25);
+        s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
+        paint(&mut s);
+        let alphas: Vec<f32> = (710..714).map(|x| rgba(&s, x, 360)[3]).collect();
+        assert!(alphas.windows(2).all(|w| (w[0] - w[1]).abs() > 0.7), "the locked alpha keeps its stripes: {alphas:?}");
     }
 
     #[test]
