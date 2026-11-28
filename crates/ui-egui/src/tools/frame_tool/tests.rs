@@ -305,7 +305,8 @@ fn drawn_filled_and_empty_frames_keep_their_target_and_current_main_hover_cursor
             press_drag(&mut h, corner, resized_corner);
             assert_eq!(selected(h.state()).unwrap().id, frame);
             assert_eq!(h.state().session.active().unwrap().doc.layer_count(), count);
-            assert_eq!(selected(h.state()).unwrap().frame.as_ref().unwrap().transform.m, [125., 0., 0., 100., 20., 30.]);
+            let transform = selected(h.state()).unwrap().frame.as_ref().unwrap().transform.m;
+            assert_eq!(transform, [125., 0., 0., 100., 20., 30.]);
             assert_eq!(h.state().ui.frame_tool.target, Target::Frame, "the frame handles remain functional");
         }
     }
