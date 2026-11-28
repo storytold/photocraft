@@ -59,6 +59,7 @@ fn bitmap_and_indexed_drags_make_no_frame_preview_or_alert() {
         crate::canvas::testing::frame(&mut app);
         tool_event(&mut app, ToolEvent::Down { x: 20., y: 30., pressure: 1. }, m);
         tool_event(&mut app, ToolEvent::Move { x: 120., y: 110., pressure: 1. }, m);
+        assert!(!app.canvas_tools.frame.busy(), "{mode:?}: no drawing gesture");
         assert!(app.frame_preview.is_none(), "{mode:?}: no preview");
         tool_event(&mut app, ToolEvent::Up { x: 120., y: 110. }, m);
         let st = app.session.active().unwrap();
