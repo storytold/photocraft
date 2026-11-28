@@ -43,10 +43,22 @@ pub(crate) fn rows(st: &photocraft_engine::DocState) -> Vec<HistoryRow> {
     let labels = st.history.entries().into_iter().chain(st.history.redo_labels().map(str::to_string));
     for (i, label) in labels.enumerate() {
         let Some(id) = st.history.row_id(i) else { continue };
+        // The icon follows the engine's stable English name; only the text the panel shows is translated.
         let icon = step_icon(&label);
-        rows.push(HistoryRow::state(id, label).icon(icon).redo(i > past));
+        rows.push(HistoryRow::state(id, step_text(&label)).icon(icon).redo(i > past));
     }
     rows
+}
+
+/// The text a state row shows for the engine's step name `label`: the application-owned names of the Content-Aware Move
+/// tool are translated (each spelled out so `cargo xtask i18n-coverage` lists it); every other name is shown as the
+/// engine wrote it. Snapshot names are the user's own and never pass through here.
+fn step_text(label: &str) -> String {
+    match label {
+        "Content-Aware Move Tool" => tl!("Content-Aware Move Tool").to_string(),
+        "Content-Aware Move Selection" => tl!("Content-Aware Move Selection").to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// The row shown selected: the selected snapshot, else the current state (Photoshop highlights one row).
