@@ -152,7 +152,7 @@ fn target(app: &PhotocraftApp, t: &ShapeTarget, idx: Option<usize>) -> Result<Op
     Ok(Some(layer))
 }
 
-/// OK: one `shape.edit` with the new paint, then the next shape's colour when the picker came from
+/// OK: apply the new paint, then update the next shape's colour when the picker came from
 /// the options bar. A refused edit (a locked layer, a job running on the document) changes neither.
 pub(crate) fn confirm(app: &mut PhotocraftApp, t: &ShapeTarget, picker: &PickedColor) -> Result<Value, String> {
     let layer = target(app, t, app.session.active_index())?;
@@ -185,7 +185,8 @@ fn edit_paint(app: &mut PhotocraftApp, t: &ShapeTarget, layer: LayerId, rgba: [f
     let rgb_now = hex([rgba[0], rgba[1], rgba[2]]);
     let same =
         app.session.active().and_then(|st| paint_of(&st.doc, layer, which)).is_some_and(|p| matches!(p, Some(Fill::Solid(c)) if hex(c.to_rgb()) == rgb_now));
-    if t.solid && same {
+    let multiple = !t.thumbnail && app.session.active().is_some_and(|st| st.active_layer == Some(layer) && st.selected_layers().len() > 1);
+    if t.solid && same && !multiple {
         return Ok(json!({"layer": layer.0, "unchanged": true}));
     }
     let paint = match which {
@@ -205,7 +206,12 @@ fn edit_paint(app: &mut PhotocraftApp, t: &ShapeTarget, layer: LayerId, rgba: [f
     };
     let mut p = json!({"layer": layer.0});
     p[which.key()] = paint;
-    app.run(COMMAND, p)
+    if multiple {
+        crate::shape_options::edit_selected_shapes(app, layer, &p, None)?;
+        app.run("shape.info", json!({"layer": layer.0}))
+    } else {
+        app.run(COMMAND, p)
+    }
 }
 
 /// The canvas preview while the picker is open: the document with the shape re-rendered in the

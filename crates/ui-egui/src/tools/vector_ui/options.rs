@@ -470,7 +470,8 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
             patch["coalesce"] = json!(key);
         }
         let result = if matches!(edit.field, "fill" | "stroke" | "stroke-w" | "style") {
-            crate::shape_options::edit_selected_shapes(app, id, &patch, None)
+            let new_stroke = crate::shape_options::next_stroke_paint(app);
+            crate::shape_options::edit_selected_shapes(app, id, &patch, Some(&new_stroke))
         } else {
             app.run("shape.edit", patch).map(|_| ())
         };

@@ -4,14 +4,14 @@
 use egui::{Key, Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use photocraft_doc::{LayerContent, LayerId};
+use photocraft_doc::{Fill, LayerContent, LayerId};
 use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// Three stroked rectangles, the lowest locked, all selected, with the Path Selection tool's options bar.
-fn bar_with_three_selected() -> (Harness<'static, PhotocraftApp>, [LayerId; 3]) {
+/// Three stroked rectangles, the lowest locked, all selected.
+fn three_selected_shapes() -> (PhotocraftApp, [LayerId; 3]) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
     let ids = [10, 70, 130].map(|x| {
@@ -24,6 +24,11 @@ fn bar_with_three_selected() -> (Harness<'static, PhotocraftApp>, [LayerId; 3]) 
         app.run("layer.select", json!({"layer": id.0, "mode": "add"})).unwrap();
     }
     app.sync_views();
+    (app, ids)
+}
+
+fn bar_with_three_selected() -> (Harness<'static, PhotocraftApp>, [LayerId; 3]) {
+    let (mut app, ids) = three_selected_shapes();
     app.ui.tool = Tool::PathSelection;
     let mut h =
         Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1800.0, 300.0)).build_ui_state(|ui, app| crate::panels::options_bar(app, ui), app);
@@ -56,4 +61,67 @@ fn the_bars_stroke_width_edits_every_selected_unlocked_shape_in_one_step() {
     assert_eq!(h.state().session.active().unwrap().history.past_len(), before + 1, "one History step");
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(stroke_widths(&h, &ids), vec![2.0, 2.0, 2.0], "one Undo restores both");
+}
+
+#[test]
+fn a_stroke_color_change_preserves_each_selected_shapes_width() {
+    let (mut h, ids) = bar_with_three_selected();
+    let app = h.state_mut();
+    app.run("shape.edit", json!({"layer": ids[1].0, "stroke": {"width": 7}})).unwrap();
+    crate::shape_options::edit_selected_shapes(app, ids[2], &json!({"stroke": {"width": 2, "color": "#0000ff"}}), None).unwrap();
+
+    assert_eq!(stroke_widths(&h, &ids), vec![2.0, 7.0, 2.0]);
+    let doc = &h.state().session.active().unwrap().doc;
+    for id in &ids[1..] {
+        let LayerContent::Shape(shape) = &doc.layer(*id).unwrap().content else { panic!("a shape layer") };
+        let photocraft_doc::Fill::Solid(color) = &shape.stroke.as_ref().unwrap().paint else { panic!("a solid stroke") };
+        assert_eq!(color.to_rgb(), [0.0, 0.0, 1.0]);
+    }
+}
+
+#[test]
+fn properties_uses_the_next_stroke_paint_for_shapes_without_a_stroke() {
+    let (mut app, ids) = three_selected_shapes();
+    app.run("shape.edit", json!({"layer": ids[1].0, "stroke": null})).unwrap();
+    app.session.tools.background = [0.0, 0.0, 1.0, 1.0];
+    let active = ids[2];
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(640.0, 800.0)).build_ui_state(
+        move |ui, app| {
+            if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("semibold".into()))) {
+                crate::vector_ui::shape_properties(app, ui, active);
+            }
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
+    h.run_steps(4);
+
+    h.get_by_label("Stroke width").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.get_by_label("Stroke width").type_text("9");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+
+    assert_eq!(stroke_widths(&h, &ids), vec![2.0, 9.0, 9.0]);
+    let doc = &h.state().session.active().unwrap().doc;
+    let LayerContent::Shape(shape) = &doc.layer(ids[1]).unwrap().content else { panic!("a shape layer") };
+    let Fill::Solid(color) = &shape.stroke.as_ref().unwrap().paint else { panic!("a solid stroke") };
+    assert_eq!(color.to_rgb(), [0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn confirming_the_active_shapes_color_applies_it_to_the_other_selected_shapes() {
+    let (mut app, ids) = three_selected_shapes();
+    app.run("shape.edit", json!({"layer": ids[1].0, "stroke": {"width": 7, "color": "#0000ff"}})).unwrap();
+    let dialog = crate::shape_fill_ui::open_paint(&mut app, crate::shape_fill_ui::Paint::Stroke, Some(ids[2]), false, [0.0; 4]).unwrap();
+    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let doc = &app.session.active().unwrap().doc;
+    let LayerContent::Shape(shape) = &doc.layer(ids[1]).unwrap().content else { panic!("a shape layer") };
+    let stroke = shape.stroke.as_ref().unwrap();
+    let Fill::Solid(color) = &stroke.paint else { panic!("a solid stroke") };
+    assert_eq!(color.to_rgb(), [0.0, 1.0, 0.0]);
+    assert_eq!(stroke.width, 7.0);
 }
