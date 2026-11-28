@@ -1,5 +1,5 @@
-//! The Type tool on the canvas host: a press on shown type edits it, a press elsewhere starts new text
-//! on release (a point, a paragraph box dragged out, or text on or in a path).
+//! The Type tool on the canvas host: a press on shown type edits it and its drag selects, a press elsewhere starts
+//! new text on release (a point, a paragraph box dragged out, or text on or in a path).
 //!
 //! While a session is open the text editor, the text frame and the type transform's move zone take their
 //! presses first (`controls.rs`, shown before the tool runs); the editor commits on a background press.
@@ -37,6 +37,10 @@ pub(crate) struct TypeState {
     /// Whether ⌥ was held at the press of the running gesture. Set with `press`, taken by its release: an Alt+drag
     /// opens the Paragraph Text Size dialog instead of making the box (#12044), the modifier read at the press.
     pub(super) press_alt: bool,
+    /// The press of the running gesture began editing the type under it: its drag and release select from the press
+    /// to the pointer, as a drag on type already being edited does (#17208). The editor takes only presses made after
+    /// it shows, so the tool follows this one. Set by that press, cleared by its release, a cancel or `drain`.
+    pub(super) selecting: bool,
     /// The press of this pass ended an open session (the editor commits on a background press): it starts no new
     /// text, as in Photoshop. Set by the canvas controls before the tool runs, taken by the press, cleared by `drain`.
     pub(super) began_with_session: bool,
@@ -63,6 +67,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut TypeState, _response: &
     if !crate::canvas::tools::in_gesture(app) {
         state.press = None;
         state.press_alt = false;
+        state.selecting = false;
     }
 }
 
@@ -353,6 +358,21 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], alt_at_p
     let _ = create_layer(app, p, target, &snapshot);
 }
 
+impl TypeTool<'_> {
+    /// Puts the caret of the edit this gesture began at the character under `pointer`; the anchor stays at the press.
+    fn select_to(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
+        let Some(space) = cx.space() else { return };
+        let at = space.view.to_doc(pointer.pos);
+        self.scope.with_app(|app| {
+            let Some(layer) = app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)) else { return };
+            let caret = offset_at(app, layer, at.x, at.y);
+            if let Some(ed) = app.ui.text_edit.as_mut() {
+                ed.caret = caret;
+            }
+        });
+    }
+}
+
 impl CanvasTool for TypeTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
@@ -362,7 +382,18 @@ impl CanvasTool for TypeTool<'_> {
         }
         let at = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
-        let action = self.scope.with_app(|app| press_at(app, &ctx, at.x, at.y, pointer.mods));
+        let (action, began) = self.scope.with_app(|app| {
+            let editing = app.ui.text_edit.is_some();
+            let action = press_at(app, &ctx, at.x, at.y, pointer.mods);
+            (action, !editing && app.ui.text_edit.is_some())
+        });
+        // A press that began editing keeps its gesture, so the drag selects.
+        self.state.selecting = began;
+        if began {
+            self.state.press = None;
+            self.state.press_alt = false;
+            return ToolAction::Claimed;
+        }
         self.state.press = (action == ToolAction::Claimed).then_some(at);
         self.state.press_alt = action == ToolAction::Claimed && pointer.mods.alt;
         action
@@ -382,9 +413,17 @@ impl CanvasTool for TypeTool<'_> {
         regions.into_iter().map(ToolRegion::polygon).collect()
     }
 
-    fn drag(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {}
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if self.state.selecting {
+            self.select_to(pointer, cx);
+        }
+    }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if std::mem::take(&mut self.state.selecting) {
+            self.select_to(pointer, cx);
+            return;
+        }
         let Some(start) = self.state.press.take() else { return };
         let alt = std::mem::take(&mut self.state.press_alt);
         let Some(space) = cx.space() else { return };
@@ -402,6 +441,7 @@ impl CanvasTool for TypeTool<'_> {
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
         self.state.press = None;
         self.state.press_alt = false;
+        self.state.selecting = false;
         self.state.began_with_session = false;
     }
 

@@ -596,6 +596,34 @@ fn clicks_and_drags_land_on_the_glyph_under_the_pointer() {
     }
 }
 
+/// #17208: on type that is not being edited, the press starts editing it and the same drag selects from the glyph
+/// pressed to the glyph released over, forwards and backwards. A click still only places the caret.
+#[test]
+fn a_drag_on_type_not_being_edited_selects_in_one_gesture() {
+    let committed = || {
+        let mut app = new_app();
+        let id = LayerId(app.run("type.create", json!({"text": "HOHOHO HOHO", "size": 60.0, "x": 300, "y": 420})).unwrap()["layer"].as_u64().unwrap());
+        let mut h = harness(1.0, app);
+        let (l, aff, _) = layout(h.state_mut(), id).unwrap();
+        let b = l.bounds().unwrap();
+        let m = aff.apply(Point::new(f64::from(b[0] + b[2]) / 2.0, f64::from(b[1] + b[3]) / 2.0));
+        set_view(&mut h, 1.0, [m.x as f32, m.y as f32]);
+        h.run_steps(2);
+        assert!(h.state().ui.text_edit.is_none(), "the type is not being edited");
+        (h, id)
+    };
+    for (from, to, want) in [((1, 0.25), (8, 0.75), (1, 9)), ((8, 0.75), (1, 0.25), (9, 1))] {
+        let (mut h, id) = committed();
+        let (a, b) = (glyph(&mut h, id, from.0, from.1), glyph(&mut h, id, to.0, to.1));
+        drag(&mut h, a, b);
+        assert_eq!(selection(&h), want, "a drag from glyph {} to glyph {}", from.0, to.0);
+    }
+    let (mut h, id) = committed();
+    let p = glyph(&mut h, id, 2, 0.2);
+    click(&mut h, p);
+    assert_eq!(selection(&h), (2, 2), "a click places the caret");
+}
+
 fn text(app: &PhotocraftApp, id: LayerId) -> TextLayer {
     text_layer(&app.session.active().unwrap().doc, id).unwrap().clone()
 }
