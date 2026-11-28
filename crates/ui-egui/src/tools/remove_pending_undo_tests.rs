@@ -38,6 +38,14 @@ fn layers(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().doc.layers.len()
 }
 
+/// Whether the waiting-stroke tint covers the middle of the stroke drawn at `y`.
+fn tinted(app: &PhotocraftApp, y: f64) -> bool {
+    app.remove_trail.as_ref().is_some_and(|t| {
+        let s = f64::from(t.scale());
+        t.coverage((26.0 / s) as usize, (y / s) as usize) > 0
+    })
+}
+
 fn undo(app: &mut PhotocraftApp) {
     testing::key(app, Key::Z, Modifiers::COMMAND);
 }
@@ -45,18 +53,25 @@ fn undo(app: &mut PhotocraftApp) {
 #[test]
 fn undo_takes_back_one_waiting_stroke_per_press() {
     let mut app = app();
+    // A small brush keeps the three strokes' tints apart.
+    app.session.tools.brush.size = 6.0;
     for y in [12.0, 30.0, 48.0] {
         stroke(&mut app, y);
     }
     assert_eq!(app.remove_pending.len(), 3, "three strokes wait");
+    assert!([12.0, 30.0, 48.0].iter().all(|&y| tinted(&app, y)), "all three are tinted");
+    let queued = app.remove_pending.clone();
     let (before, count, journal) = (steps(&app), layers(&app), app.session.journal.len());
     undo(&mut app);
-    assert_eq!(app.remove_pending.len(), 2);
+    assert_eq!(app.remove_pending.as_slice(), &queued[..2], "the newest stroke is the one taken back");
+    assert!(tinted(&app, 12.0) && tinted(&app, 30.0), "the strokes left keep their tint");
+    assert!(!tinted(&app, 48.0), "the stroke taken back loses its tint");
     assert!(app.ui.status.contains('2'), "the status counts what is left: {}", app.ui.status);
     assert!(app.remove_trail.is_some(), "the strokes left are still tinted");
     assert_eq!((steps(&app), layers(&app), app.session.journal.len()), (before, count, journal), "the document is untouched");
     undo(&mut app);
-    assert_eq!(app.remove_pending.len(), 1);
+    assert_eq!(app.remove_pending.as_slice(), &queued[..1]);
+    assert!(tinted(&app, 12.0) && !tinted(&app, 30.0));
     undo(&mut app);
     assert!(app.remove_pending.is_empty(), "the last one taken back leaves nothing waiting: {}", app.remove_pending.len());
     assert!(app.remove_trail.is_none(), "and no tint");
