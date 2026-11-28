@@ -2,6 +2,7 @@
 //! `LayerTree` over the active document), `PhotoThumbs` (its thumbnails), the settings and filter
 //! conversions, and the row menus as entries.
 
+use photocraft_engine::link_watch::LinkWatchExt;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -13,12 +14,12 @@ use craft::layers::ui::tree::{
     SubRows, ThumbBadge,
 };
 use craft::theme::LabelColor as UiLabel;
-use craft::ui::contract::{Entry, PlainData, ReorderMove, Tracked};
+use craft::ui::contract::{Entry, MemoProps, PlainData, ReorderMove, Tracked};
 use craft::ui::list::ThumbSize;
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource, thumb_image};
 use craft::ui::runtime::env::Label;
-use photocraft_color::BlendMode;
+use photocraft_color::{BlendMode, ColorMode};
 use photocraft_doc::{Document, Effect, Fill, LabelColor, Layer, LayerContent, LayerId};
 use photocraft_engine::DocState;
 use serde_json::{Value, json};
@@ -79,12 +80,92 @@ pub(crate) fn listed_filter(app: &PhotocraftApp) -> Option<crate::smart_ui::Filt
     PhotoLayers::new(app, st, &app.ui.layer_filter, false, picked).selected_filter()
 }
 
+/// What the Layers panel's model is built from ([`PhotoLayers::new`]): the document as the session tracks it, whose
+/// revision moves with every change to it, view state included, and the app's answers for its rows.
+#[derive(MemoProps)]
+struct LayersFacts<'a> {
+    doc: &'a Tracked<DocState>,
+    filter: &'a LayerFilter,
+    #[memo_props(hash = "craft-layers part: a fieldless enum")]
+    target: LayerPart,
+    mask_target: bool,
+    vector_mask_target: bool,
+    link_enabled: bool,
+    #[memo_props(hash = "a plain model id")]
+    hovered: Option<LayerId>,
+    working_text: Option<u64>,
+    /// The missing linked files of the open documents (the Smart Object filter).
+    missing: craft::ui::contract::Revision,
+    foreign_drag: bool,
+    picked: Option<crate::smart_ui::FilterDrag>,
+}
+
+/// The id the Layers panel's model is derived under.
+pub(crate) fn model_id() -> egui::Id {
+    egui::Id::unique("photocraft-layers-model")
+}
+
+/// The value the Layers panel's model is derived as: `None` while no document is open.
+pub(crate) type Model = Option<Tracked<PhotoLayers>>;
+
+/// The Layers panel's model of the active document `st`, derived from what it is built from: built again only when
+/// one of [`LayersFacts`] changed. A new build is a new `Tracked`, so the panel's key moves exactly then. It is always
+/// `Some`.
+pub(crate) fn model(
+    app: &PhotocraftApp,
+    st: &Tracked<DocState>,
+    filter: &LayerFilter,
+    foreign_drag: bool,
+    picked: Option<crate::smart_ui::FilterDrag>,
+) -> Arc<Model> {
+    let facts = LayersFacts {
+        doc: st,
+        filter,
+        target: edit_target(app, st),
+        mask_target: app.ui.mask_target,
+        vector_mask_target: app.ui.vector_mask_target,
+        link_enabled: app.session.is_enabled("layer.linkLayers"),
+        hovered: app.canvas_hover_layer,
+        working_text: working_text(app),
+        missing: app.session.missing_links_revision(),
+        foreign_drag,
+        picked,
+    };
+    craft::ui::runtime::derived::derived(app.ctx(), model_id(), &facts, || Some(Tracked::new(PhotoLayers::new(app, st, filter, foreign_drag, picked))))
+}
+
+/// Derives the model as `None` while no document is open: the kept model, which holds the document it showed, is
+/// replaced in the pass that finds the document gone.
+pub(crate) fn no_model(app: &PhotocraftApp) {
+    let _ = craft::ui::runtime::derived::derived(app.ctx(), model_id(), &(), || Model::None);
+}
+
+/// A Type Mask session's working text, which the panel never lists.
+fn working_text(app: &PhotocraftApp) -> Option<u64> {
+    app.ui.text_edit.as_ref().filter(|ed| ed.mask).map(|ed| ed.layer)
+}
+
+/// The part of the active layer edits go to ([`LayerTree::selection`]).
+fn edit_target(app: &PhotocraftApp, st: &DocState) -> LayerPart {
+    let ui = &app.ui;
+    match st.active_layer.and_then(|id| st.doc.layer(id)) {
+        Some(l) if l.frame.is_some() => match crate::frame_tool::target(app, l) {
+            crate::frame_tool::Target::Frame => LayerPart::FrameShape,
+            crate::frame_tool::Target::Content => LayerPart::FrameContent,
+            crate::frame_tool::Target::Both => LayerPart::Pixels,
+        },
+        Some(l) if ui.filter_mask_target == Some(l.id.0) && app.filter_mask_targeted() => LayerPart::FilterMask,
+        Some(l) if ui.vector_mask_target && l.vector_mask.is_some() => LayerPart::VectorMask,
+        Some(l) if ui.mask_target && l.mask.is_some() => LayerPart::LayerMask,
+        _ => LayerPart::Pixels,
+    }
+}
+
 /// The Layers panel's model of the active document: the document, the parts of its state the rows show and what the
 /// app decides for them (the edit target, the hovered layer, the filter's answers). Plain data: the panel holds it in a
-/// `Tracked`, and the host writes a new one only when what it holds changed ([`PhotoLayers::held`]).
+/// `Tracked`, derived from [`LayersFacts`] ([`model`]).
 #[derive(Clone, PlainData)]
 pub(crate) struct PhotoLayers {
-    #[plain_data(assume = "the document is replaced, never changed in place, while an Arc to it is shared")]
     doc: Arc<Document>,
     active_layer: Option<LayerId>,
     selected: Vec<LayerId>,
@@ -110,39 +191,15 @@ pub(crate) struct PhotoLayers {
     picked: Option<crate::smart_ui::FilterDrag>,
 }
 
-/// Equal when they show the same: the same document value (one `Arc`) and the same state.
-impl PartialEq for PhotoLayers {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.doc, &other.doc)
-            && (&self.active_layer, &self.selected, &self.isolated_layers, &self.fx_collapsed, &self.filter, self.target)
-                == (&other.active_layer, &other.selected, &other.isolated_layers, &other.fx_collapsed, &other.filter, other.target)
-            && (self.mask_target, self.vector_mask_target, self.link_enabled, self.hovered, self.working_text, self.foreign_drag, self.picked)
-                == (other.mask_target, other.vector_mask_target, other.link_enabled, other.hovered, other.working_text, other.foreign_drag, other.picked)
-            && self.empty == other.empty
-            && self.missing == other.missing
-    }
-}
-
 impl PhotoLayers {
     pub(crate) fn new(app: &PhotocraftApp, st: &DocState, filter: &LayerFilter, foreign_drag: bool, picked: Option<crate::smart_ui::FilterDrag>) -> Self {
-        let working_text = app.ui.text_edit.as_ref().filter(|ed| ed.mask).map(|ed| ed.layer);
         let empty = match (filter.by, filter.attribute) {
             (FilterBy::Attribute, LayerAttribute::Empty | LayerAttribute::NotEmpty) => crate::layer_filter_ui::attribute::empty_layers(app),
             _ => None,
         };
         let missing = if filter.by == FilterBy::SmartObject { app.session.missing_links() } else { HashSet::new() };
         let ui = &app.ui;
-        let target = match st.active_layer.and_then(|id| st.doc.layer(id)) {
-            Some(l) if l.frame.is_some() => match crate::frame_tool::target(app, l) {
-                crate::frame_tool::Target::Frame => LayerPart::FrameShape,
-                crate::frame_tool::Target::Content => LayerPart::FrameContent,
-                crate::frame_tool::Target::Both => LayerPart::Pixels,
-            },
-            Some(l) if ui.filter_mask_target == Some(l.id.0) && app.filter_mask_targeted() => LayerPart::FilterMask,
-            Some(l) if ui.vector_mask_target && l.vector_mask.is_some() => LayerPart::VectorMask,
-            Some(l) if ui.mask_target && l.mask.is_some() => LayerPart::LayerMask,
-            _ => LayerPart::Pixels,
-        };
+        let target = edit_target(app, st);
         Self {
             doc: Arc::clone(&st.doc),
             active_layer: st.active_layer,
@@ -155,20 +212,11 @@ impl PhotoLayers {
             vector_mask_target: ui.vector_mask_target,
             link_enabled: app.session.is_enabled("layer.linkLayers"),
             hovered: app.canvas_hover_layer,
-            working_text,
+            working_text: working_text(app),
             empty,
             missing,
             foreign_drag,
             picked,
-        }
-    }
-
-    /// `self` in `held`: the held value while it is equal, else a new `Tracked`, so the panel's key moves only when
-    /// what it shows changed.
-    pub(crate) fn held(self, held: Option<Tracked<PhotoLayers>>) -> Tracked<PhotoLayers> {
-        match held {
-            Some(held) if *held == self => held,
-            _ => Tracked::new(self),
         }
     }
 
@@ -275,7 +323,10 @@ impl LayerTree for PhotoLayers {
                 LayerContent::Smart(_) => LayerKind::SmartObject,
             }
         };
-        let mut info = LayerInfo::new(l.name.clone(), kind);
+        // An Indexed Color document's Background row reads "Index" in italics; the stored name stays (#16763).
+        let index_row = doc.mode == ColorMode::Indexed && doc.is_background(l.id);
+        let mut info = LayerInfo::new(if index_row { tl!("Index").to_string() } else { l.name.clone() }, kind);
+        info.italic = index_row;
         info.visible = l.visible;
         let index = doc.layers.index();
         info.dimmed = !l.visible || std::iter::successors(index.parent(*id), |p| index.parent(*p)).any(|p| self.layer(&p).is_some_and(|g| !g.visible));
@@ -504,7 +555,7 @@ impl LayerTree for PhotoLayers {
     }
 
     fn label_colors_in_menu(&self, target: &MenuTarget<LayerId>) -> bool {
-        matches!(menu_kind(self, target), MenuKind::Layer(_))
+        matches!(menu_kind(self, target), MenuKind::Layer(_) | MenuKind::Thumbnail(_))
     }
 
     fn hovered(&self) -> Option<LayerId> {
@@ -516,8 +567,8 @@ impl LayerTree for PhotoLayers {
 enum MenuKind {
     /// The empty space: thumbnail size and clipping.
     Empty,
-    /// A pixel layer's thumbnail: Select Pixels, then thumbnail size and clipping.
-    Thumbnail,
+    /// A layer thumbnail's short menu: blending, the transparency loads, size and clipping.
+    Thumbnail(LayerId),
     /// A layer mask's thumbnail.
     Mask(LayerId),
     /// An effects row.
@@ -534,12 +585,19 @@ fn menu_kind(tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> MenuKind {
         Some(LayerRowKey::Effects(..)) => MenuKind::Effects,
         Some(LayerRowKey::Layer(id)) => {
             let Some(l) = tree.layer(id) else { return MenuKind::None };
+            // #16777 measured visible, unlocked, unclipped rows and left every other state on today's
+            // menu: the short one only where a pixel layer already had it. A Background's own
+            // transparency and position locks are measured - its row stands in the table - so only a
+            // lock the Background does not carry by itself counts as locked there.
+            let background = tree.doc().is_background(*id);
+            let unlocked = if background { !(l.locks.all || l.locks.pixels || l.locks.artboard) } else { !l.locks.any() };
+            let measured_state = l.visible && !l.clipped && unlocked;
+            let short_menu_today = matches!(l.content, LayerContent::Raster(_)) && !background;
             match target.part {
                 Some(LayerPart::LayerMask) if l.mask.is_some() => MenuKind::Mask(*id),
-                // A pixel layer's thumbnail; not the Background's, which has no transparency to load.
-                Some(LayerPart::Pixels) if matches!(l.content, LayerContent::Raster(_)) && l.frame.is_none() && !tree.doc().is_background(*id) => {
-                    MenuKind::Thumbnail
-                }
+                // A thumbnail opens the short menu for every kind (#16777). Frames, artboards and the
+                // hidden, locked or clipped rows the issue did not measure keep today's menu.
+                Some(LayerPart::Pixels) if l.frame.is_none() && l.artboard().is_none() && (measured_state || short_menu_today) => MenuKind::Thumbnail(*id),
                 Some(LayerPart::LayerMask | LayerPart::VectorMask | LayerPart::FilterMask) => MenuKind::None,
                 _ => MenuKind::Layer(*id),
             }
@@ -563,12 +621,13 @@ pub(crate) const RENAME: &str = "layersPanel:rename";
 pub(crate) const THUMB_SIZE: &str = "layersPanel:thumbs:";
 pub(crate) const CLIP_THUMBS: &str = "layersPanel:clip:";
 pub(crate) const SELECT_PIXELS: &str = "layersPanel:selectPixels";
+pub(crate) const LOAD_PIXELS: &str = "layersPanel:loadPixels:";
 pub(crate) const LOAD_MASK: &str = "layersPanel:loadMask:";
 pub(crate) const MASK_REFINE: &str = "layersPanel:selectAndMask";
 pub(crate) const MASK_OPTIONS: &str = "layersPanel:maskOptions";
 
 /// The row menu at `target` as entries: the layer menu (Photoshop's order, trimmed to the kind),
-/// a mask thumbnail's menu, a pixel thumbnail's, an effects row's, or the empty space's.
+/// a mask thumbnail's menu, a layer thumbnail's, an effects row's, or the empty space's.
 pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<Entry<String>> {
     let has_selection = tree.doc().selection.is_some();
     let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool| -> Vec<Entry<String>> {
@@ -612,8 +671,29 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
             thumbnail_items(&mut out);
             out
         }
-        MenuKind::Thumbnail => {
-            let mut out = vec![Entry::new(SELECT_PIXELS.to_string(), tl!("Select Pixels").to_string()), Entry::separator()];
+        MenuKind::Thumbnail(id) => {
+            let Some(l) = tree.layer(&id) else { return Vec::new() };
+            // Measured greyed states: no selection greys the three Transparency Mask rows; Edit Adjustment… is
+            // live only on an adjustment layer; a group also greys Select Pixels; the Background greys
+            // everything but the size and clip rows (#16777).
+            let background = tree.doc().is_background(id);
+            let group = l.is_group();
+            let mask_rows_live = has_selection && !background && !group;
+            let mut out = vec![
+                Entry::new("layer.layerStyle.blendingOptions".to_string(), tl!("Blending Options…").to_string())
+                    .enabled(!background && crate::menus::is_enabled(app, "layer.layerStyle.blendingOptions")),
+                Entry::new("layer.layerContentOptions".to_string(), tl!("Edit Adjustment…").to_string())
+                    .enabled(matches!(l.content, LayerContent::Adjustment(_)) && crate::menus::is_enabled(app, "layer.layerContentOptions")),
+                Entry::separator(),
+                Entry::new(SELECT_PIXELS.to_string(), tl!("Select Pixels").to_string()).enabled(!background && !group),
+                Entry::separator(),
+            ];
+            for (label, op) in
+                [(tl!("Add Transparency Mask"), "add"), (tl!("Subtract Transparency Mask"), "subtract"), (tl!("Intersect Transparency Mask"), "intersect")]
+            {
+                out.push(Entry::new(format!("{LOAD_PIXELS}{op}"), label.to_string()).enabled(mask_rows_live));
+            }
+            out.push(Entry::separator());
             thumbnail_items(&mut out);
             out
         }
@@ -697,7 +777,10 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
             },
             _ => 0,
         };
-        Revision::of(&(shown, clip, self.doc.size.width, self.doc.size.height))
+        // A tile that fails to read shows zeros, and its pixels again once it reads, without moving its surface's
+        // generation: the scratch read-error generation moves with both (#16252).
+        let scratch = crate::scratch_reads::generation();
+        Revision::of(&(shown, clip, self.doc.size.width, self.doc.size.height, scratch))
     }
 
     fn render(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> ThumbRender {
@@ -755,3 +838,11 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
 pub(crate) fn select_pixels(layer: LayerId) -> Value {
     json!({"channel": "transparency", "layer": layer.0, "operation": "new"})
 }
+
+#[cfg(test)]
+#[path = "indexed_background_name_tests.rs"]
+mod indexed_background_name_tests;
+
+#[cfg(test)]
+#[path = "layers_thumbnail_menu_tests.rs"]
+mod layers_thumbnail_menu_tests;

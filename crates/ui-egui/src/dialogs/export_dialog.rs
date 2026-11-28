@@ -2,6 +2,8 @@
 //! with a preview and an estimated file size. The estimate encodes a small proxy and scales by
 //! pixel count, so the dialog stays instant on 36 MP documents.
 
+use photocraft_engine::color_cmds::ColorExt;
+use photocraft_engine::presets::PresetsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -203,9 +205,10 @@ pub(crate) struct ExportOpen {
     picking: bool,
     /// The newest preview the dialog asked for that is not fully answered yet.
     work: Option<PreviewWork>,
-    /// The newest request made, with the working profile it was made under: a change of the working
-    /// profile alters the preview of an untagged document without changing the settings.
-    last: Option<(u64, ExportOptions, Option<String>)>,
+    /// The newest request made, with the working profile and the scratch read-error generation it was made under: a
+    /// change of the working profile alters the preview of an untagged document without changing the settings, and a
+    /// tile that fails to read and recovers alters the pixels without a new revision (`crate::scratch_reads`).
+    last: Option<(u64, ExportOptions, Option<String>, u64)>,
 }
 
 /// One preview request being answered: the proxy preview first, then the exact size estimate.
@@ -243,7 +246,7 @@ const RESAMPLE_CHOICES: [Resample; 7] = [
 /// settings read with [`options_of`].
 fn preset_library(app: &PhotocraftApp) -> PresetLibrary<ExportOptions> {
     let mut library = PresetLibrary::new();
-    for preset in &app.session.presets.export_presets {
+    for preset in &app.session.presets().export_presets {
         if let Ok(Value::Object(settings)) = serde_json::to_value(&preset.settings) {
             // A name the library refuses (a duplicate ignoring case) is one the engine would not have kept.
             let _ = library.add(&GroupPath::root(), &preset.name, options_of(&settings));
@@ -483,7 +486,7 @@ fn effective_source_profile(app: &PhotocraftApp, doc: &Document) -> Arc<Profile>
         .as_ref()
         .and_then(|bytes| photocraft_engine::color_cmds::profile_from_bytes(bytes).ok())
         .filter(|profile| profile.color_space == photocraft_engine::color_cmds::mode_space(doc.mode))
-        .unwrap_or_else(|| app.session.color.working(doc.mode))
+        .unwrap_or_else(|| app.session.color().working(doc.mode))
 }
 
 fn s(f: &Map<String, Value>, k: &str) -> String {
@@ -536,6 +539,15 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
         session.execute("layer.flattenImage", json!({})).map_err(|e| e.to_string())?;
     }
     session.active().map(|d| (*d.doc).clone()).ok_or_else(|| "export failed".into())
+}
+
+/// Materialize the source interpretation only on the copy handed to an encoder.
+fn export_for_encoding(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>, source_profile: &Profile) -> Result<Document, String> {
+    let mut out = export_document(doc, f, max_side, source_profile)?;
+    if settings(f).embed_icc && out.icc_profile.is_none() && matches!(out.mode, ColorMode::Rgb | ColorMode::Grayscale) {
+        out.icc_profile = Some(source_profile.to_bytes());
+    }
+    Ok(out)
 }
 
 /// The exported pixel size: each side scaled and rounded on its own, never below 1 px. The
@@ -627,7 +639,7 @@ fn settings(f: &Map<String, Value>) -> ExportSettings {
 /// The preview and size estimate share a single reduced document. Resizing every layer twice is
 /// especially expensive for layered PSDs, even when the canvas itself is small.
 fn preview_proxy(doc: &Document, f: &Map<String, Value>, source_profile: &Profile) -> Result<Document, String> {
-    export_document(doc, f, Some(if s_fmt(f) == "ico" { 256 } else { 512 }), source_profile)
+    export_for_encoding(doc, f, Some(if s_fmt(f) == "ico" { 256 } else { 512 }), source_profile)
 }
 
 fn scaled_estimate(bytes: usize, doc: &Document, proxy: &Document, f: &Map<String, Value>) -> u64 {
@@ -747,7 +759,7 @@ fn exact_estimate(doc: &Document, f: &Map<String, Value>, source_profile: &Profi
     if !px.is_finite() || px > EXACT_ESTIMATE_PX {
         return None;
     }
-    let full = export_document(doc, f, None, source_profile).ok()?;
+    let full = export_for_encoding(doc, f, None, source_profile).ok()?;
     let bytes = photocraft_io::export(&full, &format!("estimate.{}", s_fmt(f)), &settings(f).io_options()).ok()?.bytes;
     u64::try_from(bytes.len()).ok()
 }
@@ -881,13 +893,14 @@ fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut ExportOpen) ->
             dialog.cancel_requests();
         }
     }
-    // The settings did not change but the working profile did: ask again for the same revision.
+    // The settings did not change but the working profile or the scratch read-error generation did: ask again for the
+    // same revision.
     let wanted = wanted.or_else(|| {
-        let (revision, options, hash) = open.last.as_ref()?;
-        (working_profile_hash(app) != *hash).then(|| PreviewRequest::new(*revision, options.clone()))
+        let (revision, options, hash, scratch) = open.last.as_ref()?;
+        (working_profile_hash(app) != *hash || crate::scratch_reads::generation() != *scratch).then(|| PreviewRequest::new(*revision, options.clone()))
     });
     if let Some(request) = wanted {
-        open.last = Some((request.revision, request.options.clone(), working_profile_hash(app)));
+        open.last = Some((request.revision, request.options.clone(), working_profile_hash(app), crate::scratch_reads::generation()));
         open.work = start_preview(app, open, request);
     }
     answer_preview(app, ctx, open);
@@ -907,7 +920,7 @@ fn layer_documents(app: &PhotocraftApp, layers: &[LayerId]) -> Vec<Document> {
 /// whose own profile decides. Tagged documents skip the profile lookup on every frame.
 fn working_profile_hash(app: &PhotocraftApp) -> Option<String> {
     let doc = &app.session.active()?.doc;
-    doc.icc_profile.is_none().then(|| app.session.color.working(doc.mode).content_hash().to_string())
+    doc.icc_profile.is_none().then(|| app.session.color().working(doc.mode).content_hash().to_string())
 }
 
 /// One preset edit of the dialog, stored through the engine's commands. `created` holds the values
@@ -940,7 +953,7 @@ fn start_preview(app: &PhotocraftApp, open: &ExportOpen, request: PreviewRequest
     let profile = effective_source_profile(app, &doc);
     let signature = format!("{}:{}", Value::Object(settings.clone()), profile.content_hash());
     let layer = open.layers.first().map(|layer| layer.0);
-    let key = egui::Id::unique(("export-preview", doc.id.0, st.revision, layer));
+    let key = egui::Id::unique(("export-preview", doc.id.0, st.revision, layer, crate::scratch_reads::generation()));
     Some(PreviewWork { revision: request.revision, settings, signature, key, doc, profile, answered: None })
 }
 
@@ -1135,7 +1148,7 @@ fn export_sizes(app: &mut PhotocraftApp, f: &Map<String, Value>, rows: &[ScaleRo
 
 /// Exports `doc` to `path` with the dialog settings `f` (Export As, and its replayed action step).
 fn write_export(app: &mut PhotocraftApp, doc: &Document, f: &Map<String, Value>, path: &str, source_profile: &Profile) -> Result<Value, String> {
-    let out = export_document(doc, f, None, source_profile)?;
+    let out = export_for_encoding(doc, f, None, source_profile)?;
     crate::app::ensure_memory_to_save(&out, path)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
     let (bytes, warnings) = export(&out, path, &settings(f))?;
@@ -1210,7 +1223,7 @@ fn write_layer_file(
     source_profile: &Profile,
     path: &str,
 ) -> Result<Value, String> {
-    let out = export_document(doc, f, None, source_profile)?;
+    let out = export_for_encoding(doc, f, None, source_profile)?;
     crate::app::ensure_memory_to_save(&out, path)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
     let (bytes, warnings) = export(&out, path, settings)?;
@@ -1313,6 +1326,8 @@ mod preserve_details_tests;
 mod srgb_default_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod working_profile_tests;
 
 #[cfg(test)]
 mod jpg_progressive_tests;
