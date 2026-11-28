@@ -10,6 +10,7 @@
 //! shortcut whose command is disabled in the current state reports why on the status bar instead
 //! of doing nothing silently, as the greyed menu item shows.
 
+use photocraft_engine::actions_cmds::ActionsExt;
 use std::collections::HashMap;
 
 use rustc_hash::FxHashMap;
@@ -320,7 +321,7 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         push_row(&mut rows, &mut index, def);
     }
     // Recorded actions run on their own key (the user's assignment is an override).
-    for action in app.session.actions.list.actions() {
+    for action in app.session.actions().list.actions() {
         let id = crate::actions::shortcut_id(&action.name);
         push_row(&mut rows, &mut index, app_row(&id, &action.name).with_path(vec!["Actions".into(), action.name.clone()]));
     }
@@ -344,6 +345,12 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
     // Edit in Quick Mask Mode is a button in the tool rail's footer, which shows its command's icon.
     if let Some(&at) = index.get(crate::panels::QUICK_MASK) {
         rows[at].icon = Some("square-dashed".into());
+    }
+    // Window › Arrange's layout entries show their layout (#16889); the menu rows draw their command's icon.
+    for &(id, icon) in crate::menu_catalog::ARRANGE_ICONS {
+        if let Some(&at) = index.get(id) {
+            rows[at].icon = Some(icon.into());
+        }
     }
     // Smart Objects › Reveal in Finder names this platform's file manager, in the list as in the menu.
     if let Some(&at) = index.get("layer.smartObjects.revealInFinder") {
@@ -579,10 +586,14 @@ pub(crate) fn record_chrome_toggles(ctx: &egui::Context, toggles: &[(egui::Viewp
 /// group's tool on the press and releases the spring on the key-up; every other command runs on its press only.
 /// A framework command goes to [`crate::app::framework::run_command`], a PhotoCraft id to [`dispatch_as`].
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[Fired]) {
-    // A fired command repaints the window, as `menus::invoke` does: many of these (the opacity and blend keys, the
-    // Artboard, Slice and panel commands) change app state without going through `invoke`. A key's repeats change only
-    // what has a revision or a tool option (brush size, a nudge, a mode step), so they request no repaint here.
-    if fired.iter().any(|f| f.target.is_none() && f.phase != FirePhase::Repeat) {
+    // A fired command is a command run, as `menus::invoke` counts one: many of these (the opacity and blend keys, the
+    // Artboard, Slice and panel commands) change what a settled region shows without going through `invoke`. A key's
+    // repeats change only what has a revision or a tool option (brush size, a nudge, a mode step), so a held key
+    // doesn't run every region at the repeat rate.
+    // A view command (the canvas runs it) changes only what the view's regions hold in their versions.
+    let counts = |f: &&Fired| bridge_of(&f.command).is_none_or(|(id, _)| !crate::panels::region_versions::changes_only_the_view(app, id));
+    if fired.iter().filter(|f| f.target.is_none() && f.phase != FirePhase::Repeat).any(|f| counts(&f)) {
+        app.commands_run += 1;
         ctx.request_repaint();
     }
     for f in fired {
@@ -724,7 +735,7 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     let action = id.strip_prefix(crate::actions::SHORTCUT_PREFIX);
     let command_id = if action.is_some() { "actions.play" } else { id };
     // A key saved for an action that was since deleted or renamed names no action.
-    let missing = action.is_some_and(|name| !app.session.actions.list.actions().iter().any(|a| a.name == name));
+    let missing = action.is_some_and(|name| !app.session.actions().list.actions().iter().any(|a| a.name == name));
     let outcome = if missing || !crate::menus::is_enabled(app, command_id) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
         let template = "{label} is not available: {reason}";

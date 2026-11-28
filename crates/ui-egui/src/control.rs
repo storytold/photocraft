@@ -83,8 +83,8 @@ fn run_waiting(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut Photoc
     }
 }
 
-/// The methods that only hand the window input (it reaches a view as a hand's does) or only read: every other method
-/// may change app state a view shows, so the window repaints after it.
+/// The methods that only hand the window input (it reaches a region as a hand's does) or only read: every other method
+/// may change what a settling region shows, so it counts as a command run (`PhotocraftApp::commands_run`).
 const INPUT_OR_READ: &[&str] = &[
     "engine.commands",
     "jobs.list",
@@ -102,7 +102,16 @@ const INPUT_OR_READ: &[&str] = &[
 ];
 
 pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
-    if !INPUT_OR_READ.contains(&req.method.as_str()) {
+    // A view command run by id (`engine.execute`, `ui.menu.invoke`) changes only what the view's regions hold in their
+    // versions.
+    let command = match req.method.as_str() {
+        "engine.execute" => req.params.get("command"),
+        "ui.menu.invoke" => req.params.get("id"),
+        _ => None,
+    };
+    let view_only = command.and_then(serde_json::Value::as_str).is_some_and(|id| crate::panels::region_versions::changes_only_the_view(app, id));
+    if !INPUT_OR_READ.contains(&req.method.as_str()) && !view_only {
+        app.commands_run += 1;
         ctx.request_repaint();
     }
     let saved = app.session.authorize;
@@ -114,6 +123,8 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest
     outcome
 }
 
+#[cfg(test)]
+mod pointer_color_picker_sample_tests;
 #[cfg(test)]
 mod tests;
 
