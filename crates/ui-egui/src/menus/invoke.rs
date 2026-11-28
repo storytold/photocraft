@@ -126,6 +126,10 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         crate::paint_mouse::sync_tool_brush(app);
         return Some(Ok(json!({"tool": tool})));
     }
+    // Image › Rotate Panorama… with no turn opens its dialog; with one it runs.
+    if id == crate::dialogs::rotate_panorama::COMMAND && params.as_object().is_none_or(|o| o.is_empty()) {
+        return Some(crate::dialogs::rotate_panorama::open(app));
+    }
     // Paste and Free Transform in View › 360° View.
     if let Some(r) = crate::canvas::view360_xform::intercept(app, ctx, id, params) {
         return Some(r);
