@@ -170,7 +170,7 @@ fn set_quiet(s: &mut Session, f: impl FnOnce(&mut Document)) -> Result<()> {
 /// Run several commands as one history step labelled `label`. On failure the document goes back
 /// as it was and the journal forgets the commands `f` ran, so an action being recorded does not
 /// replay an edit that was taken back.
-pub(crate) fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
+pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
     crate::actions_cmds::before_action_edit(s);
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (before, history, prior) = (st.doc.clone(), st.history.clone(), st.layer_target());
@@ -348,6 +348,9 @@ fn select_data_points(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Keep the column order.
         list.sort_by_key(|k| COLUMNS.iter().position(|c| c.0 == k));
+    }
+    if next.selection.is_empty() && next.ruler.is_empty() && next.count.is_empty() {
+        return Err(bad(CMD, "select at least one data point"));
     }
     s.analysis.data_points = next;
     Ok(
@@ -1408,5 +1411,7 @@ mod analysis_straighten_enabled_tests;
 #[cfg(test)]
 #[path = "analysis_straighten_selection_tests.rs"]
 mod analysis_straighten_selection_tests;
+#[cfg(test)]
+mod data_points_empty_set_tests;
 #[cfg(test)]
 mod tests;

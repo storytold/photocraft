@@ -2,8 +2,9 @@
 //! and settings toggle, the framework's `PaintBar`, and the symmetry menu.
 
 use craft::draw::ui::symmetry::SymmetryCommand;
-use craft::draw::ui::{EraserMode, MixerValues, PaintBar, PaintTool, PaintValues, Smoothing};
+use craft::draw::ui::{EraserMode, MixerLoad, MixerValues, PaintBar, PaintTool, PaintValues, Smoothing};
 use craft::theme::Srgba;
+use craft::ui::choice::SwatchImage;
 use craft::ui::contract::{Entry, MemoProps, MemoView, Outbox};
 use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
@@ -27,6 +28,9 @@ pub(crate) enum PaintMode {
     Behind,
     /// Paint transparency.
     Clear,
+    /// The Healing Brush's Replace (#12101): copy the source without healing. A tool option, not a
+    /// brush value; only the Healing Brush's Mode list offers it.
+    HealingReplace,
 }
 
 impl PaintMode {
@@ -36,6 +40,7 @@ impl PaintMode {
             PaintMode::Blend(m) => m.label(),
             PaintMode::Behind => "Behind",
             PaintMode::Clear => "Clear",
+            PaintMode::HealingReplace => "Replace",
         }
     }
 }
@@ -108,10 +113,10 @@ fn paint_values(app: &PhotocraftApp, tool: Tool, b: &BrushSettings) -> PaintValu
         PaintMode::Blend(b.mode)
     };
     let mut v = PaintValues::new(mode);
-    v.opacity = f64::from(b.opacity);
-    v.flow = f64::from(b.flow);
+    v.opacity = fraction(b.opacity);
+    v.flow = fraction(b.flow);
     let mut smoothing = Smoothing::default();
-    smoothing.amount = f64::from(b.smoothing.amount);
+    smoothing.amount = fraction(b.smoothing.amount);
     smoothing.pulled_string = b.smoothing.pulled_string;
     smoothing.catch_up = b.smoothing.catch_up;
     smoothing.catch_up_on_end = b.smoothing.catch_up_on_end;
@@ -125,16 +130,44 @@ fn paint_values(app: &PhotocraftApp, tool: Tool, b: &BrushSettings) -> PaintValu
     let mut mixer = MixerValues::default();
     mixer.load_after_stroke = b.mixer.load_after_stroke;
     mixer.clean_after_stroke = b.mixer.clean_after_stroke;
-    mixer.wet = f64::from(b.mixer.wet);
-    mixer.load = f64::from(b.mixer.load);
-    mixer.mix = f64::from(b.mixer.mix);
-    mixer.flow = f64::from(b.mixer.flow);
+    mixer.wet = fraction(b.mixer.wet);
+    mixer.load = fraction(b.mixer.load);
+    mixer.mix = fraction(b.mixer.mix);
+    mixer.flow = fraction(b.mixer.flow);
     mixer.sample_all_layers = b.mixer.sample_all_layers;
     mixer.combination = o.mixer_combination;
-    mixer.load_color = app.session.tools.mixer.next_load(app.session.tools.foreground).map(Srgba::from_array);
+    mixer.current_load = mixer_load(app);
     mixer.solid_colors_only = b.mixer.solid_colors_only;
     v.mixer = mixer;
     v
+}
+
+/// A fraction the brush keeps as `f32`, read without its float noise. 0.51 as `f32` reads back as
+/// 0.50999999..., which the bar's whole-percent fields take for a value off their step grid, so Up
+/// stepped it to 51 again and only the first press moved the value (#16806). Six decimals keep every
+/// value the fields can set (a tenth of a percent at the finest).
+fn fraction(x: f32) -> f64 {
+    (f64::from(x) * 1e6).round() / 1e6
+}
+
+/// What the Mixer Brush holds, as the Current Brush Load swatch shows it: the sampled tip image of an Alt-click while
+/// the foreground stays, else the loaded colour, else nothing (a clean brush).
+fn mixer_load(app: &PhotocraftApp) -> MixerLoad {
+    let mixer = &app.session.tools.mixer;
+    let foreground = app.session.tools.foreground;
+    match mixer.next_load(foreground) {
+        None => MixerLoad::Clean,
+        Some(color) => match mixer.spatial.as_deref().filter(|load| load.len() == 64 * 64 && mixer.color == Some(foreground)) {
+            Some(load) => MixerLoad::Image(SwatchImage::new(mixer_load_image(load))),
+            None => MixerLoad::Color(Srgba::from_array(color)),
+        },
+    }
+}
+
+/// The sampled tip image of a Mixer Brush load (64 x 64 straight RGBA cells, row by row) as the swatch draws it.
+pub(crate) fn mixer_load_image(load: &[[f32; 4]]) -> egui::ColorImage {
+    let bytes: Vec<u8> = load.iter().flat_map(|c| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)).collect();
+    egui::ColorImage::from_rgba_unmultiplied([64, 64], &bytes)
 }
 
 /// Writes the bar's `after` values onto `brush` and the tool options. Only what differs from
@@ -144,14 +177,18 @@ fn apply_values(app: &mut PhotocraftApp, tool: Tool, brush: &mut BrushSettings, 
     // PLAN: PaintBar's Opacity and Flow fields range over 0..=100, so a typed 0 on the Eraser reports no
     // `out_of_range` and shows no alert (the old bar's range started at 1); pn.C18's owner decides the range.
     const MIN_FRACTION: f32 = 0.01;
-    brush.opacity = (after.opacity as f32).max(MIN_FRACTION);
-    if tool != Tool::MixerBrush {
+    // The bar shows the fractions rounded (`fraction`), so an untouched one is left as the brush
+    // holds it rather than written back rounded.
+    if after.opacity != before.opacity {
+        brush.opacity = (after.opacity as f32).max(MIN_FRACTION);
+    }
+    if tool != Tool::MixerBrush && after.flow != before.flow {
         brush.flow = (after.flow as f32).max(MIN_FRACTION);
     }
     if after.smoothing.amount != before.smoothing.amount {
         brush.smoothing.enabled = true;
+        brush.smoothing.amount = after.smoothing.amount as f32;
     }
-    brush.smoothing.amount = after.smoothing.amount as f32;
     brush.smoothing.pulled_string = after.smoothing.pulled_string;
     brush.smoothing.catch_up = after.smoothing.catch_up;
     brush.smoothing.catch_up_on_end = after.smoothing.catch_up_on_end;
@@ -162,10 +199,16 @@ fn apply_values(app: &mut PhotocraftApp, tool: Tool, brush: &mut BrushSettings, 
     let m = &mut brush.mixer;
     m.load_after_stroke = after.mixer.load_after_stroke;
     m.clean_after_stroke = after.mixer.clean_after_stroke;
-    m.wet = after.mixer.wet as f32;
-    m.load = after.mixer.load as f32;
-    m.mix = after.mixer.mix as f32;
-    m.flow = after.mixer.flow as f32;
+    for (field, was, now) in [
+        (&mut m.wet, before.mixer.wet, after.mixer.wet),
+        (&mut m.load, before.mixer.load, after.mixer.load),
+        (&mut m.mix, before.mixer.mix, after.mixer.mix),
+        (&mut m.flow, before.mixer.flow, after.mixer.flow),
+    ] {
+        if now != was {
+            *field = now as f32;
+        }
+    }
     m.sample_all_layers = after.mixer.sample_all_layers;
     m.solid_colors_only = after.mixer.solid_colors_only;
     let o = &mut app.ui.tool_options;
@@ -188,6 +231,9 @@ fn apply_values(app: &mut PhotocraftApp, tool: Tool, brush: &mut BrushSettings, 
                 brush.mode = BlendMode::Normal;
             }
             PaintMode::Clear => brush.behind = false,
+            // Replace is the Healing Brush's row; a paint-bar tool's list never shows it, so
+            // `after.mode` is never this here.
+            PaintMode::HealingReplace => {}
         }
     }
 }
@@ -329,3 +375,61 @@ mod mixer_blend_combination_tests;
 #[cfg(test)]
 #[path = "../../mixer_load_solid_colors_tests.rs"]
 mod mixer_load_solid_colors_tests;
+
+#[cfg(test)]
+mod apply_values_tests {
+    use super::{apply_values, paint_values};
+    use crate::PhotocraftApp;
+    use crate::state::Tool;
+
+    /// An edit of an unrelated control (Pressure for Size) leaves the brush's fractions exactly as
+    /// they were, not rounded to the six decimals the bar shows them with.
+    #[test]
+    fn an_unrelated_edit_keeps_the_untouched_fractions_exact() {
+        for tool in [Tool::Brush, Tool::MixerBrush] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            let mut brush = (*app.session.tools.brush).clone();
+            let odd = 0.123_456_78_f32;
+            brush.opacity = odd;
+            brush.flow = odd;
+            brush.smoothing.amount = odd;
+            brush.mixer.wet = odd;
+            brush.mixer.load = odd;
+            brush.mixer.mix = odd;
+            brush.mixer.flow = odd;
+            let before = paint_values(&app, tool, &brush);
+            let mut after = before.clone();
+            after.pressure_size = !after.pressure_size;
+            let kept = brush.clone();
+            apply_values(&mut app, tool, &mut brush, &before, &after);
+            assert_eq!(brush.pressure_size, after.pressure_size, "{tool:?}: the edit lands");
+            let fractions =
+                |b: &super::BrushSettings| [b.opacity, b.flow, b.smoothing.amount, b.mixer.wet, b.mixer.load, b.mixer.mix, b.mixer.flow].map(f32::to_bits);
+            assert_eq!(fractions(&brush), fractions(&kept), "{tool:?}: untouched fractions stay exact");
+            assert_eq!(brush.smoothing.enabled, kept.smoothing.enabled, "{tool:?}: smoothing stays as it was");
+        }
+    }
+}
+
+#[cfg(test)]
+mod mixer_load_image_tests {
+    use super::mixer_load_image;
+
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+    #[test]
+    fn the_sampled_image_keeps_its_left_right_top_and_bottom() {
+        let load: Vec<[f32; 4]> = (0..64 * 64).map(|i| if i % 64 < 32 { GREEN } else { BLUE }).collect();
+        let image = mixer_load_image(&load);
+        assert_eq!(image.size, [64, 64]);
+        assert_eq!(image[(10, 32)], egui::Color32::from_rgb(0, 255, 0));
+        assert_eq!(image[(54, 32)], egui::Color32::from_rgb(0, 0, 255));
+        // Row 0 is the tip's top, as `load_at` reads it; alpha is kept and values past 0..1 clamp.
+        let load: Vec<[f32; 4]> = (0..64 * 64).map(|i| if i < 32 * 64 { [1.0, 0.0, 0.0, 0.5] } else { [1.5, -0.2, 0.0, 1.0] }).collect();
+        let image = mixer_load_image(&load);
+        let (top, bottom) = (image[(32, 10)], image[(32, 54)]);
+        assert_eq!((top.r() > 0, top.g(), top.b(), top.a()), (true, 0, 0, 128), "top of the image {top:?}");
+        assert_eq!(bottom, egui::Color32::from_rgb(255, 0, 0), "bottom of the image");
+    }
+}
