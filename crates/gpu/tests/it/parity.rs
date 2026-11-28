@@ -68,8 +68,8 @@ fn hdr_adjustments_preserve_range_and_cpu_parity() {
         // 32-bit Photoshop rules: unclipped, legacy pivot 127, the mixer's 1/1024 steps and halved constant.
         Adjustment::BrightnessContrast { brightness: 25.0, contrast: 30.0, legacy: true },
         Adjustment::BrightnessContrast { brightness: -20.0, contrast: -30.0, legacy: true },
-        Adjustment::ChannelMixer { matrix: [[0.8, 0.3, -0.1, 0.0], [0.1, 0.9, 0.0, 0.05], [0.0, 0.2, 0.7, 0.0]], monochrome: false },
-        Adjustment::ChannelMixer { matrix: [[0.4, 0.4, 0.2, 0.1], [0.0; 4], [0.0; 4]], monochrome: true },
+        Adjustment::ChannelMixer { matrix: [[0.8, 0.3, -0.1, 0.0], [0.1, 0.9, 0.0, 0.05], [0.0, 0.2, 0.7, 0.0]], monochrome: false, cmyk: None },
+        Adjustment::ChannelMixer { matrix: [[0.4, 0.4, 0.2, 0.1], [0.0; 4], [0.0; 4]], monochrome: true, cmyk: None },
         Adjustment::PhotoFilter { color: [0.97, 0.76, 0.0], density: 0.4, preserve_luminosity: true },
         Adjustment::PhotoFilter { color: [0.2, 0.6, 0.9], density: 0.3, preserve_luminosity: false },
         Adjustment::BlackWhite { weights: [70.0, 20.0, 50.0, 10.0, 90.0, 30.0], tint: Some([0.9, 0.7, 0.5]) },
@@ -767,8 +767,8 @@ fn adjustments() -> Vec<Adjustment> {
         Adjustment::Vibrance { vibrance: 50.0, saturation: -20.0 },
         Adjustment::Vibrance { vibrance: -60.0, saturation: 0.0 },
         Adjustment::Vibrance { vibrance: 0.0, saturation: -100.0 },
-        Adjustment::ChannelMixer { matrix: [[0.5, 0.3, 0.2, 0.0], [0.1, 0.8, 0.1, 0.05], [0.0, 0.2, 0.9, -0.05]], monochrome: false },
-        Adjustment::ChannelMixer { matrix: [[0.4, 0.4, 0.2, 0.0], [0.0; 4], [0.0; 4]], monochrome: true },
+        Adjustment::ChannelMixer { matrix: [[0.5, 0.3, 0.2, 0.0], [0.1, 0.8, 0.1, 0.05], [0.0, 0.2, 0.9, -0.05]], monochrome: false, cmyk: None },
+        Adjustment::ChannelMixer { matrix: [[0.4, 0.4, 0.2, 0.0], [0.0; 4], [0.0; 4]], monochrome: true, cmyk: None },
         Adjustment::PhotoFilter { color: [0.9, 0.6, 0.2], density: 0.4, preserve_luminosity: true },
         Adjustment::PhotoFilter { color: [0.2, 0.6, 0.9], density: 0.3, preserve_luminosity: false },
         Adjustment::BlackWhite { weights: [40.0, 60.0, 40.0, 60.0, 20.0, 80.0], tint: None },
@@ -2030,6 +2030,29 @@ fn semi_transparent_normal_stroke_knocks_out_the_layer_beneath_it() {
 }
 
 #[test]
+fn stroke_on_partial_raster_alpha_matches_on_gpu_across_page_boundaries() {
+    let Some(mut g) = gpu() else { return };
+    let mut doc = Document::with_background("Partial alpha strokes", Size::new(540, 300), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut layer = Layer::raster("Orange blocks", doc.pixel_format());
+    let surface = layer.surface_mut().unwrap();
+    for (x, alpha) in [(20, 1.0), (236, 0.5), (460, 0.25)] {
+        surface.fill_rect(Rect::from_xywh(x, 40, 44, 220), &[1.0, 128.0 / 255.0, 0.0, alpha]);
+    }
+    doc.layers.push(layer);
+    for (position, size) in [(StrokePosition::Inside, 5.0), (StrokePosition::Center, 6.0), (StrokePosition::Outside, 5.0)] {
+        doc.layers[1].effects.items = vec![Effect::Stroke(stroke(size, position, FxPaint::Color(Color::rgb(0.0, 0.0, 1.0))))];
+        let stats = fx_check(&mut g, &doc, &format!("{position:?} stroke across pages"));
+        assert!(stats.passes > 0, "the GPU rendered the effect");
+    }
+
+    // Retouching the same tile from translucent to opaque must invalidate its inside field.
+    doc.layers[1].effects.items = vec![Effect::Stroke(stroke(5.0, StrokePosition::Inside, FxPaint::Color(Color::rgb(0.0, 0.0, 1.0))))];
+    fx_check(&mut g, &doc, "cached inside stroke");
+    doc.layers[1].surface_mut().unwrap().fill_rect(Rect::from_xywh(248, 112, 24, 32), &[1.0, 128.0 / 255.0, 0.0, 1.0]);
+    fx_check(&mut g, &doc, "inside stroke after changing partial alpha");
+}
+
+#[test]
 fn exterior_effects_merge_from_the_shape_at_any_fill() {
     // Drop shadows and outer glows alone: the merge builds the layer from its shape (fill inside
     // it, times its alpha) instead of passes of its own. Fill from 0 to 1, opacity, modes
@@ -2924,7 +2947,7 @@ fn a_pattern_too_large_for_a_gpu_texture_falls_back_to_the_cpu() {
     let mut d = Document::new("big pattern", Size::new(8, 6), ColorMode::Rgb, SampleType::U8);
     // 100 MB as RGBA8, 400 MB as an RGBA32F texture.
     let surface = photocraft_raster::Surface::with_default(PixelFormat::RGBA8, &[1.0, 0.0, 0.0, 1.0]);
-    let pat = Pattern { id: "big".into(), name: "big".into(), width: 5000, height: 5000, surface };
+    let pat = Pattern { id: "big".into(), name: "big".into(), width: 5000, height: 5000, source_mode: None, surface };
     assert!(pat.is_paintable());
     d.layers.push(Layer::new(
         "pattern",
@@ -3785,6 +3808,82 @@ fn anti_aliased_inner_shadow_gated_neighbours_match_the_cpu() {
         (10.0, 0.5, 5.0, "Size 10 Choke 50 % at Distance 5 (still gated)"),
     ] {
         diff_rect(&mut g, &inner_shadow_doc(size, spread, distance, true), shape, &format!("#14934 inner shadow, {what}, Anti-aliased"))
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// #14881: the Drop Shadow's Anti-aliased checkbox has to reach the GPU map program too.
+
+/// The #14881 test document: the #14934 canvas and orange rectangle under a black Multiply Drop
+/// Shadow (Global Light 120 / 30, Noise 0, Contour Gaussian) with Size, Spread, Distance and
+/// Anti-aliased as given.
+fn drop_shadow_doc(size: f32, spread: f32, distance: f32, anti_aliased: bool) -> Document {
+    let mut d = inner_shadow_doc(size, spread, distance, anti_aliased);
+    if let Some(px) = d.layers.get_mut(1) {
+        px.effects.items = vec![Effect::DropShadow(Shadow {
+            common: FxCommon::new(BlendMode::Multiply, 1.0),
+            color: Color::BLACK,
+            angle: 120.0,
+            use_global_light: true,
+            distance,
+            spread,
+            size,
+            contour: gaussian_contour(),
+            anti_alias: anti_aliased,
+            noise: 0.0,
+            knocks_out: false,
+        })];
+    }
+    d
+}
+
+/// The nine R levels outwards from each of the issue's four edges of a 400 x 300 flatten.
+fn drop_shadow_ramps(px: &[[f32; 4]]) -> [Vec<f32>; 4] {
+    let r = |x: i32, y: i32| px[(y * 400 + x) as usize][0] * 255.0;
+    let line = |first: (i32, i32), step: (i32, i32)| (0..9).map(|k| r(first.0 + k * step.0, first.1 + k * step.1)).collect();
+    [line((200, 74), (0, -1)), line((99, 150), (-1, 0)), line((200, 225), (0, 1)), line((300, 150), (1, 0))]
+}
+
+/// Done when (#14881): CPU and GPU agree with Anti-aliased on and off (whole-texture and paged
+/// 256 px compositors), and the GPU's own ramps land on the measured profiles within 3 levels:
+/// 98 147 191 223 241 249 252 254 255 at the top and left, 130 177 214 236 247 252 254 254 255 at
+/// the bottom and right, while the flag off keeps the measured 114 163 205 231 244 251 253 254 255.
+#[test]
+fn anti_aliased_drop_shadow_matches_the_cpu_ramps() {
+    let Some(mut g) = gpu() else { return };
+    let gpu_on = check_full(&mut g, &drop_shadow_doc(10.0, 0.0, 0.0, true), "#14881 drop shadow, Anti-aliased").whole;
+    let gpu_off = check_full(&mut g, &drop_shadow_doc(10.0, 0.0, 0.0, false), "#14881 drop shadow, Anti-aliased off").whole;
+    let tl: &[f32] = &[98.0, 147.0, 191.0, 223.0, 241.0, 249.0, 252.0, 254.0, 255.0];
+    let br: &[f32] = &[130.0, 177.0, 214.0, 236.0, 247.0, 252.0, 254.0, 254.0, 255.0];
+    let plain: &[f32] = &[114.0, 163.0, 205.0, 231.0, 244.0, 251.0, 253.0, 254.0, 255.0];
+    for (px, wants, what) in [(&gpu_on, [tl, tl, br, br], "on"), (&gpu_off, [plain; 4], "off")] {
+        for ((side, got), want) in ["top", "left", "bottom", "right"].iter().zip(drop_shadow_ramps(px)).zip(wants) {
+            for (d, (got, want)) in got.iter().zip(want).enumerate() {
+                assert!((got - want).abs() <= 3.0, "GPU {side} edge, Anti-aliased {what}, {d} px out: {got:.1} vs measured {want}");
+            }
+        }
+    }
+}
+
+/// The gate's neighbours (#14881): Size 1, Size 2 at Spread 50 % and every Spread that dilates
+/// take no offset, Size 2 / Spread 4 % / Distance 5 at Spread 0 take it; both compositors must
+/// agree on each, plain and paged.
+#[test]
+fn anti_aliased_drop_shadow_gated_neighbours_match_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let around = Rect::new(80, 55, 320, 245);
+    for (size, spread, distance, what) in [
+        (10.0, 0.5, 0.0, "Size 10 Spread 50 %"),
+        (10.0, 0.05, 0.0, "Size 10 Spread 5 %"),
+        (2.0, 0.5, 0.0, "Size 2 Spread 50 %"),
+        (1.0, 0.0, 0.0, "Size 1"),
+        (2.0, 0.0, 0.0, "Size 2 Spread 0 (offset on)"),
+        (10.0, 0.04, 0.0, "Size 10 Spread 4 % (dilates nothing, offset on)"),
+        (10.0, 0.0, 5.0, "Size 10 Spread 0 at Distance 5 (offset on)"),
+        (10.0, 0.5, 5.0, "Size 10 Spread 50 % at Distance 5 (gated)"),
+    ] {
+        diff_rect(&mut g, &drop_shadow_doc(size, spread, distance, true), around, &format!("#14881 drop shadow, {what}, Anti-aliased"))
             .unwrap_or_else(|e| panic!("{e}"));
     }
 }

@@ -122,6 +122,7 @@ fn banded_fields_match_whole_region_within_reach() {
         FieldKind::ChokeInside,
         FieldKind::StrokeOutside,
         FieldKind::StrokeInside,
+        FieldKind::StrokeInsideRaster,
         FieldKind::StrokeOutsideExact,
         FieldKind::StrokeOutsideVector,
         FieldKind::StrokeOutsideVectorChamfer,
@@ -266,7 +267,7 @@ fn a_stroke_uses_the_chamfer_narrow_and_the_exact_field_wide() {
     let vector_wide = program(&stroke(40.0, StrokePosition::Outside), &light, true);
     assert!(vector_wide.fields.iter().any(|(k, _)| *k == FieldKind::StrokeOutsideVector), "{:?}", vector_wide.fields);
     let inner = program(&stroke(40.0, StrokePosition::Inside), &light, false);
-    assert!(inner.fields.iter().any(|(k, _)| *k == FieldKind::StrokeInside), "{:?}", inner.fields);
+    assert!(inner.fields.iter().any(|(k, _)| *k == FieldKind::StrokeInsideRaster), "{:?}", inner.fields);
     // The shadow / softer-glow spread is unchanged: still the chamfer.
     let Effect::DropShadow(mut s) = Effect::default_drop_shadow() else { unreachable!() };
     s.spread = 0.5;
@@ -316,6 +317,53 @@ fn bands_end_at_the_coordinate_ceiling() {
     assert_eq!(bands.len(), 2, "{bands:?}");
     assert_eq!((bands[0].y0, bands[0].y1, bands[1].y1), (i32::MAX - 100, i32::MAX - 36, i32::MAX));
     assert_eq!(super::bands(Rect::new(0, 0, 8, 10), 0).len(), 10, "a zero step still makes progress");
+}
+
+#[test]
+fn group_key_tracks_uncached_shape_alignment() {
+    use photocraft_doc::ShapeLayer;
+    let mut group = Layer::group("g", vec![Layer::new("shape", LayerContent::Shape(ShapeLayer::default()))]);
+    let light = GlobalLight::default();
+    let before = group_key(&group, &light, &mut |_| {});
+    let LayerContent::Group(g) = &mut group.content else { unreachable!() };
+    let LayerContent::Shape(sh) = &mut g.children[0].content else { unreachable!() };
+    sh.use_aligned_rendering = true;
+    assert_ne!(before, group_key(&group, &light, &mut |_| {}));
+}
+
+/// #14933: the Size 1 Inner Shadow program convolves the ¼–½–¼ taps the CPU's `shadow_map`
+/// applies, instead of dropping the identity width-1 blur, so both compositors build the same map.
+/// A Size 6 inner shadow still takes the tent of its own size, untouched.
+#[test]
+fn size_one_inner_shadow_convolves_the_cpus_kernel() {
+    use crate::plan::Kernel;
+    let light = GlobalLight::default();
+    let Effect::DropShadow(mut s) = Effect::default_drop_shadow() else { unreachable!() };
+    s.distance = 0.0;
+    s.spread = 0.0;
+    let mut blurs = |size: f32| {
+        s.size = size;
+        program(&Effect::InnerShadow(s.clone()), &light, false)
+            .stages
+            .into_iter()
+            .filter(|st| st.kernel == Kernel::MBlur)
+            .map(|st| (st.radius, st.lut.map(|l| (*l).clone()).unwrap_or_default()))
+            .collect::<Vec<_>>()
+    };
+    let one = blurs(1.0);
+    assert_eq!(one.len(), 2, "two separable passes over the Size 1 inner shadow map");
+    let (r1, w1) = photocraft_compose::effects::size_one_kernel();
+    for (radius, lut) in &one {
+        assert_eq!(*radius, r1, "the Size 1 kernel radius");
+        assert_eq!(lut.as_slice(), w1.as_slice(), "the taps the CPU map applies");
+    }
+    let (r6, w6) = photocraft_compose::effects::tent_kernel(6.0);
+    let six = blurs(6.0);
+    assert_eq!(six.len(), 2, "a Size 6 inner shadow still blurs twice");
+    for (radius, lut) in &six {
+        assert_eq!(*radius, r6);
+        assert_eq!(lut.as_slice(), w6.as_slice(), "Size 6 stays on the tent");
+    }
 }
 
 /// #14934: the GPU's Inner Shadow program takes the same sub-pixel source offset as the CPU's
@@ -379,11 +427,74 @@ fn anti_aliased_inner_shadow_shifts_the_map_stage() {
     // Unmeasured cases keep today's stage: the contour gate is the CPU's.
     let linear = program(&Effect::InnerShadow(shadow(true, Contour::Linear)), &light, false);
     assert_eq!(shift_stages(&linear)[0].p0, [0.0, 0.0, 1.0, 1.0], "a Linear inner shadow still ignores Anti-aliased (#14934 leaves that contour unmeasured)");
-    // A Drop Shadow (its own item is #14881) keeps its whole-pixel program either way.
-    let drop_on = program(&Effect::DropShadow(shadow(true, gaussian.clone())), &light, false);
+    // A Drop Shadow without Anti-aliased keeps its whole-pixel program: no shift at Distance 0.
     let drop_off = program(&Effect::DropShadow(shadow(false, gaussian)), &light, false);
-    assert_eq!(shift_stages(&drop_on).len(), 0, "a Drop Shadow at Distance 0 takes no shift stage");
-    assert_eq!(drop_on.key, drop_off.key, "the Drop Shadow still ignores Anti-aliased (#14881 is its own item)");
+    assert_eq!(shift_stages(&drop_off).len(), 0, "a Drop Shadow at Distance 0 without Anti-aliased takes no shift stage");
+}
+
+/// #14881: the GPU's Drop Shadow program takes the same sub-pixel source offset as the CPU's
+/// `shadow_map`, on the same gate as the Inner Shadow: the Gaussian contour and a Size and Spread
+/// whose map is a shift plus a blur wider than the identity. At Distance 0 the flag off builds no
+/// shift stage at all; the flag on adds one carrying the offset (no invert, empty outside).
+#[test]
+fn anti_aliased_drop_shadow_shifts_the_map_stage() {
+    use photocraft_doc::{Contour, FxCommon, Shadow};
+    let pts: [(f32, f32); 11] = [
+        (0.0, 0.0),
+        (0.117, 0.023),
+        (0.172, 0.055),
+        (0.234, 0.117),
+        (0.305, 0.234),
+        (0.383, 0.414),
+        (0.523, 0.688),
+        (0.617, 0.812),
+        (0.703, 0.891),
+        (0.805, 0.953),
+        (1.0, 1.0),
+    ];
+    let gaussian = || Contour::Custom {
+        name: "Gaussian".into(),
+        points: pts.iter().map(|(input, output)| photocraft_doc::adjust::CurvePoint { input: *input, output: *output }).collect(),
+        corners: (0..pts.len()).map(|i| i > 0 && i < pts.len() - 1).collect(),
+    };
+    let shadow = |size: f32, spread: f32, distance: f32, contour: Contour, anti_aliased: bool| Shadow {
+        common: FxCommon::new(BlendMode::Multiply, 1.0),
+        color: photocraft_color::Color::BLACK,
+        angle: 0.0,
+        use_global_light: false,
+        distance,
+        spread,
+        size,
+        contour,
+        anti_alias: anti_aliased,
+        noise: 0.0,
+        knocks_out: false,
+    };
+    let shifts = |s: Shadow| -> (Vec<[f32; 4]>, u64) {
+        let p = program(&Effect::DropShadow(s), &GlobalLight::default(), false);
+        (p.stages.iter().filter(|s| s.kernel == Kernel::MShift).map(|s| s.p0).collect(), p.key)
+    };
+    let aa = photocraft_compose::effects::aa_shift(true, &gaussian(), 10.0, 0.0);
+    assert_eq!(aa, -1.0 / 3.0, "the CPU offset the GPU has to copy at the measured Size 10, Spread 0");
+    let off = shifts(shadow(10.0, 0.0, 0.0, gaussian(), false));
+    let on = shifts(shadow(10.0, 0.0, 0.0, gaussian(), true));
+    assert!(off.0.is_empty(), "a Drop Shadow at Distance 0 without Anti-aliased takes no shift stage: {:?}", off.0);
+    assert_eq!(on.0, vec![[aa, aa, 0.0, 0.0]], "the Anti-aliased drop shadow must shift its source by the CPU's offset");
+    assert_ne!(on.1, off.1, "the flag has to invalidate the cached program");
+    // Distance 5 at angle 0: the whole-pixel light offset (-5, 0) plus the third of a pixel.
+    let far = shifts(shadow(10.0, 0.0, 5.0, gaussian(), true));
+    assert_eq!(far.0, vec![[-5.0 + aa, aa, 0.0, 0.0]], "Distance 5 carries the light offset plus the sub-pixel offset");
+    // The gate: other contours, the identity blur and a Spread that dilates keep today's program.
+    for (s, what) in [
+        (shadow(10.0, 0.0, 0.0, Contour::Linear, true), "a Linear contour"),
+        (shadow(1.0, 0.0, 0.0, gaussian(), true), "Size 1"),
+        (shadow(2.0, 0.5, 0.0, gaussian(), true), "Size 2 Spread 50 %"),
+        (shadow(10.0, 0.5, 5.0, gaussian(), true), "Size 10 Spread 50 % at Distance 5"),
+    ] {
+        let mut flag_off = s.clone();
+        flag_off.anti_alias = false;
+        assert_eq!(shifts(s), shifts(flag_off), "the {what} drop shadow program moved with Anti-aliased");
+    }
 }
 
 /// #14934 review: the GPU's gate is the CPU's rule, including its two degenerate neighbours. At

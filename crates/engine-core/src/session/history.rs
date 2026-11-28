@@ -1,5 +1,5 @@
 use super::documents::fix_active;
-use super::{Arc, DocState, Document, LayerId, LayerTarget, Session, channel_cmds, layer_multi_cmds};
+use super::{Arc, DocState, Document, LayerId, LayerTarget, Session, channel_cmds};
 
 impl Session {
     /// Undo a document step or restore Clear History's rows and source without editing pixels.
@@ -25,6 +25,7 @@ impl Session {
         st.coalesce = None;
         // The step being undone: the layers whose visibility it changed get it back.
         let changed = st.history.current_visibility().to_vec();
+        let left = st.history.row_id(st.history.past_len());
         let doc = st.doc.clone();
         match st.history.undo(doc) {
             // Undo Clear History: the list comes back, the document is the same one. Not an
@@ -51,10 +52,11 @@ impl Session {
                 }
                 // Pixels this step can have touched, so the canvas recomposites only that
                 // (it recomposited everything before).
-                let damage = layer_multi_cmds::step_damage(&d, &st.doc);
+                let damage = crate::damage::step_damage(&d, &st.doc);
                 let before = std::mem::replace(st.doc_mut(), d);
                 let keep_clean = st.keeps_clean(&before);
                 restore_target(st, layers);
+                channel_cmds::restore_view_after_undo(st, left);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
@@ -91,7 +93,7 @@ impl Session {
                     let changed = st.history.current_visibility().to_vec();
                     carry_visibility(&st.doc, &mut d, &changed);
                 }
-                let damage = layer_multi_cmds::step_damage(&st.doc, &d);
+                let damage = crate::damage::step_damage(&st.doc, &d);
                 let before = std::mem::replace(st.doc_mut(), d);
                 let keep_clean = st.keeps_clean(&before);
                 restore_target(st, layers);
@@ -141,7 +143,7 @@ impl Session {
         if keep_visibility {
             carry_visibility(&st.doc, &mut d, &changed);
         }
-        let damage = layer_multi_cmds::step_damage(&d, &st.doc);
+        let damage = crate::damage::step_damage(&d, &st.doc);
         let before = std::mem::replace(st.doc_mut(), d);
         // Taking back a selection-only step keeps a clean document clean, as Undo does (#6865).
         let keep_clean = st.keeps_clean(&before);
@@ -206,7 +208,7 @@ pub(crate) fn restore_target(st: &mut DocState, layers: LayerTarget) {
 
 /// Keep the layer selection valid after the document or the active layer changed: drop deleted
 /// layers, and collapse to the active layer when a command made a non-member active.
-pub(crate) fn fix_selection(st: &mut DocState) {
+pub fn fix_selection(st: &mut DocState) {
     let Some(active) = st.active_layer else {
         st.selection_mut().clear();
         return;
