@@ -521,6 +521,8 @@ mod tests {
             let rgba = vec![255u8; 8 * 8 * 4];
             let gpu = app.gpu.as_ref().expect("a GPU canvas");
             gpu.upload_full(1, [8, 8], &rgba);
+            // Nothing is in flight, so a poll after the destruction reports the loss at once (with work queued it waits for it).
+            let _ = rs.device.poll(eframe::wgpu::PollType::Wait { submission_index: None, timeout: Some(std::time::Duration::from_secs(30)) });
             // Destroyed, and not polled yet: wgpu has not reported the loss to the health flag.
             rs.device.destroy();
             assert!(gpu.fault().is_none(), "the loss is not known yet");
