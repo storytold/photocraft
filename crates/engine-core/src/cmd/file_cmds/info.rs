@@ -90,15 +90,29 @@ fn li_values(inner: &str) -> Vec<String> {
     out
 }
 
+/// Legacy Basic attribute spelling; keep its read/write acceptance unchanged.
+fn find_attr<'a>(xmp: &'a str, prop: &str) -> Option<(usize, usize, &'a str)> {
+    let key = format!(" {prop}=\"");
+    let i = xmp.find(&key)?;
+    let v0 = i + key.len();
+    let v1 = xmp[v0..].find('"')? + v0;
+    Some((i, v1 + 1, &xmp[v0..v1]))
+}
+
 /// The packet's `xmpRights:Marked` value, as an element or an attribute.
 fn rights_marked(xmp: &str) -> Option<&str> {
-    find_element(xmp, "xmpRights:Marked").map(|(_, _, v)| v.trim()).or_else(|| find_attr(xmp, "xmpRights:Marked").map(|(_, _, v)| v))
+    find_element(xmp, "xmpRights:Marked").map(|(_, _, v)| v.trim()).or_else(|| marked_attr(xmp).map(|(_, _, v)| v))
+}
+
+// The existing Marked path retains its quote/whitespace and rewrite-span behavior.
+fn marked_attr(xmp: &str) -> Option<(usize, usize, &str)> {
+    tag_attr(xmp, "xmpRights:Marked")
 }
 
 /// Attribute form `prop="…"` with either quote and XML whitespace before the name and around `=`.
 /// Only names inside a tag count, not text in another attribute's value, element text, a comment
 /// or CDATA. The span includes the whitespace before the name, so rewriting removes what is read.
-fn find_attr<'a>(xmp: &'a str, prop: &str) -> Option<(usize, usize, &'a str)> {
+fn tag_attr<'a>(xmp: &'a str, prop: &str) -> Option<(usize, usize, &'a str)> {
     // The tab title asks every frame, and packets can be megabytes: walk only when the name is there.
     if !xmp.contains(prop) {
         return None;
@@ -257,7 +271,7 @@ fn date_text(s: &str) -> String {
 fn xmp_value(x: &str, prop: &str) -> Option<String> {
     let v = match find_element(x, prop) {
         Some((_, _, inner)) => li_values(inner).into_iter().next(),
-        None => find_attr(x, prop).map(|(_, _, v)| xml_unescape(v)),
+        None => tag_attr(x, prop).map(|(_, _, v)| xml_unescape(v)),
     }?;
     let v = v.trim().to_string();
     (!v.is_empty()).then_some(v)
@@ -564,8 +578,10 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
         while let Some((a, b, _)) = find_element(&x, prop) {
             x.replace_range(a..b, "");
         }
-        // Remove the same attribute forms the reader recognizes, and only from tags (#13821).
-        while let Some((a, b, _)) = find_attr(&x, prop) {
+        // Marked is removed in every attribute form it is read in, and only from tags (#13821).
+        loop {
+            let attr = if prop == "xmpRights:Marked" { marked_attr(&x) } else { find_attr(&x, prop) };
+            let Some((a, b, _)) = attr else { break };
             x.replace_range(a..b, "");
         }
     }

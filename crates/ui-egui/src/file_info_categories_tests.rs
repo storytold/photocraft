@@ -433,7 +433,7 @@ fn no_op_basic_confirmation_preserves_dates_and_matches_the_current_command_hist
 }
 
 #[test]
-fn xmp_attribute_forms_supply_camera_values_and_are_removed_when_basic_fields_change() {
+fn xmp_attribute_forms_supply_camera_values_without_changing_basic_behavior() {
     // Our own synthetic XML: ordinary double quotes, single quotes, and XML whitespace variants.
     for (before, around, quote) in [(" ", "", '"'), (" ", "", '\''), ("\t", " \t ", '"'), ("\n", "\r\n", '\''), ("\r", " ", '"')] {
         let other = if quote == '"' { '\'' } else { '"' };
@@ -453,7 +453,9 @@ fn xmp_attribute_forms_supply_camera_values_and_are_removed_when_basic_fields_ch
         let read = session.execute("file.fileInfo", json!({})).unwrap();
         assert_eq!(read["camera"]["owner"], "Ada & Co", "{before:?} {around:?} {quote}");
         assert_eq!(read["camera"]["make"], "Fixture make");
-        assert_eq!(read["authorTitle"], "Old role");
+        // Basic retains its pre-PR literal double-quoted attribute acceptance.
+        let legacy_role = if before == " " && around.is_empty() && quote == '"' { "Old role" } else { "" };
+        assert_eq!(read["authorTitle"], legacy_role);
         assert_eq!(read["copyrightStatus"], "copyrighted", "existing Marked behavior");
         assert_eq!(session.active().unwrap().doc.metadata.xmp, original, "reading must not edit metadata");
 
@@ -462,7 +464,7 @@ fn xmp_attribute_forms_supply_camera_values_and_are_removed_when_basic_fields_ch
         assert_eq!(changed["camera"], read["camera"], "a Basic edit keeps Camera Data");
         assert_eq!(changed["copyrightStatus"], "copyrighted");
         let xmp = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
-        assert!(!xmp.contains("Old role"), "the old attribute span must be removed, not merely shadowed");
+        assert_eq!(xmp.contains("Old role"), legacy_role.is_empty(), "Basic keeps its existing attribute-removal behavior");
         assert!(xmp.contains(&note), "unrelated quoted attribute content survives");
         assert!(xmp.contains("fixture:opaque=\"preserve-me\""));
         assert!(xmp.contains(&format!("<!-- aux:OwnerName={quote}comment-decoy{quote} -->")));
