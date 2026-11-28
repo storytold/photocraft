@@ -628,13 +628,13 @@ fn is_empty_layer(l: &Layer) -> bool {
     }
 }
 
-/// Layer › Ungroup Layers: replace the selected group with its children in place, the topmost
-/// child becoming active. Ungrouping an empty group next to other layers simply removes it;
-/// when it is the only root layer the edit is refused, as `layer.delete` refuses to drop the
-/// last layer (#11118).
+/// Layer › Ungroup Layers: replace the selected group with its children in place, selecting
+/// every former direct child with the topmost one active (#17362). Ungrouping an empty group
+/// next to other layers simply removes it; when it is the only root layer the edit is refused,
+/// as `layer.delete` refuses to drop the last layer (#11118).
 fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    s.edit("Ungroup Layers", |doc, active| {
+    let former = s.edit("Ungroup Layers", |doc, active| {
         let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
         let g = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let LayerContent::Group(group) = &g.content else {
@@ -651,12 +651,19 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
         let sib = if parent.is_empty() { &mut doc.layers } else { doc.layer_at_mut(parent).and_then(Layer::children_mut).ok_or(EngineError::NoLayer(id))? };
         sib.remove(idx);
         let top = children.last().map(|l| l.id);
+        let ids: Vec<LayerId> = children.iter().map(|l| l.id).collect();
         for (k, l) in children.into_iter().enumerate() {
             sib.insert(idx + k, l);
         }
         *active = top.or_else(|| doc.top_layer());
-        Ok(())
+        Ok(ids)
     })?;
+    // The measured reference row: every former direct child is selected and the first (topmost)
+    // one is active; any other selection is replaced. An empty group leaves today's target
+    // (not measured).
+    if let Some(top) = former.last().copied() {
+        crate::layer_multi_cmds::reselect(s, former, Some(top));
+    }
     Ok(Value::Null)
 }
 
