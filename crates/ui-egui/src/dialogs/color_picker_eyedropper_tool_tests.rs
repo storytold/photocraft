@@ -246,3 +246,42 @@ fn another_picker_samples_every_layer() {
     assert_eq!(app.ui.tool, Tool::Brush, "the Note colour picker keeps the tool");
     assert_eq!(rgb_hex(testing::current(&app, id).expect("the picker is open").color), "#00ff00", "the composite colour");
 }
+
+/// A tool letter held down while the picker is open (a temporary tool) and still down when the picker closes: on the
+/// key's release the tool from before the picker comes back, not the Eyedropper the letter was pressed over.
+#[test]
+fn a_letter_held_through_the_close_gives_back_the_tool_from_before_the_picker() {
+    let mut h = harness(Tool::Brush);
+    open(h.state_mut(), "foreground");
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool, Tool::Eyedropper);
+    // V held: the Move tool springs in over the Eyedropper.
+    let app = h.state_mut();
+    app.ui.tool = Tool::Move;
+    app.ui.spring =
+        Some(crate::spring_tools::Spring { previous: Tool::Eyedropper, tool: Tool::Move, keys: vec!['v'], since: 0.0, up: None, used: true, released: false });
+    h.run_steps(2);
+    assert_eq!(h.state().ui.tool, Tool::Move, "the held letter's tool while the picker is open");
+    close_with(&mut h, "Cancel");
+    assert_eq!(h.state().ui.tool, Tool::Move, "still held: the temporary tool stays");
+    let ctx = h.ctx.clone();
+    crate::spring_tools::released(h.state_mut(), 'v', 1.0);
+    crate::spring_tools::tick(h.state_mut(), &ctx);
+    assert_eq!(h.state().ui.tool, Tool::Brush, "the release gives back the tool from before the picker");
+}
+
+/// The same with the pen's eraser end over the picker's Eyedropper: the tip gives back the tool from before the picker.
+#[test]
+fn the_pen_eraser_through_the_close_gives_back_the_tool_from_before_the_picker() {
+    let mut h = harness(Tool::Brush);
+    open(h.state_mut(), "foreground");
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool, Tool::Eyedropper);
+    let app = h.state_mut();
+    app.stylus.tool_before_eraser = Some(Tool::Eyedropper);
+    app.ui.tool = Tool::Eraser;
+    h.run_steps(2);
+    close_with(&mut h, "Cancel");
+    assert_eq!(h.state().ui.tool, Tool::Eraser, "the eraser end is still down");
+    assert_eq!(h.state().stylus.tool_before_eraser, Some(Tool::Brush), "the tip gives back the Brush");
+}

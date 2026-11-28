@@ -157,14 +157,26 @@ pub(crate) fn tool_chosen(app: &mut PhotocraftApp) {
 }
 
 /// Forgets the armed dropper (the dialog closed or its toggle went off), and puts back the tool the Color Picker's arm
-/// replaced with the Eyedropper, unless another tool was chosen meanwhile.
+/// replaced with the Eyedropper, unless another tool was chosen meanwhile. A temporary tool still in effect (a held
+/// letter, the pen's eraser end) stays until it ends, and then gives back the replaced tool instead of the Eyedropper.
 pub(crate) fn disarm_dropper(app: &mut PhotocraftApp) {
     app.dialog_dropper = None;
-    if let Some(DropperTool::Replaced(tool)) = app.dialog_dropper_tool.take()
-        && app.ui.tool == Tool::Eyedropper
-    {
+    let Some(DropperTool::Replaced(tool)) = app.dialog_dropper_tool.take() else { return };
+    if app.ui.tool == Tool::Eyedropper {
         app.ui.tool = tool;
         crate::tool_memory::ended_by_tool(app);
+        return;
+    }
+    if crate::tool_memory::selected(app) != Tool::Eyedropper {
+        return;
+    }
+    if app.ui.tool == Tool::Eraser && app.stylus.tool_before_eraser == Some(Tool::Eyedropper) {
+        app.stylus.tool_before_eraser = Some(tool);
+    }
+    if let Some(s) = app.ui.spring.as_mut()
+        && s.previous == Tool::Eyedropper
+    {
+        s.previous = tool;
     }
 }
 
