@@ -296,3 +296,22 @@ fn conditional_mode_change_target_dialog_opens_with_the_steps_options() {
     let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
     assert_eq!(step.params["method"], json!("threshold"), "{}", step.params);
 }
+
+/// #13678: a Conditional Mode Change step to Indexed Color records a custom matte as its colour; Record Again opens the
+/// Indexed Color dialog on the Other… choice with that colour, and its OK records the same matte again.
+#[test]
+fn conditional_mode_change_target_dialog_opens_with_the_steps_custom_matte() {
+    let mut h = harness("file.automate.conditionalModeChange", json!({"from": "any", "to": "indexed", "matte": "#0000ff"}));
+    let parent = open(&mut h);
+    confirm(&mut h, parent).unwrap();
+    let child = h.state().framework.dialogs.stack().top().expect("the Indexed Color dialog opened");
+    assert_ne!(child, parent);
+    let field = |h: &Harness<'static, Box<PhotocraftApp>>, key: &str| {
+        h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.id == child).and_then(|d| d.fields?.get(key).cloned())
+    };
+    assert_eq!(field(&h, "matte"), Some(json!("custom")), "the step's colour is the Other… choice");
+    assert_eq!(field(&h, "matteColor"), Some(json!([0.0, 0.0, 1.0])), "with the step's colour in its row");
+    confirm(&mut h, child).unwrap();
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert_eq!(step.params["matte"], json!("#0000ff"), "{}", step.params);
+}
