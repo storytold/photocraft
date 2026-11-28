@@ -1999,6 +1999,23 @@ fn a_paused_playback_keeps_its_automation_gate_when_the_dialog_is_confirmed() {
     assert!(app.ui.status.contains("select.all denied"), "{}", app.ui.status);
 }
 
+/// A shortcut-played action that fails on Exposure keeps its "Step N (id) failed" status line (the played action's
+/// status is not translated a second time on the shortcut path).
+#[test]
+fn a_shortcut_played_action_failing_on_exposure_keeps_its_step_line() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
+    add_action(&mut app, new_action("Expose", vec![("image.adjustments.exposure".into(), json!({"exposure": -1}))]));
+    assign_shortcut(&mut app, "Expose", "F9").unwrap();
+    let ctx = app.ctx().clone();
+    let catalog = "\tExposure needs an RGB or Grayscale document (this one is {mode})\tL'exposition exige un document RVB (celui-ci est {mode})\n";
+    for lang in [crate::i18n::Lang::EN, crate::i18n::fixture_lang("fr", catalog)] {
+        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Expose")));
+        assert!(app.ui.status.starts_with("Step 1 (image.adjustments.exposure) failed: "), "{}", app.ui.status);
+        assert!(app.ui.status.contains("(this one is CMYK Color)") || app.ui.status.contains("(celui-ci est CMYK Color)"), "{}", app.ui.status);
+    }
+}
+
 /// An action automation wrote, bound to a key, plays under the desktop's automation policy
 /// when the user presses the key: its file step is refused, not run with the user's access.
 #[test]

@@ -373,16 +373,17 @@ pub(crate) fn exposure_enabled(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// The engine's refusal of Exposure in a document mode it does not take, `{mode}` being the mode's English name. Scripts
-/// and automation keep this text; the app shows it in the interface language ([`exposure_mode_refusal_mode`]).
+/// and automation keep this text; the app shows it in the interface language ([`exposure_mode_refusal_parts`]).
 pub const EXPOSURE_MODE_REFUSAL: &str = "Exposure needs an RGB or Grayscale document (this one is {mode})";
 
-/// The mode named by `error` when it is [`EXPOSURE_MODE_REFUSAL`] (alone or after a `: `), else `None`.
-pub fn exposure_mode_refusal_mode(error: &str) -> Option<&str> {
+/// Splits `error` into what comes before the refusal and the mode it names, when it is [`EXPOSURE_MODE_REFUSAL`]
+/// alone or the end of a longer message after a `: ` (a refused command, a failed action step, a batch's first
+/// failure). `None` for any other text.
+pub fn exposure_mode_refusal_parts(error: &str) -> Option<(&str, &str)> {
     let (head, tail) = EXPOSURE_MODE_REFUSAL.split_once("{mode}")?;
-    // Alone, or as the reason a command that cannot run now gives (`command `id` is not available right now: reason`).
     let (before, after) = error.split_once(head)?;
     (before.is_empty() || before.ends_with(": ")).then_some(())?;
-    after.strip_suffix(tail)
+    Some((before, after.strip_suffix(tail)?))
 }
 
 /// The document-mode refusal of Exposure, independent of what the Channels panel targets.

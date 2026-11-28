@@ -227,10 +227,17 @@ fn the_refusal_keeps_its_english_text_and_names_its_mode_for_the_app() {
     for ((_, s), name) in docs().into_iter().zip(["CMYK Color", "Lab Color", "Indexed Color", "Multichannel"]) {
         let why = crate::adjust_cmds::exposure_enabled(&s).unwrap_err();
         assert_eq!(why, format!("Exposure needs an RGB or Grayscale document (this one is {name})"));
-        assert_eq!(crate::adjust_cmds::exposure_mode_refusal_mode(&why), Some(name));
+        assert_eq!(crate::adjust_cmds::exposure_mode_refusal_parts(&why), Some(("", name)));
     }
-    assert_eq!(crate::adjust_cmds::exposure_mode_refusal_mode("Exposure needs a layer"), None);
+    assert_eq!(crate::adjust_cmds::exposure_mode_refusal_parts("Exposure needs a layer"), None);
     let run = new_doc("cmyk", 8).execute(EXPOSURE, json!({"exposure": -1})).unwrap_err().to_string();
-    assert_eq!(crate::adjust_cmds::exposure_mode_refusal_mode(&run), Some("CMYK Color"), "{run}");
-    assert_eq!(crate::adjust_cmds::exposure_mode_refusal_mode("x Exposure needs an RGB or Grayscale document (this one is CMYK Color)"), None);
+    let (before, mode) = crate::adjust_cmds::exposure_mode_refusal_parts(&run).expect(&run);
+    assert_eq!(mode, "CMYK Color");
+    let mode_why = "Exposure needs an RGB or Grayscale document (this one is CMYK Color)";
+    assert!(before.starts_with("command `") && before.ends_with(": "), "{run}");
+    assert_eq!(
+        crate::adjust_cmds::exposure_mode_refusal_parts(&format!("action `Inner` step 2 failed: {mode_why}")),
+        Some(("action `Inner` step 2 failed: ", "CMYK Color"))
+    );
+    assert_eq!(crate::adjust_cmds::exposure_mode_refusal_parts("x Exposure needs an RGB or Grayscale document (this one is CMYK Color)"), None);
 }

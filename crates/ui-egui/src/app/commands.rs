@@ -224,7 +224,7 @@ impl PhotocraftApp {
                 if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
                     crate::dialogs::alerts::alert(self, e.clone());
                 }
-                self.ui.status = translated_refusal(e).unwrap_or_else(|| e.clone());
+                self.ui.status = refusal_status(e);
                 self.ui.status_error = true;
                 // The reference application refuses a locked type layer (#14499) and a missing
                 // replacement file (#14500) with an alert; the alert names no layer or file.
@@ -438,13 +438,24 @@ const ADDS_LAYER_MASK: [&str; 5] = [
     "layer.layerMask.fromTransparency",
 ];
 
+/// The status line of a failed command run: the refusal in the interface language, without the engine's
+/// "command `id` is not available right now: " wrapper (the status names the reason, not the command id), and any
+/// other error as the engine gave it.
+pub(crate) fn refusal_status(error: &str) -> String {
+    let reason = error.strip_prefix("command `").and_then(|rest| rest.split_once("` is not available right now: ")).map_or(error, |(_, reason)| reason);
+    translated_refusal(reason).unwrap_or_else(|| error.to_string())
+}
+
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
 /// Contrast's hidden and empty layer alerts (#14359) and Exposure's document-mode refusal (#14746),
-/// alone or as a greyed command's reason. The command's own error keeps the English text for
-/// automation. Every label is spelled out so `cargo xtask i18n-coverage` lists it.
+/// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
+/// step, a batch's first failure). What comes before the refusal is kept as it was; only the refusal
+/// is translated. The command's own error keeps the English text for automation. The sentence and
+/// mode names are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast alerts are the
+/// engine's constants and are looked up as they are.
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
-    use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_mode};
-    if let Some(mode) = exposure_mode_refusal_mode(error) {
+    use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_parts};
+    if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
         let mode = match mode {
             "CMYK Color" => tl!("CMYK Color"),
             "Lab Color" => tl!("Lab Color"),
@@ -452,12 +463,13 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             "Multichannel" => tl!("Multichannel"),
             other => other,
         };
-        return Some(crate::i18n::fmt(tl!("Exposure needs an RGB or Grayscale document (this one is {mode})"), &[("mode", mode)]));
+        let sentence = crate::i18n::fmt(tl!("Exposure needs an RGB or Grayscale document (this one is {mode})"), &[("mode", mode)]);
+        return Some(format!("{before}{sentence}"));
     }
-    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY]
-        .into_iter()
-        .find(|reason| error == *reason || error.strip_suffix(reason).is_some_and(|rest| rest.ends_with(": ")))
-        .map(|reason| tl!(reason).to_string())
+    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY].into_iter().find_map(|reason| {
+        let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
+        Some(format!("{before}{}", tl!(reason)))
+    })
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
