@@ -161,6 +161,10 @@ pub fn over_native(fmt: &PixelFormat, dst: &mut [f32], src: &[f32], k: f32, lock
     match alpha_index(fmt) {
         Some(a) => {
             let (da, sa) = (dst[a], src[a] * k);
+            // Zero-weight source-over must preserve even the native float channel bits.
+            if sa <= 0.0 {
+                return;
+            }
             if lock_transparency {
                 // Alpha kept: source atop, the colour moves by the source alpha alone (#5783).
                 for c in 0..a {
@@ -199,6 +203,39 @@ pub fn apply_coverage(
     paint: &Region,
     blend: BlendMode,
 ) -> Rect {
+    composite_coverage(target, rect, cov, opacity, selection, lock_transparency, paint, blend, false)
+}
+
+/// [`apply_coverage`] for the History Brush (#14701): in Normal mode the paint image *replaces*
+/// the pixels at the per-pixel weight (a premultiplied mix, alpha included), so a transparent
+/// source pixel clears what is there instead of leaving it under the restored pixels. Other
+/// modes, locked transparency and targets without alpha composite as [`apply_coverage`] does.
+#[allow(clippy::too_many_arguments)]
+pub fn restore_coverage(
+    target: &mut Surface,
+    rect: Rect,
+    cov: &[f32],
+    opacity: f32,
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    paint: &Region,
+    blend: BlendMode,
+) -> Rect {
+    composite_coverage(target, rect, cov, opacity, selection, lock_transparency, paint, blend, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn composite_coverage(
+    target: &mut Surface,
+    rect: Rect,
+    cov: &[f32],
+    opacity: f32,
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    paint: &Region,
+    blend: BlendMode,
+    replace: bool,
+) -> Rect {
     if rect.is_empty() {
         return Rect::EMPTY;
     }
@@ -233,8 +270,16 @@ pub fn apply_coverage(
         }
         let src = paint.px(x, y);
         if blend == BlendMode::Normal {
-            over_native(&fmt, px, src, k, lock_transparency);
+            match a {
+                Some(a) if replace && !lock_transparency => mix_premultiplied(px, src, a, k),
+                _ => over_native(&fmt, px, src, k, lock_transparency),
+            }
         } else {
+            // A transparent source cannot paint. Skip it before an RGB round trip changes
+            // untouched native CMYK/Lab values; Normal handles zero weight in over_native.
+            if a.and_then(|a| src.get(a)).is_some_and(|alpha| *alpha <= 0.0) {
+                continue;
+            }
             let d = to_rgba(&fmt, px);
             let s = to_rgba(&fmt, src);
             let o =
@@ -357,12 +402,14 @@ pub fn mix_back(target: &mut Surface, orig: &Region, work: &Region, rect: Rect, 
 #[inline]
 pub fn mix_premultiplied(dst: &mut [f32], src: &[f32], a: usize, k: f32) {
     let (Some(&da), Some(&sa)) = (dst.get(a), src.get(a)) else { return };
-    let oa = da + (sa - da) * k;
+    // Weighted, not `d + (s - d) * k`: at k = 1 the destination drops out exactly, even for
+    // large 32-bit values (or a tiny alpha next to 1) where the difference would round away the source.
+    let oa = da * (1.0 - k) + sa * k;
     for (c, (d, s)) in dst.iter_mut().zip(src).enumerate() {
         if c == a {
             continue;
         }
-        *d = if oa > 1e-6 { (*d * da + (*s * sa - *d * da) * k) / oa } else { *d + (*s - *d) * k };
+        *d = if oa > 0.0 { (*d * da * (1.0 - k) + *s * sa * k) / oa } else { *d * (1.0 - k) + *s * k };
     }
     if let Some(d) = dst.get_mut(a) {
         *d = oa;
@@ -630,6 +677,25 @@ mod tests {
                 apply_coverage(&mut s, r, &[1.0; 16], 0.5, None, true, &paint, mode);
                 let p = s.rgba(1, 1);
                 assert!((p[0] - 0.5).abs() < 0.01 && (p[3] - 0.5).abs() < 0.01, "{fmt:?} {mode:?} {p:?}");
+            }
+        }
+    }
+
+    /// Missing source pixels must preserve native ink values even for non-Normal blend modes.
+    #[test]
+    fn transparent_retouch_source_preserves_native_channels_in_every_blend_mode() {
+        use photocraft_color::{ColorMode, SampleType};
+        for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
+            for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab] {
+                let fmt = PixelFormat::new(mode, sample, true);
+                for blend in std::iter::once(BlendMode::PassThrough).chain(BlendMode::layer_modes()) {
+                    let mut target = Surface::with_default(fmt, &vec![0.3; fmt.channels()]);
+                    let rect = Rect::new(0, 0, 2, 2);
+                    let before = target.read_region(rect);
+                    let paint = Region::new(rect, fmt.channels());
+                    apply_coverage(&mut target, rect, &[1.0; 4], 1.0, None, false, &paint, blend);
+                    assert_eq!(target.read_region(rect), before, "{fmt:?}, {blend:?}");
+                }
             }
         }
     }
@@ -962,6 +1028,28 @@ mod tests {
         let mut d = [0.5, 0.5];
         mix_premultiplied(&mut d, &[1.0, 1.0], 7, 0.5);
         assert_eq!(d, [0.5, 0.5]);
+    }
+
+    #[test]
+    fn premultiplied_mix_at_full_weight_keeps_the_source_exactly() {
+        let mut d = [67_108_864.0, 0.0, 0.0, 1.0];
+        mix_premultiplied(&mut d, &[1.0, 0.0, 0.0, 1.0], 3, 1.0);
+        assert_eq!(d, [1.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn premultiplied_mix_keeps_colour_at_tiny_alpha() {
+        // Half of a barely-there 32-bit red over transparent black is still that red, not half of it.
+        let mut d = [0.0, 0.0, 0.0, 0.0];
+        mix_premultiplied(&mut d, &[1.0e6, 0.0, 0.0, 5.0e-7], 3, 0.5);
+        assert_eq!(d, [1.0e6, 0.0, 0.0, 2.5e-7]);
+    }
+
+    #[test]
+    fn premultiplied_mix_at_full_weight_keeps_a_tiny_source_alpha() {
+        let mut d = [0.0, 0.0, 0.0, 1.0];
+        mix_premultiplied(&mut d, &[1.0, 0.0, 0.0, 1.0e-8], 3, 1.0);
+        assert_eq!(d, [1.0, 0.0, 0.0, 1.0e-8]);
     }
 
     #[test]
