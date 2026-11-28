@@ -224,7 +224,7 @@ impl PhotocraftApp {
                 if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
                     crate::dialogs::alerts::alert(self, e.clone());
                 }
-                self.ui.status = translated_refusal(e).map_or_else(|| e.clone(), |reason| tl!(reason).into());
+                self.ui.status = translated_refusal(e).unwrap_or_else(|| e.clone());
                 self.ui.status_error = true;
                 // The reference application refuses a locked type layer (#14499) and a missing
                 // replacement file (#14500) with an alert; the alert names no layer or file.
@@ -439,13 +439,25 @@ const ADDS_LAYER_MASK: [&str; 5] = [
 ];
 
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
-/// Contrast's hidden and empty layer alerts (#14359), alone or as a greyed command's reason. The
-/// command's own error keeps the English text for automation.
-fn translated_refusal(error: &str) -> Option<&'static str> {
-    use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE};
+/// Contrast's hidden and empty layer alerts (#14359) and Exposure's document-mode refusal (#14746),
+/// alone or as a greyed command's reason. The command's own error keeps the English text for
+/// automation. Every label is spelled out so `cargo xtask i18n-coverage` lists it.
+pub(crate) fn translated_refusal(error: &str) -> Option<String> {
+    use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_mode};
+    if let Some(mode) = exposure_mode_refusal_mode(error) {
+        let mode = match mode {
+            "CMYK Color" => tl!("CMYK Color"),
+            "Lab Color" => tl!("Lab Color"),
+            "Indexed Color" => tl!("Indexed Color"),
+            "Multichannel" => tl!("Multichannel"),
+            other => other,
+        };
+        return Some(crate::i18n::fmt(tl!("Exposure needs an RGB or Grayscale document (this one is {mode})"), &[("mode", mode)]));
+    }
     [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY]
         .into_iter()
         .find(|reason| error == *reason || error.strip_suffix(reason).is_some_and(|rest| rest.ends_with(": ")))
+        .map(|reason| tl!(reason).to_string())
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

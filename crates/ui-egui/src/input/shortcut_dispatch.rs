@@ -733,7 +733,13 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     let outcome = if missing || !crate::menus::is_enabled(app, command_id) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
         let template = "{label} is not available: {reason}";
-        app.ui.status = crate::i18n::fmt(tl!(template), &[("label", crate::i18n::tr_id(crate::i18n::current(), id, &label(id))), ("reason", tl!(&why))]);
+        app.ui.status = crate::i18n::fmt(
+            tl!(template),
+            &[
+                ("label", crate::i18n::tr_id(crate::i18n::current(), id, &label(id))),
+                ("reason", &crate::app::translated_refusal(&why).unwrap_or_else(|| tl!(&why).to_string())),
+            ],
+        );
         app.ui.status_error = true;
         Outcome::Disabled(why)
     } else if ctx.data(|d| d.get_temp::<bool>(dry_run_id())).unwrap_or(false) {
@@ -760,7 +766,7 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
         match r {
             Ok(_) => Outcome::Ran,
             Err(e) => {
-                app.ui.status = e.clone();
+                app.ui.status = crate::app::translated_refusal(&e).unwrap_or_else(|| e.clone());
                 app.ui.status_error = true;
                 Outcome::Failed(e)
             }

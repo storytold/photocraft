@@ -9,7 +9,7 @@ use serde_json::json;
 const EXPOSURE: &str = "image.adjustments.exposure";
 
 fn new_doc(mode: &str, depth: u32) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "mode": mode, "depth": depth, "background": "white"})).expect("file.new");
     s
 }
@@ -218,4 +218,19 @@ fn a_null_or_typo_target_gets_the_mode_refusal_despite_the_panel() {
             assert_eq!(s.active().expect("an active document").history.past_len(), steps, "{mode} {t}: no history state");
         }
     }
+}
+
+/// The diagnostic stays the one English sentence for scripts; the app finds the mode in it to translate the sentence
+/// and the mode name separately (#14746).
+#[test]
+fn the_refusal_keeps_its_english_text_and_names_its_mode_for_the_app() {
+    for ((_, s), name) in docs().into_iter().zip(["CMYK Color", "Lab Color", "Indexed Color", "Multichannel"]) {
+        let why = crate::adjust_cmds::exposure_enabled(&s).unwrap_err();
+        assert_eq!(why, format!("Exposure needs an RGB or Grayscale document (this one is {name})"));
+        assert_eq!(crate::adjust_cmds::exposure_mode_refusal_mode(&why), Some(name));
+    }
+    assert_eq!(crate::adjust_cmds::exposure_mode_refusal_mode("Exposure needs a layer"), None);
+    let run = new_doc("cmyk", 8).execute(EXPOSURE, json!({"exposure": -1})).unwrap_err().to_string();
+    assert_eq!(crate::adjust_cmds::exposure_mode_refusal_mode(&run), Some("CMYK Color"), "{run}");
+    assert_eq!(crate::adjust_cmds::exposure_mode_refusal_mode("x Exposure needs an RGB or Grayscale document (this one is CMYK Color)"), None);
 }
