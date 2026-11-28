@@ -438,19 +438,24 @@ const ADDS_LAYER_MASK: [&str; 5] = [
     "layer.layerMask.fromTransparency",
 ];
 
-/// The status line of a failed command run: the refusal in the interface language, without the engine's
-/// "command `id` is not available right now: " wrapper (the status names the reason, not the command id), and any
-/// other error as the engine gave it.
+/// The status line of a failed command run: the refusal in the interface language (see [`translated_refusal`], which
+/// leaves out the engine's wrapper), and any other error as the engine gave it.
 pub(crate) fn refusal_status(error: &str) -> String {
-    let reason = error.strip_prefix("command `").and_then(|rest| rest.split_once("` is not available right now: ")).map_or(error, |(_, reason)| reason);
-    translated_refusal(reason).unwrap_or_else(|| error.to_string())
+    translated_refusal(error).unwrap_or_else(|| error.to_string())
+}
+
+/// `before` (the text ahead of a refusal) without the engine's "command `id` is not available right now: " wrapper
+/// that directly precedes the refusal: the status names the reason, not the command id, and the wrapper is English.
+/// Outer text such as "action `X` step N failed: " stays.
+fn without_wrapper(before: &str) -> &str {
+    before.strip_suffix("` is not available right now: ").and_then(|head| head.rfind("command `")).and_then(|at| before.get(..at)).unwrap_or(before)
 }
 
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
 /// Contrast's hidden and empty layer alerts (#14359) and Exposure's document-mode refusal (#14746),
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
-/// step, a batch's first failure). What comes before the refusal is kept as it was; only the refusal
-/// is translated. The command's own error keeps the English text for automation. The sentence and
+/// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
+/// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own error keeps the English text for automation. The sentence and
 /// mode names are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast alerts are the
 /// engine's constants and are looked up as they are.
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
@@ -464,11 +469,11 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             other => other,
         };
         let sentence = crate::i18n::fmt(tl!("Exposure needs an RGB or Grayscale document (this one is {mode})"), &[("mode", mode)]);
-        return Some(format!("{before}{sentence}"));
+        return Some(format!("{}{sentence}", without_wrapper(before)));
     }
     [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY].into_iter().find_map(|reason| {
         let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
-        Some(format!("{before}{}", tl!(reason)))
+        Some(format!("{}{}", without_wrapper(before), tl!(reason)))
     })
 }
 
