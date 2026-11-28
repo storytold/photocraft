@@ -7,20 +7,32 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::ToolEvent;
-use crate::state::{DialogKind, Tool};
+use crate::state::Tool;
 
 const SHIFT: Modifiers = Modifiers::SHIFT;
 const SHIFT_ALT: Modifiers = Modifiers { alt: true, shift: true, ctrl: false, mac_cmd: false, command: false };
 
 /// 800 × 600, white, with a blue (30,30,220) rectangle at 600,350–700,450; the Eyedropper.
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     app.run("select.rect", json!({"x": 600, "y": 350, "width": 100, "height": 100})).unwrap();
     app.run("edit.fill", json!({"color": "#1e1edc"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
     app.ui.tool = Tool::Eyedropper;
+    app.sync_views();
     app
+}
+
+/// The messages of the open alerts.
+fn alerts(app: &PhotocraftApp) -> Vec<String> {
+    app.framework
+        .dialogs
+        .open_dialogs()
+        .into_iter()
+        .filter(|d| d.key.as_deref() == Some("alert"))
+        .filter_map(|d| Some(d.fields.as_ref()?["message"].as_str()?.to_string()))
+        .collect()
 }
 
 fn click(app: &mut PhotocraftApp, x: f64, y: f64, m: Modifiers) {
@@ -41,7 +53,9 @@ fn foreground(app: &PhotocraftApp) -> [u8; 3] {
 fn shift_click_adds_a_sampler_and_keeps_the_foreground() {
     let mut app = app();
     let fg = foreground(&app);
-    click(&mut app, 650.0, 400.0, SHIFT);
+    // Inside the pixel, not on its edge, where the screen-to-document round trip may land on
+    // either neighbour.
+    click(&mut app, 650.3, 400.3, SHIFT);
     assert_eq!(samplers(&app), vec![[650.5, 400.5]], "on the clicked pixel's centre");
     assert_eq!(foreground(&app), fg, "the foreground doesn't change");
 }
@@ -49,10 +63,10 @@ fn shift_click_adds_a_sampler_and_keeps_the_foreground() {
 #[test]
 fn shift_alt_click_deletes_a_sampler_and_adds_one_off_a_sampler() {
     let mut app = app();
-    click(&mut app, 650.0, 400.0, SHIFT);
-    click(&mut app, 650.0, 400.0, SHIFT_ALT);
+    click(&mut app, 650.3, 400.3, SHIFT);
+    click(&mut app, 650.3, 400.3, SHIFT_ALT);
     assert!(samplers(&app).is_empty(), "⇧⌥ on the sampler deletes it");
-    click(&mut app, 200.0, 100.0, SHIFT_ALT);
+    click(&mut app, 200.3, 100.3, SHIFT_ALT);
     assert_eq!(samplers(&app), vec![[200.5, 100.5]], "⇧⌥ away from any sampler adds one");
 }
 
@@ -75,8 +89,7 @@ fn the_eleventh_shift_click_shows_the_alert_and_adds_nothing() {
     assert_eq!(samplers(&app).len(), 10);
     click(&mut app, 500.0, 500.0, SHIFT);
     assert_eq!(samplers(&app).len(), 10, "no 11th sampler");
-    let alert = app.ui.dialogs.iter().find(|d| d.kind == DialogKind::Error).and_then(|d| d.fields.get("message")).and_then(|m| m.as_str()).map(str::to_owned);
-    assert_eq!(alert.as_deref(), Some("Could not create a new sampler because the maximum number of samplers is 10."));
+    assert_eq!(alerts(&app), ["Could not create a new sampler because the maximum number of samplers is 10."]);
 }
 
 #[test]
@@ -96,7 +109,7 @@ fn a_shift_click_off_the_canvas_adds_nothing() {
     let mut app = app();
     click(&mut app, -20.0, 50.0, SHIFT);
     assert!(samplers(&app).is_empty());
-    assert!(app.ui.dialogs.is_empty());
+    assert!(alerts(&app).is_empty());
 }
 
 /// CodeRabbit on #14693: pressing ⇧ in the middle of a sampling drag doesn't stop the sampling
@@ -126,7 +139,7 @@ fn shift_pressed_mid_drag_keeps_sampling_and_a_shift_press_never_samples() {
 }
 
 /// CodeRabbit on #14693: a release that another tool receives still ends a ⇧ press, so the next
-/// Eyedropper press-less move samples as before.
+/// plain Eyedropper press samples as before.
 #[test]
 fn a_release_taken_by_another_tool_ends_the_shift_press() {
     let mut app = app();
@@ -134,6 +147,6 @@ fn a_release_taken_by_another_tool_ends_the_shift_press() {
     app.ui.tool = Tool::Hand;
     crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 650.0, y: 400.0 }, Modifiers::NONE);
     app.ui.tool = Tool::Eyedropper;
-    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 200.0, y: 100.0, pressure: 1.0 }, Modifiers::NONE);
-    assert_eq!(foreground(&app), [255, 255, 255], "the move samples: the ⇧ press is over");
+    click(&mut app, 200.0, 100.0, Modifiers::NONE);
+    assert_eq!(foreground(&app), [255, 255, 255], "the press samples: the ⇧ press is over");
 }
