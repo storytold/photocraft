@@ -465,9 +465,7 @@ fn content_aware_move_step_names_are_translated_in_the_rows_only() {
 
     let catalog = "\tContent-Aware Move Tool\tOutil Déplacement basé sur le contenu\n\tContent-Aware Move Selection\tSélection déplacée selon le contenu\n";
     let labels = |lang: crate::i18n::Lang| {
-        crate::i18n::set_current(lang);
-        let listed = rows(app.session.active().unwrap());
-        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let listed = crate::i18n::with_language(lang, || rows(app.session.active().unwrap()));
         listed.iter().map(|r| (matches!(r.key, HistoryKey::Snapshot(_)), r.label.as_str().to_string(), r.icon.clone())).collect::<Vec<_>>()
     };
     let english = labels(crate::i18n::Lang::EN);
@@ -494,10 +492,8 @@ fn cached_history_rows_follow_the_language() {
     app.run("select.lasso", json!({"points": [[16, 22], [36, 22], [16, 42]], "historyName": "Content-Aware Move Tool"})).unwrap();
     let french = crate::i18n::fixture_lang("fr", "\tContent-Aware Move Tool\tOutil Déplacement basé sur le contenu\n");
     let cached = |app: &PhotocraftApp, lang: crate::i18n::Lang| {
-        crate::i18n::set_current(lang);
         let st = app.session.active().unwrap();
-        let shown = app.doc_queries.history_rows(&app.session, st, || rows(st));
-        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let shown = crate::i18n::with_language(lang, || app.doc_queries.history_rows(&app.session, st, || rows(st)));
         shown.iter().map(|r| r.label.as_str().to_string()).collect::<Vec<_>>()
     };
     assert!(cached(&app, crate::i18n::Lang::EN).contains(&"Content-Aware Move Tool".to_string()));

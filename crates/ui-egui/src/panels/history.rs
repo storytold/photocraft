@@ -52,8 +52,9 @@ pub(crate) fn rows(st: &photocraft_engine::DocState) -> Vec<HistoryRow> {
 
 /// The text a state row shows for the engine's step name `label`: the application-owned names of the Content-Aware Move
 /// tool are translated (each spelled out so `cargo xtask i18n-coverage` lists it); every other name is shown as the
-/// engine wrote it. Snapshot names are the user's own and never pass through here.
-fn step_text(label: &str) -> String {
+/// engine wrote it. Snapshot names are the user's own and never pass through here. It matches on the label text, so a
+/// script that passes the same `historyName` gets the translated text too.
+pub(crate) fn step_text(label: &str) -> String {
     match label {
         "Content-Aware Move Tool" => tl!("Content-Aware Move Tool").to_string(),
         "Content-Aware Move Selection" => tl!("Content-Aware Move Selection").to_string(),
