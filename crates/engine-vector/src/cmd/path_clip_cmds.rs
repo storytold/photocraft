@@ -2,8 +2,9 @@
 //! tool in Photoshop when a path component is selected. `path.copy` and `path.cut` take the
 //! addressed subpaths of a layer's shape path, a vector mask, the work path or a saved path
 //! onto the path clipboard (`Session::path_clipboard`); `path.paste` lays the clipboard down
-//! centred on the given point — appended to an addressed path (`"name"`, like Photoshop's
-//! paste into the path selected in the Paths panel), else as a new saved path "Pasted Path".
+//! in place, as Photoshop pastes path components (an explicit `center` places it) — appended
+//! to an addressed path (`"name"`, like Photoshop's paste into the path selected in the Paths
+//! panel), else as a new saved path "Pasted Path".
 //! Like one real clipboard, a path clip replaces a pixel clip and is replaced by one
 //! (`s.clipboard` stays the pixel clipboard). The UI routes the Edit menu's Copy/Cut/Paste
 //! here while Path Selection has a component selected; agents drive these commands directly.
@@ -102,41 +103,43 @@ fn path_cut(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "cut": indices.len() }))
 }
 
-/// The paste centre: the `center` param, else the canvas centre. Magnitude-bounded like
-/// `path.transform`'s coordinates.
-fn paste_center(cmd: &str, s: &Session, p: &Value) -> Result<Point> {
+/// The paste centre when the caller names one: `center` lands the pasted components' bounds
+/// centre there. Without it the paste is in place, as Photoshop pastes path components — the
+/// copy lies exactly on the original. Magnitude-bounded like `path.transform`'s coordinates.
+fn paste_center(cmd: &str, p: &Value) -> Result<Option<Point>> {
     let at = |q: Point| q.x.is_finite() && q.y.is_finite() && q.x.abs() <= 1_000_000.0 && q.y.abs() <= 1_000_000.0;
-    if let Some(v) = p.get("center") {
-        return pt(v).filter(|q| at(*q)).ok_or_else(|| bad(cmd, "`center` must be [x, y] with finite numbers of magnitude at most 1000000"));
+    match p.get("center") {
+        Some(v) => Ok(Some(pt(v).filter(|q| at(*q)).ok_or_else(|| bad(cmd, "`center` must be [x, y] with finite numbers of magnitude at most 1000000"))?)),
+        None => Ok(None),
     }
-    let b = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
-    Ok(Point::new(f64::from(b.x0 + b.x1) / 2.0, f64::from(b.y0 + b.y1) / 2.0))
 }
 
 /// Edit › Paste: with `"name"` (and `"layer"`), the path clipboard's components append to the
 /// addressed path — the work path, a saved path, a shape layer's path or its vector mask — in
 /// one undoable step, as Photoshop pastes into the path selected in the Paths panel; without
 /// a name the clipboard becomes a new saved path "Pasted Path", with a numeric suffix when that
-/// name is taken, so an earlier or edited paste is never replaced. Either way the path is
-/// translated so its bounds centre lands on the paste centre: Photoshop centres the pasted path
-/// on the document window; the
-/// UI passes the view centre, the default is the canvas centre.
+/// name is taken, so an earlier or edited paste is never replaced.
 ///
-/// The position and scale rule (review on #10482): path components are resolution-independent
-/// vectors, so pasting into a document with a different resolution — or any other document —
-/// keeps their scale exactly (their print size follows the target's dpi, their geometry is
-/// untouched); position follows the paste centre like Photoshop's Paste, and only a future
-/// Paste In Place would keep the original coordinates.
+/// The position and scale rule: Photoshop pastes path components in place — the copy lies
+/// exactly on the original and is dragged away with the Path Selection tool — so without
+/// `center` the components keep their coordinates; an explicit `center` lands their bounds
+/// centre there. Path components are resolution-independent vectors, so pasting into a
+/// document with a different resolution — or any other document — keeps their geometry
+/// untouched either way (their print size follows the target's dpi).
 fn path_paste(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.paste";
     let clip = s.path_clipboard.clone().ok_or_else(|| bad(CMD, "the clipboard is empty"))?;
-    let c = paste_center(CMD, s, p)?;
-    let (x0, y0, x1, y1) = clip.control_bounds().ok_or_else(|| bad(CMD, "the clipboard path has no points"))?;
-    let (dx, dy) = (c.x - (x0 + x1) / 2.0, c.y - (y0 + y1) / 2.0);
-    if !dx.is_finite() || !dy.is_finite() || dx.abs() > 1_000_000.0 || dy.abs() > 1_000_000.0 {
-        return Err(bad(CMD, "the paste centre is too far from the path"));
-    }
-    let mut moved = clip.transform(&Affine::translate(dx, dy));
+    let mut moved = match paste_center(CMD, p)? {
+        Some(c) => {
+            let (x0, y0, x1, y1) = clip.control_bounds().ok_or_else(|| bad(CMD, "the clipboard path has no points"))?;
+            let (dx, dy) = (c.x - (x0 + x1) / 2.0, c.y - (y0 + y1) / 2.0);
+            if !dx.is_finite() || !dy.is_finite() || dx.abs() > 1_000_000.0 || dy.abs() > 1_000_000.0 {
+                return Err(bad(CMD, "the paste centre is too far from the path"));
+            }
+            clip.transform(&Affine::translate(dx, dy))
+        }
+        None => clip,
+    };
     if p.get("name").is_some() {
         // A targeted paste: the components append to the addressed path, with `op` overriding
         // their shape mode (like `path.set`'s append).
@@ -192,7 +195,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.paste",
             "Paste Path",
-            r#"{"center":[x,y]? (document coordinates the pasted path's bounds centre lands on; default: the canvas centre),"name":"work"|"layer"|saved-name?,"layer":id? (with "layer": the layer's shape path or vector mask),"op":"combine"|"subtract"|"intersect"|"exclude"|"join"? (the appended components' shape mode)} → {name,path} (with a name: the components append to the addressed path in one step; without: a new saved path "Pasted Path", numbered when the name is taken)"#,
+            r#"{"center":[x,y]? (document coordinates the pasted path's bounds centre lands on; default: in place, as Photoshop pastes path components),"name":"work"|"layer"|saved-name?,"layer":id? (with "layer": the layer's shape path or vector mask),"op":"combine"|"subtract"|"intersect"|"exclude"|"join"? (the appended components' shape mode)} → {name,path} (with a name: the components append to the addressed path in one step; without: a new saved path "Pasted Path", numbered when the name is taken)"#,
             true,
             path_paste,
         ),
@@ -266,23 +269,23 @@ mod tests {
     }
 
     #[test]
-    fn paste_creates_pasted_path_centered_on_the_canvas_or_the_given_center() {
+    fn paste_creates_pasted_path_in_place_or_at_the_given_center() {
         let mut s = session();
         let id = two_rects(&mut s);
         s.execute("path.copy", json!({"name": "layer", "layer": id, "subpaths": [1]})).unwrap();
-        // Canvas centre of the 200×100 document: (100, 50); the copied bounds centre is (120, 40).
+        // Without a centre the paste is in place, as in Photoshop: the copy lies on the original.
         let r = s.execute("path.paste", json!({})).unwrap();
         assert_eq!(r["name"], json!("Pasted Path"));
         let doc = &s.active().unwrap().doc;
         let pasted = doc.paths.iter().find(|q| q.name == "Pasted Path").expect("pasted path exists");
         assert_eq!(pasted.path.subpaths.len(), 1);
-        assert_eq!(pasted.path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(80.0, 30.0), "moved by (-20, +10)");
+        assert_eq!(pasted.path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(100.0, 20.0), "in place: the copied coordinates");
         // An explicit centre lands there exactly; a second paste preserves the first path.
         let r = s.execute("path.paste", json!({"center": [150.0, 70.0]})).unwrap();
         assert_eq!(r["name"], json!("Pasted Path 2"));
         let doc = &s.active().unwrap().doc;
         let first = doc.paths.iter().find(|q| q.name == "Pasted Path").expect("the first path survives");
-        assert_eq!(first.path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(80.0, 30.0));
+        assert_eq!(first.path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(100.0, 20.0));
         let pasted = doc.paths.iter().find(|q| q.name == "Pasted Path 2").expect("the second path is separate");
         assert_eq!(pasted.path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(130.0, 50.0), "moved by (+30, +10)");
         assert_eq!(s.active().unwrap().history.undo_label(), Some("Paste"));
@@ -459,6 +462,14 @@ mod tests {
             ],
             "every knot translated by (+80, +110), not scaled"
         );
+        // Without a centre the paste into the other document is in place: the copied
+        // coordinates stand, unscaled, even where they fall outside the new canvas.
+        let r = s.execute("path.paste", json!({})).unwrap();
+        assert_eq!(r["name"], json!("Pasted Path 2"));
+        let doc = &s.active().unwrap().doc;
+        let in_place = doc.paths.iter().find(|q| q.name == "Pasted Path 2").expect("the in-place paste");
+        let anchors: Vec<_> = in_place.path.subpaths[0].knots.iter().map(|k| k.anchor).collect();
+        assert_eq!(anchors[0], photocraft_geom::Point::new(100.0, 20.0), "the copied coordinates, not scaled");
     }
 
     #[test]

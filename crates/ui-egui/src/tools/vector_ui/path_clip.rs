@@ -54,12 +54,6 @@ fn panel_target(app: &PhotocraftApp) -> Option<Value> {
 }
 
 /// The document coordinates of the active view's centre: where Photoshop centres a pasted path.
-fn view_center(app: &PhotocraftApp) -> Option<[f64; 2]> {
-    let index = app.session.active_index()?;
-    let center = app.ui.views.get(index)?.center;
-    Some([f64::from(center[0]), f64::from(center[1])])
-}
-
 /// Edit › Copy/Cut/Paste for path components; `None` = not this context, dispatch as usual.
 pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     // A newer OS clipboard image supersedes a path clip, like any newer clip: refresh the import
@@ -102,8 +96,9 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
         "edit.paste"
             if app.session.path_clipboard.is_some() && app.session.active().is_some() && params.get("target").is_none() && params.get("as").is_none() =>
         {
-            // An explicit centre wins; otherwise Photoshop centres the paste on the view.
-            let mut p = if params.get("center").is_some() { params.clone() } else { view_center(app).map_or_else(|| json!({}), |c| json!({"center": c})) };
+            // Photoshop pastes path components in place; an explicit centre still wins (the
+            // engine defaults to in place, so the params pass through unchanged).
+            let mut p = params.clone();
             // Photoshop pastes into the path selected in the Paths panel; only with nothing
             // selected does the paste become a new saved "Pasted Path" (selected afterwards).
             let target = panel_target(app);
@@ -403,10 +398,10 @@ mod tests {
         assert_eq!(pasted.components().len(), 1, "the pasted component stays one component");
     }
 
-    /// With no explicit centre, Paste centres on the view: pan the view, paste with no params,
-    /// and the pasted path's control-bounds centre lands on the view centre.
+    /// With no explicit centre, Paste is in place, as Photoshop pastes path components: the
+    /// pasted path keeps the copied component's coordinates, wherever the view is panned.
     #[test]
-    fn paste_without_a_centre_uses_the_view_centre() {
+    fn paste_without_a_centre_pastes_in_place() {
         let (mut app, _) = two_squares_inner_selected();
         app.run("edit.copy", json!({})).unwrap();
         app.sync_views();
@@ -419,8 +414,17 @@ mod tests {
         app.ui.selected_path = None;
         app.run("edit.paste", json!({})).unwrap();
         let pasted = saved(&app, "Pasted Path").expect("the pasted path");
-        let (x0, y0, x1, y1) = pasted.control_bounds().unwrap();
-        assert_eq!(((x0 + x1) / 2.0, (y0 + y1) / 2.0), (60.0, 40.0), "the bounds centre lands on the panned view centre");
+        let anchors: Vec<_> = pasted.subpaths[0].knots.iter().map(|k| k.anchor).collect();
+        assert_eq!(
+            anchors,
+            vec![
+                photocraft_geom::Point::new(60.0, 60.0),
+                photocraft_geom::Point::new(100.0, 60.0),
+                photocraft_geom::Point::new(100.0, 100.0),
+                photocraft_geom::Point::new(60.0, 100.0),
+            ],
+            "the copied component's coordinates, not the view centre"
+        );
     }
 
     /// Paste As with an OS SVG that is unchanged since its import must not clear a newer path
