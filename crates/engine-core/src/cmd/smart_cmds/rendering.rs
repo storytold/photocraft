@@ -148,7 +148,8 @@ pub fn apply_smart_filters(placed: &Surface, sm: &SmartObject, canvas: Rect) -> 
 /// The reference bounds of smart filter `f`. Render filters work within the smart object, as
 /// Photoshop's do: Lens Flare's centre is a fraction of the object, and Clouds and Fibers fill it
 /// and size their pattern by it. The object is its placed content's bounds (which leaves out
-/// fully transparent edges of the source). The Blur Gallery pins and path points are fractions of
+/// fully transparent edges of the source). The Blur Gallery pins and path points of a filter recorded with
+/// [`PIN_SPACE`] `object` (new ones are; earlier ones keep the canvas) are fractions of
 /// that axis-aligned box (x of its width, y of its height) and the widths and radii fractions of
 /// its shorter side, so the shapes follow a move and a resize; blur strength (amounts, Path Blur
 /// speed) and orientation angles stay in canvas pixels and degrees. The box keeps no placement
@@ -162,19 +163,48 @@ fn filter_bounds(f: &SmartFilter, placed: &Surface, canvas: Rect) -> Rect {
     }
 }
 
-fn works_in_object(f: &SmartFilter) -> bool {
+/// The param a recorded Blur Gallery smart filter keeps its pins' coordinate space in. [`PIN_SPACE_OBJECT`]: pins and
+/// widths are fractions of the Smart Object's placed content ([`object_bounds`]). Absent (a filter recorded before the
+/// pins followed the object, #13558) or anything else: fractions of the canvas, as they were saved.
+pub const PIN_SPACE: &str = "pinSpace";
+/// The [`PIN_SPACE`] of a filter whose pins are fractions of the Smart Object.
+pub const PIN_SPACE_OBJECT: &str = "object";
+
+/// Whether `command` is one of the Blur Gallery filters, whose pins are fractions of a rectangle.
+pub fn is_blur_gallery(command: &str) -> bool {
     matches!(
-        f.command.as_str(),
-        "filter.render.clouds"
-            | "filter.render.differenceClouds"
-            | "filter.render.fibers"
-            | "filter.render.lensFlare"
-            | "filter.blurGallery.tiltShift"
+        command,
+        "filter.blurGallery.tiltShift"
             | "filter.blurGallery.irisBlur"
             | "filter.blurGallery.fieldBlur"
             | "filter.blurGallery.spinBlur"
             | "filter.blurGallery.pathBlur"
     )
+}
+
+/// `params` of a Blur Gallery filter about to be recorded on a Smart Object, with the coordinate space of its pins
+/// stated ([`PIN_SPACE_OBJECT`]) unless the caller already chose one. Other filters' params are returned as they are.
+pub fn with_pin_space(command: &str, mut params: serde_json::Value) -> serde_json::Value {
+    if !is_blur_gallery(command) {
+        return params;
+    }
+    if params.is_null() {
+        params = serde_json::json!({});
+    }
+    if let Some(map) = params.as_object_mut() {
+        map.entry(PIN_SPACE).or_insert_with(|| serde_json::json!(PIN_SPACE_OBJECT));
+    }
+    params
+}
+
+/// Whether smart filter `f` resolves its fractions against the object: the render filters always, a Blur Gallery
+/// filter only when its record says so ([`PIN_SPACE`]), so a filter saved with canvas fractions keeps them.
+fn works_in_object(f: &SmartFilter) -> bool {
+    match f.command.as_str() {
+        "filter.render.clouds" | "filter.render.differenceClouds" | "filter.render.fibers" | "filter.render.lensFlare" => true,
+        c if is_blur_gallery(c) => f.params.get(PIN_SPACE).and_then(serde_json::Value::as_str) == Some(PIN_SPACE_OBJECT),
+        _ => false,
+    }
 }
 
 /// One visible smart filter over `cur`, blended with its blend mode and opacity. `Err` when the

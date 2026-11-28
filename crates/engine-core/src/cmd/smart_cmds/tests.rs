@@ -1669,15 +1669,30 @@ fn set_params_replace_drops_a_shape_blur_radius_it_leaves_out() {
     assert!(params(&s).get("radius").is_none(), "replaced: {}", params(&s));
 }
 
+/// Mean absolute horizontal gradient of the first channel over `r`: high where the texture is sharp.
+fn roughness(px: &[[f32; 4]], r: Rect) -> f32 {
+    let n = ((r.x1 - r.x0 - 1) * (r.y1 - r.y0)) as f32;
+    (r.y0..r.y1)
+        .flat_map(|y| (r.x0..r.x1 - 1).map(move |x| (x, y)))
+        .map(|(x, y)| (px[(y * W + x) as usize][0] - px[(y * W + x + 1) as usize][0]).abs())
+        .sum::<f32>()
+        / n
+}
+
 /// A Blur Gallery pin is a fraction of the smart object, so moving the object (which re-renders
-/// the filter from the source) moves the blur with it instead of leaving it on the canvas.
+/// the filter from the source) moves the blur with it instead of leaving it on the canvas. Two pins
+/// of different strengths, so a pin that stayed on the canvas would show: the blurred and the sharp
+/// region differ before the move, and both move with the object.
 #[test]
 fn blur_gallery_pins_move_with_the_smart_object() {
     let mut s = session(8);
     paint(&mut s);
     let id = convert(&mut s);
-    s.execute("filter.blurGallery.fieldBlur", json!({"pins": [{"x": 0.25, "y": 0.25, "blur": 12.0}]})).unwrap();
+    s.execute("filter.blurGallery.fieldBlur", json!({"pins": [{"x": 0.25, "y": 0.25, "blur": 12.0}, {"x": 0.75, "y": 0.75, "blur": 0.0}]})).unwrap();
     let before = flat(&s);
+    // The object spans (0,5)-(40,38): the strong pin sits near (10,13), the weak one near (30,29).
+    let (strong, weak) = (Rect::new(6, 9, 15, 18), Rect::new(26, 25, 35, 34));
+    assert!(roughness(&before, weak) > roughness(&before, strong) * 1.5, "the regions must differ before the move");
     s.execute("edit.transform", json!({"layer": id, "matrix": [1, 0, 0, 1, 8, 6], "interpolation": "nearest"})).unwrap();
     let after = flat(&s);
     for y in 18..30 {
@@ -1686,6 +1701,60 @@ fn blur_gallery_pins_move_with_the_smart_object() {
             assert!((0..4).all(|c| (a[c] - b[c]).abs() < 0.02), "at {x},{y}: {a:?} vs {b:?}");
         }
     }
+    let moved = |r: Rect| Rect::new(r.x0 + 8, r.y0 + 6, r.x1 + 8, r.y1 + 6);
+    assert!(roughness(&after, moved(weak)) > roughness(&after, moved(strong)) * 1.5, "and after it, at the object's new place");
+}
+
+/// A Blur Gallery filter records the space its pins are fractions of: the object for a new one (unless the caller said
+/// otherwise), so a later reading doesn't depend on a default that could change.
+#[test]
+fn a_new_blur_gallery_filter_records_the_space_of_its_pins() {
+    let mut s = session(8);
+    paint(&mut s);
+    convert(&mut s);
+    s.execute("filter.blurGallery.fieldBlur", json!({"pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]})).unwrap();
+    s.execute("filter.blurGallery.fieldBlur", json!({"pinSpace": "canvas", "pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+    let filters = &active_smart(&s).smart_filters;
+    assert_eq!(filters[0].params["pinSpace"], json!("object"));
+    assert_eq!(filters[1].params["pinSpace"], json!("canvas"), "a choice made is kept");
+    assert!(filters[2].params.get("pinSpace").is_none(), "other filters record none");
+}
+
+/// A Blur Gallery filter saved before pins followed the object (no `pinSpace`) keeps its canvas fractions: the object
+/// sits in the lower half of the canvas, so the same tilt-shift sharpens the canvas centre when recorded without the
+/// space and the object's centre when recorded with it.
+#[test]
+fn a_blur_gallery_filter_without_a_pin_space_keeps_canvas_fractions() {
+    let mut s = session(8);
+    let block = Rect::new(0, 24, W, H);
+    s.edit("setup", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        let mut data = Vec::new();
+        for y in block.y0..block.y1 {
+            for x in block.x0..block.x1 {
+                let v = if (x + y) % 2 == 0 { 0.0 } else { 1.0 };
+                data.extend(photocraft_raster::from_rgba(&fmt, [v, v, v, 1.0]));
+            }
+        }
+        surf.write_region(block, &data);
+        Ok(())
+    })
+    .unwrap();
+    convert(&mut s);
+    let tilt = json!({"centerX": 0.5, "centerY": 0.5, "blur": 10.0, "focus": 0.2, "transition": 0.3});
+    s.execute("filter.blurGallery.tiltShift", tilt.clone()).unwrap();
+    assert_eq!(active_smart(&s).smart_filters[0].params["pinSpace"], json!("object"));
+    let sharp = |px: &[[f32; 4]], y: i32| (0..W - 1).map(|x| (px[(y * W + x) as usize][1] - px[(y * W + x + 1) as usize][1]).abs()).sum::<f32>();
+    let object = flat(&s);
+    // Rows 25 (the top of the object: the canvas centre is row 24), 36 (the object's centre) and 46 (its bottom).
+    assert!(sharp(&object, 36) > sharp(&object, 25) * 2.0 && sharp(&object, 36) > sharp(&object, 46) * 2.0, "object fractions");
+    // The same params without the space, as an earlier version recorded them: canvas fractions.
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": tilt, "replace": true})).unwrap();
+    assert!(active_smart(&s).smart_filters[0].params.get("pinSpace").is_none());
+    let legacy = flat(&s);
+    assert!(sharp(&legacy, 25) > sharp(&legacy, 36) && sharp(&legacy, 25) > sharp(&legacy, 46) * 2.0, "canvas fractions: {}", sharp(&legacy, 25));
 }
 
 /// A tilt-shift's centre is a fraction of the object: for an object in the lower part of a taller

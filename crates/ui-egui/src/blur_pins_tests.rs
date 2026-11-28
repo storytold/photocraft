@@ -5,7 +5,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDia
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::blur_pins::{COMMAND, IRIS, SPIN, initial, kind_of, pins_of, write_pins};
+use crate::blur_pins::{COMMAND, IRIS, SPIN, document_bounds, initial, kind_of, object_space, pins_of, seed_saved_space, write_pins};
 
 fn app_with(selection: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -95,4 +95,34 @@ fn a_smart_object_dialog_takes_the_object_bounds() {
     // A plain pixel layer keeps the canvas.
     let mut plain = app_with(false);
     assert_eq!(initial(&mut plain, COMMAND).unwrap().1, [0.0, 0.0, 400.0, 300.0]);
+}
+
+/// A smart filter saved before the pins followed the object (#13558) has its pins as fractions of the canvas, as the
+/// engine renders it: reopening it puts the pins over the canvas; one recorded with `pinSpace` `object` over the object.
+#[test]
+fn a_saved_filter_opens_over_the_space_its_pins_were_saved_in() {
+    let mut app = app_with(false);
+    make_object(&mut app);
+    let recorded = |v: serde_json::Value| v.as_object().cloned().unwrap();
+    let mut legacy = DialogFields::new();
+    seed_saved_space(&mut legacy, COMMAND, &recorded(json!({"pins": [{"x": 0.5, "y": 0.5, "blur": 10.0}]})));
+    assert!(!object_space(&legacy), "no recorded space is the canvas");
+    assert_eq!(document_bounds(&mut app, object_space(&legacy)), Some([0.0, 0.0, 400.0, 300.0]));
+    let mut saved = DialogFields::new();
+    seed_saved_space(&mut saved, COMMAND, &recorded(json!({"pinSpace": "object", "pins": []})));
+    assert!(object_space(&saved));
+    assert_eq!(document_bounds(&mut app, object_space(&saved)), Some([100.0, 50.0, 300.0, 150.0]));
+    // A new dialog has no space yet and is for the object.
+    assert!(object_space(&DialogFields::new()));
+}
+
+/// The object's bounds are not kept past an edit: moving the object moves the bounds the dialog opens with.
+#[test]
+fn the_object_bounds_follow_the_object_after_an_edit() {
+    let mut app = app_with(false);
+    make_object(&mut app);
+    assert_eq!(initial(&mut app, COMMAND).unwrap().1, [100.0, 50.0, 300.0, 150.0]);
+    let layer = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("edit.transform", json!({"layer": layer, "matrix": [1, 0, 0, 1, 10, 5], "interpolation": "nearest"})).unwrap();
+    assert_eq!(initial(&mut app, COMMAND).unwrap().1, [110.0, 55.0, 310.0, 155.0]);
 }
