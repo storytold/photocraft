@@ -29,7 +29,7 @@ use crate::PhotocraftApp;
 mod color_settings_presets;
 pub(crate) mod rows;
 pub(crate) use color_settings_presets::reconcile as reconcile_color_settings;
-pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
+pub(crate) use rows::{MATTE_COLOR, REPLACE_COLOR, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";

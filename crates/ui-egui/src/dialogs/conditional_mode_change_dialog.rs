@@ -162,7 +162,13 @@ fn open_target_dialog(app: &mut PhotocraftApp, result: &ParamResult) -> bool {
     let Ok(id) = crate::filter_dialog::open(app, command) else { return false };
     // A recorded step's options apply while its target is still the one chosen.
     let recorded = crate::dialogs::params::captured(app, COMMAND).get(RECORDED).cloned();
-    if let Some(recorded) = recorded.filter(|p| p.get("to").and_then(Value::as_str).map(norm).as_deref() == Some(to.as_str())) {
+    if let Some(mut recorded) = recorded.filter(|p| p.get("to").and_then(Value::as_str).map(norm).as_deref() == Some(to.as_str())) {
+        // A custom matte is recorded as its colour (`command_params`); the Indexed Color dialog keeps it as the
+        // `custom` choice and its colour row.
+        if let Some(rgb) = recorded.get("matte").and_then(Value::as_str).filter(|m| m.starts_with('#')).and_then(crate::color_picker_ui::parse_hex) {
+            recorded["matte"] = json!("custom");
+            recorded[crate::filter_dialog::MATTE_COLOR] = json!(rgb);
+        }
         crate::actions::fill_editor(app, id, &recorded);
     }
     let from = if from.is_null() { json!("any") } else { from };
