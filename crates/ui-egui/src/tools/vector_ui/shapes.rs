@@ -209,14 +209,11 @@ fn geometry_params(app: &PhotocraftApp, geometry: &ShapeGeometry, kind: ShapeKin
         ShapeGeometry::Rect { rect, radii } if radii.iter().any(|r| *r > 0.0) => json!({"kind": "roundedRect", "rect": box_of(rect), "radii": radii}),
         ShapeGeometry::Rect { rect, .. } => json!({"kind": "rect", "rect": box_of(rect)}),
         ShapeGeometry::Ellipse { rect } => json!({"kind": "ellipse", "rect": box_of(rect)}),
-        // The Triangle tool's triangle fills its box (#13350), rounded by the tool's radius (#13355).
-        ShapeGeometry::Triangle { rect, corner_radius } => {
-            let mut p = json!({"kind": "triangle", "rect": box_of(rect)});
-            if *corner_radius > 0.0 {
-                p["cornerRadius"] = json!(corner_radius);
-            }
-            p
+        // The Triangle tool's triangle fills its box (#13350).
+        ShapeGeometry::Triangle { rect, corner_radius } if *corner_radius > 0.0 => {
+            json!({"kind": "triangle", "rect": box_of(rect), "cornerRadius": corner_radius})
         }
+        ShapeGeometry::Triangle { rect, .. } => json!({"kind": "triangle", "rect": box_of(rect)}),
         ShapeGeometry::Polygon { rect, sides, star_ratio } => {
             let mut p = json!({"kind": if kind == ShapeKind::Star { "star" } else { "polygon" }, "rect": box_of(rect), "sides": sides});
             if kind == ShapeKind::Star || *star_ratio < 1.0 {
