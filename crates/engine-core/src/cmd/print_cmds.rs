@@ -207,12 +207,13 @@ fn list_system_printers(s: &Session) -> Vec<craft_print::Printer> {
     list
 }
 
-/// The system's printers. craft-print asks each Windows driver about two-sided printing through
-/// prntvpt.dll; without it, list the spooler's printers through GDI instead (#8272). Like
-/// `craft_print::printers`, a listing that fails is an empty list.
+/// The system's printers, names and default only. `craft_print::printer_queues` lists the spooler's
+/// queues without reading any driver's capabilities, so a printer that is off or asleep does not
+/// hold up the list; `file.printers` uses only the names and the default. Without prntvpt.dll,
+/// list the spooler's printers through GDI instead (#8272). A listing that fails is an empty list.
 fn system_printers_now() -> Vec<craft_print::Printer> {
     if require_print_tickets().is_ok() {
-        return craft_print::printers();
+        return craft_print::printer_queues();
     }
     craft_print::rgb::printers()
         .unwrap_or_default()
