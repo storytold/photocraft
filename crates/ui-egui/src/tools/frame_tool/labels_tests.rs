@@ -70,10 +70,11 @@ fn polygon_shows_the_hash_caption_and_keeps_the_default_and_accessible_name() {
     h.state_mut().ui.frame_tool.shape = "polygon".into();
     h.run_steps(4);
     let text = drawn(&h);
-    // The framework exposes the short caption through the field's accessible label; the numeric
-    // editor itself only paints the value in the shape tree.
-    assert!(h.query_by_role_and_label(Role::SpinButton, "#").is_some(), "polygon caption: {text:?}");
-    assert!(!text.iter().any(|text| text == "Sides"), "old caption: {text:?}");
+    // The bar paints "#" as the caption, and the field keeps "Sides" as its accessible name.
+    assert!(text.iter().any(|text| text == "#"), "polygon caption: {text:?}");
+    assert!(!text.iter().any(|text| text.starts_with("Sides")), "old caption: {text:?}");
+    assert!(h.query_by_role_and_label(Role::SpinButton, "Sides").is_some(), "accessible name");
+    assert!(h.query_by_role_and_label(Role::SpinButton, "#").is_none(), "\"#\" alone names nothing");
     assert_eq!(h.state().ui.frame_tool.sides, 5);
     assert!(text.iter().any(|text| text == "5"), "the field displays the default: {text:?}");
 }
@@ -84,7 +85,7 @@ fn polygon_sides_field_keeps_the_three_to_one_hundred_range() {
     h.state_mut().ui.frame_tool.shape = "polygon".into();
     h.run_steps(4);
     for (typed, expected) in [("1", 3), ("3", 3), ("100", 100), ("101", 100)] {
-        h.get_by_role_and_label(Role::SpinButton, "#").click();
+        h.get_by_role_and_label(Role::SpinButton, "Sides").click();
         h.run_steps(2);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.event(egui::Event::Text(typed.into()));

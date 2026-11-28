@@ -23,8 +23,9 @@ use craft::draw::ui::{
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
 use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, Entry, Show};
+use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Divider;
+use craft::ui::form::Field;
 use craft::ui::primitives::Draw;
 use craft::ui::text::NumberField;
 use egui::{Pos2, Stroke, StrokeKind};
@@ -819,7 +820,11 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
     }
     if app.ui.frame_tool.shape == "polygon" {
         let mut sides = Some(f64::from(app.ui.frame_tool.sides.clamp(3, 100)));
-        NumberField::new("#", Bind::bound(&mut sides)).range(3.0..=100.0).show(ui);
+        // The bar shows the "#" caption; "Sides" stays the field's accessible name.
+        let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text("#")));
+        Field::new("Sides").side(side).sizing(Sizing::Content).show(ui, |ui, _| {
+            NumberField::new("Sides", Bind::bound(&mut sides)).range(3.0..=100.0).show(ui);
+        });
         if let Some(n) = sides {
             app.ui.frame_tool.sides = (n.round() as u32).clamp(3, 100);
         }
