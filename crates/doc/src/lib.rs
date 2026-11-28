@@ -1377,6 +1377,16 @@ impl Document {
         (1..=names.len() + 1).map(|n| format!("{base} {n}")).find(|n| !names.contains(n.as_str())).unwrap_or_else(|| base.to_string())
     }
 
+    /// The "Layer N" a new plain layer is suggested: N is one above the highest number among the
+    /// names that are exactly "Layer <number>", or 1 when no layer has such a name (#17365). Only
+    /// Layer > New > Layer and its dialog use this; other callers keep [`Self::next_layer_name`].
+    /// Names are gathered as `next_layer_name` gathers them (every layer, compared exactly), and a
+    /// number too large to hold is not counted, like a name that is not "Layer <number>".
+    pub fn next_layer_suggestion(&self) -> String {
+        let highest = self.walk().into_iter().filter_map(|(_, _, l)| l.name.strip_prefix("Layer ")).filter_map(|digits| digits.parse::<u64>().ok()).max();
+        format!("Layer {}", highest.unwrap_or(0).saturating_add(1))
+    }
+
     /// Name for a copy of a layer named `name`, unique in the document: "Layer 1 copy", then
     /// "Layer 1 copy 2", "Layer 1 copy 3"… A name that already ends in "copy" (or "copy N") is
     /// numbered from its root rather than growing another "copy".
