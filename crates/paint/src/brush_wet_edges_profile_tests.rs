@@ -10,14 +10,7 @@ fn paint(size: f32, hardness: f32) -> Surface {
     // calculation. The issue does not explicitly give spacing; keep this fixture choice visible.
     let brush = BrushSettings { size, hardness, spacing: 1.0 / 6.0, wet_edges: true, seed: 17316, ..BrushSettings::default() };
     let mut surface = Surface::new(PixelFormat::RGBA32F);
-    render_stroke(
-        &mut surface,
-        &brush,
-        &[StrokePoint::new(100.0, 100.0, 1.0), StrokePoint::new(400.0, 100.0, 1.0)],
-        None,
-        false,
-        1.0,
-    );
+    render_stroke(&mut surface, &brush, &[StrokePoint::new(100.0, 100.0, 1.0), StrokePoint::new(400.0, 100.0, 1.0)], None, false, 1.0);
     surface
 }
 
