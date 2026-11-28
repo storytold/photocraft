@@ -194,10 +194,11 @@ fn confirm(app: &mut PhotocraftApp, held: Held, append: bool) -> Result<Value, S
     result
 }
 
-/// The Edit › Undo label while Undo reaches the last library change: no Pen point, transform or
+/// The Edit › Undo label while Undo reaches the last library change: no Pen point, Polygonal Lasso step, transform or
 /// crop box step and no newer document edit comes first, and nothing holds the library.
 pub(crate) fn edit_undo_label(app: &PhotocraftApp) -> Option<&'static str> {
     if crate::vector_ui::pen_can_undo(app)
+        || crate::canvas::tools::selection::polygon_history_enabled(app, "edit.undo").is_some()
         || crate::transform_tool::is_enabled(app, "edit.undo").is_some()
         || crate::crop_ui::is_enabled(app, "edit.undo").is_some()
         || idle(app, UNDO).is_err()

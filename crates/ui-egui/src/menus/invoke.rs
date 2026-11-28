@@ -150,6 +150,11 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if let Some(r) = crate::rasterize_prompt::intercept_filter(app, id, params) {
         return Some(r);
     }
+    // The Polygonal Lasso steps its open outline vertex by vertex, and Undo right after a close reopens the outline
+    // instead of only dropping its selection.
+    if let Some(r) = crate::canvas::tools::selection::polygon_history_step(app, id) {
+        return Some(r.map(|_| Value::Null));
+    }
     // A pending Pen anchor is gesture state; Edit › Undo must match the keyboard. Undo back to
     // where a Pen path was finished (closed, ↩/Esc, another tool) gives the path back to the Pen
     // rather than deleting it; Redo finishes it again. Step Backward/Forward step the same way.

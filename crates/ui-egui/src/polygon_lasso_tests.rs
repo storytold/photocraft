@@ -194,3 +194,136 @@ fn a_held_temporary_tool_keeps_the_polygon() {
     h.run_steps(3);
     assert!(h.state().canvas_tools.selection.outline_open(), "released");
 }
+
+/// The square the undo tests draw, in document points.
+const SQUARE: [[f64; 2]; 4] = [[50.0, 50.0], [150.0, 50.0], [150.0, 150.0], [50.0, 150.0]];
+
+/// The open Polygonal Lasso outline's points.
+fn outline(app: &PhotocraftApp) -> Vec<[f64; 2]> {
+    app.canvas_tools.selection.polygon.points().iter().map(|p| [p.x, p.y]).collect()
+}
+
+/// ⌘Z, or ⌘⇧Z with `redo`, as the keyboard sends it.
+fn command_z(app: &mut PhotocraftApp, redo: bool) {
+    let mods = if redo { Modifiers::COMMAND | Modifiers::SHIFT } else { Modifiers::COMMAND };
+    crate::canvas::testing::key(app, egui::Key::Z, mods);
+}
+
+/// The first `n` vertices of [`SQUARE`], clicked one by one.
+fn square_begun(app: &mut PhotocraftApp, n: usize) {
+    for &at in &SQUARE[..n] {
+        crate::canvas::testing::click(app, at, Modifiers::NONE);
+    }
+    assert_eq!(outline(app), SQUARE[..n]);
+}
+
+/// [`SQUARE`] closed by a double-click on its last vertex: one History step, the selection made.
+fn square_closed(app: &mut PhotocraftApp) {
+    let before = steps(app);
+    square_begun(app, 3);
+    crate::canvas::testing::double_click(app, SQUARE[3], Modifiers::NONE);
+    assert!(!app.canvas_tools.selection.outline_open(), "the double-click closes");
+    assert_eq!(steps(app), before + 1);
+    assert!(bounds(app).is_some());
+}
+
+/// While an outline is open ⌘Z takes back its last vertex instead of a History step, and ⌘⇧Z puts it back; a new
+/// vertex forgets what Undo took. Edit › Undo and Redo are enabled for what they would step.
+#[test]
+fn command_z_steps_an_open_polygonal_lasso_outline() {
+    let mut app = polygon_app();
+    app.run("select.rect", json!({"x": 200, "y": 150, "width": 100, "height": 100})).unwrap();
+    let before = steps(&app);
+    square_begun(&mut app, 4);
+    assert!(crate::menus::is_enabled(&app, "edit.undo"));
+    assert!(!crate::menus::is_enabled(&app, "edit.redo"), "nothing undone yet");
+    command_z(&mut app, false);
+    command_z(&mut app, false);
+    assert_eq!(outline(&app), SQUARE[..2], "each ⌘Z takes back one vertex");
+    assert_eq!(steps(&app), before, "History is untouched");
+    assert_eq!(bounds(&app), Some(Rect::new(200, 150, 300, 250)), "the selection is untouched");
+    assert!(crate::menus::is_enabled(&app, "edit.redo"));
+    command_z(&mut app, true);
+    assert_eq!(outline(&app), SQUARE[..3], "⌘⇧Z puts back the vertex taken last");
+    command_z(&mut app, true);
+    assert_eq!(outline(&app), SQUARE);
+    assert!(!crate::menus::is_enabled(&app, "edit.redo"), "all put back");
+    command_z(&mut app, true);
+    assert_eq!(outline(&app), SQUARE, "a Redo with nothing to put back changes nothing");
+    assert_eq!(steps(&app), before);
+
+    command_z(&mut app, false);
+    crate::canvas::testing::click(&mut app, [100.0, 200.0], Modifiers::NONE);
+    assert!(!crate::menus::is_enabled(&app, "edit.redo"), "a new vertex forgets the undone one");
+    for _ in 0..4 {
+        command_z(&mut app, false);
+    }
+    assert!(!app.canvas_tools.selection.outline_open(), "undoing the only vertex cancels the outline");
+    assert_eq!(steps(&app), before);
+    assert_eq!(bounds(&app), Some(Rect::new(200, 150, 300, 250)));
+}
+
+/// ⌘Z right after a double-click closes an outline takes back only the selection and gives the outline back as it
+/// was, with its operation, to carry on; further ⌘Z steps back through its vertices. ⌘⇧Z on the unchanged outline
+/// closes it again.
+#[test]
+fn command_z_after_closing_reopens_the_polygonal_lasso_outline() {
+    let mut app = polygon_app();
+    app.run("select.rect", json!({"x": 200, "y": 150, "width": 100, "height": 100})).unwrap();
+    let (before, selected) = (steps(&app), bounds(&app));
+    app.ui.selection_mode = 1; // Add
+    square_closed(&mut app);
+    let closed = bounds(&app);
+    assert!(crate::menus::is_enabled(&app, "edit.undo"));
+
+    command_z(&mut app, false);
+    assert_eq!(outline(&app), SQUARE, "the outline is back as it was before the double-click");
+    assert_eq!(steps(&app), before, "only the selection's step was undone");
+    assert_eq!(bounds(&app), selected, "the selection is the one before the close");
+    assert_eq!(app.canvas_tools.selection.polygon.outline_operation(), Some(craft::behavior::geometry::SelectionOperation::Add));
+
+    command_z(&mut app, true);
+    assert!(!app.canvas_tools.selection.outline_open(), "⌘⇧Z closes the unchanged outline again");
+    assert_eq!((steps(&app), bounds(&app)), (before + 1, closed));
+    command_z(&mut app, false);
+    assert_eq!(outline(&app), SQUARE, "and ⌘Z reopens it again");
+
+    command_z(&mut app, false);
+    assert_eq!(outline(&app), SQUARE[..3], "further ⌘Z steps back through the vertices");
+    assert_eq!(steps(&app), before);
+    crate::canvas::testing::click(&mut app, [60.0, 200.0], Modifiers::NONE);
+    crate::canvas::testing::key(&mut app, egui::Key::Enter, Modifiers::NONE);
+    assert!(!app.canvas_tools.selection.outline_open());
+    assert_eq!(steps(&app), before + 1, "the carried-on outline closes into one step");
+}
+
+/// Anything else after the close (another History step, another tool) forgets the outline: ⌘Z is a plain Undo again.
+#[test]
+fn an_unrelated_step_after_the_close_forgets_the_polygonal_lasso_outline() {
+    let mut app = polygon_app();
+    let before = steps(&app);
+    square_closed(&mut app);
+    let reopens = |app: &PhotocraftApp| crate::canvas::tools::selection::polygon_history_enabled(app, "edit.undo") == Some(true);
+    assert!(reopens(&app), "right after the close, Undo would reopen");
+    app.run("image.adjustments.invert", json!({})).unwrap();
+    switched(&mut app);
+    assert!(!reopens(&app));
+    command_z(&mut app, false);
+    assert_eq!(steps(&app), before + 1, "⌘Z undid the Invert");
+    assert!(!app.canvas_tools.selection.outline_open());
+    assert!(bounds(&app).is_some(), "the selection is still there");
+    command_z(&mut app, false);
+    assert_eq!(steps(&app), before, "⌘Z undid the selection");
+    assert!(!app.canvas_tools.selection.outline_open(), "with no outline given back");
+
+    // Another tool and back.
+    square_closed(&mut app);
+    assert!(reopens(&app));
+    app.ui.tool = Tool::Lasso;
+    switched(&mut app);
+    app.ui.tool = Tool::PolygonLasso;
+    switched(&mut app);
+    command_z(&mut app, false);
+    assert_eq!(steps(&app), before, "⌘Z undid the selection");
+    assert!(!app.canvas_tools.selection.outline_open(), "with no outline given back");
+}

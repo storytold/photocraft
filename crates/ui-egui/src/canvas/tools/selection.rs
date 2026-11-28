@@ -39,6 +39,10 @@ pub(crate) struct SelectionTools {
     pub(crate) wand: WandState,
     /// The refusal message of the running pixel drag has been shown (it shows once per drag, at the first move).
     lock_prompted: bool,
+    /// The document and History state the Polygonal Lasso's last close made: while it is still the current state
+    /// (or, with that outline reopened, the one Redo brings back), Edit › Undo reopens the outline
+    /// ([`polygon_history_step`]).
+    polygon_close: Option<(photocraft_doc::DocId, u64)>,
 }
 
 impl Default for SelectionTools {
@@ -51,6 +55,7 @@ impl Default for SelectionTools {
             magnetic: MagneticLassoTool::new(PcEdges::default()),
             wand: WandState::default(),
             lock_prompted: false,
+            polygon_close: None,
         }
     }
 }
@@ -559,8 +564,20 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
     for event in state.lasso.take_events() {
         apply(app, &mut state.lock_prompted, Tool::Lasso, event);
     }
+    let mut closed = false;
     for event in state.polygon.take_events() {
+        let commit = matches!(event, SelectEvent::Commit { .. });
+        let before = history_spot(app, false);
         apply(app, &mut state.lock_prompted, Tool::PolygonLasso, event);
+        if commit {
+            // A close that made no History step has nothing for Undo to take back.
+            let after = history_spot(app, false);
+            state.polygon_close = after.filter(|_| after != before);
+            closed = true;
+        }
+    }
+    if !closed || state.polygon_close.is_none() {
+        keep_polygon_close(app, state);
     }
     for event in state.magnetic.take_events() {
         apply(app, &mut state.lock_prompted, Tool::MagneticLasso, event);
@@ -571,6 +588,96 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
     }
     // PLAN: assumed `magnetic_lasso_ui::store(app: &mut PhotocraftApp, tool: &MagneticLassoTool<PcEdges>)` (tools-w64).
     magnetic_lasso_ui::store(app, &state.magnetic);
+}
+
+/// The active document and the id of its current History state (`History::row_id`); with `next`, the state Redo would
+/// bring back.
+fn history_spot(app: &PhotocraftApp, next: bool) -> Option<(photocraft_doc::DocId, u64)> {
+    let st = app.session.active()?;
+    let history = &st.history;
+    Some((st.doc.id, history.row_id(history.past_len().checked_add(usize::from(next))?)?))
+}
+
+/// Forgets the Polygonal Lasso's last close once anything else has happened since: another tool, another document,
+/// or a History change other than Undo/Redo of that close itself.
+fn keep_polygon_close(app: &PhotocraftApp, state: &mut SelectionTools) {
+    let reopened = matches!(state.polygon.phase(), SelectPhase::Outline { .. });
+    let current = app.ui.tool == Tool::PolygonLasso && state.polygon_close.is_some() && state.polygon_close == history_spot(app, reopened);
+    if !current {
+        state.polygon_close = None;
+        state.polygon.forget_closed();
+    }
+}
+
+/// Edit › Undo and Redo while the Polygonal Lasso takes them: `Some(true)` for Undo with a vertex to remove or a
+/// closed outline to reopen ([`polygon_history_step`]), Redo with one to put back or a reopened outline to close
+/// again. While an outline is open the tool keeps both, so `Some(false)` when it has nothing to step; with none open,
+/// `None` leaves Undo and Redo to History.
+pub(crate) fn polygon_history_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    let undo = polygon_history_command(app, id)?;
+    let polygon = &app.canvas_tools.selection.polygon;
+    if matches!(polygon.phase(), SelectPhase::Outline { .. }) {
+        return Some(if undo { polygon.can_undo_vertex() } else { polygon.can_redo_vertex() || recloses(app) });
+    }
+    (undo && reopens(app)).then_some(true)
+}
+
+/// Whether `id` is Undo (`true`) or Redo (`false`) while the Polygonal Lasso is the tool and no Free Transform holds
+/// them.
+fn polygon_history_command(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    let undo = match id {
+        "edit.undo" => true,
+        "edit.redo" => false,
+        _ => return None,
+    };
+    (app.ui.tool == Tool::PolygonLasso && app.ui.transform.is_none()).then_some(undo)
+}
+
+/// The Polygonal Lasso's last closed outline can come back: its selection is still the latest History state.
+fn reopens(app: &PhotocraftApp) -> bool {
+    let s = &app.canvas_tools.selection;
+    s.polygon.can_reopen() && s.polygon_close.is_some() && s.polygon_close == history_spot(app, false)
+}
+
+/// The reopened outline is unchanged and Redo would bring back the selection its close made.
+fn recloses(app: &PhotocraftApp) -> bool {
+    let s = &app.canvas_tools.selection;
+    s.polygon.can_reclose() && s.polygon_close.is_some() && s.polygon_close == history_spot(app, true)
+}
+
+/// Edit › Undo and Redo with the Polygonal Lasso. While an outline is open Undo removes its last vertex (the only one
+/// cancels it) and Redo puts back the vertices removed so, in order; Redo of an unchanged reopened outline redoes its
+/// selection and closes it again. Right after a close, before anything else, Undo takes back the selection and reopens
+/// the outline as it was just before the close, to carry on drawing or step back through its vertices. `None` leaves
+/// `id` to History.
+pub(crate) fn polygon_history_step(app: &mut PhotocraftApp, id: &str) -> Option<Result<(), String>> {
+    let undo = polygon_history_command(app, id)?;
+    if matches!(app.canvas_tools.selection.polygon.phase(), SelectPhase::Outline { .. }) {
+        let polygon = &mut app.canvas_tools.selection.polygon;
+        if undo {
+            polygon.undo_vertex();
+        } else if !polygon.redo_vertex() && recloses(app) {
+            let close = app.canvas_tools.selection.polygon_close;
+            if let Err(e) = app.run("edit.redo", json!({})) {
+                return Some(Err(e));
+            }
+            if history_spot(app, false) == close {
+                app.canvas_tools.selection.polygon.reclose();
+            }
+        }
+        return Some(Ok(()));
+    }
+    if !undo || !reopens(app) {
+        return None;
+    }
+    let before = history_spot(app, false);
+    if let Err(e) = app.run("edit.undo", json!({})) {
+        return Some(Err(e));
+    }
+    if history_spot(app, false) != before {
+        app.canvas_tools.selection.polygon.reopen();
+    }
+    Some(Ok(()))
 }
 
 fn apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, event: SelectEvent) {

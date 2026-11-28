@@ -19,6 +19,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if id == "ui.symmetryTransform" {
         return crate::symmetry_ui::can_transform(app);
     }
+    // The Polygonal Lasso's open outline steps its vertices; right after a close Undo reopens it.
+    if let Some(on) = crate::canvas::tools::selection::polygon_history_enabled(app, id) {
+        return on;
+    }
     // Draft Pen points can be undone even when the document has no History entries; Redo would
     // put a finished Pen path back beside its own edited draft. Step Backward/Forward alike.
     if let Some(on) = crate::vector_ui::pen_history_enabled(app, id) {

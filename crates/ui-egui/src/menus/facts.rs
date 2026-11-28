@@ -113,6 +113,8 @@ struct UiRuleFacts<'a> {
     text_edit: Option<&'a crate::state::TextEdit>,
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
     pen: (Option<bool>, Option<bool>),
+    /// The Polygonal Lasso's own Undo and Redo (its vertices, the reopen of its last close).
+    polygon: (Option<bool>, Option<bool>),
     crop: (Option<bool>, Option<bool>, bool),
     /// Mask targets the rules fill into a command's target, and a multi-channel colour target.
     targets: (bool, bool, bool, bool),
@@ -237,6 +239,10 @@ impl<'a> RuleFacts<'a> {
                     .map(|t| (t.session.revision(), t.content_aware.is_some(), t.layers.len(), crate::transform_tool::committing(app).is_some())),
                 text_edit: ui.text_edit.as_ref(),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
+                polygon: (
+                    crate::canvas::tools::selection::polygon_history_enabled(app, "edit.undo"),
+                    crate::canvas::tools::selection::polygon_history_enabled(app, "edit.redo"),
+                ),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
                 targets: (app.filter_mask_targeted(), app.vector_mask_targeted(), app.layer_mask_targeted(), crate::canvas::multiple_color_target(app)),
                 symmetry: crate::symmetry_ui::can_transform(app),
