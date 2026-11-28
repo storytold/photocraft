@@ -71,6 +71,7 @@ pub fn import_placed(name: &str, bytes: &[u8], placed: &PlacedPdf, ctl: &Interru
         offset: [(crop.x0 * scale[0]) as f32, (crop.y0 * scale[1]) as f32],
         background: [0; 4],
         color_replacement: None,
+        max_coverage: None,
     };
     let rendered = render(page, &cache, &options, number, ctl)?;
     ctl.check().map_err(|_| IoError::Cancelled)?;
@@ -187,7 +188,14 @@ fn opaque_bounds<'a>(
     size: [u32; 2],
     ctl: &Interrupt,
 ) -> Result<Option<Box2>, IoError> {
-    let options = raster::Options { scale: [scale as f32; 2], size: Some(size), offset: offset.map(|o| o as f32), background: [0; 4], color_replacement: None };
+    let options = raster::Options {
+        scale: [scale as f32; 2],
+        size: Some(size),
+        offset: offset.map(|o| o as f32),
+        background: [0; 4],
+        color_replacement: None,
+        max_coverage: None,
+    };
     let rendered = render(page, cache, &options, number, ctl)?;
     let width = size[0] as usize;
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
