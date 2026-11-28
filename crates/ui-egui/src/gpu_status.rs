@@ -495,8 +495,11 @@ mod tests {
             assert!(!app.gpu_active() && app.ui.gpu_fallback_notice.is_some());
         }
 
+        /// The app, its render state and the log of its recording autosave.
+        type UnsavedApp = (Box<PhotocraftApp>, eframe::egui_wgpu::RenderState, std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
         /// An app on the GPU canvas with one unsaved document and a recording crash-recovery autosave; `None` without a GPU adapter.
-        fn app_with_unsaved_work() -> Option<(Box<PhotocraftApp>, eframe::egui_wgpu::RenderState, std::sync::Arc<std::sync::Mutex<Vec<String>>>)> {
+        fn app_with_unsaved_work() -> Option<UnsavedApp> {
             let rs = std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(crate::gpu_canvas::wgpu_setup(), Default::default())).ok()?;
             let mut app = launch(&std::sync::Arc::new(craft::settings::testing::MemoryFiles::new()));
             app.set_wgpu(rs.clone());
