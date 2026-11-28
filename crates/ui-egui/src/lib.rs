@@ -390,6 +390,8 @@ pub struct PhotocraftApp {
     pub(crate) view360_stroke: Option<canvas::view360::Stroke360>,
     /// The marching ants of the 360° View, cached per camera (`canvas::view360_select`).
     pub(crate) view360_ants: std::collections::HashMap<egui::Id, canvas::view360_select::Ants>,
+    /// A Move drag or Free Transform in the 360° View (`canvas::view360_xform`).
+    pub(crate) view360_xform: Option<canvas::view360_xform::Xform>,
     /// The Brush or Pencil erase key is held this frame (`hold_keys::erase_held`, #3439).
     held_erase: bool,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).

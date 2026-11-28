@@ -21,6 +21,7 @@ mod history_source;
 mod install;
 pub mod projected_select;
 pub mod projected_tool;
+pub mod projected_transform;
 
 pub use cmd::adjustment_brush_cmds;
 pub use cmd::brush_cmds;
