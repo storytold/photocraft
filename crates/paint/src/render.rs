@@ -194,13 +194,27 @@ pub fn texture_combine(mode: MaskMode, v: f32, t: f32, d: f32) -> f32 {
     }
     let r = match mode {
         MaskMode::Subtract => v - d * t,
-        MaskMode::ColorDodge => v / (1.0 - d * t).max(1e-3),
+        MaskMode::ColorDodge => {
+            // A small soft-coverage headroom matches the measured shoulder without changing solid tips.
+            let texture = t * (1.0 - (1.0 - v) / 32.0);
+            v / (1.0 - d * texture).max(1e-3)
+        }
         MaskMode::ColorBurn => 1.0 - (1.0 - v) / (1.0 - d + d * t).max(1e-3),
         // Photoshop steps the depth in 1/255ths here, which shows at the lowest depths.
         MaskMode::Height => HEIGHT_REACH * (d * 255.0).round() / 255.0 * v - t,
         MaskMode::LinearHeight => {
             let reach = HEIGHT_REACH * (d * 255.0).round() / 255.0 * v;
             if reach < 1.0 { reach * (1.0 - t) } else { reach - t }
+        }
+        MaskMode::HardMix => {
+            if v >= 1.0 {
+                // Preserve the existing hard-tip endpoints, including a zero-valued pattern.
+                mask_combine(mode, v, t, d)
+            } else {
+                // A finite transition through the height threshold, fitted to the measured soft rim.
+                let mixed = (4.0 * v - 3.0 * (1.0 - t)).clamp(0.0, 1.0);
+                v + (mixed - v) * d
+            }
         }
         _ => mask_combine(mode, v, t, d),
     };
