@@ -91,7 +91,7 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
                 b.resize_with_dual_brush(size);
                 (b.hardness, b.spacing, b.spacing_enabled) = (hardness, spacing, true);
                 (b.angle, b.roundness) = (0.0, 1.0);
-                b.tip = photocraft_engine::paint::TipShape::Round;
+                b.tip = photocraft_engine::paint::TipShape::Round.into();
             }
             b
         }

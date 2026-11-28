@@ -111,9 +111,9 @@ fn a_first_use_after_a_sampled_tip_starts_round() {
     use photocraft_engine::paint::{GrayTile, TipShape};
     let mut app = app();
     pick(&mut app, Tool::Pencil);
-    app.session.tools.brush.tip = TipShape::Sampled(GrayTile::from_fn(8, 6, |x, y| ((x + y) % 2) as f32));
+    app.session.tools.brush.tip = TipShape::Sampled(GrayTile::from_fn(8, 6, |x, y| ((x + y) % 2) as f32)).into();
     pick(&mut app, Tool::SpotHealing);
-    assert!(matches!(app.session.tools.brush.tip, TipShape::Round), "a round tip, not the sampled one");
+    assert!(matches!(*app.session.tools.brush.tip, TipShape::Round), "a round tip, not the sampled one");
     assert_eq!(tip(&mut app), SPOT_HEALING_TIP);
 }
 
