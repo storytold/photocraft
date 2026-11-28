@@ -3,7 +3,7 @@
 use photocraft_color::PixelFormat;
 use photocraft_raster::Surface;
 
-use crate::{BrushSettings, StrokePoint, render_stroke};
+use crate::{BrushContext, BrushSettings, GrayTile, StrokePoint, TipShape, render_stroke};
 
 fn paint(size: f32, hardness: f32) -> Surface {
     // Ten-pixel spacing for the60px soft tip reproduces the supplied old column by source
@@ -30,6 +30,36 @@ fn hard_wet_strokes_keep_the_measured_interior_and_a_gentle_darker_rim() {
         }
         assert!(darkest >= 66.0, "{size}px rim too dark: {darkest}");
         assert!(darkest < interior - 3.0, "{size}px missing darker rim: {darkest} vs {interior}");
+    }
+    // A sampled tip's hardness is ignored. Preserve its old gain in both the per-dab
+    // footprint and the whole-stroke path, rather than applying the round-tip fit.
+    let tile = GrayTile::from_fn(16, 16, |_, _| 0.5);
+    for hardness in [0.0, 1.0] {
+        let b = BrushSettings { size: 60.0, hardness, tip: TipShape::Sampled(tile.clone()).into(), wet_edges: true, ..Default::default() };
+        let points = [StrokePoint::new(100.0, 100.0, 1.0)];
+        let dabs = crate::dabs(&crate::Stroke { brush: b.clone(), points: points.to_vec() });
+        assert_eq!(dabs.len(), 1);
+        let context = BrushContext::new(&b);
+        let rect = context.dab_rect(&dabs[0], false);
+        let mut wet = Vec::new();
+        context.rasterize(&dabs[0], false, rect, &mut wet);
+        let mut dry_brush = b.clone();
+        dry_brush.wet_edges = false;
+        let mut dry = Vec::new();
+        BrushContext::new(&dry_brush).rasterize(&dabs[0], false, rect, &mut dry);
+        let mut stroke = Surface::new(PixelFormat::RGBA32F);
+        render_stroke(&mut stroke, &b, &points, None, false, 1.0);
+        assert!(dry.iter().any(|&coverage| coverage > 0.0 && coverage < 1.0), "exercise fractional sampled coverage");
+        for y in rect.y0..rect.y1 {
+            for x in rect.x0..rect.x1 {
+                let i = ((y - rect.y0) * rect.width() as i32 + x - rect.x0) as usize;
+                let coverage = dry[i];
+                let t = ((1.0 - coverage - 0.5) / 0.5).clamp(0.0, 1.0);
+                let legacy = coverage * (0.5 + 0.5 * (t * t * (3.0 - 2.0 * t)));
+                assert!((wet[i] - legacy).abs() < 1e-6, "sampled footprint, hardness {hardness}, ({x},{y})");
+                assert!((stroke.rgba(x, y)[3] - legacy).abs() < 1e-6, "sampled stroke, hardness {hardness}, ({x},{y})");
+            }
+        }
     }
 }
 
