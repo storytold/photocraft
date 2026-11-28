@@ -88,6 +88,33 @@ pub fn can_transform(app: &PhotocraftApp) -> bool {
         && crate::jobs_ui::job_in_view(app).is_none()
 }
 
+/// The reference application's alert on the first stroke of a tool that paints without symmetry (#17385).
+pub(crate) const UNSUPPORTED_TOOL_ALERT: &str = "Symmetry and Pattern Preview are not supported with this tool. The symmetry path is hidden with unsupported tools. Pattern Preview mode does not perform wrap-around with unsupported tools.";
+/// Where that alert's "Don't show again" is kept, with the app's other dialog preferences.
+pub(crate) const UNSUPPORTED_TOOL_PREF: &str = "symmetry.unsupportedTool";
+
+/// Whether a stroke of `tool` warns that symmetry is not applied. Only the Mixer Brush was measured; the other tools
+/// that paint without symmetry stay silent.
+fn warns_unsupported(tool: Tool) -> bool {
+    tool == Tool::MixerBrush
+}
+
+/// The first stroke press of a tool that cannot paint with the active symmetry, once per session: opens
+/// [`UNSUPPORTED_TOOL_ALERT`] with OK and "Don't show again" and returns true, so that press paints nothing (the
+/// reference's first stroke shows no paint). Later presses, or a box ticked before, paint without symmetry and say
+/// nothing. An Alt press that loads the Mixer Brush is not a stroke.
+pub(crate) fn unsupported_tool_alert(app: &mut PhotocraftApp, tool: Tool, mods: craft::keymap::Mods) -> bool {
+    if !warns_unsupported(tool)
+        || crate::canvas::cursor_policy::alt_loads_mixer(tool, mods)
+        || app.ui.symmetry_unsupported_warned
+        || app.session.active().is_none_or(|st| st.symmetry.is_none())
+    {
+        return false;
+    }
+    app.ui.symmetry_unsupported_warned = true;
+    crate::dialogs::alerts::alert_once(app, tl!(UNSUPPORTED_TOOL_ALERT), UNSUPPORTED_TOOL_PREF).is_some()
+}
+
 /// Opens Transform Symmetry on the active document's preset.
 pub fn begin(app: &mut PhotocraftApp) -> Result<(), String> {
     if !can_transform(app) {
