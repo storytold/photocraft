@@ -80,6 +80,7 @@ fn the_picture_covers_exactly_the_documents_rect_on_screen() {
             hdr: None,
             projection: None,
             sphere_turn: None,
+            sphere_gradient: None,
         });
     }
     let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs);

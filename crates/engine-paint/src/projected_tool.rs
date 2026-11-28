@@ -1,5 +1,8 @@
-//! `paint.projectedTool`: a flat-canvas retouch tool (Healing Brush, Spot Healing Brush, Patch) in
-//! View › 360° View (#15726).
+//! `paint.projectedTool`: a flat-canvas painting or retouch tool (the Healing Brush, Spot Healing
+//! Brush and Patch, the Pencil, Mixer Brush, Color Replacement, History Brush, Pattern Stamp,
+//! Background Eraser, Remove Tool and the Blur to Sponge tools) in View › 360° View (#15726). The Gradient and the
+//! Paint Bucket cover the whole latlong instead (`projected_fill`): the Gradient's live preview is the view's part
+//! of it.
 //!
 //! The document is resampled into the view once — the target layer (and its mask), every pixel
 //! layer when the tool samples all layers, and the selection — as a small temporary document. The
@@ -16,8 +19,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
-use crate::brush_cmds::projected::MAX_VIEW_PIXELS;
-use crate::brush_cmds::projected::{PreviewOverlay, overlay, to_view, write_back};
+use crate::brush_cmds::projected::{MAX_VIEW_PIXELS, PreviewOverlay, overlay, resample, write_back};
 use crate::equirect::{Camera, ViewProjection, rot_from_value};
 use crate::{EngineError, Result, Session};
 
@@ -33,17 +35,157 @@ fn label_of(cmd: &str) -> Option<&'static str> {
         "paint.healingBrush" => "Healing Brush",
         "paint.spotHealing" => "Spot Healing Brush",
         "paint.patch" => "Patch",
+        "paint.pencil" => "Pencil",
+        "paint.mixerBrush" => "Mixer Brush",
+        "paint.colorReplacement" => "Color Replacement",
+        "paint.historyBrush" => "History Brush",
+        "paint.patternStamp" => "Pattern Stamp",
+        "paint.backgroundEraser" => "Background Eraser",
+        "paint.remove" => "Remove Tool",
+        "paint.blur" => "Blur",
+        "paint.sharpen" => "Sharpen",
+        "paint.smudge" => "Smudge",
+        "paint.dodge" => "Dodge",
+        "paint.burn" => "Burn",
+        "paint.sponge" => "Sponge",
+        "paint.gradient" => "Gradient",
+        "paint.bucket" => "Paint Bucket",
         _ => return None,
     })
+}
+
+/// The tools whose every change stays near the stroke's points: their view copy is resampled a block at a time as
+/// the stroke reaches it. The rest (the Patch, Spot Healing, Remove and fill tools, which look further) resample the
+/// whole view the first time they run.
+fn local(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "paint.healingBrush"
+            | "paint.pencil"
+            | "paint.mixerBrush"
+            | "paint.colorReplacement"
+            | "paint.historyBrush"
+            | "paint.patternStamp"
+            | "paint.backgroundEraser"
+            | "paint.blur"
+            | "paint.sharpen"
+            | "paint.smudge"
+            | "paint.dodge"
+            | "paint.burn"
+            | "paint.sponge"
+    )
+}
+
+/// What the view copy is resampled from: the document, its layers' parts the tool reads, and the projections of
+/// the view and (Healing, History Brush) of its source half.
+struct Resampler {
+    doc: Arc<Document>,
+    /// The layers resampled: the target, or every layer when the tool samples all of them.
+    layers: Vec<LayerId>,
+    target: Option<LayerId>,
+    history: Option<Surface>,
+    proj: ViewProjection,
+    src_proj: Option<ViewProjection>,
+    size: (i32, i32),
+    blocks: crate::brush_cmds::projected::Blocks,
+    /// The targeted alpha channel, resampled like the layer.
+    channel: Option<usize>,
+    /// The view pixels of the target layer that held an `inf` or `NaN` before they were made finite. The tool
+    /// changes their stand-ins (a healed sun is a normal colour); that change is not written back, or it would be
+    /// added to the finite pixels that share the view pixel and turn them black (or huge).
+    replaced: Vec<(i32, i32)>,
+}
+
+/// Real HDR latlongs carry `inf` (the sun) and `NaN` pixels: the healing solves and patch searches spread one of
+/// them over the whole fill (written back as black). The view copy holds finite values; write-back only adds
+/// finite deltas, so those pixels stay as they were.
+fn finite(mut data: Vec<f32>) -> Vec<f32> {
+    for v in &mut data {
+        if !v.is_finite() {
+            *v = if v.is_nan() { 0.0 } else { v.signum() * 65504.0 };
+        }
+    }
+    data
+}
+
+impl Resampler {
+    /// Resamples the blocks of `r` not yet resampled into `doc`, the view copy: each layer's pixels and mask, the
+    /// source half beside them, and the selection.
+    fn ensure(&mut self, doc: &mut Document, r: Rect) {
+        use rayon::prelude::*;
+        let blocks = self.blocks.take(r);
+        if blocks.is_empty() {
+            return;
+        }
+        let (iw, ih) = self.size;
+        let width = self.blocks_width();
+        // Fills `out` over the blocks; with `record`, returns the view pixels that held an `inf` or `NaN`.
+        let fill = |src: &Surface, out: &mut Surface, src_from: Option<&Surface>, proj: &ViewProjection, src_proj: Option<&ViewProjection>, record: bool| {
+            let done: Vec<(Rect, Vec<f32>, Option<Vec<f32>>, Vec<(i32, i32)>)> = blocks
+                .par_iter()
+                .map(|b| {
+                    let raw = resample(src, proj, *b, iw, ih);
+                    let mut bad = Vec::new();
+                    if record {
+                        let (n, w) = (src.channels(), b.width().max(1) as usize);
+                        for (k, px) in raw.chunks(n).enumerate() {
+                            if px.iter().any(|v| !v.is_finite()) {
+                                bad.push((b.x0 + (k % w) as i32, b.y0 + (k / w) as i32));
+                            }
+                        }
+                    }
+                    let half = src_proj.map(|sp| finite(resample(src_from.unwrap_or(src), sp, *b, iw, ih)));
+                    (*b, finite(raw), half, bad)
+                })
+                .collect();
+            let mut bad = Vec::new();
+            for (b, main, half, found) in done {
+                out.write_region(b, &main);
+                if let Some(h) = half {
+                    out.write_region(Rect::new(b.x0 + width, b.y0, b.x1 + width, b.y1), &h);
+                }
+                bad.extend(found);
+            }
+            bad
+        };
+        for &id in &self.layers {
+            let Some(l) = self.doc.layer(id) else { continue };
+            let history = self.history.as_ref().filter(|_| Some(id) == self.target);
+            if let (Some(src), Some(out)) = (l.surface(), doc.layer_mut(id).and_then(|l| l.surface_mut())) {
+                let target = Some(id) == self.target;
+                self.replaced.extend(fill(src, out, history, &self.proj, self.src_proj.as_ref(), target));
+            }
+            if let (Some(m), Some(out)) = (l.mask.as_ref(), doc.layer_mut(id).and_then(|l| l.mask.as_mut())) {
+                fill(&m.surface, &mut out.surface, None, &self.proj, self.src_proj.as_ref(), false);
+            }
+        }
+        if let (Some(m), Some(out)) = (self.doc.selection.as_ref(), doc.selection.as_mut()) {
+            fill(m, out, None, &self.proj, None, false);
+        }
+        if let Some(i) = self.channel
+            && let (Some(c), Some(out)) = (self.doc.channels.get(i), doc.channels.get_mut(i))
+        {
+            // The source half too: a rotated Healing Brush reads the patch from there.
+            fill(&c.surface, &mut out.surface, None, &self.proj, self.src_proj.as_ref(), false);
+        }
+    }
+
+    /// Where the source half starts: the view's width.
+    fn blocks_width(&self) -> i32 {
+        self.proj.w as i32
+    }
 }
 
 /// A flat tool ready to run on the view: see the module docs.
 pub struct ProjectedTool {
     temp: Session,
     base: Arc<Document>,
+    resampler: Resampler,
+    /// The tool's changes stay near its points ([`local`]): resampled and compared only there.
+    local: bool,
+    /// How far from its points a stroke can change pixels: the brush size and a margin.
+    reach: f64,
     pre: Surface,
-    /// The view pixels (row-major in `view`) whose target held an `inf` or `NaN` before it was made finite.
-    replaced: Vec<usize>,
     proj: ViewProjection,
     view: Rect,
     layer: Option<LayerId>,
@@ -102,42 +244,9 @@ impl ProjectedTool {
         let history = cmd == "paint.historyBrush";
         let src_proj = if history { Some(proj) } else { rotation.map(|r| proj.rotated(&r)) };
         let history_src = if history { Some(crate::retouch_cmds::history_source(s, layer, &params, &cmd)?) } else { None };
-        let source_half = Rect::new(view.x1, 0, 2 * view.x1, view.y1);
-        // Real HDR latlongs carry `inf` (the sun) and `NaN` pixels: the healing solves and patch
-        // searches spread one of them over the whole fill (written back as black). The view copy
-        // holds finite values; write-back only adds finite deltas, so those pixels stay as they were.
-        // `record` keeps which view pixels held one, for the layer being healed: the tool changes them (a healed
-        // sun is a normal colour), and that change must not be written to the finite neighbours that share the view
-        // pixel (see `run`).
-        let replaced = std::cell::RefCell::new(Vec::<usize>::new());
-        let finite = |mut s: Surface, record: bool| -> Surface {
-            let mut b = s.read_region(view);
-            if b.iter().all(|v| v.is_finite()) {
-                return s;
-            }
-            if record {
-                let n = s.channels();
-                replaced.borrow_mut().extend(b.chunks(n).enumerate().filter(|(_, px)| px.iter().any(|v| !v.is_finite())).map(|(i, _)| i));
-            }
-            for v in &mut b {
-                if !v.is_finite() {
-                    *v = if v.is_nan() { 0.0 } else { v.signum() * 65504.0 };
-                }
-            }
-            s.write_region(view, &b);
-            s
-        };
-        let resample = |surf: &Surface, src: Option<&Surface>, record: bool| -> Surface {
-            let mut out = finite(to_view(surf, &proj, view, iw, ih), record);
-            if let Some(sp) = &src_proj {
-                let r = finite(to_view(src.unwrap_or(surf), sp, view, iw, ih), false);
-                out.write_region(source_half, &r.read_region(view));
-            }
-            out
-        };
         let all = params.get("sampleAllLayers").and_then(Value::as_bool).unwrap_or(false)
             || params.get("sampleLayer").and_then(Value::as_str).is_some_and(|v| v != "current");
-        // Each kept layer is a view (two with a source) of floats: refuse a request past the budget before resampling.
+        // The view copy starts empty: [`Resampler::ensure`] fills it where the tool needs it. Each kept layer is a view (two with a source) of floats: refuse a request past the budget before resampling.
         let halves = if src_proj.is_some() { 2.0 } else { 1.0 };
         // (A layer keeps its pixels and its mask: a group has a mask and no pixels. The targeted channel is one more.)
         let held = |l: &photocraft_doc::Layer| usize::from(l.surface().is_some()) + usize::from(l.mask.is_some());
@@ -148,24 +257,39 @@ impl ProjectedTool {
         }
         let mut doc = (*st.doc).clone();
         let ids: Vec<LayerId> = doc.walk().iter().map(|(_, _, l)| l.id).collect();
+        let mut kept = Vec::new();
         for id in ids {
-            let keep = Some(id) == layer || all;
+            if Some(id) == layer || all {
+                kept.push(id);
+            }
             let Some(l) = doc.layer_mut(id) else { continue };
-            let target = Some(id) == layer;
             if let Some(sf) = l.surface_mut() {
-                *sf = if keep { resample(sf, history_src.as_ref().filter(|_| target), target) } else { Surface::new(sf.format()) };
+                *sf = Surface::new(sf.format());
             }
             if let Some(m) = l.mask.as_mut() {
-                m.surface = if keep { resample(&m.surface, None, false) } else { Surface::new(m.surface.format()) };
+                m.surface = Surface::new(m.surface.format());
             }
         }
-        doc.selection = doc.selection.take().map(|m| to_view(&m, &proj, view, iw, ih));
-        // A targeted alpha channel is what the tool edits: it is resampled like the layer. The rest are left empty.
+        doc.selection = doc.selection.take().map(|m| Surface::new(m.format()));
+        // A targeted alpha channel is what the tool edits: it is resampled like the layer. The rest stay empty.
         let channel = params.get("target").and_then(|t| t.get("channel")).and_then(Value::as_u64).map(|i| i as usize);
-        for (i, c) in doc.channels.iter_mut().enumerate() {
-            c.surface = if Some(i) == channel { resample(&c.surface, None, false) } else { Surface::new(c.surface.format()) };
+        for c in &mut doc.channels {
+            c.surface = Surface::new(c.surface.format());
         }
         let width = if src_proj.is_some() { 2 * view.x1 } else { view.x1 };
+        let resampler = Resampler {
+            doc: Arc::clone(&st.doc),
+            layers: kept,
+            target: layer,
+            history: history_src,
+            proj,
+            src_proj,
+            size: (iw, ih),
+            blocks: crate::brush_cmds::projected::Blocks::new(view),
+            channel,
+            replaced: Vec::new(),
+        };
+        let local = local(&cmd);
         doc.size.width = width as u32;
         doc.size.height = view.y1 as u32;
         let mut temp = Session::new();
@@ -191,15 +315,24 @@ impl ProjectedTool {
         }
         let base = temp.active().ok_or(EngineError::NoDocument)?.doc.clone();
         let pre = crate::channel_cmds::read_target_surface(&base, layer, &params)?.clone();
-        let mut replaced = replaced.into_inner();
-        replaced.sort_unstable();
-        replaced.dedup();
-        Ok(Self { temp, base, pre, proj, view, layer, cmd, params, label, offset, replaced })
+        let size = params.get("size").and_then(Value::as_f64).unwrap_or(f64::from(s.tools.brush.size));
+        Ok(Self { temp, base, resampler, local, reach: size * 1.5 + 16.0, pre, proj, view, layer, cmd, params, label, offset })
     }
 
     /// Run the tool on `points` (view px, `[x, y, pressure]`) from the resampled state: the
     /// target as it then is, and the view rect it changed.
     fn run(&mut self, points: &[[f64; 3]]) -> Result<(Surface, Rect)> {
+        // Where the stroke can change pixels (the whole view, for a tool that looks further): only there is the view
+        // resampled and compared.
+        let area = if self.local { self.area(points) } else { self.view };
+        // The view copy is filled when the tool first runs, not on the press: a Gradient the screen draws itself never
+        // needs one.
+        if self.resampler.blocks.missing(area) {
+            let mut doc = (*self.base).clone();
+            self.resampler.ensure(&mut doc, area);
+            self.base = Arc::new(doc);
+            self.pre = crate::channel_cmds::read_target_surface(&self.base, self.layer, &self.params)?.clone();
+        }
         if let Some(d) = self.temp.active_mut() {
             *d.doc_mut() = self.base.clone();
         }
@@ -207,6 +340,15 @@ impl ProjectedTool {
         match self.cmd.as_str() {
             // Selection-driven: the selection (and the offset in the params) say where.
             "paint.patch" | "paint.contentAwareMove" => {}
+            // Drawn in the view: from the first point to the last, measured on the sphere.
+            "paint.gradient" => {
+                let (a, b) = (points.first().copied().unwrap_or_default(), points.last().copied().unwrap_or_default());
+                crate::projected_fill::gradient_view(&mut self.temp, &p, &self.proj, [a[0], a[1]], [b[0], b[1]])?;
+                let doc = self.temp.active().ok_or(EngineError::NoDocument)?.doc.clone();
+                let post = crate::channel_cmds::read_target_surface(&doc, self.layer, &p)?.clone();
+                let damage = diff_bounds(&self.pre, &post, area);
+                return Ok((post, damage));
+            }
             _ => p["points"] = json!(points),
         }
         // The History Brush paints the state from the source half through the Clone Stamp.
@@ -224,21 +366,39 @@ impl ProjectedTool {
         self.temp.execute(cmd, p.clone())?;
         let doc = self.temp.active().ok_or(EngineError::NoDocument)?.doc.clone();
         let mut post = crate::channel_cmds::read_target_surface(&doc, self.layer, &p)?.clone();
-        // What the tool did to a stand-in for an `inf` or `NaN` is not a change to write back: it would be added to
-        // the finite pixels that share the view pixel, and turn them black (or huge). The view pixel stays as it was.
-        if !self.replaced.is_empty() {
-            let n = post.channels();
-            let was = self.pre.read_region(self.view);
-            let mut now = post.read_region(self.view);
-            for &i in &self.replaced {
-                if let (Some(a), Some(b)) = (was.get(i * n..(i + 1) * n), now.get_mut(i * n..(i + 1) * n)) {
-                    b.copy_from_slice(a);
-                }
-            }
-            post.write_region(self.view, &now);
-        }
-        let damage = diff_bounds(&self.pre, &post, self.view);
+        self.keep_replaced(&mut post);
+        let damage = diff_bounds(&self.pre, &post, area);
         Ok((post, damage))
+    }
+
+    /// Puts the view pixels that stand in for an `inf` or `NaN` back as they were in `post`: what the tool did to a
+    /// stand-in is not a change to write back.
+    fn keep_replaced(&self, post: &mut Surface) {
+        let n = post.channels();
+        for &(x, y) in &self.resampler.replaced {
+            let r = Rect::new(x, y, x + 1, y + 1);
+            let was = self.pre.read_region(r);
+            if was.len() == n {
+                post.write_region(r, &was);
+            }
+        }
+    }
+
+    /// The view rect `points` can change, out to the blocks it falls in: the points' bounds grown by the brush's
+    /// reach.
+    fn area(&self, points: &[[f64; 3]]) -> Rect {
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for q in points {
+            (x0, y0, x1, y1) = (x0.min(q[0]), y0.min(q[1]), x1.max(q[0]), y1.max(q[1]));
+        }
+        if x0 > x1 {
+            return Rect::EMPTY;
+        }
+        let e = self.reach;
+        let r = Rect::new((x0 - e).floor() as i32, (y0 - e).floor() as i32, (x1 + e).ceil() as i32, (y1 + e).ceil() as i32);
+        let b = crate::brush_cmds::projected::BLOCK;
+        let down = |v: i32| v.div_euclid(b) * b;
+        Rect::new(down(r.x0), down(r.y0), down(r.x1 - 1) + b, down(r.y1 - 1) + b).intersect(&self.view)
     }
 
     /// One live preview frame: what the stroke so far changes, as an overlay.
@@ -285,6 +445,24 @@ pub fn projected_tool(s: &mut Session, p: &Value) -> Result<Value> {
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| bad("each point must be [x, y] or [x, y, pressure] with numbers"))?,
     };
+    // The Gradient and the Paint Bucket cover the whole latlong, not just the view.
+    if let Some(cmd @ ("paint.gradient" | "paint.bucket")) = p.get("command").and_then(Value::as_str) {
+        let (Some(a), Some(b)) = (points.first(), points.last()) else { return Err(bad("no points")) };
+        let params = p.get("params").cloned().unwrap_or_else(|| json!({}));
+        let vp = crate::projected_transform::projection_of(p, CMD)?;
+        let dmg = if cmd == "paint.gradient" {
+            crate::projected_fill::gradient(s, &params, &vp, [a[0], a[1]], [b[0], b[1]])?
+        } else {
+            let (iw, ih) = s.active().map(|d| (f64::from(d.doc.size.width), f64::from(d.doc.size.height))).ok_or(EngineError::NoDocument)?;
+            let [u, v] = vp.view_to_equirect(a[0].floor() + 0.5, a[1].floor() + 0.5, iw, ih);
+            let seed = ((u.floor() as i32).rem_euclid(iw as i32), (v.floor() as i32).clamp(0, ih as i32 - 1));
+            crate::projected_fill::bucket(s, &params, seed)?
+        };
+        if let Some(st) = s.active_mut() {
+            st.last_damage = Some(dmg);
+        }
+        return Ok(json!({"damage": [dmg.x0, dmg.y0, dmg.width(), dmg.height()]}));
+    }
     // Checked before the view is resampled.
     let cmd = p.get("command").and_then(Value::as_str).unwrap_or_default();
     if points.is_empty() && !matches!(cmd, "paint.patch" | "paint.contentAwareMove") {

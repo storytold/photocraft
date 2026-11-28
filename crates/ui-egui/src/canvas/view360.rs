@@ -1,7 +1,8 @@
 //! View › 360° View (#15726): a latlong (2:1 equirectangular) document seen from the centre of its sphere, through a
 //! camera you look around in. Each document view keeps its own camera ([`SphereView`] in `View::projection`).
 //!
-//! - Drag to look around (the Hand tool, Space or the middle button while painting); the wheel, the Zoom tool and
+//! - Drag with the middle button, or with Space held, to look around; the Hand tool looks around with the left
+//!   button too, as it scrolls the flat canvas. The wheel, the Zoom tool and
 //!   View › Zoom In and Zoom Out narrow and widen the field of view; View › Fit on Screen goes back to 90°, 100% to
 //!   one image pixel per screen pixel at the centre. With the view focused the arrow keys look around (Shift by
 //!   10°, Alt by 0.5°) and Home looks back at the image's centre.
@@ -16,21 +17,31 @@
 //!   selection from where it is dropped (`view360_select`). The marching ants follow the camera.
 //! - The Move tool turns the layer (or the selection's contents) across the sphere; Edit › Free Transform puts a box
 //!   in the view, and Edit › Paste lands the clipboard upright where you look (`view360_xform`).
-//! - Other tools don't work in the view yet; pressing with one says so in the status bar and looks around.
+//! - The Pencil, Mixer Brush, Color Replacement, History Brush, Pattern Stamp, Background Eraser, Remove Tool and
+//!   the Blur to Sponge tools paint in the view through `paint.projectedTool`, as the Spot Healing Brush does.
+//! - The Eyedropper, Color Sampler, Count, Note, Magic Eraser and Red Eye tools act at the latlong pixel under the
+//!   click, through their flat commands; the samplers, count markers and notes show in the view. The Paint Bucket
+//!   floods from there across the ±180° seam, and the Gradient is dragged in the view and covers the whole sphere
+//!   (`paint.projectedTool`, `projected_fill`).
+//! - The Type and shape tools make new pixel layers upright where they're made in the view (`view360_draw`), and
+//!   the Pen tools draw and edit the Work Path on the sphere (`view360_path`).
+//! - Other tools don't work in the view yet; pressing with one says so in the status bar and does nothing else.
 //! - The Navigator outlines what the view sees on the flat image; a click there looks at that spot.
 //!
 //! The picture is the GPU canvas's `fs_proj` pass over the document's own tiles (`gpu_canvas`); the maths is
 //! `photocraft_engine::equirect`, shared with the engine.
 
+use craft::behavior::IconId;
 use craft::theme::Variant;
 use craft::theme::variant::{Emphasis, Tone};
+use craft::ui::buttons::IconButton;
 use craft::ui::canvas::{ViewCommands, ViewRequest};
-use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Badge, Text};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::style::StyleCx;
-use craft::ui::text::NumberField;
-use craft::ui::value_drag::Slider;
+use craft::ui::text::{NumberField, ZoomField};
+use craft::ui::value_drag::{Slider, SliderScale};
 use egui::{Color32, PointerButton, Pos2, Rect, Sense, Stroke, vec2};
 use photocraft_engine::brush_cmds::ProjectedPreview;
 use photocraft_engine::equirect::{Camera, MAX_FOV, MAX_PITCH, MIN_FOV, Rot, ViewProjection, rot, rotation_between, wrap_deg};
@@ -150,12 +161,26 @@ impl SphereView {
     /// The field of view that shows one image pixel of an `iw` wide latlong per device pixel at the centre of a view
     /// `h` device pixels tall.
     fn actual_pixels_fov(iw: f64, h: f64) -> f32 {
+        Self::fov_at_zoom(1.0, iw, h)
+    }
+
+    /// The field of view that shows `zoom` device pixels per image pixel (1 is 100%) at the centre of a view `h` device
+    /// pixels tall, on an `iw` wide latlong, within the view's limits.
+    fn fov_at_zoom(zoom: f64, iw: f64, h: f64) -> f32 {
         let per = std::f64::consts::TAU / iw.max(1.0);
-        (2.0 * (h.max(1.0) / 2.0 * per).atan()).to_degrees() as f32
+        let fov = (2.0 * (h.max(1.0) / 2.0 * per / zoom.max(f64::MIN_POSITIVE)).atan()).to_degrees();
+        fov.clamp(MIN_FOV, MAX_FOV) as f32
+    }
+
+    /// The zoom the camera shows at the centre of a view `h` device pixels tall: device pixels per image pixel of an
+    /// `iw` wide latlong, 1 being 100%, as the flat view's zoom reads.
+    fn zoom(&self, iw: f64, h: f64) -> f64 {
+        let half = (f64::from(self.fov).to_radians() / 2.0).tan().max(f64::MIN_POSITIVE);
+        h.max(1.0) / 2.0 / half * std::f64::consts::TAU / iw.max(1.0)
     }
 
     /// The camera as the user reads it: where it looks and how wide.
-    fn readout(&self) -> String {
+    pub(crate) fn readout(&self) -> String {
         let (yaw, pitch, fov) = (format!("{:.0}", self.yaw), format!("{:.0}", self.pitch), format!("{:.0}", self.fov));
         crate::i18n::fmt(tl!("Yaw {yaw}°, pitch {pitch}°, field of view {fov}°"), &[("yaw", &yaw), ("pitch", &pitch), ("fov", &fov)])
     }
@@ -164,6 +189,22 @@ impl SphereView {
 /// Whether document `idx`'s own view shows the 360° View.
 pub(crate) fn is_on(app: &PhotocraftApp, idx: usize) -> bool {
     app.ui.views.get(idx).is_some_and(|v| v.projection.is_some())
+}
+
+/// Whether the Navigator shows the 360° View button for document `idx`: Preferences › Tools › Show 360° View
+/// Button in Navigator is on, and the document is 2:1, as a latlong is, or its view is already on.
+pub(crate) fn shows_button(app: &PhotocraftApp, idx: usize) -> bool {
+    let latlong = app.session.documents().get(idx).is_some_and(|st| st.doc.size.width == 2 * st.doc.size.height && st.doc.size.height > 0);
+    app.session.prefs().tools.sphere_navigator_button && (latlong || is_on(app, idx))
+}
+
+/// The Navigator's 360° View button: `view.view360` on the active document, shown pressed while its view is `on`.
+/// The View menu's item stays as it is.
+pub(crate) fn navigator_button(ui: &mut egui::Ui, on: bool) {
+    craft::ui::buttons::IconButton::command(craft::behavior::IconId::new("globe"), craft::keymap::CommandRef::new(COMMAND))
+        .selected(on)
+        .tooltip(tl!("360° View"))
+        .show(ui);
 }
 
 /// `view.view360`: turns the active document's 360° View on (`on: true`), off (`on: false`) or over (no `on`), and
@@ -265,8 +306,11 @@ pub(crate) struct Stroke360 {
     rotation: Option<Rot>,
     points: Vec<[f64; 3]>,
     preview: Preview,
+    /// The Gradient as the sphere shader draws it while it is dragged; `None` while the CPU preview shows it.
+    gpu: Option<crate::gpu_canvas::SphereGradient>,
+    /// The stroke so far over the whole view, updated a rect at a time.
     texture: Option<egui::TextureHandle>,
-    /// The view device pixels the texture covers.
+    /// The view device pixels the last update covered.
     shown: Option<photocraft_geom::Rect>,
     /// How many points the texture shows.
     rendered: usize,
@@ -289,6 +333,12 @@ impl Stroke360 {
         // A retouch tool re-runs on the whole view: at most every 50 ms.
         let floor = if matches!(self.preview, Preview::Tool(_)) { 0.05 } else { 0.0 };
         let wait = if self.cost > 0.04 { self.cost.max(floor) } else { floor };
+        if self.gpu.is_some() {
+            // The sphere shader draws the Gradient: nothing to render here.
+            self.rendered = self.points.len();
+            self.texture = None;
+            self.shown = None;
+        }
         if self.rendered != self.points.len() && now - self.last >= wait {
             self.rendered = self.points.len();
             self.last = now;
@@ -299,13 +349,7 @@ impl Stroke360 {
             };
             self.cost = (crate::gpu_canvas::now_ms() - started) / 1000.0;
             if let Some(o) = overlay {
-                let size = [o.rect.width() as usize, o.rect.height() as usize];
-                let image = egui::ColorImage::from_rgba_unmultiplied(size, o.px.as_flattened());
-                match &mut self.texture {
-                    Some(t) => t.set(image, egui::TextureOptions::LINEAR),
-                    None => self.texture = Some(ctx.load_texture("pc-360-stroke", image, egui::TextureOptions::LINEAR)),
-                }
-                self.shown = Some(o.rect);
+                self.upload(ctx, &o);
             } else {
                 // The latest points show nothing (or can't be shown): don't leave the last picture up.
                 self.shown = None;
@@ -314,17 +358,77 @@ impl Stroke360 {
         if self.rendered != self.points.len() {
             ctx.request_repaint();
         }
-        if let (Some(t), Some(r)) = (&self.texture, self.shown) {
-            let at = Rect::from_min_size(rect.min + vec2(r.x0 as f32, r.y0 as f32) / ppp, vec2(r.width() as f32, r.height() as f32) / ppp);
+        if let Some(t) = &self.texture {
+            let [w, h] = t.size();
+            let at = Rect::from_min_size(rect.min, vec2(w as f32, h as f32) / ppp);
             painter.image(t.id(), at, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
     }
+
+    /// Puts an update's overlay into the view-sized texture, sending only the rect it covers. The Brush, Eraser and
+    /// Clone Stamp hand back just what changed; a tool re-run on the view hands back all it changed, so the rect it
+    /// covered last time and no longer does is cleared too.
+    fn upload(&mut self, ctx: &egui::Context, o: &photocraft_engine::brush_cmds::PreviewOverlay) {
+        let Some(view) = self.view_size() else { return };
+        let r = match (&self.preview, self.shown) {
+            (Preview::Tool(_), Some(last)) => last.union(&o.rect),
+            _ => o.rect,
+        }
+        .intersect(&photocraft_geom::Rect::new(0, 0, view[0] as i32, view[1] as i32));
+        if r.is_empty() {
+            return;
+        }
+        let (w, h) = (r.width() as usize, r.height() as usize);
+        let mut px = vec![Color32::TRANSPARENT; w * h];
+        let ow = o.rect.width() as usize;
+        for (i, p) in o.px.iter().enumerate() {
+            let (x, y) = (o.rect.x0 + (i % ow) as i32 - r.x0, o.rect.y0 + (i / ow) as i32 - r.y0);
+            if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                px[y as usize * w + x as usize] = Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]);
+            }
+        }
+        let image = egui::ColorImage { size: [w, h], source_size: vec2(w as f32, h as f32), pixels: px };
+        let texture = self
+            .texture
+            .get_or_insert_with(|| ctx.load_texture("pc-360-stroke", egui::ColorImage::filled(view, Color32::TRANSPARENT), egui::TextureOptions::LINEAR));
+        texture.set_partial([r.x0 as usize, r.y0 as usize], image, egui::TextureOptions::LINEAR);
+        self.shown = Some(match (&self.preview, self.shown) {
+            (Preview::Tool(_), _) => o.rect,
+            (_, Some(last)) => last.union(&o.rect),
+            _ => o.rect,
+        });
+    }
+
+    /// The view's size in device pixels, from the stroke's `projection`.
+    fn view_size(&self) -> Option<[usize; 2]> {
+        let q = self.params.get("projection")?;
+        let (w, h) = (q.get("width")?.as_f64()?, q.get("height")?.as_f64()?);
+        (w >= 1.0 && h >= 1.0).then(|| [w.round() as usize, h.round() as usize])
+    }
+}
+
+/// The Gradient dragged from `from` to `to` (view device pixels) as the sphere shader can draw it, when it can show
+/// it as the release paints it (`projected_fill::gradient_look`).
+fn gradient_look(
+    session: &photocraft_engine::Session,
+    params: &Value,
+    vp: &ViewProjection,
+    from: [f64; 3],
+    to: [f64; 2],
+) -> Option<crate::gpu_canvas::SphereGradient> {
+    let fill = params.get("params")?;
+    let look = photocraft_engine::projected_fill::gradient_look(session, fill, vp, [from[0], from[1]], to)?;
+    let mut colors = [[0.0; 4]; crate::gpu_canvas::SPHERE_GRADIENT_COLORS];
+    for (c, l) in colors.iter_mut().zip(&look.colors) {
+        *c = *l;
+    }
+    Some(crate::gpu_canvas::SphereGradient { axes: look.axes, shape: look.shape, colors })
 }
 
 /// What shows a stroke while it is drawn.
 enum Preview {
     /// Brush, Eraser, Clone Stamp: the brush engine on the view.
-    Stroke(ProjectedPreview),
+    Stroke(Box<ProjectedPreview>),
     /// Healing Brush and Spot Healing Brush: the flat tool re-run on the resampled view.
     Tool(Box<ProjectedTool>),
 }
@@ -417,25 +521,91 @@ fn seen(vp: &ViewProjection, size: photocraft_geom::Size) -> photocraft_geom::Re
     if seen.is_empty() { full } else { seen.intersect(&full) }
 }
 
-/// What a press with `tool` does in the view: paint, zoom, or look around.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What a left-button press with `tool` does in the view. The middle button always looks around.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Gesture {
     Paint,
     Select,
     Move,
     Zoom,
+    /// A click (the Eyedropper also a drag) at one latlong pixel.
+    Point,
+    /// The Type and shape tools (`view360_draw`).
+    Draw,
+    /// The Pen tools (`view360_path`).
+    Path,
     Look,
+    /// A tool the view has no use for yet: the press only says so.
+    Unsupported,
 }
 
 fn gesture(tool: Tool, space: bool) -> Gesture {
     match tool {
         _ if space => Gesture::Look,
-        Tool::Brush | Tool::Eraser | Tool::CloneStamp | Tool::Healing | Tool::SpotHealing => Gesture::Paint,
+        Tool::Hand => Gesture::Look,
+        Tool::Brush | Tool::Eraser | Tool::CloneStamp | Tool::Healing | Tool::SpotHealing | Tool::Gradient => Gesture::Paint,
+        t if projects(t) => Gesture::Paint,
         Tool::Zoom => Gesture::Zoom,
         Tool::Move => Gesture::Move,
         t if super::view360_select::supported(t) => Gesture::Select,
-        _ => Gesture::Look,
+        t if points(t) => Gesture::Point,
+        t if super::view360_draw::supported(t) => Gesture::Draw,
+        t if super::view360_path::supported(t) => Gesture::Path,
+        _ => Gesture::Unsupported,
     }
+}
+
+/// Whether `tool` does something in the view: the tools that don't are greyed out in the toolbar while it is on.
+pub(crate) fn works(tool: Tool) -> bool {
+    gesture(tool, false) != Gesture::Unsupported
+}
+
+/// The painting and retouch tools that run their flat command on the view through `paint.projectedTool`.
+fn projects(tool: Tool) -> bool {
+    matches!(
+        tool,
+        Tool::Pencil
+            | Tool::MixerBrush
+            | Tool::ColorReplacement
+            | Tool::HistoryBrush
+            | Tool::PatternStamp
+            | Tool::BackgroundEraser
+            | Tool::Remove
+            | Tool::Blur
+            | Tool::Sharpen
+            | Tool::Smudge
+            | Tool::Dodge
+            | Tool::Burn
+            | Tool::Sponge
+    )
+}
+
+/// The tools that act at the one latlong pixel under a click.
+fn points(tool: Tool) -> bool {
+    matches!(tool, Tool::Eyedropper | Tool::ColorSampler | Tool::Count | Tool::Note | Tool::PaintBucket | Tool::MagicEraser | Tool::RedEye)
+}
+
+/// The flat command and options-bar params (without `points`) that a [`projects`] tool runs on the view.
+fn projected(app: &PhotocraftApp, tool: Tool, first: &[[f64; 3]]) -> Option<(&'static str, Value)> {
+    let o = &app.ui.tool_options;
+    let (command, mut p) = match tool {
+        Tool::Pencil => ("paint.pencil", json!({"zoom": 1.0, "autoErase": o.pencil_auto_erase})),
+        Tool::MixerBrush => ("paint.mixerBrush", json!({})),
+        Tool::ColorReplacement => ("paint.colorReplacement", crate::retouch_ui::color_replacement_params(app)),
+        Tool::HistoryBrush => ("paint.historyBrush", crate::retouch_ui::history_brush_params(app)),
+        Tool::PatternStamp => ("paint.patternStamp", crate::retouch_ui::pattern_stamp_params(app, first)),
+        Tool::BackgroundEraser => ("paint.backgroundEraser", crate::eraser_ui::background_eraser_params(app, first)),
+        // A new layer for the result would be made in the view's copy, not the document.
+        Tool::Remove => ("paint.remove", json!({"sampleAllLayers": o.sample_all.remove, "newLayer": false})),
+        t => crate::retouch_ui::dab_params(app, t)?,
+    };
+    if let Some(m) = p.as_object_mut() {
+        m.remove("points");
+        // An aligned Pattern Stamp's phase is in the flat image's pixels, not the view's.
+        m.remove("phase");
+    }
+    p["target"] = crate::canvas::paint_target(app);
+    Some((command, p))
 }
 
 /// Draws document `host.idx`'s canvas as a 360° View into `rect` and runs its camera and strokes. Returns the view
@@ -480,7 +650,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     }
 
     let tool = app.ui.tool;
-    let space = ctx.input(|i| i.key_down(egui::Key::Space));
+    // Space typed into the Type tool's text doesn't look around.
+    let space = ctx.input(|i| i.key_down(egui::Key::Space)) && !super::view360_draw::typing(&ctx, host.canvas_id());
     // A selection drag follows its own tool through to the release (even with Space down); switch to another kind of
     // tool and it ends.
     let selecting = super::view360_select::following(&ctx, owner, gesture(tool, false) == Gesture::Select);
@@ -509,8 +680,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     // A Move drag under way keeps the Move tool to its release, even when Space has turned the gesture to Look.
     let gesture = if super::view360_xform::moving(app, idx, owner) { Gesture::Move } else { gesture };
     // A stroke or selection already under way takes its movement and release even when Space has turned the gesture to Look.
-    let painting = (matches!(gesture, Gesture::Paint | Gesture::Select | Gesture::Move) || holding) && active || held;
-    let looks = !held && !holding && (response.dragged_by(PointerButton::Middle) || (response.dragged_by(PointerButton::Primary) && !painting));
+    let painting =
+        (matches!(gesture, Gesture::Paint | Gesture::Select | Gesture::Move | Gesture::Point | Gesture::Draw | Gesture::Path) || holding) && active || held;
+    // The left button looks around only with the Hand tool or Space, as it scrolls the flat canvas.
+    let looks = !held && !holding && (response.dragged_by(PointerButton::Middle) || (response.dragged_by(PointerButton::Primary) && gesture == Gesture::Look));
     let grabbed = host.canvas_id().with("360-grab");
     if looks {
         match app.session.prefs().tools.sphere_drag {
@@ -538,11 +711,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     if gesture == Gesture::Zoom && !holding {
         zoom_click(&ctx, &response, rect, &mut look, [w_px, h_px], [iw, ih]);
     }
-    if gesture == Gesture::Look && tool != Tool::Hand && !space && (response.drag_started_by(PointerButton::Primary) || response.clicked()) {
+    if gesture == Gesture::Unsupported && (response.drag_started_by(PointerButton::Primary) || response.clicked()) {
         // Say why the tool did nothing rather than leave it a mystery.
         let name = tl!(tool.label()).to_string();
-        app.ui.status =
-            crate::i18n::fmt(tl!("{tool} doesn't work in 360° View yet, so dragging looks around. Turn off View › 360° View to use it."), &[("tool", &name)]);
+        app.ui.status = crate::i18n::fmt(
+            tl!("{tool} doesn't work in 360° View yet. Turn off View › 360° View to use it, and drag with the middle button or hold Space to look around."),
+            &[("tool", &name)],
+        );
         app.ui.status_error = false;
     }
     let mut look = look.clamped();
@@ -565,11 +740,16 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
             projection: Some([look.yaw, look.pitch, look.fov]),
             // Image › Rotate Panorama's preview: the content turned, before it is applied.
             sphere_turn: crate::dialogs::rotate_panorama::preview(app, doc.id).map(|q| quaternion(&transpose(&q))),
+            // The Gradient being dragged, when the shader can show it as the release paints it.
+            sphere_gradient: app.view360_stroke.as_ref().filter(|s| s.doc == doc.id && s.owner == owner).and_then(|s| s.gpu),
         };
         crate::gpu_canvas::GpuCanvas::paint(&painter, rect, params);
         // The Navigator draws the same texture flat.
         if app.navigator_plain.contains(&doc.id) {
-            app.navigator_gpu.insert(doc.id, crate::gpu_canvas::ViewParams { projection: None, sphere_turn: None, view_key: params.view_key ^ 1, ..params });
+            app.navigator_gpu.insert(
+                doc.id,
+                crate::gpu_canvas::ViewParams { projection: None, sphere_turn: None, sphere_gradient: None, view_key: params.view_key ^ 1, ..params },
+            );
         }
     } else {
         app.navigator_gpu.remove(&doc.id);
@@ -589,22 +769,18 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let pass = super::view360_select::Pass { canvas: owner, rect, ppp, look: &look, vp: &vp };
     super::view360_select::ants(app, &ctx, &painter, host.canvas_id(), idx, &pass);
     drop_when_blind(app, &ctx, (idx, owner), blind, [w_px, h_px]);
-    if held && !blind {
-        super::view360_xform::transform(app, &ctx, &response, &painter, &pass, idx);
-    } else if painting && !blind && gesture == Gesture::Move && !selecting {
-        super::view360_xform::move_tool(app, &ctx, &response, &painter, idx, &pass);
-    } else if painting && !blind && (gesture == Gesture::Select || selecting) {
-        super::view360_select::tool(app, &ctx, &response, &painter, host.canvas_id(), &pass);
-    } else if painting && !blind {
-        look = paint(app, &ctx, &response, &painter, &Frame { rect, look, vp, doc: doc.id, owner });
-    } else if response.hovered() {
-        ctx.set_cursor_icon(match gesture {
-            Gesture::Zoom if ctx.input(|i| i.modifiers.alt) => egui::CursorIcon::ZoomOut,
-            Gesture::Zoom => egui::CursorIcon::ZoomIn,
-            _ if response.dragged() => egui::CursorIcon::Grabbing,
-            _ => egui::CursorIcon::Grab,
-        });
+    marks(app, &painter, rect, ppp, &vp, idx, &colors);
+    super::view360_path::draw(app, &ctx, &painter, host.canvas_id(), idx, &pass, &colors);
+    // Text left typed when another tool is picked is placed.
+    if !matches!(tool, Tool::Type | Tool::VerticalType) {
+        super::view360_draw::finish_typing(app, &ctx, host.canvas_id(), &pass);
     }
+    // (A selection drag still under way keeps the selection tool, whatever Space has turned the gesture to.)
+    let gesture = if selecting { Gesture::Select } else { gesture };
+    let input = Input { response: &response, painter: &painter, canvas: host.canvas_id(), idx, gesture, held: held && !blind, painting: painting && !blind };
+    look = run_tool(app, ui, &input, &pass, &Frame { rect, look, vp, doc: doc.id, owner });
+
+    look_hint(app, ui, rect, looks);
 
     // Where the camera looks, readable over any image.
     let readout = look.readout();
@@ -620,6 +796,77 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     }
     view.projection = Some(look);
     view
+}
+
+/// The preference that remembers the look-around hint was seen.
+pub(crate) const LOOK_HINT: &str = "view.view360.lookHint";
+
+/// The first time a 360° View is on, a note at the top of the view says how to look around now that a left drag
+/// works the tools. "Got it", or looking around once, puts it away for good.
+fn look_hint(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, looked: bool) {
+    if crate::dialogs::alerts::dismissed(app, LOOK_HINT) {
+        return;
+    }
+    let mut seen = looked;
+    let at = Rect::from_min_size(rect.center_top() + vec2(-220.0, 12.0), vec2(440.0, 120.0)).intersect(rect);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+        let message = tl!("Drag with the middle mouse button, or hold Space and drag, to look around. A left drag uses the selected tool.");
+        // On its own surface: the note sits over whatever the image shows.
+        let out = Notice::new(Tone::Info, message).layout(NoticeLayout::Card).action(craft::ui::notices::NoticeAction::new(tl!("Got it"))).show(ui);
+        seen |= out.action.is_some() || out.dismissed;
+    });
+    if seen {
+        crate::dialogs::alerts::remember_skip(app, LOOK_HINT);
+    }
+}
+
+/// What a pass hands the tool it runs: the view's response and painter, its canvas id and document, and what the
+/// press does.
+struct Input<'a> {
+    response: &'a egui::Response,
+    painter: &'a egui::Painter,
+    canvas: egui::Id,
+    idx: usize,
+    gesture: Gesture,
+    /// A Free Transform box is up.
+    held: bool,
+    /// The press works the selected tool rather than looking around.
+    painting: bool,
+}
+
+/// Runs the selected tool for a pass of the view, or sets the look-around cursor. Returns the camera, with any new
+/// Clone Stamp or Healing source.
+fn run_tool(app: &mut PhotocraftApp, ui: &mut egui::Ui, input: &Input<'_>, pass: &super::view360_select::Pass<'_>, frame: &Frame) -> SphereView {
+    let ctx = ui.ctx().clone();
+    let Input { response, painter, canvas, idx, gesture, held, painting } = *input;
+    let (rect, ppp) = (frame.rect, pass.ppp);
+    if held {
+        super::view360_xform::transform(app, &ctx, response, painter, pass, idx);
+    } else if painting && gesture == Gesture::Move {
+        super::view360_xform::move_tool(app, &ctx, response, painter, idx, pass);
+    } else if painting && gesture == Gesture::Select {
+        super::view360_select::tool(app, &ctx, response, painter, canvas, pass);
+    } else if painting && gesture == Gesture::Point {
+        point(app, &ctx, response, pass);
+    } else if painting && gesture == Gesture::Draw {
+        // A sizing pass lays the canvas out without input: the Type tool's field shows in the real one alone.
+        if !ui.is_sizing_pass() {
+            super::view360_draw::tool(app, ui, response, painter, canvas, pass);
+        }
+    } else if painting && gesture == Gesture::Path {
+        super::view360_path::tool(app, &ctx, response, canvas, pass);
+    } else if painting {
+        return paint(app, &ctx, response, painter, frame);
+    } else if response.hovered() {
+        ctx.set_cursor_icon(match gesture {
+            Gesture::Zoom if ctx.input(|i| i.modifiers.alt) => egui::CursorIcon::ZoomOut,
+            Gesture::Zoom => egui::CursorIcon::ZoomIn,
+            Gesture::Unsupported if !response.dragged_by(PointerButton::Middle) => egui::CursorIcon::NotAllowed,
+            _ if response.dragged() => egui::CursorIcon::Grabbing,
+            _ => egui::CursorIcon::Grab,
+        });
+    }
+    frame.look
 }
 
 /// What a 360° View pass shows: its rect, camera and projection, and its document.
@@ -672,6 +919,7 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
     let pressure = f64::from(app.stylus.pressure());
     let tool = app.ui.tool;
     let sources = matches!(tool, Tool::CloneStamp | Tool::Healing);
+    let gradient = tool == Tool::Gradient;
     let colors = colors(ctx);
     // A stroke already being drawn keeps the gesture to its release, whatever Alt does meanwhile.
     let live = app.view360_stroke.as_ref().is_some_and(|s| s.doc == doc && s.owner == owner);
@@ -755,6 +1003,16 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
                     "projection": projection,
                 }),
             ),
+            Tool::Gradient => {
+                let o = &app.ui.tool_options;
+                let fill = json!({"style": o.gradient_style, "reverse": o.gradient_reverse, "dither": o.gradient_dither, "opacity": o.fill_opacity,
+                    "mode": o.gradient_blend_mode.label(), "target": target});
+                ("paint.projectedTool", json!({"command": "paint.gradient", "params": fill, "projection": projection}))
+            }
+            t if projects(t) => {
+                let (command, params) = projected(app, t, &[[at[0], at[1], pressure]])?;
+                ("paint.projectedTool", json!({"command": command, "params": params, "projection": projection}))
+            }
             // Size and colour are taken at the press, so a tool or colour change under the drag can't make the commit
             // differ from the preview.
             _ => (
@@ -783,8 +1041,8 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
         }
         let preview = match command {
             "paint.projectedTool" => ProjectedTool::new(&app.session, &params).map(|t| Preview::Tool(Box::new(t))),
-            "paint.projectedClone" => photocraft_engine::retouch_cmds::projected_clone_preview(&app.session, &params).map(Preview::Stroke),
-            _ => ProjectedPreview::brush(&app.session, &params).map(Preview::Stroke),
+            "paint.projectedClone" => photocraft_engine::retouch_cmds::projected_clone_preview(&app.session, &params).map(|p| Preview::Stroke(Box::new(p))),
+            _ => ProjectedPreview::brush(&app.session, &params).map(|p| Preview::Stroke(Box::new(p))),
         };
         match preview {
             Ok(preview) => Some(Stroke360 {
@@ -795,6 +1053,7 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
                 rotation,
                 points: vec![[at[0], at[1], pressure]],
                 preview,
+                gpu: None,
                 texture: None,
                 shown: None,
                 rendered: 0,
@@ -817,7 +1076,15 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
         && let Some(stroke) = app.view360_stroke.as_mut().filter(|s| s.doc == doc && s.owner == owner)
     {
         let [x, y] = to_view(p);
-        if stroke.points.last().is_none_or(|q| (q[0] - x).abs() + (q[1] - y).abs() > 0.25) {
+        if gradient {
+            // The Gradient runs from the press to the pointer.
+            if stroke.points.get(1).is_none_or(|q| q[0] != x || q[1] != y) {
+                stroke.points.truncate(1);
+                stroke.points.push([x, y, 1.0]);
+                stroke.rendered = 0;
+                stroke.gpu = gradient_look(&app.session, &stroke.params, vp, stroke.points[0], [x, y]);
+            }
+        } else if stroke.points.last().is_none_or(|q| (q[0] - x).abs() + (q[1] - y).abs() > 0.25) {
             stroke.points.push([x, y, pressure]);
         }
     }
@@ -832,8 +1099,12 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
         }
     }
     let finished = if response.drag_stopped_by(PointerButton::Primary) {
-        app.view360_stroke.take().filter(|s| s.doc == doc && s.owner == owner)
-    } else if response.clicked() && app.view360_stroke.is_none() {
+        // A Gradient too short to have a direction paints nothing.
+        app.view360_stroke
+            .take()
+            .filter(|s| s.doc == doc && s.owner == owner)
+            .filter(|s| !gradient || s.points.first().zip(s.points.get(1)).is_some_and(|(a, b)| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() >= 2.0))
+    } else if response.clicked() && !gradient && app.view360_stroke.is_none() {
         // A click is one dab. (Space on the focused canvas also reads as a click, which must not add a dab to a stroke under way.)
         response.interact_pointer_pos().and_then(|p| start(app, to_view(p)))
     } else {
@@ -841,6 +1112,11 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
     };
     if let Some(stroke) = app.view360_stroke.as_mut().filter(|s| s.doc == doc && s.owner == owner) {
         stroke.draw(ctx, painter, rect, ppp);
+        if let (true, Some(a), Some(b)) = (gradient, stroke.points.first(), stroke.points.get(1)) {
+            let at = |q: &[f64; 3]| rect.min + vec2(q[0] as f32, q[1] as f32) / ppp;
+            painter.line_segment([at(a), at(b)], Stroke::new(3.0, colors.halo));
+            painter.line_segment([at(a), at(b)], Stroke::new(1.0, colors.line));
+        }
     }
     if let Some(mut stroke) = finished {
         // The stroke stays on screen in the pass it is committed in.
@@ -880,7 +1156,11 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
             }
         }
     }
-    if let Some(h) = response.hover_pos().filter(|_| response.hovered()) {
+    if gradient {
+        if response.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+    } else if let Some(h) = response.hover_pos().filter(|_| response.hovered()) {
         let r = (app.session.tools.brush.size / ppp / 2.0).max(1.0);
         painter.circle_stroke(h, r + 1.0, Stroke::new(1.0, colors.halo));
         painter.circle_stroke(h, r, Stroke::new(1.0, colors.line));
@@ -954,6 +1234,97 @@ fn quaternion(m: &Rot) -> [f32; 4] {
     q.map(|v| v as f32)
 }
 
+/// The latlong pixel under view point `p` of `pass`, for a document `size` pixels.
+fn latlong(pass: &super::view360_select::Pass<'_>, p: Pos2, size: [f64; 2]) -> [f64; 2] {
+    let [x, y] = pass.to_view(p);
+    let [u, v] = pass.vp.view_to_equirect(x, y, size[0], size[1]);
+    [u.rem_euclid(size[0]), v.clamp(0.0, (size[1] - 1e-6).max(0.0))]
+}
+
+/// A click with a [`points`] tool: its flat command at the latlong pixel under the pointer. The Eyedropper also
+/// samples as it drags, and Alt (Option) picks the background colour.
+fn point(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response, pass: &super::view360_select::Pass<'_>) {
+    let tool = app.ui.tool;
+    let Some(size) = app.session.active().map(|st| [f64::from(st.doc.size.width), f64::from(st.doc.size.height)]) else { return };
+    if response.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+    if tool == Tool::Eyedropper {
+        if (response.clicked_by(PointerButton::Primary) || response.dragged_by(PointerButton::Primary))
+            && let Some(p) = response.interact_pointer_pos()
+            && let Some(c) = crate::canvas::sampling::eyedropper_color(app, latlong(pass, p, size))
+        {
+            let key = if ctx.input(|i| i.modifiers.alt) { "background" } else { "foreground" };
+            let _ = app.run("tools.setColors", json!({ key: [c[0], c[1], c[2], 1.0] }));
+        }
+        return;
+    }
+    let Some(p) = response.interact_pointer_pos().filter(|_| response.clicked_by(PointerButton::Primary)) else { return };
+    let at = latlong(pass, p, size);
+    let result = match tool {
+        Tool::ColorSampler => app.run("view.colorSamplers.add", json!({"x": at[0], "y": at[1]})).map(|_| ()),
+        Tool::Count => {
+            let r = app.run("count.add", json!({"x": at[0], "y": at[1]}));
+            // A marker that stays hidden looks like the click did nothing, as on the flat canvas.
+            app.ui.view.show.count |= r.is_ok();
+            r.map(|_| ())
+        }
+        Tool::Note => crate::analysis::create_note(app, at[0], at[1]).map(|_| ()),
+        Tool::RedEye => {
+            crate::canvas::tools::retouch::red_eye_click(app, at);
+            Ok(())
+        }
+        // The bucket floods the latlong across the ±180° seam.
+        Tool::PaintBucket => {
+            let [x, y] = pass.to_view(p);
+            let params = crate::canvas::paint_tool::bucket_params(app);
+            app.run("paint.projectedTool", json!({"command": "paint.bucket", "params": params, "points": [[x, y, 1.0]], "projection": pass.projection()}))
+                .map(|_| ())
+        }
+        _ => {
+            crate::canvas::paint_tool::click_tool(app, tool, at);
+            Ok(())
+        }
+    };
+    if let Err(e) = result {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+}
+
+/// The active document's colour samplers, count markers and notes where they are on the sphere, as small marks.
+fn marks(app: &PhotocraftApp, painter: &egui::Painter, rect: Rect, ppp: f32, vp: &ViewProjection, idx: usize, colors: &Colors) {
+    let Some(st) = app.session.documents().get(idx) else { return };
+    let (iw, ih) = (f64::from(st.doc.size.width), f64::from(st.doc.size.height));
+    let at = |q: [f64; 2]| -> Option<Pos2> {
+        let [x, y] = vp.equirect_to_view(q[0], q[1], iw, ih)?;
+        Some(rect.min + vec2(x as f32, y as f32) / ppp).filter(|p| rect.contains(*p))
+    };
+    for q in &st.color_samplers {
+        if let Some(p) = at(*q) {
+            crosshair(painter, p, colors);
+            painter.circle_stroke(p, 4.0, Stroke::new(1.0, colors.line));
+        }
+    }
+    if app.ui.view.show.count {
+        for q in st.doc.measurement.count_groups.iter().flat_map(|g| &g.points) {
+            if let Some(p) = at(*q) {
+                painter.circle_filled(p, 4.0, colors.halo);
+                painter.circle_filled(p, 2.5, colors.line);
+            }
+        }
+    }
+    if app.ui.view.show.notes {
+        for n in &st.doc.notes {
+            if let Some(p) = at(n.position) {
+                let r = Rect::from_min_size(p, vec2(10.0, 10.0));
+                painter.rect_filled(r, 1.0, colors.halo);
+                painter.rect_stroke(r, 1.0, Stroke::new(1.0, colors.line), egui::StrokeKind::Inside);
+            }
+        }
+    }
+}
+
 /// A small cross at `p`, over a halo so it reads on any image.
 fn crosshair(painter: &egui::Painter, p: Pos2, colors: &Colors) {
     for (width, color) in [(3.0, colors.halo), (1.0, colors.line)] {
@@ -996,11 +1367,29 @@ pub(crate) fn outline(look: &SphereView, view: [f64; 2], size: [f64; 2], rect: R
 /// camera under it. A click or drag on the image looks at that spot; the wheel there changes the field of view.
 pub(crate) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize) {
     let ctx = ui.ctx().clone();
+    take_navigator_move(app, &ctx);
     let Some(size) = app.session.documents().get(idx).map(|st| st.doc.size) else { return };
     let Some(mut look) = app.ui.views.get(idx).and_then(|v| v.projection) else { return };
     let (iw, ih) = (f64::from(size.width.max(1)), f64::from(size.height.max(1)));
+    // The preview box fills the panel above the rows under it, as the flat Navigator's does, with the image fitted in
+    // its well. The rows' height is last pass's, as the box is laid out before them.
+    let rows_id = egui::Id::unique("pc-view360-navigator-rows");
+    let rows = ctx.data(|d| d.get_temp::<f32>(rows_id)).unwrap_or(0.0);
+    let (sunken, edge, inset) = StyleCx::with_root(&ctx, |cx| {
+        let c = &cx.tokens.color;
+        (cx.color(c.surface.sunken).egui(), cx.color(c.line.control_edge).egui(), cx.tokens.space.gap.inline)
+    });
     let width = ui.available_width().max(1.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, (width as f64 * ih / iw) as f32), Sense::click_and_drag());
+    let fitted = ((width - 2.0 * inset).max(1.0) as f64 * ih / iw) as f32 + 2.0 * inset;
+    let room = ui.available_height() - rows - ui.spacing().item_spacing.y;
+    let (frame, response) = ui.allocate_exact_size(vec2(width, if room.is_finite() { room.max(fitted) } else { fitted }), Sense::click_and_drag());
+    ui.painter().rect(frame, 0.0, sunken, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    let rect = {
+        let room = frame.shrink(inset).size().max(vec2(1.0, 1.0));
+        let scale = (room.x / iw as f32).min(room.y / ih as f32);
+        Rect::from_center_size(frame.center(), vec2(iw as f32 * scale, ih as f32 * scale))
+    };
+    let rows_top = frame.bottom();
     let colors = colors(&ctx);
     if let Some(params) = crate::canvas::navigator_gpu_view(app, idx, rect, &ctx) {
         crate::gpu_canvas::GpuCanvas::paint(ui.painter(), rect, params);
@@ -1023,10 +1412,9 @@ pub(crate) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize) 
     }
     // The size the document's 360° View draws at, or the canvas area before it has drawn.
     let doc_id = app.session.documents().get(idx).map(|st| st.doc.id);
-    let view = doc_id.and_then(|d| ctx.data(|m| m.get_temp::<[f64; 2]>(pane_id(d)))).unwrap_or_else(|| {
-        let (canvas, ppp) = (app.last_canvas_rect, app.canvas_ppp());
-        [f64::from(canvas.width() * ppp), f64::from(canvas.height() * ppp)]
-    });
+    let (canvas, ppp) = (app.last_canvas_rect, app.canvas_ppp());
+    let view =
+        doc_id.and_then(|d| ctx.data(|m| m.get_temp::<[f64; 2]>(pane_id(d)))).unwrap_or([f64::from(canvas.width() * ppp), f64::from(canvas.height() * ppp)]);
     let painter = ui.painter_at(rect);
     for line in outline(&look, view, [iw, ih], rect) {
         painter.add(egui::Shape::line(line.clone(), Stroke::new(3.0, colors.halo)));
@@ -1038,29 +1426,115 @@ pub(crate) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize) 
     // The camera typed or slid, through the view's own command. Only a value the user edited this pass is taken:
     // the fields round what they show (yaw to a whole degree), so taking every pass's value would snap the camera
     // to the rounding while it is dragged, and jitter.
-    let mut fov = f64::from(look.fov);
-    if !Slider::new(Bind::bound(&mut fov), MIN_FOV..=MAX_FOV).step(0.5).label(tl!("Field of view")).show(ui).events.is_empty() {
-        look.fov = fov as f32;
+    // The flat Navigator's zoom row, as its percent field, Zoom Out, slider and Zoom In, reading the zoom at the centre
+    // of the view, so the panel keeps its layout and its percent across the switch. The slider spans the zooms the field
+    // of view allows, and the buttons step it as Zoom In and Zoom Out do.
+    let h = view[1];
+    let ppp = f64::from(ppp.max(f32::MIN_POSITIVE));
+    let document = craft::behavior::kurbo::Size::new(iw, ih);
+    let mut zoom = look.zoom(iw, h);
+    let (low, high) = (SphereView { fov: MAX_FOV as f32, ..look }.zoom(iw, h), SphereView { fov: MIN_FOV as f32, ..look }.zoom(iw, h));
+    let flat = super::document_display::active_view(app)
+        .map(|mut v| {
+            v.zoom = zoom / ppp;
+            v
+        })
+        .unwrap_or_else(|| craft::behavior::CanvasView::new(canvas, craft::behavior::kurbo::Point::new(iw / 2.0, ih / 2.0), zoom / ppp));
+    let button = shows_button(app, idx);
+    let percent = craft::ui::runtime::env::Env::of(ui).units().zoom_percent(zoom * 100.0);
+    let row = craft::ui::layout_components::Row::new().show(ui, |ui, _| {
+        let field = ZoomField::new(tl!("Zoom"), Some(flat), document).stepper(true).show(ui);
+        let typed = field.view.value().map(|v| v.zoom * ppp);
+        let out = IconButton::new(IconId::new("minus")).label(tl!("Zoom Out")).enabled(look.fov < MAX_FOV as f32).show(ui).clicked();
+        let slid =
+            !Slider::new(Bind::bound(&mut zoom), low..=high).scale(SliderScale::Log).label(tl!("Zoom")).value_text(percent.clone()).show(ui).events.is_empty();
+        let into = IconButton::new(IconId::new("plus")).label(tl!("Zoom In")).enabled(look.fov > MIN_FOV as f32).show(ui).clicked();
+        if button {
+            navigator_button(ui, true);
+        }
+        (typed.or(slid.then_some(zoom)), out, into, field.invalid_zoom)
+    });
+    if let Some((typed, out, into, invalid)) = row.inner {
+        if let Some(z) = typed.filter(|z| z.is_finite()) {
+            look.fov = SphereView::fov_at_zoom(z, iw, h);
+        }
+        if out {
+            look.scale_fov(1.25);
+        }
+        if into {
+            look.scale_fov(1.0 / 1.25);
+        }
+        crate::panels::chrome_ui::zoom_alert(app, invalid);
     }
-    let fields: [(&str, f32, std::ops::RangeInclusive<f64>); 3] =
-        [(tl!("Yaw"), look.yaw, -180.0..=180.0), (tl!("Pitch"), look.pitch, -MAX_PITCH..=MAX_PITCH), (tl!("Field of view"), look.fov, MIN_FOV..=MAX_FOV)];
+    // Yaw and Pitch share a line, Field of view has its own.
     let mut typed = [None; 3];
-    for (slot, (name, value, range)) in typed.iter_mut().zip(fields) {
-        ui.horizontal(|ui| {
-            Text::new(name).show(ui);
-            let mut field = Some(f64::from(value));
-            let out = NumberField::new(name, Bind::bound(&mut field)).range(range).show(ui);
-            if !out.edit.events.is_empty() {
-                *slot = field.filter(|v| v.is_finite()).map(|v| v as f32);
-            }
-        });
-    }
+    let fields: [CameraField; 3] =
+        [(tl!("Yaw"), look.yaw, -180.0..=180.0), (tl!("Pitch"), look.pitch, -MAX_PITCH..=MAX_PITCH), (tl!("Field of view"), look.fov, MIN_FOV..=MAX_FOV)];
+    let [yaw_field, pitch_field, fov_field] = fields;
+    let [yaw_slot, pitch_slot, fov_slot] = &mut typed;
+    ui.horizontal(|ui| {
+        camera_field(ui, yaw_slot, yaw_field);
+        camera_field(ui, pitch_slot, pitch_field);
+    });
+    ui.horizontal(|ui| camera_field(ui, fov_slot, fov_field));
     let [yaw, pitch, fov] = typed;
+    let rows_now = ui.min_rect().bottom() - rows_top;
+    if rows_now.is_finite() && (rows_now - rows).abs() > 0.5 {
+        ctx.data_mut(|d| d.insert_temp(rows_id, rows_now));
+        ctx.request_discard("the 360° View Navigator's rows changed height");
+    }
     look.yaw = yaw.unwrap_or(look.yaw);
     look.pitch = pitch.unwrap_or(look.pitch);
     look.fov = fov.unwrap_or(look.fov);
     if Some(look) != app.ui.views.get(idx).and_then(|v| v.projection) {
-        let _ = command(app, &json!({"on": true, "yaw": look.yaw, "pitch": look.pitch, "fov": look.fov}));
+        note_navigator_move(&ctx, app.session.active_index(), look);
+    }
+}
+
+/// Where the Navigator keeps the camera it was moved to until the next frame.
+const NAVIGATOR_MOVE: &str = "pc-view360-navigator-move";
+
+/// Keeps the camera the Navigator was moved to for document `doc`, to land at the start of the next frame
+/// (`take_navigator_move`), and asks for that frame.
+pub(crate) fn note_navigator_move(ctx: &egui::Context, doc: Option<usize>, look: SphereView) {
+    let p = json!({"on": true, "yaw": look.yaw, "pitch": look.pitch, "fov": look.fov});
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(NAVIGATOR_MOVE), (frame, doc, p)));
+    ctx.request_repaint();
+}
+
+/// The camera the Navigator was moved to and has yet to land, for the document area's version: the canvas must run in
+/// the next frame to land it, and would otherwise replay its last one.
+pub(crate) fn navigator_move_key(ctx: &egui::Context) -> Option<(u64, String)> {
+    ctx.data(|d| d.get_temp::<(u64, Option<usize>, Value)>(egui::Id::unique(NAVIGATOR_MOVE))).map(|(frame, _, p)| (frame, p.to_string()))
+}
+
+/// Applies the camera the Navigator was moved to in an earlier frame, through the view's command. The canvas and the
+/// Navigator each call it first, so the move lands between frames: the canvas draws before the Navigator in some frames
+/// and after it in others, and a camera changed in the middle of a frame would reach the canvas a frame late only some
+/// of the time, which jitters.
+pub(crate) fn take_navigator_move(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let id = egui::Id::unique(NAVIGATOR_MOVE);
+    let Some((frame, doc, p)) = ctx.data(|d| d.get_temp::<(u64, Option<usize>, Value)>(id)) else { return };
+    if frame >= ctx.cumulative_frame_nr() {
+        return;
+    }
+    ctx.data_mut(|d| d.remove::<(u64, Option<usize>, Value)>(id));
+    if doc == app.session.active_index() {
+        let _ = command(app, &p);
+    }
+}
+
+/// One of the Navigator's camera fields: its name, the value it shows and its range.
+type CameraField = (&'static str, f32, std::ops::RangeInclusive<f64>);
+
+/// A camera field after its name; `slot` takes the value the user typed this pass.
+fn camera_field(ui: &mut egui::Ui, slot: &mut Option<f32>, (name, value, range): CameraField) {
+    Text::new(name).show(ui);
+    let mut field = Some(f64::from(value));
+    let out = NumberField::new(name, Bind::bound(&mut field)).range(range).show(ui);
+    if !out.edit.events.is_empty() {
+        *slot = field.filter(|v| v.is_finite()).map(|v| v as f32);
     }
 }
 

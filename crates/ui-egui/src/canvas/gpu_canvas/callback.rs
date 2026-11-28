@@ -1,6 +1,9 @@
 use super::resources::{CanvasStyle, Resources, ViewGpu, f32_bytes};
 use super::{CallbackResources, CallbackTrait, ScreenDescriptor, VIEW_FLOATS, VIEW_UNIFORM_SIZE, ViewParams, wgpu};
 
+/// The view uniforms before 360° View's Gradient: the flat canvas's and the sphere's camera and turn (`View` up to `t`).
+const BASE_FLOATS: usize = 36;
+
 // ---------------------------------------------------------------------------------------------
 // Per-frame callback
 
@@ -79,6 +82,23 @@ impl CanvasCallback {
     }
 
     fn uniforms(&self, screen: [u32; 2], ppp: f32, out_linear: bool, style: &CanvasStyle) -> [f32; VIEW_FLOATS] {
+        let mut out = [0.0; VIEW_FLOATS];
+        out[..BASE_FLOATS].copy_from_slice(&self.base_uniforms(screen, ppp, out_linear, style));
+        // 360° View: the Gradient being dragged (`fs_proj`'s `sphere_gradient`), when its numbers are sound.
+        if let Some(g) = self.params.sphere_gradient.filter(|g| g.axes.iter().chain(&g.colors).flatten().all(|v| v.is_finite())) {
+            for (i, a) in g.axes.iter().enumerate() {
+                out[36 + 4 * i..40 + 4 * i].copy_from_slice(a);
+            }
+            out[48] = 1.0;
+            out[49] = g.shape as f32;
+            for (i, c) in g.colors.iter().enumerate() {
+                out[52 + 4 * i..56 + 4 * i].copy_from_slice(c);
+            }
+        }
+        out
+    }
+
+    fn base_uniforms(&self, screen: [u32; 2], ppp: f32, out_linear: bool, style: &CanvasStyle) -> [f32; BASE_FLOATS] {
         let p = &self.params;
         let (origin, scale) = self.placement(ppp);
         // How far the exact place is from the snapped texels, at most half a pixel each way: the picture's outer edge

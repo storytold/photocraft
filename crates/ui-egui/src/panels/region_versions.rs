@@ -328,6 +328,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     // The open Brush Preset picker lists the presets and shows the brush.
     let picker = ui.brush_picker.map(|_| brush(app));
     let gpu = app.gpu.as_ref().map(|gpu| gpu.canvas_budget());
+    // A 360° View camera the Navigator moved, which the canvas lands in its next run.
+    let navigator_move = crate::canvas::view360::navigator_move_key(app.ctx());
     version(
         app,
         (
@@ -338,6 +340,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
             editing,
             previews,
             (app.hover_layer, app.dialog_open(), app.jobs.focus, opening, crate::jobs_ui::batch_preview_key(app), display, gpu, app.redraw_landed),
+            navigator_move,
         ),
     )
 }

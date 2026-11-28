@@ -242,6 +242,13 @@ fn with_tool_radius(app: &PhotocraftApp, kind: ShapeKind, mut p: Value) -> Value
     p
 }
 
+/// `shape.create` params for `tool`'s `geometry` with the options bar's fill and stroke: the shape tools in View ›
+/// 360° View, which make their shapes in view pixels.
+pub(crate) fn tool_create_params(app: &PhotocraftApp, tool: Tool, geometry: &ShapeGeometry) -> Result<Value, String> {
+    let kind = kind_of(tool);
+    create_params(app, geometry, kind).map(|p| with_tool_radius(app, kind, p))
+}
+
 /// `shape.create` params with the options bar's fill and stroke.
 fn create_params(app: &PhotocraftApp, geometry: &ShapeGeometry, kind: ShapeKind) -> Result<Value, String> {
     let mut p = geometry_params(app, geometry, kind)?;
