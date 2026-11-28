@@ -80,3 +80,27 @@ fn a_greyed_brightness_contrast_run_shows_only_the_translated_alert() {
     assert!(result.unwrap_err().ends_with(alert), "the engine keeps the English alert");
     assert_eq!(app.ui.status, "Commande indisponible");
 }
+
+/// A failed action step on a greyed command shows the translated reason without the engine's "command `id` is not
+/// available right now: " wrapper (the step line already names the command), while the outer text of a nested
+/// action failure stays.
+#[test]
+fn a_failed_step_on_a_greyed_command_drops_the_engine_wrapper() {
+    let mut app = background_app();
+    let alert = photocraft_engine::adjust_cmds::BRIGHTNESS_CONTRAST_UNAVAILABLE;
+    let catalog: &'static str = format!("\t{alert}\tCommande indisponible\n{CATALOG}").leak();
+    let french = crate::i18n::fixture_lang("fr", catalog);
+    let cases =
+        [("image.adjustments.brightnessContrast", alert, "Commande indisponible"), (GLOBAL_LIGHT, ENGLISH, "le document n'a que le calque d'arrière-plan")];
+    for (id, reason, shown) in cases {
+        let error = format!("command `{id}` is not available right now: {reason}");
+        let failed = json!({"failed": {"step": 0, "id": id, "error": error}});
+        crate::i18n::with_language(french, || crate::actions::report_play(&mut app, &failed));
+        assert_eq!(app.ui.status, format!("Step 1 ({id}) failed: {shown}"));
+        assert!(!app.ui.status.contains("command `"), "{}", app.ui.status);
+        let nested = json!({"failed": {"step": 0, "id": "actions.play", "error": format!("action `Inner` step 2 failed: {error}")}});
+        crate::i18n::with_language(french, || crate::actions::report_play(&mut app, &nested));
+        assert!(app.ui.status.ends_with(&format!("action `Inner` step 2 failed: {shown}")), "{}", app.ui.status);
+        assert!(!app.ui.status.contains("is not available right now"), "{}", app.ui.status);
+    }
+}
