@@ -60,16 +60,16 @@ pub(crate) const MAX_COORD: f64 = 1_000_000.0;
 
 /// Parse `points`: arrays `[x, y, pressure?, tiltX?, tiltY?, rotation?, timeMs?, wheel?, pressurePresent?]` or
 /// objects `{"x":…, "y":…, "pressure":…, "tiltX":…, …, "time":…}`.
-/// The optional presence marker is 0 for absent pressure or 1 for supplied pressure.
+/// The optional presence marker is 0/1 in arrays or `pressurePresent: false/true` in objects.
 pub fn parse_points(p: &Value, cmd: &str) -> Result<Vec<StrokePoint>> {
     let arr = p.get("points").and_then(Value::as_array).ok_or_else(|| bad(cmd, "missing `points`"))?;
-    // An explicit invalid pressure must not silently become a mouse sample or be discarded.
+    // Invalid pressure or provenance must not silently become a mouse sample or be discarded.
     if arr.iter().any(|v| match v {
         Value::Array(a) => a.get(2).is_some_and(|v| v.as_f64().is_none()) || a.get(8).is_some_and(|v| !matches!(v.as_f64(), Some(0.0 | 1.0))),
-        Value::Object(o) => o.get("pressure").is_some_and(|v| v.as_f64().is_none()),
+        Value::Object(o) => o.get("pressure").is_some_and(|v| v.as_f64().is_none()) || o.get("pressurePresent").is_some_and(|v| v.as_bool().is_none()),
         _ => false,
     }) {
-        return Err(bad(cmd, "point pressure must be numeric and its presence marker must be 0 or 1"));
+        return Err(bad(cmd, "point pressure must be numeric and its presence marker must be 0 or 1 in arrays or boolean in objects"));
     }
     let pts: Vec<StrokePoint> = arr
         .iter()

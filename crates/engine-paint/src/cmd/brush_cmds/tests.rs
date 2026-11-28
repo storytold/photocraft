@@ -1731,3 +1731,27 @@ fn explicit_null_pressure_is_rejected_even_beside_valid_command_points() {
         assert_eq!(rgba(&s, 10, 20)[3], 0.0, "an invalid pressure must not partially paint");
     }
 }
+
+#[test]
+fn invalid_object_pressure_presence_rejects_the_whole_stroke_without_document_changes() {
+    for cmd in ["paint.stroke", "paint.pencil", "paint.mixerBrush"] {
+        let mut s = session(80, 40);
+        s.execute("paint.stroke", json!({"points": [[5, 5], [70, 5]], "size": 4, "color": "#0000ff"})).unwrap();
+        assert!(rgba(&s, 20, 5)[3] > 0.0, "the document already contains paint");
+        let st = s.active().unwrap();
+        let (doc, revision, history, layer) = (st.doc.clone(), st.revision, st.history.past_len(), st.active_layer);
+        let journal = s.journal.len();
+        for marker in [json!("false"), json!(0), json!(null), json!([]), json!({})] {
+            let points = json!([
+                {"x": 10, "y": 20, "pressure": 0.5, "pressurePresent": true},
+                {"x": 40, "y": 20, "pressure": 0.5, "pressurePresent": marker},
+                {"x": 70, "y": 20, "pressurePresent": false}
+            ]);
+            assert!(s.execute(cmd, json!({"points": points, "size": 8})).is_err(), "{cmd}: {marker}");
+            let st = s.active().unwrap();
+            assert!(std::sync::Arc::ptr_eq(&doc, &st.doc), "{cmd}: no part of the document may change");
+            assert_eq!((st.revision, st.history.past_len(), st.active_layer), (revision, history, layer));
+            assert_eq!(s.journal.len(), journal, "rejected metadata must not enter replay");
+        }
+    }
+}
