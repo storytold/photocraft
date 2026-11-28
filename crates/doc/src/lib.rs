@@ -1378,12 +1378,14 @@ impl Document {
     }
 
     /// The "Layer N" a new plain layer is suggested: N is one above the highest number among the
-    /// names that are exactly "Layer <number>", or 1 when no layer has such a name (#17365). Only
-    /// Layer > New > Layer and its dialog use this; other callers keep [`Self::next_layer_name`].
-    /// Names are gathered as `next_layer_name` gathers them (every layer, compared exactly), and a
-    /// number too large to hold is not counted, like a name that is not "Layer <number>".
+    /// top-level names that are exactly "Layer <number>", or 1 when no top-level layer has such a
+    /// name (#17365). Only Layer > New > Layer and its dialog use this; other callers keep
+    /// [`Self::next_layer_name`]. Top-level names only, compared exactly, the reading the Layer
+    /// from Background rule chose for its search (#14821): whether numbered layers inside groups
+    /// count is not measured in #17366, so nested names stay out of it. A number too large to hold
+    /// is not counted, like a name that is not "Layer <number>".
     pub fn next_layer_suggestion(&self) -> String {
-        let highest = self.walk().into_iter().filter_map(|(_, _, l)| l.name.strip_prefix("Layer ")).filter_map(|digits| digits.parse::<u64>().ok()).max();
+        let highest = self.layers.iter().filter_map(|l| l.name.strip_prefix("Layer ")).filter_map(|digits| digits.parse::<u64>().ok()).max();
         format!("Layer {}", highest.unwrap_or(0).saturating_add(1))
     }
 
