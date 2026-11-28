@@ -70,6 +70,18 @@ impl fmt::Display for Fault {
     }
 }
 
+/// The text of a caught panic's payload (`panic!` with a message gives a `String` or a `&str`).
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string())).unwrap_or_else(|| "(no message)".into())
+}
+
+/// Whether a panic message is wgpu's about a lost device ("Parent device is lost", "Device is
+/// lost"), the one failure the loss path is for.
+fn names_a_lost_device(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    m.contains("device is lost") || m.contains("device lost") || m.contains("device was lost")
+}
+
 /// The message an out-of-memory [`Fault::Error`] carries (wgpu's `Error::OutOfMemory`).
 pub const OUT_OF_MEMORY: &str = "Out of Memory";
 
@@ -215,17 +227,28 @@ impl DeviceHealth {
 
     /// Run GPU work (queue writes, submissions) unless the device is already unusable. wgpu
     /// panics inside `Queue::write_*` when the device was lost but its lost callback hasn't run
-    /// yet (a DirectX 12 device removed between polls, #13529): the panic is caught here and
-    /// recorded as a device loss, so the loss path runs instead of the app closing. `None` when
-    /// the work was skipped or panicked; the device must not be used again after that.
+    /// yet (a DirectX 12 device removed between polls, #13529): a panic whose message says the
+    /// device is lost is caught here and recorded as a device loss, so the loss path (recovery
+    /// save, then close) runs instead of the app closing. Any other panic in `work` (the CPU
+    /// compositing or texture conversion some of it includes) is a bug, not a lost device: it is
+    /// logged and recorded as a [`Fault::Error`], so the GPU is no longer used and the canvas
+    /// falls back, but the window stays open and the app doesn't take the loss path. `None`
+    /// when the work was skipped or panicked; the device must not be used again after that.
     pub fn guard<R>(&self, work: impl FnOnce() -> R) -> Option<R> {
         if !self.is_ok() {
             return None;
         }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
             Ok(r) => Some(r),
-            Err(_) => {
-                self.lost_by_poll();
+            Err(payload) => {
+                let message = panic_message(payload.as_ref());
+                if names_a_lost_device(&message) {
+                    log::error!("GPU work panicked on a lost device: {message}");
+                    self.lost_by_poll();
+                } else {
+                    log::error!("GPU work panicked, not because the device was lost: {message}");
+                    self.mark(Fault::Error(format!("a panic in GPU work: {message}")));
+                }
                 None
             }
         }
@@ -393,6 +416,27 @@ fn first_line(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A panic in guarded work is a device loss only when it says so (wgpu's "Parent device is
+    /// lost"); a CPU failure in the same closure (an index out of range while converting
+    /// texels) is a recorded error that doesn't take the recovery-save-and-close path (#13817).
+    #[test]
+    fn guard_tells_a_lost_device_from_a_cpu_panic() {
+        let lost = DeviceHealth::new();
+        assert_eq!(lost.guard(|| -> u32 { std::panic::panic_any("Error in Queue::write_texture: Parent device is lost".to_string()) }), None);
+        assert!(lost.device_lost() && lost.fault().is_some_and(|f| f.is_lost()));
+
+        let cpu = DeviceHealth::new();
+        assert_eq!(cpu.guard(|| -> u32 { std::panic::panic_any("index out of bounds: the len is 4 but the index is 9".to_string()) }), None);
+        assert!(!cpu.device_lost(), "a CPU panic is not a lost device");
+        let fault = cpu.fault().expect("the GPU is not used again");
+        assert!(!fault.is_lost() && fault.detail().contains("index out of bounds"), "{fault}");
+        assert_eq!(cpu.guard(|| 1), None, "no GPU work after a fault");
+
+        let literal = DeviceHealth::new();
+        assert_eq!(literal.guard(|| -> u32 { panic!("Parent device is lost") }), None);
+        assert!(literal.device_lost(), "a &str payload is read too");
+    }
 
     #[test]
     fn first_fault_wins_but_loss_upgrades_an_error() {

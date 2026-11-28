@@ -1140,23 +1140,27 @@ mod sharp_gpu_tests;
 #[cfg(test)]
 mod tests;
 
-/// Test-only fault injection: makes the next rectangle upload panic the way wgpu does when the
-/// driver removed the device between two polls (#13529).
+/// Test-only fault injection: makes the next rectangle upload panic, by default the way wgpu does
+/// when the driver removed the device between two polls (#13529), or with a message of the test's own.
 #[cfg(test)]
 pub(crate) mod test_hooks {
-    use std::cell::Cell;
+    use std::cell::RefCell;
 
     thread_local! {
-        static PANIC_NEXT_UPLOAD: Cell<bool> = const { Cell::new(false) };
+        static PANIC_NEXT_UPLOAD: RefCell<Option<String>> = const { RefCell::new(None) };
     }
 
     pub(crate) fn arm_upload_panic() {
-        PANIC_NEXT_UPLOAD.with(|c| c.set(true));
+        arm_upload_panic_with("Error in Queue::write_texture: Parent device is lost");
+    }
+
+    pub(crate) fn arm_upload_panic_with(message: &str) {
+        PANIC_NEXT_UPLOAD.with(|c| *c.borrow_mut() = Some(message.to_string()));
     }
 
     pub(super) fn panic_like_a_removed_device() {
-        if PANIC_NEXT_UPLOAD.with(|c| c.replace(false)) {
-            std::panic::panic_any("Error in Queue::write_texture: Parent device is lost".to_string());
+        if let Some(message) = PANIC_NEXT_UPLOAD.with(|c| c.borrow_mut().take()) {
+            std::panic::panic_any(message);
         }
     }
 }
