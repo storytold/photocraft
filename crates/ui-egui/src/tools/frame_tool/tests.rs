@@ -270,3 +270,43 @@ fn overhanging_content_handles_start_transform_and_cancel() {
     }
     assert_eq!(app.session.active().unwrap().history.entries(), entries);
 }
+
+/// #13864 + #13883: draw through the real canvas, then hover the new frame's handle.
+#[test]
+fn drawn_filled_and_empty_frames_keep_their_target_and_current_main_hover_cursor() {
+    for filled in [true, false] {
+        let mut app = app();
+        let photo = filled.then(|| add_photo(&mut app, 200, 200));
+        let mut h = harness(app);
+        let (from, to) = (screen_at(&h, 20., 30.), screen_at(&h, 120., 110.));
+        press_drag(&mut h, from, to);
+        let frame = selected(h.state()).unwrap().id;
+        let expected_target = if filled { Target::Content } else { Target::Frame };
+        let expected_active = photo.unwrap_or(frame);
+        assert_eq!(h.state().ui.frame_tool.target, expected_target);
+        assert_eq!(h.state().session.active().unwrap().active_layer, Some(expected_active));
+        assert_eq!(h.state().session.active().unwrap().selected_layers(), vec![expected_active]);
+        let corner = screen_at(&h, 120., 110.);
+        h.event(egui::Event::PointerMoved(corner));
+        h.run_steps(3);
+        assert_eq!(h.state().ui.frame_tool.target, expected_target, "hover preserves the creation target");
+        assert_eq!(h.state().session.active().unwrap().active_layer, Some(expected_active));
+        assert_eq!(
+            h.output().platform_output.cursor_icon,
+            if filled { egui::CursorIcon::Default } else { egui::CursorIcon::ResizeNwSe },
+            "filled={filled}: the actual canvas output at the frame corner"
+        );
+        if filled {
+            assert_eq!(selected(h.state()).unwrap().children().unwrap()[0].id, photo.unwrap());
+        } else {
+            assert!(selected(h.state()).unwrap().children().unwrap().is_empty());
+            let count = h.state().session.active().unwrap().doc.layer_count();
+            let resized_corner = screen_at(&h, 145., 130.);
+            press_drag(&mut h, corner, resized_corner);
+            assert_eq!(selected(h.state()).unwrap().id, frame);
+            assert_eq!(h.state().session.active().unwrap().doc.layer_count(), count);
+            assert_eq!(selected(h.state()).unwrap().frame.as_ref().unwrap().transform.m, [125., 0., 0., 100., 20., 30.]);
+            assert_eq!(h.state().ui.frame_tool.target, Target::Frame, "the frame handles remain functional");
+        }
+    }
+}
