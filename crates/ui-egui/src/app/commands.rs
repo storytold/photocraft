@@ -224,7 +224,7 @@ impl PhotocraftApp {
                 if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
                     crate::dialogs::alerts::alert(self, e.clone());
                 }
-                self.ui.status = translated_refusal(e).map_or_else(|| e.clone(), |reason| tl!(reason).into());
+                self.ui.status = translated_refusal(e).unwrap_or_else(|| e.clone());
                 self.ui.status_error = true;
                 // The reference application refuses a locked type layer (#14499) and a missing
                 // replacement file (#14500) with an alert; the alert names no layer or file.
@@ -439,13 +439,19 @@ const ADDS_LAYER_MASK: [&str; 5] = [
 ];
 
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
-/// Contrast's hidden and empty layer alerts (#14359), alone or as a greyed command's reason. The
-/// command's own error keeps the English text for automation.
-fn translated_refusal(error: &str) -> Option<&'static str> {
+/// Contrast's hidden and empty layer alerts (#14359) and Global Light's Background-only reason (#14681),
+/// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
+/// step, a batch's first failure). What comes before the refusal is kept as it was; only the refusal
+/// is translated. The command's own error keeps the English text for automation. Every text is
+/// spelled out so `cargo xtask i18n-coverage` lists it.
+pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE};
-    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY]
-        .into_iter()
-        .find(|reason| error == *reason || error.strip_suffix(reason).is_some_and(|rest| rest.ends_with(": ")))
+    use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
+    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY].into_iter().find_map(|reason| {
+        let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
+        let text = if reason == GLOBAL_LIGHT_BACKGROUND_ONLY { tl!("the document has only the Background layer") } else { tl!(reason) };
+        Some(format!("{before}{text}"))
+    })
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

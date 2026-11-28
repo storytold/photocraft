@@ -718,12 +718,16 @@ fn blend_range(v: &Value) -> Option<BlendRange> {
     q.windows(2).all(|w| w[0] <= w[1]).then(|| BlendRange::from_bytes(q))
 }
 
+/// Why Global Light is greyed in a document whose only layer is the Background. Scripts and automation keep this text;
+/// the app shows it in the interface language.
+pub const GLOBAL_LIGHT_BACKGROUND_ONLY: &str = "the document has only the Background layer";
+
 /// Global Light is greyed in a document whose only layer is the Background (#14681): with any other
 /// layer it is available, even with the Background active and no effects.
 fn global_light_enabled(s: &Session) -> Enabled {
     has_doc(s)?;
     let background_only = s.active().is_some_and(|d| matches!(d.doc.layers.as_slice(), [only] if d.doc.is_background(only.id)));
-    if background_only { Err("the document has only the Background layer".into()) } else { Ok(()) }
+    if background_only { Err(GLOBAL_LIGHT_BACKGROUND_ONLY.into()) } else { Ok(()) }
 }
 
 fn global_light(s: &mut Session, p: &Value) -> Result<Value> {

@@ -8,7 +8,7 @@ use serde_json::json;
 const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
 
 fn background_only() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
     s
 }
@@ -57,7 +57,7 @@ fn any_other_layer_enables_global_light_even_with_the_background_active() {
     let mut s = background_only();
     s.execute("layer.new.layer", json!({})).unwrap();
     let bg = s.active().unwrap().doc.layers[0].id;
-    s.active_mut().unwrap().active_layer = Some(bg);
+    s.active_mut().unwrap().set_active_layer(Some(bg));
     assert!(s.active().unwrap().doc.is_background(bg));
     assert_runs(s, "the Background active, no effects");
 }
@@ -74,9 +74,18 @@ fn a_lone_non_background_layer_keeps_global_light() {
 
 #[test]
 fn no_document_is_unchanged() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     assert!(!s.is_enabled(GLOBAL_LIGHT));
     let why = super::global_light_enabled(&s).unwrap_err();
     assert_eq!(why, "no document open");
     assert!(s.execute(GLOBAL_LIGHT, json!({})).is_err());
+}
+
+/// The reason stays the one English text for scripts and automation; the app translates it by that text (§16).
+#[test]
+fn the_refusal_keeps_its_stable_english_reason() {
+    let mut s = background_only();
+    let why = s.execute(GLOBAL_LIGHT, json!({"angle": 10, "altitude": 50})).unwrap_err().to_string();
+    assert!(why.ends_with(crate::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY), "{why}");
+    assert_eq!(crate::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY, "the document has only the Background layer");
 }
