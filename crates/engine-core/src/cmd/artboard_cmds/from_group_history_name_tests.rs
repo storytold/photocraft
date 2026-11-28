@@ -2,11 +2,11 @@
 //! recorded action event keeps its own label.
 
 use super::*;
-use crate::actions_cmds::Action;
+use crate::actions_cmds::{Action, ActionStep};
 use photocraft_geom::Rect;
 
 fn session_with_group() -> (Session, LayerId) {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 100, "height": 80})).unwrap();
     s.edit("sq", |doc, active| {
         let fmt = doc.pixel_format();
@@ -59,7 +59,7 @@ fn one_undo_restores_the_group() {
 
 #[test]
 fn a_recorded_step_keeps_the_event_label() {
-    let action = Action::new("Board", vec![("layer.new.artboardFromGroup".into(), json!({}))]);
+    let action = Action::new("Board", vec![ActionStep::new("layer.new.artboardFromGroup", json!({}))]);
     let (bytes, _) = crate::atn_cmds::export("Set", &[&action], &[], false).unwrap();
     let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
     assert!(has(b"Artboard from Group"), "the action event label is unchanged");
