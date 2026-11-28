@@ -389,7 +389,7 @@ pub(crate) fn may_save(app: &PhotocraftApp, path: &str) -> Result<(), String> {
         // The engine's wording for a command refused while a job runs.
         return Err(format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", j.label));
     }
-    if app.jobs.saves.iter().any(|s| photocraft_engine::file_cmds::same_file(&s.path, path)) {
+    if app.jobs.saves.iter().any(|s| photocraft_engine::file_cmds::same_destination(&s.path, path)) {
         let name = crate::file_open::display_name(path);
         return Err(crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]));
     }

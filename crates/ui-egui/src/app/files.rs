@@ -304,8 +304,11 @@ impl PhotocraftApp {
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         let tiff_layers = choices.tiff.and_then(|t| t.layers);
-        if plain_save && tiff_layers.is_none() {
+        if plain_save && tiff_layers != Some(false) {
             let mut step = serde_json::json!({});
+            if let Some(layers) = tiff_layers {
+                step["tiffLayers"] = layers.into();
+            }
             choices.record(&mut step);
             self.write_save(path, tiff_layers, choices, ("file.save".into(), step))
         } else {
@@ -314,8 +317,7 @@ impl PhotocraftApp {
     }
 
     /// File › Save back to the document's own file, recorded as a `file.save` step with the
-    /// Targa, DDS or JPEG answer in `choices` (a replayed or scripted Save of a flat file brings
-    /// its own).
+    /// format answers in `choices` (a replayed or scripted Save brings its own).
     pub(crate) fn save_in_place(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
         if self.save_options_open() {
             return Err(SAVE_OPTIONS_OPEN.into());
@@ -323,8 +325,12 @@ impl PhotocraftApp {
         // JPEG Options are recorded only where they change something
         // ([`jpeg_options_ui::plain_save_step`]); the Targa and DDS answers as given.
         let mut step = jpeg_options_ui::plain_save_step(choices.jpeg);
+        let tiff_layers = choices.tiff.filter(|_| tiff_options_ui::is_tiff_path(&path)).and_then(|t| t.layers);
+        if let Some(layers) = tiff_layers {
+            step["tiffLayers"] = layers.into();
+        }
         FormatChoices { jpeg: None, ..choices }.record(&mut step);
-        self.write_save(path, None, choices, ("file.save".into(), step))
+        self.write_save(path, tiff_layers, choices, ("file.save".into(), step))
     }
 
     /// File › Save over the flat file the document came from, which still holds it
@@ -454,9 +460,16 @@ impl PhotocraftApp {
                         photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available)
                     })
             };
-            let path = st.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p) || flat_own(p)).ok_or(
-                "Save writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file (OpenRaster only when it holds everything), or to its own flat file while the document is a single plain layer and the file held only that image",
-            )?;
+            let layered_tiff = |p: &str| {
+                choices.tiff.is_some_and(|t| t.layers == Some(true)) && st.doc.file_encoding.source_images.is_none() && tiff_options_ui::is_tiff_path(p)
+            };
+            let path = st
+                .path
+                .clone()
+                .filter(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p) || flat_own(p) || layered_tiff(p))
+                .ok_or(
+                    "Save needs the document's own PSD, PSB, .pcraft, compatible OpenRaster or TIFF that retains layers, or its own flat file for a single plain layer",
+                )?;
             return self.save_in_place(path, choices);
         }
         if id == crate::export_dialog::COMMAND {

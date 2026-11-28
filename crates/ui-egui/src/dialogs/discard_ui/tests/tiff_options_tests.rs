@@ -232,6 +232,29 @@ fn recorded_scripted_plain_save_of_a_tiff_has_no_path() {
     assert_eq!(writes.borrow().as_slice(), &[("other.tif".to_string(), asked("lzw", Some(false), true, true))]);
 }
 
+#[test]
+fn recorded_own_tiff_save_keeps_layers_and_uses_the_playback_document() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let (mut h, writes) = tiff_app("white", "own.tif");
+    let ctx = h.ctx.clone();
+    let options = json!({"tiffCompression": "lzw", "tiffLayers": true});
+    let app = h.state_mut();
+    crate::menus::invoke(app, &ctx, "file.saveAs", json!({"path": "own.tif", "tiffLayers": true})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("actions.record", json!({})).unwrap();
+    crate::menus::invoke(app, &ctx, "file.save", options.clone()).unwrap();
+    h.run_steps(4);
+    let app = h.state_mut();
+    app.run("actions.stop", json!({})).unwrap();
+    assert_eq!(app.session.actions.list[0].steps, [("file.save".into(), options)]);
+
+    crate::menus::invoke(app, &ctx, "file.saveAs", json!({"path": "other.tif", "tiffLayers": true})).unwrap();
+    writes.borrow_mut().clear();
+    let played = app.run("actions.play", json!({"action": 0})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(writes.borrow().as_slice(), &[("other.tif".to_string(), asked("lzw", None, false, true))]);
+}
+
 /// OK writes the waiting document with its own save settings, even after another tab became
 /// active: its path is what linked smart objects resolve against.
 #[test]

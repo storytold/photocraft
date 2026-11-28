@@ -736,7 +736,10 @@ fn a_save_while_recording_is_refused_while_a_background_save_writes_the_same_fil
     h.state_mut().services.save_file = Some(gates.save(None));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("same.psd").to_string_lossy().into_owned();
-    let alias = format!("{}/./same.psd", dir.path().display());
+    let child = dir.path().join("child");
+    std::fs::create_dir(&child).unwrap();
+    let alias = child.join("../same.psd").to_string_lossy().into_owned();
+    assert!(!std::path::Path::new(&path).exists());
     h.state_mut().save_as(Some(path)).unwrap();
     h.state_mut().run("actions.record", json!({"name": "A"})).unwrap();
     h.state_mut().run("file.new", json!({"width": 64, "height": 64})).unwrap();
