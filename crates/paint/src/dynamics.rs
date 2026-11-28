@@ -675,9 +675,16 @@ impl DabBuilder {
                     .clamp(0.01, 1.0);
                 if sd.flip_x_jitter && r(stream::FLIP_X) < 0.5 {
                     fx = !fx;
+                    // Reflect the oriented tip, not just its local bitmap. Projection is unmeasured.
+                    if !sd.brush_projection {
+                        angle = -angle;
+                    }
                 }
                 if sd.flip_y_jitter && r(stream::FLIP_Y) < 0.5 {
                     fy = !fy;
+                    if !sd.brush_projection {
+                        angle = -angle;
+                    }
                 }
             }
             // Tilt Scale and Brush Projection (Shape Dynamics).
