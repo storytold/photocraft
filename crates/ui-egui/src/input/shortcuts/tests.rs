@@ -676,4 +676,11 @@ fn shift_f_cycles_the_screen_modes_backwards() {
     }
     press(&mut app, Key::F, Modifiers::NONE);
     assert_eq!(app.ui.view.screen_mode, "fullScreenWithMenuBar", "F still steps forwards");
+
+    app.ui.tool = crate::state::Tool::Move;
+    let layer = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    press(&mut app, Key::F, Modifiers::ALT | Modifiers::SHIFT);
+    assert_eq!(app.ui.view.screen_mode, "fullScreenWithMenuBar");
+    let doc = &app.session.active().unwrap().doc;
+    assert_eq!(doc.layer(photocraft_doc::LayerId(layer)).unwrap().blend, photocraft_color::BlendMode::SoftLight);
 }
