@@ -68,12 +68,15 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
-                // Which space the pins are in is the dialog's own business, not a row the user sets.
-                params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
                 params.push(crate::blur_pins::blur_row(kind, bounds, canvas, crate::blur_pins::smart_layer_active(app), start));
             }
         }
         _ => {}
+    }
+    // Which space a Blur Gallery filter's pins are in (Path Blur's included) is the dialog's own business, not a row
+    // the user sets.
+    if photocraft_engine::smart_cmds::is_blur_gallery(command) {
+        params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
     }
     installed_profiles(command, params);
 }

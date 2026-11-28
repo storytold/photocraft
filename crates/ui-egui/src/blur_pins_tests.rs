@@ -4,6 +4,8 @@ use craft::imaging::ui::{BlurKind, BlurPin, BlurPins, IrisShape, TiltBand};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
 use serde_json::json;
 
+use photocraft_engine::smart_cmds::{PIN_SPACE, PIN_SPACE_OBJECT};
+
 use crate::PhotocraftApp;
 use crate::blur_pins::{COMMAND, IRIS, SPIN, document_bounds, initial, kind_of, object_space, pins_of, seed_saved_space, write_pins};
 
@@ -109,7 +111,7 @@ fn a_saved_filter_opens_over_the_space_its_pins_were_saved_in() {
     assert!(!object_space(&legacy), "no recorded space is the canvas");
     assert_eq!(document_bounds(&mut app, object_space(&legacy)), Some([0.0, 0.0, 400.0, 300.0]));
     let mut saved = DialogFields::new();
-    seed_saved_space(&mut saved, COMMAND, &recorded(json!({"pinSpace": "object", "pins": []})));
+    seed_saved_space(&mut saved, COMMAND, &recorded(json!({PIN_SPACE: PIN_SPACE_OBJECT, "pins": []})));
     assert!(object_space(&saved));
     assert_eq!(document_bounds(&mut app, object_space(&saved)), Some([100.0, 50.0, 300.0, 150.0]));
     // A new dialog has no space yet and is for the object.
@@ -125,4 +127,57 @@ fn the_object_bounds_follow_the_object_after_an_edit() {
     let layer = app.session.active().unwrap().active_layer.unwrap().0;
     app.run("edit.transform", json!({"layer": layer, "matrix": [1, 0, 0, 1, 10, 5], "interpolation": "nearest"})).unwrap();
     assert_eq!(initial(&mut app, COMMAND).unwrap().1, [110.0, 55.0, 310.0, 155.0]);
+}
+
+/// Changes the smart object of the active layer, as an earlier version left its filter or its source.
+fn edit_smart<T>(app: &mut PhotocraftApp, change: impl FnOnce(&mut photocraft_doc::SmartObject) -> T) -> T {
+    app.session
+        .edit("test setup", |doc, active| match &mut doc.layer_mut(active.unwrap()).unwrap().content {
+            photocraft_doc::LayerContent::Smart(sm) => Ok(change(sm)),
+            _ => panic!("a smart object"),
+        })
+        .unwrap()
+}
+
+/// Editing a Blur Gallery filter saved before pins followed the object keeps it canvas-relative, Path Blur included
+/// (its generic dialog must not stamp the object space on it): the dialog opens with `pinSpace` canvas and no row for it.
+#[test]
+fn editing_an_old_blur_gallery_filter_keeps_it_canvas_relative() {
+    const PATH: &str = "filter.blurGallery.pathBlur";
+    for command in [PATH, COMMAND] {
+        let mut app = app_with(false);
+        make_object(&mut app);
+        app.run(command, json!({})).unwrap();
+        edit_smart(&mut app, |sm| sm.smart_filters[0].params.as_object_mut().unwrap().remove(PIN_SPACE));
+        let recorded = edit_smart(&mut app, |sm| sm.smart_filters[0].params.as_object().cloned().unwrap());
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let target = crate::smart_filter_dialog::target(&app, layer, 0).unwrap();
+        crate::filter_dialog::open_smart_edit(&mut app, command, &recorded, target).unwrap();
+        let dialog = app.framework.dialogs.get::<HostedParamDialog>().expect("the dialog is hosted");
+        assert!(!object_space(dialog.fields()), "{command}: an old record is canvas-relative");
+        assert!(dialog.fields().get(PIN_SPACE).is_some_and(|v| matches!(v, FieldValue::Text(t) if t == "canvas")), "{command}");
+    }
+}
+
+/// The bounds are not remembered when they could not be worked out: a linked source that is not there yet says nothing
+/// about the next pass, in which the file may be (no edit, so the document's revision is the same).
+#[test]
+fn bounds_that_could_not_be_worked_out_are_asked_again() {
+    let mut app = app_with(false);
+    make_object(&mut app);
+    let source = photocraft_doc::Document::with_background(
+        "source",
+        photocraft_geom::Size::new(40, 20),
+        photocraft_doc::ColorMode::Rgb,
+        photocraft_doc::SampleType::U8,
+        photocraft_color::Color::rgb(1.0, 0.0, 0.0),
+    );
+    let path = std::env::temp_dir().join(format!("pcraft-pins-{}-{}.pcraft", std::process::id(), source.id.0));
+    let _ = std::fs::remove_file(&path);
+    edit_smart(&mut app, |sm| sm.source = photocraft_doc::SmartSource::Linked { path: path.to_string_lossy().into_owned() });
+    assert_eq!(initial(&mut app, COMMAND).unwrap().1, [0.0, 0.0, 400.0, 300.0], "no file yet: the canvas");
+    std::fs::write(&path, photocraft_engine::smart_cmds::encode_source(&source).unwrap()).unwrap();
+    let found = initial(&mut app, COMMAND).unwrap().1;
+    let _ = std::fs::remove_file(&path);
+    assert_ne!(found, [0.0, 0.0, 400.0, 300.0], "the file is there now, with no edit in between: the object");
 }

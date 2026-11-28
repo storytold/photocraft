@@ -58,7 +58,7 @@ pub(crate) fn object_space(fields: &DialogFields) -> bool {
 /// Opening a saved smart filter's dialog on `recorded` params: the space its pins were saved in. A filter recorded
 /// without one keeps the canvas, as the engine renders it, and OK writes that choice down.
 pub(crate) fn seed_saved_space(fields: &mut DialogFields, command: &str, recorded: &serde_json::Map<String, Value>) {
-    if !handles(command) {
+    if !photocraft_engine::smart_cmds::is_blur_gallery(command) {
         return;
     }
     let space = recorded.get(PIN_SPACE).and_then(Value::as_str).unwrap_or("canvas");
@@ -79,8 +79,12 @@ fn object_bounds_cached(app: &PhotocraftApp) -> Option<[f64; 4]> {
     if let Some(hit) = LAST.with_borrow(|last| last.as_ref().filter(|(k, _)| *k == key).map(|(_, b)| *b)) {
         return hit;
     }
+    // Only an answer is kept: that the bounds could not be worked out (the source can't be read just now) depends on
+    // more than the revision, and is asked again.
     let b = photocraft_engine::smart_cmds::object_bounds(&st.doc, layer).map(|b| [f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)]);
-    LAST.with_borrow_mut(|last| *last = Some((key, b)));
+    if b.is_some() {
+        LAST.with_borrow_mut(|last| *last = Some((key, b)));
+    }
     b
 }
 

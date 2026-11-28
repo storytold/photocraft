@@ -1716,9 +1716,9 @@ fn a_new_blur_gallery_filter_records_the_space_of_its_pins() {
     s.execute("filter.blurGallery.fieldBlur", json!({"pinSpace": "canvas", "pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]})).unwrap();
     s.execute("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
     let filters = &active_smart(&s).smart_filters;
-    assert_eq!(filters[0].params["pinSpace"], json!("object"));
-    assert_eq!(filters[1].params["pinSpace"], json!("canvas"), "a choice made is kept");
-    assert!(filters[2].params.get("pinSpace").is_none(), "other filters record none");
+    assert_eq!(filters[0].params[PIN_SPACE], json!(PIN_SPACE_OBJECT));
+    assert_eq!(filters[1].params[PIN_SPACE], json!("canvas"), "a choice made is kept");
+    assert!(filters[2].params.get(PIN_SPACE).is_none(), "other filters record none");
 }
 
 /// A Blur Gallery filter saved before pins followed the object (no `pinSpace`) keeps its canvas fractions: the object
@@ -1745,16 +1745,64 @@ fn a_blur_gallery_filter_without_a_pin_space_keeps_canvas_fractions() {
     convert(&mut s);
     let tilt = json!({"centerX": 0.5, "centerY": 0.5, "blur": 10.0, "focus": 0.2, "transition": 0.3});
     s.execute("filter.blurGallery.tiltShift", tilt.clone()).unwrap();
-    assert_eq!(active_smart(&s).smart_filters[0].params["pinSpace"], json!("object"));
+    assert_eq!(active_smart(&s).smart_filters[0].params[PIN_SPACE], json!(PIN_SPACE_OBJECT));
     let sharp = |px: &[[f32; 4]], y: i32| (0..W - 1).map(|x| (px[(y * W + x) as usize][1] - px[(y * W + x + 1) as usize][1]).abs()).sum::<f32>();
     let object = flat(&s);
     // Rows 25 (the top of the object: the canvas centre is row 24), 36 (the object's centre) and 46 (its bottom).
     assert!(sharp(&object, 36) > sharp(&object, 25) * 2.0 && sharp(&object, 36) > sharp(&object, 46) * 2.0, "object fractions");
-    // The same params without the space, as an earlier version recorded them: canvas fractions.
-    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": tilt, "replace": true})).unwrap();
-    assert!(active_smart(&s).smart_filters[0].params.get("pinSpace").is_none());
+    // The same record without the space, as an earlier version saved it (the record never had one): canvas fractions.
+    s.edit("an earlier record", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        let LayerContent::Smart(sm) = &mut layer.content else { panic!("a smart object") };
+        sm.smart_filters[0].params.as_object_mut().unwrap().remove(PIN_SPACE);
+        Ok(())
+    })
+    .unwrap();
+    // Editing another setting merges into the record, which keeps having no space.
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"blur": 10.0}})).unwrap();
+    assert!(active_smart(&s).smart_filters[0].params.get(PIN_SPACE).is_none());
     let legacy = flat(&s);
     assert!(sharp(&legacy, 25) > sharp(&legacy, 36) && sharp(&legacy, 25) > sharp(&legacy, 46) * 2.0, "canvas fractions: {}", sharp(&legacy, 25));
+}
+
+/// Replacing a Blur Gallery filter's params without naming a space keeps the space it was recorded in, as an editor
+/// holding the settings may not know it; one that names a space sets it.
+#[test]
+fn replacing_a_blur_gallery_filters_params_keeps_its_pin_space() {
+    let mut s = session(8);
+    paint(&mut s);
+    convert(&mut s);
+    let pins = json!({"pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]});
+    s.execute("filter.blurGallery.fieldBlur", pins.clone()).unwrap();
+    s.execute("filter.blurGallery.fieldBlur", json!({"pinSpace": "canvas", "pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]})).unwrap();
+    for index in 0..2 {
+        s.execute("layer.smartFilter.setParams", json!({"index": index, "params": pins.clone(), "replace": true})).unwrap();
+    }
+    let filters = active_smart(&s).smart_filters;
+    assert_eq!(filters[0].params[PIN_SPACE], json!(PIN_SPACE_OBJECT), "an object-space filter stays so");
+    assert_eq!(filters[1].params[PIN_SPACE], json!("canvas"), "and a canvas-space one");
+    s.execute(
+        "layer.smartFilter.setParams",
+        json!({"index": 0, "params": {"pinSpace": "canvas", "pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]}, "replace": true}),
+    )
+    .unwrap();
+    assert_eq!(active_smart(&s).smart_filters[0].params[PIN_SPACE], json!("canvas"), "a space named is taken");
+}
+
+/// A filter applied to a Smart Object whose source can't be rendered works on the pixels it has, with the canvas (or
+/// the selection) as its bounds: its pins are recorded as fractions of that, not of the object.
+#[test]
+fn a_blur_gallery_filter_on_an_unrenderable_source_records_the_canvas() {
+    let mut s = session(8);
+    paint(&mut s);
+    let id = convert(&mut s);
+    s.edit("source gone", |doc, _| {
+        smart_mut(doc, LayerId(id))?.source = SmartSource::Linked { path: "/no/such/source.pcraft".into() };
+        Ok(())
+    })
+    .unwrap();
+    s.execute("filter.blurGallery.fieldBlur", json!({"pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]})).unwrap();
+    assert_eq!(active_smart(&s).smart_filters[0].params[PIN_SPACE], json!("canvas"));
 }
 
 /// A tilt-shift's centre is a fraction of the object: for an object in the lower part of a taller
