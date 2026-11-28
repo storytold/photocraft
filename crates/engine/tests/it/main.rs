@@ -47,6 +47,7 @@ mod canvas_artboard_crop;
 mod clipping_semantics;
 mod close_document;
 mod cmyk_flatten_profile;
+mod collapse_all_groups_history;
 mod command_lookup;
 mod content_aware_fill_atn;
 mod content_aware_fill_options;
