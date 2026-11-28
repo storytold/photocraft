@@ -102,6 +102,7 @@ impl CanvasCallback {
             }
             None => [0.0; 5],
         };
+        let [tx, ty, tz, tw] = self.params.sphere_turn.filter(|q| q.iter().all(|v| v.is_finite())).unwrap_or([0.0, 0.0, 0.0, 1.0]);
         [
             screen[0] as f32,
             screen[1] as f32,
@@ -141,6 +142,10 @@ impl CanvasCallback {
             },
             p.center[0],
             p.center[1],
+            tx,
+            ty,
+            tz,
+            tw,
         ]
     }
 }

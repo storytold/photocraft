@@ -8,6 +8,7 @@ struct View {
     f: vec4<f32>, // unused rgb, 32-bit preview gain (2^exposure; 0 = off)
     g: vec4<f32>, // gamut warning rgb, 32-bit preview 1 / gamma
     h: vec4<f32>, // cos, sin, center_doc_x, center_doc_y
+    t: vec4<f32>, // 360° View turn quaternion x, y, z, w
 };
 struct Tile { r: vec4<f32>, core: vec4<f32> }; // x, y, w, h in doc px; drawn x0, y0, x1, y1
 
@@ -212,7 +213,10 @@ fn fs_proj(in: VOut) -> @location(0) vec4<f32> {
     let f = vec3(cp * sy, sp, cp * cy);
     let r = vec3(cy, 0.0, -sy);
     let u = vec3(-sp * sy, cp, -sp * cy);
-    let dir = normalize(f + dx * r + dy * u);
+    var dir = normalize(f + dx * r + dy * u);
+    // Image › Rotate Panorama's preview: the content this direction will show once applied.
+    let q = view.t.xyz;
+    dir = dir + 2.0 * cross(q, cross(q, dir) + view.t.w * dir);
     let lon = atan2(dir.x, dir.z);
     let lat = asin(clamp(dir.y, -1.0, 1.0));
     let size = view.b.zw;
