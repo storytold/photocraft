@@ -68,8 +68,10 @@ pub(crate) fn seed_saved_space(fields: &mut DialogFields, command: &str, recorde
 /// The placed content of the active Smart Object, as the engine resolves its filters' pins against it, kept for the
 /// document's revision: the overlay asks on every pass, and the engine reads the object's source to answer.
 fn object_bounds_cached(app: &PhotocraftApp) -> Option<[f64; 4]> {
+    /// (document, layer, revision) and the bounds found for it.
+    type Cached = ((u64, u64, u64), Option<[f64; 4]>);
     thread_local! {
-        static LAST: std::cell::RefCell<Option<((u64, u64, u64), Option<[f64; 4]>)>> = const { std::cell::RefCell::new(None) };
+        static LAST: std::cell::RefCell<Option<Cached>> = const { std::cell::RefCell::new(None) };
     }
     let st = app.session.active()?;
     let layer = st.active_layer?;
