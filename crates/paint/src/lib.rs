@@ -110,8 +110,8 @@ fn present_pressure<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32
 
 impl Default for StrokePointData {
     fn default() -> Self {
-        // Missing wire fields must infer provenance from pressure, not inherit a false override.
-        Self { pressure: None, pressure_present: None, ..StrokePoint::without_pressure(0.0, 0.0).into() }
+        // Neutral provenance infers from pressure; missing stylus wheel retains its legacy 1.
+        Self { x: 0.0, y: 0.0, pressure: None, pressure_present: None, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, wheel: 1.0, time: 0.0 }
     }
 }
 

@@ -30,13 +30,15 @@ fn missing_pressure_survives_serialization_without_reclassifying_explicit_one() 
     let absent: StrokePoint = serde_json::from_value(json!({"x": 20, "y": 30})).unwrap();
     let supplied: StrokePoint = serde_json::from_value(json!({"x": 20, "y": 30, "pressure": 1})).unwrap();
     assert_eq!(absent.pressure, supplied.pressure);
+    assert_eq!(absent.wheel, 1.0, "missing wire wheel keeps the legacy full input");
+    assert_eq!(supplied.wheel, 1.0, "explicit pen pressure does not change the wheel default");
     assert!(!absent.pressure_present);
     assert!(supplied.pressure_present);
     let absent_half = StrokePoint { pressure: 0.5, ..absent };
     for point in [absent, supplied, absent_half] {
         let wire = serde_json::to_value(point).unwrap();
         assert_eq!(wire.get("pressure").is_some(), point.pressure_present || point.pressure != 1.0);
-        assert_eq!(wire.get("pressurePresent").cloned(), (!point.pressure_present).then(|| json!(false)));
+        assert_eq!(wire.get("pressurePresent").cloned(), (!point.pressure_present).then_some(json!(false)));
         assert_eq!(serde_json::from_value::<StrokePoint>(wire).unwrap(), point);
     }
     let points = [absent_half, StrokePoint { x: 155.0, ..absent_half }];
