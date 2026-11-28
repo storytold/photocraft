@@ -90,13 +90,9 @@ fn li_values(inner: &str) -> Vec<String> {
     out
 }
 
-/// Legacy Basic attribute spelling; keep its read/write acceptance unchanged.
+/// Basic attributes share the Copyright matcher's accepted forms and rewrite span.
 fn find_attr<'a>(xmp: &'a str, prop: &str) -> Option<(usize, usize, &'a str)> {
-    let key = format!(" {prop}=\"");
-    let i = xmp.find(&key)?;
-    let v0 = i + key.len();
-    let v1 = xmp[v0..].find('"')? + v0;
-    Some((i, v1 + 1, &xmp[v0..v1]))
+    tag_attr(xmp, prop, false)
 }
 
 /// The packet's `xmpRights:Marked` value, as an element or an attribute.

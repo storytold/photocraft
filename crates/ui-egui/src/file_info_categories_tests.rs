@@ -433,7 +433,7 @@ fn no_op_basic_confirmation_preserves_dates_and_matches_the_current_command_hist
 }
 
 #[test]
-fn xmp_attribute_forms_supply_camera_values_without_changing_basic_behavior() {
+fn xmp_attribute_forms_supply_camera_and_basic_values_and_preserve_unrelated_content() {
     // Our own synthetic XML: ordinary double quotes, single quotes, and XML whitespace variants.
     for (before, around, quote) in [(" ", "", '"'), (" ", "", '\''), ("\t", " \t ", '"'), ("\n", "\r\n", '\''), ("\r", " ", '"')] {
         let other = if quote == '"' { '\'' } else { '"' };
@@ -453,9 +453,7 @@ fn xmp_attribute_forms_supply_camera_values_without_changing_basic_behavior() {
         let read = session.execute("file.fileInfo", json!({})).unwrap();
         assert_eq!(read["camera"]["owner"], "Ada & Co", "{before:?} {around:?} {quote}");
         assert_eq!(read["camera"]["make"], "Fixture make");
-        // Basic retains its pre-PR literal double-quoted attribute acceptance.
-        let legacy_role = if before == " " && around.is_empty() && quote == '"' { "Old role" } else { "" };
-        assert_eq!(read["authorTitle"], legacy_role);
+        assert_eq!(read["authorTitle"], "Old role", "Basic shares the approved attribute forms");
         assert_eq!(read["copyrightStatus"], "copyrighted", "existing Marked behavior");
         assert_eq!(session.active().unwrap().doc.metadata.xmp, original, "reading must not edit metadata");
 
@@ -464,15 +462,49 @@ fn xmp_attribute_forms_supply_camera_values_without_changing_basic_behavior() {
         assert_eq!(changed["camera"], read["camera"], "a Basic edit keeps Camera Data");
         assert_eq!(changed["copyrightStatus"], "copyrighted");
         let xmp = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
-        assert_eq!(xmp.contains("Old role"), legacy_role.is_empty(), "Basic keeps its existing attribute-removal behavior");
+        assert!(!xmp.contains("Old role"), "a Basic edit removes every attribute form it reads");
         assert!(xmp.contains(&note), "unrelated quoted attribute content survives");
         assert!(xmp.contains("fixture:opaque=\"preserve-me\""));
         assert!(xmp.contains(&format!("<!-- aux:OwnerName={quote}comment-decoy{quote} -->")));
     }
-    // The pre-existing Marked scanner also reads PI pseudo-attributes. Camera-only correction
-    // must not silently change that Basic behavior while its separate scope is under review.
+    // The pre-existing Marked scanner also reads PI pseudo-attributes. Basic reuse keeps
+    // that policy; Camera fallbacks still exclude the processing-instruction decoys above.
     let marked = photocraft_engine::file_cmds::read_file_info(Some(
         r#"<?fixture xmpRights:Marked='False'?><rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xmpRights="http://ns.adobe.com/xap/1.0/rights/" xmpRights:Marked="True"/>"#,
     ));
     assert_eq!(marked["copyrightStatus"], "publicDomain", "keep pre-PR Marked behavior");
+}
+
+#[test]
+fn a_single_quoted_basic_attribute_reads_edits_and_reopens_without_leaving_the_old_value() {
+    let mut h = harness(vec2(1200.0, 900.0), false);
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:fixture="https://example.invalid/metadata-fixture/" photoshop:AuthorsPosition = 'Old &amp; role' fixture:opaque='keep-me'/></rdf:RDF></x:xmpmeta>"#;
+    h.state_mut()
+        .session
+        .edit("Single-quoted Basic fixture", |doc, _| {
+            doc.metadata.xmp = Some(packet.into());
+            Ok(())
+        })
+        .unwrap();
+    h.run_steps(3);
+    let original = h.state().session.active().unwrap().doc.metadata.xmp.clone();
+    open(&mut h);
+    assert_eq!(dialog(&mut h)["fields"]["category"], "basic");
+    assert_eq!(dialog(&mut h)["fields"]["authorTitle"], "Old & role");
+    assert_eq!(h.state().session.active().unwrap().doc.metadata.xmp, original, "opening does not rewrite XMP");
+    set(&mut h, "authorTitle", json!("Revised & role"));
+    assert_eq!(h.state().session.active().unwrap().doc.metadata.xmp, original, "the edit stays a draft until OK");
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(5);
+    assert!(h.state().framework.dialogs.is_empty());
+    let info = h.state_mut().session.execute("file.fileInfo", json!({})).unwrap();
+    assert_eq!(info["authorTitle"], "Revised & role");
+    let xmp = h.state().session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+    assert!(!xmp.contains("Old &amp; role"), "the old attribute is removed, not hidden by the new element");
+    assert!(xmp.contains("fixture:opaque='keep-me'"), "unrelated attributes survive");
+    open(&mut h);
+    assert_eq!(dialog(&mut h)["fields"]["authorTitle"], "Revised & role");
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().framework.dialogs.is_empty());
 }
