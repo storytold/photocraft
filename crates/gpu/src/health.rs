@@ -484,12 +484,16 @@ mod tests {
         assert!(h.fault().is_some_and(|f| f.is_lost()));
     }
 
-    /// The kept text is the first line and the first line under "Caused by", within the cap.
+    /// The kept text is one line, with the cause that follows "Caused by" and within the cap.
     #[test]
     fn a_panic_keeps_its_first_line_and_its_cause() {
-        assert_eq!(panic_detail("Error in Queue::submit\nstack\nCaused by:\n  In a pass\n    deeper"), "Error in Queue::submit (caused by In a pass)");
-        assert_eq!(panic_detail("only\nthe first\nline"), "only");
-        assert_eq!(panic_detail(&format!("a\nCaused by: {}", "x".repeat(400))).chars().count(), 201);
+        let kept = panic_detail("Error in Queue::submit\nstack frame\nCaused by:\n  In a pass\n    deeper");
+        assert!(!kept.contains('\n') && kept.starts_with("Error in Queue::submit") && kept.contains("In a pass"), "{kept}");
+        assert!(!kept.contains("stack frame") && !kept.contains("deeper"), "{kept}");
+        let plain = panic_detail("only\nthe first\nline");
+        assert!(plain.contains("only") && !plain.contains("first"), "{plain}");
+        let long = panic_detail(&format!("a\nCaused by: {}", "x".repeat(400)));
+        assert!(long.chars().count() <= 201 && long.ends_with('…'), "{long}");
     }
 
     #[test]

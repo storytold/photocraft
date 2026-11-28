@@ -37,14 +37,17 @@ pub fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
         // drawable: the app stays open on the CPU canvas, which runs the same compositor, so unsaved work is saved for
         // recovery first (as the loss path does) in case the bug takes the process down next. A device that is lost
         // (now, or when its callback reports it a frame later) takes the loss path in `check_window` instead.
-        let panicked = app.gpu.as_ref().and_then(|g| g.health().panicked());
+        // The device decides, not the recorded fault: a `Lost` fault can be recorded without a real loss (the text of an
+        // error, a timed-out wait, a simulated loss) and must not make a recorded panic skip its save.
+        let (panicked, device_lost) = app.gpu.as_ref().map_or((None, false), |g| (g.health().panicked(), g.health().device_lost()));
         let fault = match panicked {
-            Some(detail) if !fault.is_lost() => photocraft_gpu::Fault::Panicked(detail),
+            Some(detail) if !device_lost => photocraft_gpu::Fault::Panicked(detail),
             _ => fault,
         };
         drop_canvas(app, &fault);
         if matches!(fault, photocraft_gpu::Fault::Panicked(_)) {
             app.gpu_panic_recovery = Some(0.0);
+            app.gpu_panic_attempts = 0;
             recover_after_panic(app, ctx);
         }
         let mut rebuilt = false;
@@ -124,8 +127,8 @@ pub fn check_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// Saves unsaved work for recovery after a panic in GPU work ([`photocraft_gpu::Fault::Panicked`]), once it is due
 /// (`gpu_panic_recovery`), without closing: the window can still draw. A host without a crash-recovery autosave (the
-/// web build) has nothing to save to and says nothing; a configured save that fails is tried again every
-/// [`RECOVERY_RETRY_SECS`], as for a lost device. The loss path owns the documents once the window's device is lost.
+/// web build) has nothing to save to and says nothing; a configured save that fails is reported once and tried again every
+/// [`RECOVERY_RETRY_SECS`], up to [`PANIC_RECOVERY_ATTEMPTS`] times. The loss path owns the documents once the window's device is lost.
 fn recover_after_panic(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(at) = app.gpu_panic_recovery else { return };
     let now = ctx.input(|i| i.time);
@@ -143,12 +146,28 @@ fn recover_after_panic(app: &mut PhotocraftApp, ctx: &egui::Context) {
             app.gpu_panic_recovery = None;
         }
         Err(e) => {
-            log::error!("{e} (after a panic in GPU work); trying again in {RECOVERY_RETRY_SECS} s");
-            app.gpu_panic_recovery = Some(now + RECOVERY_RETRY_SECS);
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(RECOVERY_RETRY_SECS));
+            app.gpu_panic_attempts += 1;
+            log::error!("{e} (after a panic in GPU work; attempt {} of {PANIC_RECOVERY_ATTEMPTS})", app.gpu_panic_attempts);
+            // Said once, on the first failure, so the user knows to save by hand; every attempt re-queues the dirty
+            // documents and waits for the writes on this thread, so they stop after a few.
+            if app.gpu_panic_attempts == 1 {
+                crate::notices::error(
+                    app,
+                    tl!("PhotoCraft could not save your unsaved work for recovery after a graphics error; save it yourself.").to_string(),
+                );
+            }
+            if app.gpu_panic_attempts >= PANIC_RECOVERY_ATTEMPTS {
+                app.gpu_panic_recovery = None;
+            } else {
+                app.gpu_panic_recovery = Some(now + RECOVERY_RETRY_SECS);
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(RECOVERY_RETRY_SECS));
+            }
         }
     }
 }
+
+/// How many times the recovery save after a panic in GPU work is tried before it is left to the user.
+pub const PANIC_RECOVERY_ATTEMPTS: u32 = 3;
 
 /// Seconds between attempts to save unsaved work for recovery after the window's device was lost.
 pub const RECOVERY_RETRY_SECS: f64 = 2.0;
@@ -628,10 +647,12 @@ mod tests {
                 saves.lock().unwrap().push(format!("autosave {} {revision}", doc.id.0));
                 Ok(())
             }));
+            let notices = app.ui.notices.len();
             panic_in_upload(&app, "boom");
             let ctx = app.ctx().clone();
             check(&mut app, &ctx);
             assert!(app.gpu_panic_recovery.is_some(), "the failed save is scheduled again");
+            assert_eq!(app.ui.notices.len(), notices + 1, "the first failure is said once");
             assert!(!app.window_lost() && !app.allow_close);
             // Due now: the second attempt works.
             app.gpu_panic_recovery = Some(0.0);
@@ -639,6 +660,50 @@ mod tests {
             assert!(app.gpu_panic_recovery.is_none(), "saved");
             assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
             assert!(log.lock().unwrap().iter().any(|l| l.starts_with("autosave ")));
+        }
+
+        /// A save that keeps failing is reported once and tried only [`PANIC_RECOVERY_ATTEMPTS`] times: each attempt
+        /// re-queues every dirty document and waits for the writes on the UI thread.
+        #[test]
+        fn a_recovery_save_that_keeps_failing_is_reported_once_and_given_up() {
+            let _gpu = photocraft_testkit::gpu_lock();
+            let Some((mut app, _rs, _log)) = app_with_unsaved_work() else { return eprintln!("skipping: no GPU adapter") };
+            let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let count = attempts.clone();
+            app.services.autosave = Some(Box::new(move |_, _, _| {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err("disk full".into())
+            }));
+            let notices = app.ui.notices.len();
+            panic_in_upload(&app, "boom");
+            let ctx = app.ctx().clone();
+            check(&mut app, &ctx);
+            for _ in 0..PANIC_RECOVERY_ATTEMPTS + 2 {
+                if app.gpu_panic_recovery.is_some() {
+                    app.gpu_panic_recovery = Some(0.0);
+                }
+                check(&mut app, &ctx);
+            }
+            assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), PANIC_RECOVERY_ATTEMPTS, "stops after the attempts");
+            assert!(app.gpu_panic_recovery.is_none());
+            assert_eq!(app.ui.notices.len(), notices + 1, "said once, not on every attempt");
+        }
+
+        /// A `Lost` fault recorded without a real loss (an error's text, a simulated loss) must not make a recorded
+        /// panic skip its save: the device decides.
+        #[test]
+        fn a_panic_then_a_loss_text_on_a_healthy_device_still_saves_for_recovery() {
+            let _gpu = photocraft_testkit::gpu_lock();
+            let Some((mut app, _rs, log)) = app_with_unsaved_work() else { return eprintln!("skipping: no GPU adapter") };
+            let health = app.gpu_health().expect("health");
+            health.note_panic(&"boom".to_string(), None);
+            health.mark(photocraft_gpu::Fault::Lost("simulated (the text of an uncaptured error)".into()));
+            assert!(!health.device_lost());
+            let ctx = app.ctx().clone();
+            check(&mut app, &ctx);
+            check_window(&mut app, &ctx);
+            assert_eq!(log.lock().unwrap().len(), 2, "saved for recovery");
+            assert!(!app.window_lost() && !app.allow_close, "the window stays open");
         }
 
         /// A panic inside the compositor's refresh (the CPU work and the wgpu calls in one guard) is a panic like the
