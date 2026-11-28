@@ -3554,6 +3554,22 @@ fn content_aware_move_keeps_an_inverted_selection() {
 }
 
 #[test]
+fn content_aware_move_of_an_inverted_selection_follows_a_rotated_landing_shape() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    // The whole canvas selected through the default pixel alone, rotated about its centre without moving.
+    let st = s.active_mut().unwrap();
+    std::sync::Arc::make_mut(st.doc_mut()).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
+    let r = s.execute("paint.contentAwareMove", json!({"offset": [0, 0], "rotate": 30}));
+    assert!(r.is_ok(), "{r:?}");
+    // The canvas corners are outside the rotated rectangle: no content landed there, so they are not selected.
+    for (x, y) in [(1, 1), (126, 1), (1, 62), (126, 62)] {
+        assert!(!selected(&s, x, y), "corner ({x}, {y}) is outside the landed shape");
+    }
+    assert!(selected(&s, 64, 32), "a landed pixel stays selected");
+}
+
+#[test]
 fn content_aware_move_heavily_scaled_down_landing_on_no_pixel_is_refused() {
     let mut s = session(128, 64, 8, "rgb");
     paint_layer(&mut s, with_object(100, 26));

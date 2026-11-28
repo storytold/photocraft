@@ -317,21 +317,69 @@ fn selects_something(s: &Surface) -> bool {
     s.default_pixel().first().copied().unwrap_or(0.0) > 0.0 || !s.content_bounds().is_empty()
 }
 
-/// `sel` kept only over `landed` (the part of the canvas the moved content reaches). Past it nothing is selected,
-/// whatever `sel`'s default pixel says, so an inverted selection does not select what the move did not cover.
-fn clip_to_landed(sel: Surface, landed: Rect) -> Surface {
-    let inverted = sel.default_pixel().first().copied().unwrap_or(0.0) > 0.0;
-    if !inverted && landed.contains_rect(&sel.content_bounds()) {
-        return sel;
+/// Zeroes the inverted selection `sel` outside the landed shape (a no-op for a selection that selects nothing past its
+/// tiles, whose pixels are all inside the shape already). The shape is `dest` for a plain move; for a transformed one
+/// `shape(r)` says which pixels of `r` (inside `dest`) the mapped area covers, so the corners between a rotated
+/// quad and its bounding box are cleared too. The selection stays inverted: zeros are written only over the vacated
+/// parts (a solid fill shares one tile however large it is), never over a whole canvas-sized surface.
+fn clip_inverted_to_landed(mut sel: Surface, canvas: Rect, dest: Rect, shape: Option<&dyn Fn(Rect) -> Result<Vec<bool>>>) -> Result<Surface> {
+    if sel.default_pixel().first().copied().unwrap_or(0.0) <= 0.0 {
+        return Ok(sel);
     }
-    let mut out = Surface::with_default(sel.format(), &vec![0.0; sel.channels().max(1)]);
-    // An inverted selection selects everything past its tiles, so its whole landed area is read; otherwise only
-    // the tiles have anything to keep.
-    let r = if inverted { landed } else { landed.intersect(&sel.content_bounds()) };
-    if !r.is_empty() {
-        out.write_interleaved(r, &sel.to_interleaved(r));
+    let zero = vec![0.0; sel.channels().max(1)];
+    // Everything of the canvas outside the landed box: the rows above and below it, then the columns beside it.
+    let around = [
+        Rect::new(canvas.x0, canvas.y0, canvas.x1, dest.y0),
+        Rect::new(canvas.x0, dest.y1, canvas.x1, canvas.y1),
+        Rect::new(canvas.x0, dest.y0, dest.x0, dest.y1),
+        Rect::new(dest.x1, dest.y0, canvas.x1, dest.y1),
+    ];
+    for r in around.into_iter().filter(|r| !r.is_empty()) {
+        sel.fill_rect(r, &zero);
     }
-    out
+    let Some(shape) = shape else { return Ok(sel) };
+    let bpp = sel.format().bytes_per_pixel();
+    for tc in dest.tiles() {
+        let tr = tc.rect().intersect(&dest);
+        let landed = shape(tr)?;
+        if landed.iter().all(|l| *l) {
+            continue;
+        }
+        if landed.iter().all(|l| !*l) {
+            sel.fill_rect(tr, &zero);
+            continue;
+        }
+        // A tile the shape's edge crosses: only its pixels outside the shape are cleared (value 0 is all-zero
+        // bytes in every pixel format).
+        let mut px = sel.to_interleaved(tr);
+        for (i, _) in landed.iter().enumerate().filter(|(_, l)| !**l) {
+            if let Some(out) = px.get_mut(i * bpp..(i + 1) * bpp) {
+                out.fill(0);
+            }
+        }
+        sel.write_interleaved(tr, &px);
+    }
+    Ok(sel)
+}
+
+/// The followed selection `f` (the plan's moved selection) kept only where the content landed: past the canvas edge is
+/// dropped, and an inverted selection's default pixel no longer selects the strip the move vacated or, for a
+/// rotated move, the corners outside the mapped area.
+fn follow_landed(f: Surface, plan: &Plan) -> Result<Surface> {
+    let f = if plan.canvas.contains_rect(&f.content_bounds()) { f } else { photocraft_algo::resample::crop_surface(&f, plan.canvas) };
+    match &plan.map {
+        None => clip_inverted_to_landed(f, plan.canvas, plan.dest, None),
+        Some(h) => {
+            let inv = h.inverse().ok_or_else(|| bad(CMD, "the transform collapses the selection"))?;
+            // The mapped area as a full-coverage shape; sampled a tile at a time.
+            let area_px = (plan.area.width() as usize)
+                .checked_mul(plan.area.height() as usize)
+                .ok_or_else(|| crate::allocation::error(CMD, "requested size overflowed"))?;
+            let cov = crate::allocation::filled(area_px, 1.0f32, CMD)?;
+            let shape = |r: Rect| -> Result<Vec<bool>> { Ok(landed_mask(&cov, plan.area, &inv, r)) };
+            clip_inverted_to_landed(f, plan.canvas, plan.dest, Some(&shape))
+        }
+    }
 }
 
 /// Where the content of `area` lands on `canvas`: moved by `offset`, or (Transform On Drop) the
@@ -742,7 +790,10 @@ pub(super) fn content_aware_move(s: &mut Session, p: &Value) -> Result<Value> {
                 // dropped, and so is what no content reached (an inverted selection's default pixel selects
                 // the strip the move vacates, which holds nothing of the moved content). Plain or
                 // transformed; nothing left means no selection.
-                doc.selection = followed.and_then(|f| Some(clip_to_landed(f, plan.dest)).filter(selects_something));
+                doc.selection = match followed {
+                    Some(f) => Some(follow_landed(f, &plan)?).filter(selects_something),
+                    None => None,
+                };
                 Ok(())
             })?;
             s.hint_damage(damage);
@@ -971,6 +1022,19 @@ mod tests {
         })
         .unwrap();
         s
+    }
+
+    #[test]
+    fn clipping_an_inverted_selection_stores_only_the_vacated_tiles() {
+        let canvas = Rect::new(0, 0, 8192, 8192);
+        let sel = Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
+        // The canvas moved 20 px right: its first 20 columns are vacated.
+        let out = clip_inverted_to_landed(sel, canvas, Rect::new(20, 0, 8192, 8192), None).unwrap();
+        let all = canvas.tiles().count();
+        assert!(out.tile_count() * 8 < all, "{} of {all} tiles stored", out.tile_count());
+        assert!(out.default_pixel()[0] > 0.0, "the selection stays inverted");
+        assert_eq!(out.sample_channel(10, 100, 0), 0.0, "vacated");
+        assert!(out.sample_channel(100, 100, 0) > 0.0, "landed");
     }
 
     #[test]
