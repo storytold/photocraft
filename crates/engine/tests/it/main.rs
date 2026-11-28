@@ -37,6 +37,7 @@ mod atn_video_frames;
 mod auto_blend_layer_kinds;
 mod average_smart;
 mod background_and_mask_depth;
+mod background_from_layer_history_name;
 mod background_job_target;
 mod background_layer_consistency;
 mod brush_smoothing;
