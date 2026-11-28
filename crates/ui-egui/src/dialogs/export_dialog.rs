@@ -391,7 +391,7 @@ pub fn quick_export_selected_layers_png(app: &mut PhotocraftApp) -> Result<Value
     // is open cannot change which layers get exported.
     let docs = exportable_layers(&st.doc, layers)?;
     if let [only] = docs.as_slice() {
-        let suggested = generated_export_name(&layer_file_stem(&only.name), "png", None);
+        let suggested = layer_export_suggestion(&only.name, "png");
         return app.pick_export(&suggested, move |app, path| {
             if !path.to_ascii_lowercase().ends_with(".png") {
                 return Err("Quick Export as PNG writes .png files".into());
@@ -458,6 +458,10 @@ fn export_name(name: &str) -> String {
 fn layer_export_name(name: &str) -> String {
     let name = file_name_chars(name);
     if name.chars().all(|c| c.is_whitespace() || c == '.') { "layer".into() } else { name }
+}
+
+fn layer_export_suggestion(name: &str, ext: &str) -> String {
+    generated_export_name(&layer_export_name(&stem_of(name)), ext, None)
 }
 
 /// Leave room within a 255-byte filename component for the atomic writer's temporary suffix.
@@ -1114,8 +1118,8 @@ fn export_to(app: &mut PhotocraftApp, f: &Map<String, Value>, path: &str) -> Res
 /// A layer's name may hold characters a file name can't (#14810): `a/b:c*?` suggests `a_b_c__`.
 fn pick_and_export(app: &mut PhotocraftApp, f: Map<String, Value>) -> Result<Value, String> {
     let doc = source_document(app, &f)?;
-    let stem = if f.contains_key("__layer") { layer_export_name(&stem_of(&doc.name)) } else { stem_of(&doc.name) };
-    let suggested = format!("{stem}.{}", s_fmt(&f));
+    let ext = s_fmt(&f);
+    let suggested = if f.contains_key("__layer") { layer_export_suggestion(&doc.name, &ext) } else { format!("{}.{ext}", stem_of(&doc.name)) };
     app.pick_export(&suggested, move |app, path| export_to(app, &f, &path))
 }
 
@@ -1226,7 +1230,7 @@ pub(crate) fn replay(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
 /// layers are skipped (#14806). With several files on the desktop `path` is the folder the dialog
 /// asked for, and each layer is written there as `<layer name>.<ext>`, replacing a file of that
 /// name (#14808). One file is written at `path`; the web downloads each file, the first under
-/// `path` and the others named as Quick Export names a selection's files.
+/// `path` and the others under numbered names derived from that filename and their layer names.
 fn export_layers(app: &mut PhotocraftApp, f: &Map<String, Value>, ids: &[LayerId], path: &str) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let source_profile = effective_source_profile(app, &st.doc);
