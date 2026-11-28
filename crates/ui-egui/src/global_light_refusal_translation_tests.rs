@@ -20,16 +20,16 @@ fn running_global_light_shows_the_translated_reason_and_returns_the_english_one(
     let mut app = background_app();
     let result = crate::i18n::with_language(crate::i18n::fixture_lang("fr", CATALOG), || app.run(GLOBAL_LIGHT, json!({"angle": 10, "altitude": 50})));
     let error = result.unwrap_err();
-    let before = error.strip_suffix(ENGLISH).expect("the engine and automation keep the English diagnostic");
-    assert_eq!(app.ui.status, format!("{before}le document n'a que le calque d'arrière-plan"), "what came before is kept");
+    assert!(error.ends_with(ENGLISH), "the engine and automation keep the English diagnostic: {error}");
+    assert_eq!(app.ui.status, "le document n'a que le calque d'arrière-plan", "the status names the reason only, not the command id");
     assert!(app.ui.status_error);
 }
 
 #[test]
 fn a_missing_translation_shows_the_english_reason() {
     let mut app = background_app();
-    let result = crate::i18n::with_language(crate::i18n::fixture_lang("fr", ""), || app.run(GLOBAL_LIGHT, json!({"angle": 10, "altitude": 50})));
-    assert_eq!(app.ui.status, result.unwrap_err(), "English as the engine wrote it");
+    let _ = crate::i18n::with_language(crate::i18n::fixture_lang("fr", ""), || app.run(GLOBAL_LIGHT, json!({"angle": 10, "altitude": 50})));
+    assert_eq!(app.ui.status, ENGLISH);
 }
 
 #[test]
@@ -65,11 +65,18 @@ fn what_comes_before_the_reason_is_kept() {
     assert_eq!(crate::app::translated_refusal("Batch: 3 file(s) failed: out of memory"), None, "other errors are left alone");
 }
 
-/// The GUI's source key is the engine's reason, so a rewording cannot silently leave the GUI in English.
+/// A greyed Brightness/Contrast run (a hidden pixel layer) shows only the translated alert, not the engine's
+/// "command `…` is not available right now: " wrapper (#14359).
 #[test]
-fn the_gui_key_is_the_engines_reason() {
-    assert_eq!(photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY, ENGLISH);
-    let catalog: &'static str = format!("\t{}\tTRADUIT\n", photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY).leak();
-    let shown = crate::i18n::with_language(crate::i18n::fixture_lang("fr", catalog), || crate::app::translated_refusal(ENGLISH));
-    assert_eq!(shown.as_deref(), Some("TRADUIT"));
+fn a_greyed_brightness_contrast_run_shows_only_the_translated_alert() {
+    let mut app = background_app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let layer = app.session.active().and_then(|st| st.active_layer).unwrap();
+    app.run("layer.setProps", json!({"layer": layer.0, "visible": false})).unwrap();
+    let alert = photocraft_engine::adjust_cmds::BRIGHTNESS_CONTRAST_UNAVAILABLE;
+    let catalog: &'static str = format!("\t{alert}\tCommande indisponible\n").leak();
+    let result =
+        crate::i18n::with_language(crate::i18n::fixture_lang("fr", catalog), || app.run("image.adjustments.brightnessContrast", json!({"brightness": 10})));
+    assert!(result.unwrap_err().ends_with(alert), "the engine keeps the English alert");
+    assert_eq!(app.ui.status, "Commande indisponible");
 }

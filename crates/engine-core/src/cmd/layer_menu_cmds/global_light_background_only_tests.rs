@@ -87,5 +87,4 @@ fn the_refusal_keeps_its_stable_english_reason() {
     let mut s = background_only();
     let why = s.execute(GLOBAL_LIGHT, json!({"angle": 10, "altitude": 50})).unwrap_err().to_string();
     assert!(why.ends_with(crate::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY), "{why}");
-    assert_eq!(crate::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY, "the document has only the Background layer");
 }

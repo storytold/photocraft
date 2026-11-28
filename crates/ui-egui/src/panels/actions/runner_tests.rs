@@ -1999,8 +1999,6 @@ fn a_paused_playback_keeps_its_automation_gate_when_the_dialog_is_confirmed() {
     assert!(app.ui.status.contains("select.all denied"), "{}", app.ui.status);
 }
 
-/// An action automation wrote, bound to a key, plays under the desktop's automation policy
-/// when the user presses the key: its file step is refused, not run with the user's access.
 /// A shortcut-played action that fails on Global Light keeps its "Step N (id) failed" status line (the played
 /// action's status is not translated a second time on the shortcut path).
 #[test]
@@ -2018,6 +2016,8 @@ fn a_shortcut_played_action_failing_on_global_light_keeps_its_step_line() {
     }
 }
 
+/// An action automation wrote, bound to a key, plays under the desktop's automation policy
+/// when the user presses the key: its file step is refused, not run with the user's access.
 #[test]
 fn a_users_key_plays_an_action_automation_wrote_under_its_gate() {
     /// The automation policy this test stands in for: every `file.` command is refused.
