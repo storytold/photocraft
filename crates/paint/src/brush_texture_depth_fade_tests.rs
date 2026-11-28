@@ -83,11 +83,8 @@ fn texture_jitter_without_fade_and_other_fade_controls_stay_unchanged() {
     let mut b = brush();
     b.texture.depth = 0.8;
     b.texture.depth_jitter = Dynamic { jitter: 0.75, minimum: 0.25, ..Default::default() };
-    b.shape_dynamics = ShapeDynamics {
-        enabled: true,
-        size: Dynamic { control: Control::Fade, fade_steps: 10, minimum: 0.2, ..Default::default() },
-        ..Default::default()
-    };
+    b.shape_dynamics =
+        ShapeDynamics { enabled: true, size: Dynamic { control: Control::Fade, fade_steps: 10, minimum: 0.2, ..Default::default() }, ..Default::default() };
     b.transfer = Transfer { enabled: true, opacity: Dynamic { control: Control::Fade, fade_steps: 4, ..Default::default() }, ..Default::default() };
     let dabs = steps(&b, 14);
     assert_eq!(dabs, steps(&b, 14), "jitter replays exactly");
