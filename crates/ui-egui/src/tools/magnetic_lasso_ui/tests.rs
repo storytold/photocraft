@@ -122,6 +122,46 @@ fn a_document_edit_while_drawing_is_traced_on() {
     assert!((y - 30.0).abs() < 0.01, "on the new edge: {end}");
 }
 
+/// Zoomed in, the pointer resting (no button down) in the band at the canvas's left edge: the document point under it
+/// after a few passes, and before them.
+fn left_edge_after_hover(app: &mut PhotocraftApp) -> (f64, f64) {
+    use crate::canvas::testing::{frame, view};
+    let shown = view(app).expect("the canvas shows the document");
+    let edge = egui::Pos2::new(shown.rect.left() + 3.0, shown.rect.center().y);
+    let at = shown.to_doc(edge);
+    tool_event(app, ToolEvent::Move { x: at.x, y: at.y, pressure: 1.0 }, Modifiers::NONE);
+    let before = view(app).unwrap().to_doc(edge).x;
+    for _ in 0..10 {
+        frame(app);
+    }
+    (before, view(app).unwrap().to_doc(edge).x)
+}
+
+fn zoomed_in() -> Box<PhotocraftApp> {
+    let mut app = app();
+    let v = &mut app.ui.views[0];
+    v.zoom = 8.0;
+    v.center = [100.0, 75.0];
+    v.clear_pending();
+    crate::canvas::testing::shown(&mut app);
+    app
+}
+
+/// While a border is open, hovering at the canvas edge scrolls the view toward it, as with the other lassos (#17239);
+/// with no border open the same hover leaves the view where it is.
+#[test]
+fn an_open_border_scrolls_the_view_at_the_canvas_edge() {
+    let mut app = zoomed_in();
+    click(&mut app, 100.0, 75.0, Modifiers::NONE);
+    assert!(app.canvas_tools.selection.outline_open());
+    let (before, after) = left_edge_after_hover(&mut app);
+    assert!(after < before, "the view scrolled left: {before} -> {after}");
+
+    let mut app = zoomed_in();
+    let (before, after) = left_edge_after_hover(&mut app);
+    assert!((after - before).abs() < 1e-9, "no border, no scroll: {before} -> {after}");
+}
+
 /// The live Cursors preference reaches the Magnetic Lasso through the app's canvas (#15466).
 #[test]
 fn the_magnetic_lasso_cursor_follows_other_cursors_and_caps_lock() {
