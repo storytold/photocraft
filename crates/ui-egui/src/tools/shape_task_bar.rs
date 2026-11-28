@@ -80,7 +80,8 @@ fn target(app: &PhotocraftApp) -> Option<Target> {
     let st = app.session.active()?;
     let [id] = st.selected_layers() else { return None };
     let layer = st.doc.layer(*id)?;
-    if !layer.visible {
+    // Hidden by itself or by a group around it: the shape is not on the canvas.
+    if !st.doc.shown_at(&st.doc.path_of(*id)?) {
         return None;
     }
     let LayerContent::Shape(shape) = &layer.content else { return None };

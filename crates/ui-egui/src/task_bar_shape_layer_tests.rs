@@ -128,6 +128,25 @@ fn no_bar_for_crop_transform_several_layers_other_layers_or_unmeasured_shapes() 
 }
 
 #[test]
+fn no_bar_for_a_shape_in_a_hidden_group() {
+    let (mut h, id) = harness(Tool::Move);
+    let group = LayerId(h.state_mut().run("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    h.state_mut().run("layer.select", json!({"layer": id.0})).unwrap();
+    h.run_steps(3);
+    assert!(super::eligible(h.state()), "a shape inside a shown group keeps its bar");
+    h.state_mut()
+        .session
+        .edit("hide group", |doc, _| {
+            doc.layer_mut(group).unwrap().visible = false;
+            Ok(())
+        })
+        .unwrap();
+    h.run_steps(3);
+    assert!(h.state().session.active().unwrap().doc.layer(id).unwrap().visible, "the shape's own flag stays on");
+    assert!(bar(&h).is_none() && !super::eligible(h.state()), "a shape in a hidden group is not shown: no bar");
+}
+
+#[test]
 fn duplicate_layer_adds_one_step_and_selects_the_copy_above() {
     let (mut h, id) = harness(Tool::Move);
     let before = history(&h);
