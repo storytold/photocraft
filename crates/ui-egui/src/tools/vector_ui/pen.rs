@@ -100,7 +100,8 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
         // The selected shape layer keeps its fill and stroke; the new component cuts, intersects…
         app.run("shape.create", json!({"kind": "path", "path": path, "addTo": layer, "op": op, "useAlignedRendering": app.ui.tool_options.align_edges}))
     } else if shape_mode {
-        let fill = if closed { fill_param(app) } else { Value::Null };
+        // An open path is filled to its chord and stays open, as in Photoshop (#12839).
+        let fill = fill_param(app);
         let stroke = if closed { stroke_param(app) } else { super::shapes::open_pen_stroke_param(app) };
         app.run("shape.create", json!({"kind": "path", "path": path, "fill": fill, "stroke": stroke, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": freeform.then_some("Freeform Pen")}))
     } else if let Some((name, p)) =
@@ -967,7 +968,7 @@ fn commit_path_named(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, freef
 /// the draft's `owner` captured when drawing began, then put the current ones back (the Paths
 /// panel selection stays as `f` left it).
 fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
-    let options = std::mem::replace(&mut app.ui.tool_options, owner.options.clone());
+    let options = std::mem::replace(&mut *app.ui.tool_options, owner.options.clone());
     let vector_mask = std::mem::replace(&mut app.ui.vector_mask_target, owner.vector_mask);
     app.ui.selected_path = match &owner.target {
         super::PenTarget::Path { name, append } => append.then(|| name.clone()),
@@ -990,7 +991,7 @@ fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut Ph
     }
     app.session.tools.foreground = foreground;
     app.session.tools.background = background;
-    app.ui.tool_options = options;
+    *app.ui.tool_options = options;
     app.ui.vector_mask_target = vector_mask;
     result
 }
@@ -1037,6 +1038,10 @@ mod freeform_close_tolerance_tests;
 #[cfg(test)]
 #[path = "pen_shape_first_click_tests.rs"]
 mod pen_shape_first_click_tests;
+
+#[cfg(test)]
+#[path = "shape_open_path_fill_tests.rs"]
+mod shape_open_path_fill_tests;
 
 #[cfg(test)]
 #[path = "pen_history_steps_tests.rs"]

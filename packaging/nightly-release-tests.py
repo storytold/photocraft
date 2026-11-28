@@ -182,6 +182,95 @@ def producer_platforms(source):
     return platforms
 
 
+# The pinned nightly-apps.json PhotoCraft row has Windows, Linux and macOS targets.
+# These are the corresponding names from the pinned nightly_signer_settings.py.
+NIGHTLY_SIGNER_SECRETS = {
+    "APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_ID", "APPLE_PASSWORD",
+    "APPLE_TEAM_ID", "KEYCHAIN_PASSWORD", "LINUX_SIGNING_KEY", "AZURE_CERT_PROFILE",
+    "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET", "AZURE_SIGNING_ACCOUNT",
+    "AZURE_SIGNING_ENDPOINT", "AZURE_TENANT_ID",
+}
+
+
+def assert_nightly_caller_secrets(source, signer):
+    """Check the callers' plain block layout without adding a YAML dependency to CI.
+
+    This is a narrow source guard, not a YAML parser. Noncanonical job/key syntax
+    fails closed; the shared signer preflight separately parses YAML.
+    """
+    lines = [line for line in source.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    roots = [line for line in lines if line == line.lstrip()]
+    if (not roots or roots[-1] != "jobs:" or
+            any(not re.fullmatch(r"(?:name|on|permissions|concurrency):(?: .*)?", line)
+                for line in roots[:-1])):
+        raise ValueError("expected one plain root jobs block")
+    job = "release" if signer else "unsigned"
+    start = lines.index("jobs:")
+    if any(re.search(r"\bsecrets\b", line, re.IGNORECASE) for line in lines[:start]):
+        raise ValueError("no secret references outside the signer mapping")
+    if lines[start + 1:start + 2] != [f"  {job}:"]:
+        raise ValueError(f"expected one plain {job} job")
+    keys, mapping = set(), {}
+    field = None
+    for line in lines[start + 2:]:
+        if not line.startswith("      "):
+            match = re.fullmatch(r"    (if|permissions|uses|with|secrets):(?: .+)?", line)
+            if match is None or match[1] in keys:
+                raise ValueError("expected unique plain caller job keys and no environment binding")
+            field = match[1]
+            keys.add(field)
+            if field == "secrets" and (not signer or line != "    secrets:"):
+                raise ValueError("only the signer may declare a plain secrets mapping")
+        elif field == "secrets":
+            match = re.fullmatch(r"      ([A-Z][A-Z0-9_]*): \$\{\{ secrets\.([A-Z][A-Z0-9_]*) \}\}", line)
+            if match is None or match[1] in mapping:
+                raise ValueError("expected unique literal secret references")
+            mapping[match[1]] = match[2]
+            continue
+        if field != "secrets" and re.search(r"\bsecrets\b", line, re.IGNORECASE):
+            raise ValueError("no secret references outside the signer mapping")
+    if signer and mapping != {name: name for name in NIGHTLY_SIGNER_SECRETS}:
+        raise ValueError("the signer must forward exactly the target-specific same-name references")
+
+
+class NightlyCallerSecrets(unittest.TestCase):
+    SIGNER = ROOT / ".github/workflows/nightly-sign.yml"
+    UNSIGNED = ROOT / ".github/workflows/nightly.yml"
+
+    def test_signer_forwards_exactly_the_target_specific_secret_names(self):
+        assert_nightly_caller_secrets(self.SIGNER.read_text(), signer=True)
+
+    def test_unsigned_caller_has_no_secret_inputs(self):
+        assert_nightly_caller_secrets(self.UNSIGNED.read_text(), signer=False)
+
+    def test_signer_refuses_noncanonical_or_mismatched_forwarding(self):
+        source = self.SIGNER.read_text()
+        start = "    secrets:\n"
+        key = "      LINUX_SIGNING_KEY: ${{ secrets.LINUX_SIGNING_KEY }}\n"
+        self.assertIn(start, source)
+        self.assertIn(key, source)
+        for case, bad in {
+            "missing": source.replace(key, ""),
+            "extra": source.replace(key, key + "      UNUSED: ${{ secrets.UNUSED }}\n"),
+            "different name": source.replace(key, key.replace("secrets.LINUX_SIGNING_KEY", "secrets.APPLE_ID")),
+            "duplicate name": source.replace(key, key + key),
+            "duplicate map": source.replace(start, start + start),
+            "inherit": source.replace(start, "    secrets: inherit\n"),
+            "YAML anchor": source.replace(start, "    secrets: &forwarded\n"),
+            "YAML alias": source.replace(key, key.replace("${{ secrets.LINUX_SIGNING_KEY }}", "*forwarded")),
+            "environment binding": source.replace(start, "    environment: release\n" + start),
+        }.items():
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                assert_nightly_caller_secrets(bad, signer=True)
+
+    def test_unsigned_refuses_a_secret_map_or_reference(self):
+        source = self.UNSIGNED.read_text()
+        for extra in ("    secrets: inherit\n", "    secrets: {}\n", "    'secrets': {}\n",
+                      "      unintended: ${{ secrets['UNUSED'] }}\n"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                assert_nightly_caller_secrets(source + extra, signer=False)
+
+
 class Response:
     status = 204
 
@@ -240,7 +329,7 @@ class DispatchBoundary(unittest.TestCase):
         self.assertEqual(request.full_url,
                          "https://api.github.com/repos/storytold/photocraft/actions/workflows/nightly-sign.yml/dispatches")
         self.assertEqual(request.get_method(), "POST")
-        self.assertEqual(json.loads(request.data), {"ref": "release", "inputs": {
+        self.assertEqual(json.loads(request.data), {"ref": "refs/heads/nightly-signer", "inputs": {
             "producer_run_id": "71", "producer_run_attempt": "1"}})
         self.assertGreater(opener.return_value.open.call_args.kwargs["timeout"], 0)
 
@@ -467,8 +556,29 @@ class TrustedSourcePreparation(unittest.TestCase):
             with self.subTest(workflow=name):
                 self.assertNotRegex(executable, r"(?im)^\s*(?:-\s*)?uses:\s*[^\n]*cache")
                 self.assertNotRegex(executable, r"(?im)^\s*[^\s:#]*cache[^\s:#]*:")
-                self.assertNotRegex(executable, r"(?im)^\s*(?:environment|secrets):")
-                self.assertNotIn("secrets.", executable)
+                self.assertEqual(workflow_environment_problems(source), [], "app callers must not bind an environment")
+                if name != "nightly-sign.yml":
+                    self.assertNotRegex(executable, r"(?im)^\s*secrets:")
+                    self.assertNotIn("secrets.", executable)
+
+    def test_generic_closure_recognizes_environment_keys_in_each_caller(self):
+        for name in ("nightly.yml", "nightly-sign.yml", "nightly-dispatch.yml"):
+            source = (ROOT / ".github/workflows" / name).read_text()
+            job_field = "    if: >-\n"
+            self.assertEqual(workflow_environment_problems(source), [], name)
+            for key in ("environment:", "environment :"):
+                with self.subTest(workflow=name, key=key):
+                    with_binding = source.replace(job_field, f"    {key} release\n" + job_field, 1)
+                    self.assertNotEqual(source, with_binding)
+                    self.assertRegex("\n".join(workflow_environment_problems(with_binding)),
+                                     r"(?m)^line \d+: direct environment key$")
+
+    def test_generic_closure_ignores_environment_text_in_dispatch_script(self):
+        source = DISPATCHER.read_text()
+        with_annotation = source.replace("          import json\n",
+                                         '          environment : str = "release"\n          import json\n', 1)
+        self.assertNotEqual(source, with_annotation)
+        self.assertEqual(workflow_environment_problems(with_annotation), [])
 
 
 class NightlyTrustAnchors(unittest.TestCase):
@@ -520,7 +630,7 @@ class NightlyTrustAnchors(unittest.TestCase):
                 self.assertEqual(tooling, uses, "the defining workflow SHA and tooling input must match")
             pins.update(uses)
         self.assertEqual(len(pins), 1, "producer and signer must pin the same shared commit")
-        self.assertRegex(pins.pop(), r"^[0-9a-f]{40}$", "pin a full immutable commit, never a branch or placeholder")
+        self.assertEqual(pins.pop(), "main", "pin storytold/craft-common-actions to @main")
 
 
 class NightlyEnabledCallers(unittest.TestCase):
@@ -531,7 +641,7 @@ class NightlyEnabledCallers(unittest.TestCase):
                        "github.ref_type == 'branch' && (github.event_name == 'schedule' || "
                        "github.event_name == 'workflow_dispatch')",
         "nightly-sign.yml": "github.repository == 'storytold/photocraft' && github.event_name == 'workflow_dispatch' && "
-                            "github.ref == 'refs/heads/release' && github.ref_type == 'branch'",
+                            "github.ref == 'refs/heads/nightly-signer' && github.ref_type == 'branch'",
     }
 
     def test_enabled_jobs_keep_exact_context_guards(self):
@@ -595,7 +705,7 @@ INSTALLED_POLICY = ROOT / ".github/nightly-signing-policy.json"
 
 
 def caller_pin(name):
-    return re.findall(r"(?m)^      tooling-revision: ([0-9a-f]{40})$", (ROOT / ".github/workflows" / name).read_text())[0]
+    return re.findall(r"(?m)^      tooling-revision: (\S+)$", (ROOT / ".github/workflows" / name).read_text())[0]
 
 
 class NightlyInstalledPolicy(unittest.TestCase):
@@ -610,7 +720,7 @@ class NightlyInstalledPolicy(unittest.TestCase):
         self.assertEqual(set(self.policy), set(example))
         self.assertEqual(self.policy["schema"], "craft-nightly-release-policy/v3")
         self.assertEqual(self.policy["repository"], "storytold/photocraft")
-        self.assertEqual(self.policy["release_branch"], "release")
+        self.assertEqual(self.policy["release_branch"], SIGNER_BRANCH, "the signer runs on its dedicated branch")
         # Both read from the GitHub API (the repository and nightly.yml's registration on main).
         for key in ("repository_id", "producer_workflow_id"):
             with self.subTest(key=key):
@@ -687,6 +797,267 @@ class NightlyInstalledPolicy(unittest.TestCase):
                 self.assertTrue(item["component"].startswith(sonar["project"] + ":"))
                 self.assertIn(item["type"], sonar["issue_types"])
                 self.assertRegex(item["hash"], r"^[0-9a-f]{32}$")
+
+
+SIGNER_BRANCH = "nightly-signer"
+SHARED = "storytold/craft-common-actions/.github/workflows/"
+# App workflows reviewed to call the shared stable release.yml. That callee must carry the
+# stable-only environment guard (dry runs and non-release refs bind no environment); the
+# nightly-signer settings scan checks the resolved callee before creating or advancing the branch.
+REVIEWED_STABLE_RELEASE_CALLERS = {"release.yml"}
+
+
+def app_workflows():
+    return {path.name: path.read_text() for path in sorted((ROOT / ".github/workflows").glob("*.y*ml"))}
+
+
+WORKFLOW_KEY = re.compile(r'''("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s'"#{}\[\],:&*!|>%@`?-][^:#,{}]*?|-[^\s:#][^:#,{}]*?)\s*:(?:\s+(.*))?$''')
+
+
+def _workflow_key(text):
+    if text.startswith('"'):
+        return None if "\\" in text else text[1:-1]
+    if text.startswith("'"):
+        return text[1:-1].replace("''", "'")
+    return text
+
+
+def _workflow_value(text):
+    """A one-line scalar value without its comment and quotes; None when escaped or unterminated."""
+    text = text.strip()
+    if text.startswith('"'):
+        quoted = re.match(r'"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$', text)
+        return None if quoted is None or "\\" in quoted.group(1) else quoted.group(1)
+    if text.startswith("'"):
+        quoted = re.match(r"'((?:[^']|'')*)'\s*(?:#.*)?$", text)
+        return None if quoted is None else quoted.group(1).replace("''", "'")
+    return re.split(r"\s+#", text, maxsplit=1)[0].strip()
+
+
+def _strip_comment(text):
+    """(text without its comment, unterminated) using a quote-aware scan.
+
+    As in YAML, a quote opens a quoted scalar only where a scalar starts (line start or after
+    `:`, `-`, `,`, `{` or `[`), and a `#` starts a comment only outside quotes, at the start or
+    after whitespace.
+    """
+    quote, index = None, 0
+    while index < len(text):
+        char = text[index]
+        if quote == '"':
+            if char == "\\":
+                index += 2
+                continue
+            if char == '"':
+                quote = None
+        elif quote == "'":
+            if char == "'":
+                if text[index + 1:index + 2] == "'":
+                    index += 2
+                    continue
+                quote = None
+        elif char in "\"'" and text[:index].rstrip()[-1:] in ("", ":", "-", ",", "{", "["):
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1] in " \t"):
+            return text[:index].rstrip(), False
+        index += 1
+    return text.rstrip(), quote is not None
+
+
+FLOW_QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'")
+FLOW_FORBIDDEN_KEYS = {"environment", "uses"}
+
+
+def workflow_entries(source):
+    """Every mapping entry in a workflow, plus the YAML forms this reader refuses.
+
+    A narrow reader, not a YAML parser (none ships with the runner's Python). Each entry is
+    (line, key, value, multiline): plain, single- and double-quoted keys and one-line values in
+    block and simple one-line flow mappings. Block scalar bodies are skipped, and an entry whose
+    value is a block scalar or continues on the next lines is marked multiline. It refuses whatever
+    could hide a key from it: escaped double-quoted keys, explicit `?` keys, merge keys, anchors,
+    aliases, tags, tab indentation and nested or multi-line flow.
+    """
+    lines = source.splitlines()
+    entries, refused, block = [], [], None
+
+    def continues(index, indent):
+        for follow in lines[index + 1:]:
+            stripped = follow.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            deeper = len(follow) - len(follow.lstrip(" ")) > indent
+            return deeper and not stripped.startswith("- ") and WORKFLOW_KEY.match(stripped) is None
+        return False
+
+    for index, raw in enumerate(lines):
+        number = index + 1
+        stripped = raw.strip()
+        indent = len(raw) - len(raw.lstrip(" "))
+        if block is not None:
+            if not stripped or indent > block:
+                continue
+            block = None
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "\t" in raw[:indent + 1]:
+            refused.append(f"line {number}: tab indentation"); continue
+        body, unterminated = _strip_comment(stripped)
+        if unterminated:
+            refused.append(f"line {number}: unterminated or multi-line quoted scalar"); continue
+        if not body:
+            continue
+        while body.startswith("- "):
+            body = body[2:].lstrip()
+        if body == "?" or body.startswith("? "):
+            refused.append(f"line {number}: explicit key"); continue
+        match = WORKFLOW_KEY.match(body)
+        value = body
+        if match is not None:
+            key, value = _workflow_key(match.group(1)), match.group(2) or ""
+            if key is None:
+                refused.append(f"line {number}: escaped double-quoted key"); continue
+            if key == "<<":
+                refused.append(f"line {number}: merge key"); continue
+        plain = re.sub(r"\$\{\{.*?\}\}", "", value).strip()
+        bare = re.sub(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'", "''", plain)
+        if re.match(r"[&*!]", plain):
+            refused.append(f"line {number}: anchor, alias or tag")
+        is_block = re.fullmatch(r"[|>][0-9+-]*", plain) is not None
+        if match is not None:
+            entries.append((number, key, _workflow_value(value),
+                            is_block or ((value == "" or not is_block) and continues(index, indent))))
+        if "{" in bare and bare != "{}":
+            flow = re.fullmatch(r"\{([^{}\[\]]*)\}", FLOW_QUOTED.sub("''", value.strip()))
+            if any(set(scalar[1:-1]) & set("#{}[],") for scalar in FLOW_QUOTED.findall(value)):
+                refused.append(f"line {number}: flow mapping quoted scalar with # or flow punctuation")
+            elif flow is None:
+                refused.append(f"line {number}: nested or multi-line flow mapping")
+            elif not re.fullmatch(r"\{([^{}\[\]]*)\}", value.strip()):
+                refused.append(f"line {number}: nested or multi-line flow mapping")
+            else:
+                for item in flow.group(1).split(","):
+                    entry = WORKFLOW_KEY.match(item.strip())
+                    key = _workflow_key(entry.group(1)) if entry else None
+                    if key is None:
+                        refused.append(f"line {number}: unreadable flow mapping entry")
+                    elif key in FLOW_FORBIDDEN_KEYS:
+                        refused.append(f"line {number}: {key} in a flow mapping (must be block style)")
+                    else:
+                        entries.append((number, key, _workflow_value(entry.group(2) or ""), False))
+        if match is not None and is_block:
+            block = indent
+    return entries, refused
+
+
+def workflow_keys(source):
+    """(line, key) for every mapping entry, plus the refused YAML forms."""
+    entries, refused = workflow_entries(source)
+    return [(number, key) for number, key, _, _ in entries], refused
+
+
+def workflow_environment_problems(source):
+    keys, refused = workflow_keys(source)
+    return refused + [f"line {line}: direct environment key" for line, key in keys if key.casefold() == "environment"]
+
+
+SHARED_CALLEE = re.compile(r"storytold/craft-common-actions/\.github/workflows/([\w.-]+\.ya?ml)@(\S+)", re.IGNORECASE)
+INSPECTED_KEYS = {"environment", "uses"}
+
+
+def trust_closure_problems(workflows):
+    """The nightly-signer trust-closure scan over app workflow sources; empty when the tree is safe.
+
+    Every key it inspects comes from workflow_entries(), never a regex over the raw text.
+    """
+    problems, stable_callers, signer_calls = [], set(), 0
+    for name, source in workflows.items():
+        entries, refused = workflow_entries(source)
+        problems.extend(name + " uses YAML the scan cannot read (" + reason + ")" for reason in refused)
+        for number, key, value, multiline in entries:
+            if key not in INSPECTED_KEYS:
+                continue
+            if key == "environment":
+                problems.append(f"{name} binds an environment directly (line {number})")
+                continue
+            if value is None or multiline:
+                problems.append(f"{name} has a uses value the scan cannot read (line {number})")
+                continue
+            callee = SHARED_CALLEE.fullmatch(value)
+            if callee is None:
+                if re.search(r"craft-common-actions", value, re.IGNORECASE) and re.search(r"workflows/(nightly-)?release\.ya?ml", value, re.IGNORECASE):
+                    problems.append(f"{name} has an unrecognised shared release caller (line {number})")
+                continue
+            workflow, ref = callee.group(1), callee.group(2)
+            if workflow.lower() in ("nightly-release.yml", "nightly-release.yaml"):
+                if name == "nightly-sign.yml":
+                    signer_calls += 1
+                if name != "nightly-sign.yml" or ref != "main":
+                    problems.append(name + " calls nightly-release.yml@" + ref)
+            if workflow.lower() in ("release.yml", "release.yaml"):
+                stable_callers.add(name)
+                if ref != "main" and not re.fullmatch(r"[0-9a-f]{40}", ref):
+                    problems.append(name + " calls release.yml@" + ref + "; use @main or a reviewed full SHA")
+    if stable_callers != REVIEWED_STABLE_RELEASE_CALLERS:
+        problems.append("shared release.yml callers are " + ", ".join(sorted(stable_callers)))
+    if signer_calls != 1:
+        problems.append("nightly-sign.yml must call nightly-release.yml exactly once")
+    return problems
+
+
+class NightlySignerBranchTrustClosure(unittest.TestCase):
+    """On refs/heads/nightly-signer, only the pinned signer caller may reach an environment."""
+
+    def test_trust_closure_scan_passes_on_this_tree(self):
+        self.assertEqual(trust_closure_problems(app_workflows()), [])
+
+    def test_trust_closure_scan_refuses_each_route_into_an_environment(self):
+        tree = app_workflows()
+        bad = {
+            "a workflow binds an environment": {**tree, "extra.yml": "jobs:\n  x:\n    runs-on: ubuntu-latest\n    environment: release\n"},
+            "a double-quoted environment key": {**tree, "extra.yml": 'jobs:\n  x:\n    runs-on: ubuntu-latest\n    "environment": release\n'},
+            "a single-quoted environment key": {**tree, "extra.yml": "jobs:\n  x:\n    runs-on: ubuntu-latest\n    'environment' : release\n"},
+            "an environment mapping": {**tree, "extra.yml": "jobs:\n  x:\n    runs-on: ubuntu-latest\n    environment:\n      name: release\n"},
+            "an environment in a flow mapping": {**tree, "extra.yml": "jobs:\n  x: {runs-on: ubuntu-latest, environment: release}\n"},
+            "an escaped key": {**tree, "extra.yml": 'jobs:\n  x:\n    runs-on: ubuntu-latest\n    "environ\\u006dent": release\n'},
+            "a merge key": {**tree, "extra.yml": "base: &b\n  runs-on: ubuntu-latest\njobs:\n  x:\n    <<: *b\n"},
+            "an explicit key": {**tree, "extra.yml": "jobs:\n  x:\n    ? environment\n    : release\n"},
+            "a nested flow mapping": {**tree, "extra.yml": "jobs:\n  x: {steps: [{run: a}]}\n"},
+            "a double-quoted uses key copying the signer": {**tree, "extra.yml": 'jobs:\n  x:\n    "uses": ' + SHARED + "nightly-release.yml@" + "a" * 40 + "\n"},
+            "a single-quoted uses key": {**tree, "extra.yml": "jobs:\n  x:\n    'uses': " + SHARED + "nightly-release.yml@" + "a" * 40 + "\n"},
+            "a quoted uses value": {**tree, "extra.yml": 'jobs:\n  x:\n    uses: "' + SHARED + "nightly-release.yml@" + "a" * 40 + '"\n'},
+            "uses in a flow mapping": {**tree, "extra.yml": "jobs:\n  x: {uses: " + SHARED + "nightly-release.yml@" + "a" * 40 + "}\n"},
+            "a differently cased owner": {**tree, "extra.yml": "jobs:\n  x:\n    uses: Storytold/Craft-Common-Actions/.github/workflows/nightly-release.yml@" + "a" * 40 + "\n"},
+            "a folded uses value": {**tree, "extra.yml": "jobs:\n  x:\n    uses: >-\n      " + SHARED + "nightly-release.yml@" + "a" * 40 + "\n"},
+            "a continued uses value": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "\n      nightly-release.yml@" + "a" * 40 + "\n"},
+            "a quoted second signer call": {**tree, "nightly-sign.yml": tree["nightly-sign.yml"] + "  again:\n    \"uses\": " + SHARED + "nightly-release.yml@" + "a" * 40 + "\n"},
+            "a hash inside a quoted flow scalar": {**tree, "extra.yml": 'jobs:\n  x: {name: "a} # b", runs-on: ubuntu-latest, environment: release, steps: []}\n'},
+            "a single-quoted hash in a flow scalar": {**tree, "extra.yml": "jobs:\n  x: {name: 'a # b', runs-on: ubuntu-latest}\n"},
+            "a comma inside a quoted flow scalar": {**tree, "extra.yml": 'jobs:\n  x: {name: "a, environment: release", runs-on: ubuntu-latest}\n'},
+            "a bracket inside a quoted flow scalar": {**tree, "extra.yml": 'jobs:\n  x: {name: "[a]", runs-on: ubuntu-latest}\n'},
+            "an unterminated quote": {**tree, "extra.yml": 'jobs:\n  x:\n    name: "a\n      b"\n    runs-on: ubuntu-latest\n'},
+            "environment in any flow mapping": {**tree, "extra.yml": "jobs:\n  x:\n    runs-on: ubuntu-latest\n    with: {environment: release}\n"},
+            "uses in any flow mapping": {**tree, "extra.yml": "jobs:\n  x:\n    steps:\n      - {uses: actions/checkout@v4}\n"},
+            "another caller of the signer": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "nightly-release.yml@" + "a" * 40 + "\n"},
+            "a signer caller on a non-main branch or tag ref": {**tree, "nightly-sign.yml": tree["nightly-sign.yml"].replace("nightly-release.yml@main", "nightly-release.yml@v1")},
+            "a new stable release caller": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "release.yml@main\n"},
+            "a stable caller on a branch or tag ref": {**tree, "release.yml": tree["release.yml"].replace(SHARED + "release.yml@main", SHARED + "release.yml@v1")},
+        }
+        for label, workflows in bad.items():
+            with self.subTest(case=label):
+                self.assertTrue(trust_closure_problems(workflows))
+
+    def test_signer_dispatch_guard_and_policy_name_the_same_branch(self):
+        sign = (ROOT / ".github/workflows/nightly-sign.yml").read_text()
+        (_, guard), = job_conditions(sign.split("\njobs:\n", 1)[1])
+        self.assertIn("github.ref == 'refs/heads/" + SIGNER_BRANCH + "'", guard)
+        self.assertNotIn("refs/heads/release", sign, "the signer no longer runs on the stable branch")
+        self.assertEqual(re.findall(r"(?m)^      app-name: (\S+)$", sign), ["photocraft"], "the shared signer needs the reviewed registry app")
+        dispatch = inline_scripts(DISPATCHER)[0]
+        self.assertEqual(re.findall(r"'ref': '([^']+)'", dispatch), ["refs/heads/" + SIGNER_BRANCH])
+        self.assertEqual(json.loads(INSTALLED_POLICY.read_text())["release_branch"], SIGNER_BRANCH)
+        self.assertEqual(json.loads((ROOT / "docs/nightly-signing-policy.example.json").read_text())["release_branch"],
+                         SIGNER_BRANCH)
 
 
 if __name__ == "__main__":
