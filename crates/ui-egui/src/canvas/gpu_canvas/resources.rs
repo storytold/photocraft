@@ -14,7 +14,6 @@ pub(super) struct Resources {
     /// `mip_pipeline` and `encode_pipeline` for `Rgba16Float` tiles (when the adapter supports them).
     mip_pipeline_high: Option<wgpu::RenderPipeline>,
     encode_pipeline_high: Option<wgpu::RenderPipeline>,
-    pub(super) mip_sampler: wgpu::Sampler,
     pub(super) docs: HashMap<u64, DocTextures>,
     pub(super) views: HashMap<u64, ViewGpu>,
     pub(super) out_linear: bool,
@@ -299,18 +298,11 @@ impl Resources {
         });
 
         let mip_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pc_mip"), source: wgpu::ShaderSource::Wgsl(MIP_WGSL.into()) });
-        let mip_bgl =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pc_mip"), entries: &[texture_entry(0), sampler_entry(1)] });
+        let mip_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pc_mip"), entries: &[texture_entry(0)] });
         let mip_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("pc_mip"), bind_group_layouts: &[Some(&mip_bgl)], immediate_size: 0 });
         let mip_pipeline = pipeline(device, "pc_mip", &mip_layout, &mip_module, ("vs", "fs"), FORMAT, None);
         let mip_pipeline_high = high.then(|| pipeline(device, "pc_mip_16f", &mip_layout, &mip_module, ("vs", "fs"), FORMAT_HIGH, None));
-        let mip_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("pc_mip"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
         // Compositor output (straight RGBA32F chunk) -> premultiplied RGBA8 display tile.
         let encode_module =
             device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pc_encode"), source: wgpu::ShaderSource::Wgsl(ENCODE_WGSL.into()) });
@@ -350,7 +342,6 @@ impl Resources {
             mip_pipeline,
             mip_pipeline_high,
             encode_pipeline_high,
-            mip_sampler,
             docs: HashMap::new(),
             views: HashMap::new(),
             out_linear: target.is_srgb(),

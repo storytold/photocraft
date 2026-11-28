@@ -199,19 +199,55 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
 pub(super) const MIP_WGSL: &str = r#"
 @group(0) @binding(0) var src: texture_2d<f32>;
-@group(0) @binding(1) var samp: sampler;
-
-struct V { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 
 @vertex
-fn vs(@builtin(vertex_index) vi: u32) -> V {
+fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
     let uv = vec2(f32((vi << 1u) & 2u), f32(vi & 2u));
-    return V(vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0), uv);
+    return vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+}
+
+// The source texels a destination texel `i` of `n` covers along one axis of `m` source texels,
+// [i·m/n, (i+1)·m/n): the first one, and the weight of each of the (at most four) from there.
+// With `n = max(m / 2, 1)` the span is two texels for an even side and up to three for an odd
+// one, so this is the exact area average either way, never a point sample (#17425).
+fn span(i: f32, n: f32, m: f32) -> array<f32, 5> {
+    let a = i * m / n;
+    let b = (i + 1.0) * m / n;
+    let first = floor(a);
+    var w: array<f32, 5>;
+    w[0] = first;
+    for (var k = 0; k < 4; k++) {
+        let lo = first + f32(k);
+        w[k + 1] = max(min(b, lo + 1.0) - max(a, lo), 0.0);
+    }
+    return w;
 }
 
 @fragment
-fn fs(in: V) -> @location(0) vec4<f32> {
-    // A bilinear tap at the destination texel centre averages the 2×2 source block.
-    return textureSampleLevel(src, samp, in.uv, 0.0);
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let m = vec2<f32>(textureDimensions(src, 0));
+    let n = max(floor(m / 2.0), vec2(1.0));
+    let d = floor(pos.xy);
+    let sx = span(d.x, n.x, m.x);
+    let sy = span(d.y, n.y, m.y);
+    let last = vec2<i32>(m) - 1;
+    let origin = vec2(i32(sx[0]), i32(sy[0]));
+    // Sum differences from the first texel, so an area of one colour comes back exactly: the
+    // weights' rounding can't darken it a step per level (a half-float target may round down).
+    let base = textureLoad(src, min(origin, last), 0);
+    var diff = vec4(0.0);
+    var total = 0.0;
+    for (var y = 0; y < 4; y++) {
+        let wy = sy[y + 1];
+        if (wy <= 0.0) { continue; }
+        let ty = min(origin.y + y, last.y);
+        for (var x = 0; x < 4; x++) {
+            let w = sx[x + 1] * wy;
+            if (w <= 0.0) { continue; }
+            diff += (textureLoad(src, vec2(min(origin.x + x, last.x), ty), 0) - base) * w;
+            total += w;
+        }
+    }
+    return base + diff / max(total, 1e-6);
 }
 "#;
