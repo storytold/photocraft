@@ -247,6 +247,8 @@ impl FxMaps {
 }
 
 #[cfg(test)]
+mod drop_shadow_anti_alias_tests;
+#[cfg(test)]
 mod inner_shadow_anti_alias_tests;
 #[cfg(test)]
 mod inner_shadow_size_one_tests;
@@ -270,3 +272,5 @@ mod satin_size_one_tests;
 
 #[cfg(test)]
 mod inner_glow_size_one_tests;
+#[cfg(test)]
+mod stroke_partial_alpha_tests;
