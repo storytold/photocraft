@@ -5,8 +5,11 @@
 use super::*;
 use photocraft_doc::TextLayer;
 
-/// The issue's `l2f-test`, top to bottom: `Type` (text), group `Grp` holding `Inner`, `Hidden`
-/// (hidden), `Blue Half`, `Red`, `Background`.
+/// The issue's `l2f-test`, top to bottom: `Type` (text), group `Grp` holding `Inner` (red over
+/// the whole canvas), `Hidden` (hidden), `Blue Half`, `Red`, `Background`.
+/// The colour `Inner` is painted with.
+const INNER_RGBA: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
 fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 20, "height": 15, "name": "l2f-test"})).unwrap();
@@ -17,7 +20,11 @@ fn session() -> Session {
         }
     }
     s.edit("groups", |doc, _| {
-        let inner = doc.layers.pop().unwrap();
+        let mut inner = doc.layers.pop().unwrap();
+        let LayerContent::Raster(surface) = &mut inner.content else { panic!("Inner is a pixel layer") };
+        let mut px = [0.0f32; 8];
+        let k = photocraft_raster::from_rgba_into(&surface.format(), INNER_RGBA, &mut px);
+        surface.write_region(Rect::new(0, 0, 20, 15), &px[..k].repeat(20 * 15));
         doc.layers.push(Layer::group("Grp", vec![inner]));
         doc.layers.push(Layer::new("Type", LayerContent::Text(TextLayer { text: "T".into(), ..Default::default() })));
         Ok(())
@@ -110,6 +117,8 @@ fn a_hidden_groups_layers_follow_visible_layers_only() {
     let (_, inner) = written.iter().find(|(n, _)| n.contains("Inner")).unwrap();
     let doc = photocraft_io::import("x.png", inner).unwrap().document;
     assert_eq!((doc.size.width, doc.size.height), (20, 15));
+    let red = |p: &[f32; 4]| p.iter().zip(INNER_RGBA).all(|(a, b)| (a - b).abs() < 0.01);
+    assert!(photocraft_compose::flatten(&doc).px.iter().any(red), "the Inner file shows Inner's red pixels");
     let (report, _) = export(&s, json!({"visibleOnly": true}));
     assert_eq!(report.files, ["l2f-test_0000_Type.png", "l2f-test_0002_Blue-Half.png", "l2f-test_0003_Red.png", "l2f-test_0004_Background.png"]);
     assert_eq!(skipped(&report), ["Inner", "Hidden"]);
