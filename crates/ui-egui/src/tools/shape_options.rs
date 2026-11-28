@@ -239,7 +239,6 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         }
     };
     let width = stroke.as_ref().map_or(0.0, |s| s.width);
-    let has_stroke = stroke.is_some();
     // The Rectangle tool's Radius is the next rectangle's (#13338); the active shape is edited only from the
     // selection tools, whose Radius is its own.
     let rect_target = matches!(tool, Tool::PathSelection | Tool::DirectSelection)
@@ -316,10 +315,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
             ShapeChange::StrokeWidth(w) => {
                 let w = *w as f32;
                 app.ui.tool_options.stroke_width = w;
-                // A 0 px "change" (an arrow step clamped at the minimum) must not add a stroke.
-                if has_stroke || w > 0.0 {
-                    edit = Some(json!({"stroke": {"width": w}}));
-                }
+                edit = Some(json!({"stroke": {"width": w}}));
             }
             ShapeChange::StrokeStyle { style, width: enabled, .. } => {
                 let options = StrokeOptions::from_style(style);
