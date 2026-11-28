@@ -196,7 +196,10 @@ fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
                     .output
             })
             .full_width();
-            ParamDialog::command(key, tl!("Select Data Points"), vec![row])
+            let has_points = sources()
+                .into_iter()
+                .any(|(source, _)| analysis_cmds::available(source).into_iter().any(|column| fields.bool(&point_key(source, column)) == Some(true)));
+            ParamDialog::command(key, tl!("Select Data Points"), vec![row]).ok_enabled(has_points)
         }
         Kind::ScaleMarker => {
             let rows = vec![
