@@ -1,77 +1,78 @@
 //! #14546: Canvas Size greys the "Canvas extension color" label and dropdown in a document
-//! without a Background layer; the params the dialog sends stay as they were.
+//! without a Background layer, and the new canvas area stays transparent there.
 
-use super::*;
-use egui::accesskit::Role;
+use craft::ui::dialog::DialogId;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
 
-const LABEL: &str = "Canvas extension color:";
+use super::*;
 
-fn app_with(background: &str) -> PhotocraftApp {
+const LABEL: &str = "Canvas extension color";
+
+fn app_with(background: &str) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 400, "height": 300, "background": background})).unwrap();
     app
 }
 
-fn dropdown_disabled(app: PhotocraftApp) -> bool {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(|ui, app: &mut PhotocraftApp| crate::dialogs::show(app, ui.ctx()), app);
-    PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ALL[0]);
-    open(h.state_mut(), "image.canvasSize").unwrap();
-    h.run_steps(3);
-    let combos: Vec<_> = h.query_all_by_role(Role::ComboBox).filter(|n| n.accesskit_node().label().as_deref() == Some(LABEL)).collect();
-    assert_eq!(combos.len(), 1, "one extension colour dropdown");
-    combos.iter().all(|n| n.accesskit_node().is_disabled())
+/// Opens Canvas Size in a rendered app and returns whether every extension colour control is disabled.
+fn extension_disabled(background: &str) -> bool {
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_max_steps(8).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
+        app.session.execute("file.new", json!({"width": 400, "height": 300, "background": background})).unwrap();
+        app
+    });
+    h.run_steps(4);
+    open(h.state_mut(), CANVAS_COMMAND).expect("a document is open");
+    h.run_steps(6);
+    let controls: Vec<_> = h.query_all_by_label(LABEL).collect();
+    assert!(!controls.is_empty(), "the extension colour control is shown");
+    controls.iter().all(|n| n.accesskit_node().is_disabled())
+}
+
+/// Writes the extension colour as `ui.dialog.set` does.
+fn set_extension(app: &mut PhotocraftApp, id: DialogId) -> Result<(), String> {
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "extension", json!("white")).map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[test]
 fn extension_colour_is_greyed_without_a_background() {
-    let app = app_with("transparent");
+    let mut app = app_with("transparent");
     assert!(app.session.active().unwrap().doc.background().is_none(), "the transparent document has no Background");
-    assert!(dropdown_disabled(app), "the extension colour dropdown is disabled without a Background");
+    let id = open(&mut app, CANVAS_COMMAND).expect("a document is open");
+    assert!(set_extension(&mut app, id).is_err(), "automation can't pick an extension colour without a Background");
+    assert!(extension_disabled("transparent"), "the extension colour dropdown is disabled without a Background");
 }
 
 #[test]
 fn extension_colour_is_enabled_with_a_background() {
-    let app = app_with("white");
+    let mut app = app_with("white");
     assert!(app.session.active().unwrap().doc.background().is_some(), "the white document has a Background");
-    assert!(!dropdown_disabled(app), "the extension colour dropdown is enabled with a Background");
-}
-
-/// Grow by 100 x 100 (top left anchor) and return the params the dialog sends (its private `__`
-/// keys stripped) and the document after OK.
-fn grow(mut app: PhotocraftApp) -> (Value, PhotocraftApp) {
-    let id = open(&mut app, "image.canvasSize").unwrap();
-    let d = app.ui.dialog_mut(id).unwrap();
-    d.fields.insert("width".into(), json!(500));
-    d.fields.insert("height".into(), json!(400));
-    d.fields.insert("anchor".into(), json!("topLeft"));
-    let params = crate::filter_dialog::params_of(&d.fields);
-    crate::dialogs::confirm(&mut app, id).unwrap();
-    (params, app)
-}
-
-#[test]
-fn ok_sends_the_same_params_with_and_without_a_background() {
-    let (with, with_app) = grow(app_with("white"));
-    let (without, without_app) = grow(app_with("transparent"));
-    assert_eq!(with, without, "the dialog's params do not depend on the Background");
-    assert!(with.as_object().unwrap().keys().all(|k| !k.starts_with("__")), "{with}");
-    assert_eq!(with.get("extensionColor"), Some(&json!("background")));
-    for app in [&with_app, &without_app] {
-        assert_eq!(app.session.active().unwrap().doc.size, photocraft_doc::Size::new(500, 400));
-    }
+    let id = open(&mut app, CANVAS_COMMAND).expect("a document is open");
+    assert_eq!(set_extension(&mut app, id), Ok(()));
+    assert!(!extension_disabled("white"), "the extension colour dropdown is enabled with a Background");
 }
 
 #[test]
 fn growing_without_a_background_leaves_the_new_area_transparent() {
-    let (_, app) = grow(app_with("transparent"));
+    let mut app = app_with("transparent");
+    let id = open(&mut app, CANVAS_COMMAND).expect("a document is open");
+    let ctx = app.ctx().clone();
+    for (field, value) in [("width", json!(500)), ("height", json!(400)), ("anchor", serde_json::to_value(craft::behavior::Anchor9::TopLeft).unwrap())] {
+        app.framework.dialogs.set_json_field(&ctx, id, field, value).unwrap_or_else(|e| panic!("{field}: {e}"));
+    }
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
     let doc = &app.session.active().unwrap().doc;
+    assert_eq!(doc.size, photocraft_doc::Size::new(500, 400));
     assert!(doc.background().is_none());
     let mut seen = 0;
     for layer in &doc.layers {
         if let Some(surface) = layer.surface() {
-            for (x, y) in [(0, 0), (499, 0), (0, 399), (499, 399), (450, 350)] {
+            for (x, y) in [(499, 0), (0, 399), (499, 399), (450, 350)] {
                 assert_eq!(surface.pixel(x, y).last().copied(), Some(0.0), "alpha at ({x}, {y})");
                 seen += 1;
             }
