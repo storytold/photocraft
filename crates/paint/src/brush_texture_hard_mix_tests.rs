@@ -100,8 +100,17 @@ fn hard_mix_zero_texture_keeps_its_existing_endpoint() {
 #[test]
 fn hard_tip_rims_preserve_legacy_texture_modes_for_both_each_tip_paths() {
     // The same bitmap must retain legacy math at either ignored hardness value, not just
-    // agree with itself. The assertions below compare each result with the explicit old laws.
-    for (sampled, hardness) in [(false, 1.0), (true, 0.0), (true, 1.0)] {
+    // agree with itself. Aliased round and Block tips likewise ignore hardness. Compare
+    // each result with the explicit old laws, including fractional Flow after binary coverage.
+    for (sampled, hardness, aliased, square) in [
+        (false, 1.0, false, false),
+        (true, 0.0, false, false),
+        (true, 1.0, false, false),
+        (false, 0.0, true, false),
+        (false, 1.0, true, false),
+        (false, 0.0, true, true),
+        (false, 1.0, true, true),
+    ] {
         for mode in [MaskMode::HardMix, MaskMode::ColorDodge] {
             for each_tip in [false, true] {
                 for flow in [0.5, 1.0] {
@@ -109,6 +118,8 @@ fn hard_tip_rims_preserve_legacy_texture_modes_for_both_each_tip_paths() {
                         let mut b = BrushSettings {
                             size: 16.0,
                             hardness,
+                            aliased,
+                            square,
                             flow,
                             texture: Texture {
                                 enabled: true,
@@ -133,11 +144,15 @@ fn hard_tip_rims_preserve_legacy_texture_modes_for_both_each_tip_paths() {
                         render_stroke(&mut plain, &plain_brush, &points, None, false, 1.0);
                         let context = crate::BrushContext::new(&b);
                         let mut rim_pixels = 0;
+                        let mut solid_pixels = 0;
                         for y in 84..=116 {
                             for x in 84..=116 {
                                 let coverage = plain.rgba(x, y)[3];
                                 if coverage > 0.0 && coverage < 1.0 {
                                     rim_pixels += 1;
+                                }
+                                if coverage == 1.0 {
+                                    solid_pixels += 1;
                                 }
                                 // Per-tip texture precedes Flow; stroke-level texture follows it.
                                 let v = if each_tip { coverage } else { coverage * flow };
@@ -149,10 +164,18 @@ fn hard_tip_rims_preserve_legacy_texture_modes_for_both_each_tip_paths() {
                                 };
                                 let expected = if each_tip { legacy * flow } else { legacy };
                                 let got = actual.rgba(x, y)[3];
-                                assert!((got - expected).abs() < 1e-5, "{mode:?}, each_tip={each_tip}, flow={flow}, depth={depth}, ({x},{y}): {got} != {expected}");
+                                assert!(
+                                    (got - expected).abs() < 1e-5,
+                                    "{mode:?}, each_tip={each_tip}, flow={flow}, depth={depth}, ({x},{y}): {got} != {expected}"
+                                );
                             }
                         }
-                        assert!(rim_pixels > 0, "the hard-tip comparison must exercise antialiased coverage");
+                        if aliased {
+                            assert_eq!(rim_pixels, 0, "aliased round and Block coverage stays binary");
+                            assert!(solid_pixels > 0, "exercise the aliased tip interior");
+                        } else {
+                            assert!(rim_pixels > 0, "the hard-tip comparison must exercise antialiased coverage");
+                        }
                     }
                 }
             }

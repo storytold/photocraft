@@ -192,7 +192,7 @@ pub fn texture_combine(mode: MaskMode, v: f32, t: f32, d: f32) -> f32 {
     texture_combine_for_tip(mode, v, t, d, false)
 }
 
-// Hard and sampled tips keep their existing arithmetic; sampled tips ignore hardness.
+// Hard, sampled and aliased tips keep their existing arithmetic; the latter two ignore hardness.
 // Coverage alone cannot identify their provenance. The public four-argument API is unchanged.
 fn texture_combine_for_tip(mode: MaskMode, v: f32, t: f32, d: f32, legacy_tip: bool) -> f32 {
     if v <= 0.0 {
@@ -502,7 +502,7 @@ impl BrushContext {
                 m,
                 self.texture_at(x, y),
                 b.texture.depth.clamp(0.0, 1.0),
-                self.tip.is_some() || b.hardness >= 1.0,
+                self.tip.is_some() || b.aliased || b.hardness >= 1.0,
             );
         }
         m
@@ -1703,7 +1703,7 @@ impl GeneralTip<'_> {
                 val += (hard - val) * 0.7;
             }
             if tex_tip {
-                val = texture_combine_for_tip(b.texture.mode, val, ctx.texture_at(x, y), d.depth, mips.is_some() || b.hardness >= 1.0);
+                val = texture_combine_for_tip(b.texture.mode, val, ctx.texture_at(x, y), d.depth, mips.is_some() || aliased || b.hardness >= 1.0);
             }
             if wet {
                 val *= wet_factor(rn);
