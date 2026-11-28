@@ -139,3 +139,20 @@ fn bit_hash(m: &Map) -> u64 {
 fn noise_zero_maps_stay_bit_identical() {
     assert_eq!(bit_hash(&map(0.0)), 0xefad_fffb_8195_d0b9, "the Noise 0 inner glow map moved");
 }
+
+/// The Centre source and the Precise technique were not measured, so they keep the shared law at every Noise: only
+/// the measured Softer, Edge-sourced Inner Glow gets the stronger mid-Noise scatter.
+#[test]
+fn unmeasured_centre_and_precise_inner_glows_keep_the_shared_law() {
+    let shape = document_shape();
+    let centre = |noise| Glow { source: GlowSource::Center, ..glow(noise) };
+    let precise = |noise| Glow { technique: GlowTechnique::Precise, ..glow(noise) };
+    let precise_centre = |noise| Glow { technique: GlowTechnique::Precise, source: GlowSource::Center, ..glow(noise) };
+    for (name, make) in [("Centre", &centre as &dyn Fn(f32) -> Glow), ("Precise", &precise), ("Precise Centre", &precise_centre)] {
+        for amount in [0.25f32, 0.5] {
+            let mut by_law = glow_map(&shape, &make(0.0), true, (0, 0));
+            noise(&mut by_law, amount, 0, 0);
+            assert_eq!(glow_map(&shape, &make(amount), true, (0, 0)).v, by_law.v, "{name}, Noise {amount}: left the shared law");
+        }
+    }
+}
