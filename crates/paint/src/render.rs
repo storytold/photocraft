@@ -135,11 +135,16 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Wet Edges: how much paint stays at a pixel whose nearest dab reaches it at `rn` (0 at a dab's
-/// centre, 1 at its rim). The interior keeps half the paint, the rim all of it.
+/// Wet Edges gain at the stroke's nearest-dab depth (0 at the centre, 1 at the rim).
+/// Hard tips have a gentle rim; soft tips need more gain to form the measured darker ring.
+/// These bounded radial profiles model the measured samples, not an exact reference formula.
 #[inline]
-fn wet_factor(rn: f32) -> f32 {
-    0.5 + 0.5 * smoothstep(0.5, 1.0, rn)
+fn wet_factor(rn: f32, hardness: f32) -> f32 {
+    let r = rn.clamp(0.0, 1.0);
+    let r2 = r * r;
+    let soft = (0.59 + 0.3 * r2 + 2.5 * r2 * r2).min(1.5);
+    let hard = 0.59 + 0.14 * smoothstep(0.8, 1.0, r);
+    soft + (hard - soft) * hardness.clamp(0.0, 1.0)
 }
 
 /// Combine brush coverage `v` with a mask value `t` (texture/dual tip) at `depth`.
@@ -470,7 +475,7 @@ impl BrushContext {
     pub fn stroke_mask_wet(&self, c: f32, depth: Option<f32>, dual: Option<f32>, x: i32, y: i32) -> f32 {
         let b = &self.brush;
         let mut m = match depth {
-            Some(dp) => c * wet_factor(1.0 - dp),
+            Some(dp) => (c * wet_factor(1.0 - dp, b.hardness)).min(1.0),
             None => c,
         };
         if let Some(dv) = dual {
@@ -1680,7 +1685,7 @@ impl GeneralTip<'_> {
                 val = texture_combine(b.texture.mode, val, ctx.texture_at(x, y), d.depth);
             }
             if wet {
-                val *= wet_factor(rn);
+                val = (val * wet_factor(rn, b.hardness)).min(1.0);
             }
             if let Some(slot) = depth_row.as_deref_mut().and_then(|dp| dp.get_mut(xx)) {
                 *slot = (1.0 - rn).clamp(0.0, 1.0);

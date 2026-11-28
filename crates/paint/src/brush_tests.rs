@@ -854,7 +854,10 @@ fn wet_edges_and_noise() {
     // Rim is darker than the interior for a hard tip.
     let hb = BrushSettings { hardness: 1.0, ..b };
     let d = paint(&hb, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
-    assert!(d.rgba(50 + 18, 50)[3] > d.rgba(50, 50)[3] + 0.2);
+    let centre = d.rgba(50, 50)[3];
+    let rim = d.rgba(50 + 18, 50)[3];
+    assert!(rim > centre, "the hard rim remains darker than the interior");
+    assert!(255.0 * (1.0 - rim) >= 66.0, "the measured hard rim must not become the old near-black ring");
     // Noise: soft tip coverage becomes grainy (more pixels near 0/1).
     let soft = BrushSettings { size: 40.0, hardness: 0.0, ..brush() };
     let a = paint(&soft, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
