@@ -98,7 +98,7 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
 
 /// Replaces the Work Path or a saved path, or appends subpaths with the requested operation.
 /// An optional tool history label overrides the normal Work Path or Save Path label.
-pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
+pub fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.set";
     let path = parse_path(p.get("path").ok_or_else(|| bad(CMD, "missing `path`"))?).map_err(|e| bad(CMD, e))?;
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
@@ -378,8 +378,30 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "name": to }))
 }
 
+/// With `"wrap": true` (View › 360° View's paths on a latlong), the path also counts one image width to the left and
+/// to the right, so a path across the ±180° seam fills both sides.
+fn wrapped(s: &Session, p: &Value, path: Path) -> Path {
+    if p.get("wrap").and_then(Value::as_bool) != Some(true) {
+        return path;
+    }
+    let iw = s.active().map_or(0.0, |d| f64::from(d.doc.size.width));
+    let mut out = path.clone();
+    for dx in [-iw, iw] {
+        for sp in &path.subpaths {
+            let mut sp = sp.clone();
+            for k in &mut sp.knots {
+                for q in [&mut k.anchor, &mut k.in_ctrl, &mut k.out_ctrl] {
+                    q.x += dx;
+                }
+            }
+            out.subpaths.push(sp);
+        }
+    }
+    out
+}
+
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = resolve_path(s, p.get("name").and_then(Value::as_str))?;
+    let path = wrapped(s, p, resolve_path(s, p.get("name").and_then(Value::as_str))?);
     // Validate before rasterizing or touching selection history. An unchecked feather value
     // could silently become zero (negative/string), or expand into an excessive blur.
     let feather = match p.get("feather") {
@@ -445,7 +467,7 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = resolve_path(s, p.get("name").and_then(Value::as_str))?;
+    let path = wrapped(s, p, resolve_path(s, p.get("name").and_then(Value::as_str))?);
     let fg = s.tools.foreground;
     let c = p.get("color").and_then(color).unwrap_or(Color::rgba(fg[0], fg[1], fg[2], fg[3]));
     let rgb = c.to_rgb();

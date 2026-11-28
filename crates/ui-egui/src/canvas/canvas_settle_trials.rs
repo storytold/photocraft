@@ -116,6 +116,13 @@ fn what_the_canvas_shows_moves_its_version() {
     assert!(moved(&mut app, &|app| app.ui.views[0].center[0] += 4.0), "a pan");
     assert!(moved(&mut app, &|app| app.ui.views[0].projection = Some(crate::canvas::view360::SphereView::default())), "the 360° View turned on");
     assert!(moved(&mut app, &|app| app.ui.views[0].projection.as_mut().unwrap().yaw += 4.0), "the 360° View's camera moved");
+    assert!(
+        moved(&mut app, &|app| {
+            let look = crate::canvas::view360::SphereView { yaw: 40.0, ..Default::default() };
+            crate::canvas::view360::note_navigator_move(&app.ctx().clone(), Some(0), look);
+        }),
+        "a Navigator move the canvas has yet to land"
+    );
     assert!(moved(&mut app, &|app| app.ui.views[0].request(craft::ui::canvas::ViewCommands::ZoomIn)), "a queued view command");
     assert!(moved(&mut app, &|app| app.redraw_landed += 1), "a redraw block landed");
     assert!(moved(&mut app, &|app| app.hover_layer = Some(photocraft_doc::LayerId(1))), "a layer hovered in the Layers panel");

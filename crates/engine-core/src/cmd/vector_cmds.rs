@@ -78,9 +78,10 @@ pub use paths::PEN_STEP_NAMES;
 pub use paths::STROKE_PATH_TOOLS;
 pub use paths::is_work;
 pub use paths::path_mut;
+pub use paths::path_set;
 use paths::{
-    clipping_path_clear, clipping_path_set, path_delete, path_fill, path_rename, path_set, path_stroke, path_to_selection, path_to_selection_with_mode,
-    path_transform, paths_list, resolve_path, select_to_work_path,
+    clipping_path_clear, clipping_path_set, path_delete, path_fill, path_rename, path_stroke, path_to_selection, path_to_selection_with_mode, path_transform,
+    paths_list, resolve_path, select_to_work_path,
 };
 pub use shape::bake_path;
 pub use shape::with_shape;
@@ -211,7 +212,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Make Selection from Path",
             menu: &[],
             shortcut: Some("Cmd+Enter"),
-            params: r##"{"name":str|"work"|"layer"="work","feather":px=0,"antiAlias":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
+            params: r##"{"name":str|"work"|"layer"="work","feather":px=0,"antiAlias":bool=true,"mode":"replace|add|subtract|intersect"="replace","wrap":bool=false (360° View: the path also counts one image width left and right, across the ±180° seam)}"##,
             enabled: has_doc,
             run: path_to_selection,
             journal: true,
@@ -263,7 +264,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.fill",
             "Fill Path",
             [],
-            r##"{"name":str|"work"|"layer"="work","layer":id? (pixel layer, default active),"color":"#rrggbb"=foreground,"opacity":0..100=100,"mode":"normal|multiply|…"="normal","feather":px=0,"antiAlias":bool=true}"##,
+            r##"{"name":str|"work"|"layer"="work","layer":id? (pixel layer, default active),"color":"#rrggbb"=foreground,"opacity":0..100=100,"mode":"normal|multiply|…"="normal","feather":px=0,"antiAlias":bool=true,"wrap":bool=false (360° View: across the ±180° seam, as path.toSelection)}"##,
             has_layer,
             path_fill
         ),
