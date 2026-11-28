@@ -136,7 +136,8 @@ pub(crate) fn window(app: &PhotocraftApp, dialog: u64, ui: &mut egui::Ui, f: &mu
         && let Some(p) = response.interact_pointer_pos()
     {
         let (px, py) = point_to_source(p - rect.min, x0, y0, zoom, doc);
-        if !place_light(f, &cmd, vec2(px / doc.x, py / doc.y)) {
+        let placed = cmd == "filter.render.lightingEffects" && place_light(f, &cmd, light_coordinates(&st.doc, vec2(px, py)));
+        if !placed {
             (cx, cy) = (px, py);
         }
     }
@@ -186,9 +187,15 @@ pub(crate) fn center_at(app: &mut PhotocraftApp, x: f64, y: f64) -> bool {
     true
 }
 
-/// A click in Lighting Effects' preview moves its light there, as in Photoshop (#15373): a spot
+/// Lighting Effects measures light and target positions within the selection when one is present.
+fn light_coordinates(doc: &Document, at: Vec2) -> Vec2 {
+    let bounds = doc.selection.as_ref().map(|selection| selection.content_bounds()).filter(|bounds| !bounds.is_empty()).unwrap_or_else(|| doc.bounds());
+    vec2((at.x - bounds.x0 as f32) / bounds.width() as f32, (at.y - bounds.y0 as f32) / bounds.height() as f32)
+}
+
+/// A click in Lighting Effects' preview moves its light there, as in the reference application (#15373): a spot
 /// light shifts as a whole so it aims at the point, a point light moves onto it. `at` is a
-/// fraction of the document. `false` (the click pans) for other dialogs, an infinite light, which
+/// fraction of the filter bounds. `false` (the click pans) for other dialogs, an infinite light, which
 /// has no position, and a `lights` list, whose lights the dialog's fields don't edit.
 fn place_light(f: &mut Map<String, Value>, cmd: &str, at: Vec2) -> bool {
     let multi = f.get("lights").and_then(Value::as_array).is_some_and(|l| !l.is_empty());
@@ -340,6 +347,21 @@ struct Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lighting_preview_click_is_relative_to_the_selection() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 1000, "height": 1000})).unwrap();
+        let click = vec2(500.0, 600.0);
+        let coordinates = |app: &PhotocraftApp| light_coordinates(&app.session.active().unwrap().doc, click);
+        assert_eq!(coordinates(&app), vec2(0.5, 0.6));
+
+        app.run("select.rect", json!({"x": 400, "y": 400, "width": 400, "height": 400})).unwrap();
+        let mut fields = Map::from_iter([("lightType".to_owned(), json!("point"))]);
+        assert!(place_light(&mut fields, "filter.render.lightingEffects", coordinates(&app)));
+        assert_eq!(fields["lightX"], json!(0.25));
+        assert_eq!(fields["lightY"], json!(0.5));
+    }
 
     #[test]
     fn full_resolution_preview_textures_respect_the_device_limit() {
