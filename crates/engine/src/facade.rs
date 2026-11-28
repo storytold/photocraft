@@ -19,6 +19,8 @@ pub use photocraft_engine_paint::{
     adjustment_brush_cmds, brush_cmds, brush_key_cmds, eraser_cmds, face_cmds, fill_cmds, fill_key_cmds, paint_cmds, pick_cmds, redeye_cmds, retouch_cmds,
     sampler_cmds, stamp_cmds,
 };
+// View › 360° View's painting commands and tools, which build on the painting commands.
+pub use photocraft_engine_paint::projected_tool;
 // The vector-area commands' modules, likewise.
 pub use photocraft_engine_vector::{
     align_cmds, comps_cmds, layer_css_cmds, layer_xmp_cmds, notes_cmds, path_edit_cmds, rasterize_style_cmds, smart_svg_cmds, trap_cmds, type_area_cmds,
