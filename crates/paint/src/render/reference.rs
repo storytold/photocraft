@@ -118,7 +118,7 @@ impl BrushContext {
                     val = mask_combine(b.texture.mode, val, self.texture_at(x, y), d.depth);
                 }
                 if wet {
-                    val = (val * wet_factor(rn, mips.is_none().then_some(b.hardness))).min(1.0);
+                    val = (val * wet_factor(rn, (mips.is_none() && !aliased).then_some(b.hardness))).min(1.0);
                 }
                 if let Some(slot) = depth.as_deref_mut().and_then(|dp| dp.get_mut(yy * w + xx)) {
                     *slot = (1.0 - rn).clamp(0.0, 1.0);
