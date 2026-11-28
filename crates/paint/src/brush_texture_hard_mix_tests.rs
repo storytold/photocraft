@@ -3,7 +3,7 @@
 use photocraft_color::PixelFormat;
 use photocraft_raster::Surface;
 
-use crate::{BrushSettings, GrayTile, MaskMode, Pattern, StrokePoint, Texture, render_stroke};
+use crate::{BrushSettings, GrayTile, MaskMode, Pattern, StrokePoint, Texture, TipShape, render_stroke};
 
 fn paint(mode: MaskMode, hardness: f32, flow: f32, depth: f32) -> Surface {
     let pattern = GrayTile::from_fn(16, 16, |x, _| if x < 8 { 64.0 / 255.0 } else { 192.0 / 255.0 });
@@ -99,54 +99,61 @@ fn hard_mix_zero_texture_keeps_its_existing_endpoint() {
 
 #[test]
 fn hard_tip_rims_preserve_legacy_texture_modes_for_both_each_tip_paths() {
-    for mode in [MaskMode::HardMix, MaskMode::ColorDodge] {
-        for each_tip in [false, true] {
-            for flow in [0.5, 1.0] {
-                for depth in [0.25, 1.0] {
-                    let b = BrushSettings {
-                        size: 16.0,
-                        hardness: 1.0,
-                        flow,
-                        texture: Texture {
-                            enabled: true,
-                            pattern: Pattern::Tile(GrayTile::from_fn(16, 16, |x, _| if x < 8 { 64.0 / 255.0 } else { 192.0 / 255.0 })),
-                            mode,
-                            depth,
-                            each_tip,
+    // The same bitmap must retain legacy math at either ignored hardness value, not just
+    // agree with itself. The assertions below compare each result with the explicit old laws.
+    for (sampled, hardness) in [(false, 1.0), (true, 0.0), (true, 1.0)] {
+        for mode in [MaskMode::HardMix, MaskMode::ColorDodge] {
+            for each_tip in [false, true] {
+                for flow in [0.5, 1.0] {
+                    for depth in [0.25, 1.0] {
+                        let mut b = BrushSettings {
+                            size: 16.0,
+                            hardness,
+                            flow,
+                            texture: Texture {
+                                enabled: true,
+                                pattern: Pattern::Tile(GrayTile::from_fn(16, 16, |x, _| if x < 8 { 64.0 / 255.0 } else { 192.0 / 255.0 })),
+                                mode,
+                                depth,
+                                each_tip,
+                                ..Default::default()
+                            },
                             ..Default::default()
-                        },
-                        ..Default::default()
-                    };
-                    let points = [StrokePoint::new(100.0, 100.0, 1.0)];
-                    let mut actual = Surface::new(PixelFormat::RGBA32F);
-                    render_stroke(&mut actual, &b, &points, None, false, 1.0);
-                    let mut plain_brush = b.clone();
-                    plain_brush.texture.enabled = false;
-                    plain_brush.flow = 1.0;
-                    let mut plain = Surface::new(PixelFormat::RGBA32F);
-                    render_stroke(&mut plain, &plain_brush, &points, None, false, 1.0);
-                    let context = crate::BrushContext::new(&b);
-                    let mut rim_pixels = 0;
-                    for y in 84..=116 {
-                        for x in 84..=116 {
-                            let coverage = plain.rgba(x, y)[3];
-                            if coverage > 0.0 && coverage < 1.0 {
-                                rim_pixels += 1;
-                            }
-                            // Per-tip texture precedes Flow; stroke-level texture follows it.
-                            let v = if each_tip { coverage } else { coverage * flow };
-                            let t = context.texture_at(x, y);
-                            let legacy = match mode {
-                                MaskMode::HardMix => crate::render::mask_combine(mode, v, t, depth),
-                                // Texture Color Dodge has its own depth law, unlike mask_combine.
-                                _ => (v / (1.0 - depth * t).max(1e-3)).clamp(0.0, 1.0),
-                            };
-                            let expected = if each_tip { legacy * flow } else { legacy };
-                            let got = actual.rgba(x, y)[3];
-                            assert!((got - expected).abs() < 1e-5, "{mode:?}, each_tip={each_tip}, flow={flow}, depth={depth}, ({x},{y}): {got} != {expected}");
+                        };
+                        if sampled {
+                            b.tip = TipShape::Sampled(GrayTile::from_fn(16, 16, |_, _| 0.5)).into();
                         }
+                        let points = [StrokePoint::new(100.0, 100.0, 1.0)];
+                        let mut actual = Surface::new(PixelFormat::RGBA32F);
+                        render_stroke(&mut actual, &b, &points, None, false, 1.0);
+                        let mut plain_brush = b.clone();
+                        plain_brush.texture.enabled = false;
+                        plain_brush.flow = 1.0;
+                        let mut plain = Surface::new(PixelFormat::RGBA32F);
+                        render_stroke(&mut plain, &plain_brush, &points, None, false, 1.0);
+                        let context = crate::BrushContext::new(&b);
+                        let mut rim_pixels = 0;
+                        for y in 84..=116 {
+                            for x in 84..=116 {
+                                let coverage = plain.rgba(x, y)[3];
+                                if coverage > 0.0 && coverage < 1.0 {
+                                    rim_pixels += 1;
+                                }
+                                // Per-tip texture precedes Flow; stroke-level texture follows it.
+                                let v = if each_tip { coverage } else { coverage * flow };
+                                let t = context.texture_at(x, y);
+                                let legacy = match mode {
+                                    MaskMode::HardMix => crate::render::mask_combine(mode, v, t, depth),
+                                    // Texture Color Dodge has its own depth law, unlike mask_combine.
+                                    _ => (v / (1.0 - depth * t).max(1e-3)).clamp(0.0, 1.0),
+                                };
+                                let expected = if each_tip { legacy * flow } else { legacy };
+                                let got = actual.rgba(x, y)[3];
+                                assert!((got - expected).abs() < 1e-5, "{mode:?}, each_tip={each_tip}, flow={flow}, depth={depth}, ({x},{y}): {got} != {expected}");
+                            }
+                        }
+                        assert!(rim_pixels > 0, "the hard-tip comparison must exercise antialiased coverage");
                     }
-                    assert!(rim_pixels > 0, "the hard-tip comparison must exercise antialiased coverage");
                 }
             }
         }

@@ -192,9 +192,9 @@ pub fn texture_combine(mode: MaskMode, v: f32, t: f32, d: f32) -> f32 {
     texture_combine_for_tip(mode, v, t, d, false)
 }
 
-// Hard tips keep their existing rim arithmetic; coverage alone cannot distinguish their
-// antialiasing from the measured soft-tip shoulder. The public four-argument API is unchanged.
-fn texture_combine_for_tip(mode: MaskMode, v: f32, t: f32, d: f32, hard_tip: bool) -> f32 {
+// Hard and sampled tips keep their existing arithmetic; sampled tips ignore hardness.
+// Coverage alone cannot identify their provenance. The public four-argument API is unchanged.
+fn texture_combine_for_tip(mode: MaskMode, v: f32, t: f32, d: f32, legacy_tip: bool) -> f32 {
     if v <= 0.0 {
         return 0.0;
     }
@@ -202,7 +202,7 @@ fn texture_combine_for_tip(mode: MaskMode, v: f32, t: f32, d: f32, hard_tip: boo
         MaskMode::Subtract => v - d * t,
         MaskMode::ColorDodge => {
             // A small soft-coverage headroom matches the measured shoulder without changing solid tips.
-            let texture = if hard_tip { t } else { t * (1.0 - (1.0 - v) / 32.0) };
+            let texture = if legacy_tip { t } else { t * (1.0 - (1.0 - v) / 32.0) };
             v / (1.0 - d * texture).max(1e-3)
         }
         MaskMode::ColorBurn => 1.0 - (1.0 - v) / (1.0 - d + d * t).max(1e-3),
@@ -213,7 +213,7 @@ fn texture_combine_for_tip(mode: MaskMode, v: f32, t: f32, d: f32, hard_tip: boo
             if reach < 1.0 { reach * (1.0 - t) } else { reach - t }
         }
         MaskMode::HardMix => {
-            if hard_tip || v >= 1.0 || t <= 0.0 {
+            if legacy_tip || v >= 1.0 || t <= 0.0 {
                 // Preserve the existing hard-tip endpoints, including a zero-valued pattern.
                 mask_combine(mode, v, t, d)
             } else {
@@ -497,7 +497,13 @@ impl BrushContext {
             m = mask_combine(b.dual_brush.mode, m, dv, 1.0);
         }
         if self.texture.is_some() && !b.texture.each_tip {
-            m = texture_combine_for_tip(b.texture.mode, m, self.texture_at(x, y), b.texture.depth.clamp(0.0, 1.0), b.hardness >= 1.0);
+            m = texture_combine_for_tip(
+                b.texture.mode,
+                m,
+                self.texture_at(x, y),
+                b.texture.depth.clamp(0.0, 1.0),
+                self.tip.is_some() || b.hardness >= 1.0,
+            );
         }
         m
     }
@@ -1697,7 +1703,7 @@ impl GeneralTip<'_> {
                 val += (hard - val) * 0.7;
             }
             if tex_tip {
-                val = texture_combine_for_tip(b.texture.mode, val, ctx.texture_at(x, y), d.depth, b.hardness >= 1.0);
+                val = texture_combine_for_tip(b.texture.mode, val, ctx.texture_at(x, y), d.depth, mips.is_some() || b.hardness >= 1.0);
             }
             if wet {
                 val *= wet_factor(rn);
