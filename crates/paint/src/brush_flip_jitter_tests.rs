@@ -105,12 +105,7 @@ fn static_sampled_flips_and_unmeasured_projection_keep_their_existing_transform(
     let point = StrokePoint { tilt_x: 25.0, tilt_y: 10.0, rotation: 37.0, ..StrokePoint::new(64.0, 64.0, 1.0) };
     let context = BrushContext::new(&brush);
     for dab in generated(&brush, point) {
-        let expected = Dab {
-            angle: 67.0f32.to_radians(),
-            proj_angle: (-10.0f32).atan2(25.0),
-            proj_scale: 25.0f32.hypot(10.0).to_radians().cos(),
-            ..dab
-        };
+        let expected = Dab { angle: 67.0f32.to_radians(), proj_angle: (-10.0f32).atan2(25.0), proj_scale: 25.0f32.hypot(10.0).to_radians().cos(), ..dab };
         assert_eq!(raster(&context, &dab), raster(&context, &expected), "projection-on remains the existing local flip");
     }
 }
