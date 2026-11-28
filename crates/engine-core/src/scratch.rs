@@ -171,7 +171,8 @@ pub(crate) fn configure(prefs: &Preferences) {
 
 /// The folder the `(system temp)` scratch disk names: the system's temporary folder, except on
 /// Linux when that is kept in memory (a `tmpfs` /tmp), where spilling would free nothing. Then it
-/// is `/var/tmp` when that is writable and on disk, else `$XDG_CACHE_HOME/photocraft/scratch`.
+/// is `/var/tmp` when that is writable and on disk, else `$XDG_CACHE_HOME/photocraft/scratch`
+/// when that is on disk; with neither, the system's temporary folder stays.
 /// Worked out once per process; the Linux lookups that take longer than [`linux::LOOKUP_WAIT`]
 /// (a stuck mount) leave the system's temporary folder as it is.
 #[cfg(not(target_arch = "wasm32"))]
@@ -208,22 +209,35 @@ mod linux {
 
     /// [`disk_backed_temp`] on this system's mount table and folders.
     pub(super) fn disk_backed_system_temp(temp: &Path) -> Option<PathBuf> {
-        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
         let writable = |dir: &Path| tempfile::Builder::new().prefix(".photocraft-").tempfile_in(dir).is_ok();
-        disk_backed_temp(&real(temp), || real(Path::new("/var/tmp")), &mountinfo, writable, cache_home())
+        let cache_scratch = || cache_home().map(|cache| real(&cache.join("photocraft").join("scratch")));
+        disk_backed_temp(&real(temp), || real(Path::new("/var/tmp")), &mountinfo, writable, cache_scratch)
+    }
+
+    /// `path` with its deepest existing folder made canonical, so a folder not created yet is
+    /// placed on the mount that will hold it, through any symlink on the way.
+    fn real(path: &Path) -> PathBuf {
+        path.ancestors()
+            .find_map(|dir| {
+                let canonical = std::fs::canonicalize(dir).ok()?;
+                let rest = path.strip_prefix(dir).ok()?;
+                Some(if rest.as_os_str().is_empty() { canonical } else { canonical.join(rest) })
+            })
+            .unwrap_or_else(|| path.to_path_buf())
     }
 
     /// The disk-backed folder to spill to instead of the memory-backed `temp`, or `None` when
     /// `temp` is on disk (or nothing better is known). `var_tmp` gives the canonical `/var/tmp`,
-    /// since one symlinked into a `tmpfs` /tmp is memory-backed too; it and `writable` are only
-    /// asked once `temp` proves memory-backed.
+    /// since one symlinked into a `tmpfs` /tmp is memory-backed too, and `cache_scratch` the
+    /// canonical scratch folder in the user's cache, which is skipped when memory-backed as well;
+    /// they and `writable` are only asked once `temp` proves memory-backed.
     pub(super) fn disk_backed_temp(
         temp: &Path,
         var_tmp: impl FnOnce() -> PathBuf,
         mountinfo: &str,
         writable: impl FnOnce(&Path) -> bool,
-        cache_home: Option<PathBuf>,
+        cache_scratch: impl FnOnce() -> Option<PathBuf>,
     ) -> Option<PathBuf> {
         if !memory_backed_in(mountinfo, temp) {
             return None;
@@ -232,7 +246,7 @@ mod linux {
         if !memory_backed_in(mountinfo, &var_tmp) && writable(&var_tmp) {
             return Some(var_tmp);
         }
-        cache_home.map(|cache| cache.join("photocraft").join("scratch"))
+        cache_scratch().filter(|scratch| !memory_backed_in(mountinfo, scratch))
     }
 
     /// `$XDG_CACHE_HOME`, else `~/.cache`; the XDG spec ignores a relative value.
@@ -255,7 +269,13 @@ mod linux {
         }
 
         fn resolve(mountinfo: &str, writable: bool) -> Option<PathBuf> {
-            disk_backed_temp(Path::new("/tmp"), || PathBuf::from("/var/tmp"), mountinfo, |_| writable, Some(PathBuf::from("/home/u/.cache")))
+            disk_backed_temp(
+                Path::new("/tmp"),
+                || PathBuf::from("/var/tmp"),
+                mountinfo,
+                |_| writable,
+                || Some(PathBuf::from("/home/u/.cache/photocraft/scratch")),
+            )
         }
 
         /// A disk-backed /tmp is kept without looking `/var/tmp` up, which could hang on a stuck mount.
@@ -263,8 +283,7 @@ mod linux {
             fn looked_up<T>(what: &str) -> T {
                 panic!("{what} looked up for a disk-backed /tmp")
             }
-            disk_backed_temp(Path::new("/tmp"), || looked_up("/var/tmp"), mountinfo, |_| looked_up("writability"), Some(PathBuf::from("/home/u/.cache")))
-                .is_none()
+            disk_backed_temp(Path::new("/tmp"), || looked_up("/var/tmp"), mountinfo, |_| looked_up("writability"), || looked_up("the cache folder")).is_none()
         }
 
         #[test]
@@ -275,10 +294,28 @@ mod linux {
             assert_eq!(resolve(&table(&[("/tmp", "tmpfs")]), false), Some(cache.clone()), "a /var/tmp that can't be written is skipped");
             assert_eq!(resolve(&table(&[("/tmp", "tmpfs"), ("/var/tmp", "tmpfs")]), true), Some(cache.clone()), "memory-backed /var/tmp");
             assert_eq!(
-                disk_backed_temp(Path::new("/tmp"), || PathBuf::from("/tmp"), &table(&[("/tmp", "tmpfs")]), |_| true, None),
+                disk_backed_temp(Path::new("/tmp"), || PathBuf::from("/tmp"), &table(&[("/tmp", "tmpfs")]), |_| true, || None),
                 None,
                 "a /var/tmp linked into /tmp and no cache folder: nothing better than /tmp"
             );
+        }
+
+        #[test]
+        fn a_memory_backed_cache_is_not_a_fallback() {
+            let all_in_memory = [("/tmp", "tmpfs"), ("/var/tmp", "tmpfs")];
+            assert_eq!(resolve(&table(&[&all_in_memory[..], &[("/home", "tmpfs")]].concat()), true), None, "home kept in memory");
+            assert_eq!(resolve(&table(&[&all_in_memory[..], &[("/home/u/.cache", "tmpfs")]].concat()), true), None, "cache kept in memory");
+        }
+
+        /// A scratch folder not created yet lands where its nearest existing folder really is.
+        #[test]
+        fn a_folder_not_created_yet_resolves_through_its_parent() {
+            let root = tempfile::tempdir().unwrap();
+            let real_root = std::fs::canonicalize(root.path()).unwrap();
+            std::fs::create_dir(real_root.join("target")).unwrap();
+            std::os::unix::fs::symlink(real_root.join("target"), real_root.join("link")).unwrap();
+            assert_eq!(real(&real_root.join("link/photocraft/scratch")), real_root.join("target/photocraft/scratch"));
+            assert_eq!(real(&real_root.join("link")), real_root.join("target"), "an existing folder");
         }
 
         #[test]
