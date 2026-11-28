@@ -6,19 +6,24 @@
 //! exists (like `drag_preview_canvas.rs`). Set `PHOTOCRAFT_TRANSFORM_MASK_EVIDENCE_DIR` to save
 //! the frames as PNGs.
 
+use craft::behavior::kurbo::Point;
 use egui::{Modifiers, PointerButton, Pos2};
 use photocraft_ui_egui::PhotocraftApp;
-use photocraft_ui_egui::canvas::ViewXform;
 use photocraft_ui_egui::control::{ControlRequest, handle};
 use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-type Harness = egui_kittest::Harness<'static, PhotocraftApp>;
+type Harness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 
 fn harness() -> Option<Harness> {
-    let built = std::panic::catch_unwind(|| {
-        egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 640.0)).with_max_steps(64).wgpu().build_eframe(|cc| {
+    let entered = Arc::new(AtomicBool::new(false));
+    let flag = entered.clone();
+    let built = std::panic::catch_unwind(move || {
+        egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 640.0)).with_pixels_per_point(1.0).with_max_steps(64).wgpu().build_eframe(move |cc| {
+            flag.store(true, Ordering::SeqCst);
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
             app.session.prefs.edit(|p| p.interface.language = "en".into());
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
                 app.set_wgpu(rs.clone());
@@ -28,6 +33,7 @@ fn harness() -> Option<Harness> {
     });
     match built {
         Ok(h) => Some(h),
+        Err(panic) if entered.load(Ordering::SeqCst) => std::panic::resume_unwind(panic),
         Err(_) => {
             eprintln!("skipping: no GPU adapter");
             None
@@ -51,7 +57,7 @@ fn press(h: &mut Harness, p: Pos2, pressed: bool) {
 /// The screen colours at document points `at` (y 175) in a frame of the app, saved as
 /// `transform-mask-{name}.png` when evidence is asked for.
 fn colors(h: &mut Harness, name: &str, at: &[f32]) -> Vec<[u8; 3]> {
-    let xf = ViewXform::active(h.state()).expect("a view");
+    let xf = photocraft_ui_egui::canvas::active_view(h.state()).expect("a view");
     let ppp = h.ctx.pixels_per_point();
     let img = h.render().expect("render");
     if let Some(dir) = std::env::var_os("PHOTOCRAFT_TRANSFORM_MASK_EVIDENCE_DIR") {
@@ -61,7 +67,7 @@ fn colors(h: &mut Harness, name: &str, at: &[f32]) -> Vec<[u8; 3]> {
     }
     at.iter()
         .map(|x| {
-            let p = xf.to_screen(*x, 175.0);
+            let p = xf.to_screen(Point::new(f64::from(*x), 175.0));
             let px = img.get_pixel((p.x * ppp) as u32, (p.y * ppp) as u32).0;
             [px[0], px[1], px[2]]
         })
@@ -116,10 +122,10 @@ fn a_lone_mask_moves_live_through_its_layer() {
     assert_eq!(h.state().ui.transform.as_ref().and_then(|t| t.target.clone()), Some(json!("mask")), "the box moves the mask");
     // The mask hides x 100..200 when the box opens.
     check(&mut h, "open", &[(150.0, true), (250.0, false)]);
-    let xf = ViewXform::active(h.state()).expect("a view");
+    let xf = photocraft_ui_egui::canvas::active_view(h.state()).expect("a view");
     // Drag the box 60 px right (from below the reference point, which a press would move
     // instead): the hidden band follows it to x 160..260.
-    let (from, to) = (xf.to_screen(150.0, 220.0), xf.to_screen(210.0, 220.0));
+    let (from, to) = (xf.to_screen(Point::new(150.0, 220.0)), xf.to_screen(Point::new(210.0, 220.0)));
     press(&mut h, from, true);
     for i in 1..=8 {
         h.event(egui::Event::PointerMoved(from + (to - from) * (i as f32 / 8.0)));
