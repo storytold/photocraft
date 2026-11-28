@@ -33,3 +33,14 @@ fn recent_files_ignore_legacy_position_colors() {
     assert!(tint("file.openRecent.0").is_none());
     assert!(tint("file.open").is_some());
 }
+
+#[test]
+fn recent_files_ignore_legacy_position_hiding() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    *app.ui.recent_files = vec!["/tmp/a.png".into()];
+    app.session.execute("edit.menus", serde_json::json!({"hide": ["file.openRecent.0", "edit.fade"]})).unwrap();
+
+    let rows = crate::menus::menu_rows(&app);
+    assert!(rows.iter().any(|r| r.command.id == "file.openRecent.0"));
+    assert!(!rows.iter().any(|r| r.command.id == "edit.fade"));
+}
