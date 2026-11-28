@@ -420,3 +420,6 @@ mod smoothing_catch_up_default_tests;
 
 #[cfg(test)]
 mod brush_wet_edges_profile_tests;
+
+#[cfg(test)]
+mod brush_size_fade_end_tests;
