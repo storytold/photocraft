@@ -194,6 +194,7 @@ mod transform_budget_unclamped;
 mod type_format_targets;
 mod type_postscript_font;
 mod undo_keeps_active_layer;
+mod ungroup_selection;
 mod unicode_colors;
 mod unsupported_smart_filters;
 mod vector_in_actions_record;
