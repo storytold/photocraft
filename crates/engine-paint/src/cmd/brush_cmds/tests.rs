@@ -1687,3 +1687,39 @@ fn picking_a_preset_whose_tip_file_is_broken_keeps_the_current_brush() {
     assert!(err.contains(&key), "{err}");
     assert_eq!(*t.tools.brush, before, "a failed pick leaves the brush alone");
 }
+
+
+#[test]
+fn pose_pressure_uses_missing_command_pressure_but_preserves_explicit_one() {
+    let render = |points, override_pressure| {
+        let mut s = session(160, 80);
+        s.execute("paint.stroke", json!({
+            "points": points, "size": 30, "color": "#000000", "seed": 17,
+            "brush": {"hardness": 1, "spacing": 1.5, "pressureSize": false,
+                "smoothing": {"enabled": false},
+                "shapeDynamics": {"enabled": true, "size": {"control": "penPressure"}},
+                "pose": {"enabled": true, "pressure": 0.5, "overridePressure": override_pressure}}
+        })).unwrap();
+        surface(&s)
+    };
+    let missing = render(json!([[30, 40], [120, 40]]), false);
+    let objects = render(json!([{"x": 30, "y": 40}, {"x": 120, "y": 40}]), false);
+    let half = render(json!([[30, 40, 0.5], [120, 40, 0.5]]), false);
+    let full = render(json!([[30, 40, 1], [120, 40, 1]]), false);
+    let overridden = render(json!([[30, 40, 1], [120, 40, 1]]), true);
+    let region = Rect::new(0, 0, 160, 80);
+    assert!(same_pixels(&missing, &objects, region));
+    assert!(same_pixels(&missing, &half, region));
+    assert!(same_pixels(&missing, &overridden, region));
+    assert!(!same_pixels(&missing, &full, region));
+    assert!(missing.rgba(30, 40)[3] > 0.99, "the comparison contains painted pixels");
+}
+
+#[test]
+fn explicit_null_pressure_is_rejected_even_beside_valid_command_points() {
+    for invalid in [json!([20, 20, null]), json!({"x": 20, "y": 20, "pressure": null})] {
+        let mut s = session(80, 40);
+        assert!(s.execute("paint.stroke", json!({"points": [[10, 20], invalid]})).is_err());
+        assert_eq!(rgba(&s, 10, 20)[3], 0.0, "an invalid pressure must not partially paint");
+    }
+}
