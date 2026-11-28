@@ -85,8 +85,9 @@ impl StrokePoint {
     }
 }
 
-// Omit absent pressure on the wire so a replay cannot turn mouse input into explicit pressure 1.
-// A present `null` is invalid, rather than another spelling of absent pressure.
+// Keep pressure and its provenance independent: an absent sample can still carry a numeric value.
+// Ordinary mouse pressure may omit the fallback 1; a false marker preserves its absence on replay.
+// A present `null` pressure remains invalid.
 #[derive(Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct StrokePointData {
@@ -94,6 +95,8 @@ struct StrokePointData {
     y: f64,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present_pressure")]
     pressure: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pressure_present: Option<bool>,
     tilt_x: f32,
     tilt_y: f32,
     rotation: f32,
@@ -107,7 +110,8 @@ fn present_pressure<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32
 
 impl Default for StrokePointData {
     fn default() -> Self {
-        StrokePoint::without_pressure(0.0, 0.0).into()
+        // Missing wire fields must infer provenance from pressure, not inherit a false override.
+        Self { pressure: None, pressure_present: None, ..StrokePoint::without_pressure(0.0, 0.0).into() }
     }
 }
 
@@ -117,7 +121,7 @@ impl From<StrokePointData> for StrokePoint {
             x: p.x,
             y: p.y,
             pressure: p.pressure.unwrap_or(1.0),
-            pressure_present: p.pressure.is_some(),
+            pressure_present: p.pressure_present.unwrap_or(p.pressure.is_some()),
             tilt_x: p.tilt_x,
             tilt_y: p.tilt_y,
             rotation: p.rotation,
@@ -132,7 +136,8 @@ impl From<StrokePoint> for StrokePointData {
         Self {
             x: p.x,
             y: p.y,
-            pressure: p.pressure_present.then_some(p.pressure),
+            pressure: (p.pressure_present || p.pressure != 1.0).then_some(p.pressure),
+            pressure_present: (!p.pressure_present).then_some(false),
             tilt_x: p.tilt_x,
             tilt_y: p.tilt_y,
             rotation: p.rotation,

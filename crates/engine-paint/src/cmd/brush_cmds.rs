@@ -65,10 +65,7 @@ pub fn parse_points(p: &Value, cmd: &str) -> Result<Vec<StrokePoint>> {
     let arr = p.get("points").and_then(Value::as_array).ok_or_else(|| bad(cmd, "missing `points`"))?;
     // An explicit invalid pressure must not silently become a mouse sample or be discarded.
     if arr.iter().any(|v| match v {
-        Value::Array(a) => {
-            a.get(2).is_some_and(|v| v.as_f64().is_none())
-                || a.get(8).is_some_and(|v| !matches!(v.as_f64(), Some(0.0 | 1.0)))
-        }
+        Value::Array(a) => a.get(2).is_some_and(|v| v.as_f64().is_none()) || a.get(8).is_some_and(|v| !matches!(v.as_f64(), Some(0.0 | 1.0))),
         Value::Object(o) => o.get("pressure").is_some_and(|v| v.as_f64().is_none()),
         _ => false,
     }) {

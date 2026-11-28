@@ -65,7 +65,13 @@ fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
         x: a.x + (b.x - a.x) * f,
         y: a.y + (b.y - a.y) * f,
         pressure: a.pressure + (b.pressure - a.pressure) * ff,
-        pressure_present: if f <= 0.0 { a.pressure_present } else if f >= 1.0 { b.pressure_present } else { a.pressure_present || b.pressure_present },
+        pressure_present: if f <= 0.0 {
+            a.pressure_present
+        } else if f >= 1.0 {
+            b.pressure_present
+        } else {
+            a.pressure_present || b.pressure_present
+        },
         tilt_x: a.tilt_x + (b.tilt_x - a.tilt_x) * ff,
         tilt_y: a.tilt_y + (b.tilt_y - a.tilt_y) * ff,
         rotation: a.rotation + (b.rotation - a.rotation) * ff,

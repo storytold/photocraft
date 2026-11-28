@@ -1688,18 +1688,21 @@ fn picking_a_preset_whose_tip_file_is_broken_keeps_the_current_brush() {
     assert_eq!(*t.tools.brush, before, "a failed pick leaves the brush alone");
 }
 
-
 #[test]
 fn pose_pressure_uses_missing_command_pressure_but_preserves_explicit_one() {
     let render = |points, override_pressure| {
         let mut s = session(160, 80);
-        s.execute("paint.stroke", json!({
-            "points": points, "size": 30, "color": "#000000", "seed": 17,
-            "brush": {"hardness": 1, "spacing": 1.5, "pressureSize": false,
-                "smoothing": {"enabled": false},
-                "shapeDynamics": {"enabled": true, "size": {"control": "penPressure"}},
-                "pose": {"enabled": true, "pressure": 0.5, "overridePressure": override_pressure}}
-        })).unwrap();
+        s.execute(
+            "paint.stroke",
+            json!({
+                "points": points, "size": 30, "color": "#000000", "seed": 17,
+                "brush": {"hardness": 1, "spacing": 1.5, "pressureSize": false,
+                    "smoothing": {"enabled": false},
+                    "shapeDynamics": {"enabled": true, "size": {"control": "penPressure"}},
+                    "pose": {"enabled": true, "pressure": 0.5, "overridePressure": override_pressure}}
+            }),
+        )
+        .unwrap();
         surface(&s)
     };
     let missing = render(json!([[30, 40], [120, 40]]), false);
@@ -1713,6 +1716,11 @@ fn pose_pressure_uses_missing_command_pressure_but_preserves_explicit_one() {
     assert!(same_pixels(&missing, &overridden, region));
     assert!(!same_pixels(&missing, &full, region));
     assert!(missing.rgba(30, 40)[3] > 0.99, "the comparison contains painted pixels");
+    // Mixer journals serialize point objects; their provenance must survive command replay too.
+    let points = super::parse_points(&json!({"points": [[20, 30, 0.5, 0, 0, 0, 0, 1, 0], [100, 30, 0.5, 0, 0, 0, 0, 1, 0]]}), "paint.stroke").unwrap();
+    let wire = serde_json::to_value(&points).unwrap();
+    let replay = super::parse_points(&json!({"points": wire}), "paint.stroke").unwrap();
+    assert_eq!(replay, points, "numeric absent-pressure samples survive the real command parser");
 }
 
 #[test]

@@ -279,7 +279,6 @@ fn the_eraser_end_ends_the_artboard_placing_mode() {
     assert!(!app.ui.artboard_tool.adding);
 }
 
-
 #[test]
 fn native_mouse_and_full_pressure_pen_keep_distinct_live_and_command_samples() {
     let mut s = Stylus::default();

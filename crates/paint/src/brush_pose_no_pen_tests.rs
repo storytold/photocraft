@@ -1,5 +1,7 @@
 //! Own synthetic strokes for the measured no-pen Brush Pose pressure behavior (#17319).
 
+use photocraft_color::PixelFormat;
+use photocraft_raster::Surface;
 use serde_json::json;
 
 use crate::dynamics::{DabGenerator, apply_pose};
@@ -30,10 +32,35 @@ fn missing_pressure_survives_serialization_without_reclassifying_explicit_one() 
     assert_eq!(absent.pressure, supplied.pressure);
     assert!(!absent.pressure_present);
     assert!(supplied.pressure_present);
-    for point in [absent, supplied] {
+    let absent_half = StrokePoint { pressure: 0.5, ..absent };
+    for point in [absent, supplied, absent_half] {
         let wire = serde_json::to_value(point).unwrap();
-        assert_eq!(wire.get("pressure").is_some(), point.pressure_present);
+        assert_eq!(wire.get("pressure").is_some(), point.pressure_present || point.pressure != 1.0);
+        assert_eq!(wire.get("pressurePresent").cloned(), (!point.pressure_present).then(|| json!(false)));
         assert_eq!(serde_json::from_value::<StrokePoint>(wire).unwrap(), point);
+    }
+    let points = [absent_half, StrokePoint { x: 155.0, ..absent_half }];
+    let replay: Vec<StrokePoint> = serde_json::from_value(serde_json::to_value(points).unwrap()).unwrap();
+    assert_eq!(replay, points);
+    for enabled in [false, true] {
+        let mut b = brush();
+        b.pose.enabled = enabled;
+        b.pose.pressure = 0.7;
+        let generated = generate(&b, &points);
+        assert!(!generated.is_empty());
+        let expected_pressure = if enabled { 0.7 } else { 0.5 };
+        assert!(generated.iter().all(|dab| (dab.radius - 15.0 * expected_pressure).abs() < 1e-5));
+        assert_eq!(generated, generate(&b, &replay), "Pose {enabled}: numeric pressure and provenance both survive");
+        let mut live_pixels = Surface::new(PixelFormat::RGBA32F);
+        let mut replay_pixels = Surface::new(PixelFormat::RGBA32F);
+        crate::render_stroke(&mut live_pixels, &b, &points, None, false, 1.0);
+        crate::render_stroke(&mut replay_pixels, &b, &replay, None, false, 1.0);
+        assert!(live_pixels.rgba(20, 30)[3] > 0.0, "the comparison paints real pixels");
+        for y in 10..=50 {
+            for x in 0..=180 {
+                assert_eq!(live_pixels.rgba(x, y), replay_pixels.rgba(x, y), "Pose {enabled}, ({x}, {y})");
+            }
+        }
     }
     assert!(serde_json::from_value::<StrokePoint>(json!({"pressure": null})).is_err());
     assert!(StrokePoint::new(0.0, 0.0, 1.0).pressure_present);
