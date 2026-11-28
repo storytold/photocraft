@@ -86,7 +86,16 @@ Stable releases still come only from `refs/heads/release`. The nightly signer ru
 `refs/heads/nightly-signer` instead, so signer and policy
 updates never need a stable release sync or a release-branch push. That branch is created once at
 a reviewed main commit and later only fast-forwards to main commits, by a release manager running
-the nightly-signer settings script's `advance`: it refuses while a `nightly-sign` run is queued or
+the settings script in craft-common-actions (from a checkout of that repo, with PyYAML installed):
+
+```sh
+gh repo clone storytold/craft-common-actions && cd craft-common-actions
+python3 -m pip install --user pyyaml
+python3 scripts/nightly_signer_settings.py advance --repos photocraft --sha <main commit>          # preview
+python3 scripts/nightly_signer_settings.py advance --repos photocraft --sha <main commit> --apply
+```
+
+It refuses while a `nightly-sign` run is queued or
 running, scans the tree so only the pinned `nightly-sign.yml` caller can reach an environment, and
 prints the full diff of `.github/` and `packaging/` for review before `--apply`. That diff is the
 trust closure, including `packaging/env.sh`, which `import-cert.sh` sources with the Apple keys.
@@ -119,7 +128,8 @@ are recorded in this procedure.
 Every binary reports its version, the commit and the build date: `photocraft --version`,
 `photocraft-cli --version`, and *Help › About PhotoCraft*. CI sets `PHOTOCRAFT_BUILD_SHA` and
 `PHOTOCRAFT_BUILD_DATE`, and `crates/engine-core/src/build_info.rs` reads them at compile time. A plain
-`cargo build` doesn't set them and reports `0.2.0 (dev build)`.
+`cargo build` doesn't set them and reports `0.2.0 (dev build)`; from a git checkout the desktop and CLI
+build scripts add the commit, `0.2.0 (dev build, 3f2a9c1d0)` (a source tarball stays `(dev build)`).
 
 Every desktop build job (macOS, Windows, Linux, FreeBSD) also checks out [craft-fonts](https://github.com/storytold/craft-fonts)
 at the `craft-fonts-ref` commit in `.github/workflows/release.yml` and builds with `CRAFT_FONTS_DIR` and
