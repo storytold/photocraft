@@ -161,7 +161,7 @@ impl CallbackTrait for CanvasCallback {
         });
         if v.frame_data != data {
             // A device lost before its callback ran panics inside the write (#13529).
-            if health.guard(|| queue.write_buffer(&v.buffer, 0, &f32_bytes(&data))).is_some() {
+            if health.guard(Some(device), || queue.write_buffer(&v.buffer, 0, &f32_bytes(&data))).is_some() {
                 v.frame_data = data;
             }
         }

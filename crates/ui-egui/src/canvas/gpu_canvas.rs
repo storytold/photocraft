@@ -588,7 +588,7 @@ impl GpuCanvas {
 
     /// Replace the whole document image with a `format` texture of premultiplied `texels`.
     fn upload_full_as(&self, doc: u64, size: [u32; 2], format: wgpu::TextureFormat, texels: &[u8]) {
-        self.health.guard(|| self.upload_full_unguarded(doc, size, format, texels));
+        self.health.guard(Some(&self.rs.device), || self.upload_full_unguarded(doc, size, format, texels));
     }
 
     fn upload_full_unguarded(&self, doc: u64, size: [u32; 2], format: wgpu::TextureFormat, texels: &[u8]) {
@@ -614,7 +614,7 @@ impl GpuCanvas {
     /// in its texture format (`size[0] * size[1]` texels: RGBA8 or RGBA16F). Returns false if the
     /// document isn't uploaded, the rectangle doesn't fit or the buffer has the wrong size.
     pub fn upload_rect(&self, doc: u64, origin: [u32; 2], size: [u32; 2], texels: &[u8]) -> bool {
-        self.health.guard(|| self.upload_rect_unguarded(doc, origin, size, texels)).unwrap_or(false)
+        self.health.guard(Some(&self.rs.device), || self.upload_rect_unguarded(doc, origin, size, texels)).unwrap_or(false)
     }
 
     fn upload_rect_unguarded(&self, doc: u64, origin: [u32; 2], size: [u32; 2], texels: &[u8]) -> bool {
@@ -933,7 +933,7 @@ impl GpuCanvas {
     /// band (each band converted and uploaded before the next is rendered), so a huge document
     /// never needs a full-size float composite or texture-format copy in memory.
     pub fn upload_composite(&self, key: u64, doc: &photocraft_doc::Document, display: Option<&photocraft_engine::display_color::CanvasDisplay>) {
-        self.health.guard(|| self.upload_composite_unguarded(key, doc, display));
+        self.health.guard(Some(&self.rs.device), || self.upload_composite_unguarded(key, doc, display));
     }
 
     fn upload_composite_unguarded(&self, key: u64, doc: &photocraft_doc::Document, display: Option<&photocraft_engine::display_color::CanvasDisplay>) {
@@ -1029,7 +1029,7 @@ impl GpuCanvas {
     /// `size`³ RGBA8 texels, red fastest. RGB is the display colour for each lattice input;
     /// alpha 255 marks out-of-gamut colours for the gamut warning.
     pub fn set_display_lut(&self, doc: u64, output: u32, size: u32, rgba: Option<&[u8]>) {
-        self.health.guard(|| self.set_display_lut_unguarded(doc, output, size, rgba));
+        self.health.guard(Some(&self.rs.device), || self.set_display_lut_unguarded(doc, output, size, rgba));
     }
 
     fn set_display_lut_unguarded(&self, doc: u64, output: u32, size: u32, rgba: Option<&[u8]>) {
@@ -1058,7 +1058,7 @@ impl GpuCanvas {
     /// Set a separately sampled curve/matrix/curve display transform. CMS validates this
     /// representation and provides bounded tables; no profile interpretation lives in the UI.
     pub fn set_display_matrix_shaper(&self, doc: u64, output: u32, shaper: &craft::cms::GpuMatrixShaper) {
-        self.health.guard(|| self.set_display_matrix_shaper_unguarded(doc, output, shaper));
+        self.health.guard(Some(&self.rs.device), || self.set_display_matrix_shaper_unguarded(doc, output, shaper));
     }
 
     fn set_display_matrix_shaper_unguarded(&self, doc: u64, output: u32, shaper: &craft::cms::GpuMatrixShaper) {

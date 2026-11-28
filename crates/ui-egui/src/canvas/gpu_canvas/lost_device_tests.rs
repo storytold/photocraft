@@ -56,11 +56,11 @@ fn a_cpu_panic_in_an_upload_is_not_recorded_as_a_lost_device() {
 #[test]
 fn a_panicking_gpu_frame_marks_the_device_lost() {
     let health = photocraft_gpu::DeviceHealth::new();
-    let ran = health.guard(|| -> u32 { std::panic::panic_any("Error in Queue::write_texture: Parent device is lost".to_string()) });
+    let ran = health.guard(None, || -> u32 { std::panic::panic_any("Error in Queue::write_texture: Parent device is lost".to_string()) });
     assert_eq!(ran, None);
     assert!(health.device_lost());
     assert!(health.fault().is_some_and(|f| f.is_lost()));
-    assert_eq!(health.guard(|| 1), None, "no GPU work once the device is lost");
+    assert_eq!(health.guard(None, || 1), None, "no GPU work once the device is lost");
     let ok = photocraft_gpu::DeviceHealth::new();
-    assert_eq!(ok.guard(|| 7), Some(7));
+    assert_eq!(ok.guard(None, || 7), Some(7));
 }

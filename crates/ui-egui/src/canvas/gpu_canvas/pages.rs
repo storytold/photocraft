@@ -44,7 +44,7 @@ impl GpuCanvas {
     /// already resident: an edit's re-render, without a new texture. False when that page isn't
     /// held or `buf` falls outside it.
     pub fn update_page(&self, key: u64, page: u64, buf: &photocraft_compose::Buffer) -> bool {
-        self.health.guard(|| self.update_page_unguarded(key, page, buf)).unwrap_or(false)
+        self.health.guard(Some(&self.rs.device), || self.update_page_unguarded(key, page, buf)).unwrap_or(false)
     }
 
     fn update_page_unguarded(&self, key: u64, page: u64, buf: &photocraft_compose::Buffer) -> bool {
@@ -76,7 +76,7 @@ impl GpuCanvas {
     }
 
     pub fn upload_page(&self, p: PageUpload<'_>) -> bool {
-        self.health.guard(|| self.upload_page_unguarded(p)).unwrap_or(false)
+        self.health.guard(Some(&self.rs.device), || self.upload_page_unguarded(p)).unwrap_or(false)
     }
 
     fn upload_page_unguarded(&self, p: PageUpload<'_>) -> bool {

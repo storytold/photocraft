@@ -33,6 +33,18 @@ pub const OOM_AUTO_RETRIES: u32 = 3;
 pub fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(fault) = app.gpu.as_ref().and_then(|g| g.fault()) {
         drop_canvas(app, &fault);
+        // A panic in the CPU work around the GPU calls (not a lost device) leaves the window drawable, so the app
+        // stays open, but the CPU canvas runs the same compositor: save unsaved work for recovery now, as the loss
+        // path does, in case the bug takes the process down next.
+        if matches!(fault, photocraft_gpu::Fault::Panicked(_)) {
+            match save_for_recovery(app) {
+                Ok(()) => log::info!("unsaved documents saved for recovery after a panic in GPU work"),
+                Err(e) => {
+                    log::error!("{e} (after a panic in GPU work)");
+                    crate::notices::error(app, e);
+                }
+            }
+        }
         let mut rebuilt = false;
         if fault.is_out_of_memory() && app.gpu_oom_retries < OOM_AUTO_RETRIES && can_retry_now(app) {
             app.gpu_oom_retries += 1;
@@ -267,7 +279,8 @@ pub fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptA
 /// of memory, validation) on a device that still works. After a loss, or a GPU start that
 /// failed, only a restart can try the GPU again.
 fn can_retry_now(app: &PhotocraftApp) -> bool {
-    app.gpu_render_state.is_some() && app.gpu_fault.as_ref().is_some_and(|f| !f.is_lost())
+    // A panic is a bug in the work, not the device: trying again would run into it again.
+    app.gpu_render_state.is_some() && app.gpu_fault.as_ref().is_some_and(|f| !f.is_lost() && !matches!(f, photocraft_gpu::Fault::Panicked(_)))
 }
 
 /// Build a new GPU canvas on the device the dropped one used, with a fresh health flag, and send
@@ -450,6 +463,70 @@ mod tests {
             app.gpu_health().unwrap().mark(photocraft_gpu::Fault::Error("Validation Error".into()));
             check(&mut app, &ctx);
             assert!(!app.gpu_active() && app.ui.gpu_fallback_notice.is_some());
+        }
+
+        /// #13817: a panic in the CPU work of an upload that is not a lost device keeps the window open (nothing is
+        /// closed for it), drops to the CPU canvas, saves unsaved work for recovery first (the CPU canvas runs the same
+        /// compositor), and offers no Retry GPU.
+        #[test]
+        fn a_panicking_upload_saves_unsaved_work_for_recovery_and_keeps_the_window_open() {
+            let _gpu = photocraft_testkit::gpu_lock();
+            let rs = std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(crate::gpu_canvas::wgpu_setup(), Default::default()));
+            let Ok(rs) = rs else {
+                eprintln!("skipping: no GPU adapter");
+                return;
+            };
+            let mut app = launch(&std::sync::Arc::new(craft::settings::testing::MemoryFiles::new()));
+            app.set_wgpu(rs);
+            app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+            app.run("layer.new.layer", json!({})).unwrap();
+            assert!(app.session.active().is_some_and(|d| d.is_dirty()), "the new layer is unsaved");
+            let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let (saves, flushes) = (log.clone(), log.clone());
+            app.services.autosave = Some(Box::new(move |doc, revision, _| {
+                saves.lock().unwrap().push(format!("autosave {} {revision}", doc.id.0));
+                Ok(())
+            }));
+            app.services.flush_autosaves = Some(Box::new(move || {
+                flushes.lock().unwrap().push("flush".into());
+                Vec::new()
+            }));
+            let rgba = vec![255u8; 8 * 8 * 4];
+            let gpu = app.gpu.as_ref().expect("a GPU canvas");
+            gpu.upload_full(1, [8, 8], &rgba);
+            crate::gpu_canvas::test_hooks::arm_upload_panic_with("index out of bounds: the len is 4 but the index is 9");
+            assert!(!gpu.upload_rect(1, [0, 0], [8, 8], &rgba));
+            let ctx = app.ctx().clone();
+            check(&mut app, &ctx);
+            assert!(!app.gpu_active(), "the CPU canvas draws now");
+            assert!(matches!(app.gpu_fault, Some(photocraft_gpu::Fault::Panicked(_))), "{:?}", app.gpu_fault);
+            let saved = log.lock().unwrap().clone();
+            assert!(saved.len() == 2 && saved[0].starts_with("autosave ") && saved[1] == "flush", "saved for recovery once: {saved:?}");
+            assert!(!app.window_lost() && !app.allow_close, "the window is not closed for it");
+            assert!(!can_retry_now(&app), "a retry would run into the same bug");
+        }
+
+        /// A panic whose text names no loss, on a device that really is lost, is a loss all the same: the device is
+        /// asked, not only the message.
+        #[test]
+        fn a_panic_on_a_destroyed_device_is_a_loss_whatever_it_says() {
+            let _gpu = photocraft_testkit::gpu_lock();
+            let rs = std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(crate::gpu_canvas::wgpu_setup(), Default::default()));
+            let Ok(rs) = rs else {
+                eprintln!("skipping: no GPU adapter");
+                return;
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+            app.set_wgpu(rs.clone());
+            let rgba = vec![255u8; 8 * 8 * 4];
+            let gpu = app.gpu.as_ref().expect("a GPU canvas");
+            gpu.upload_full(1, [8, 8], &rgba);
+            // Destroyed, and not polled yet: wgpu has not reported the loss to the health flag.
+            rs.device.destroy();
+            assert!(gpu.fault().is_none(), "the loss is not known yet");
+            crate::gpu_canvas::test_hooks::arm_upload_panic_with("something unrelated panicked");
+            assert!(!gpu.upload_rect(1, [0, 0], [8, 8], &rgba));
+            assert!(gpu.fault().is_some_and(|f| f.is_lost()), "{:?}", gpu.fault());
         }
 
         /// #6577: after a GPU error on a device that still works (out of memory, validation), Retry
