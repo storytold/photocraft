@@ -4,14 +4,20 @@
 //! file is added. Create Smart Object stays enabled at every row count. Use: Folder and Statistics
 //! keep their existing rules.
 
+use std::sync::Arc;
+
+use craft::host::ScriptedFiles;
+use craft::ui::dialog::DialogId;
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use serde_json::{Map, Value, json};
+use serde_json::json;
 
 use super::*;
-use crate::PhotocraftApp;
-use crate::file_dialog::FileDialogAnswer;
+
+const ALIGN: &str = "Attempt to Automatically Align Source Images";
+const SMART: &str = "Create Smart Object after Loading Layers";
 
 fn pngs(tag: &str, names: &[&str]) -> (String, Vec<String>) {
     let dir = std::env::temp_dir().join(format!("photocraft-two-files-{tag}-{}", std::process::id()));
@@ -30,178 +36,82 @@ fn pngs(tag: &str, names: &[&str]) -> (String, Vec<String>) {
     (dir.to_string_lossy().into_owned(), paths)
 }
 
-fn harness(answers: Vec<Option<FileDialogAnswer>>) -> Harness<'static, PhotocraftApp> {
-    let (show, _) = crate::file_dialog::fake(answers);
+fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+    let files: Arc<dyn craft::host::Files> = Arc::new(ScriptedFiles::answering(vec![]));
     Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { file_dialog: Some(show), ..Default::default() })
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services { files: Some(files), ..Default::default() })
     })
 }
 
-fn stack_fields(h: &Harness<'_, PhotocraftApp>) -> Option<Map<String, Value>> {
-    h.state().ui.dialogs.iter().find(|d| owns(&d.fields)).map(|d| d.fields.clone())
+fn fields<'a>(h: &'a Harness<'_, Box<PhotocraftApp>>, id: DialogId) -> &'a DialogFields {
+    h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("the dialog is open").fields()
 }
 
-#[test]
-fn can_confirm_requires_two_files_for_load_stack_in_files_mode() {
-    let mut f = Map::new();
-    f.insert(MARK.into(), json!(true));
-    f.insert("__command".into(), json!(COMMAND));
-    f.insert("use".into(), json!("files"));
-
-    // 0 files: cannot confirm
-    f.insert("files".into(), json!([]));
-    assert!(!can_confirm(&f), "0 files should not confirm");
-
-    // 1 file: cannot confirm (#14000)
-    f.insert("files".into(), json!(["/tmp/a.png"]));
-    assert!(!can_confirm(&f), "1 file should not confirm");
-
-    // 2 files: can confirm
-    f.insert("files".into(), json!(["/tmp/a.png", "/tmp/b.png"]));
-    assert!(can_confirm(&f), "2 files should confirm");
-
-    // 3 files: can confirm
-    f.insert("files".into(), json!(["/tmp/a.png", "/tmp/b.png", "/tmp/c.png"]));
-    assert!(can_confirm(&f), "3 files should confirm");
-}
-
-#[test]
-fn can_confirm_statistics_and_folder_mode_keep_existing_rules() {
-    // Unrelated dialog without MARK: always confirms
-    assert!(can_confirm(&Map::new()), "other dialogs unaffected");
-
-    // Folder mode: confirms when folder is non-empty
-    let mut f = Map::new();
-    f.insert(MARK.into(), json!(true));
-    f.insert("__command".into(), json!(COMMAND));
-    f.insert("use".into(), json!("folder"));
-    f.insert("folder".into(), json!(""));
-    assert!(!can_confirm(&f), "empty folder cannot confirm");
-    f.insert("folder".into(), json!("/tmp/photos"));
-    assert!(can_confirm(&f), "chosen folder confirms");
-
-    // Statistics dialog: keeps 1 file rule in Files mode
-    let mut s = Map::new();
-    s.insert(MARK.into(), json!(true));
-    s.insert("__command".into(), json!(STATISTICS));
-    s.insert("use".into(), json!("files"));
-    s.insert("files".into(), json!([]));
-    assert!(!can_confirm(&s), "Statistics with 0 files cannot confirm");
-    s.insert("files".into(), json!(["/tmp/single.png"]));
-    assert!(can_confirm(&s), "Statistics with 1 file confirms");
-}
-
-#[test]
-fn load_files_into_stack_ui_greys_ok_and_align_until_two_files() {
-    let (_, paths) = pngs("ui-stack", &["a.png", "b.png"]);
-    let mut h = harness(vec![Some(FileDialogAnswer::Paths(vec![paths[0].clone()])), Some(FileDialogAnswer::Paths(vec![paths[1].clone()]))]);
+/// Puts `files` in the Files row (with Use: Files or Folder and `folder`) and lets the dialog redraw.
+fn source(h: &mut Harness<'_, Box<PhotocraftApp>>, id: DialogId, files: &[String], folder: Option<&str>) {
     let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
-    h.run_steps(4);
+    let value = json!({"files": files, "folder": folder.unwrap_or(""), "useFolder": folder.is_some()});
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "files", value).unwrap();
+    h.run_steps(3);
+}
 
-    let align_label = "Attempt to Automatically Align Source Images";
-    let smart_label = "Create Smart Object after Loading Layers";
-
-    // 1. Initial state (0 files): OK and Align are disabled, Smart Object is enabled
-    assert!(h.get_by_label("OK").accesskit_node().is_disabled(), "OK disabled with 0 files");
-    assert!(h.get_by_label(align_label).accesskit_node().is_disabled(), "Align disabled with 0 files");
-    assert!(!h.get_by_label(smart_label).accesskit_node().is_disabled(), "Smart Object stays enabled");
-
-    // 2. Add 1 file: OK and Align remain disabled
-    h.get_by_label("Browse…").click();
-    h.run_steps(4);
-    assert!(h.get_by_label("OK").accesskit_node().is_disabled(), "OK disabled with 1 file");
-    assert!(h.get_by_label(align_label).accesskit_node().is_disabled(), "Align disabled with 1 file");
-    assert!(!h.get_by_label(smart_label).accesskit_node().is_disabled(), "Smart Object enabled");
-
-    // 3. Add 2nd file: OK and Align become enabled
-    h.get_by_label("Browse…").click();
-    h.run_steps(4);
-    assert!(!h.get_by_label("OK").accesskit_node().is_disabled(), "OK enabled with 2 files");
-    assert!(!h.get_by_label(align_label).accesskit_node().is_disabled(), "Align enabled with 2 files");
-
-    // 4. Tick Align checkbox while enabled
-    h.get_by_label(align_label).click();
-    h.run_steps(2);
-    assert_eq!(stack_fields(&h).unwrap()["align"], true, "align ticked");
-
-    // 5. Select and Remove 1 file (count drops to 1): OK and Align grey out, but align remains true
-    h.get_by_label("b.png").click();
-    h.run_steps(2);
-    h.get_by_label("Remove").click();
-    h.run_steps(2);
-
-    assert!(h.get_by_label("OK").accesskit_node().is_disabled(), "OK disabled after drop to 1 file");
-    assert!(h.get_by_label(align_label).accesskit_node().is_disabled(), "Align greyed with 1 file");
-    assert_eq!(stack_fields(&h).unwrap()["align"], true, "align ticked state preserved while greyed");
-
-    // 6. Dismiss dialog
-    h.get_by_label("Cancel").click();
-    h.run_steps(2);
+fn disabled(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> bool {
+    h.get_by_label(label).accesskit_node().is_disabled()
 }
 
 #[test]
-fn eval_multi_iteration_add_remove_invariants() {
-    let (_, paths) = pngs("multi-eval", &["f1.png", "f2.png", "f3.png"]);
-
-    // Test across 5 full cycle iterations of dynamic addition, removal, and checkbox state retention
-    for iter in 0..5 {
-        let mut h = harness(vec![
-            Some(FileDialogAnswer::Paths(vec![paths[0].clone()])),
-            Some(FileDialogAnswer::Paths(vec![paths[1].clone()])),
-            Some(FileDialogAnswer::Paths(vec![paths[2].clone()])),
-        ]);
-        let ctx = h.ctx.clone();
-        crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
-        h.run_steps(4);
-
-        let align_label = "Attempt to Automatically Align Source Images";
-
-        // Invariant 0: Initial state (0 files)
-        assert!(h.get_by_label("OK").accesskit_node().is_disabled(), "iter {iter}: 0 files OK disabled");
-        assert!(h.get_by_label(align_label).accesskit_node().is_disabled(), "iter {iter}: 0 files Align disabled");
-
-        // Add 1 file
-        h.get_by_label("Browse…").click();
-        h.run_steps(4);
-        assert!(h.get_by_label("OK").accesskit_node().is_disabled(), "iter {iter}: 1 file OK disabled");
-        assert!(h.get_by_label(align_label).accesskit_node().is_disabled(), "iter {iter}: 1 file Align disabled");
-
-        // Add 2nd file -> now 2 files
-        h.get_by_label("Browse…").click();
-        h.run_steps(4);
-        assert!(!h.get_by_label("OK").accesskit_node().is_disabled(), "iter {iter}: 2 files OK enabled");
-        assert!(!h.get_by_label(align_label).accesskit_node().is_disabled(), "iter {iter}: 2 files Align enabled");
-
-        // Tick Align
-        h.get_by_label(align_label).click();
-        h.run_steps(2);
-        assert_eq!(stack_fields(&h).unwrap()["align"], true);
-
-        // Add 3rd file -> 3 files
-        h.get_by_label("Browse…").click();
-        h.run_steps(4);
-        assert!(!h.get_by_label("OK").accesskit_node().is_disabled(), "iter {iter}: 3 files OK enabled");
-        assert!(!h.get_by_label(align_label).accesskit_node().is_disabled(), "iter {iter}: 3 files Align enabled");
-        assert_eq!(stack_fields(&h).unwrap()["align"], true);
-
-        // Remove two files down to 1 file
-        h.get_by_label("f3.png").click();
-        h.run_steps(2);
-        h.get_by_label("Remove").click();
-        h.run_steps(2);
-        h.get_by_label("f2.png").click();
-        h.run_steps(2);
-        h.get_by_label("Remove").click();
-        h.run_steps(2);
-
-        // Invariant 1: 1 file left -> disabled again, align tick preserved
-        assert!(h.get_by_label("OK").accesskit_node().is_disabled(), "iter {iter}: 1 file left OK disabled");
-        assert!(h.get_by_label(align_label).accesskit_node().is_disabled(), "iter {iter}: 1 file left Align disabled");
-        assert_eq!(stack_fields(&h).unwrap()["align"], true, "iter {iter}: tick retained");
-
-        h.get_by_label("Cancel").click();
-        h.run_steps(2);
+fn load_files_into_stack_greys_ok_and_align_until_two_files() {
+    let (_, paths) = pngs("ui", &["a.png", "b.png", "c.png"]);
+    let mut h = harness();
+    let id = open(h.state_mut());
+    h.run_steps(3);
+    for n in [0, 1] {
+        source(&mut h, id, &paths[..n], None);
+        assert!(disabled(&h, "OK"), "OK disabled with {n} files");
+        assert!(disabled(&h, ALIGN), "Align disabled with {n} files");
+        assert!(!disabled(&h, SMART), "Smart Object enabled with {n} files");
     }
+    for n in [2, 3] {
+        source(&mut h, id, &paths[..n], None);
+        assert!(!disabled(&h, "OK"), "OK enabled with {n} files");
+        assert!(!disabled(&h, ALIGN), "Align enabled with {n} files");
+        assert!(!disabled(&h, SMART), "Smart Object enabled with {n} files");
+    }
+    h.get_by_label(ALIGN).click();
+    h.run_steps(2);
+    assert_eq!(fields(&h, id).bool("align"), Some(true), "Align ticked");
+    // Back to one file: greyed, the tick kept; a second file brings it back ticked.
+    source(&mut h, id, &paths[..1], None);
+    assert!(disabled(&h, "OK") && disabled(&h, ALIGN));
+    assert_eq!(fields(&h, id).bool("align"), Some(true), "the tick is kept while greyed");
+    source(&mut h, id, &paths[..2], None);
+    assert!(!disabled(&h, ALIGN));
+    assert_eq!(fields(&h, id).bool("align"), Some(true));
+}
+
+#[test]
+fn folder_mode_and_statistics_keep_their_rules() {
+    let (dir, paths) = pngs("rules", &["a.png"]);
+    let mut h = harness();
+    let id = open(h.state_mut());
+    h.run_steps(3);
+    // Use: Folder needs a chosen folder; Align takes input either way.
+    source(&mut h, id, &[], Some(""));
+    assert!(disabled(&h, "OK"), "no folder chosen");
+    assert!(!disabled(&h, ALIGN));
+    source(&mut h, id, &[], Some(&dir));
+    assert!(!disabled(&h, "OK"), "a chosen folder confirms");
+    assert!(!disabled(&h, ALIGN));
+
+    // Statistics confirms one file, and the file count never greys its Align.
+    let mut h = harness();
+    let id = open_statistics(h.state_mut());
+    h.run_steps(3);
+    source(&mut h, id, &[], None);
+    assert!(disabled(&h, "OK"), "Statistics with no file");
+    assert!(!disabled(&h, ALIGN));
+    source(&mut h, id, &paths[..1], None);
+    assert!(!disabled(&h, "OK"), "Statistics with one file");
+    assert!(!disabled(&h, ALIGN));
 }

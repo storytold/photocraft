@@ -843,3 +843,55 @@ fn a_cancelled_save_stops_between_the_bands_of_a_layer() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A type layer whose `TySh` can't be rebuilt (here an unrepresentable transform, which the
+/// shared writer refuses) is written as pixels: the block imported with it describes the text
+/// before the edit, so it must not be saved back in its place.
+#[test]
+fn a_type_layer_without_a_writable_tysh_drops_its_imported_block() {
+    let mut doc = Document::new("t", photocraft_geom::Size::new(8, 6), ColorMode::Rgb, SampleType::U8);
+    let mut text = photocraft_doc::TextLayer { text: "edited".into(), ..Default::default() };
+    text.transform = photocraft_geom::Affine { m: [1.0, 0.0, 0.0, 1.0, 1.0e300, 0.0] };
+    assert!(text.psd_raw.is_none() && photocraft_text::psd::build_tysh(&text, 72.0, None).is_none());
+    let mut layer = Layer::new("T", LayerContent::Text(text));
+    let stale = photocraft_text::psd::build_tysh(&photocraft_doc::TextLayer { text: "before".into(), ..Default::default() }, 72.0, None).unwrap();
+    layer.psd_blocks = vec![(*b"TySh", std::sync::Arc::new(stale))];
+    doc.layers.push(layer);
+    let (file, warnings) = document_to_psd_with(&doc, &PsdExportOptions::default()).unwrap();
+    let written = file.layer_info.as_ref().unwrap().layers.iter().find(|l| l.name == b"T").unwrap();
+    assert!(!written.blocks.iter().any(|b| b.key == *b"TySh"), "the stale imported TySh is dropped");
+    assert!(warnings.iter().any(|w| w.contains("no TySh data")), "{warnings:?}");
+}
+
+/// `embed_icc: false` leaves the ICC profile resource out of the file (the document keeps it);
+/// on (the default), the file carries it.
+#[test]
+fn embed_icc_off_writes_no_profile_resource() {
+    let mut doc = Document::new("icc", photocraft_geom::Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::raster("Layer 1", doc.pixel_format()));
+    doc.icc_profile = Some(std::sync::Arc::new(craft_cms::Builtin::Srgb.profile().to_bytes().to_vec()));
+    let has = |opts: &PsdExportOptions| document_to_psd_with(&doc, opts).unwrap().0.resources.iter().any(|r| r.id == ids::ICC_PROFILE);
+    assert!(has(&PsdExportOptions::default()));
+    assert!(!has(&PsdExportOptions { embed_icc: false, ..Default::default() }));
+    assert!(doc.icc_profile.is_some());
+}
+
+/// An Indexed Color document is written over its colour table (`palette_map`): `embed_icc: false`
+/// leaves its RGB profile out there too, as PSD and as PSB (CodeRabbit on #16653).
+#[test]
+fn embed_icc_off_writes_no_profile_resource_for_an_indexed_document() {
+    let white = photocraft_color::Color::rgba(1.0, 1.0, 1.0, 1.0);
+    let mut doc = Document::with_background("indexed", photocraft_geom::Size::new(4, 4), ColorMode::Rgb, SampleType::U8, white);
+    doc.mode = ColorMode::Indexed;
+    doc.color_table = Some(photocraft_doc::ColorTable { colors: vec![[255, 255, 255], [0, 0, 0]], transparent: None });
+    doc.icc_profile = Some(std::sync::Arc::new(craft_cms::Builtin::Srgb.profile().to_bytes().to_vec()));
+    for force_psb in [false, true] {
+        let written = |embed_icc| document_to_psd_with(&doc, &PsdExportOptions { embed_icc, force_psb, ..Default::default() }).unwrap().0;
+        let on = written(true);
+        assert_eq!(on.header.color_mode, PsdMode::Indexed, "psb {force_psb}");
+        assert!(on.resources.iter().any(|r| r.id == ids::ICC_PROFILE), "psb {force_psb}: on");
+        let off = written(false);
+        assert_eq!((off.header.color_mode, off.header.version == Version::Psb), (PsdMode::Indexed, force_psb));
+        assert!(!off.resources.iter().any(|r| r.id == ids::ICC_PROFILE), "psb {force_psb}: off");
+    }
+}
