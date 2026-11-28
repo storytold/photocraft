@@ -3569,6 +3569,37 @@ fn content_aware_move_of_an_inverted_selection_follows_a_rotated_landing_shape()
     assert!(selected(&s, 64, 32), "a landed pixel stays selected");
 }
 
+/// The selection after a move, as the pixels of the canvas it selects.
+fn selected_after_move(first: i32, params: serde_json::Value) -> Vec<bool> {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    // A selection from `first` to x 40: with a negative `first` it holds tiles past the canvas edge (which
+    // `select.rect` would clip), as a transformed selection can.
+    let mut sel = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+    sel.write_interleaved(photocraft_geom::Rect::new(first, 22, 40, 42), &vec![255u8; (40 - first) as usize * 20]);
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(sel);
+    let r = s.execute("paint.contentAwareMove", params);
+    assert!(r.is_ok(), "{r:?}");
+    (0..64).flat_map(|y| (0..128).map(move |x| (x, y))).map(|(x, y)| selected(&s, x, y)).collect()
+}
+
+/// A selection that reaches past the canvas edge is selected only where the content landed after the move: what
+/// was shifted or warped onto pixels nothing was pasted on is not, for a plain and for a rotated move.
+#[test]
+fn content_aware_move_selects_only_where_the_content_landed_for_a_selection_past_the_canvas() {
+    for params in [json!({"offset": [50, 0]}), json!({"offset": [0, 0], "rotate": 30})] {
+        let narrow = selected_after_move(0, params.clone());
+        let wide = selected_after_move(-40, params.clone());
+        assert!(narrow.iter().any(|s| *s), "{params}: the baseline keeps a selection");
+        assert_eq!(wide, narrow, "{params}: the part of the selection past the canvas adds nothing after the move");
+    }
+    // The plain move, spelled out: x 10..50 held shifted selection but no content.
+    let wide = selected_after_move(-40, json!({"offset": [50, 0]}));
+    let at = |x: usize, y: usize| wide[y * 128 + x];
+    assert!(!at(10, 30) && !at(49, 30), "nothing landed on x 10..50");
+    assert!(at(60, 30), "a landed pixel stays selected");
+}
+
 #[test]
 fn content_aware_move_heavily_scaled_down_landing_on_no_pixel_is_refused() {
     let mut s = session(128, 64, 8, "rgb");

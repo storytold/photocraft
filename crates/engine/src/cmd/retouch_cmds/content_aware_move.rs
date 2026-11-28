@@ -188,6 +188,19 @@ fn resample(src: &Region, inv: &Homography, rect: Rect) -> Region {
     out
 }
 
+/// Which pixels of `rect` the content of `area` covers once mapped (`inv`: destination to source, nearest): the shape
+/// [`landed_mask`] samples a full-coverage selection through, without building that coverage.
+fn mapped_area_mask(area: Rect, inv: &Homography, rect: Rect) -> Vec<bool> {
+    let w = rect.width() as usize;
+    (0..w * rect.height() as usize)
+        .map(|i| {
+            let (qx, qy) = (rect.x0 + (i % w) as i32, rect.y0 + (i / w) as i32);
+            let (sx, sy) = inv.apply(f64::from(qx) + 0.5, f64::from(qy) + 0.5);
+            (f64::from(area.x0)..f64::from(area.x1)).contains(&sx.floor()) && (f64::from(area.y0)..f64::from(area.y1)).contains(&sy.floor())
+        })
+        .collect()
+}
+
 /// The selection's shape as it lands over `rect`: `cov` (coverage over `area`) sampled through
 /// `inv` (destination → source), nearest, set wherever it is above zero (as [`mask`]).
 fn landed_mask(cov: &[f32], area: Rect, inv: &Homography, rect: Rect) -> Vec<bool> {
@@ -317,31 +330,46 @@ fn selects_something(s: &Surface) -> bool {
     s.default_pixel().first().copied().unwrap_or(0.0) > 0.0 || !s.content_bounds().is_empty()
 }
 
-/// Zeroes the inverted selection `sel` outside the landed shape (a no-op for a selection that selects nothing past its
-/// tiles, whose pixels are all inside the shape already). The shape is `dest` for a plain move; for a transformed one
-/// `shape(r)` says which pixels of `r` (inside `dest`) the mapped area covers, so the corners between a rotated
-/// quad and its bounding box are cleared too. The selection stays inverted: zeros are written only over the vacated
-/// parts (a solid fill shares one tile however large it is), never over a whole canvas-sized surface.
-fn clip_inverted_to_landed(mut sel: Surface, canvas: Rect, dest: Rect, shape: Option<&dyn Fn(Rect) -> Result<Vec<bool>>>) -> Result<Surface> {
-    if sel.default_pixel().first().copied().unwrap_or(0.0) <= 0.0 {
-        return Ok(sel);
-    }
+/// `sel` (the selection after the move) kept only where the content landed: `dest` for a plain move, the part of it the
+/// mapped area covers (`shape(r)`: which pixels of `r` the area covers) for a transformed one. Whatever the selection's
+/// default pixel: what was shifted or warped past the canvas edge, onto pixels nothing was pasted on, or (inverted
+/// selection) the default pixel's strip the move vacated or the corners outside a rotated landing is not selected.
+/// Sparse: zeros are written over existing tiles and, for an inverted selection, over the canvas outside `dest`
+/// (a solid fill shares one tile however large it is); no canvas-sized surface is built, and the selection stays
+/// inverted.
+fn clip_to_landed(mut sel: Surface, canvas: Rect, dest: Rect, shape: Option<&dyn Fn(Rect) -> Vec<bool>>) -> Surface {
+    let inverted = sel.default_pixel().first().copied().unwrap_or(0.0) > 0.0;
     let zero = vec![0.0; sel.channels().max(1)];
-    // Everything of the canvas outside the landed box: the rows above and below it, then the columns beside it.
-    let around = [
-        Rect::new(canvas.x0, canvas.y0, canvas.x1, dest.y0),
-        Rect::new(canvas.x0, dest.y1, canvas.x1, canvas.y1),
-        Rect::new(canvas.x0, dest.y0, dest.x0, dest.y1),
-        Rect::new(dest.x1, dest.y0, canvas.x1, dest.y1),
-    ];
-    for r in around.into_iter().filter(|r| !r.is_empty()) {
-        sel.fill_rect(r, &zero);
+    // The rects of `r` outside `dest`: above, below, left of and right of it.
+    let outside = |r: Rect| {
+        [
+            Rect::new(r.x0, r.y0, r.x1, dest.y0.clamp(r.y0, r.y1)),
+            Rect::new(r.x0, dest.y1.clamp(r.y0, r.y1), r.x1, r.y1),
+            Rect::new(r.x0, dest.y0.clamp(r.y0, r.y1), dest.x0.clamp(r.x0, r.x1), dest.y1.clamp(r.y0, r.y1)),
+            Rect::new(dest.x1.clamp(r.x0, r.x1), dest.y0.clamp(r.y0, r.y1), r.x1, dest.y1.clamp(r.y0, r.y1)),
+        ]
+        .into_iter()
+        .filter(|piece| !piece.is_empty())
+    };
+    // Only the tiles it holds have anything outside `dest` to clear in a selection that selects nothing by default.
+    let held: Vec<Rect> = sel.tiles().map(|(tc, _)| tc.rect()).collect();
+    let content = sel.content_bounds().intersect(&dest);
+    for t in held {
+        for piece in outside(t) {
+            sel.fill_rect(piece, &zero);
+        }
     }
-    let Some(shape) = shape else { return Ok(sel) };
+    if inverted {
+        for piece in outside(canvas) {
+            sel.fill_rect(piece, &zero);
+        }
+    }
+    let Some(shape) = shape else { return sel };
     let bpp = sel.format().bytes_per_pixel();
-    for tc in dest.tiles() {
-        let tr = tc.rect().intersect(&dest);
-        let landed = shape(tr)?;
+    let span = if inverted { dest } else { content };
+    for tc in span.tiles() {
+        let tr = tc.rect().intersect(&span);
+        let landed = shape(tr);
         if landed.iter().all(|l| *l) {
             continue;
         }
@@ -359,26 +387,19 @@ fn clip_inverted_to_landed(mut sel: Surface, canvas: Rect, dest: Rect, shape: Op
         }
         sel.write_interleaved(tr, &px);
     }
-    Ok(sel)
+    sel
 }
 
-/// The followed selection `f` (the plan's moved selection) kept only where the content landed: past the canvas edge is
-/// dropped, and an inverted selection's default pixel no longer selects the strip the move vacated or, for a
-/// rotated move, the corners outside the mapped area.
-fn follow_landed(f: Surface, plan: &Plan) -> Result<Surface> {
-    let f = if plan.canvas.contains_rect(&f.content_bounds()) { f } else { photocraft_algo::resample::crop_surface(&f, plan.canvas) };
-    match &plan.map {
-        None => clip_inverted_to_landed(f, plan.canvas, plan.dest, None),
-        Some(h) => {
-            let inv = h.inverse().ok_or_else(|| bad(CMD, "the transform collapses the selection"))?;
-            // The mapped area as a full-coverage shape; sampled a tile at a time.
-            let area_px = (plan.area.width() as usize)
-                .checked_mul(plan.area.height() as usize)
-                .ok_or_else(|| crate::allocation::error(CMD, "requested size overflowed"))?;
-            let cov = crate::allocation::filled(area_px, 1.0f32, CMD)?;
-            let shape = |r: Rect| -> Result<Vec<bool>> { Ok(landed_mask(&cov, plan.area, &inv, r)) };
-            clip_inverted_to_landed(f, plan.canvas, plan.dest, Some(&shape))
+/// The followed selection `f` (the plan's moved selection) kept only where the content landed ([`clip_to_landed`]).
+/// Cannot fail, so a finished move is never lost to it: a transform that cannot be inverted (it was inverted when the
+/// move ran) falls back to the landed box.
+fn follow_landed(f: Surface, plan: &Plan) -> Surface {
+    match plan.map.as_ref().and_then(Homography::inverse) {
+        Some(inv) => {
+            let shape = |r: Rect| mapped_area_mask(plan.area, &inv, r);
+            clip_to_landed(f, plan.canvas, plan.dest, Some(&shape))
         }
+        None => clip_to_landed(f, plan.canvas, plan.dest, None),
     }
 }
 
@@ -790,10 +811,7 @@ pub(super) fn content_aware_move(s: &mut Session, p: &Value) -> Result<Value> {
                 // dropped, and so is what no content reached (an inverted selection's default pixel selects
                 // the strip the move vacates, which holds nothing of the moved content). Plain or
                 // transformed; nothing left means no selection.
-                doc.selection = match followed {
-                    Some(f) => Some(follow_landed(f, &plan)?).filter(selects_something),
-                    None => None,
-                };
+                doc.selection = followed.map(|f| follow_landed(f, &plan)).filter(selects_something);
                 Ok(())
             })?;
             s.hint_damage(damage);
@@ -1029,7 +1047,7 @@ mod tests {
         let canvas = Rect::new(0, 0, 8192, 8192);
         let sel = Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
         // The canvas moved 20 px right: its first 20 columns are vacated.
-        let out = clip_inverted_to_landed(sel, canvas, Rect::new(20, 0, 8192, 8192), None).unwrap();
+        let out = clip_to_landed(sel, canvas, Rect::new(20, 0, 8192, 8192), None);
         let all = canvas.tiles().count();
         assert!(out.tile_count() * 8 < all, "{} of {all} tiles stored", out.tile_count());
         assert!(out.default_pixel()[0] > 0.0, "the selection stays inverted");
