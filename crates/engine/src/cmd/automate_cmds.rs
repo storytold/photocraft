@@ -55,6 +55,8 @@ pub struct FileMenuState {
     pub event_log: Vec<Value>,
     /// Set while event scripts run, so their commands don't fire events recursively.
     pub firing: bool,
+    /// During Save Document, the journal entries from this point are the hook's own steps.
+    pub(crate) save_hook_journal_start: Option<usize>,
 }
 
 // ---------- scripts ----------
@@ -275,6 +277,10 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Runs the scripts bound to `event` (when Script Events are enabled). Returns how many ran.
 pub fn fire_event(s: &mut Session, event: &str) -> usize {
+    run_event(s, event, false)
+}
+
+fn run_event(s: &mut Session, event: &str, recorded_save: bool) -> usize {
     if s.file_menu.firing {
         return 0;
     }
@@ -285,6 +291,9 @@ pub fn fire_event(s: &mut Session, event: &str) -> usize {
     let jobs: Vec<ScriptBinding> = ev.bindings.iter().filter(|b| b.event == event || b.event == "everything").cloned().collect();
     if jobs.is_empty() {
         return 0;
+    }
+    if recorded_save {
+        s.file_menu.save_hook_journal_start = Some(s.journal.len());
     }
     s.file_menu.firing = true;
     for b in &jobs {
@@ -302,6 +311,12 @@ pub fn fire_event(s: &mut Session, event: &str) -> usize {
     let n = s.file_menu.event_log.len();
     if n > 32 {
         s.file_menu.event_log.drain(..n - 32);
+    }
+    if recorded_save {
+        // Playback will fire the hook when it writes the saved file. Keep just the Save step
+        // and any preceding edits in the action, while retaining the hook's journal entries.
+        let _ = crate::actions_cmds::flush_recording(s);
+        s.file_menu.save_hook_journal_start = None;
     }
     s.file_menu.firing = false;
     jobs.len()
@@ -328,8 +343,8 @@ pub fn document_opened(s: &mut Session) {
 /// The script runs first and may close or reorder tabs, so asset generation resolves the saved
 /// document's identity again: a script that closed a different tab must not skip its assets, and
 /// one that closed the saved document must not generate a replacement tab's (#11121).
-pub fn document_saved(s: &mut Session, doc: photocraft_doc::DocId) -> Option<Value> {
-    fire_event(s, "saveDocument");
+pub fn document_saved(s: &mut Session, doc: photocraft_doc::DocId, recorded: bool) -> Option<Value> {
+    run_event(s, "saveDocument", recorded);
     let index = s.documents().iter().position(|st| st.doc.id == doc)?;
     crate::web_cmds::on_saved(s, index)
 }

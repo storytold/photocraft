@@ -389,7 +389,7 @@ pub(crate) fn may_save(app: &PhotocraftApp, path: &str) -> Result<(), String> {
         // The engine's wording for a command refused while a job runs.
         return Err(format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", j.label));
     }
-    if app.jobs.saves.iter().any(|s| s.path == path) {
+    if app.jobs.saves.iter().any(|s| photocraft_engine::file_cmds::same_file(&s.path, path)) {
         let name = crate::file_open::display_name(path);
         return Err(crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]));
     }
@@ -407,6 +407,7 @@ pub fn start_save(
     copy: bool,
     save: SaveFileFn,
     automation: bool,
+    journal: Option<(String, Value)>,
 ) -> Result<Option<(String, Vec<String>)>, String> {
     may_save(app, &path)?;
     let st = app.session.active().ok_or("no document")?;
@@ -437,6 +438,9 @@ pub fn start_save(
     );
     match started.map_err(|e| e.to_string())? {
         Started::Done(v) => {
+            if let Some(step) = journal {
+                app.journal_written_save(step);
+            }
             let warnings = warnings_of(&v);
             if automation {
                 app.saved_automation(doc, revision, &path, &warnings, copy);
@@ -448,7 +452,7 @@ pub fn start_save(
         Started::Job(job) => {
             // Preferences › File Handling › Save in Background, read when the save starts.
             let foreground = !app.session.prefs().file_handling.save_in_background;
-            app.jobs.saves.push(SaveJob { job, doc, revision, path, copy, automation, state, journal: None, ended: false, foreground });
+            app.jobs.saves.push(SaveJob { job, doc, revision, path, copy, automation, state, journal, ended: false, foreground });
             // Control and MCP requests wait on it, as for other jobs.
             app.jobs.last_started = Some(job);
             // The status bar's progress readout names the save; clear any old message.

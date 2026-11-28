@@ -661,6 +661,65 @@ fn saves_while_recording_are_written_at_once_in_call_order() {
     assert_eq!(r["pending"], true);
 }
 
+#[test]
+fn a_save_hook_can_stop_recording_after_the_save_step() {
+    let mut h = app_harness();
+    let app = h.state_mut();
+    app.services.export = Some(Box::new(|_, _, _| Ok((vec![1], Vec::new()))));
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    app.session.execute("file.scripts.scriptEventsManager", json!({"add": {"event": "saveDocument", "steps": [["actions.stop", {}]]}})).unwrap();
+
+    app.run("actions.record", json!({"name": "A"})).unwrap();
+    app.save_as(Some("/tmp/photocraft-test/hook.psd".into())).unwrap();
+
+    assert!(app.session.actions.recording.is_none());
+    assert_eq!(file_steps(app, "A"), ["file.saveAs"]);
+}
+
+#[test]
+fn save_playback_runs_its_hook_once_after_the_write() {
+    let mut h = app_harness();
+    let app = h.state_mut();
+    let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&writes);
+    app.services.export = Some(Box::new(|doc, _, _| Ok((vec![doc.layers.len() as u8], Vec::new()))));
+    app.services.write = Some(Box::new(move |_, bytes| {
+        seen.lock().unwrap().push(bytes[0]);
+        Ok(())
+    }));
+    app.session.execute("file.scripts.scriptEventsManager", json!({"add": {"event": "saveDocument", "steps": [["layer.new.layer", {}]]}})).unwrap();
+    let initial = app.session.active().unwrap().doc.layers.len();
+    app.run("actions.record", json!({"name": "A"})).unwrap();
+    app.save_as(Some("/tmp/photocraft-test/hook.psd".into())).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), initial + 1);
+    app.run("actions.stop", json!({})).unwrap();
+    let action = app.session.actions.list.iter().find(|action| action.name == "A").unwrap();
+    assert_eq!(action.steps.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["file.saveAs"]);
+    app.run("actions.play", json!({"action": "A"})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), initial + 2);
+    assert_eq!(*writes.lock().unwrap(), [initial as u8, initial as u8 + 1]);
+}
+
+#[test]
+fn recording_keeps_the_hook_of_an_earlier_background_save() {
+    let mut h = app_harness();
+    let gates = Gates::default();
+    let app = h.state_mut();
+    app.services.save_file = Some(gates.save(None));
+    app.session.execute("file.scripts.scriptEventsManager", json!({"add": {"event": "saveDocument", "steps": [["layer.new.layer", {}]]}})).unwrap();
+    app.save_as(Some("/tmp/photocraft-test/earlier.psd".into())).unwrap();
+    app.run("actions.record", json!({"name": "A"})).unwrap();
+
+    gates.encode.store(true, Ordering::Relaxed);
+    gates.write.store(true, Ordering::Relaxed);
+    step_until(&mut h, |app| !app.saving());
+    let app = h.state_mut();
+    app.run("actions.stop", json!({})).unwrap();
+
+    let action = app.session.actions.list.iter().find(|action| action.name == "A").unwrap();
+    assert_eq!(action.steps.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["layer.new.layer"]);
+}
+
 /// A save written at once while recording still waits for a background save to the same file:
 /// the older snapshot must not land over it.
 #[test]
@@ -675,16 +734,19 @@ fn a_save_while_recording_is_refused_while_a_background_save_writes_the_same_fil
     }));
     h.state_mut().services.write = Some(Box::new(|_, _| Ok(())));
     h.state_mut().services.save_file = Some(gates.save(None));
-    h.state_mut().save_as(Some("/tmp/photocraft-test/same.psd".into())).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("same.psd").to_string_lossy().into_owned();
+    let alias = format!("{}/./same.psd", dir.path().display());
+    h.state_mut().save_as(Some(path)).unwrap();
     h.state_mut().run("actions.record", json!({"name": "A"})).unwrap();
     h.state_mut().run("file.new", json!({"width": 64, "height": 64})).unwrap();
-    let err = h.state_mut().save_as(Some("/tmp/photocraft-test/same.psd".into())).unwrap_err();
+    let err = h.state_mut().save_as(Some(alias.clone())).unwrap_err();
     assert!(err.contains("still running"), "{err}");
     assert_eq!(exported.load(Ordering::Relaxed), 0, "refused before encoding");
     gates.encode.store(true, Ordering::Relaxed);
     gates.write.store(true, Ordering::Relaxed);
     step_until(&mut h, |a| !a.saving());
-    h.state_mut().save_as(Some("/tmp/photocraft-test/same.psd".into())).unwrap();
+    h.state_mut().save_as(Some(alias)).unwrap();
     assert_eq!(exported.load(Ordering::Relaxed), 1, "allowed once the first save is done");
     h.state_mut().run("actions.stop", json!({})).unwrap();
     assert_eq!(file_steps(h.state(), "A"), ["file.new", "file.saveAs"]);
@@ -715,9 +777,7 @@ fn a_pending_save_as_to_the_own_file_is_relabelled_as_save() {
     let mut h = app_harness();
     let gates = Gates::default();
     h.state_mut().services.save_file = Some(gates.save(None));
-    let from = h.state().session.journal.len();
-    h.state_mut().save_as(Some("/tmp/photocraft-test/own.psd".into())).unwrap();
-    h.state_mut().journal_as_plain_save("/tmp/photocraft-test/own.psd", from);
+    h.state_mut().save_to("/tmp/photocraft-test/own.psd".into(), FormatChoices::default(), true).unwrap();
     gates.encode.store(true, Ordering::Relaxed);
     gates.write.store(true, Ordering::Relaxed);
     step_until(&mut h, |a| !a.saving());
@@ -892,7 +952,7 @@ fn save_a_copy(h: &mut Harness<'static, PhotocraftApp>, gates: &Gates, path: &st
     h.state_mut().services.save_file = Some(gates.save(None));
     let st = h.state_mut().session.active_mut().unwrap();
     st.saved_revision = st.revision;
-    assert_eq!(h.state_mut().write_document(path.into(), &crate::ExportSettings::default(), true), Ok(None));
+    assert_eq!(h.state_mut().write_document(path.into(), &crate::ExportSettings::default(), true, None), Ok(None));
     h.run_steps(2);
 }
 
@@ -917,7 +977,7 @@ fn a_failed_save_does_not_close_the_window_over_its_error() {
     h.state_mut().services.save_file = Some(gates.save(Some("disk full")));
     let st = h.state_mut().session.active_mut().unwrap();
     st.saved_revision = st.revision;
-    h.state_mut().write_document("/tmp/photocraft-test/copy.psd".into(), &crate::ExportSettings::default(), true).unwrap();
+    h.state_mut().write_document("/tmp/photocraft-test/copy.psd".into(), &crate::ExportSettings::default(), true, None).unwrap();
     assert!(press_window_close(h.state_mut()));
     gates.encode.store(true, Ordering::Relaxed);
     step_until(&mut h, |a| !a.saving());
@@ -942,7 +1002,7 @@ fn a_cancelled_save_still_counts_until_its_worker_returns() {
     }));
     let st = h.state_mut().session.active_mut().unwrap();
     st.saved_revision = st.revision;
-    h.state_mut().write_document("/tmp/photocraft-test/c.psd".into(), &crate::ExportSettings::default(), true).unwrap();
+    h.state_mut().write_document("/tmp/photocraft-test/c.psd".into(), &crate::ExportSettings::default(), true, None).unwrap();
     while !encode.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(1));
     }

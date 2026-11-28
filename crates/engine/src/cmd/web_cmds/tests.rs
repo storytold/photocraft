@@ -726,13 +726,13 @@ fn image_assets_needs_the_generator_preference() {
     assert!(s.is_enabled("file.generate.imageAssets"));
     assert_eq!(s.execute("file.generate.imageAssets", json!({"dir": dir})).unwrap()["enabled"], true);
     s.active_mut().unwrap().path = Some(format!("{dir}/doc.psd"));
-    assert!(crate::automate_cmds::document_saved(&mut s, doc).is_some(), "assets are written on save");
+    assert!(crate::automate_cmds::document_saved(&mut s, doc, false).is_some(), "assets are written on save");
 
     // Turning it off again takes the menu item away and stops the export, even for a document
     // left switched on.
     s.execute("prefs.set", json!({"path": "plugIns.generatorEnabled", "value": false})).unwrap();
     assert!(!s.is_enabled("file.generate.imageAssets"));
-    assert!(crate::automate_cmds::document_saved(&mut s, doc).is_none(), "no assets while Generator is off");
+    assert!(crate::automate_cmds::document_saved(&mut s, doc, false).is_none(), "no assets while Generator is off");
 }
 
 #[test]
@@ -754,12 +754,12 @@ fn image_assets_are_generated_now_and_on_save() {
     // On save: written to <name>-assets next to the file.
     let saved = format!("{dir}/doc.psd");
     s.active_mut().unwrap().path = Some(saved.clone());
-    let r = crate::automate_cmds::document_saved(&mut s, doc).unwrap();
+    let r = crate::automate_cmds::document_saved(&mut s, doc, false).unwrap();
     assert_eq!(r["dir"], json!(format!("{dir}/doc-assets")));
     assert!(std::path::Path::new(&format!("{dir}/doc-assets/logo.png")).is_file());
     // Off: nothing on save.
     assert_eq!(s.execute("file.generate.imageAssets", json!({})).unwrap()["enabled"], false);
-    assert!(crate::automate_cmds::document_saved(&mut s, doc).is_none());
+    assert!(crate::automate_cmds::document_saved(&mut s, doc, false).is_none());
     // A default layer adds variants.
     let s2 = session(8);
     let doc = s2.active().unwrap().doc.clone();
@@ -802,7 +802,7 @@ fn a_save_script_closing_another_tab_still_generates_the_saved_documents_assets(
     s.execute("file.scripts.scriptEventsManager", json!({"enabled": true, "add": {"event": "saveDocument", "steps": [["file.close", {"document": 0}]]}}))
         .unwrap();
 
-    let r = crate::automate_cmds::document_saved(&mut s, a).expect("A survived the script, so its assets generate");
+    let r = crate::automate_cmds::document_saved(&mut s, a, false).expect("A survived the script, so its assets generate");
     assert_eq!(r["files"].as_array().unwrap().len(), 1, "{r}");
     assert!(std::path::Path::new(&format!("{dir}/a-assets/logo.png")).is_file(), "A's asset is written although the script closed B");
     assert_eq!(s.documents().len(), 1);
@@ -847,7 +847,7 @@ fn a_save_script_closing_the_saved_document_generates_no_replacement_assets() {
     s.execute("file.scripts.scriptEventsManager", json!({"enabled": true, "add": {"event": "saveDocument", "steps": [["file.close", {"document": 0}]]}}))
         .unwrap();
 
-    assert!(crate::automate_cmds::document_saved(&mut s, a).is_none(), "the saved document is gone, so nothing generates");
+    assert!(crate::automate_cmds::document_saved(&mut s, a, false).is_none(), "the saved document is gone, so nothing generates");
     assert!(!std::path::Path::new(&format!("{dir}/a-assets")).exists());
     assert!(!std::path::Path::new(&format!("{dir}/b-assets/logo2.png")).exists(), "the replacement tab's assets are not exported");
 }

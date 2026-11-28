@@ -316,7 +316,7 @@ pub(crate) fn saved_revision_after_write(confirmed: bool, written: u64, previous
 #[derive(Clone, Copy)]
 pub(crate) enum SaveKind {
     /// Interactive: arm the document's file and fire user-configured hooks.
-    User,
+    User { recorded: bool },
     /// Automation: flat formats stay copies (#2579) and hooks never fire.
     Automation,
 }
