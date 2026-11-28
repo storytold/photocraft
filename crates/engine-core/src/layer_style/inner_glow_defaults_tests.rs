@@ -12,10 +12,13 @@ use serde_json::json;
 fn test_document() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 400, "height": 300, "resolution": 72, "background": "#ffffff"})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 100, "y": 75, "width": 200, "height": 150})).unwrap();
-    s.execute("edit.fill", json!({"contents": "color", "color": "#ff8000"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
+    let layer = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.edit("Pixels", |doc, _| {
+        let orange = [1.0, 128.0 / 255.0, 0.0, 1.0];
+        doc.layer_mut(photocraft_doc::LayerId(layer)).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::from_xywh(100, 75, 200, 150), &orange);
+        Ok(())
+    })
+    .unwrap();
     s
 }
 
