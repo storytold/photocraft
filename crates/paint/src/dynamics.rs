@@ -597,7 +597,7 @@ pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 fn step_len_for(brush: &BrushSettings, p: &StrokePoint) -> f64 {
     let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step: 0 };
     let d = base_diameter(brush, &s).max(1.0);
-    let short_axis = d * brush.roundness.clamp(0.01, 1.0);
+    let short_axis = if brush.aliased && brush.square { d } else { d * brush.roundness.clamp(0.01, 1.0) };
     f64::from(short_axis * brush.spacing.max(0.01)).max(0.5)
 }
 

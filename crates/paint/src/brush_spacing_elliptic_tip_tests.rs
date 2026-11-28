@@ -39,3 +39,18 @@ fn half_roundness_stays_continuous_and_round_tips_keep_their_last_dab() {
     assert_eq!(steps.len(), 8);
     assert!((steps.last().unwrap().center.x - 380.0).abs() < 1e-4);
 }
+
+#[test]
+fn square_block_spacing_ignores_roundness_like_its_rendered_tip() {
+    let points = vec![StrokePoint::new(100.0, 100.0, 1.0), StrokePoint::new(400.0, 100.0, 1.0)];
+    let centres = |brush| dabs(&Stroke { brush, points: points.clone() }).iter().map(|dab| dab.center.x).collect::<Vec<_>>();
+    let brush = BrushSettings { size: 40.0, roundness: 0.2, spacing: 1.5, seed: 17310, ..BrushSettings::default() };
+    let elliptic = centres(brush.clone());
+    let square = centres(BrushSettings { aliased: true, square: true, ..brush.clone() });
+    let round = centres(BrushSettings { roundness: 1.0, ..brush });
+    assert!(elliptic.len() > 2 && square.len() > 2);
+    assert!(elliptic.windows(2).all(|pair| ((pair[1] - pair[0]) - 12.0).abs() < 1e-4));
+    assert!(square.windows(2).all(|pair| ((pair[1] - pair[0]) - 60.0).abs() < 1e-4));
+    assert_eq!(square, round, "Block's full square has the same pitch as a full-diameter round tip");
+    assert_ne!(square, elliptic, "only the genuinely elliptic tip uses its short axis");
+}
