@@ -800,3 +800,48 @@ fn switching_tools_drops_an_open_magnetic_trace() {
     assert!(!app.canvas_tools.vector.freeform.draft.is_open(), "the open trace did not come back under the pen");
     assert!(app.session.active().unwrap().doc.work_path.is_none(), "and it left no path behind");
 }
+
+/// The box going off under an open trace must not save the trace from that drop: it is the draft's
+/// click-a-vertex rules, not the checkbox, that keep the trace following the pointer with the button
+/// up, and the draft keeps those rules under an open trace.
+#[test]
+fn switching_tools_drops_an_open_trace_even_after_the_magnetic_box_goes_off_under_it() {
+    let mut app = app();
+    app.ui.tool_options.freeform_magnetic_on = true;
+    traced_along(&mut app, &[[140.0, 92.0], [200.0, 92.0], [260.0, 92.0]], 1.0);
+    crate::canvas::testing::control(&mut app, "ui.set", json!({"freeformMagnetic": false}));
+    crate::canvas::testing::move_to(&mut app, [262.0, 92.0], Modifiers::NONE);
+    assert!(app.canvas_tools.vector.freeform.draft.is_open(), "the trace is still open between its clicks");
+    app.ui.tool = Tool::Move;
+    crate::canvas::testing::move_to(&mut app, [300.0, 92.0], Modifiers::NONE);
+    app.ui.tool = Tool::FreeformPen;
+    crate::canvas::testing::move_to(&mut app, [340.0, 92.0], Modifiers::NONE);
+    assert!(!app.canvas_tools.vector.freeform.draft.is_open(), "the open trace did not come back under the pen");
+    assert!(app.session.active().unwrap().doc.work_path.is_none(), "and it left no path behind");
+}
+
+/// A retract under a standing pointer, ended by Enter: the trace's live end must go back with the
+/// fastening it sits on, or Enter puts the point the user deleted in again as the end anchor while
+/// the pointer has not moved.
+#[test]
+fn enter_after_a_retract_under_a_standing_pointer_leaves_the_taken_back_point_out() {
+    let mut app = app();
+    let o = &mut app.ui.tool_options;
+    o.freeform_magnetic_on = true;
+    o.freeform_magnetic.frequency = 100.0;
+    traced_along(&mut app, &[[140.0, 92.0], [200.0, 92.0], [260.0, 92.0]], 1.0);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, Modifiers::NONE);
+    let Some(kept_end) = app.canvas_tools.vector.freeform.draft.points().last().copied() else {
+        panic!("the retract leaves a live trace");
+    };
+    for _ in 0..2 {
+        crate::canvas::testing::move_to(&mut app, [260.0, 92.0], Modifiers::NONE);
+    }
+    finish(&mut app);
+    let points = anchors(&app);
+    let Some(end) = points.last().copied() else { panic!("the trace commits a path: {points:?}") };
+    assert!(
+        gap(end, [kept_end.x, kept_end.y]) < 2.0,
+        "the path ends where the retract left the trace, not back under the standing pointer: kept {kept_end:?}, committed end {end:?}"
+    );
+}

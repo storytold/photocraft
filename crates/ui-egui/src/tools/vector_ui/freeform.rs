@@ -145,9 +145,11 @@ impl FreeformPenTool {
 
     /// A Magnetic trace standing open between its clicks. It follows the pointer with the button up,
     /// so the app ends it once another tool takes over ([`super::host::drain`]), the way it ends the
-    /// Pen's open path: the tool host cancels only a gesture in progress.
+    /// Pen's open path: the tool host cancels only a gesture in progress. The draft keeps the
+    /// click-a-vertex rules under an open trace, so they, not the checkbox, identify it: a trace
+    /// whose box went off mid-gesture is still one that runs between its clicks.
     pub(crate) fn magnetic_trace_open(&self) -> bool {
-        self.magnetic.is_some() && self.draft.is_open()
+        self.draft.kind() == DraftKind::Polygonal && self.draft.is_open()
     }
 
     /// Drop the open trace and everything it captured, without a path.
@@ -169,13 +171,15 @@ impl FreeformPenTool {
         let search = settings.search(stylus_pressure(pointer));
         let spacing = settings.spacing(at.zoom).max(1.0);
         let target = self.edges.snap(at.at, search).unwrap_or(at.at);
-        self.live_end = Some((target, at.zoom));
         // A sample that repeats the pointer's last position lays nothing: a fastening point the user
         // took back with Backspace must not come right back while the pointer has not moved, which is
-        // the rule the Magnetic Lasso applies to its own trail.
+        // the rule the Magnetic Lasso applies to its own trail. The trace's live end belongs to that
+        // rule as well: taken back with the point, Enter must not place it under a pointer that has
+        // not moved.
         if self.guide.last() == Some(&at.at) {
             return None;
         }
+        self.live_end = Some((target, at.zoom));
         let from = self.draft.points().last().copied().unwrap_or(at.at);
         self.guide.push(at.at);
         // `PcEdges` reads its own snapshot: the guide is handed over while it is searched.
