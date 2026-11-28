@@ -95,11 +95,13 @@ fn showing_a_bar_keeps_a_stored_fraction() {
 /// Checks that the radios in `labels` sit side by side on the row of the `row` cell (role, label), after the
 /// group's `caption` label when given.
 fn assert_radios_in_row(h: &Harness<'_, Box<PhotocraftApp>>, test: &str, row: (Role, &str), labels: &[&str], caption: Option<&str>) {
+    let bounds = h.get_by_role_and_label(Role::Group, "Options").rect();
     let row = h.get_by_role_and_label(row.0, row.1).rect();
     let mut left = caption.map_or(f32::MIN, |c| h.get_by_role_and_label(Role::Label, c).rect().right());
     for label in labels {
         let r = h.get_by_role_and_label(Role::RadioButton, label).rect();
         assert!(r.width() > 0.0 && r.height() > 0.0, "{test}: {label} has a rect: {r:?}");
+        assert!(bounds.contains_rect(r), "{test}: {label} fits inside the bar {bounds:?}: {r:?}");
         assert!((row.top()..=row.bottom()).contains(&r.center().y), "{test}: {label} sits on the bar's row {row:?}: {r:?}");
         assert!(r.left() >= left, "{test}: {label} sits right of the cell before it ({left}): {r:?}");
         left = r.right();
