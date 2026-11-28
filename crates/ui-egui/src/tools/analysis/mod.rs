@@ -108,13 +108,18 @@ impl Default for AnalysisUi {
 
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
 
+/// Menu ids implemented by this module rather than engine command specs.
+pub fn handles(id: &str) -> bool {
+    PANELS.contains(&id)
+}
+
 /// Menu state for the Analysis front ends that act differently from their headless commands.
 pub(crate) fn enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
         // These menu items choose a tool; their engine counterparts read or edit a document.
         "image.analysis.rulerTool" | "image.analysis.countTool" => Some(true),
         "image.analysis.selectDataPoints" => Some(app.session.active().is_some()),
-        _ if PANELS.contains(&id) => Some(true),
+        _ if handles(id) => Some(true),
         _ => None,
     }
 }
