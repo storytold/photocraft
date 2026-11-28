@@ -73,6 +73,7 @@ mod transform_controls;
 pub(crate) mod view360;
 #[cfg(test)]
 mod view360_drag_tests;
+pub(crate) mod view360_select;
 pub(crate) mod viewport_pages;
 mod window_drop;
 
