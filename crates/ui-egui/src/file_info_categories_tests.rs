@@ -439,7 +439,7 @@ fn xmp_attribute_forms_supply_camera_values_without_changing_basic_behavior() {
         let other = if quote == '"' { '\'' } else { '"' };
         let note = format!("fixture:note={other} aux:OwnerName={quote}quoted-decoy{quote}{other}");
         let packet = format!(
-            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><!-- aux:OwnerName={quote}comment-decoy{quote} --><rdf:Description rdf:about="" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:xmpRights="http://ns.adobe.com/xap/1.0/rights/" xmlns:fixture="https://example.invalid/metadata-fixture/" {note}{before}aux:OwnerName{around}={around}{quote}Ada &amp; Co{quote}{before}tiff:Make{around}={around}{quote}Fixture make{quote}{before}photoshop:AuthorsPosition{around}={around}{quote}Old role{quote}{before}xmpRights:Marked{around}={around}{quote}True{quote} fixture:opaque="preserve-me"/></rdf:RDF></x:xmpmeta>"#
+            r#"<?fixture aux:OwnerName='pi-owner' tiff:Make='pi-make'?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><!-- aux:OwnerName={quote}comment-decoy{quote} --><rdf:Description rdf:about="" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:xmpRights="http://ns.adobe.com/xap/1.0/rights/" xmlns:fixture="https://example.invalid/metadata-fixture/" {note}{before}aux:OwnerName{around}={around}{quote}Ada &amp; Co{quote}{before}tiff:Make{around}={around}{quote}Fixture make{quote}{before}photoshop:AuthorsPosition{around}={around}{quote}Old role{quote}{before}xmpRights:Marked{around}={around}{quote}True{quote} fixture:opaque="preserve-me"/></rdf:RDF></x:xmpmeta>"#
         );
         let mut session = photocraft_engine::Session::new();
         session.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
@@ -469,4 +469,10 @@ fn xmp_attribute_forms_supply_camera_values_without_changing_basic_behavior() {
         assert!(xmp.contains("fixture:opaque=\"preserve-me\""));
         assert!(xmp.contains(&format!("<!-- aux:OwnerName={quote}comment-decoy{quote} -->")));
     }
+    // The pre-existing Marked scanner also reads PI pseudo-attributes. Camera-only correction
+    // must not silently change that Basic behavior while its separate scope is under review.
+    let marked = photocraft_engine::file_cmds::read_file_info(Some(
+        r#"<?fixture xmpRights:Marked='False'?><rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xmpRights="http://ns.adobe.com/xap/1.0/rights/" xmpRights:Marked="True"/>"#,
+    ));
+    assert_eq!(marked["copyrightStatus"], "publicDomain", "keep pre-PR Marked behavior");
 }
