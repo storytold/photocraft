@@ -5,6 +5,7 @@ use serde_json::json;
 fn select_data_points_rejects_an_empty_result_without_changing_the_previous_set() {
     const COMMAND: &str = "image.analysis.selectDataPoints";
     let mut session = crate::session();
+    session.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
     let partial = json!({"selection": [], "ruler": ["length"], "count": []});
     let result = session.execute(COMMAND, partial.clone()).unwrap();
     assert_eq!(result["dataPoints"], partial);
