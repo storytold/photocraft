@@ -453,9 +453,15 @@ fn report_launch_profile_error(error: &str) {
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     // The trusted Launcher protocol and direct nightly self-isolation are decided before
     // logger/crash/update/font/prefs access.
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && build_flavor::version_query(&argv) {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "PhotoCraft {}", build_flavor::version(build_flavor::COMPILED, env!("PHOTOCRAFT_BUILT_VERSION")));
+        return None;
+    }
     let spec = launch_profile::profile_spec();
     let options = launch_profile::startup_options();
-    let early = craft_nightly::prepare_launch(build_flavor::COMPILED, &spec, std::env::args_os().skip(1), &options).unwrap_or_else(|error| {
+    let early = craft_nightly::prepare_launch(build_flavor::COMPILED, &spec, argv, &options).unwrap_or_else(|error| {
         report_launch_profile_error(&error.to_string());
         std::process::exit(2)
     });

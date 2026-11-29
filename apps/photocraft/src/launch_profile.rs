@@ -21,7 +21,44 @@ pub fn startup_options() -> craft_nightly::StartupOptions {
 }
 
 pub fn profile_spec() -> craft_nightly::AppProfileSpec {
-    profile_spec_with_extra(craft::control::agents::default_folder(crate::AGENT_APP_NAME).into_iter().collect())
+    let mut roots = extra_install_roots(|key| std::env::var_os(key));
+    roots.extend(craft::control::agents::default_folder(crate::AGENT_APP_NAME));
+    profile_spec_with_extra(roots)
+}
+
+/// App-specific stable installation and platform state paths that were fenced by the prior
+/// PhotoCraft validator, in addition to the shared config/data/cache directory names.
+fn extra_install_roots(env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let absolute = |key: &str| env(key).map(PathBuf::from).filter(|path| path.is_absolute());
+    let mut roots = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(local) = absolute("LOCALAPPDATA") {
+            roots.push(local.join("Programs/ArtCraft/PhotoCraft"));
+        }
+        for key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(base) = absolute(key) {
+                roots.push(base.join("ArtCraft/PhotoCraft"));
+            }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        roots.extend(["/usr/bin/photocraft", "/usr/local/bin/photocraft", "/opt/photocraft"].map(PathBuf::from));
+        if let Some(home) = absolute("HOME") {
+            roots.push(home.join(".var/app/ai.storyteller.photocraft"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        roots.push(PathBuf::from("/Applications/PhotoCraft.app"));
+        if let Some(home) = absolute("HOME") {
+            roots.push(home.join("Applications/PhotoCraft.app"));
+            roots.push(home.join("Library/Preferences/ai.storyteller.photocraft.plist"));
+            roots.push(home.join("Library/Saved Application State/ai.storyteller.photocraft.savedState"));
+        }
+    }
+    roots
 }
 
 pub fn profile_spec_with_extra(extra_forbidden_roots: Vec<PathBuf>) -> craft_nightly::AppProfileSpec {
@@ -61,6 +98,28 @@ mod tests {
 
     fn nightly() -> Vec<OsString> {
         args(&["--launch-profile", NIGHTLY_V1_CONTRACT, "--profile-root", absolute(), "--"])
+    }
+
+    #[test]
+    fn photo_install_roots_retain_platform_specific_locations() {
+        let base = PathBuf::from(absolute());
+        let roots = extra_install_roots(|_| Some(base.clone().into_os_string()));
+        #[cfg(windows)]
+        {
+            assert!(roots.contains(&base.join("Programs/ArtCraft/PhotoCraft")));
+            assert!(roots.contains(&base.join("ArtCraft/PhotoCraft")));
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            assert!(roots.contains(&PathBuf::from("/opt/photocraft")));
+            assert!(roots.contains(&base.join(".var/app/ai.storyteller.photocraft")));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(roots.contains(&PathBuf::from("/Applications/PhotoCraft.app")));
+            assert!(roots.contains(&base.join("Library/Preferences/ai.storyteller.photocraft.plist")));
+            assert!(roots.contains(&base.join("Library/Saved Application State/ai.storyteller.photocraft.savedState")));
+        }
     }
 
     #[test]

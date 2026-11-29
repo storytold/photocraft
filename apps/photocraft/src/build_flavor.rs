@@ -4,6 +4,11 @@ pub use craft_nightly::BuildFlavor;
 
 pub const COMPILED: BuildFlavor = if cfg!(photocraft_nightly_v1) { BuildFlavor::NightlyV1 } else { BuildFlavor::Stable };
 
+/// The packaging/version probe must work even when no profile location can be resolved.
+pub fn version_query(args: &[std::ffi::OsString]) -> bool {
+    matches!(args, [arg] if arg == "--version" || arg == "-V")
+}
+
 pub fn needs_native_error(flavor: BuildFlavor, desktop_session: bool) -> bool {
     desktop_session && flavor == BuildFlavor::NightlyV1
 }
@@ -25,6 +30,14 @@ mod tests {
 
     fn absolute_root() -> PathBuf {
         if cfg!(windows) { PathBuf::from(r"C:\NightlyData\profiles\photocraft") } else { PathBuf::from("/nightly-data/profiles/photocraft") }
+    }
+
+    #[test]
+    fn plain_version_queries_are_unambiguous() {
+        assert!(super::version_query(&["--version".into()]));
+        assert!(super::version_query(&["-V".into()]));
+        assert!(!super::version_query(&["--".into(), "--version".into()]));
+        assert!(!super::version_query(&["--version".into(), "example".into()]));
     }
 
     #[test]
