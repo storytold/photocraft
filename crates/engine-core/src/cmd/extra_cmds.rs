@@ -672,7 +672,7 @@ fn set_visible(s: &mut Session, p: &Value, visible: bool) -> Result<Value> {
         return crate::layer_multi_cmds::set_visible_selected(s, visible);
     }
     let id = layer_param(s, p)?;
-    s.edit_visibility(if visible { "Show Layer" } else { "Hide Layer" }, |doc, _| {
+    s.edit_visibility(if visible { "Show Layer" } else { "Layer Visibility" }, |doc, _| {
         doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.visible = visible;
         Ok(())
     })?;
