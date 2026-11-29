@@ -783,36 +783,38 @@ fn brighten_cmyk(q: &mut [f32], f: f32, fmt: PixelFormat) {
     q[3] = k;
 }
 
-/// Lab's encoded L (0..1 for L* 0..100) as relative luminance Y.
-fn lab_luminance(l: f32) -> f32 {
-    let t = (l * 100.0 + 16.0) / 116.0;
-    if t > 6.0 / 29.0 { t * t * t } else { 3.0 * (6.0f32 / 29.0).powi(2) * (t - 4.0 / 29.0) }
+/// CIE L*a*b*'s companding: a tristimulus value relative to white → its `f`, a cube root above a linear toe.
+fn lab_f(t: f32) -> f32 {
+    if t > (6.0f32 / 29.0).powi(3) { t.cbrt() } else { t / (3.0 * (6.0f32 / 29.0).powi(2)) + 4.0 / 29.0 }
 }
 
-/// Relative luminance `y` as Lab's encoded L.
-fn lab_lightness(y: f32) -> f32 {
-    let t = if y > (6.0f32 / 29.0).powi(3) { y.cbrt() } else { y / (3.0 * (6.0f32 / 29.0).powi(2)) + 4.0 / 29.0 };
-    (116.0 * t - 16.0) / 100.0
+/// The inverse of [`lab_f`].
+fn lab_f_inv(f: f32) -> f32 {
+    if f > 6.0 / 29.0 { f * f * f } else { 3.0 * (6.0f32 / 29.0).powi(2) * (f - 4.0 / 29.0) }
 }
 
-/// Lab's encoded L as the sRGB-encoded luminance the vignette is fitted to and divided out of, as RGB's encoded values
-/// are.
+/// Lab's encoded L (0..1 for L* 0..100) as the sRGB-encoded luminance the vignette is fitted to and divided out of, as
+/// RGB's encoded values are.
 fn lab_light(l: f32) -> f32 {
-    photocraft_color::convert::linear_to_srgb(lab_luminance(l).max(0.0))
+    photocraft_color::convert::linear_to_srgb(lab_f_inv((l * 100.0 + 16.0) / 116.0).max(0.0))
 }
 
-/// Lab pixel `q` with its light ([`lab_light`]) brightened by the factor `f`. a and b grow with `(L* + 16)`, as they do
-/// when the light itself is brighter, so a neutral pixel stays neutral.
+/// Lab pixel `q` with its light ([`lab_light`]) brightened by the factor `f`: X, Y and Z grow by the same ratio, as they
+/// do when the light itself is brighter, so a neutral pixel stays neutral and a colour keeps its hue and saturation.
 fn brighten_lab(q: &mut [f32], f: f32, fmt: PixelFormat) {
     let float = fmt.sample == SampleType::F32;
-    let light = scale_sample(lab_light(q[0]), f, fmt);
-    let l = lab_lightness(photocraft_color::convert::srgb_to_linear(light));
-    let l = if float { l } else { l.clamp(0.0, 1.0) };
-    let grow = (l * 100.0 + 16.0) / (q[0] * 100.0 + 16.0).max(1e-6);
-    q[0] = l;
-    for v in &mut q[1..3] {
-        let ab = ((*v * 255.0 - 128.0) * grow + 128.0) / 255.0;
-        *v = if float { ab } else { ab.clamp(0.0, 1.0) };
+    let fy = (q[0] * 100.0 + 16.0) / 116.0;
+    let (a, b) = (q[1] * 255.0 - 128.0, q[2] * 255.0 - 128.0);
+    let xyz = [lab_f_inv(fy + a / 500.0), lab_f_inv(fy), lab_f_inv(fy - b / 200.0)];
+    if xyz[1] <= 0.0 {
+        return;
+    }
+    let light = scale_sample(photocraft_color::convert::linear_to_srgb(xyz[1]), f, fmt);
+    let grow = photocraft_color::convert::srgb_to_linear(light) / xyz[1];
+    let [fx, fy, fz] = xyz.map(|t| lab_f(t * grow));
+    let lab = [(116.0 * fy - 16.0) / 100.0, (500.0 * (fx - fy) + 128.0) / 255.0, (200.0 * (fy - fz) + 128.0) / 255.0];
+    for (v, n) in q.iter_mut().zip(lab) {
+        *v = if float { n } else { n.clamp(0.0, 1.0) };
     }
 }
 
