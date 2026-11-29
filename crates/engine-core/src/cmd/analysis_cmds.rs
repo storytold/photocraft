@@ -349,6 +349,9 @@ fn select_data_points(s: &mut Session, p: &Value) -> Result<Value> {
         // Keep the column order.
         list.sort_by_key(|k| COLUMNS.iter().position(|c| c.0 == k));
     }
+    if next.selection.is_empty() && next.ruler.is_empty() && next.count.is_empty() {
+        return Err(bad(CMD, "select at least one data point"));
+    }
     s.analysis.data_points = next;
     Ok(
         json!({"dataPoints": s.analysis.data_points, "available": {"selection": available("selection"), "ruler": available("ruler"), "count": available("count")}, "columns": COLUMNS.iter().map(|c| json!({"key": c.0, "name": c.1})).collect::<Vec<_>>()}),
@@ -1408,5 +1411,7 @@ mod analysis_straighten_enabled_tests;
 #[cfg(test)]
 #[path = "analysis_straighten_selection_tests.rs"]
 mod analysis_straighten_selection_tests;
+#[cfg(test)]
+mod data_points_empty_set_tests;
 #[cfg(test)]
 mod tests;

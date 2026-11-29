@@ -379,7 +379,7 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({}));
     }
     let others = selected_with_group(s, &d.doc, id);
-    let (rect, shift) = s.edit("Artboard from Group", |doc, active| {
+    let (rect, shift) = s.edit("Artboard From Layer Group", |doc, active| {
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let visible = l.visible;
         // A hidden group keeps today's measure (not measured in the reference).
@@ -1628,6 +1628,10 @@ mod pdf_document_per_artboard_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/pdf_overlapping_areas_tests.rs"]
 mod pdf_overlapping_areas_tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/from_group_history_name_tests.rs"]
+mod from_group_history_name_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/pdf_page_order_tests.rs"]
 mod pdf_page_order_tests;
