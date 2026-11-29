@@ -4,7 +4,7 @@
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::DialogId;
-use craft::ui::display::Text;
+use craft::ui::display::{Elide, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
@@ -134,6 +134,18 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     }
 }
 
+/// The Measurement Scale readout: `<px> pixel(s) = <length, 4 decimals> <units>`, with `decimal` as the decimal mark,
+/// as the reference shows it while the values are typed (#17414). The Default preset reads 1 pixel(s) = 1 pixels.
+pub(crate) fn scale_readout(f: &DialogFields, decimal: char) -> String {
+    let (pixels, length, units) = if f.text("preset") == Some("default") {
+        (1.0, 1.0, "pixels")
+    } else {
+        (f.number("pixelLength").unwrap_or(1.0), f.number("logicalLength").unwrap_or(1.0), f.text("units").unwrap_or("pixels"))
+    };
+    let mark = |n: String| if decimal == '.' { n } else { n.replace('.', &decimal.to_string()) };
+    format!("{} pixel(s) = {} {units}", mark(pixels.to_string()), mark(format!("{length:.4}")))
+}
+
 fn options(pairs: &[(&str, &str)]) -> Vec<(String, Label)> {
     pairs.iter().map(|(key, name)| ((*key).to_owned(), Label::from((*name).to_owned()))).collect()
 }
@@ -156,17 +168,10 @@ fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
                 custom(Param::new("units", tl!("Logical Units:"), ParamKind::text("pixels"))),
             ];
             ParamDialog::command(key, tl!("Measurement Scale"), rows).below(|ui, f| {
-                let text = if f.text("preset") == Some("default") {
-                    "1 pixels = 1.0000 pixels".to_owned()
-                } else {
-                    format!(
-                        "{} pixels = {:.4} {}",
-                        f.number("pixelLength").unwrap_or(1.0),
-                        f.number("logicalLength").unwrap_or(1.0),
-                        f.text("units").unwrap_or("pixels")
-                    )
-                };
-                Text::new(Label::from(text)).show(ui);
+                // One line: units too long for it are cut with "…", so the dialog keeps its width (#17414).
+                let text = scale_readout(f, crate::i18n::decimal_separator().unwrap_or('.'));
+                // The sample gives the readout a fixed ideal width, so long units never widen the dialog.
+                Text::new(Label::from(text)).elide(Elide::End).sample(Label::from("1 pixel(s) = 1.0000 pixels")).show(ui);
             })
         }
         Kind::DataPoints => {
@@ -224,3 +229,7 @@ fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
 #[cfg(test)]
 #[path = "data_points_labels_tests.rs"]
 mod data_points_labels_tests;
+
+#[cfg(test)]
+#[path = "scale_readout_tests.rs"]
+mod scale_readout_tests;
