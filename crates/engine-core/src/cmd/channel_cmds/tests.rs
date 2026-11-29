@@ -149,6 +149,25 @@ fn intersecting_the_composite_luminosity_with_itself_narrows_it_toward_the_white
 }
 
 #[test]
+fn the_composite_loads_its_luminosity_in_the_working_gray() {
+    // ⌘-click on the composite converts it into Color Settings › Gray, as Photoshop does: a dot gain gray selects a
+    // middle grey clearly less than Gray Gamma 2.2 (about half), so the 50 % ants move with the setting. Inverting
+    // inverts that gray, not each colour plane before the conversion.
+    let load = |gray: &str, invert: bool| {
+        let mut s = session();
+        s.execute("edit.colorSettings", json!({"workingGray": gray})).unwrap();
+        paint_greys(&mut s, |_| 128.0 / 255.0);
+        s.execute("select.loadSelection", json!({"channel": "composite", "invert": invert})).unwrap();
+        sel_at(&s, 5, 5)
+    };
+    let (gamma, dot_gain) = (load("gray-gamma-2.2", false), load("dot-gain-20-compat", false));
+    assert!((gamma - 0.5).abs() < 0.03, "Gray Gamma 2.2: a middle grey is about half selected ({gamma})");
+    assert!(dot_gain < gamma - 0.05, "a dot gain gray selects it less ({dot_gain} vs {gamma})");
+    let inverted = load("dot-gain-20-compat", true);
+    assert!((inverted - (1.0 - dot_gain)).abs() <= 1.0 / 255.0 + 1e-6, "inverted: {inverted} vs 1 - {dot_gain}");
+}
+
+#[test]
 fn channel_management_and_view_state() {
     let mut s = session();
     let r = s.execute("channel.new", json!({"fill": "white", "name": "W"})).unwrap();
