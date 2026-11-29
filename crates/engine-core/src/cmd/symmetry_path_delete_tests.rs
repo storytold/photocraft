@@ -46,6 +46,21 @@ fn deleting_the_symmetry_path_turns_symmetry_off_and_undo_brings_it_back() {
     assert!(symmetry(&s).is_null(), "redo deletes the path again, so symmetry is off again");
 }
 
+/// The work path answers to "work", "" and "Work Path" in `path.delete`, while symmetry stores
+/// it as "work"; every alias must still turn symmetry off.
+#[test]
+fn deleting_the_work_path_by_an_alias_turns_symmetry_off_too() {
+    for alias in ["Work Path", ""] {
+        let mut s = session();
+        s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"knots": [[100, 50], [200, 100]]}]}})).unwrap();
+        s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+        s.execute("path.delete", json!({"name": alias})).unwrap();
+        assert!(symmetry(&s).is_null(), "{alias:?} deletes the work path, so symmetry is off");
+        assert!(s.undo());
+        assert_eq!(symmetry(&s)["source"], "work", "{alias:?}: undo brings the symmetry back");
+    }
+}
+
 #[test]
 fn deleting_the_work_path_turns_symmetry_off_too() {
     let mut s = session();
