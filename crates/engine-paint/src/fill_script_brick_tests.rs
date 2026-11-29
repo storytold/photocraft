@@ -216,3 +216,12 @@ fn a_long_turned_tile_still_covers_pixels_far_from_its_centre() {
     let px = pixel(&s, 1000, 200);
     assert!(px[3] > 0.99 && rgb8(px) == RED, "{px:?}");
 }
+
+#[test]
+fn a_pixel_on_the_edge_of_a_scaled_tile_is_painted() {
+    // At scale 1.01249999 the tile is 40.5 px wide (at the placement's f32 precision a hair wider), so the centre of
+    // pixel 40 lies inside the first tile and must be painted, not left in the 1 px gap.
+    let mut s = session();
+    s.execute("edit.fill", brick(json!({"patternScale": 1.012_499_99, "spacing": 1, "offsetBetweenRows": 0}))).unwrap();
+    assert!(pixel(&s, 40, 5)[3] > 0.0, "{:?}", pixel(&s, 40, 5));
+}

@@ -151,7 +151,8 @@ impl BrickFill {
     pub fn render(&self, tile: &Tile, width: u32, height: u32, rect: Rect) -> Vec<[f32; 4]> {
         let len = rect.width() as usize * rect.height() as usize;
         let mut out = vec![[0.0f32; 4]; len];
-        let scale = if self.scale.is_finite() && self.scale > 0.0 { self.scale } else { 1.0 };
+        // At the f32 precision the placement maps with, so the tile bounds here are the ones it samples.
+        let scale = if self.scale.is_finite() && self.scale > 0.0 { f64::from(self.scale as f32) } else { 1.0 };
         let (tw, th) = (f64::from(width) * scale, f64::from(height) * scale);
         if len == 0 || tw <= 0.0 || th <= 0.0 {
             return out;
