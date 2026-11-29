@@ -30,9 +30,9 @@ pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
 pub use state::is_enabled;
+pub(crate) use state::reveal_label;
 #[cfg(test)]
 use state::translated_menu_label;
-pub(crate) use state::{reveal_label, zoom_out_at_minimum};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
 /// rules (a full-window workspace, a pending crop). Both bars, the runtime's command gate and
@@ -81,6 +81,8 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], command: &Comm
     let command = row.as_ref().unwrap_or(command);
     !is_live(&command.id) || gate.allows_under(rules, command)
 }
+
+pub(crate) use state::zoom_out_at_minimum;
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
 /// grey (no full screen without a document, #9349; none while type is edited), and the canvas colour keys of the
