@@ -123,29 +123,63 @@ fn duplication() -> Vec<CommandSpec> {
     )]
 }
 
+/// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361).
+/// With `groupOnly` the group goes and its children take its place in the stack, the topmost
+/// one active; without it the group goes with its contents and the row below becomes active.
+fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    let group_only = p.get("groupOnly").and_then(Value::as_bool).unwrap_or(false);
+    if crate::layer_multi_cmds::multi(s, p) {
+        if group_only {
+            return Err(EngineError::Other("groupOnly deletes one group: name it with \"layer\" or select only the group".into()));
+        }
+        return crate::layer_multi_cmds::delete_selected(s);
+    }
+    let id = layer_param(s, p)?;
+    let is_group = s.active().and_then(|st| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Group(_)));
+    if group_only && !is_group {
+        return Err(EngineError::Other("groupOnly needs a group; this layer is not one".into()));
+    }
+    s.edit(if is_group { "Delete Group" } else { "Delete Layer" }, |doc, active| {
+        let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
+        let before = crate::clip_group::Before::read(doc, &[id]);
+        let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
+        let mut removed = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+        let mut top = None;
+        if group_only && let Some(children) = removed.children_mut() {
+            let (&index, parent) = path.split_last().ok_or(EngineError::NoLayer(id))?;
+            let siblings =
+                if parent.is_empty() { &mut doc.layers } else { doc.layer_at_mut(parent).and_then(Layer::children_mut).ok_or(EngineError::NoLayer(id))? };
+            top = children.last().map(|l| l.id);
+            for (k, child) in std::mem::take(children).into_iter().enumerate() {
+                siblings.insert(index + k, child);
+            }
+        }
+        crate::clip_group::settle(doc, &[], &before, false);
+        if doc.layers.is_empty() {
+            return Err(EngineError::Other("a document must keep at least one layer".into()));
+        }
+        if top.is_some() {
+            *active = top;
+        } else if active.is_some_and(|current| doc.layer(current).is_none()) {
+            *active = neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some());
+        }
+        Ok(())
+    })?;
+    Ok(Value::Null)
+}
+
 /// Deleting and selecting layers, and setting their properties.
 fn deletion_and_selection() -> Vec<CommandSpec> {
     vec![
-        cmd!("layer.delete", "Delete Layer", ["Layer", "Delete"], None, r##"{"layer":id?} (no layer: every selected layer)"##, has_layer, |s, p| {
-            if crate::layer_multi_cmds::multi(s, p) {
-                return crate::layer_multi_cmds::delete_selected(s);
-            }
-            let id = layer_param(s, p)?;
-            s.edit("Delete Layer", |doc, active| {
-                let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
-                let before = crate::clip_group::Before::read(doc, &[id]);
-                doc.remove(id).ok_or(EngineError::NoLayer(id))?;
-                crate::clip_group::settle(doc, &[], &before, false);
-                if doc.layers.is_empty() {
-                    return Err(EngineError::Other("a document must keep at least one layer".into()));
-                }
-                if active.is_some_and(|current| doc.layer(current).is_none()) {
-                    *active = neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some());
-                }
-                Ok(())
-            })?;
-            Ok(Value::Null)
-        }),
+        cmd!(
+            "layer.delete",
+            "Delete Layer",
+            ["Layer", "Delete"],
+            None,
+            r##"{"layer":id?,"groupOnly":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place)"##,
+            has_layer,
+            delete_layer
+        ),
         cmd!(
             "layer.select",
             "Select Layer",

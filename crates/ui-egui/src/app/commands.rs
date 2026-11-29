@@ -13,6 +13,9 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             return Err(error);
         }
+        if let Some(result) = crate::delete_group_alert::intercept(self, id, &params) {
+            return result;
+        }
         if let Some(result) = delete_layer_prompt::intercept(self, id, &params) {
             return result;
         }
