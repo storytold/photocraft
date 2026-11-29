@@ -43,8 +43,13 @@ pub(crate) fn hex(c: [f32; 3]) -> String {
 /// The dialog's rows, with the Preserve Transparency the target forces.
 fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>, preserve: Option<bool>) -> Vec<Param> {
     let contents = CONTENTS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
+    let mut contents = Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some("foreground".into())));
+    // Content-Aware fills a selection from around it: without one it is listed greyed, as in the reference (#17462).
+    if app.session.active().is_none_or(|st| st.doc.selection.is_none()) {
+        contents = contents.disabled_options(["contentAware"]);
+    }
     let mut rows = vec![
-        Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some("foreground".into()))),
+        contents,
         Param::new("color", tl!("Color:"), ParamKind::color(Some(foreground))).visible_when("contents", "color"),
         Param::new("pattern", tl!("Custom Pattern:"), ParamKind::pattern(first_pattern)).visible_when("contents", "pattern"),
         Param::new("colorAdaptation", tl!("Color Adaptation"), ParamKind::bool(true)).visible_when("contents", "contentAware"),
@@ -168,6 +173,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     }
 }
 
+#[cfg(test)]
+mod content_aware_greyed_tests;
 #[cfg(test)]
 mod opacity_alert_tests;
 #[cfg(test)]

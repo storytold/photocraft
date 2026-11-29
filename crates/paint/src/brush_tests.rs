@@ -1087,7 +1087,7 @@ fn catch_up_on_stroke_end_finishes_the_pose_of_a_still_pen() {
 
 #[test]
 fn pose_axes_override_only_the_selected_stylus_components() {
-    let input = StrokePoint { x: 20.0, y: 30.0, pressure: 0.71, tilt_x: 13.0, tilt_y: -27.0, rotation: 67.0, wheel: 0.24, time: 73.0 };
+    let input = StrokePoint { x: 20.0, y: 30.0, pressure: 0.71, pressure_present: true, tilt_x: 13.0, tilt_y: -27.0, rotation: 67.0, wheel: 0.24, time: 73.0 };
     for enabled in [false, true] {
         for (x, y) in [(false, false), (true, false), (false, true), (true, true)] {
             let b: BrushSettings = serde_json::from_value(serde_json::json!({"pose": {
