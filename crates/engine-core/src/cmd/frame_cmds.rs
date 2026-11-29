@@ -166,7 +166,15 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let id = LayerId(grouped.get("layer").and_then(Value::as_u64).ok_or_else(|| bad("grouping returned no layer"))?);
     let r = s.edit("Frame from Layers", |doc, _| {
         let group = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        let children = group.children().ok_or_else(|| bad("not a group"))?.to_vec();
+        let mut children = group.children().ok_or_else(|| bad("not a group"))?.to_vec();
+        // A frame shows what it frames: when every layer it takes in is hidden, show them so the
+        // smart object renders, as the reference does (#17330). A selection that also holds a
+        // visible layer keeps its hidden layers hidden, as Convert to Smart Object does.
+        if children.iter().all(|child| !child.visible) {
+            for child in &mut children {
+                child.visible = true;
+            }
+        }
         let image = crate::smart_cmds::layers_to_smart(doc, &group.name, children)?;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if let Some(children) = l.children_mut() {
@@ -406,6 +414,8 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 #[cfg(test)]
 mod content_name_tests;
+#[cfg(test)]
+mod from_layers_hidden_tests;
 #[cfg(test)]
 mod mode_tests;
 #[cfg(test)]
