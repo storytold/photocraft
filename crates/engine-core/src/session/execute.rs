@@ -337,6 +337,8 @@ impl Session {
             let changes = visibility_changes(&before, &st.doc);
             st.history.add_current_visibility(&changes);
             st.trim_history();
+            // The rows this state discarded are no step's destination any more.
+            crate::symmetry_cmds::keep_live_entries(st);
             st.coalesce = key;
         } else {
             st.history.set_current_layers(layers);

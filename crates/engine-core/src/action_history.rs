@@ -175,8 +175,10 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         st.history = history;
         st.trim_history();
         // The single row above replaces the steps' rows, so a symmetry entry recorded by a step
-        // ends at that row instead of its discarded one (#17580).
-        crate::symmetry_cmds::history_consolidated(st, recorded);
+        // ends at that row instead of its discarded one, and starts from the state the group's
+        // undo lands on (#17580).
+        let boundary = before.history.row_id(before.history.past_len());
+        crate::symmetry_cmds::history_consolidated(st, recorded, boundary);
     }
 }
 

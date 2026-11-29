@@ -251,14 +251,30 @@ pub(crate) fn restore_symmetry_after_undo(st: &mut DocState, left: Option<u64>) 
     let Some(left) = left else { return };
     let Some(id) = st.history.row_id(st.history.past_len()) else { return };
     let Some((_, _, symmetry)) = st.undo_symmetry.iter().find(|(from, to, _)| *from == id && *to == left) else { return };
+    // A path symmetry needs its path: an action that made the path itself may have deleted it
+    // again, and the state its undo lands on never had one.
+    if symmetry.path_source().is_some_and(|name| path_missing(st, name)) {
+        return;
+    }
     st.symmetry = Some(symmetry.clone());
 }
 
+/// The document no longer holds the path symmetry `name` mirrors across: the work path answers to
+/// "work", a layer's own path to "layer", and anything else is a saved path's name.
+fn path_missing(st: &DocState, name: &str) -> bool {
+    match name {
+        "work" => st.doc.work_path.is_none(),
+        "layer" => false,
+        _ => !st.doc.paths.iter().any(|p| p.name == name),
+    }
+}
+
 /// Action playback records its steps and then replaces them with one "Action:" row, so an entry
-/// whose `to` row was dropped now ends at the group's row (#17580). `recorded` is false for a
-/// document the action left unchanged: there its dropped entries describe steps that were undone
-/// inside the action, and remapping them would turn off the symmetry the inner undo brought back.
-pub(crate) fn history_consolidated(st: &mut DocState, recorded: bool) {
+/// whose `to` row was dropped now ends at the group's row, and one whose `from` row was dropped
+/// starts from the state the group's undo lands on (#17580). `recorded` is false for a document
+/// the action left unchanged: there its dropped entries describe steps that were undone inside
+/// the action, and remapping them would turn off the symmetry the inner undo brought back.
+pub(crate) fn history_consolidated(st: &mut DocState, recorded: bool, boundary: Option<u64>) {
     let current = st.history.row_id(st.history.past_len());
     let history = &st.history;
     st.undo_symmetry.retain_mut(|(from, to, _)| {
@@ -268,8 +284,25 @@ pub(crate) fn history_consolidated(st: &mut DocState, recorded: bool) {
                 _ => return false,
             }
         }
-        history.row_of(*from).is_some()
+        if history.row_of(*from).is_some() {
+            return true;
+        }
+        match boundary {
+            Some(id) if recorded => {
+                *from = id;
+                true
+            }
+            _ => false,
+        }
     });
+}
+
+/// A recorded edit dropped the rows in front of it (or history trimmed old ones): an entry that
+/// names a dropped row describes a step that can no longer be undone to, and it must go before
+/// [`history_consolidated`] could remap it onto a later group's row.
+pub(crate) fn keep_live_entries(st: &mut DocState) {
+    let history = &st.history;
+    st.undo_symmetry.retain(|(from, to, _)| history.row_of(*from).is_some() && history.row_of(*to).is_some());
 }
 
 /// Redo of Delete Path deletes the path again, so the symmetry it turned off goes off again too.
