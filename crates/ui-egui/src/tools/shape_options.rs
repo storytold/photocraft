@@ -1,5 +1,7 @@
 //! Shape toolbar edits share the engine commands used by the Properties panel.
 
+use std::collections::BTreeMap;
+
 use craft::behavior::{EditEvent, Mixed};
 use craft::draw::stroke::StrokeStyle;
 use craft::draw::ui::shape::{ShapeAppearance, ShapeBar, ShapeChange, ShapePaint, ShapeToolSettings, VectorMode};
@@ -41,36 +43,40 @@ fn selected_shape(session: &photocraft_engine::Session) -> Option<SelectedShape>
     }
 }
 
-/// Runs the `shape.edit` `patch` of a Fill or Stroke edit on the `active` shape layer and on every other selected
-/// shape layer that is not locked, as Photoshop does (#15586). A layer without a stroke takes `new_stroke` as its
-/// stroke paint, and a 0 px width does not give it one. Paint and style edits retain positive
-/// stroke widths; a width adjustment sets each target's width. Stops at the first refused edit.
-pub(crate) fn edit_selected_shapes(app: &mut PhotocraftApp, active: LayerId, patch: &Value, new_stroke: Option<&Value>) -> Result<(), String> {
-    let Some(st) = app.session.active() else { return Ok(()) };
-    let targets: Vec<(LayerId, bool)> = st
-        .selected_layers()
+fn stroke_targets(app: &PhotocraftApp, active: LayerId) -> Vec<(LayerId, Option<f32>)> {
+    let Some(st) = app.session.active() else { return Vec::new() };
+    st.selected_layers()
         .into_iter()
         .filter_map(|id| {
             let LayerContent::Shape(sh) = &st.doc.layer(id)?.content else { return None };
             let locks = st.doc.effective_locks(id);
-            (id == active || !(locks.all || locks.pixels)).then_some((id, sh.stroke.as_ref().is_some_and(|stroke| stroke.width > 0.0)))
+            (id == active || !(locks.all || locks.pixels)).then_some((id, sh.stroke.as_ref().map(|stroke| stroke.width)))
         })
-        .collect();
+        .collect()
+}
+
+/// Runs a Fill or Stroke edit on the active shape and the unlocked selected shapes (#15586).
+/// New strokes take the next shape's paint. Paint and style edits retain positive widths.
+pub(crate) fn edit_selected_shapes(app: &mut PhotocraftApp, active: LayerId, patch: &Value, new_stroke: Option<&Value>) -> Result<(), String> {
+    edit_shape_targets(app, stroke_targets(app, active), patch, new_stroke)
+}
+
+fn edit_shape_targets(app: &mut PhotocraftApp, targets: Vec<(LayerId, Option<f32>)>, patch: &Value, new_stroke: Option<&Value>) -> Result<(), String> {
     // Several layers edited by one click are still one History step.
     let mut patch = patch.clone();
     if patch.get("coalesce").is_none_or(Value::is_null) && targets.len() > 1 {
         patch["coalesce"] = json!(format!("selected-shapes-{}", app.ui.alloc_id()));
     }
-    for (layer, stroked) in targets {
+    for (layer, width) in targets {
         let mut p = patch.clone();
         p["layer"] = json!(layer.0);
         if let Some(stroke) = p.get_mut("stroke").and_then(Value::as_object_mut) {
-            if stroked {
+            if width.is_some_and(|width| width > 0.0) {
                 // Paint and style events may carry a width only to enable an absent stroke.
                 if stroke.len() > 1 {
                     stroke.remove("width");
                 }
-            } else {
+            } else if width.is_none() {
                 if stroke.get("width").and_then(Value::as_f64) == Some(0.0) {
                     continue;
                 }
@@ -87,6 +93,82 @@ pub(crate) fn edit_selected_shapes(app: &mut PhotocraftApp, active: LayerId, pat
 pub(crate) fn next_stroke_paint(app: &PhotocraftApp) -> Value {
     let background = app.session.tools.background;
     app.ui.tool_options.shape_stroke_gradient.as_ref().map_or_else(|| json!(background), paint_param)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StrokeWidthGesture {
+    key: String,
+    widths: BTreeMap<LayerId, Option<f32>>,
+    tool_width: Option<f32>,
+}
+
+/// Both width controls receive one displayed width from the active shape. Capture
+/// each affected shape's own width before writing a preview so Escape can restore it.
+pub(crate) fn selected_stroke_width_event(
+    app: &mut PhotocraftApp,
+    active: LayerId,
+    event: &EditEvent<ShapeChange>,
+    from_bar: bool,
+) -> Option<Result<(), String>> {
+    let change = event.landed();
+    if !matches!(change, Some(ShapeChange::StrokeWidth(_))) && !matches!(event, EditEvent::Cancel { .. }) {
+        return None;
+    }
+    let doc = app.session.active()?.doc.id;
+    let control = if from_bar { "shape-options" } else { "shape" };
+    let key = crate::history_keys::coalesce(&format!("{control}-{doc:?}-{}-stroke-w", active.0), event);
+    let tracked = app.ui.stroke_width_gesture.as_ref().is_some_and(|gesture| Some(gesture.key.as_str()) == key.as_deref());
+    if let EditEvent::Cancel { reason, .. } = event {
+        if !tracked {
+            return matches!(change, Some(ShapeChange::StrokeWidth(_))).then_some(Ok(()));
+        }
+        let gesture = app.ui.stroke_width_gesture.take()?;
+        if reason.document_moved() {
+            return Some(Ok(()));
+        }
+        if let Some(width) = gesture.tool_width {
+            app.ui.tool_options.stroke_width = width;
+        }
+        return Some(restore_stroke_widths(app, gesture));
+    }
+    let ShapeChange::StrokeWidth(width) = change? else { return None };
+    let targets = stroke_targets(app, active);
+    if matches!(event, EditEvent::Update { .. })
+        && let Some(key) = key.as_ref()
+    {
+        if !tracked {
+            app.ui.stroke_width_gesture =
+                Some(StrokeWidthGesture { key: key.clone(), widths: BTreeMap::new(), tool_width: from_bar.then_some(app.ui.tool_options.stroke_width) });
+        }
+        if let Some(gesture) = app.ui.stroke_width_gesture.as_mut() {
+            for &(id, width) in &targets {
+                gesture.widths.entry(id).or_insert(width);
+            }
+        }
+    } else if tracked {
+        app.ui.stroke_width_gesture = None;
+    }
+    if from_bar {
+        app.ui.tool_options.stroke_width = *width as f32;
+    }
+    let paint = next_stroke_paint(app);
+    let patch = json!({"stroke": {"width": width}, "coalesce": key});
+    Some(edit_shape_targets(app, targets, &patch, Some(&paint)))
+}
+
+fn restore_stroke_widths(app: &mut PhotocraftApp, gesture: StrokeWidthGesture) -> Result<(), String> {
+    for (id, width) in gesture.widths {
+        let current = app.session.active().and_then(|st| st.doc.layer(id)).and_then(|layer| match &layer.content {
+            LayerContent::Shape(shape) => Some(shape.stroke.as_ref().map(|stroke| stroke.width)),
+            _ => None,
+        });
+        if current.is_none_or(|current| current == width) {
+            continue;
+        }
+        let stroke = width.map_or(Value::Null, |width| json!({"width": width}));
+        app.run("shape.edit", json!({"layer": id.0, "stroke": stroke, "coalesce": gesture.key}))?;
+    }
+    Ok(())
 }
 
 /// The geometry the bar shows: the tool's, or for Path and Direct Selection the selected live shape's.
@@ -284,6 +366,15 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     let mut recent: Option<[f32; 3]> = None;
     let mut remembered: Vec<Fill> = Vec::new();
     for event in &out.events {
+        if let Some(s) = &target
+            && let Some(result) = selected_stroke_width_event(app, s.layer, event, true)
+        {
+            if let Err(e) = result {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+            continue;
+        }
         let Some(change) = proposal(event) else { continue };
         if matches!(event, EditEvent::Cancel { .. }) && already_shown(change, &appearance, &settings) {
             continue;
@@ -313,9 +404,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
                 edit = Some(json!({"fill": if *on { o.shape_fill_gradient.as_ref().map_or_else(|| json!(fg), paint_param) } else { Value::Null }}));
             }
             ShapeChange::StrokeWidth(w) => {
-                let w = *w as f32;
-                app.ui.tool_options.stroke_width = w;
-                edit = Some(json!({"stroke": {"width": w}}));
+                app.ui.tool_options.stroke_width = *w as f32;
             }
             ShapeChange::StrokeStyle { style, width: enabled, .. } => {
                 let options = StrokeOptions::from_style(style);
@@ -348,7 +437,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         if let (Some(mut p), Some(s)) = (edit, &target) {
             let key = crate::history_keys::coalesce(&format!("shape-options-{:?}-{}-{}", s.doc, s.layer.0, field_of(change)), event);
             p["coalesce"] = json!(key);
-            let result = if matches!(field_of(change), "fill" | "stroke" | "stroke-w" | "stroke-style") {
+            let result = if matches!(field_of(change), "fill" | "stroke" | "stroke-style") {
                 // A layer without a stroke takes the next shape's stroke paint, as the active one does.
                 let new_stroke = next_stroke_paint(app);
                 edit_selected_shapes(app, s.layer, &p, Some(&new_stroke))

@@ -272,6 +272,8 @@ pub struct UiState {
     /// The shape options' Stroke Options popover is open.
     #[serde(default)]
     pub shape_stroke_open: bool,
+    #[serde(skip)]
+    pub(crate) stroke_width_gesture: Option<crate::shape_options::StrokeWidthGesture>,
     /// The folders open in the shape Fill / Stroke swatch lists; kept for the session.
     #[serde(skip)]
     pub paint_folders: PresetState<SwatchKey>,
@@ -505,6 +507,7 @@ impl Default for UiState {
             pen: None,
             pen_doc: None,
             shape_stroke_open: false,
+            stroke_width_gesture: None,
             paint_folders: PresetState::new(),
             shape_gradient_state: PresetState::new(),
             arrow_default: None,

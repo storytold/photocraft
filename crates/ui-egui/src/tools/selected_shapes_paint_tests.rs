@@ -1,7 +1,7 @@
 //! #15586: with several shape layers selected, the options bar's Fill and Stroke edit all of them, not just the
 //! active one, as one History step. A locked one is left alone.
 
-use egui::{Key, Modifiers, vec2};
+use egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use photocraft_doc::{Fill, LayerContent, LayerId};
@@ -61,6 +61,64 @@ fn the_bars_stroke_width_edits_every_selected_unlocked_shape_in_one_step() {
     assert_eq!(h.state().session.active().unwrap().history.past_len(), before + 1, "one History step");
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(stroke_widths(&h, &ids), vec![2.0, 2.0, 2.0], "one Undo restores both");
+}
+
+#[test]
+fn widening_a_zero_width_stroke_keeps_its_paint() {
+    let (mut h, ids) = bar_with_three_selected();
+    let app = h.state_mut();
+    app.run("shape.edit", json!({"layer": ids[1].0, "stroke": {"width": 0}})).unwrap();
+    app.session.tools.background = [0.0, 0.0, 1.0, 1.0];
+    h.run_steps(2);
+
+    h.get_by_label("Stroke width").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.get_by_label("Stroke width").type_text("9");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+
+    let doc = &h.state().session.active().unwrap().doc;
+    let LayerContent::Shape(shape) = &doc.layer(ids[1]).unwrap().content else { panic!("a shape layer") };
+    let stroke = shape.stroke.as_ref().unwrap();
+    let Fill::Solid(color) = &stroke.paint else { panic!("a solid stroke") };
+    assert_eq!(stroke.width, 9.0);
+    assert_eq!(color.to_rgb(), [0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn cancelling_a_width_drag_restores_each_shapes_own_stroke() {
+    let (mut h, ids) = bar_with_three_selected();
+    let app = h.state_mut();
+    app.run("shape.edit", json!({"layer": ids[1].0, "stroke": {"width": 7}})).unwrap();
+    let no_stroke = app.run("shape.create", json!({"kind": "rect", "rect": [10, 80, 50, 50], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    for id in ids {
+        app.run("layer.select", json!({"layer": id.0, "mode": "add"})).unwrap();
+    }
+    h.run_steps(3);
+
+    let start = h.get_by_label("Stroke width").rect().center();
+    let end = start + vec2(45.0, 0.0);
+    h.event(Event::PointerMoved(start));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for dx in [10.0, 25.0, 45.0] {
+        h.event(Event::PointerMoved(start + vec2(dx, 0.0)));
+        h.run_steps(1);
+    }
+    let widths = stroke_widths(&h, &[ids[1], ids[2], LayerId(no_stroke)]);
+    assert!(widths[0] > 7.0 && widths.iter().all(|width| *width == widths[0]), "the drag previews across all unlocked shapes: {widths:?}");
+
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+
+    assert_eq!(stroke_widths(&h, &ids), vec![2.0, 7.0, 2.0]);
+    let doc = &h.state().session.active().unwrap().doc;
+    let LayerContent::Shape(shape) = &doc.layer(LayerId(no_stroke)).unwrap().content else { panic!("a shape layer") };
+    assert!(shape.stroke.is_none(), "the preview had added a stroke");
 }
 
 #[test]

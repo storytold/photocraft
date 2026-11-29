@@ -456,6 +456,16 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
     let mut remembered: Vec<photocraft_doc::Fill> = Vec::new();
     let prefix = |field: &str| format!("shape-{doc:?}-{}-{field}", id.0);
     for event in &events {
+        if let Some(result) = crate::shape_options::selected_stroke_width_event(app, id, event, false) {
+            match result {
+                Ok(()) => applied = true,
+                Err(e) => {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+            }
+            continue;
+        }
         let Some(change) = event.value() else { continue };
         let Some(edit) = edit_of(change, &sh, &paint_gradients) else { continue };
         let mut patch = edit.patch;
@@ -463,7 +473,7 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
         if let Some(key) = history_keys::coalesce(&prefix(edit.field), event) {
             patch["coalesce"] = json!(key);
         }
-        let result = if matches!(edit.field, "fill" | "stroke" | "stroke-w" | "style") {
+        let result = if matches!(edit.field, "fill" | "stroke" | "style") {
             let new_stroke = crate::shape_options::next_stroke_paint(app);
             crate::shape_options::edit_selected_shapes(app, id, &patch, Some(&new_stroke))
         } else {
