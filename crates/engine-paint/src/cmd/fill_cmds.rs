@@ -14,6 +14,7 @@ use photocraft_geom::TILE_SIZE;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
+use crate::color_cmds::swatch_in_doc;
 use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
 use crate::content_sampling::{content_aware, content_aware_options};
 pub use crate::pixel_fill::greyed_modes;
@@ -85,16 +86,18 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let mut out = json!({ "contents": contents });
     let restore = contents == "history";
     let source = match contents {
-        "foreground" => color_source(s, s.tools.foreground, 0),
-        // As the document takes the swatch: its gray profile's value in a Grayscale document (#11940).
-        "background" => color_source(s, crate::color_cmds::swatch_in_doc(s, s.tools.background), 1),
+        // As the document takes the swatch: its gray profile's value in a Grayscale document (#11940, #17469).
+        "foreground" => color_source(s, swatch_in_doc(s, s.tools.foreground), 0),
+        "background" => color_source(s, swatch_in_doc(s, s.tools.background), 1),
         "color" => {
-            let rgba = color_param(CMD, p, "color", s.tools.foreground)?;
+            let picked = color_param(CMD, p, "color", s.tools.foreground)?;
+            // The picked inks are matched on the colour as picked; only the written value is converted.
+            let rgba = swatch_in_doc(s, picked);
             match cmyk_param(CMD, p, "colorCmyk")? {
                 Some(cmyk) if rgba[3] >= 1.0 => Source::Cmyk { rgba, cmyk },
                 Some(_) => return Err(bad("`colorCmyk` requires an opaque color")),
                 None if p.get("color").is_none_or(Value::is_null) => color_source(s, rgba, 0),
-                None => match s.tools.matching_cmyk([rgba[0], rgba[1], rgba[2]]) {
+                None => match s.tools.matching_cmyk([picked[0], picked[1], picked[2]]) {
                     Some(cmyk) if rgba[3] >= 1.0 => Source::Cmyk { rgba, cmyk },
                     _ => Source::Color(rgba),
                 },
@@ -171,6 +174,9 @@ mod tests;
 
 #[cfg(test)]
 mod mode_by_document_tests;
+
+#[cfg(test)]
+mod grayscale_color_tests;
 
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
