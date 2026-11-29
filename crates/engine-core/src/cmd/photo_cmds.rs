@@ -669,7 +669,12 @@ fn roi_downsampled(surf: &Surface, k: usize) -> Result<RoiImage> {
     let fmt = surf.format();
     let cmyk = fmt.mode == ColorMode::Cmyk;
     let lab = fmt.mode == ColorMode::Lab;
-    let (n, cc) = (fmt.channels(), if cmyk { 3 } else if lab { 1 } else { fmt.mode.color_channels() });
+    let n = fmt.channels();
+    let cc = match fmt.mode {
+        ColorMode::Cmyk => 3,
+        ColorMode::Lab => 1,
+        mode => mode.color_channels(),
+    };
     let b = surf.content_bounds();
     if b.is_empty() {
         return Ok(RoiImage { x0: 0, y0: 0, w: 0, h: 0, ch: cc, px: Vec::new(), alpha: Vec::new() });
