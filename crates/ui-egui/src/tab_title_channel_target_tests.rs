@@ -69,6 +69,20 @@ fn a_layer_mask_target_keeps_its_title() {
     assert_eq!(title(&app), "oracle @ 100% (Top, RGB/8)");
 }
 
+/// #17711 leaves the Background active unmeasured, so it keeps today's title: the mode's name
+/// with no layer, whatever channel is targeted.
+#[test]
+fn the_background_keeps_the_mode_label() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300, "name": "oracle", "depth": 8})).unwrap();
+    assert_eq!(title(&app), "oracle @ 100% (RGB/8)");
+    app.run("channel.target", json!({"channel": "red"})).unwrap();
+    assert_eq!(title(&app), "oracle @ 100% (RGB/8)", "the Background's tab keeps the mode");
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    app.run("channel.new", json!({})).unwrap();
+    assert_eq!(title(&app), "oracle @ 100% (RGB/8)", "nor does an alpha channel name it");
+}
+
 #[test]
 fn the_bit_depth_follows_the_document() {
     let mut app = app(16);

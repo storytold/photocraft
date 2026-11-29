@@ -236,9 +236,10 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     let mask = app.session.active_index() == Some(i) && app.ui.mask_target && active_layer.is_some_and(|l| l.mask.is_some());
     // A single channel target names that channel, as Photoshop does (#17711): the Channels panel's
     // colour names ("Red", "Cyan", "Lightness") or the alpha channel's own name. Two colour
-    // channels together are not measured and keep the mode's name.
+    // channels together, and the Background active, are not measured: they keep the mode's name.
     let alone = |k: usize| st.channel_view.selected_colors.iter().all(|&c| c == k);
     let channel = match st.channel_view.target {
+        _ if active_layer.is_none() => None,
         ChannelTarget::Alpha(k) => st.doc.channels.get(k).map(|c| c.name.clone()),
         ChannelTarget::Color(k) if alone(k) => channel_cmds::color_names(st.doc.mode).get(k).map(|name| (*name).to_string()),
         _ => None,
