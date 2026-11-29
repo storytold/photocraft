@@ -68,6 +68,10 @@ impl CanvasHost {
     /// the dialogs' canvas picks work on: the floating document window that draws it, else the main document area.
     /// A New Window for Document keeps a view of its own, so it is never the document's own canvas.
     pub(crate) fn primary(app: &PhotocraftApp, idx: usize) -> Self {
+        // The full-screen modes show a floating document in the main document area, its window put away (#16846).
+        if super::document_windows::full_screen_shows_active(app) {
+            return Self::main(idx);
+        }
         let window = app
             .ui
             .document_windows
@@ -321,6 +325,21 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let mut overlay_context = None;
     let shown = canvas.show_at(ui, rect, |ui, body| {
         let Some(space) = canvas_space(&body.env) else { return };
+        if !measuring && app.session.active_index() == Some(idx) {
+            let hovered = ui
+                .input(|i| i.pointer.hover_pos())
+                .filter(|pos| space.view.rect.contains(*pos) && ui.ctx().layer_id_at(*pos).is_none_or(|layer| layer == ui.layer_id()))
+                .map(|pos| {
+                    let at = space.view.to_doc(pos);
+                    [at.x, at.y]
+                });
+            let next = if primary { hovered } else { hovered.or(app.hover_doc) };
+            if app.hover_doc != next {
+                app.hover_doc = next;
+                // The Info panel may have already drawn earlier in this frame.
+                ctx.request_repaint();
+            }
+        }
         pasteboards(app, ui, body.rect, idx, border, label.clone());
         guides = super::rulers::show(app, ui, host, ruler_guide(&body.env));
         selection_controls(app, ui, body.rect, idx, &label);
@@ -575,6 +594,7 @@ fn canvas_controls(
         crate::crop_task_bar::show(app, ui, bar_area);
         if primary {
             crate::transform_task_bar::show(app, ui, bar_area);
+            crate::shape_task_bar::show(app, ui, bar_area);
         }
         crate::frame_tool::task_bar::show(ui, app, bar_area);
     }

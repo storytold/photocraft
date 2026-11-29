@@ -294,6 +294,34 @@ fn mixer_long_segments_are_interpolated_and_replay_matches_live() {
         assert_eq!(target(&s).rgba(x, 48), expected.rgba(x, 48));
         assert!(target(&s).rgba(x, 48)[3] > 0.0);
     }
+
+    // A supplied-to-mouse transition crosses several internal interpolation batches. Resolve
+    // the absent endpoint before interpolating its pressure with the supplied starting point.
+    let mut s = fixture(PixelFormat::RGBA8);
+    let points = [StrokePoint::new(20.0, 48.0, 0.25), StrokePoint::without_pressure(5020.0, 48.0)];
+    let p = json!({
+        "points": points, "seed": 71, "size": 8, "sampleAllLayers": false, "wet": 0, "mix": 0,
+        "load": 100, "color": "#ff0000", "brush": {
+            "pressureSize": false, "smoothing": {"catchUpOnEnd": true},
+            "shapeDynamics": {"enabled": true, "size": {"control": "penPressure"}},
+            "pose": {"enabled": true, "pressure": 0.5, "overridePressure": false}
+        }
+    });
+    let live = LiveMixer::begin(&s, &p).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let expected = live.doc.layer(id).unwrap().surface().unwrap().clone();
+    let mut resolved = p.clone();
+    resolved["points"] = json!([points[0], StrokePoint::new(5020.0, 48.0, 0.5)]);
+    let control = LiveMixer::begin(&s, &resolved).unwrap();
+    assert_eq!(expected, *control.doc.layer(id).unwrap().surface().unwrap(), "missing pressure resolves before long-segment interpolation");
+    resolved["points"] = json!([points[0], StrokePoint::new(5020.0, 48.0, 1.0)]);
+    let full = LiveMixer::begin(&s, &resolved).unwrap();
+    assert_ne!(expected, *full.doc.layer(id).unwrap().surface().unwrap(), "supplied full pressure must not take the mouse fallback");
+    s.execute("paint.mixerBrush", p).unwrap();
+    assert_eq!(target(&s), expected, "the no-pen Pose branch replays every long-segment pixel exactly");
+    for x in [20, 1020, 2068, 4090, 5019] {
+        assert!(target(&s).rgba(x, 48)[3] > 0.0);
+    }
 }
 
 /// Authorization, validation, unknown commands and missing targets all discard the single-use offer.
