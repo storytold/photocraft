@@ -84,7 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let half = args.iter().any(|a| a == "--half");
     assert!(matches!(mode.as_str(), "old" | "new" | "gpu" | "coverage"), "mode is old, new, gpu or coverage");
     let option = |name: &str, default: f64| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(default);
-    let pace = std::time::Duration::from_secs_f64(option("--pace-ms", 0.0) / 1e3);
+    let pace = std::time::Duration::try_from_secs_f64(option("--pace-ms", 0.0) / 1e3).map_err(|_| "--pace-ms must be a finite number ≥ 0")?;
 
     let adapter = pollster::block_on(
         wgpu::Instance::default()
@@ -254,7 +254,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut sorted = frames.clone();
     sorted.sort_by(f64::total_cmp);
     println!(
-        "mode={mode} size={size} hardness={hardness} dabs={dabs} per_frame={per_frame} frames={n}\n\
+        "mode={mode} size={size} hardness={hardness} requested_dabs={dabs} per_frame={per_frame} frames={n}\n\
          totals_ms push={t_push:.1} render={t_render:.1} gpu_wait={t_wait:.1} frame_total={total:.1}\n\
          frame_ms mean={mean:.3} p95={:.3} max={:.3}\n\
          pen_up_ms total={pen_up:.1} (offer+commit={commit:.1}, render+wait={render_up:.1}; render uploads {} tiles {:.1} MB)\n\
@@ -412,7 +412,7 @@ fn run_gpu(run: &GpuRun, g: &mut Frames<'_>, s: &mut Session, mut params: serde_
             backlog.push_back((calm, epoch));
         }
         while let Some((keys, tag)) = backlog.front_mut() {
-            let taken = readback.request(&*g.comp, device, queue, layer, keys, *tag);
+            let taken = readback.request(&*g.comp, device, queue, layer, keys, *tag)?;
             keys.drain(..taken);
             if keys.is_empty() {
                 backlog.pop_front();
@@ -421,7 +421,7 @@ fn run_gpu(run: &GpuRun, g: &mut Frames<'_>, s: &mut Session, mut params: serde_
             }
         }
         let t = Instant::now();
-        for (key, values, tag) in readback.poll(device, false) {
+        for (key, values, tag) in readback.poll(device, None) {
             live.feed_coverage(key, &values, tag);
             fed_during += 1;
             fed_keys.insert(key);
@@ -462,23 +462,26 @@ fn run_gpu(run: &GpuRun, g: &mut Frames<'_>, s: &mut Session, mut params: serde_
     let finish_stamp = ms(t);
     let t = Instant::now();
     let stroke_bytes = readback.bytes_requested();
+    // What has already arrived is fed first; the final request covers every tile still unfed, so
+    // it supersedes the backlog.
+    for (key, values, tag) in readback.poll(device, None) {
+        live.feed_coverage(key, &values, tag);
+    }
+    backlog.clear();
     let (keys, epoch) = live.unfed_keys();
     let unread = keys.len();
     let mut pending_keys = keys;
     let mut arrived = Vec::new();
     // Anything the stroke still has in flight arrives first, in request order.
-    while !pending_keys.is_empty() || readback.in_flight() > 0 || !backlog.is_empty() {
-        if let Some((mut keys, tag)) = backlog.pop_front() {
-            let taken = readback.request(&*g.comp, device, queue, layer, &keys, tag);
-            keys.drain(..taken);
-            if !keys.is_empty() {
-                backlog.push_front((keys, tag));
-            }
-        } else {
-            let taken = readback.request(&*g.comp, device, queue, layer, &pending_keys, epoch);
-            pending_keys.drain(..taken);
+    let wait_limit = std::time::Duration::from_secs(30);
+    let deadline = Instant::now() + wait_limit;
+    while !pending_keys.is_empty() || readback.in_flight() > 0 {
+        if Instant::now() >= deadline {
+            return Err("the pen-up read-back did not finish within 30 s".into());
         }
-        arrived.extend(readback.poll(device, true));
+        let taken = readback.request(&*g.comp, device, queue, layer, &pending_keys, epoch)?;
+        pending_keys.drain(..taken);
+        arrived.extend(readback.poll(device, Some(wait_limit)));
     }
     let wait_readback = ms(t);
     let t = Instant::now();
@@ -492,11 +495,13 @@ fn run_gpu(run: &GpuRun, g: &mut Frames<'_>, s: &mut Session, mut params: serde_
     // a frame, and the overlay stroke's bounds, which showed no dither.
     let overlay_bounds = live.overlay_bounds();
     let before = s.active().ok_or("no document")?.doc.clone();
+    // The sanity check commits the stroke again; copied before the timers start.
+    let replay = run.sanity.then(|| params.clone());
     let t = Instant::now();
     s.offer_live_stroke(live)?;
     let offer = ms(t);
     let t = Instant::now();
-    let result = s.execute("paint.stroke", params.clone())?;
+    let result = s.execute("paint.stroke", params)?;
     let commit = ms(t);
     let doc = s.active().ok_or("no document")?.doc.clone();
     let damage_up = photocraft_compose::relayout_damage(&before, &doc).union(&overlay_bounds.unwrap_or(Rect::EMPTY));
@@ -513,7 +518,7 @@ fn run_gpu(run: &GpuRun, g: &mut Frames<'_>, s: &mut Session, mut params: serde_
     let mut sorted = frames.clone();
     sorted.sort_by(f64::total_cmp);
     println!(
-        "mode=gpu size={} hardness={} dabs={} per_frame={} frames={n} stamped_dabs={stamped} quads={quads}\n\
+        "mode=gpu size={} hardness={} requested_dabs={} per_frame={} frames={n} stamped_dabs={stamped} quads={quads}\n\
          totals_ms gen={t_gen:.1} stamp_encode_submit={t_stamp:.1} render={t_render:.1} gpu_wait={t_wait:.1} frame_total={total:.1}\n\
          frame_ms mean={mean:.3} p95={:.3} max={:.3}\n\
          stamp_gpu_ms={stamp_gpu_ms:.2} over {stamp_gpu_n} of {n} frames (timing on={})\n\
@@ -540,7 +545,7 @@ fn run_gpu(run: &GpuRun, g: &mut Frames<'_>, s: &mut Session, mut params: serde_
         run.measured,
     );
     g.comp.clear_external_mask(layer);
-    if run.sanity {
+    if let Some(replay) = replay {
         let committed = doc.layer(target).and_then(|l| l.surface().cloned()).ok_or("no committed surface")?;
         if let Some(live_pixels) = live_pixels {
             let shown = photocraft_gpu::render_to_vec(g.comp, device, queue, &doc, doc.bounds())?;
@@ -553,7 +558,7 @@ fn run_gpu(run: &GpuRun, g: &mut Frames<'_>, s: &mut Session, mut params: serde_
         }
         // The same stroke committed by `paint.stroke` on the CPU, from the undone state.
         s.execute("edit.undo", json!({}))?;
-        s.execute("paint.stroke", params)?;
+        s.execute("paint.stroke", replay)?;
         let cpu = s.active().and_then(|st| st.doc.layer(target).and_then(|l| l.surface().cloned())).ok_or("no CPU surface")?;
         let n = committed.format().channels();
         let (mut differing, mut painted, mut worst) = (0usize, 0usize, 0.0f32);
@@ -640,7 +645,8 @@ fn coverage(g: &Gpu<'_>, comp: &mut Compositor, brush: &BrushSettings, points: u
                         f32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
                     };
                     let (px, py) = (rect.x0 + x as i32, rect.y0 + y as i32);
-                    if px < w && py < h {
+                    // A cell reaches wherever dabs went, past the canvas too.
+                    if (0..w).contains(&px) && (0..h).contains(&py) {
                         mask[(py * w + px) as usize] = v;
                     }
                 }

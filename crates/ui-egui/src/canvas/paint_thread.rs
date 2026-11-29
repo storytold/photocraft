@@ -48,8 +48,9 @@ pub(super) type Coverage = ((i32, i32), Vec<f32>, u64);
 
 /// Where a GPU stroke's coverage tiles come back from (`MaskReadback` polled with the device).
 pub(super) trait CoverageSource: Send + Sync {
-    /// The tiles that arrived, oldest request first; with `block`, waits for all that were asked.
-    fn poll(&self, block: bool) -> Vec<Coverage>;
+    /// The tiles that arrived, oldest request first. With `wait`, first waits up to that long
+    /// for those asked for; `None` only checks.
+    fn poll(&self, wait: Option<Duration>) -> Vec<Coverage>;
     /// Requests whose tiles `poll` hasn't returned yet.
     fn in_flight(&self) -> usize;
 }
@@ -274,7 +275,7 @@ impl Shared {
             work.push(GpuWork::Read(keys, epoch));
             if self.hand_over(work, wake) {
                 for _ in 0..FINAL_POLLS {
-                    for (key, values, tag) in gpu.source.poll(true) {
+                    for (key, values, tag) in gpu.source.poll(Some(Duration::from_secs(30))) {
                         live.feed_coverage(key, &values, tag);
                     }
                     if gpu.source.in_flight() == 0 {
@@ -322,7 +323,7 @@ impl Shared {
         if !self.reading() {
             return;
         }
-        let arrived = gpu.source.poll(false);
+        let arrived = gpu.source.poll(None);
         if arrived.is_empty() {
             return;
         }
@@ -776,7 +777,7 @@ mod tests {
     struct NoCoverage;
 
     impl CoverageSource for NoCoverage {
-        fn poll(&self, _block: bool) -> Vec<Coverage> {
+        fn poll(&self, _wait: Option<Duration>) -> Vec<Coverage> {
             Vec::new()
         }
 

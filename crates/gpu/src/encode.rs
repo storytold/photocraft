@@ -93,9 +93,7 @@ impl Compositor {
         // texture uploads or effect maps, so none of those cached pixels can be trusted.
         self.prefix.clear();
         // An external mask's pixels come from stamping, not from uploads this encoder may lose.
-        let external = std::mem::take(&mut self.external);
-        self.residents.retain(|k, _| k.1 == Role::Mask && external.contains_key(&k.0));
-        self.external = external;
+        self.drop_uploaded_residents();
         self.fx.clear();
         self.patterns.clear();
         self.temps.clear();
@@ -171,8 +169,12 @@ impl Compositor {
         let runs = batch_runs(&plan);
         let checkpoint = if flush {
             let starts = run_starts(&runs);
-            let resumable: Vec<_> = plan.checkpoints.iter().filter(|c| starts.get(c.pass_end).copied().unwrap_or(false)).copied().collect();
-            self.invalidate_external_prefix(doc);
+            // A live external mask's pixels change without its document layer changing, so the
+            // prefix's snapshot comparison cannot see it: only the checkpoints below the lowest
+            // such layer are offered, and they stay cached while the stroke is drawn.
+            let floor = self.external.keys().filter_map(|id| doc.path_of(*id)?.first().copied()).min().unwrap_or(usize::MAX);
+            let resumable: Vec<_> =
+                plan.checkpoints.iter().filter(|c| c.layer_end <= floor && starts.get(c.pass_end).copied().unwrap_or(false)).copied().collect();
             self.prefix.prepare(doc, &resumable)
         } else {
             None
@@ -351,7 +353,7 @@ impl Compositor {
     /// Drop least recently used resident pages until `incoming` more bytes fit in `budget`.
     /// Never drops what the current cell uses, nor `keep`. Returns how many pages were dropped
     /// and their bytes.
-    fn evict_residents(&mut self, budget: u64, incoming: u64, keep: Option<ResKey>) -> (usize, u64) {
+    pub(crate) fn evict_residents(&mut self, budget: u64, incoming: u64, keep: Option<ResKey>) -> (usize, u64) {
         let stamp = self.stamp;
         let pages: Vec<(u64, ResKey, u64)> = self
             .residents

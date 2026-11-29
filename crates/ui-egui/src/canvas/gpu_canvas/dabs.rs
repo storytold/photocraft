@@ -97,16 +97,18 @@ impl GpuCanvas {
 
     /// Ask `readback` for coverage tiles of `layer`'s external mask as of the stamps submitted so
     /// far (`MaskReadback::request`, or `request_all` with `all`, which has no cap on what is in
-    /// flight). Returns how many of `keys` it took, from the front; `None` without a compositor.
-    pub(crate) fn request_mask_tiles(&self, readback: &MaskReadback, layer: LayerId, keys: &[(i32, i32)], tag: u64, all: bool) -> Option<usize> {
-        self.with_compositor(|comp, device, queue| {
-            if all {
-                readback.request_all(comp, device, queue, layer, keys, tag);
-                keys.len()
+    /// flight). Returns how many of `keys` it took, from the front; `Err` without a compositor or
+    /// when the layer's mask is gone.
+    pub(crate) fn request_mask_tiles(&self, readback: &MaskReadback, layer: LayerId, keys: &[(i32, i32)], tag: u64, all: bool) -> Result<usize, String> {
+        let asked = self.with_compositor(|comp, device, queue| {
+            let taken = if all {
+                readback.request_all(comp, device, queue, layer, keys, tag).map(|()| keys.len())
             } else {
                 readback.request(comp, device, queue, layer, keys, tag)
-            }
-        })
+            };
+            taken.map_err(|e| e.0)
+        });
+        asked.unwrap_or_else(|| Err("the GPU compositor is not available".into()))
     }
 
     /// Drop `layer`'s external mask: the compositor binds the document's mask again.

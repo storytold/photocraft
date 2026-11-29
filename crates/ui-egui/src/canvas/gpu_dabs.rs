@@ -136,8 +136,8 @@ fn coverage_source(readback: MaskReadback, gpu: &GpuCanvas) -> Option<Arc<dyn Co
         device: eframe::wgpu::Device,
     }
     impl CoverageSource for DeviceReadback {
-        fn poll(&self, block: bool) -> Vec<super::paint_thread::Coverage> {
-            self.readback.poll(&self.device, block)
+        fn poll(&self, wait: Option<std::time::Duration>) -> Vec<super::paint_thread::Coverage> {
+            self.readback.poll(&self.device, wait)
         }
 
         fn in_flight(&self) -> usize {
@@ -254,9 +254,7 @@ impl GpuUi {
             if now.is_empty() {
                 continue;
             }
-            let Some(taken) = self.gpu.request_mask_tiles(&self.readback, self.layer, &now, epoch, all) else {
-                return Err("the GPU compositor is not available".into());
-            };
+            let taken = self.gpu.request_mask_tiles(&self.readback, self.layer, &now, epoch, all)?;
             now.drain(..taken);
             if !now.is_empty() {
                 // The queue is full: the rest goes with the next pass.
@@ -310,7 +308,7 @@ impl GpuUi {
     /// Wait for the read-backs asked for so far and return their tiles, by key (tests).
     #[cfg(test)]
     pub(super) fn collect(&self) -> Vec<super::paint_thread::Coverage> {
-        let mut out = self.readback.poll(&self.gpu.device(), true);
+        let mut out = self.readback.poll(&self.gpu.device(), Some(std::time::Duration::from_secs(30)));
         out.sort_by_key(|c| c.0);
         out
     }

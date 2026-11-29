@@ -4,9 +4,9 @@
 //! same dabs.
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Color, Document, Fill, Layer, LayerContent, LayerId, LayerMask, Size};
+use photocraft_doc::{Adjustment, Color, Document, Fill, Layer, LayerContent, LayerId, LayerMask, Size};
 use photocraft_geom::Rect;
-use photocraft_gpu::{Compositor, GpuDab, MaskPrecision};
+use photocraft_gpu::{Compositor, GpuDab, MAX_IN_FLIGHT, MAX_TILES_PER_BUFFER, MaskPrecision, MaskReadback, StampStats, Unsupported};
 use photocraft_paint::{BrushContext, BrushSettings, Dab, StrokePoint, StrokeRenderer, TipGeometry};
 use photocraft_raster::Surface;
 
@@ -19,10 +19,29 @@ struct Gpu {
 /// The default adapter with R32F blending where it has it, and a compositor paging at the tile
 /// size, so a stroke crosses several cells.
 fn gpu() -> Option<Gpu> {
-    let adapter = pollster::block_on(crate::instance().request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+    let adapter = match pollster::block_on(crate::instance().request_adapter(&wgpu::RequestAdapterOptions::default())) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("skipping the stamp tests: no adapter ({e})");
+            return None;
+        }
+    };
     let features = adapter.features() & wgpu::Features::FLOAT32_BLENDABLE;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features: features, ..Default::default() })).ok()?;
-    let mut comp = Compositor::try_new_with_format(&device, Compositor::preferred_acc_format(&adapter)).ok()?;
+    let descriptor = wgpu::DeviceDescriptor { required_features: features, ..Default::default() };
+    let (device, queue) = match pollster::block_on(adapter.request_device(&descriptor)) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("skipping the stamp tests: no device ({e})");
+            return None;
+        }
+    };
+    let mut comp = match Compositor::try_new_with_format(&device, Compositor::preferred_acc_format(&adapter)) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("skipping the stamp tests: {e}");
+            return None;
+        }
+    };
     comp.set_texture_limit(256);
     Some(Gpu { device, queue, comp })
 }
@@ -50,6 +69,38 @@ fn gpu_dab(g: &TipGeometry) -> GpuDab {
 
 const W: i32 = 640;
 const H: i32 = 480;
+
+/// How long a test waits for the GPU.
+const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A plain round dab of `radius` at (x, y).
+fn dab_at(x: f64, y: f64, radius: f32) -> GpuDab {
+    let brush = BrushSettings { size: radius * 2.0, ..BrushSettings::default() };
+    let d = Dab::round(photocraft_geom::Point { x, y }, radius, 1.0);
+    gpu_dab(&BrushContext::new(&brush).tip_geometry(&d).expect("plain"))
+}
+
+/// A dab inside each of the six 256-px cells the canvas takes.
+fn every_cell() -> Vec<GpuDab> {
+    [(100.0, 100.0), (356.0, 100.0), (612.0, 100.0), (100.0, 356.0), (356.0, 356.0), (612.0, 356.0)].map(|(x, y)| dab_at(x, y, 10.0)).to_vec()
+}
+
+/// Ask for `keys` as of `tag` and poll until every request is answered.
+fn read_back(g: &Gpu, readback: &MaskReadback, layer: LayerId, keys: &[(i32, i32)], tag: u64) -> Vec<((i32, i32), Vec<f32>, u64)> {
+    let mut pending = keys.to_vec();
+    let mut tiles = Vec::new();
+    for _ in 0..100 {
+        let taken = readback.request(&g.comp, &g.device, &g.queue, layer, &pending, tag).expect("a layer with an external mask");
+        pending.drain(..taken);
+        assert!(readback.in_flight() <= MAX_IN_FLIGHT);
+        tiles.extend(readback.poll(&g.device, Some(WAIT)));
+        if pending.is_empty() && readback.in_flight() == 0 {
+            break;
+        }
+    }
+    assert_eq!(tiles.len(), keys.len(), "every tile asked for comes back");
+    tiles
+}
 
 /// A wavy path across the canvas, with `n` points a little under a brush diameter apart.
 fn path(n: usize) -> Vec<StrokePoint> {
@@ -87,6 +138,14 @@ fn stamp(g: &mut Gpu, layer: LayerId, dabs: &[GpuDab]) -> usize {
     created
 }
 
+/// Stamp `dabs` in one call, whatever comes of it.
+fn try_stamp(g: &mut Gpu, layer: LayerId, dabs: &[GpuDab]) -> Result<StampStats, Unsupported> {
+    let mut encoder = g.device.create_command_encoder(&Default::default());
+    let stats = g.comp.stamp_dabs(&g.device, &g.queue, &mut encoder, layer, dabs);
+    g.queue.submit([encoder.finish()]);
+    stats
+}
+
 /// A mask texture's values (R32F or R16F), row-major over `rect`.
 fn read(g: &Gpu, texture: &wgpu::Texture, rect: Rect) -> Vec<f32> {
     let (w, h) = (rect.width(), rect.height());
@@ -109,7 +168,7 @@ fn read(g: &Gpu, texture: &wgpu::Texture, rect: Rect) -> Vec<f32> {
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         let _ = send.send(r);
     });
-    g.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(std::time::Duration::from_secs(30)) }).unwrap();
+    g.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(WAIT) }).unwrap();
     receive.recv_timeout(std::time::Duration::from_secs(1)).unwrap().unwrap();
     let data = buffer.slice(..).get_mapped_range().unwrap();
     let mut out = Vec::with_capacity((w * h) as usize);
@@ -134,8 +193,8 @@ fn mask_of(g: &Gpu, layer: LayerId) -> Vec<f32> {
         let values = read(g, texture, rect);
         for (i, v) in values.into_iter().enumerate() {
             let (x, y) = (rect.x0 + (i as u32 % rect.width()) as i32, rect.y0 + (i as u32 / rect.width()) as i32);
-            // A cell reaches to the tile grid, past the canvas.
-            if x < W && y < H {
+            // A cell reaches to the tile grid, and to wherever dabs went, past the canvas.
+            if (0..W).contains(&x) && (0..H).contains(&y) {
                 out[(y * W + x) as usize] = v;
             }
         }
@@ -155,7 +214,12 @@ fn worst_difference(g: &mut Gpu, brush: &BrushSettings, pts: &[StrokePoint], pre
     stamp(g, layer, &gpu_dabs);
     let mask = mask_of(g, layer);
     g.comp.clear_external_mask(layer);
-    (mask.iter().zip(&cpu).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max), used)
+    let errors = mask.iter().zip(&cpu).map(|(a, b)| {
+        // `max` would drop a NaN and pass.
+        assert!(a.is_finite() && b.is_finite(), "stamped {a} against {b}");
+        (a - b).abs()
+    });
+    (errors.fold(0.0, f32::max), used)
 }
 
 fn precisions(g: &Gpu) -> Vec<MaskPrecision> {
@@ -233,11 +297,13 @@ fn the_live_document_with_an_external_mask_matches_the_cpu_overlay() {
     mask.surface.write_region(Rect::new(0, 0, W, H), &strength);
     let expected = photocraft_compose::flatten(&overlay);
 
-    let worst = shown
-        .iter()
-        .zip(&expected.px)
-        .map(|(a, b)| (0..4).map(|k| if k == 3 { (a[3] - b[3]).abs() } else { (a[k] * a[3] - b[k] * b[3]).abs() }).fold(0.0f32, f32::max))
-        .fold(0.0f32, f32::max);
+    let error = |a: &[f32; 4], b: &[f32; 4], k: usize| {
+        let (x, y) = if k == 3 { (a[3], b[3]) } else { (a[k] * a[3], b[k] * b[3]) };
+        // `max` would drop a NaN and pass.
+        assert!(x.is_finite() && y.is_finite(), "shown {a:?} against {b:?}");
+        (x - y).abs()
+    };
+    let worst = shown.iter().zip(&expected.px).map(|(a, b)| (0..4).map(|k| error(a, b, k)).fold(0.0f32, f32::max)).fold(0.0f32, f32::max);
     assert!(worst <= 3.0 / 255.0, "the live document differs from the overlay by {:.2}/255", worst * 255.0);
     // The stroke is on screen, not the empty document mask.
     assert!(shown.iter().any(|p| p[1] < 0.7), "the stroke did not show");
@@ -281,8 +347,8 @@ fn a_render_leaves_the_external_mask_alone() {
     assert_eq!(at(&second, ix, iy), at(&first, ix, iy));
 }
 
-/// Cells exist only where dabs reach: a stroke inside one cell makes one texture, one across
-/// several makes each it touches; clearing the mask frees them, and the precision follows the
+/// Cells exist only where dabs reach, on the canvas or past it: a stroke inside one cell makes
+/// one texture, one across several makes each it touches; clearing the mask frees them, and the precision follows the
 /// device.
 #[test]
 fn cells_are_made_as_dabs_reach_them() {
@@ -293,21 +359,22 @@ fn cells_are_made_as_dabs_reach_them() {
     assert_eq!(used == MaskPrecision::Full, Compositor::full_precision_masks(&g.device));
     assert_eq!(g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), Some(MaskPrecision::Half)), MaskPrecision::Half);
     assert!(g.comp.has_external_mask(layer));
-    let brush = BrushSettings { size: 20.0, ..BrushSettings::default() };
-    let ctx = BrushContext::new(&brush);
-    let dab_at = |x: f64, y: f64| {
-        let d = Dab::round(photocraft_geom::Point { x, y }, 10.0, 1.0);
-        gpu_dab(&ctx.tip_geometry(&d).expect("plain"))
-    };
     // 256-px cells: the first dab is inside cell (0, 0).
-    assert_eq!(stamp(&mut g, layer, &[dab_at(100.0, 100.0)]), 1);
+    assert_eq!(stamp(&mut g, layer, &[dab_at(100.0, 100.0, 10.0)]), 1);
     assert_eq!(g.comp.external_mask_cells(layer).len(), 1);
     // One on the corner of four cells reaches all of those on the canvas.
-    assert_eq!(stamp(&mut g, layer, &[dab_at(256.0, 256.0)]), 3);
+    assert_eq!(stamp(&mut g, layer, &[dab_at(256.0, 256.0, 10.0)]), 3);
     assert_eq!(g.comp.external_mask_cells(layer).len(), 4);
-    // Outside the canvas: nothing.
-    assert_eq!(stamp(&mut g, layer, &[dab_at(-500.0, -500.0), dab_at(5000.0, 40.0)]), 0);
-    assert_eq!(g.comp.external_mask_cells(layer).len(), 4);
+    // Past the canvas too: each of these makes the cell it is in, over all of it.
+    let outside = [dab_at(-500.0, -500.0, 10.0), dab_at(5000.0, 40.0, 10.0)];
+    assert_eq!(stamp(&mut g, layer, &outside), 2);
+    {
+        let cells = g.comp.external_mask_cells(layer);
+        assert_eq!(cells.len(), 6);
+        for dab in outside {
+            assert!(cells.iter().any(|(r, _)| r.contains_rect(&dab.rect)), "no cell holds {:?}", dab.rect);
+        }
+    }
     g.comp.clear_external_mask(layer);
     assert!(g.comp.external_mask_cells(layer).is_empty());
     assert!(!g.comp.has_external_mask(layer));
@@ -331,16 +398,8 @@ fn requested_tiles_come_back_with_the_stamped_values() {
         let mask = mask_of(&g, layer);
         let mut keys: Vec<(i32, i32)> = (0..(W + 63) / 64).flat_map(|x| (0..(H + 63) / 64).map(move |y| (x, y))).collect();
         keys.push((500, 500));
-        let readback = photocraft_gpu::MaskReadback::new();
-        let mut pending = keys.clone();
-        let mut tiles = Vec::new();
-        while tiles.len() < keys.len() {
-            let taken = readback.request(&g.comp, &g.device, &g.queue, layer, &pending, 7);
-            pending.drain(..taken);
-            assert!(readback.in_flight() <= photocraft_gpu::MAX_IN_FLIGHT + 1);
-            tiles.extend(readback.poll(&g.device, true));
-        }
-        assert_eq!(tiles.len(), keys.len());
+        let readback = MaskReadback::new();
+        let tiles = read_back(&g, &readback, layer, &keys, 7);
         assert!(readback.bytes_requested() > 0);
         let mut seen = 0;
         for ((tx, ty), values, tag) in tiles {
@@ -379,10 +438,16 @@ fn request_all_goes_past_the_in_flight_cap() {
     let tiles: Vec<(i32, i32)> = (0..(W + 63) / 64).flat_map(|x| (0..(H + 63) / 64).map(move |y| (x, y))).collect();
     // More keys than the capped request would take at once: each of MAX_IN_FLIGHT + 2 buffers full.
     let keys: Vec<(i32, i32)> = tiles.iter().copied().cycle().take(photocraft_gpu::MAX_TILES_PER_BUFFER * (photocraft_gpu::MAX_IN_FLIGHT + 2)).collect();
-    let readback = photocraft_gpu::MaskReadback::new();
-    readback.request_all(&g.comp, &g.device, &g.queue, layer, &keys, 9);
+    let readback = MaskReadback::new();
+    readback.request_all(&g.comp, &g.device, &g.queue, layer, &keys, 9).expect("a layer with an external mask");
     assert!(readback.in_flight() > photocraft_gpu::MAX_IN_FLIGHT, "every buffer is out at once: {}", readback.in_flight());
-    let back = readback.poll(&g.device, true);
+    let mut back = Vec::new();
+    for _ in 0..100 {
+        back.extend(readback.poll(&g.device, Some(WAIT)));
+        if readback.in_flight() == 0 {
+            break;
+        }
+    }
     assert_eq!(back.len(), keys.len(), "every tile came back");
     assert!(back.iter().all(|(_, values, tag)| *tag == 9 && values.len() == 64 * 64));
     assert_eq!(readback.in_flight(), 0);
@@ -458,4 +523,200 @@ fn a_stamped_tail_is_taken_back_exactly() {
         g.comp.clear_external_mask(layer);
         g.comp.clear_external_mask(plain_layer);
     }
+}
+
+/// A tail reaches past the canvas as the stroke's dabs do: it is stamped there and taken back.
+#[test]
+fn a_tail_past_the_canvas_is_stamped_and_taken_back() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    let mut encoder = g.device.create_command_encoder(&Default::default());
+    g.comp.stamp_tail(&g.device, &g.queue, &mut encoder, layer, &[dab_at(-40.0, 40.0, 10.0)]).expect("stamping a tail");
+    g.queue.submit([encoder.finish()]);
+    let readback = MaskReadback::new();
+    let shown = read_back(&g, &readback, layer, &[(-1, 0)], 1);
+    assert!(shown[0].1.iter().any(|v| *v > 0.0), "the tail left of the canvas is stamped");
+    let mut encoder = g.device.create_command_encoder(&Default::default());
+    g.comp.restore_tail(&mut encoder, layer);
+    g.queue.submit([encoder.finish()]);
+    let restored = read_back(&g, &readback, layer, &[(-1, 0)], 2);
+    assert!(restored[0].1.iter().all(|v| *v == 0.0), "and taken back");
+}
+
+/// A tile no texture holds takes its place in the queue: the tiles come back in the order they
+/// were asked for.
+#[test]
+fn zero_tiles_come_back_in_request_order() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    stamp(&mut g, layer, &[dab_at(100.0, 100.0, 10.0)]);
+    let readback = MaskReadback::new();
+    for (key, tag) in [((1, 1), 1), ((500, 500), 2)] {
+        assert_eq!(readback.request(&g.comp, &g.device, &g.queue, layer, &[key], tag), Ok(1));
+    }
+    let mut tags = Vec::new();
+    for _ in 0..100 {
+        tags.extend(readback.poll(&g.device, Some(WAIT)).into_iter().map(|(_, _, tag)| tag));
+        if readback.in_flight() == 0 {
+            break;
+        }
+    }
+    assert_eq!(tags, [1, 2]);
+}
+
+#[test]
+fn zero_only_requests_count_against_the_in_flight_cap() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    let readback = MaskReadback::new();
+    for i in 0..MAX_IN_FLIGHT {
+        assert_eq!(readback.request(&g.comp, &g.device, &g.queue, layer, &[(500, 500)], i as u64), Ok(1));
+    }
+    assert_eq!(readback.request(&g.comp, &g.device, &g.queue, layer, &[(500, 500)], 99), Ok(0), "the queue is full until a poll");
+}
+
+/// Requests of every size, one after another, leave a bounded amount of staging memory behind.
+#[test]
+fn the_readback_pool_keeps_a_bounded_number_of_bytes() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    stamp(&mut g, layer, &every_cell());
+    let keys: Vec<(i32, i32)> = (0..(W + 63) / 64).flat_map(|x| (0..(H + 63) / 64).map(move |y| (x, y))).collect();
+    let readback = MaskReadback::new();
+    for n in 16..=MAX_TILES_PER_BUFFER {
+        let wanted: Vec<(i32, i32)> = keys.iter().copied().cycle().take(n).collect();
+        read_back(&g, &readback, layer, &wanted, 1);
+        let bound = (MAX_IN_FLIGHT * MAX_TILES_PER_BUFFER) as u64 * 64 * 256;
+        assert!(readback.staging_bytes() <= bound, "after {n} tiles: {} bytes held", readback.staging_bytes());
+    }
+}
+
+/// A lost mask is an error, not tiles of zeros; and a layer's ordinary mask is not an external
+/// one.
+#[test]
+fn a_read_back_of_a_layer_without_an_external_mask_is_refused() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (mut doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    stamp(&mut g, layer, &[dab_at(100.0, 100.0, 10.0)]);
+    g.comp.clear_external_mask(layer);
+    let readback = MaskReadback::new();
+    assert!(readback.request(&g.comp, &g.device, &g.queue, layer, &[(1, 1)], 1).is_err());
+    doc.layer_mut(layer).and_then(|l| l.mask.as_mut()).expect("a mask").surface.fill_rect(Rect::new(0, 0, W, H), &[1.0]);
+    photocraft_gpu::render_to_vec(&mut g.comp, &g.device, &g.queue, &doc, doc.bounds()).expect("renders");
+    assert!(g.comp.external_mask_cells(layer).is_empty());
+}
+
+/// A dab past what a cell covers grows the cell: what was stamped stays, and the new dab lands
+/// beyond the canvas's tiles.
+#[test]
+fn a_dab_past_the_canvas_grows_its_cell_and_keeps_what_was_stamped() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    // Pages larger than the canvas, so its one cell starts smaller than a page.
+    g.comp.set_texture_limit(2048);
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    assert_eq!(stamp(&mut g, layer, &[dab_at(100.0, 100.0, 10.0)]), 1);
+    let readback = MaskReadback::new();
+    let before = read_back(&g, &readback, layer, &[(1, 1)], 1);
+    assert!(before[0].1.iter().any(|v| *v > 0.0));
+    assert_eq!(stamp(&mut g, layer, &[dab_at(700.0, 500.0, 40.0)]), 0, "the cell grows, none is made");
+    {
+        let cells = g.comp.external_mask_cells(layer);
+        assert_eq!(cells.len(), 1);
+        assert!(cells[0].0.y1 >= 540, "{:?}", cells[0].0);
+    }
+    let after = read_back(&g, &readback, layer, &[(1, 1), (10, 8)], 2);
+    assert_eq!(after[0].1, before[0].1, "the earlier dab is kept");
+    assert!(after[1].1.iter().any(|v| *v > 0.0), "the dab past the canvas's tiles is stamped");
+}
+
+#[test]
+fn an_external_mask_past_the_budget_is_refused_whole() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    assert_eq!(stamp(&mut g, layer, &[dab_at(100.0, 100.0, 10.0)]), 1);
+    let before = mask_of(&g, layer);
+    // Room for two R32F cells; the stroke wants all six, in either precision more than that.
+    let budget = 2 * 256 * 256 * 4;
+    g.comp.set_resident_budget(budget);
+    let refused = try_stamp(&mut g, layer, &every_cell());
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(g.comp.external_mask_cells(layer).len(), 1);
+    assert_eq!(mask_of(&g, layer), before);
+    assert!(g.comp.resident_bytes() <= budget);
+}
+
+#[test]
+fn a_failed_mask_cell_allocation_is_refused_and_leaves_no_cell() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    g.comp.fail_layer_allocs(1);
+    let dab = [dab_at(100.0, 100.0, 10.0)];
+    let refused = try_stamp(&mut g, layer, &dab);
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(g.comp.external_mask_cells(layer).is_empty());
+    assert!(try_stamp(&mut g, layer, &dab).is_ok());
+    assert_eq!(g.comp.external_mask_cells(layer).len(), 1);
+}
+
+#[test]
+fn reset_cache_keeps_a_strokes_external_mask() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    stamp(&mut g, layer, &every_cell());
+    let before = mask_of(&g, layer);
+    assert!(before.iter().any(|v| *v > 0.5));
+    g.comp.reset_cache();
+    assert_eq!(mask_of(&g, layer), before);
+}
+
+/// A document closed before its stroke stamped anything has no page to be found by.
+#[test]
+fn closing_a_document_drops_its_external_masks() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    g.comp.retain_docs(|d| d != doc.id);
+    assert!(!g.comp.has_external_mask(layer));
+}
+
+/// A stroke changes its mask without changing the document, so no cached composite may hold its
+/// layer; the layers below it are still composited once and reused.
+#[test]
+fn a_live_external_mask_keeps_the_composite_below_it_cached() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (mut doc, layer) = document(1.0);
+    let invert = || Layer::new("invert", LayerContent::Adjustment(Adjustment::Invert));
+    // Two adjustments under the stroke's layer and two over it.
+    for _ in 0..2 {
+        doc.layers.insert(1, invert());
+        doc.layers.push(invert());
+    }
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    stamp(&mut g, layer, &every_cell());
+    let render = |g: &mut Gpu| photocraft_gpu::render_to_vec_stats(&mut g.comp, &g.device, &g.queue, &doc, doc.bounds()).expect("renders");
+    let (first, _) = render(&mut g);
+    render(&mut g);
+    let (third, stats) = render(&mut g);
+    assert!(stats.prefix_hits > 0, "{stats:?}");
+    assert_eq!(third, first);
 }

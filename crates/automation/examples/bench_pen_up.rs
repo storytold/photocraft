@@ -208,13 +208,13 @@ struct Read {
 }
 
 /// Returns the time spent in the poll (its wait) and in feeding what it returned, in ms.
-fn feed(live: &mut LiveStroke, read: &Option<Read>, block: bool) -> (f64, f64) {
+fn feed(live: &mut LiveStroke, read: &Option<Read>, wait: Option<Duration>) -> (f64, f64) {
     let mut t = (0.0, 0.0);
     if let Some(r) = read
-        && (block || r.readback.in_flight() > 0)
+        && (wait.is_some() || r.readback.in_flight() > 0)
     {
         let p = Instant::now();
-        let got = r.readback.poll(&r.device, block);
+        let got = r.readback.poll(&r.device, wait);
         t.0 = ms(p);
         let f = Instant::now();
         for (key, values, tag) in got {
@@ -281,7 +281,7 @@ fn paint_thread(mut live: LiveStroke, read: Option<Read>, from_ui: Receiver<Down
                     }
                     ph.served_recv = Some(Instant::now());
                     for _ in 0..4 {
-                        let (p, f) = feed(&mut live, &read, true);
+                        let (p, f) = feed(&mut live, &read, Some(Duration::from_secs(30)));
                         ph.poll_wait += p;
                         ph.feed += f;
                         if read.as_ref().is_none_or(|r| r.readback.in_flight() == 0) {
@@ -300,7 +300,7 @@ fn paint_thread(mut live: LiveStroke, read: Option<Read>, from_ui: Receiver<Down
             Ok(Down::Served(_)) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        feed(&mut live, &read, false);
+        feed(&mut live, &read, None);
     }
 }
 
@@ -350,7 +350,7 @@ impl Ui {
                     if !asked.0.is_empty() {
                         self.backlog.push_back(asked);
                     }
-                    self.ask(g, all);
+                    self.ask(g, all)?;
                     self.t_ask += ms(t);
                 }
                 Work::Tail(dabs) if Some(i) == last_stamp => {
@@ -362,7 +362,7 @@ impl Ui {
             }
         }
         let t = Instant::now();
-        self.ask(g, all);
+        self.ask(g, all)?;
         self.t_ask += ms(t);
         Ok(())
     }
@@ -399,7 +399,7 @@ impl Ui {
 
     /// Requests go to the read-back as far as it has room, the oldest first, all of them with `all`;
     /// the tiles under the tail shown wait.
-    fn ask(&mut self, g: &mut Gpu<'_>, all: bool) {
+    fn ask(&mut self, g: &mut Gpu<'_>, all: bool) -> Result<(), Box<dyn std::error::Error>> {
         let mut kept = VecDeque::new();
         let mut full = false;
         while let Some((keys, epoch)) = self.backlog.pop_front() {
@@ -415,10 +415,10 @@ impl Ui {
                 continue;
             }
             let taken = if all {
-                self.readback.request_all(g.comp, g.device, g.queue, self.layer, &now, epoch);
+                self.readback.request_all(g.comp, g.device, g.queue, self.layer, &now, epoch)?;
                 now.len()
             } else {
-                self.readback.request(g.comp, g.device, g.queue, self.layer, &now, epoch)
+                self.readback.request(g.comp, g.device, g.queue, self.layer, &now, epoch)?
             };
             now.drain(..taken);
             if !now.is_empty() {
@@ -427,6 +427,7 @@ impl Ui {
             }
         }
         self.backlog = kept;
+        Ok(())
     }
 }
 
@@ -590,11 +591,8 @@ fn live_run(
     let release = ms(pen_up);
     // Frames that show the live document go by until the commit is ready.
     while commit.is_none() {
-        match rx.recv_timeout(FRAME) {
-            Ok(m) => commit = serve(m, g)?,
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return Err("the paint thread stopped".into()),
-        }
+        let Ok(m) = rx.recv() else { return Err("the paint thread stopped".into()) };
+        commit = serve(m, g)?;
     }
     let (commit, overlay) = commit.ok_or("no commit")?;
     let landing_start = Instant::now();

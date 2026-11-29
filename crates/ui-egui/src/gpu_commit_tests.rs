@@ -79,11 +79,15 @@ fn read_all(
     tag: u64,
 ) -> Vec<((i32, i32), Vec<f32>, u64)> {
     let mut out = Vec::new();
-    while !keys.is_empty() || rb.in_flight() > 0 {
-        let taken = rb.request(comp, ctx.device(), ctx.queue(), layer, &keys, tag);
+    for _ in 0..100 {
+        let taken = rb.request(comp, ctx.device(), ctx.queue(), layer, &keys, tag).unwrap();
         keys.drain(..taken);
-        out.extend(rb.poll(ctx.device(), true));
+        out.extend(rb.poll(ctx.device(), Some(std::time::Duration::from_secs(30))));
+        if keys.is_empty() && rb.in_flight() == 0 {
+            break;
+        }
     }
+    assert!(keys.is_empty() && rb.in_flight() == 0, "{} tiles never asked for, {} requests never answered", keys.len(), rb.in_flight());
     out
 }
 
@@ -153,7 +157,15 @@ fn a_gpu_stroke_commits_paint_strokes_pixels() {
                 let d = s.active().unwrap();
                 d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().clone()
             };
-            let (a, b) = (layer(&s).read_region(Rect::new(0, 0, W, H)), layer(&plain).read_region(Rect::new(0, 0, W, H)));
+            // Over everything either stroke wrote, past the canvas too. Premultiplied: out there
+            // the layer is transparent, where the colour of an unseen pixel says nothing (on the
+            // canvas it is opaque, so nothing changes).
+            let painted = layer(&s).tile_bounds().union(&layer(&plain).tile_bounds());
+            let premultiplied = |s: &Session| {
+                let px = layer(s).read_region(painted);
+                px.as_chunks::<4>().0.iter().flat_map(|p| [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]).collect::<Vec<f32>>()
+            };
+            let (a, b) = (premultiplied(&s), premultiplied(&plain));
             let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
             let differing = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x != y).count();
             let limit = if used == MaskPrecision::Full { 1.0 / 255.0 } else { 3.0 / 255.0 };

@@ -2,9 +2,10 @@
 //!
 //! A live brush stroke shows as a colour layer through a mask. Here the mask never exists on the
 //! CPU: [`Compositor::begin_external_mask`] gives a layer a mask the compositor owns, one texture
-//! per page cell the stroke reaches (created as [`Compositor::stamp_dabs`] meets the cell, zeroed),
-//! and `stamp_dabs` draws each dab into it as one instanced quad with a fragment shader that
-//! evaluates the CPU rasteriser's round tip (`stamp.wgsl`). The planner binds the mask like any
+//! per page cell the stroke reaches (created as [`Compositor::stamp_dabs`] meets the cell, zeroed,
+//! and grown when later dabs reach further into it), and `stamp_dabs` draws each dab into it as
+//! one instanced quad with a fragment shader that evaluates the CPU rasteriser's round tip
+//! (`stamp.wgsl`). The planner binds the mask like any
 //! other layer mask and [`Compositor::sync`] leaves it alone: it never uploads to it, and a layer
 //! whose document mask surface is empty still takes the external texture.
 //!
@@ -16,8 +17,9 @@
 //!
 //! Fragment passes only: nothing here needs compute shaders or storage buffers, so the web build
 //! runs it on WebGL2.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use super::batch::tile_grid;
 use super::consts::STRIDE;
 use super::paging::{cell_rect, first_error};
 use super::textures::{Cell, Resident, TexKind};
@@ -29,7 +31,10 @@ use super::{Compositor, DocId, HashMap, LayerId, PixelFormat, Rect, Role, Unsupp
 pub enum MaskPrecision {
     /// R32F: needs the device's `FLOAT32_BLENDABLE` feature.
     Full,
-    /// R16F: about 3 decimal digits, blendable everywhere.
+    /// R16F: about 3 decimal digits, blendable everywhere. Not fit for commits: a blend that
+    /// adds less than half a step is lost (from 0.5 to 1 a step is 2⁻¹¹), so accumulated
+    /// coverage can stall `2⁻¹²/(flow·v)` short of the CPU's (`v`: the tip's value at the
+    /// pixel), more than 1/255 below about 6 % flow.
     Half,
 }
 
@@ -115,9 +120,9 @@ pub struct StampStats {
 /// A layer's external mask.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct External {
-    doc: DocId,
-    /// The canvas rounded out to tiles: cells are created over it only.
-    canvas: Rect,
+    pub(crate) doc: DocId,
+    /// What the cells are sized to, in tiles: the canvas and every dab rectangle stamped.
+    area: Rect,
     kind: TexKind,
 }
 
@@ -140,6 +145,37 @@ struct SavedTile {
 pub(crate) struct TailSave {
     atlas: Option<(wgpu::Texture, u32)>,
     saved: Vec<SavedTile>,
+}
+
+/// A cell to make, or to grow from the region it covers now.
+struct CellPlan {
+    cell: Cell,
+    desired: Rect,
+    old: Option<Rect>,
+}
+
+/// The cells one stamp makes or grows, allocated and not yet part of the mask.
+struct PreparedCells {
+    /// [`External::area`] once they are.
+    area: Rect,
+    cells: Vec<(CellPlan, Resident)>,
+}
+
+/// The page cells `r` overlaps.
+fn cells_over(r: Rect, page: u32) -> impl Iterator<Item = Cell> {
+    let p = page as i32;
+    let (xs, ys) =
+        if r.is_empty() { ((1, 0), (1, 0)) } else { ((r.x0.div_euclid(p), (r.x1 - 1).div_euclid(p)), (r.y0.div_euclid(p), (r.y1 - 1).div_euclid(p))) };
+    (ys.0..=ys.1).flat_map(move |cy| (xs.0..=xs.1).map(move |cx| (cx, cy)))
+}
+
+/// Bytes a mask texture over `r` takes.
+fn mask_bytes(r: Rect, kind: TexKind) -> u64 {
+    u64::from(r.width()).saturating_mul(u64::from(r.height())).saturating_mul(kind.bytes_per_pixel() as u64)
+}
+
+fn over_budget() -> Unsupported {
+    Unsupported("the stroke's mask needs more GPU memory than the budget allows".into())
 }
 
 /// The stamping shader and the pipelines built from it, one per mask format.
@@ -235,7 +271,8 @@ impl Compositor {
     /// Give `layer`'s mask to the compositor: the planner binds a texture per page cell the
     /// stroke stamped into (see [`Compositor::stamp_dabs`]) instead of the document mask's
     /// surface, which stays as it is (the layer still needs an enabled mask, which reads as its
-    /// default where no cell exists). Cells exist over `canvas` only. `precision` is the
+    /// default where no cell exists). Cells start sized to the canvas rounded to tiles and grow
+    /// where dabs reach past it. `precision` is the
     /// precision asked for (`None`: the best the device blends); the one used is returned, which
     /// is [`MaskPrecision::Half`] where the device cannot blend R32F. Replaces an earlier
     /// external mask of the layer, dropping its cells.
@@ -246,8 +283,7 @@ impl Compositor {
             _ => MaskPrecision::Half,
         };
         self.drop_external_cells(layer);
-        let t = super::batch::tile_grid(canvas);
-        self.external.insert(layer, External { doc, canvas: t, kind: used.kind() });
+        self.external.insert(layer, External { doc, area: tile_grid(canvas), kind: used.kind() });
         self.prefix.clear();
         used
     }
@@ -258,6 +294,13 @@ impl Compositor {
         self.external.remove(&layer);
         self.drop_external_cells(layer);
         self.prefix.clear();
+    }
+
+    /// Drop every resident page that uploads can bring back. An external mask's pixels come from
+    /// stamping alone, so its cells stay.
+    pub(crate) fn drop_uploaded_residents(&mut self) {
+        let external = &self.external;
+        self.residents.retain(|k, _| k.1 == Role::Mask && external.contains_key(&k.0));
     }
 
     fn drop_external_cells(&mut self, layer: LayerId) {
@@ -271,8 +314,11 @@ impl Compositor {
     }
 
     /// The textures of `layer`'s external mask: each cell's document rect and its texture (R32F or
-    /// R16F, readable with a copy), in no particular order.
+    /// R16F, readable with a copy), in no particular order. Empty for a layer without one.
     pub fn external_mask_cells(&self, layer: LayerId) -> Vec<(Rect, &wgpu::Texture)> {
+        if !self.has_external_mask(layer) {
+            return Vec::new();
+        }
         self.residents.iter().filter(|(k, _)| k.0 == layer && k.1 == Role::Mask).map(|(_, r)| (r.region, &r.texture)).collect()
     }
 
@@ -281,15 +327,85 @@ impl Compositor {
         key.1 == Role::Mask && self.external.contains_key(&key.0)
     }
 
-    /// Drop the lower-stack composites that include an external mask's layer: its pixels change
-    /// without its document layer changing, so the prefix's snapshot comparison cannot see it. A
-    /// composite of the layers *below* it stays.
-    pub(crate) fn invalidate_external_prefix(&mut self, doc: &super::Document) {
-        for layer in self.external.keys() {
-            if let Some(root) = doc.path_of(*layer).and_then(|p| p.first().copied()) {
-                self.prefix.invalidate_from(root);
+    /// The area `layer`'s external mask covers once `rects` are stamped, and the cells to make
+    /// or grow for them.
+    fn plan_cells(&self, layer: LayerId, rects: &[Rect]) -> (Rect, Vec<CellPlan>) {
+        let old_area = self.external.get(&layer).map_or(Rect::EMPTY, |e| e.area);
+        let area = tile_grid(rects.iter().fold(old_area, |a, r| a.union(r)));
+        let reached: BTreeSet<Cell> = rects.iter().flat_map(|r| cells_over(*r, self.page)).collect();
+        let plans = reached
+            .into_iter()
+            .filter_map(|cell| {
+                let desired = cell_rect(cell, self.page).intersect(&area);
+                let old = self.residents.get(&(layer, Role::Mask, cell)).map(|r| r.region);
+                (old != Some(desired)).then_some(CellPlan { cell, desired, old })
+            })
+            .collect();
+        (area, plans)
+    }
+
+    /// Allocate the cells stamping `rects` needs, evicting ordinary pages to make room within
+    /// the resident budget. Nothing of the mask changes ([`Self::commit_cells`] does that): on an
+    /// error what was stamped before stays as it was.
+    fn prepare_cells(&mut self, device: &wgpu::Device, layer: LayerId, ext: &External, rects: &[Rect]) -> Result<PreparedCells, Unsupported> {
+        // A rectangle whose own pixels can never fit is refused before its cells are listed.
+        if rects.iter().any(|r| mask_bytes(*r, ext.kind) > self.resident_budget) {
+            return Err(over_budget());
+        }
+        let (area, plans) = self.plan_cells(layer, rects);
+        let incoming =
+            plans.iter().map(|p| mask_bytes(p.desired, ext.kind).saturating_sub(p.old.map_or(0, |o| mask_bytes(o, ext.kind)))).fold(0u64, u64::saturating_add);
+        if incoming > 0 {
+            self.evict_residents(self.resident_budget, incoming, None);
+            if self.resident_bytes().saturating_add(incoming) > self.resident_budget {
+                return Err(over_budget());
             }
         }
+        let mut cells = Vec::with_capacity(plans.len());
+        for plan in plans {
+            let (texture, mut error) = first_error(device, || external_texture(device, ext.kind, plan.desired));
+            if error.is_none() && self.fail_allocs > 0 {
+                self.fail_allocs -= 1;
+                error = Some(wgpu::Error::OutOfMemory { source: "out of memory (test hook)".into() });
+            }
+            if let Some(e) = error {
+                return Err(Unsupported(format!("couldn't allocate the stroke's mask: {e}")));
+            }
+            let cell = external_cell(texture, ext, plan.desired);
+            cells.push((plan, cell));
+        }
+        Ok(PreparedCells { area, cells })
+    }
+
+    /// Put the prepared cells in `layer`'s mask, recording the copy of what a grown cell held
+    /// into `encoder`. Returns how many cells are new.
+    fn commit_cells(&mut self, encoder: &mut wgpu::CommandEncoder, layer: LayerId, prepared: PreparedCells) -> usize {
+        let mut created = 0;
+        for (plan, mut cell) in prepared.cells {
+            let key = (layer, Role::Mask, plan.cell);
+            if let Some(old) = self.residents.get(&key) {
+                // The area only grows, so the new region holds the old one.
+                encoder.copy_texture_to_texture(
+                    old.texture.as_image_copy(),
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &cell.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: (old.region.x0 - plan.desired.x0) as u32, y: (old.region.y0 - plan.desired.y0) as u32, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d { width: old.region.width(), height: old.region.height(), depth_or_array_layers: 1 },
+                );
+                cell.last_used = old.last_used;
+                cell.stamp = old.stamp;
+            } else {
+                created += 1;
+            }
+            self.residents.insert(key, cell);
+        }
+        if let Some(e) = self.external.get_mut(&layer) {
+            e.area = prepared.area;
+        }
+        created
     }
 
     /// Stamp a smoothing tail, `dabs`, on top of what `layer`'s external mask holds, as a preview
@@ -298,7 +414,8 @@ impl Compositor {
     /// as needed) and the dabs stamped ([`stamp_dabs`](Self::stamp_dabs)). The mask outside the
     /// tail's tiles is not touched, so what a tail costs follows its size. Everything is recorded
     /// into `encoder`, in this order; copies are bit copies, so restoring gives the mask exactly as
-    /// it was. Returns the number of tiles saved.
+    /// it was. Returns the number of tiles saved. A tail whose cells or backup don't fit the
+    /// resident budget, or can't be allocated, is [`Unsupported`] and stamps nothing.
     pub fn stamp_tail(
         &mut self,
         device: &wgpu::Device,
@@ -311,21 +428,22 @@ impl Compositor {
         let Some(ext) = self.external.get(&layer).copied() else {
             return Err(Unsupported("the layer has no external mask (begin_external_mask)".into()));
         };
+        let rects: Vec<Rect> = dabs.iter().map(|d| d.rect).collect();
+        if rects.iter().all(Rect::is_empty) {
+            return Ok(0);
+        }
+        // The cells are made (or grown) before their tiles are saved, so that a tile nothing was
+        // stamped into is saved as the zeros it is. The mask changes only once the backup is
+        // there too.
+        let prepared = self.prepare_cells(device, layer, &ext, &rects)?;
         let (page, tile) = (self.page as i32, TILE);
-        let mut tiles = std::collections::BTreeSet::new();
-        for d in dabs {
-            let r = d.rect.intersect(&ext.canvas);
-            if r.is_empty() {
-                continue;
-            }
+        let mut tiles = BTreeSet::new();
+        for r in rects.iter().filter(|r| !r.is_empty()) {
             for ty in r.y0.div_euclid(tile)..=(r.y1 - 1).div_euclid(tile) {
                 for tx in r.x0.div_euclid(tile)..=(r.x1 - 1).div_euclid(tile) {
                     tiles.insert((tx, ty));
                 }
             }
-        }
-        if tiles.is_empty() {
-            return Ok(0);
         }
         let slots = tiles.len() as u32;
         let have = self.tails.get(&layer).and_then(|t| t.atlas.as_ref()).map_or(0, |(_, n)| *n);
@@ -336,28 +454,28 @@ impl Compositor {
             if h > device.limits().max_texture_dimension_2d {
                 return Err(Unsupported(format!("the smoothing tail reaches {slots} tiles: more than the backup texture holds")));
             }
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("pc_tail_backup"),
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: ext.kind.format(),
-                usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
+            let (texture, error) = first_error(device, || {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("pc_tail_backup"),
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: ext.kind.format(),
+                    usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                })
             });
+            if let Some(e) = error {
+                return Err(Unsupported(format!("couldn't allocate the smoothing tail's backup: {e}")));
+            }
             self.tails.insert(layer, TailSave { atlas: Some((texture, rows * TAIL_COLS)), saved: Vec::new() });
         }
+        self.commit_cells(encoder, layer, prepared);
         let mut saved = Vec::with_capacity(tiles.len());
         for (slot, (tx, ty)) in tiles.into_iter().enumerate() {
             let (x, y) = (tx * tile, ty * tile);
             let cell = (x.div_euclid(page), y.div_euclid(page));
-            let region = cell_rect(cell, self.page).intersect(&ext.canvas);
-            if let std::collections::hash_map::Entry::Vacant(v) = self.residents.entry((layer, Role::Mask, cell)) {
-                // The tail's stamps would make the cell; making it now lets its tiles be saved as
-                // the zeros they are.
-                v.insert(external_cell(device, &ext, region));
-            }
             saved.push(SavedTile { cell, x, y, slot: slot as u32 });
         }
         if let Some(save) = self.tails.get_mut(&layer) {
@@ -413,9 +531,10 @@ impl Compositor {
     }
 
     /// Stamp `dabs`, in order, into `layer`'s external mask ([`Compositor::begin_external_mask`]),
-    /// recording one pass per cell they reach into `encoder`. Cells are created as the dabs reach
-    /// them, zeroed. Dabs outside the canvas are left out. The caller submits `encoder` before
-    /// (or with) the render that shows the mask.
+    /// recording one pass per cell they reach into `encoder`. Cells are made or grown wherever the
+    /// dabs reach, zeroed, so the caller passes the dabs the stroke paints. The caller submits
+    /// `encoder` before (or with) the render that shows the mask. A mask that doesn't fit the
+    /// resident budget, or can't be allocated, is [`Unsupported`], and none of `dabs` is stamped.
     pub fn stamp_dabs(
         &mut self,
         device: &wgpu::Device,
@@ -427,38 +546,29 @@ impl Compositor {
         let Some(ext) = self.external.get(&layer).copied() else {
             return Err(Unsupported("the layer has no external mask (begin_external_mask)".into()));
         };
-        let page = self.page as i32;
-        // Per cell, the dabs that reach it in stroke order.
-        let mut by_cell: BTreeMap<Cell, Vec<usize>> = BTreeMap::new();
-        for (i, d) in dabs.iter().enumerate() {
-            let r = d.rect.intersect(&ext.canvas);
-            if r.is_empty() {
-                continue;
-            }
-            for cy in r.y0.div_euclid(page)..=(r.y1 - 1).div_euclid(page) {
-                for cx in r.x0.div_euclid(page)..=(r.x1 - 1).div_euclid(page) {
-                    by_cell.entry((cx, cy)).or_default().push(i);
-                }
-            }
-        }
+        let rects: Vec<Rect> = dabs.iter().map(|d| d.rect).collect();
         let mut stats = StampStats::default();
-        if by_cell.is_empty() {
+        if rects.iter().all(Rect::is_empty) {
             return Ok(stats);
         }
         let format = ext.kind.format();
         let stamper = self.stamper.get_or_insert_with(|| Stamper::new(device));
         let pipeline = stamper.pipeline(device, format)?;
         let bgl = stamper.bgl.clone();
+        let prepared = self.prepare_cells(device, layer, &ext, &rects)?;
+        // Per cell, the dabs that reach it in stroke order (listed once their cells fit).
+        let mut by_cell: BTreeMap<Cell, Vec<usize>> = BTreeMap::new();
+        for (i, r) in rects.iter().enumerate() {
+            for cell in cells_over(*r, self.page) {
+                by_cell.entry(cell).or_default().push(i);
+            }
+        }
         // Instances of every cell, one after another, and the cell uniforms.
         let mut instances: Vec<f32> = Vec::with_capacity(by_cell.values().map(Vec::len).sum::<usize>() * INSTANCE_FLOATS);
         let mut uniforms = vec![0u8; by_cell.len() * STRIDE as usize];
         let mut draws: Vec<(Cell, std::ops::Range<u64>, u32)> = Vec::new();
         for (n, (cell, list)) in by_cell.iter().enumerate() {
-            let region = cell_rect(*cell, self.page).intersect(&ext.canvas);
-            if let std::collections::hash_map::Entry::Vacant(slot) = self.residents.entry((layer, Role::Mask, *cell)) {
-                slot.insert(external_cell(device, &ext, region));
-                stats.cells_created += 1;
-            }
+            let region = cell_rect(*cell, self.page).intersect(&prepared.area);
             let start = instances.len() as u64 * 4;
             for &i in list {
                 instances.extend_from_slice(&dabs[i].instance());
@@ -471,28 +581,36 @@ impl Compositor {
                 }
             }
         }
-        let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("pc_stamp_dabs"),
-            size: instances.len() as u64 * 4,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let ((vbuf, ubuf, group), error) = first_error(device, || {
+            let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("pc_stamp_dabs"),
+                size: instances.len() as u64 * 4,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("pc_stamp_cells"),
+                size: uniforms.len() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("pc_stamp_cells"),
+                layout: &bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &ubuf, offset: 0, size: std::num::NonZeroU64::new(16) }),
+                }],
+            });
+            (vbuf, ubuf, group)
         });
+        if let Some(e) = error {
+            return Err(Unsupported(format!("couldn't allocate the dab buffers: {e}")));
+        }
         queue.write_buffer(&vbuf, 0, &instances.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>());
-        let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("pc_stamp_cells"),
-            size: uniforms.len() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         queue.write_buffer(&ubuf, 0, &uniforms);
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("pc_stamp_cells"),
-            layout: &bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &ubuf, offset: 0, size: std::num::NonZeroU64::new(16) }),
-            }],
-        });
+        // Nothing can fail from here on.
+        stats.cells_created = self.commit_cells(encoder, layer, prepared);
         for (n, (cell, range, count)) in draws.iter().enumerate() {
             let Some(resident) = self.residents.get(&(layer, Role::Mask, *cell)) else { continue };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -519,18 +637,22 @@ impl Compositor {
     }
 }
 
-/// A zeroed texture for the external mask's cell `region`.
-fn external_cell(device: &wgpu::Device, ext: &External, region: Rect) -> Resident {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+/// A zeroed texture for an external mask's cell `region`.
+fn external_texture(device: &wgpu::Device, kind: TexKind, region: Rect) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("pc_external_mask"),
         size: wgpu::Extent3d { width: region.width().max(1), height: region.height().max(1), depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: ext.kind.format(),
+        format: kind.format(),
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
-    });
+    })
+}
+
+/// The resident page of the external mask's cell `region`, held in `texture`.
+fn external_cell(texture: wgpu::Texture, ext: &External, region: Rect) -> Resident {
     let view = texture.create_view(&Default::default());
     Resident {
         texture,

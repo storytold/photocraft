@@ -635,6 +635,8 @@ pub struct LiveStroke {
     overlay: Option<Overlay>,
     /// The coverage comes from a GPU ([`LiveStroke::begin_gpu`]): the stroke only generates dabs.
     gpu: bool,
+    /// [`finish_dabs`](LiveStroke::finish_dabs) has run: a GPU stroke can't commit before it.
+    gpu_finished: bool,
 }
 
 /// Where a live stroke that is shown as a masked layer keeps its mask.
@@ -905,12 +907,15 @@ impl LiveStroke {
             base,
             overlay: None,
             gpu: false,
+            gpu_finished: false,
         };
         if let Some(path) = overlay_at {
             live.enter_overlay(&path, paint, erase, fmt);
         }
         if gpu {
-            live.gpu_preview().map_err(|why| bad(cmd, format!("a GPU stroke is not possible: {why}")))?;
+            if let Some(why) = live.gpu_refusal() {
+                return Err(bad(cmd, format!("a GPU stroke is not possible: {why}")));
+            }
             live.gpu = true;
             return Ok(live);
         }
@@ -921,6 +926,10 @@ impl LiveStroke {
     /// The stroke as its commit would take it over (see [`LiveCommit`]).
     pub fn into_commit(mut self) -> Result<LiveCommit> {
         let (surface, bounds) = if self.gpu {
+            // A lone first dab is only made when the stroke ends: without it no tile is unfed.
+            if !self.gpu_finished {
+                return Err(EngineError::Other("the GPU stroke's last dabs were not made (finish_dabs)".into()));
+            }
             // The coverage came from the GPU: every touched tile must have been fed.
             let unfed = self.renderer.unfed_count();
             if unfed > 0 {
@@ -967,6 +976,7 @@ impl LiveStroke {
     /// read-back.
     pub fn finish_dabs(&mut self) -> Vec<photocraft_paint::TipGeometry> {
         let dabs = self.renderer.finish_dabs();
+        self.gpu_finished = true;
         self.geometry(&dabs)
     }
 
@@ -1101,36 +1111,47 @@ impl LiveStroke {
         self.overlay = Some(Overlay { mask_layer, invert: erase, grouped: true });
     }
 
-    /// The stroke's document for a GPU that stamps the dabs into the colour layer's mask itself
-    /// (the prototype of #17133), or why it cannot: the stroke must be an overlay without a group
-    /// (a plain Normal, fully opaque target without a mask), painting (not erasing) on an 8-bit
-    /// RGB document with no selection or transparency lock, with a brush
-    /// [`photocraft_paint::BrushContext::gpu_stampable`] accepts. The CPU still builds the coverage for the commit
-    /// ([`push`](Self::push), [`into_commit`](Self::into_commit)); this document is a snapshot
-    /// that does not change with it.
-    pub fn gpu_preview(&self) -> std::result::Result<GpuPreview, String> {
-        let Some(overlay) = &self.overlay else { return Err("the stroke is not an overlay".into()) };
+    /// Why a GPU can't draw this stroke's coverage (see [`gpu_preview`](Self::gpu_preview)).
+    fn gpu_refusal(&self) -> Option<String> {
+        let Some(overlay) = &self.overlay else { return Some("the stroke is not an overlay".into()) };
         if overlay.grouped {
-            return Err("the target is not a plain layer (the overlay needs a group)".into());
+            return Some("the target is not a plain layer (the overlay needs a group)".into());
         }
         if overlay.invert {
-            return Err("the eraser".into());
+            return Some("the eraser".into());
         }
         // The GPU stamps one pass: the mirrored passes of a symmetric stroke would be lost.
         if self.symmetry.is_some() || !self.mirrors.is_empty() {
-            return Err("symmetry".into());
+            return Some("symmetry".into());
         }
         if self.sel.is_some() {
-            return Err("a selection".into());
+            return Some("a selection".into());
         }
         if self.lock {
-            return Err("locked transparency".into());
+            return Some("locked transparency".into());
         }
         if self.pre.format().sample != photocraft_color::SampleType::U8 {
-            return Err("a document deeper than 8 bits".into());
+            return Some("a document deeper than 8 bits".into());
         }
+        photocraft_paint::BrushContext::gpu_stampable(&self.renderer.ctx.brush).err().map(|why| format!("the brush has {why}"))
+    }
+
+    /// The stroke's document for a GPU that stamps the dabs into the colour layer's mask itself
+    /// (the prototype of #17133), or why it cannot: the stroke must be an overlay without a group
+    /// (a plain Normal, fully opaque target without a mask), painting (not erasing) on an 8-bit
+    /// RGB document with no symmetry, selection or transparency lock, with a brush
+    /// [`photocraft_paint::BrushContext::gpu_stampable`] accepts. This document is a snapshot that
+    /// does not change as the stroke goes on. The commit's coverage comes from one of two places:
+    /// an overlay stroke builds it on the CPU ([`push`](Self::push)), while a
+    /// [`begin_gpu`](Self::begin_gpu) stroke's caller stamps the dabs, reads the tiles back,
+    /// [`feed_coverage`](Self::feed_coverage)s them and then calls
+    /// [`into_commit`](Self::into_commit).
+    pub fn gpu_preview(&self) -> std::result::Result<GpuPreview, String> {
+        if let Some(why) = self.gpu_refusal() {
+            return Err(why);
+        }
+        let Some(overlay) = &self.overlay else { return Err("the stroke is not an overlay".into()) };
         let brush = self.renderer.ctx.brush.clone();
-        photocraft_paint::BrushContext::gpu_stampable(&brush).map_err(|why| format!("the brush has {why}"))?;
         let mut doc = (*self.doc).clone();
         let layer = doc.layer_at_mut(&overlay.mask_layer).ok_or("the colour layer is gone")?;
         let id = layer.id;
@@ -1168,8 +1189,12 @@ impl LiveStroke {
     /// committing it now would: with smoothing, the brush lags behind the pointer and catches up
     /// when the stroke ends, so that catch-up tail is drawn too (and redrawn on every step), and
     /// nothing new appears on release.
-    /// Invalid coordinates reject the whole batch without changing the preview.
+    /// Invalid coordinates reject the whole batch without changing the preview. A GPU stroke
+    /// takes its points through [`push_dabs`](Self::push_dabs) and refuses them here.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
+        if self.gpu {
+            return Err(EngineError::Other("the stroke's coverage is the GPU's (push_dabs)".into()));
+        }
         check_coords(pts, &self.cmd)?;
         self.points.extend_from_slice(pts);
         let cmyk = self.cmyk.clone();
