@@ -39,6 +39,13 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool) -> Vec<LayerId>
         if !(1..=path.len()).all(|n| doc.layer_at(&path[..n]).is_some_and(|a| a.visible)) {
             continue;
         }
+        let ancestor_opacity = (1..path.len()).fold(1.0f32, |acc, n| {
+            let Some(a) = doc.layer_at(&path[..n]) else { return 0.0 };
+            acc * (a.opacity * a.fill_opacity).clamp(0.0, 1.0)
+        });
+        if ancestor_opacity <= 0.0 {
+            continue;
+        }
         // An artboard clips its layers to the board (#1531): pixels past its edge aren't shown,
         // so they can't be picked. The board itself is hit anywhere on it, below its layers
         // (the walk lists them first), as a Photoshop click on an empty spot selects the board.
@@ -70,7 +77,15 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool) -> Vec<LayerId>
         // As the compositor sees it: density applied, all ones when the mask is disabled.
         let mask = l.mask.as_ref().map_or(1.0, |m| m.value(x, y));
         let layer_opacity = (l.opacity * l.fill_opacity).clamp(0.0, 1.0);
-        if alpha * mask * layer_opacity > 0.0 {
+        let effective_opacity = layer_opacity * ancestor_opacity;
+        if alpha * mask * effective_opacity > 0.0 {
+            out.push(l.id);
+            continue;
+        }
+        // Fill opacity 0 hides the layer's own pixels, but with Blend Interior Effects as Group off
+        // (the default) interior effects still paint over the shape. A visible shape at zero fill is
+        // pickable when such effects are present.
+        if alpha * mask > 0.0 && l.opacity > 0.0 && l.fill_opacity <= 0.0 && !l.advanced.blend_interior && l.effects.items.iter().any(|e| e.enabled()) {
             out.push(l.id);
         }
     }
@@ -575,5 +590,51 @@ mod tests {
 
         s.execute("layer.layerStyle.blendingOptions", json!({"layer": red.0, "fillOpacity": 20})).unwrap();
         assert_eq!(pick(&mut s), red.0, "partially visible is still pickable");
+    }
+
+    /// A child inside a fully transparent group is invisible, so Auto-Select clicks through it as
+    /// the compositor does.
+    #[test]
+    fn zero_opacity_group_is_clicked_through() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        let bg = s.active().unwrap().doc.layers[0].id;
+        s.execute("layer.new.layer", json!({"name": "Red"})).unwrap();
+        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        let red = s.active().unwrap().active_layer.unwrap();
+        let g = s.execute("layer.new.groupFromLayers", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
+        let pick = |s: &mut Session| s.execute("layer.pickAt", json!({"x": 5, "y": 5, "select": false})).unwrap()["layer"].clone();
+
+        s.execute("layer.setProps", json!({"layer": g, "opacity": 0.0})).unwrap();
+        assert_eq!(pick(&mut s), bg.0, "group opacity 0 hides children");
+
+        s.execute("layer.setProps", json!({"layer": g, "opacity": 1.0})).unwrap();
+        s.execute("layer.layerStyle.blendingOptions", json!({"layer": g, "fillOpacity": 0})).unwrap();
+        assert_eq!(pick(&mut s), bg.0, "group fill opacity 0 hides children");
+
+        s.execute("layer.layerStyle.blendingOptions", json!({"layer": g, "fillOpacity": 100})).unwrap();
+        assert_eq!(pick(&mut s), red.0, "visible group child is pickable");
+    }
+
+    /// With Blend Interior Effects as Group off (default), interior effects such as a color overlay
+    /// remain visible at zero fill opacity, so Auto-Select should still pick the layer.
+    #[test]
+    fn zero_fill_opacity_color_overlay_is_pickable() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        let bg = s.active().unwrap().doc.layers[0].id;
+        s.execute("layer.new.layer", json!({"name": "Red"})).unwrap();
+        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        let red = s.active().unwrap().active_layer.unwrap();
+        let pick = |s: &mut Session| s.execute("layer.pickAt", json!({"x": 5, "y": 5, "select": false})).unwrap()["layer"].clone();
+
+        s.execute("layer.layerStyle.blendingOptions", json!({"layer": red.0, "fillOpacity": 0})).unwrap();
+        assert_eq!(pick(&mut s), bg.0, "zero fill with no effects is not pickable");
+
+        s.execute("layer.layerStyle.colorOverlay", json!({"layer": red.0, "color": "#00ff00", "opacity": 100})).unwrap();
+        assert_eq!(pick(&mut s), red.0, "visible color overlay remains pickable at zero fill");
+
+        s.execute("layer.setProps", json!({"layer": red.0, "opacity": 0.0})).unwrap();
+        assert_eq!(pick(&mut s), bg.0, "layer opacity 0 hides overlay too");
     }
 }
