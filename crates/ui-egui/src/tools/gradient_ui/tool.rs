@@ -18,8 +18,9 @@ use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::{FamilyTool, ToolScope};
 
-/// The shortest drag, in screen points, that draws a gradient: a click changes nothing.
-const MIN_DRAG: f32 = 2.0;
+/// How far, in screen points, the pointer must move from the press before the drag starts, as in the reference
+/// application (#17520): a press, a smaller move and a release change nothing.
+const MIN_DRAG: f32 = 4.0;
 
 /// The drag in progress, kept in `CanvasTools::gradient`. Points are document pixels.
 #[derive(Debug, Default)]
@@ -32,6 +33,8 @@ pub(crate) struct GradientDraw {
     pub(crate) redraw: Option<LayerId>,
     /// Whether the last sample snapped to 45°.
     pub(crate) shift: bool,
+    /// Whether the pointer has moved `MIN_DRAG` from the press: only then does the release draw.
+    pub(crate) started: bool,
 }
 
 impl GradientDraw {
@@ -115,20 +118,23 @@ impl CanvasTool for GradientTool<'_> {
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let (Some(from), Some(at)) = (self.state.from, doc_at(cx, pointer.pos)) else { return };
+        if !self.state.started {
+            let Some(space) = cx.space() else { return };
+            let press = space.view.to_screen(Point::new(f64::from(from[0]), f64::from(from[1])));
+            if press.distance(pointer.pos) < MIN_DRAG {
+                return;
+            }
+            self.state.started = true;
+        }
         self.state.shift = pointer.mods.shift;
         self.state.to = snapped(from, at, pointer.mods.shift);
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         self.drag(pointer, cx);
-        let space = cx.space();
-        let (from, to, redraw) = (self.state.from, self.state.to, self.state.redraw);
+        let (from, to, redraw, started) = (self.state.from, self.state.to, self.state.redraw, self.state.started);
         self.state.clear();
-        let (Some(from), Some(space)) = (from, space) else { return };
-        let screen = |p: [f32; 2]| space.view.to_screen(Point::new(f64::from(p[0]), f64::from(p[1])));
-        if screen(from).distance(screen(to)) < MIN_DRAG {
-            return;
-        }
+        let Some(from) = from.filter(|_| started) else { return };
         self.scope.with_app(|app| commit(app, from, to, redraw));
     }
 
@@ -169,3 +175,7 @@ impl CanvasTool for GradientTool<'_> {
         ToolPath::Command("the New Gradient Fill Layer command")
     }
 }
+
+#[cfg(test)]
+#[path = "drag_threshold_tests.rs"]
+mod drag_threshold_tests;
