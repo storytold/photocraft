@@ -315,8 +315,12 @@ pub(crate) fn keep_live_entries(st: &mut DocState) {
 /// path that is really gone from the redone document turns symmetry off.
 pub(crate) fn clear_symmetry_after_redo(st: &mut DocState) {
     let Some(current) = st.history.row_id(st.history.past_len()) else { return };
-    let deleted = st.undo_symmetry.iter().any(|(_, to, symmetry)| *to == current && symmetry.path_source().is_some_and(|name| path_missing(st, name)));
-    if deleted {
+    if !st.undo_symmetry.iter().any(|(_, to, _)| *to == current) {
+        return;
+    }
+    // Judge the symmetry that is in force, not the path each entry names: a group can also hold
+    // the delete of a temporary path it made itself, whose absence says nothing about this one.
+    if st.symmetry.as_ref().and_then(PaintingSymmetry::path_source).is_some_and(|name| path_missing(st, name)) {
         st.symmetry = None;
     }
 }

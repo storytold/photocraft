@@ -240,3 +240,36 @@ fn redoing_a_played_action_that_put_the_symmetry_path_back_keeps_the_symmetry() 
     assert!(has_path(&s, "Path 1"), "the redo puts the path back too");
     assert_eq!(symmetry(&s), original, "so the redo keeps the symmetry rather than clearing it");
 }
+
+/// A group can hold a delete of a path it made itself as well as one whose delete it undid: the
+/// redo brings the symmetry the action ended with back, and the temporary path's absence must not
+/// clear it.
+#[test]
+fn redoing_a_played_action_with_a_discarded_temporary_path_keeps_the_symmetry() {
+    let mut s = session();
+    add_path(&mut s, "Path 1");
+    s.execute("actions.record", json!({"name": "Temp then Cut and Repent"})).unwrap();
+    add_path(&mut s, "Marker");
+    add_path(&mut s, "Temp");
+    s.execute("paint.symmetryFromPath", json!({"name": "Temp"})).unwrap();
+    s.execute("path.delete", json!({"name": "Temp"})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    s.execute("path.delete", json!({"name": "Path 1"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    add_path(&mut s, "Path 1");
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    let original = symmetry(&s);
+
+    let played = s.execute("actions.play", json!({"action": "Temp then Cut and Repent"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(has_path(&s, "Path 1") && !has_path(&s, "Temp"));
+    assert_eq!(symmetry(&s), original, "the action leaves the symmetry on Path 1");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(has_path(&s, "Path 1"));
+    assert_eq!(symmetry(&s), original, "the temporary path's absence must not clear the live symmetry");
+}
