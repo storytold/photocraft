@@ -237,7 +237,9 @@ impl PhotocraftApp {
             .body(|ui, cx, app| {
                 let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
                 #[cfg(not(target_arch = "wasm32"))]
-                crate::wingman::pane(app, ui, panels_hidden);
+                let mut workspace = crate::wingman::pane(app, ui, panels_hidden);
+                #[cfg(not(target_arch = "wasm32"))]
+                let ui = workspace.as_mut().unwrap_or(ui);
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
                 canvas::document_area::each_pass(app, ui.ctx());
                 if home {

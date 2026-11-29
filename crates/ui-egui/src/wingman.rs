@@ -34,10 +34,10 @@ pub(super) fn close_if_unavailable(app: &mut PhotocraftApp, panels_hidden: bool)
     }
 }
 
-pub(super) fn pane(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bool) {
+pub(super) fn pane(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bool) -> Option<egui::Ui> {
     close_if_unavailable(app, panels_hidden);
     if !app.wingman_open {
-        return;
+        return None;
     }
     let max = (ui.available_width() * 0.65).max(1.0);
     let mut chat = std::mem::take(&mut app.wingman);
@@ -55,6 +55,11 @@ pub(super) fn pane(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             ui.memory_mut(|m| m.request_focus(id));
         }
     }
+    // The document and its drop target use max_rect, not the cursor advanced by Panel::show.
+    let bounds = ui.available_rect_before_wrap();
+    let mut workspace = ui.new_child(egui::UiBuilder::new().id_salt("wingman-workspace").max_rect(bounds));
+    workspace.shrink_clip_rect(bounds);
+    Some(workspace)
 }
 struct Action {
     tool: Tool,
