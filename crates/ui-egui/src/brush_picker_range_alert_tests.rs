@@ -23,6 +23,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
             }
             // The canvas shows the picker itself (`canvas_tool_menu::run`).
             egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
+            crate::dialogs::run(app, ui);
         },
         app,
     );
