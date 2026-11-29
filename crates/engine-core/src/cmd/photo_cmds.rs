@@ -627,27 +627,122 @@ fn apply_photometric(rois: &mut [RoiImage], fmt: PixelFormat, geometry: Option<B
         for y in 0..roi.h {
             for x in 0..roi.w {
                 let r2 = if vig && let Some((pl, sizes)) = geo {
-                    pl[i].inverse((roi.x0 + x as i32) as f64 + 0.5, (roi.y0 + y as i32) as f64 + 0.5).map_or(0.0, |(sx, sy)| {
-                        let (w, h) = (sizes[i].0 as f64, sizes[i].1 as f64);
-                        let (dx, dy) = (sx - w / 2.0, sy - h / 2.0);
-                        (dx * dx + dy * dy) / (w * w / 4.0 + h * h / 4.0)
-                    })
+                    source_r2(&pl[i], sizes[i], (roi.x0 + x as i32) as f64 + 0.5, (roi.y0 + y as i32) as f64 + 0.5)
                 } else {
                     0.0
                 };
                 let k = y * roi.w + x;
                 for c in 0..ch {
-                    let f = photo.factor(i, c, r2);
                     let v = &mut roi.px[k * ch + c];
-                    *v = if fmt.mode == ColorMode::Cmyk { 1.0 - (1.0 - *v) * f } else { *v * f };
-                    if fmt.sample != SampleType::F32 {
-                        *v = v.clamp(0.0, 1.0);
-                    }
+                    *v = scale_sample(*v, photo.factor(i, c, r2), fmt);
                 }
             }
         }
     }
     (photo.gains, photo.vignette)
+}
+
+/// The squared distance of panorama point (`u`, `v`) from the centre of the `size` source that `pl` placed there, over
+/// the squared half diagonal (the vignetting radius of [`panorama::Photometric`]); 0 where no source point maps there.
+fn source_r2(pl: &Placement, size: (usize, usize), u: f64, v: f64) -> f64 {
+    pl.inverse(u, v).map_or(0.0, |(sx, sy)| {
+        let (w, h) = (size.0 as f64, size.1 as f64);
+        let (dx, dy) = (sx - w / 2.0, sy - h / 2.0);
+        (dx * dx + dy * dy) / (w * w / 4.0 + h * h / 4.0)
+    })
+}
+
+/// A colour sample brightened by the factor `f` (CMYK scales the light, not the ink), within range unless float.
+fn scale_sample(v: f32, f: f32, fmt: PixelFormat) -> f32 {
+    let v = if fmt.mode == ColorMode::Cmyk { 1.0 - (1.0 - v) * f } else { v * f };
+    if fmt.sample == SampleType::F32 { v } else { v.clamp(0.0, 1.0) }
+}
+
+/// Vignette estimates read the layers box-averaged to at most this many pixels across: the falloff is smooth, and
+/// [`panorama::photometric`] samples about 40 000 points of the overlaps anyway.
+const VIGNETTE_SIDE: usize = 1024;
+
+/// The colour channels and coverage of `surf`'s content, box-averaged over `k × k` pixels on a grid aligned to the origin.
+fn roi_downsampled(surf: &Surface, k: usize) -> Result<RoiImage> {
+    let fmt = surf.format();
+    let (n, cc) = (fmt.channels(), fmt.mode.color_channels());
+    let b = surf.content_bounds();
+    if b.is_empty() {
+        return Ok(RoiImage { x0: 0, y0: 0, w: 0, h: 0, ch: cc, px: Vec::new(), alpha: Vec::new() });
+    }
+    let ki = k as i32;
+    let (gx0, gy0) = (b.x0.div_euclid(ki), b.y0.div_euclid(ki));
+    let (w, h) = (((b.x1 - gx0 * ki) as usize).div_ceil(k), ((b.y1 - gy0 * ki) as usize).div_ceil(k));
+    let overflow = || crate::allocation::error("Auto-Align", "vignette estimate size overflowed");
+    let cells = w.checked_mul(h).ok_or_else(overflow)?;
+    let samples = cells.checked_mul(cc).ok_or_else(overflow)?;
+    let mut px = crate::allocation::capacity(samples, "Auto-Align vignette estimate")?;
+    px.resize(samples, 0.0f32);
+    let mut alpha = crate::allocation::capacity(cells, "Auto-Align vignette estimate")?;
+    alpha.resize(cells, 0.0f32);
+    let mut row = vec![0.0f32; w * k * n];
+    for y in gy0 * ki..(gy0 + h as i32) * ki {
+        surf.read_region_into(Rect::new(gx0 * ki, y, (gx0 + w as i32) * ki, y + 1), &mut row);
+        let line = ((y - gy0 * ki) as usize / k) * w;
+        for (x, q) in row.chunks_exact(n).enumerate() {
+            let cell = line + x / k;
+            let a = if fmt.alpha { q[n - 1] } else { 1.0 };
+            alpha[cell] += a;
+            for c in 0..cc {
+                px[cell * cc + c] += q[c] * a;
+            }
+        }
+    }
+    let area = (k * k) as f32;
+    for (cell, a) in alpha.iter_mut().enumerate() {
+        for v in &mut px[cell * cc..(cell + 1) * cc] {
+            *v = if *a > 0.0 { *v / *a } else { 0.0 };
+        }
+        *a /= area;
+    }
+    Ok(RoiImage { x0: gx0, y0: gy0, w, h, ch: cc, px, alpha })
+}
+
+/// The vignetting falloff shared by `layers`, each warped into canvas coordinates by its placement from a `size` frame
+/// (Auto-Align's Vignette Removal, #14197): Photomerge's estimate from the layers' overlaps, read at most
+/// [`VIGNETTE_SIDE`] pixels across. Exposure gains are estimated beside it, so a brighter layer isn't taken for
+/// vignetting, and then dropped. `[0, 0]` when the overlaps show none: too few, or every scene point at about the same
+/// radius in each layer (a bracket whose layers nearly coincide).
+pub fn estimate_vignette(layers: &[(&Surface, &Placement)], size: (usize, usize)) -> Result<[f64; 2]> {
+    let area = layers.iter().fold(Rect::EMPTY, |a, (s, _)| a.union(&s.content_bounds()));
+    if area.is_empty() {
+        return Ok([0.0, 0.0]);
+    }
+    let k = (area.width().max(area.height()) as usize).div_ceil(VIGNETTE_SIDE).max(1);
+    let rois = layers.iter().map(|(s, _)| roi_downsampled(s, k)).collect::<Result<Vec<_>>>()?;
+    // The same source points, landing on the `k`× smaller grid: a cell's centre is the centre of its `k × k` pixels.
+    let shrink = Homography([1.0 / k as f64, 0.0, 0.0, 0.0, 1.0 / k as f64, 0.0, 0.0, 0.0, 1.0]);
+    let placements: Vec<Placement> = layers.iter().map(|(_, pl)| Placement { h: shrink.mul(&pl.h), ..(*pl).clone() }).collect();
+    let sizes = vec![size; layers.len()];
+    Ok(panorama::photometric(&rois, Some((&placements, &sizes)), true, true).vignette)
+}
+
+/// `surf`, warped into canvas coordinates by `pl` from a `size` frame, with the falloff `vignette`
+/// ([`estimate_vignette`]) divided out of its colour channels.
+pub fn remove_vignette(surf: &Surface, pl: &Placement, size: (usize, usize), vignette: [f64; 2]) -> Surface {
+    let fmt = surf.format();
+    let (n, cc) = (fmt.channels(), fmt.mode.color_channels());
+    let photo = panorama::Photometric { gains: vec![vec![1.0; cc]], vignette };
+    let b = surf.content_bounds();
+    let mut out = surf.clone();
+    let mut row = vec![0.0f32; b.width() as usize * n];
+    for y in b.y0..b.y1 {
+        let line = Rect::new(b.x0, y, b.x1, y + 1);
+        surf.read_region_into(line, &mut row);
+        for (x, q) in (b.x0..).zip(row.chunks_exact_mut(n)) {
+            let f = photo.factor(0, 0, source_r2(pl, size, x as f64 + 0.5, y as f64 + 0.5));
+            for v in &mut q[..cc] {
+                *v = scale_sample(*v, f, fmt);
+            }
+        }
+        out.write_region(line, &row);
+    }
+    out
 }
 
 /// Per-image seam weights (1 inside an image's seam region, else 0) over each ROI.
