@@ -69,16 +69,34 @@ fn commit_and_cancel_leave_the_same_layer_active() {
     }
 }
 
+/// The whole window over `app`, with the Layers and Properties panels.
+fn window(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
+    let ctx = app.ctx().clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).with_context(ctx).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        app
+    });
+    h.run_steps(8);
+    h
+}
+
+#[test]
+fn properties_shows_the_layer_active_before_the_click() {
+    for tool in MASKS {
+        let (app, _) = masking(tool);
+        let h = window(app);
+        assert!(h.query_all_by_label("MASK").next().is_none(), "{tool:?}: Properties is not headed by the working layer");
+        // The Layers panel names "Pix" in its row; the Properties header is the other node.
+        let pix: Vec<_> = h.query_all_by_label("Pix").map(|n| n.accesskit_node().role()).collect();
+        assert!(pix.iter().any(|r| *r != egui::accesskit::Role::TreeItem), "{tool:?}: Properties is headed by Pix: {pix:?}");
+    }
+}
+
 #[test]
 fn the_layers_panel_is_disabled_while_a_mask_is_edited() {
     for tool in MASKS {
         let (app, id) = masking(tool);
-        let ctx = app.ctx().clone();
-        let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).with_context(ctx).build_eframe(|cc| {
-            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-            app
-        });
-        h.run_steps(8);
+        let mut h = window(app);
         let row = |h: &Harness<'static, Box<PhotocraftApp>>, name: &str| {
             h.query_all_by_label(name).find(|n| n.accesskit_node().role() == egui::accesskit::Role::TreeItem).map(|n| n.accesskit_node().is_disabled())
         };
