@@ -94,9 +94,9 @@ pub(super) fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
 
 /// Scrolls the open paper list until the row `label` is shown: the list draws only the rows in view, so a row is not in
 /// the access tree until the wheel has brought it into view. The list can open scrolled to its chosen row, so the wheel
-/// goes down first and then up.
+/// goes down first and then up, past where it started.
 fn reveal(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
-    for step in 0..80 {
+    for step in 0..120 {
         if h.query_by_label(label).is_some() {
             return;
         }
