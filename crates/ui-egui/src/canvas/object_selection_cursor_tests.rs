@@ -99,3 +99,16 @@ fn precise_other_cursors_and_caps_lock_keep_the_plain_crosshair() {
     WindowHost::of(&h.ctx).set_caps_lock(Some(true));
     assert_eq!(cursor_with(&mut h, Modifiers::NONE), crosshair, "Caps Lock: the same crosshair");
 }
+
+/// The options bar's badge wins over Precise Other Cursors and Caps Lock, as before this change
+/// (not measured in the reference): the badged crosshair, not the plain one.
+#[test]
+fn a_bar_mode_keeps_its_badge_with_precise_cursors_and_caps_lock() {
+    let mut h = harness(Tool::ObjectSelection);
+    h.state_mut().ui.selection_mode = 2;
+    h.state_mut().run("prefs.set", json!({"path": "cursors.other", "value": "precise"})).unwrap();
+    assert_eq!(badge_of(&cursor_with(&mut h, Modifiers::NONE)), Some(CursorBadge::Subtract), "Precise");
+    h.state_mut().run("prefs.set", json!({"path": "cursors.other", "value": "standard"})).unwrap();
+    WindowHost::of(&h.ctx).set_caps_lock(Some(true));
+    assert_eq!(badge_of(&cursor_with(&mut h, Modifiers::NONE)), Some(CursorBadge::Subtract), "Caps Lock");
+}

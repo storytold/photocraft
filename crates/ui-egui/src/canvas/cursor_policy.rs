@@ -73,8 +73,9 @@ pub(crate) fn click_tool_cursor(tool: Tool, precise: bool) -> Option<Cursor> {
 /// Object Selection's pointer (#12865): a crosshair centred on the hotspot with a small dotted
 /// rectangle at its lower right, the same with ⇧, ⌥ or ⇧⌥ held (the keys still add, subtract and
 /// intersect, but draw no + / − / ×). The options bar's own mode (`bar_badge`, #12853) keeps the
-/// badged crosshair. Precise Other Cursors (or Caps Lock, `precise`) keep the plain crosshair, as
-/// before: the reference was not measured there.
+/// badged crosshair, with Precise Other Cursors or Caps Lock too, as before. Otherwise Precise
+/// Other Cursors (or Caps Lock, `precise`) keep the plain crosshair, as before: the reference was
+/// not measured in either case.
 pub(crate) fn object_selection_cursor(bar_badge: Option<CursorBadge>, precise: bool) -> Cursor {
     match bar_badge {
         Some(badge) => PaintedCursor::badged(craft::behavior::CursorIcon::Crosshair, badge).into(),
