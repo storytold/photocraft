@@ -23,8 +23,9 @@ use craft::draw::ui::{
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
 use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, Entry, Show};
+use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Divider;
+use craft::ui::form::Field;
 use craft::ui::primitives::Draw;
 use craft::ui::text::NumberField;
 use egui::{Pos2, Stroke, StrokeKind};
@@ -583,7 +584,21 @@ impl CanvasTool for FramePass<'_> {
         let (reach, scope, mods, clicks) = (view.doc_len(cx.reach()), self.scope, pointer.mods, pointer.clicks);
         let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
         match scope.with_app(|app| press_rule(app, at, clicks, reach, &style, mods)) {
-            Pressed::Draw => self.state.draw.press(pointer, cx),
+            Pressed::Draw => {
+                if self.scope.with_app(|app| app.session.is_enabled("layer.new.frame")) {
+                    self.state.draw.press(pointer, cx)
+                } else {
+                    // Bitmap and Indexed Color documents make no frame (#13886): no drag, preview or
+                    // alert. A background job keeps the message the press showed before.
+                    self.scope.with_app(|app| {
+                        if let Some(reason) = app.session.job_conflict_reason("layer.new.frame") {
+                            app.ui.status = reason;
+                            app.ui.status_error = true;
+                        }
+                    });
+                    ToolAction::Done
+                }
+            }
             Pressed::Done => ToolAction::Done,
             Pressed::Move(m) => {
                 self.state.moving = Some(m);
@@ -801,11 +816,11 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
     }
     // An icon entry's label is its tooltip and accessible name.
     let entries: Vec<Entry<String>> = [
-        ("square", "rectangle", tl!("Create a new rectangular frame")),
-        ("circle", "ellipse", tl!("Create a new elliptical frame")),
-        ("triangle", "triangle", tl!("Create a new triangular frame")),
-        ("pentagon", "polygon", tl!("Create a new polygonal frame")),
-        ("shapes", "custom", tl!("Create a new custom frame")),
+        ("square", "rectangle", tl!("Use the mouse to create a new rectangular Frame")),
+        ("circle", "ellipse", tl!("Use the mouse to create a new elliptical Frame")),
+        ("triangle", "triangle", tl!("Use the mouse to create a new triangular Frame")),
+        ("pentagon", "polygon", tl!("Use the mouse to create a new polygonal Frame")),
+        ("shapes", "custom", tl!("Use the mouse to create a new custom Frame")),
     ]
     .into_iter()
     .map(|(icon, shape, label)| Entry::new(shape.to_string(), label).icon(IconId::new(icon)))
@@ -819,7 +834,11 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
     }
     if app.ui.frame_tool.shape == "polygon" {
         let mut sides = Some(f64::from(app.ui.frame_tool.sides.clamp(3, 100)));
-        NumberField::new("Sides", Bind::bound(&mut sides)).range(3.0..=100.0).show(ui);
+        // The bar shows the "#" caption; "Sides" stays the field's accessible name.
+        let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text("#")));
+        Field::new("Sides").side(side).sizing(Sizing::Content).show(ui, |ui, _| {
+            NumberField::new("Sides", Bind::bound(&mut sides)).range(3.0..=100.0).show(ui);
+        });
         if let Some(n) = sides {
             app.ui.frame_tool.sides = (n.round() as u32).clamp(3, 100);
         }
@@ -843,6 +862,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 mod cursor_tests;
 #[cfg(test)]
 mod escape_commit_tests;
+#[cfg(test)]
+mod labels_tests;
 #[cfg(test)]
 mod move_history_tests;
 #[cfg(test)]

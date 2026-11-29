@@ -2,7 +2,7 @@ use craft::behavior::EditEvent;
 use craft::behavior::kurbo::Point;
 use craft::draw::ui::transform::{TransformEdit, TransformRequest};
 
-use super::begin::{fold_made, moves_kind, moving_layers, rect_to_quad_affine, take_back_made};
+use super::begin::{fold_made, moves_group, moves_kind, moving_layers, rect_to_quad_affine, take_back_made};
 use super::{
     Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, json,
     preset_for_command, swap_mode_texels,
@@ -81,7 +81,13 @@ pub fn commit(app: &mut PhotocraftApp) {
     let made = t.made;
     let r = if let Some(w) = &warp {
         // The warp's bounds are the frame it was built over (a stored smart warp's, or Warp Text's).
-        app.run("edit.transform.warp", json!({"layer": t.layer, "rect": w.bounds, "warp": w, "interpolation": interpolation}))
+        let mut p = json!({"layer": t.layer, "rect": w.bounds, "warp": w, "interpolation": interpolation});
+        // Free Transform's warp toggle on a pixel layer is a Free Transform step (#17579).
+        let pixels = app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer))).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
+        if t.free_transform_warp && pixels {
+            p["stepName"] = json!("Free Transform");
+        }
+        app.run("edit.transform.warp", p)
     } else {
         let mut p = json!({"rect": rect, "quad": quad, "interpolation": interpolation});
         if t.layers.is_empty() {
@@ -398,6 +404,20 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(false);
     }
     let t = app.ui.transform.as_ref()?;
+    // One box over several layers doesn't warp (#6501), nor one over a group (#16731), and not
+    // while its commit runs either.
+    if matches!(
+        id,
+        "edit.transform.warp"
+            | "layer.smartObjects.warp"
+            | "edit.transform.splitWarpCrosswise"
+            | "edit.transform.splitWarpHorizontally"
+            | "edit.transform.splitWarpVertically"
+            | "edit.transform.removeWarpSplit"
+    ) && (!t.layers.is_empty() || moves_group(app, t))
+    {
+        return Some(false);
+    }
     if committing(app).is_some() {
         return box_command(id).then_some(false);
     }
@@ -414,17 +434,6 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         SAVE_FOR_WEB | COPY_CSS => Some(false),
         // Rotate and Flip turn the box (not while warping, where the mesh is the box).
         _ if preset_for_command(id).is_some() => Some(t.session.warp().is_none()),
-        // One box over several layers doesn't warp (#6501).
-        "edit.transform.warp"
-        | "layer.smartObjects.warp"
-        | "edit.transform.splitWarpCrosswise"
-        | "edit.transform.splitWarpHorizontally"
-        | "edit.transform.splitWarpVertically"
-        | "edit.transform.removeWarpSplit"
-            if !t.layers.is_empty() =>
-        {
-            Some(false)
-        }
         // Editable type can't be distorted (#2630, as #2701 rules for the menus outside a box).
         "edit.transform.distort" | "edit.transform.perspective" if moves_type(app, t) => Some(false),
         _ => None,
@@ -490,3 +499,7 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
     }
     json!({"transform": app.ui.transform})
 }
+
+#[cfg(test)]
+#[path = "warp_history_name_tests.rs"]
+mod warp_history_name_tests;

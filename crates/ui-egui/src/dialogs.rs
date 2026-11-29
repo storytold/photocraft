@@ -13,6 +13,17 @@ use serde_json::Value;
 
 use crate::PhotocraftApp;
 
+/// The File Info dialog's title: the active document's name without its extension (#13824).
+pub(crate) fn file_info_title(app: &PhotocraftApp) -> String {
+    app.session.active().map_or_else(
+        || tl!("File Info").to_string(),
+        |st| match st.doc.name.rsplit_once('.') {
+            Some((stem, _)) if !stem.is_empty() => stem.to_owned(),
+            _ => st.doc.name.clone(),
+        },
+    )
+}
+
 /// What a family of the hosted dialogs does with each result, and who owns which dialog key.
 pub(crate) mod params {
     use std::path::{Path, PathBuf};
@@ -28,9 +39,9 @@ pub(crate) mod params {
     use serde_json::Value;
 
     use super::{
-        PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, count_group_name_ui, duplicate_layer_ui,
-        equalize_ui, file_forms, fill_ui, filter_dialog, history_options_ui, image_processor_ui, merge_channels_ui, new_group_ui, new_layer_ui,
-        paragraph_text_size, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
+        PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, contact_sheet_ui, count_group_name_ui,
+        duplicate_layer_ui, equalize_ui, file_forms, fill_ui, filter_dialog, history_options_ui, image_processor_ui, merge_channels_ui, new_group_ui,
+        new_layer_ui, paragraph_text_size, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
     };
     use crate::canvas::document_display::CanvasHost;
 
@@ -64,6 +75,23 @@ pub(crate) mod params {
         }
     }
 
+    /// The File Info dialog's document, captured when it opened (#13824).
+    fn file_info_document(captured: &Value) -> Option<DocId> {
+        captured.get("document").and_then(Value::as_u64).map(DocId)
+    }
+
+    /// File Info's OK: run it on the document it opened on, even when another tab is active (#13824).
+    fn run_file_info(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
+        let doc = file_info_document(&captured(app, "file.fileInfo"));
+        let outcome = match doc {
+            Some(doc) => app.with_document(doc, |app| filter_dialog::run_command(app, ctx, "file.fileInfo", result)),
+            None => filter_dialog::run_command(app, ctx, "file.fileInfo", result),
+        };
+        if let Err(error) = outcome {
+            crate::notices::error(app, error);
+        }
+    }
+
     /// Every family of parameter dialogs, first match wins; the generic filter family owns what is left.
     pub(crate) const PARAM_FAMILIES: &[ParamFamily] = &[
         ParamFamily { check: Some(fill_ui::check), ..ParamFamily::new(fill_ui::owns, fill_ui::run) },
@@ -91,6 +119,12 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == "image.mode.colorTable", filter_dialog::run)
         },
+        ParamFamily {
+            check: Some(contact_sheet_ui::check),
+            footer: Some(contact_sheet_ui::footer),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == contact_sheet_ui::COMMAND, contact_sheet_ui::run)
+        },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(file_forms::owns, filter_dialog::run) },
         ParamFamily { listing: Some(stack_dialog::listing), ..ParamFamily::new(stack_dialog::owns, stack_dialog::run) },
         ParamFamily {
@@ -109,6 +143,7 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == "file.automate.batch", filter_dialog::run)
         },
+        ParamFamily { document: Some(file_info_document), ..ParamFamily::new(|key| key == "file.fileInfo", run_file_info) },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
         crate::prefs_ui::PRESETS_FAMILY,
         crate::swatches_ui::SWATCH_NAME_FAMILY,
@@ -411,6 +446,7 @@ pub(crate) type PromptRow = fn(&mut PhotocraftApp, &egui::Context, &mut PromptAn
 pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::tools::tool_reset::answer,
     crate::analysis::note_alerts::answer,
+    crate::analysis::no_data_points_answer,
     delete_layer_prompt::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
@@ -420,6 +456,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     preset_group_prompt::answer,
     open_prompt::answer_prompt,
     alerts::answer,
+    contact_sheet_ui::answer,
     crate::jobs_ui::answer,
     crate::gpu_status::answer,
     crate::actions::library::answer,
@@ -446,9 +483,11 @@ pub(crate) fn prompts_take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The families that take their own results (one `take(app, ctx)` each), in order.
 pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     alerts::take,
+    crate::file_open::take_open_alerts,
     discard_ui::take,
     open_prompt::take,
     credits::take,
+    crate::file_info_ui::take,
     adjust_dialog::take,
     layer_style::take,
     color_picker_ui::take,
@@ -600,6 +639,9 @@ pub(crate) fn cancel_for_closed(app: &mut PhotocraftApp, ctx: &egui::Context, cl
 /// Slice options and Divide, the adjustment editor for `image.adjustments.*`, the schema dialog for filters, otherwise a
 /// bare command form. The error is an opener's refusal text.
 pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) -> Result<DialogId, String> {
+    if command == crate::file_info_ui::COMMAND {
+        return crate::file_info_ui::open(app);
+    }
     if command == "view.newGuideLayout" {
         return guide_layout_ui::open(app).ok_or_else(|| "no document".to_string());
     }
@@ -631,7 +673,12 @@ pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) 
 }
 
 /// Preference entries the engine reads itself, by key: the engine has no settings store, so they cannot move.
-const ENGINE_READ: &[&str] = &["ui.layersPanelOptions", "file.print", "file.export.saveForWebLegacy"];
+/// Contact Sheet II keeps its folder and font there (#13695).
+const ENGINE_READ: &[&str] = &["ui.layersPanelOptions", "file.print", "file.export.saveForWebLegacy", contact_sheet_ui::COMMAND];
+
+/// Preference entries the engine reads that a workspace also remembers in the framework's store: they stay, and are
+/// copied there only while it holds none. An empty recorded Content-Aware Fill step plays with the engine's copy (#14254).
+const ENGINE_READ_SHARED: &[&str] = &[photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS];
 
 /// The "Don't show again" entries (`{"skip": true}`), by key, as their prompt modules read them. Told apart by key, not
 /// by the shape of the value.
@@ -686,7 +733,9 @@ fn convert_blend_mode(key: &str, value: &mut Value) {
 
 /// Moves the dialogs' last-used values out of `Preferences.dialogs` into the remembered section of `host`, once, before
 /// the first frame. Entries the engine reads and the don't-show-again entries stay; a second run finds nothing to move
-/// because every moved entry left `Preferences.dialogs`. An entry that has no table form stays too.
+/// because every moved entry left `Preferences.dialogs`. An entry that has no table form stays too, and a shared entry
+/// ([`ENGINE_READ_SHARED`]) never replaces what the framework already remembers; a profile without one gets it from
+/// what the framework remembers ([`carry_forward_shared`]).
 pub(crate) fn move_memories(prefs: &mut Preferences, host: &Host) {
     let keys: Vec<String> = prefs.dialogs.keys().cloned().collect();
     for key in keys {
@@ -694,9 +743,37 @@ pub(crate) fn move_memories(prefs: &mut Preferences, host: &Host) {
         let Some(old) = prefs.dialogs.get(&key) else { continue };
         let mut value = without_nulls(old.clone());
         convert_blend_mode(&key, &mut value);
+        if key == photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS {
+            crate::caf_ui::recorded_to_workspace(&mut value);
+        }
         let Ok(table) = toml::Table::try_from(&value) else { continue };
-        Remembered::<toml::Table>::new(scope).store(host, &table);
+        let remembered = Remembered::<toml::Table>::new(scope);
+        if ENGINE_READ_SHARED.contains(&key.as_str()) {
+            // An empty entry holds no settings yet (see `carry_forward_shared`).
+            if !table.is_empty() && remembered.recall(host).is_none() {
+                remembered.store(host, &table);
+            }
+            continue;
+        }
+        remembered.store(host, &table);
         prefs.dialogs.remove(&key);
+    }
+    carry_forward_shared(prefs, host);
+}
+
+/// Gives a profile without the engine's copy of a shared entry one, once (#14254). An earlier version moved the
+/// Content-Aware Fill settings into the workspace's own memory and kept no copy, so that memory is carried forward:
+/// it is all such a profile has, although it also holds settings the workspace closed with and never filled. With no
+/// memory the copy starts empty. From then on only a fill that ran sets the copy, so settings closed without a fill
+/// are never carried forward.
+fn carry_forward_shared(prefs: &mut Preferences, host: &Host) {
+    for key in ENGINE_READ_SHARED {
+        if prefs.dialogs.contains_key(*key) {
+            continue;
+        }
+        let Some(scope) = memory_destination(key) else { continue };
+        let memory = Remembered::<toml::Table>::new(scope).recall(host).and_then(|table| serde_json::to_value(table).ok());
+        prefs.dialogs.insert((*key).into(), memory.map_or_else(|| serde_json::json!({}), crate::caf_ui::recorded_from_workspace));
     }
 }
 
@@ -709,6 +786,9 @@ mod arbitrary_ruler_prefill_tests;
 pub mod assign_profile_layers_alert;
 #[cfg(test)]
 mod assign_profile_layers_alert_tests;
+#[cfg(test)]
+mod auto_align_dialog_tests;
+pub(crate) mod auto_align_ui;
 pub(crate) mod bitmap_dialog;
 pub mod blend_options;
 pub mod blur_pins;
@@ -730,8 +810,11 @@ mod color_lookup_smart_edit_tests;
 pub(crate) mod color_picker_preview;
 pub mod color_picker_ui;
 pub mod color_range_ui;
+#[cfg(test)]
+mod color_settings_policy_greying_tests;
 pub mod color_table_ui;
 pub(crate) mod conditional_mode_change_dialog;
+pub(crate) mod contact_sheet_ui;
 pub mod count_group_name_ui;
 pub mod credits;
 pub mod dds_options_ui;
@@ -739,6 +822,8 @@ pub mod delete_layer_prompt;
 pub mod discard_ui;
 pub mod disk_change_prompt;
 pub mod distort_ui;
+#[cfg(test)]
+mod duplicate_layer_other_document_name_tests;
 pub mod duplicate_layer_ui;
 pub mod equalize_ui;
 pub mod export_dialog;
