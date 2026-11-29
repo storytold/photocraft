@@ -172,7 +172,10 @@ fn the_vertical_glyph_draws_the_type_and_a_downward_arrow() {
     // The arrow: a shaft down the left, ending in a chevron whose middle point is the tip.
     let head = paths.iter().find(|p| p.len() == 3 && p[1].1 > p[0].1 && p[1].1 > p[2].1).expect("the glyph draws a downward chevron as the arrow's head");
     let apex = head[1];
-    let shaft = paths.iter().find(|p| p.len() == 2 && p[0].0 == p[1].0 && (p[1].1 - apex.1).abs() < 0.01).expect("the arrow's shaft ends at its head's tip");
+    let shaft = paths
+        .iter()
+        .find(|p| p.len() == 2 && p[0].0 == p[1].0 && (p[1].0 - apex.0).abs() < 0.01 && (p[1].1 - apex.1).abs() < 0.01)
+        .expect("the arrow's shaft ends at its head's tip");
     assert!(shaft[0].1 < apex.1, "the shaft runs down to the tip, so the arrow points down");
     assert!(head.iter().all(|&(x, _)| x < 12.0), "the head stays in the left half, clear of the T");
     assert!(apex.1 > bar.iter().map(|p| p.1).fold(f32::MIN, f32::max), "the arrow points below the crossbar");
