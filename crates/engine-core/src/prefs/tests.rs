@@ -59,17 +59,17 @@ fn intermediate_ui_scale_presets_survive_restart() {
 /// and an older preferences file without the key keeps the Photoshop sideways pan.
 #[test]
 fn ctrl_wheel_zoom_defaults_off_persists_and_resets() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     assert!(!s.prefs().general.ctrl_wheel_zooms, "Ctrl + wheel still pans until the user opts in");
     assert_eq!(s.execute("prefs.get", json!({"path": "general.ctrlWheelZooms"})).unwrap(), json!(false));
 
     s.execute("prefs.set", json!({"path": "general.ctrlWheelZooms", "value": true})).unwrap();
     assert!(s.prefs().general.ctrl_wheel_zooms);
-    let mut restored = Session::new();
+    let mut restored = crate::session();
     restored.load_prefs_json(&s.prefs_to_json()).unwrap();
     assert!(restored.prefs().general.ctrl_wheel_zooms, "the choice must survive restart");
 
-    let mut legacy = Session::new();
+    let mut legacy = crate::session();
     legacy.load_prefs_json(r#"{"general": {"zoomWithScrollWheel": false}}"#).unwrap();
     assert!(!legacy.prefs().general.ctrl_wheel_zooms, "a file from before the preference keeps the sideways pan");
 
