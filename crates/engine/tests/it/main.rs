@@ -94,6 +94,7 @@ mod layer_delete_last;
 mod layer_mask_depth;
 mod layer_props_several;
 mod layer_range_panel_order;
+mod layer_row_history_names;
 mod layers_thumbnail_history_names;
 mod live_dab_matches_replay;
 mod live_line_transform;

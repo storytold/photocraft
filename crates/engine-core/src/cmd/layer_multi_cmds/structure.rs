@@ -73,7 +73,7 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad("layer.renameLayer", "missing `name`"))?.to_string();
     let id = crate::commands::layer_param(s, p)?;
-    s.edit("Rename Layer", |doc, _| {
+    s.edit("Name Change", |doc, _| {
         doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.name.clone_from(&name);
         Ok(())
     })?;
