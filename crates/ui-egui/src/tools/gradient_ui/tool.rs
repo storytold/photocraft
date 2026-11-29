@@ -18,8 +18,9 @@ use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::{FamilyTool, ToolScope};
 
-/// How far, in screen points, the pointer must move from the press before the drag starts, as in the reference
-/// application (#17520): a press, a smaller move and a release change nothing.
+/// How far, in screen pixels, the pointer must move from the press before the drag starts, as in the reference
+/// application (#17520): a press, a smaller move and a release change nothing. At 100 % zoom that is 4 document
+/// pixels on any display.
 const MIN_DRAG: f32 = 4.0;
 
 /// The drag in progress, kept in `CanvasTools::gradient`. Points are document pixels.
@@ -33,7 +34,7 @@ pub(crate) struct GradientDraw {
     pub(crate) redraw: Option<LayerId>,
     /// Whether the last sample snapped to 45°.
     pub(crate) shift: bool,
-    /// Whether the pointer has moved `MIN_DRAG` from the press: only then does the release draw.
+    /// Whether the pointer has moved `MIN_DRAG` screen pixels from the press: only then does the release draw.
     pub(crate) started: bool,
 }
 
@@ -121,7 +122,10 @@ impl CanvasTool for GradientTool<'_> {
         if !self.state.started {
             let Some(space) = cx.space() else { return };
             let press = space.view.to_screen(Point::new(f64::from(from[0]), f64::from(from[1])));
-            if press.distance(pointer.pos) < MIN_DRAG {
+            // Screen points to pixels: the view's 100 % is one document pixel per screen pixel.
+            let ppp = self.scope.with_app(|app| app.ctx().pixels_per_point());
+            let ppp = if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 };
+            if press.distance(pointer.pos) * ppp < MIN_DRAG {
                 return;
             }
             self.state.started = true;

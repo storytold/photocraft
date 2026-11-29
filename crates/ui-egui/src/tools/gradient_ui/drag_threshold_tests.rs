@@ -1,6 +1,6 @@
-//! #17520: a Gradient tool drag starts only once the pointer has moved at least 4 screen points
-//! from the press. A press, a move of 3 points and a release change nothing (no layer, no History
-//! state), in both the live and the Classic gradient mode; 4 points or more draw as before.
+//! #17520: a Gradient tool drag starts only once the pointer has moved at least 4 screen pixels
+//! from the press. A press, a move of 3 pixels and a release change nothing (no layer, no History
+//! state), in both the live and the Classic gradient mode; 4 pixels or more draw as before.
 
 use serde_json::json;
 
@@ -47,7 +47,7 @@ fn state(app: &PhotocraftApp) -> (usize, usize, photocraft_geom::Rect) {
 }
 
 #[test]
-fn a_drag_under_4_points_changes_nothing() {
+fn a_drag_under_4_pixels_changes_nothing() {
     for classic in [false, true] {
         for moves in [&[101.0][..], &[103.0], &[101.0, 103.0]] {
             let mut app = app(classic, 1.0);
@@ -59,7 +59,7 @@ fn a_drag_under_4_points_changes_nothing() {
 }
 
 #[test]
-fn a_drag_of_4_points_or_more_draws() {
+fn a_drag_of_4_pixels_or_more_draws() {
     for classic in [false, true] {
         for moves in [&[104.0][..], &[105.0], &[110.0], &[103.0, 106.0]] {
             let mut app = app(classic, 1.0);
@@ -85,15 +85,29 @@ fn a_drag_that_started_draws_even_when_it_comes_back() {
 }
 
 #[test]
-fn the_threshold_is_in_screen_points_at_other_zooms() {
-    // At 200 % two document pixels are 4 points: the drag starts.
+fn the_threshold_is_in_screen_pixels_at_other_zooms() {
+    // At 200 % two document pixels are 4 screen pixels: the drag starts.
     let mut app = app(false, 2.0);
     let before = state(&app);
     drag(&mut app, &[102.0]);
-    assert_eq!(state(&app).0, before.0 + 1, "200 %: 2 px = 4 points draws");
-    // At 50 % six document pixels are 3 points: nothing happens.
+    assert_eq!(state(&app).0, before.0 + 1, "200 %: 2 px = 4 screen pixels draws");
+    // At 50 % six document pixels are 3 screen pixels: nothing happens.
     let mut app = self::app(false, 0.5);
     let before = state(&app);
     drag(&mut app, &[106.0]);
-    assert_eq!(state(&app), before, "50 %: 6 px = 3 points changes nothing");
+    assert_eq!(state(&app), before, "50 %: 6 px = 3 screen pixels changes nothing");
+}
+
+#[test]
+fn on_a_2x_display_100_percent_still_takes_4_document_pixels() {
+    // 100 % shows one document pixel per screen pixel, half a point at 2 pixels per point: the threshold is 4 screen
+    // pixels, as the reference application measures it at 100 %.
+    for (moves, draws) in [(&[103.0][..], false), (&[104.0], true)] {
+        let mut app = app(false, 1.0);
+        app.ctx().set_pixels_per_point(2.0);
+        crate::canvas::testing::frame(&mut app);
+        let before = state(&app);
+        drag(&mut app, moves);
+        assert_eq!(state(&app).0 == before.0 + 1, draws, "moves {moves:?} at 2 pixels per point");
+    }
 }
