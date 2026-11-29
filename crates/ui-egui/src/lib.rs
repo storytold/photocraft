@@ -886,6 +886,8 @@ mod live_retouch_tests;
 #[cfg(test)]
 mod lock_layers_shortcut_tests;
 #[cfg(test)]
+mod pencil_field_range_alerts_tests;
+#[cfg(test)]
 mod pencil_tests;
 #[cfg(test)]
 mod smart_objects_menu_tests;

@@ -173,9 +173,8 @@ pub(crate) fn mixer_load_image(load: &[[f32; 4]]) -> egui::ColorImage {
 /// Writes the bar's `after` values onto `brush` and the tool options. Only what differs from
 /// `before` is written, so a Mode list that shows Clear because `~` is held does not store it.
 fn apply_values(app: &mut PhotocraftApp, tool: Tool, brush: &mut BrushSettings, before: &PaintValues<PaintMode>, after: &PaintValues<PaintMode>) {
-    // The brush keeps at least 1 % opacity and flow (0 % paints nothing, #11812).
-    // PLAN: PaintBar's Opacity and Flow fields range over 0..=100, so a typed 0 on the Eraser reports no
-    // `out_of_range` and shows no alert (the old bar's range started at 1); pn.C18's owner decides the range.
+    // The brush keeps at least 1 % opacity and flow (0 % paints nothing, #11812). PaintBar's Opacity and
+    // Flow fields hold 1..=100 too, so a typed 0 is reported out of range (the alert) and arrives here as 1 %.
     const MIN_FRACTION: f32 = 0.01;
     // The bar shows the fractions rounded (`fraction`), so an untouched one is left as the brush
     // holds it rather than written back rounded.
@@ -315,9 +314,9 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
                 let result = app.run("brush.mixer.clean", json!({}));
                 report(app, result);
             }
-            // Only the Eraser alerts; the Brush and Pencil clamp silently (#11938).
+            // The Eraser and the Pencil alert (#11965); the Brush clamps silently (#11938).
             PaintEvent::OutOfRange(range) => {
-                if tool == Tool::Eraser {
+                if matches!(tool, Tool::Eraser | Tool::Pencil) {
                     open_range_alert(app, ui, &range);
                 }
             }
