@@ -32,8 +32,26 @@ fn glyph(name: &str) -> &'static str {
     std::str::from_utf8(bytes).expect("the icon asset is UTF-8")
 }
 
-/// A subpath on the glyph's 24 px grid: the points its drawing commands visit.
-type Subpath = Vec<(f32, f32)>;
+/// A point on the glyph's 24 px grid.
+type Point = (f32, f32);
+
+/// A subpath on the glyph's 24 px grid: the vertices its pen moves between, whether a segment
+/// between them is curved, and the points a curve or arc bends through. Those bend points bound the
+/// drawing without being drawn through, so keeping them apart lets a shape test ask for straight
+/// edges while a containment test still sees the whole stroke.
+#[derive(Debug, Default, PartialEq)]
+struct Subpath {
+    vertices: Vec<Point>,
+    bends: Vec<Point>,
+    curved: bool,
+}
+
+impl Subpath {
+    /// Every point the subpath's stroke can reach: the vertices and what its segments bend through.
+    fn ink(&self) -> impl Iterator<Item = &Point> {
+        self.vertices.iter().chain(&self.bends)
+    }
+}
 
 /// The geometry of an SVG's paths, as points on its grid — the drawing the framework rasterises, not
 /// a rasterised image (the rasteriser is crate-private in craft-libs).
@@ -50,10 +68,11 @@ fn subpaths(svg: &str) -> Vec<Subpath> {
     out
 }
 
-/// Walks one path's commands, recording the points each one draws to or bends around, so a curve or
-/// an arc that bulges away from its endpoints is still measured; a new `M` starts a subpath.
+/// Walks one path's commands, recording the vertices the pen moves between and, separately, the
+/// points a curve or an arc bends through, so a bulge away from the endpoints is still measured; a
+/// new `M` starts a subpath.
 fn parse(d: &str, out: &mut Vec<Subpath>) {
-    let mut points = Subpath::new();
+    let mut path = Subpath::default();
     let (mut x, mut y) = (0.0f32, 0.0f32);
     // The last control points, whose reflection `S` and `T` draw through.
     let (mut cubic, mut quad) = (None::<(f32, f32)>, None::<(f32, f32)>);
@@ -71,8 +90,8 @@ fn parse(d: &str, out: &mut Vec<Subpath>) {
         };
         if group == 0 {
             (cubic, quad) = (None, None);
-            if points.len() > 1 {
-                out.push(std::mem::take(&mut points));
+            if path.vertices.len() > 1 {
+                out.push(std::mem::take(&mut path));
             }
             continue;
         }
@@ -84,48 +103,51 @@ fn parse(d: &str, out: &mut Vec<Subpath>) {
             match upper {
                 'M' => {
                     let (px, py) = (at(values[0], x), at(values[1], y));
-                    if index == 0 && points.len() > 1 {
-                        out.push(std::mem::take(&mut points));
+                    if index == 0 && path.vertices.len() > 1 {
+                        out.push(std::mem::take(&mut path));
                     }
                     (x, y) = (px, py);
-                    points.push((x, y));
+                    path.vertices.push((x, y));
                     (cubic, quad) = (None, None);
                 }
                 'H' => {
                     x = at(values[0], x);
-                    points.push((x, y));
+                    path.vertices.push((x, y));
                     (cubic, quad) = (None, None);
                 }
                 'V' => {
                     y = at(values[0], y);
-                    points.push((x, y));
+                    path.vertices.push((x, y));
                     (cubic, quad) = (None, None);
                 }
                 _ => {
                     let (px, py) = (at(values[group - 2], x), at(values[group - 1], y));
-                    let mut drawn = Subpath::new();
                     match upper {
                         'C' => {
-                            drawn.push((at(values[0], x), at(values[1], y)));
-                            drawn.push((at(values[2], x), at(values[3], y)));
-                            (cubic, quad) = (drawn.last().copied(), None);
+                            path.bends.push((at(values[0], x), at(values[1], y)));
+                            path.bends.push((at(values[2], x), at(values[3], y)));
+                            (cubic, quad) = (path.bends.last().copied(), None);
+                            path.curved = true;
                         }
                         'S' => {
                             if let Some((cx, cy)) = cubic {
-                                drawn.push((2.0 * x - cx, 2.0 * y - cy));
+                                path.bends.push((2.0 * x - cx, 2.0 * y - cy));
                             }
-                            drawn.push((at(values[0], x), at(values[1], y)));
-                            (cubic, quad) = (drawn.last().copied(), None);
+                            path.bends.push((at(values[0], x), at(values[1], y)));
+                            (cubic, quad) = (path.bends.last().copied(), None);
+                            path.curved = true;
                         }
                         'Q' => {
                             let control = (at(values[0], x), at(values[1], y));
-                            drawn.push(control);
+                            path.bends.push(control);
                             (cubic, quad) = (None, Some(control));
+                            path.curved = true;
                         }
                         'T' => {
                             let control = quad.map(|(cx, cy)| (2.0 * x - cx, 2.0 * y - cy));
-                            drawn.extend(control);
+                            path.bends.extend(control);
                             (cubic, quad) = (None, control);
+                            path.curved = control.is_some();
                         }
                         'A' => {
                             // A curve stays inside the hull of its control points; an arc inside its
@@ -133,22 +155,22 @@ fn parse(d: &str, out: &mut Vec<Subpath>) {
                             if let Some((left, top, right, bottom)) =
                                 arc_bounds((x, y), (px, py), values[0], values[1], values[2], values[3] != 0.0, values[4] != 0.0)
                             {
-                                drawn.push((left, top));
-                                drawn.push((right, bottom));
+                                path.bends.push((left, top));
+                                path.bends.push((right, bottom));
+                                path.curved = true;
                             }
                             (cubic, quad) = (None, None);
                         }
                         _ => (cubic, quad) = (None, None),
                     }
                     (x, y) = (px, py);
-                    drawn.push((x, y));
-                    points.extend(drawn);
+                    path.vertices.push((x, y));
                 }
             }
         }
     }
-    if points.len() > 1 {
-        out.push(points);
+    if path.vertices.len() > 1 {
+        out.push(path);
     }
 }
 
@@ -218,7 +240,7 @@ fn numbers(args: &str) -> Vec<f32> {
 fn ink_bounds(paths: &[Subpath]) -> (f32, f32, f32, f32) {
     paths
         .iter()
-        .flatten()
+        .flat_map(Subpath::ink)
         .fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(left, top, right, bottom), &(x, y)| (left.min(x), top.min(y), right.max(x), bottom.max(y)))
 }
 
@@ -231,22 +253,32 @@ fn the_vertical_glyph_draws_the_type_and_a_downward_arrow() {
     assert_eq!(paths.len(), 5, "the T's bar, stem and foot, plus the arrow's shaft and head");
 
     // The T: a crossbar across the top, a stem down from it and a foot at the baseline.
-    let bar = paths.iter().find(|p| p.iter().all(|&(_, y)| y < 7.0) && p.iter().any(|&(x, _)| x > 20.0)).expect("the glyph draws the T's crossbar");
-    let stem = paths.iter().find(|p| p.len() == 2 && p[0].0 == p[1].0 && (p[1].1 - p[0].1).abs() > 10.0).expect("the glyph draws the T's stem");
-    let foot = paths.iter().find(|p| p.len() == 2 && p[0].1 == p[1].1 && p[0].1 > 19.0).expect("the glyph draws the T's foot");
-    assert!(stem[0].0 > 12.0, "the T is narrowed and moved right to leave room for the arrow");
-    assert!(foot.iter().all(|&(x, _)| x > 12.0), "the foot sits under the stem, clear of the arrow");
+    let bar = paths.iter().find(|p| p.ink().all(|&(_, y)| y < 7.0) && p.ink().any(|&(x, _)| x > 20.0)).expect("the glyph draws the T's crossbar");
+    let stem = paths
+        .iter()
+        .find(|p| p.vertices.len() == 2 && p.vertices[0].0 == p.vertices[1].0 && (p.vertices[1].1 - p.vertices[0].1).abs() > 10.0)
+        .expect("the glyph draws the T's stem");
+    let foot =
+        paths.iter().find(|p| p.vertices.len() == 2 && p.vertices[0].1 == p.vertices[1].1 && p.vertices[0].1 > 19.0).expect("the glyph draws the T's foot");
+    assert!(stem.vertices[0].0 > 12.0, "the T is narrowed and moved right to leave room for the arrow");
+    assert!(foot.vertices.iter().all(|&(x, _)| x > 12.0), "the foot sits under the stem, clear of the arrow");
 
-    // The arrow: a shaft down the left, ending in a chevron whose middle point is the tip.
-    let head = paths.iter().find(|p| p.len() == 3 && p[1].1 > p[0].1 && p[1].1 > p[2].1).expect("the glyph draws a downward chevron as the arrow's head");
-    let apex = head[1];
+    // The arrow: a shaft down the left, ending in a chevron of two straight edges whose middle
+    // vertex is the tip.
+    let head = paths
+        .iter()
+        .find(|p| !p.curved && p.vertices.len() == 3 && p.vertices[1].1 > p.vertices[0].1 && p.vertices[1].1 > p.vertices[2].1)
+        .expect("the glyph draws a downward chevron as the arrow's head");
+    let apex = head.vertices[1];
     let shaft = paths
         .iter()
-        .find(|p| p.len() == 2 && p[0].0 == p[1].0 && (p[1].0 - apex.0).abs() < 0.01 && (p[1].1 - apex.1).abs() < 0.01)
+        .find(|p| {
+            p.vertices.len() == 2 && p.vertices[0].0 == p.vertices[1].0 && (p.vertices[1].0 - apex.0).abs() < 0.01 && (p.vertices[1].1 - apex.1).abs() < 0.01
+        })
         .expect("the arrow's shaft ends at its head's tip");
-    assert!(shaft[0].1 < apex.1, "the shaft runs down to the tip, so the arrow points down");
-    assert!(head.iter().all(|&(x, _)| x < 12.0), "the head stays in the left half, clear of the T");
-    assert!(apex.1 > bar.iter().map(|p| p.1).fold(f32::MIN, f32::max), "the arrow points below the crossbar");
+    assert!(shaft.vertices[0].1 < apex.1, "the shaft runs down to the tip, so the arrow points down");
+    assert!(head.vertices.iter().all(|&(x, _)| x < 12.0), "the head stays in the left half, clear of the T");
+    assert!(apex.1 > bar.ink().map(|p| p.1).fold(f32::MIN, f32::max), "the arrow points below the crossbar");
 }
 
 /// The glyph keeps the set's grid and stroke and the horizontal Type glyph's size, so the two Type
