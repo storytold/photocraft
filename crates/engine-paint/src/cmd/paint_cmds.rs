@@ -199,7 +199,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let blend = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(photocraft_color::BlendMode::Normal);
     let dither = b(p, "dither", true); // Photoshop dithers gradients by default (reduces banding).
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
-    s.edit("Gradient", |doc, _| {
+    s.edit(step_name(p), |doc, _| {
         let sel = doc.selection.clone();
         let area = sel.as_ref().map(|m| m.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds()).intersect(&doc.bounds());
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
@@ -208,6 +208,20 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     Ok(Value::Null)
 }
+
+/// The History step `p` makes: a drag into a layer mask names the mask (#17519); every other
+/// target keeps the command's own name.
+pub(crate) fn step_name(p: &Value) -> &'static str {
+    match crate::channel_cmds::target_of(p) {
+        crate::channel_cmds::Target::Mask => GRADIENT_MASK_STEP,
+        _ => GRADIENT_STEP,
+    }
+}
+
+/// The Gradient tool's step on a layer's own pixels.
+pub(crate) const GRADIENT_STEP: &str = "Gradient";
+/// The Gradient tool's step on a layer mask (#17519).
+pub(crate) const GRADIENT_MASK_STEP: &str = "Draw gradient on mask";
 
 /// Smooth's colour and opacity stops baked apart, then joined. Both bakes sample the same
 /// positions, so the alpha is multiplied in at each one: [`gradients::apply_opacity`] would cut
