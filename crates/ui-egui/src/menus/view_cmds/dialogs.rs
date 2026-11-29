@@ -1091,11 +1091,12 @@ pub(crate) fn data_sets_run(app: &mut PhotocraftApp, ctx: &egui::Context, mut re
     }
 }
 
-/// The question a missing replacement image asks: the document and its variables and data sets as
-/// the export read them, the export's parameters, the set it stopped at and where the batch resumes, and the
-/// sets skipped so far.
+/// The question a missing replacement image asks: the document, its edit revision and its variables
+/// and data sets as the export read them, the export's parameters, the set it stopped at and where
+/// the batch resumes, and the sets skipped so far.
 pub(crate) struct DataSetsMissingImage {
     pub(crate) doc: Option<photocraft_doc::DocId>,
+    pub(crate) revision: u64,
     pub(crate) defs: Vec<photocraft_doc::VariableDef>,
     pub(crate) sets: Vec<photocraft_doc::DataSet>,
     pub(crate) params: Value,
@@ -1125,14 +1126,14 @@ fn data_sets_went_on(app: &mut PhotocraftApp, doc: Option<photocraft_doc::DocId>
     let message = crate::i18n::fmt(tl!("“{name}” was not exported: its replacement file was not found. Export the remaining data sets?"), &[("name", &name)]);
     // The sets of the document the export ran on, as Yes compares them: a resumed run restores the document that was
     // active, which may be another one by now.
-    let (defs, sets) = app
+    let (revision, defs, sets) = app
         .session
         .documents()
         .iter()
         .find(|st| Some(st.doc.id) == doc)
-        .map(|st| (st.doc.variables.defs.clone(), st.doc.variables.data_sets.clone()))
+        .map(|st| (edit_revision(st), st.doc.variables.defs.clone(), st.doc.variables.data_sets.clone()))
         .unwrap_or_default();
-    let tag = DataSetsMissingImage { doc, defs, sets, params, name, resume: index.saturating_add(1), skipped };
+    let tag = DataSetsMissingImage { doc, revision, defs, sets, params, name, resume: index.saturating_add(1), skipped };
     let prompt = craft::ui::dialog::StandardPrompt::custom(message)
         .title(tl!("Data Sets as Files"))
         .icon(craft::behavior::IconId::new("info"))
@@ -1142,6 +1143,12 @@ fn data_sets_went_on(app: &mut PhotocraftApp, doc: Option<photocraft_doc::DocId>
     if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
         crate::dialogs::alerts::report_error(app, tl!("Data Sets as Files stopped: another question is open"));
     }
+}
+
+/// A document's revision without its view-only changes (channel eyes, Layers panel isolation),
+/// which leave the exported files as they are.
+fn edit_revision(st: &photocraft_engine::DocState) -> u64 {
+    st.revision.wrapping_sub(st.view_revision)
 }
 
 /// The `PROMPTS` entry of the missing-image question: Yes skips that set and exports the rest
@@ -1162,17 +1169,18 @@ pub(crate) fn data_sets_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, an
         app.ui.status_error = false;
         return true;
     }
-    // The batch resumes by position: data sets edited while the question was open would resume at
-    // another set, and variables bound anew would write the rest from other layers, so the export
-    // ends there instead.
+    // The batch resumes by position from the document as it is now: data sets edited while the
+    // question was open would resume at another set, variables bound anew would write the rest from
+    // other layers, and an edited or resized document would make the rest differ from the files
+    // already written, so the export ends there instead.
     let unchanged = app
         .session
         .documents()
         .iter()
         .find(|st| Some(st.doc.id) == pending.doc)
-        .is_some_and(|st| st.doc.variables.defs == pending.defs && st.doc.variables.data_sets == pending.sets);
+        .is_some_and(|st| edit_revision(st) == pending.revision && st.doc.variables.defs == pending.defs && st.doc.variables.data_sets == pending.sets);
     if pending.doc.is_some() && !unchanged {
-        crate::dialogs::alerts::report_error(app, tl!("Data Sets as Files stopped: the variables or data sets changed while the question was open"));
+        crate::dialogs::alerts::report_error(app, tl!("Data Sets as Files stopped: the document changed while the question was open"));
         return true;
     }
     let mut params = pending.params.clone();

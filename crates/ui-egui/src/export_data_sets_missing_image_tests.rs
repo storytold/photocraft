@@ -270,3 +270,19 @@ fn a_variable_bound_anew_while_asking_ends_the_export() {
     assert!(app.ui.status_error && app.ui.status.contains("changed"), "{}", app.ui.status);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_document_edited_while_asking_ends_the_export() {
+    let dir = scratch("edited");
+    let out = dir.join("out");
+    let (mut app, ctx) = app(&dir, &[true, false, true]);
+    export_from_form(&mut app, &ctx, &out);
+    let (id, _) = question(&app).unwrap();
+    // Resize the canvas while the question is open: the rest would no longer match the files written.
+    app.run("image.canvasSize", json!({"width": 24, "height": 24})).unwrap();
+    answer(&mut app, &ctx, id, true);
+    assert!(question(&app).is_none());
+    assert_eq!(files(&out), ["Data_Set_1.png"], "nothing more is written");
+    assert!(app.ui.status_error && app.ui.status.contains("changed"), "{}", app.ui.status);
+    let _ = std::fs::remove_dir_all(dir);
+}
