@@ -82,6 +82,31 @@ fn a_scale_below_one_percent_becomes_one() {
     assert!((horizontal - 0.01).abs() < 1e-6 && (vertical - 0.01).abs() < 1e-6, "0,5 % becomes 1 % in both fields: {horizontal}, {vertical}");
 }
 
+/// A tab in a 0 % run makes the tab-settling divisor zero: the layout must keep the safe spacing
+/// instead of shaping with an infinite letter spacing (NaN glyph advances and line extents).
+#[test]
+fn a_tab_in_a_zero_scale_run_keeps_finite_positions() {
+    use photocraft_doc::TextLayer;
+    use photocraft_doc::text::{CharStyle, TextRun, TextShape};
+
+    let text = "a\tb";
+    let layer = TextLayer {
+        text: text.into(),
+        font_family: "Inter".into(),
+        size_pt: 20.0,
+        shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 },
+        runs: vec![TextRun { len: text.len(), style: CharStyle { horizontal_scale: 0.0, ..Default::default() } }],
+        ..Default::default()
+    };
+    let layout = photocraft_text::TextEngine::new().layout(&layer, 72.0);
+    assert!(layout.lines.iter().all(|l| l.x0.is_finite() && l.x1.is_finite()), "{:?}", layout.lines);
+    assert!(layout.clusters.iter().all(|c| c.x.is_finite() && c.advance.is_finite()), "{:?}", layout.clusters);
+    // The tab still reaches its stop; the zero-width glyphs after it land on the stop.
+    let b = layout.clusters.iter().find(|c| c.range.start == 2).unwrap();
+    assert!((b.x - 36.0).abs() < 0.05, "{b:?}");
+    assert!(b.advance.abs() < 0.05, "the 0 % glyph has no width: {b:?}");
+}
+
 #[test]
 fn a_zero_horizontal_scale_survives_pcraft_and_psd() {
     assert_eq!(
