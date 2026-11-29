@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::params;
-use crate::panels::layers_tree::blend_key;
 
 /// The command the dialog stands for; it is also the dialog's key.
 pub const COMMAND: &str = "layer.new.layer";
@@ -36,14 +35,16 @@ pub(crate) fn opacity_param() -> Param {
 
 /// Open the dialog for the active document, with the name the layer would get.
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    let name = app.session.active().ok_or("no document open")?.doc.next_layer_name("Layer");
+    let name = app.session.active().ok_or("no document open")?.doc.next_layer_suggestion();
     Ok(params::open_param(app, COMMAND, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
-        let neutral_modes: Vec<String> = BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()).map(blend_key).collect();
+        let neutral_modes: Vec<String> =
+            BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()).map(|mode| mode.key().to_string()).collect();
         let rows = vec![
             Param::new("name", tl!("Name:"), ParamKind::text(name.clone())),
             Param::new("clipToPrevious", tl!("Use Previous Layer to Create Clipping Mask"), ParamKind::bool(false)),
             color_param(),
-            crate::dialogs::blend_options::blend_param("mode", tl!("Mode:"), false, BlendMode::Normal),
+            // Opacity shares the Mode row, as in the reference application.
+            crate::dialogs::blend_options::blend_param("mode", tl!("Mode:"), false, BlendMode::Normal).beside_next(),
             opacity_param(),
             Param::new("fillNeutral", neutral_label(mode(fields)), ParamKind::bool(false)).enabled_when_in("mode", neutral_modes),
         ];
@@ -59,7 +60,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
 }
 
 fn mode(f: &DialogFields) -> BlendMode {
-    f.text("mode").and_then(photocraft_engine::commands::blend_from_str).filter(|m| *m != BlendMode::PassThrough).unwrap_or(BlendMode::Normal)
+    f.text("mode").and_then(photocraft_engine::commands::parse_blend).filter(|m| *m != BlendMode::PassThrough).unwrap_or(BlendMode::Normal)
 }
 
 fn flag(f: &DialogFields, k: &str) -> bool {
@@ -126,10 +127,10 @@ pub(crate) mod testing {
 mod tests {
     use serde_json::json;
 
-    use super::testing::{set, top};
+    use super::testing::{fields, set, top};
     use super::*;
 
-    fn app() -> PhotocraftApp {
+    fn app() -> Box<PhotocraftApp> {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
         app
@@ -150,7 +151,7 @@ mod tests {
         let id = top(&app);
         assert!(set(&mut app, id, "fillNeutral", json!(true)).is_err(), "Normal has no neutral color");
         set(&mut app, id, "name", json!("Dodge & Burn")).unwrap();
-        set(&mut app, id, "mode", json!(blend_key(BlendMode::Overlay))).unwrap();
+        set(&mut app, id, "mode", json!(BlendMode::Overlay.key().to_string())).unwrap();
         set(&mut app, id, "opacity", json!(60.0)).unwrap();
         set(&mut app, id, "color", json!("violet")).unwrap();
         set(&mut app, id, "fillNeutral", json!(true)).unwrap();
@@ -161,6 +162,45 @@ mod tests {
         assert!((l.opacity - 0.6).abs() < 1e-6);
         assert!(l.surface().unwrap().tile_count() > 0, "filled with 50% gray");
         assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+    }
+
+    /// #15539: Opacity sits on the Mode row, right of the Mode dropdown, and keeps its % unit.
+    #[test]
+    fn opacity_shares_the_mode_row() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .with_max_steps(64)
+            .with_context(ctx)
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+        PhotocraftApp::setup_context(&h.ctx, Default::default());
+        h.run_steps(4);
+        let mode = h.query_all_by_role(Role::ComboBox).find(|n| n.accesskit_node().label().as_deref() == Some("Mode")).expect("Mode").rect();
+        let opacity = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().as_deref() == Some("Opacity")).expect("Opacity").rect();
+        assert!((mode.center().y - opacity.center().y).abs() < 1.0, "Mode {mode:?} and Opacity {opacity:?} share a row");
+        assert!(mode.right() <= opacity.left(), "Opacity is right of Mode");
+        assert_eq!(opacity_param().unit, Some(UnitKind::Percent));
+    }
+
+    /// #17366: the dialog's prefilled name is the name `layer.new.layer` gives when the Name field
+    /// is empty or spaces only — the suggestion and the command default come from one rule.
+    #[test]
+    fn the_prefilled_name_is_the_name_the_command_would_give() {
+        let mut app = app();
+        app.run("layer.new.layer", json!({ "name": "Layer 7" })).unwrap();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+        let id = top(&app);
+        let prefill = fields(&app, id).text("name").map(|n| n.to_string()).unwrap_or_default();
+        assert_eq!(prefill, "Layer 8", "the prefill counts up from the highest Layer N");
+        set(&mut app, id, "name", json!("   ")).unwrap();
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        assert_eq!(top_layer(&app).name.as_str(), prefill, "spaces only gets the name the dialog suggested");
     }
 
     #[test]
