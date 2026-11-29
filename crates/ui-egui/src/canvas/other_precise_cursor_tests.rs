@@ -73,3 +73,23 @@ fn standard_eyedropper_and_unaffected_tools_keep_their_cursors() {
     h.state_mut().ui.tool = Tool::Brush;
     assert_eq!(pointer(&mut h, Modifiers::ALT), Cursor::Painted(PaintedCursor::Crosshair), "the Alt stand-in keeps its cursor");
 }
+
+/// #11748: with ⇧ held a click places a colour sampler, so the Eyedropper shows the Color Sampler
+/// tool's eyedropper with the target; precise Other Cursors keeps its target.
+#[test]
+fn shift_shows_the_sampler_cursor() {
+    let mut h = harness(Tool::Eyedropper);
+    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
+    let shift = pointer(&mut h, Modifiers::SHIFT);
+    assert!(matches!(&shift, Cursor::Painted(PaintedCursor::Tool { icon, .. }) if *icon == IconId::new("sampler")), "got {shift:?}");
+    let plain = pointer(&mut h, Modifiers::NONE);
+    assert!(matches!(&plain, Cursor::Painted(PaintedCursor::Tool { icon, .. }) if *icon == IconId::new("eyedropper")), "got {plain:?}");
+    other_cursor(&mut h, "precise");
+    assert!(matches!(pointer(&mut h, Modifiers::SHIFT), Cursor::Painted(PaintedCursor::Circle { centre: true, .. })), "precise keeps the target");
+    h.state_mut().ui.tool = Tool::Brush;
+    other_cursor(&mut h, "standard");
+    assert!(
+        !matches!(pointer(&mut h, Modifiers::SHIFT | Modifiers::ALT), Cursor::Painted(PaintedCursor::Tool { icon, .. }) if icon == IconId::new("sampler")),
+        "the Alt stand-in keeps its cursor"
+    );
+}

@@ -173,8 +173,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
 #[cfg(test)]
 pub const MAX_SAMPLERS_ALERT: &str = "Could not create a new sampler because the maximum number of samplers is 10.";
 
-/// Open the alert dialog when the Color Sampler limit is reached (#11743).
-fn open_max_samplers_alert(app: &mut PhotocraftApp) {
+/// Open the alert dialog when the Color Sampler limit is reached (#11743); the Eyedropper's ⇧-click opens it too
+/// (#11748).
+pub(crate) fn open_max_samplers_alert(app: &mut PhotocraftApp) {
     app.ui.status.clear();
     app.ui.status_error = false;
     let message = crate::i18n::fmt(
