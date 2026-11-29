@@ -1,5 +1,5 @@
 //! #12359: a canvas right-click menu belongs to the document it was opened on. When another
-//! document becomes active it closes (`show`), `ui.context.choose` refuses its rows with an error
+//! document becomes active it closes (`close_stale`), `ui.context.choose` refuses its rows with an error
 //! and closes it, and neither document changes. With the same document active it works as before.
 
 use serde_json::{Value, json};
@@ -9,7 +9,7 @@ use super::*;
 
 /// Document A (64 × 48, a pixel layer "Ink" with a selection) and document B (the same, active
 /// after it opens), then A active again, with `tool`.
-fn two_documents(tool: Tool) -> (PhotocraftApp, egui::Context) {
+fn two_documents(tool: Tool) -> (Box<PhotocraftApp>, egui::Context) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     for _ in 0..2 {
         app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
@@ -20,7 +20,8 @@ fn two_documents(tool: Tool) -> (PhotocraftApp, egui::Context) {
     activate(&mut app, 0);
     app.sync_views();
     app.ui.tool = tool;
-    (app, egui::Context::default())
+    let ctx = app.ctx().clone();
+    (app, ctx)
 }
 
 fn activate(app: &mut PhotocraftApp, index: usize) {
@@ -39,7 +40,7 @@ fn choose(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Value {
 #[test]
 fn a_selection_row_chosen_after_a_document_switch_runs_nowhere() {
     let (mut app, ctx) = two_documents(Tool::RectMarquee);
-    right_click(&mut app, &ctx, 16.0, 16.0);
+    right_click(&mut app, 16.0, 16.0);
     assert!(app.ui.canvas_tool_menu.is_some(), "the menu opens on A");
     let before = state(&app);
     // Document B becomes active over the control channel, as in the issue.
@@ -54,7 +55,7 @@ fn a_selection_row_chosen_after_a_document_switch_runs_nowhere() {
 #[test]
 fn a_layer_row_chosen_after_a_document_switch_runs_nowhere() {
     let (mut app, ctx) = two_documents(Tool::Count);
-    right_click(&mut app, &ctx, 40.0, 40.0);
+    right_click(&mut app, 40.0, 40.0);
     assert!(app.ui.canvas_tool_menu.is_some(), "the Count tool's layer menu opens on A");
     let before = state(&app);
     activate(&mut app, 1);
@@ -67,21 +68,20 @@ fn a_layer_row_chosen_after_a_document_switch_runs_nowhere() {
 #[test]
 fn the_menu_closes_when_another_document_becomes_active() {
     let (mut app, ctx) = two_documents(Tool::RectMarquee);
-    right_click(&mut app, &ctx, 16.0, 16.0);
+    right_click(&mut app, 16.0, 16.0);
     let menu = app.ui.canvas_tool_menu.clone().unwrap();
     assert!(menu.doc.is_some(), "the menu records its document");
     assert!(available(&app, &menu, "layer.new.layerViaCut"));
     activate(&mut app, 1);
     assert!(!available(&app, &menu, "layer.new.layerViaCut"), "no row is available on another document");
-    let mut out = ctx.run_ui(Default::default(), |ui| show(&mut app, ui.ctx()));
-    out.textures_delta.clear();
-    assert!(app.ui.canvas_tool_menu.is_none(), "a frame closes it");
+    close_stale(&mut app);
+    assert!(app.ui.canvas_tool_menu.is_none(), "the next frame closes it");
 }
 
 #[test]
 fn the_menu_still_works_on_its_own_document() {
     let (mut app, ctx) = two_documents(Tool::RectMarquee);
-    right_click(&mut app, &ctx, 16.0, 16.0);
+    right_click(&mut app, 16.0, 16.0);
     let layers = app.session.active().unwrap().doc.layers.len();
     // A switch away and back: the menu's document is active again.
     activate(&mut app, 1);
