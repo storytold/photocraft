@@ -195,6 +195,7 @@ mod smart_rerender_fallback;
 mod style_and_align;
 mod svg_smart_object;
 mod tone_target_picker;
+mod transform_again_history_name_tests;
 mod transform_budget_unclamped;
 mod type_format_targets;
 mod type_postscript_font;
