@@ -270,10 +270,12 @@ mod linux {
     mod tests {
         use super::*;
 
-        /// A mount table with `/` on ext4, plus each `(mount point, filesystem)` in order.
+        /// A mount table with `/` on ext4, plus each `(mount point, filesystem)` in order, the
+        /// mount points escaped as the kernel writes them.
         fn table(mounts: &[(&str, &str)]) -> String {
             let mut text = String::from("22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n");
             for (i, (point, fstype)) in mounts.iter().enumerate() {
+                let point = point.replace('\\', "\\134").replace(' ', "\\040").replace('\t', "\\011").replace('\n', "\\012");
                 text.push_str(&format!("{} 22 0:{} / {point} rw,nosuid,nodev shared:{} - {fstype} {fstype} rw\n", 30 + i, 40 + i, 10 + i));
             }
             text
@@ -345,11 +347,13 @@ mod linux {
             );
             assert_eq!(real(&real_root.join("missing/../target-scratch")), real_root.join("target-scratch"), "nothing left over of the missing folder");
 
+            // Stand-ins for the memory-backed temporary folders, so the mount holding `root` (often
+            // `/tmp`) stays on disk and only the cache mount can make the cache memory-backed.
             let cache = real_root.join("deep/target");
-            let mountinfo = table(&[("/tmp", "tmpfs"), ("/var/tmp", "tmpfs"), (cache.to_str().unwrap(), "tmpfs")]);
+            let mountinfo = table(&[("/memory/tmp", "tmpfs"), ("/memory/var-tmp", "tmpfs"), (cache.to_str().unwrap(), "tmpfs")]);
             let cache_scratch = || Some(real(&real_root.join("missing/../link/photocraft/scratch")));
             assert_eq!(
-                disk_backed_temp(Path::new("/tmp"), || PathBuf::from("/var/tmp"), &mountinfo, |_| true, cache_scratch),
+                disk_backed_temp(Path::new("/memory/tmp"), || PathBuf::from("/memory/var-tmp"), &mountinfo, |_| true, cache_scratch),
                 None,
                 "a cache spelt through a missing folder is still seen in memory"
             );
