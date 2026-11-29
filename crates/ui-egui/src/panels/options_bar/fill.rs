@@ -48,12 +48,14 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
                 blend(BlendMode::Luminosity),
             ];
         }
-        let keyed: Vec<BlendKeyEntry<PaintMode>> = if tool == Tool::PatternStamp {
-            crate::brush_mode_menu::pattern_stamp_choices()
+        let keyed: Vec<BlendKeyEntry<PaintMode>> = if tool == Tool::PatternStamp || tool == Tool::PaintBucket {
+            let choices = if tool == Tool::PatternStamp { crate::brush_mode_menu::pattern_stamp_choices() } else { crate::brush_mode_menu::choices() };
+            choices
                 .into_iter()
                 .filter_map(|((mode, behind), _)| match (mode, behind) {
                     (Some(blend), false) => Some(crate::panels::blend_entry(PaintMode::Blend(blend), blend)),
                     (None, true) => Some(BlendKeyEntry::behind(PaintMode::Behind)),
+                    (None, false) => Some(BlendKeyEntry::clear(PaintMode::Clear)),
                     _ => None,
                 })
                 .collect()
@@ -72,7 +74,7 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
             key => label_of(key).into(),
         })
         .into_iter()
-        .map(|entry| if entry.value() == Some(&PaintMode::Behind) { entry.enabled(behind_enabled) } else { entry })
+        .map(|entry| if matches!(entry.value(), Some(&PaintMode::Behind) | Some(&PaintMode::Clear)) { entry.enabled(behind_enabled) } else { entry })
         .collect()
     })
 }
@@ -98,25 +100,40 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if app.ui.tool != Tool::PaintBucket {
         return;
     }
-    let entries = mode_entries(Tool::PaintBucket, true, false);
+    let entries = mode_entries(Tool::PaintBucket, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), false);
     let sources = [Entry::new(false, tl!("Foreground").to_owned()), Entry::new(true, tl!("Pattern").to_owned())];
     // The Source dropdown stands alone, without a caption, as in the reference.
     Select::new(tl!("Source").to_owned(), bind_tracked!(app.ui.tool_options => bucket_fill_pattern), &sources)
         .tooltip(tl!("Set source for fill area").to_owned())
         .show(ui);
     let o = &app.ui.tool_options;
-    let shown = if o.bucket_clear { PaintMode::Clear } else { PaintMode::Blend(o.bucket_blend_mode) };
+    let shown = if o.bucket_clear {
+        PaintMode::Clear
+    } else if o.bucket_behind {
+        PaintMode::Behind
+    } else {
+        PaintMode::Blend(o.bucket_blend_mode)
+    };
     let mut mode = shown;
     labelled(ui, tl!("Mode"), |ui| mode_select(Bind::bound(&mut mode), &entries).tooltip(tl!("Fill Mode").to_owned()).show(ui));
     if mode != shown {
         let o = &mut app.ui.tool_options;
         match mode {
-            PaintMode::Clear => o.bucket_clear = true,
+            PaintMode::Clear => {
+                o.bucket_clear = true;
+                o.bucket_behind = false;
+            }
             PaintMode::Blend(blend) => {
                 o.bucket_clear = false;
+                o.bucket_behind = false;
                 o.bucket_blend_mode = blend;
             }
-            PaintMode::Behind => {}
+            PaintMode::Behind => {
+                o.bucket_clear = false;
+                o.bucket_behind = true;
+                // Behind names no blend: the stored mode reads Normal while it is chosen (#12531).
+                o.bucket_blend_mode = BlendMode::Normal;
+            }
             // Replace belongs to the Healing Brush's list, never the Paint Bucket's.
             PaintMode::HealingReplace => {}
         }
