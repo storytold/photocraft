@@ -56,7 +56,8 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => LayerId(v.as_u64().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "`layer` must be a layer id".into() })?),
     };
     let bg = s.tools.background;
-    s.edit("Background From Layer", |doc, active| {
+    // The reference names the state "Convert to Background" however the command runs (#17305).
+    s.edit("Convert to Background", |doc, active| {
         if background_id(doc).is_some() {
             return Err(EngineError::Other("the document already has a Background layer".into()));
         }
@@ -91,7 +92,7 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: CMD,
-        label: "Background From Layer",
+        label: "Background from Layer",
         menu: &["Layer", "New"],
         shortcut: None,
         params: r##"{"layer":id?} (the active layer by default; transparent pixels take the background colour and the layer drops to the bottom as the locked Background)"##,

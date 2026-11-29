@@ -188,6 +188,8 @@ mod path_selection_tests;
 
 #[cfg(test)]
 mod pen_draw_tests;
+#[cfg(test)]
+mod pen_path_align_arrange_tests;
 
 #[cfg(test)]
 mod pen_path_ops_tests;
@@ -249,6 +251,9 @@ mod rectangle_gear_tests;
 
 #[cfg(test)]
 mod rectangle_click_in_shape_tests;
+
+#[cfg(test)]
+mod custom_shape_live_box_tests;
 
 #[cfg(test)]
 use pen_resume::pen_finish_on_redo;
