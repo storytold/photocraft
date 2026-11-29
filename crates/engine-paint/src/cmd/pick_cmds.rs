@@ -82,10 +82,10 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool) -> Vec<LayerId>
             out.push(l.id);
             continue;
         }
-        // Fill opacity 0 hides the layer's own pixels, but with Blend Interior Effects as Group off
-        // (the default) interior effects still paint over the shape. A visible shape at zero fill is
-        // pickable when such effects are present.
-        if alpha * mask > 0.0 && l.opacity > 0.0 && l.fill_opacity <= 0.0 && !l.advanced.blend_interior && visible_zero_fill_interior_effect(&l.effects) {
+        // Fill opacity 0 hides the layer's own pixels, but interior effects can still paint over
+        // the shape. Inner Shadow remains visible at zero fill even with Blend Interior Effects as
+        // Group on; Inner Glow, overlays, and Satin only when it is off.
+        if alpha * mask > 0.0 && l.opacity > 0.0 && l.fill_opacity <= 0.0 && visible_zero_fill_interior_effect(&l.effects, l.advanced.blend_interior) {
             out.push(l.id);
         }
     }
@@ -100,16 +100,26 @@ fn top_group(doc: &Document, id: LayerId) -> LayerId {
     path.get(..depth).and_then(|p| doc.layer_at(p)).map_or(id, |l| l.id)
 }
 
-fn visible_zero_fill_interior_effect(effects: &photocraft_doc::Effects) -> bool {
+fn visible_zero_fill_interior_effect(effects: &photocraft_doc::Effects, blend_interior: bool) -> bool {
     if !effects.enabled {
         return false;
     }
     effects.items.iter().any(|e| match e {
         // Exterior effects can paint outside the source shape; do not make the invisible fill pickable.
         photocraft_doc::Effect::DropShadow(_) | photocraft_doc::Effect::OuterGlow(_) => false,
-        // Interior effects paint within/over the shape and can remain visible at zero fill when
-        // Blend Interior Effects as Group is off.
+        // Inner Shadow is painted after interior-group fill-opacity scaling, so it remains visible
+        // at zero fill even when Blend Interior Effects as Group is on.
         photocraft_doc::Effect::InnerShadow(s) => s.common.enabled && s.common.opacity > 0.0,
+        // These interior effects are suppressed by zero fill when blended as a group.
+        photocraft_doc::Effect::InnerGlow(_)
+        | photocraft_doc::Effect::ColorOverlay { .. }
+        | photocraft_doc::Effect::GradientOverlay { .. }
+        | photocraft_doc::Effect::PatternOverlay { .. }
+        | photocraft_doc::Effect::Satin(_)
+            if blend_interior =>
+        {
+            false
+        }
         photocraft_doc::Effect::InnerGlow(g) => g.common.enabled && g.common.opacity > 0.0,
         photocraft_doc::Effect::ColorOverlay { common, .. }
         | photocraft_doc::Effect::GradientOverlay { common, .. }
