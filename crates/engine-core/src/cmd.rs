@@ -121,6 +121,8 @@ pub mod solid_fill_cmds;
 pub mod style_asl_cmds;
 pub mod swatch_cmds;
 pub mod symmetry_cmds;
+#[cfg(test)]
+mod symmetry_path_delete_tests;
 pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;
