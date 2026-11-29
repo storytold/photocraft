@@ -83,6 +83,9 @@ pub use file_dialog::{FileDialogAnswer, FileDialogFn, FileDialogReply, FileDialo
 pub use file_open::OsEvent;
 pub use state::{Tool, UiState};
 
+#[cfg(test)]
+mod paint_test_support;
+
 mod app;
 mod input;
 mod prefs;
@@ -1019,6 +1022,9 @@ mod hidden_layer_tests;
 
 #[cfg(test)]
 mod warp_text_dialog_tests;
+
+#[cfg(test)]
+mod options_bar_lead_centred_tests;
 
 #[cfg(test)]
 mod options_bar_mode_wheel_tests;
