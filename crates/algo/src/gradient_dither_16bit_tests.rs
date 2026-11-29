@@ -11,7 +11,20 @@ use super::{BlendMode, GradientShape, Rect, paint_gradient};
 fn painted(fmt: PixelFormat, dither: bool) -> Surface {
     let mut s = Surface::new(fmt);
     let stops = [(0.0, [0.0, 0.0, 0.0, 1.0]), (1.0, [1.0, 1.0, 1.0, 1.0])];
-    paint_gradient(&mut s, Rect::new(0, 0, 800, 600), (100.0, 300.0), (700.0, 300.0), GradientShape::Linear, &stops, false, 1.0, BlendMode::Normal, dither, None, false);
+    paint_gradient(
+        &mut s,
+        Rect::new(0, 0, 800, 600),
+        (100.0, 300.0),
+        (700.0, 300.0),
+        GradientShape::Linear,
+        &stops,
+        false,
+        1.0,
+        BlendMode::Normal,
+        dither,
+        None,
+        false,
+    );
     s
 }
 
