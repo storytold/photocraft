@@ -57,9 +57,8 @@ fn square_block_spacing_ignores_roundness_like_its_rendered_tip() {
 
 #[test]
 fn spacing_unchecked_keeps_legacy_distance_fallback_and_timestamped_speed() {
-    let centres = |brush: BrushSettings, points: &[StrokePoint]| {
-        dabs(&Stroke { brush, points: points.to_vec() }).iter().map(|dab| dab.center.x).collect::<Vec<_>>()
-    };
+    let centres =
+        |brush: BrushSettings, points: &[StrokePoint]| dabs(&Stroke { brush, points: points.to_vec() }).iter().map(|dab| dab.center.x).collect::<Vec<_>>();
     let brush = BrushSettings { size: 40.0, roundness: 0.2, spacing: 1.5, spacing_enabled: false, seed: 17310, ..BrushSettings::default() };
     let round = BrushSettings { roundness: 1.0, ..brush.clone() };
     let points = [StrokePoint::new(100.0, 100.0, 1.0), StrokePoint::new(400.0, 100.0, 1.0)];
