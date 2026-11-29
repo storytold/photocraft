@@ -270,6 +270,8 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
         Some(_) | None => {}
     }
     if command == WorkspaceCommands::Reset {
+        let current = app.workspaces.set.current.clone();
+        restore_extras(app, &current);
         crate::dock::persist(app);
     }
     store(app);
@@ -559,6 +561,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
         ("artboard_guides", tl!("Artboard Guides")),
     ]
 }
+
+#[cfg(test)]
+#[path = "workspace_reset_captured_toolbar_tests.rs"]
+mod workspace_reset_captured_toolbar_tests;
 
 #[cfg(test)]
 mod tests {

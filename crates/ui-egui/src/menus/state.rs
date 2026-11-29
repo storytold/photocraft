@@ -244,5 +244,24 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     {
         return crate::i18n::fmt(crate::i18n::tr(lang, "New Window for {name}"), &[("name", name)]);
     }
+    if id == "edit.fade" {
+        return translated_fade_label(lang, label);
+    }
     crate::i18n::tr_id(lang, id, label).to_string()
+}
+
+/// Edit › Fade's `label` translated: `Fade Invert…` is the translated "Fade…" around the step's own
+/// history name (#13803), plain `Fade…` just the translation.
+pub(super) fn translated_fade_label(lang: crate::i18n::Lang, label: &str) -> String {
+    match label.strip_prefix("Fade ").and_then(|l| l.strip_suffix('…')) {
+        Some(step) => crate::i18n::tr_id(lang, "edit.fade", "Fade…").replace('…', &format!(" {step}…")),
+        None => crate::i18n::tr_id(lang, "edit.fade", label).to_string(),
+    }
+}
+
+/// Edit › Fade's label as the menus show it, translated (#13803): `Fade Invert…` while Fade can
+/// run, `Fade…` when it can't. The selection right-click menu shows the same. Read from the engine,
+/// not from the menu rows, so hiding Fade in Edit › Menus does not change the right-click menu.
+pub fn fade_label(app: &crate::PhotocraftApp) -> String {
+    translated_fade_label(crate::i18n::current(), &photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session))
 }

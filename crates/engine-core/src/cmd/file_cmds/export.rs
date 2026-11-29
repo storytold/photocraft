@@ -84,7 +84,7 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
     }
     let mut report = LayerExportReport::default();
     let mut planned = Vec::new();
-    plan_layer_exports(&doc.layers, &mut Vec::new(), "", visible_only, &mut planned, &mut report.skipped)?;
+    plan_layer_exports(&doc.layers, &mut Vec::new(), "", &format, visible_only, &mut planned, &mut report.skipped)?;
     // PNG file names use dashes for spaces (measured); the other formats keep them.
     let part = |text: &str| if format == "png" { sanitize(text).replace(' ', "-") } else { sanitize(text) };
     // The prefix is optional; only the layer name needs the empty-name fallback.
@@ -165,6 +165,7 @@ fn plan_layer_exports<'a>(
     layers: &'a [Layer],
     groups: &mut Vec<&'a Layer>,
     path: &str,
+    format: &str,
     visible_only: bool,
     planned: &mut Vec<PlannedLayer<'a>>,
     skipped: &mut Vec<SkippedExportLayer>,
@@ -182,20 +183,31 @@ fn plan_layer_exports<'a>(
                 continue;
             }
             groups.push(l);
-            let r = plan_layer_exports(children, groups, &format!("{path}{number:04}s_"), visible_only, planned, skipped);
+            let r = plan_layer_exports(children, groups, &format!("{path}{number:04}s_"), format, visible_only, planned, skipped);
             groups.pop();
             r?;
             continue;
         }
         // Every layer takes its index, even one skipped as hidden or as an adjustment, so a file
-        // keeps the same number whether Visible Layers Only is on or off (#13959).
+        // keeps the same number whether Visible Layers Only is on or off (#13959). An adjustment
+        // layer has no pixels of its own: for PNG and JPEG it exports like an empty layer under its
+        // own number, as measured (#13966); the other formats were not measured and still skip it,
+        // leaving its number unused.
         let number = format!("{path}{art:04}");
         art += 1;
         if !l.visible && visible_only {
             skipped.push(SkippedExportLayer { layer: l.id.0, name: l.name.clone(), reason: "hidden by visibleOnly" });
             continue;
         }
-        if matches!(l.content, LayerContent::Adjustment(_)) {
+        // Only a top-level adjustment whose mask hides nothing was measured: the white mask every
+        // new one gets. One whose mask hides something (painted, or made from a selection), that
+        // has a vector mask or that sits in a group was not, so it keeps today's skip in every format.
+        let masked = l.vector_mask.is_some()
+            || l.mask
+                .as_ref()
+                .is_some_and(|m| m.enabled && (m.surface.default_pixel().first().is_some_and(|v| *v < 1.0) || !m.surface.content_bounds().is_empty()));
+        let measured = !masked && groups.is_empty() && matches!(format, "png" | "jpg" | "jpeg");
+        if matches!(l.content, LayerContent::Adjustment(_)) && !measured {
             skipped.push(SkippedExportLayer { layer: l.id.0, name: l.name.clone(), reason: "adjustment layer has no pixels of its own" });
             continue;
         }

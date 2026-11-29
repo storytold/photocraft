@@ -153,15 +153,14 @@ fn choices_of(path: &str) -> Vec<(String, String)> {
     prefs::choices(path).unwrap_or(&[]).iter().map(|o| (o.to_string(), choice_label(o))).collect()
 }
 
-/// A checkbox enabling a 1–95 % field; off stores no value. The window's label names the row; the check box, in a row
-/// inside that field, shows its own label.
+/// A checkbox enabling a 1–95 % field; off stores no value.
 fn memory_percent_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let stored: Option<u32> = draft.get(MEMORY_PERCENT);
     let mut on = stored.is_some();
     let mut percent = Some(f64::from(stored.unwrap_or(70)));
     let (was_on, was) = (on, percent);
     Row::new().show(ui, |ui, _| {
-        Checkbox::new(Bind::bound(&mut on)).label(tl!("Limit to")).show(ui);
+        Checkbox::new(Bind::bound(&mut on)).label(tl!("Memory Usage Percent")).show(ui);
         NumberField::new(tl!("Memory Usage Percent"), Bind::bound(&mut percent)).range(1.0..=95.0).unit("%").enabled(on).show(ui);
     });
     if (on, percent) == (was_on, was) {

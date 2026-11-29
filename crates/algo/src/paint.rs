@@ -186,6 +186,13 @@ pub fn paint_gradient(
     selection: Option<&Surface>,
     lock_transparency: bool,
 ) {
+    // 16-bit RGB and Grayscale get no dither noise: the reference's dither on and off give the
+    // same smooth ramp there (#17544). Other 16-bit models (CMYK, Lab) weren't measured and keep
+    // the noise, as do 8 and 32 bit.
+    let fmt = s.format();
+    let smooth_16 =
+        fmt.sample == photocraft_color::SampleType::U16 && matches!(fmt.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale);
+    let dither = dither && !smooth_16;
     composite_area(
         s,
         area,
@@ -361,6 +368,10 @@ fn rim_ring(region: &crate::selection::Region) -> Vec<bool> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "gradient_dither_16bit_tests.rs"]
+mod gradient_dither_16bit_tests;
 
 #[cfg(test)]
 #[path = "paint_gradient_sample_tests.rs"]
