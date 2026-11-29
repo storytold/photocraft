@@ -154,6 +154,10 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     // where a Pen path was finished (closed, ↩/Esc, another tool) gives the path back to the Pen
     // rather than deleting it; Redo finishes it again. Step Backward/Forward step the same way.
     // An open Free Transform or Crop box steps itself first.
+    // Waiting Remove strokes are gesture state too: Undo takes back the last one first (#12544).
+    if id == "edit.undo" && crate::retouch_ui::remove_pending_undo_last(app) {
+        return Some(Ok(json!({"strokes": app.remove_pending.len()})));
+    }
     if let Some(r) = crate::vector_ui::pen_history_step(app, id) {
         return Some(r.map(|_| Value::Null));
     }
@@ -508,8 +512,7 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         // Channels › New Channel… without params: its dialog (with params: the engine). The
         // panel's New button makes one at once, as Photoshop's does.
         crate::channel_options_ui::NEW_CHANNEL if params.as_object().is_none_or(|o| o.is_empty()) => {
-            let dialog = crate::channel_options_ui::open_new_channel(app).ok_or("no document is open")?;
-            Ok(dialog_reply(dialog))
+            crate::channel_options_ui::open_new_channel(app).map(dialog_reply)
         }
         // Channels › Merge Channels… without params: its dialog, which picks the mode and the
         // documents (with params: the engine).

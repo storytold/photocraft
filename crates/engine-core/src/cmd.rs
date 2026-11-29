@@ -27,6 +27,8 @@ pub mod actions_edit_cmds;
 pub mod adjust_cmds;
 mod adjust_params;
 pub mod analysis_cmds;
+#[cfg(test)]
+mod arrange_history_names_tests;
 pub mod artboard_cmds;
 pub mod atn_cmds;
 pub mod automate_cmds;
@@ -74,6 +76,8 @@ pub mod layer_copy_cmds;
 #[cfg(test)]
 mod layer_duplicate_new_document_history_tests;
 #[cfg(test)]
+mod layer_duplicate_new_document_name_tests;
+#[cfg(test)]
 mod layer_from_background_name_tests;
 pub mod layer_label_cmds;
 pub mod layer_list_cmds;
@@ -120,6 +124,8 @@ pub mod solid_fill_cmds;
 pub mod style_asl_cmds;
 pub mod swatch_cmds;
 pub mod symmetry_cmds;
+#[cfg(test)]
+mod symmetry_path_delete_tests;
 pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;

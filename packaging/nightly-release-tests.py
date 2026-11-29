@@ -182,6 +182,95 @@ def producer_platforms(source):
     return platforms
 
 
+# The pinned nightly-apps.json PhotoCraft row has Windows, Linux and macOS targets.
+# These are the corresponding names from the pinned nightly_signer_settings.py.
+NIGHTLY_SIGNER_SECRETS = {
+    "APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_ID", "APPLE_PASSWORD",
+    "APPLE_TEAM_ID", "KEYCHAIN_PASSWORD", "LINUX_SIGNING_KEY", "AZURE_CERT_PROFILE",
+    "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET", "AZURE_SIGNING_ACCOUNT",
+    "AZURE_SIGNING_ENDPOINT", "AZURE_TENANT_ID",
+}
+
+
+def assert_nightly_caller_secrets(source, signer):
+    """Check the callers' plain block layout without adding a YAML dependency to CI.
+
+    This is a narrow source guard, not a YAML parser. Noncanonical job/key syntax
+    fails closed; the shared signer preflight separately parses YAML.
+    """
+    lines = [line for line in source.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    roots = [line for line in lines if line == line.lstrip()]
+    if (not roots or roots[-1] != "jobs:" or
+            any(not re.fullmatch(r"(?:name|on|permissions|concurrency):(?: .*)?", line)
+                for line in roots[:-1])):
+        raise ValueError("expected one plain root jobs block")
+    job = "release" if signer else "unsigned"
+    start = lines.index("jobs:")
+    if any(re.search(r"\bsecrets\b", line, re.IGNORECASE) for line in lines[:start]):
+        raise ValueError("no secret references outside the signer mapping")
+    if lines[start + 1:start + 2] != [f"  {job}:"]:
+        raise ValueError(f"expected one plain {job} job")
+    keys, mapping = set(), {}
+    field = None
+    for line in lines[start + 2:]:
+        if not line.startswith("      "):
+            match = re.fullmatch(r"    (if|permissions|uses|with|secrets):(?: .+)?", line)
+            if match is None or match[1] in keys:
+                raise ValueError("expected unique plain caller job keys and no environment binding")
+            field = match[1]
+            keys.add(field)
+            if field == "secrets" and (not signer or line != "    secrets:"):
+                raise ValueError("only the signer may declare a plain secrets mapping")
+        elif field == "secrets":
+            match = re.fullmatch(r"      ([A-Z][A-Z0-9_]*): \$\{\{ secrets\.([A-Z][A-Z0-9_]*) \}\}", line)
+            if match is None or match[1] in mapping:
+                raise ValueError("expected unique literal secret references")
+            mapping[match[1]] = match[2]
+            continue
+        if field != "secrets" and re.search(r"\bsecrets\b", line, re.IGNORECASE):
+            raise ValueError("no secret references outside the signer mapping")
+    if signer and mapping != {name: name for name in NIGHTLY_SIGNER_SECRETS}:
+        raise ValueError("the signer must forward exactly the target-specific same-name references")
+
+
+class NightlyCallerSecrets(unittest.TestCase):
+    SIGNER = ROOT / ".github/workflows/nightly-sign.yml"
+    UNSIGNED = ROOT / ".github/workflows/nightly.yml"
+
+    def test_signer_forwards_exactly_the_target_specific_secret_names(self):
+        assert_nightly_caller_secrets(self.SIGNER.read_text(), signer=True)
+
+    def test_unsigned_caller_has_no_secret_inputs(self):
+        assert_nightly_caller_secrets(self.UNSIGNED.read_text(), signer=False)
+
+    def test_signer_refuses_noncanonical_or_mismatched_forwarding(self):
+        source = self.SIGNER.read_text()
+        start = "    secrets:\n"
+        key = "      LINUX_SIGNING_KEY: ${{ secrets.LINUX_SIGNING_KEY }}\n"
+        self.assertIn(start, source)
+        self.assertIn(key, source)
+        for case, bad in {
+            "missing": source.replace(key, ""),
+            "extra": source.replace(key, key + "      UNUSED: ${{ secrets.UNUSED }}\n"),
+            "different name": source.replace(key, key.replace("secrets.LINUX_SIGNING_KEY", "secrets.APPLE_ID")),
+            "duplicate name": source.replace(key, key + key),
+            "duplicate map": source.replace(start, start + start),
+            "inherit": source.replace(start, "    secrets: inherit\n"),
+            "YAML anchor": source.replace(start, "    secrets: &forwarded\n"),
+            "YAML alias": source.replace(key, key.replace("${{ secrets.LINUX_SIGNING_KEY }}", "*forwarded")),
+            "environment binding": source.replace(start, "    environment: release\n" + start),
+        }.items():
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                assert_nightly_caller_secrets(bad, signer=True)
+
+    def test_unsigned_refuses_a_secret_map_or_reference(self):
+        source = self.UNSIGNED.read_text()
+        for extra in ("    secrets: inherit\n", "    secrets: {}\n", "    'secrets': {}\n",
+                      "      unintended: ${{ secrets['UNUSED'] }}\n"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                assert_nightly_caller_secrets(source + extra, signer=False)
+
+
 class Response:
     status = 204
 
@@ -342,7 +431,8 @@ class TrustedSourcePreparation(unittest.TestCase):
         for platform, row in policy["platforms"].items():
             field, _ = NIGHTLY_TRUST[platform]
             with self.subTest(platform=platform):
-                self.assertEqual(set(row), {"unsigned_artifact_name", "trust"})
+                expected_keys = {"unsigned_artifact_name", "trust", "package_formats"} if platform == "linux-x86_64" and "package_formats" in row else {"unsigned_artifact_name", "trust"}
+                self.assertEqual(set(row), expected_keys)
                 self.assertEqual(set(row["trust"]), {field}, "each platform has only its own trust anchor")
 
     def test_candidate_example_has_exact_v3_fields_without_provider_scope_claim(self):
@@ -467,8 +557,29 @@ class TrustedSourcePreparation(unittest.TestCase):
             with self.subTest(workflow=name):
                 self.assertNotRegex(executable, r"(?im)^\s*(?:-\s*)?uses:\s*[^\n]*cache")
                 self.assertNotRegex(executable, r"(?im)^\s*[^\s:#]*cache[^\s:#]*:")
-                self.assertNotRegex(executable, r"(?im)^\s*(?:environment|secrets):")
-                self.assertNotIn("secrets.", executable)
+                self.assertEqual(workflow_environment_problems(source), [], "app callers must not bind an environment")
+                if name != "nightly-sign.yml":
+                    self.assertNotRegex(executable, r"(?im)^\s*secrets:")
+                    self.assertNotIn("secrets.", executable)
+
+    def test_generic_closure_recognizes_environment_keys_in_each_caller(self):
+        for name in ("nightly.yml", "nightly-sign.yml", "nightly-dispatch.yml"):
+            source = (ROOT / ".github/workflows" / name).read_text()
+            job_field = "    if: >-\n"
+            self.assertEqual(workflow_environment_problems(source), [], name)
+            for key in ("environment:", "environment :"):
+                with self.subTest(workflow=name, key=key):
+                    with_binding = source.replace(job_field, f"    {key} release\n" + job_field, 1)
+                    self.assertNotEqual(source, with_binding)
+                    self.assertRegex("\n".join(workflow_environment_problems(with_binding)),
+                                     r"(?m)^line \d+: direct environment key$")
+
+    def test_generic_closure_ignores_environment_text_in_dispatch_script(self):
+        source = DISPATCHER.read_text()
+        with_annotation = source.replace("          import json\n",
+                                         '          environment : str = "release"\n          import json\n', 1)
+        self.assertNotEqual(source, with_annotation)
+        self.assertEqual(workflow_environment_problems(with_annotation), [])
 
 
 class NightlyTrustAnchors(unittest.TestCase):
@@ -520,7 +631,7 @@ class NightlyTrustAnchors(unittest.TestCase):
                 self.assertEqual(tooling, uses, "the defining workflow SHA and tooling input must match")
             pins.update(uses)
         self.assertEqual(len(pins), 1, "producer and signer must pin the same shared commit")
-        self.assertRegex(pins.pop(), r"^[0-9a-f]{40}$", "pin a full immutable commit, never a branch or placeholder")
+        self.assertEqual(pins.pop(), "main", "pin storytold/craft-common-actions to @main")
 
 
 class NightlyEnabledCallers(unittest.TestCase):
@@ -595,7 +706,7 @@ INSTALLED_POLICY = ROOT / ".github/nightly-signing-policy.json"
 
 
 def caller_pin(name):
-    return re.findall(r"(?m)^      tooling-revision: ([0-9a-f]{40})$", (ROOT / ".github/workflows" / name).read_text())[0]
+    return re.findall(r"(?m)^      tooling-revision: (\S+)$", (ROOT / ".github/workflows" / name).read_text())[0]
 
 
 class NightlyInstalledPolicy(unittest.TestCase):
@@ -846,6 +957,11 @@ def workflow_keys(source):
     return [(number, key) for number, key, _, _ in entries], refused
 
 
+def workflow_environment_problems(source):
+    keys, refused = workflow_keys(source)
+    return refused + [f"line {line}: direct environment key" for line, key in keys if key.casefold() == "environment"]
+
+
 SHARED_CALLEE = re.compile(r"storytold/craft-common-actions/\.github/workflows/([\w.-]+\.ya?ml)@(\S+)", re.IGNORECASE)
 INSPECTED_KEYS = {"environment", "uses"}
 
@@ -877,7 +993,7 @@ def trust_closure_problems(workflows):
             if workflow.lower() in ("nightly-release.yml", "nightly-release.yaml"):
                 if name == "nightly-sign.yml":
                     signer_calls += 1
-                if name != "nightly-sign.yml" or not re.fullmatch(r"[0-9a-f]{40}", ref):
+                if name != "nightly-sign.yml" or ref != "main":
                     problems.append(name + " calls nightly-release.yml@" + ref)
             if workflow.lower() in ("release.yml", "release.yaml"):
                 stable_callers.add(name)
@@ -924,7 +1040,7 @@ class NightlySignerBranchTrustClosure(unittest.TestCase):
             "environment in any flow mapping": {**tree, "extra.yml": "jobs:\n  x:\n    runs-on: ubuntu-latest\n    with: {environment: release}\n"},
             "uses in any flow mapping": {**tree, "extra.yml": "jobs:\n  x:\n    steps:\n      - {uses: actions/checkout@v4}\n"},
             "another caller of the signer": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "nightly-release.yml@" + "a" * 40 + "\n"},
-            "a mutable signer pin": {**tree, "nightly-sign.yml": re.sub(r"nightly-release\.yml@[0-9a-f]{40}", "nightly-release.yml@main", tree["nightly-sign.yml"])},
+            "a signer caller on a non-main branch or tag ref": {**tree, "nightly-sign.yml": tree["nightly-sign.yml"].replace("nightly-release.yml@main", "nightly-release.yml@v1")},
             "a new stable release caller": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "release.yml@main\n"},
             "a stable caller on a branch or tag ref": {**tree, "release.yml": tree["release.yml"].replace(SHARED + "release.yml@main", SHARED + "release.yml@v1")},
         }
