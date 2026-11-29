@@ -155,16 +155,24 @@ fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
                 custom(Param::new("logicalLength", tl!("Logical Length:"), ParamKind::number(Some(0.0001), Some(1e7), 1.0, 1.0, 4))),
                 custom(Param::new("units", tl!("Logical Units:"), ParamKind::text("pixels"))),
             ];
-            ParamDialog::command(key, tl!("Measurement Scale"), rows).below(|ui, f| {
+            let has_units = fields.text("units").is_some_and(|units| !units.trim().is_empty());
+            let ok = fields.text("preset") == Some("default") || has_units;
+            ParamDialog::command(key, tl!("Measurement Scale"), rows).ok_enabled(ok).below(|ui, f| {
                 let text = if f.text("preset") == Some("default") {
                     "1 pixels = 1.0000 pixels".to_owned()
                 } else {
-                    format!(
-                        "{} pixels = {:.4} {}",
-                        f.number("pixelLength").unwrap_or(1.0),
-                        f.number("logicalLength").unwrap_or(1.0),
-                        f.text("units").unwrap_or("pixels")
-                    )
+                    // Keep the readout's fallback out of the form's undo history.
+                    let id = ui.make_persistent_id("last_measurement_units");
+                    let units = ui.data_mut(|data| {
+                        let last_units = data.get_temp_mut_or_insert_with(id, || "pixels".to_owned());
+                        if let Some(units) = f.text("units").filter(|units| !units.trim().is_empty())
+                            && last_units.as_str() != units
+                        {
+                            units.clone_into(last_units);
+                        }
+                        last_units.clone()
+                    });
+                    format!("{} pixels = {:.4} {}", f.number("pixelLength").unwrap_or(1.0), f.number("logicalLength").unwrap_or(1.0), units)
                 };
                 Text::new(Label::from(text)).show(ui);
             })
@@ -221,3 +229,7 @@ fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
 #[cfg(test)]
 #[path = "data_points_labels_tests.rs"]
 mod data_points_labels_tests;
+
+#[cfg(test)]
+#[path = "scale_empty_units_tests.rs"]
+mod scale_empty_units_tests;
