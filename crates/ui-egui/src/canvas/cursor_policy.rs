@@ -123,12 +123,13 @@ pub(crate) fn alt_loads_mixer(tool: Tool, mods: craft::keymap::Mods) -> bool {
     mods.alt && !mods.ctrl && tool == Tool::MixerBrush
 }
 
-/// Whether the painting tool shows the not-allowed cursor for its current target.
+/// Whether the painting tool shows the not-allowed cursor for its current target. The Color
+/// Replacement tool shows it on a Lock All pixel layer (#17761).
 pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     use photocraft_doc::LayerContent;
 
     let tool = app.ui.tool;
-    if !matches!(tool, Tool::Brush | Tool::Eraser | Tool::PaintBucket | Tool::MixerBrush) {
+    if !matches!(tool, Tool::Brush | Tool::Eraser | Tool::PaintBucket | Tool::MixerBrush | Tool::ColorReplacement) {
         return false;
     }
     let Some(state) = app.session.active() else { return false };
@@ -217,3 +218,7 @@ mod magic_eraser_cursor_tests;
 #[cfg(test)]
 #[path = "locked_layer_cursor_tests.rs"]
 mod locked_layer_cursor_tests;
+
+#[cfg(test)]
+#[path = "color_replacement_locked_cursor_tests.rs"]
+mod color_replacement_locked_cursor_tests;
