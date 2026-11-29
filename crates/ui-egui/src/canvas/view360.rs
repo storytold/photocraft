@@ -603,9 +603,11 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
     let tool = app.ui.tool;
     let sources = matches!(tool, Tool::CloneStamp | Tool::Healing);
     let colors = colors(ctx);
-    if sources && ctx.input(|i| i.modifiers.alt) {
+    // A stroke already being drawn keeps the gesture to its release, whatever Alt does meanwhile.
+    let live = app.view360_stroke.as_ref().is_some_and(|s| s.doc == doc && s.owner == owner);
+    if sources && !live && ctx.input(|i| i.modifiers.alt) {
         // Alt-click (or press) sets the source: a direction, so looking around keeps it.
-        if (response.clicked() || response.drag_started())
+        if (response.clicked() || response.drag_started_by(PointerButton::Primary))
             && let Some(p) = response.interact_pointer_pos()
         {
             let [x, y] = to_view(p);
@@ -675,10 +677,18 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
         let mut params = params;
         // The preview and the commit share one jitter seed, from where the stroke starts, and one layer, whatever is
         // picked meanwhile.
-        let pinned = if command == "paint.projectedTool" { &mut params["params"] } else { &mut params };
-        pinned["seed"] = json!(crate::retouch_ui::stroke_seed(&[[at[0], at[1], 0.0]]));
-        if let Some(layer) = app.session.active().and_then(|st| st.active_layer) {
-            pinned["layer"] = json!(layer.0);
+        let inner = (command == "paint.projectedTool").then(|| params["command"].as_str().map(str::to_owned)).flatten();
+        let takes = |key: &str| {
+            let id = inner.as_deref().unwrap_or(command);
+            photocraft_engine::commands::find(id).and_then(photocraft_engine::param_schema::of).is_some_and(|s| s.open() || s.has_key(key))
+        };
+        let (seed, layer) = (takes("seed"), takes("layer"));
+        let pinned = if inner.is_some() { &mut params["params"] } else { &mut params };
+        if seed {
+            pinned["seed"] = json!(crate::retouch_ui::stroke_seed(&[[at[0], at[1], 0.0]]));
+        }
+        if let Some(id) = app.session.active().and_then(|st| st.active_layer).filter(|_| layer) {
+            pinned["layer"] = json!(id.0);
         }
         let preview = match command {
             "paint.projectedTool" => ProjectedTool::new(&app.session, &params).map(|t| Preview::Tool(Box::new(t))),

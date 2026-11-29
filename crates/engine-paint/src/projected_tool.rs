@@ -6,8 +6,8 @@
 //! ordinary command runs there on view-space points, untouched; what it changed (`post − pre`)
 //! is written back onto the equirect pixels like a projected Brush stroke, clipped by the
 //! selection, as one History step. Tools that read a source elsewhere on the sphere (Healing,
-//! Patch, History Brush) get a second view-sized half holding the source — the view rotated by
-//! the source rotation, or the history state — and an offset of one view width pointing at it.
+//! Patch) get a second view-sized half holding the source — the view rotated by the source
+//! rotation — and an offset of one view width pointing at it.
 
 use std::sync::Arc;
 
@@ -16,8 +16,9 @@ use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
+use crate::brush_cmds::projected::MAX_VIEW_PIXELS;
 use crate::brush_cmds::projected::{PreviewOverlay, overlay, to_view, write_back};
-use crate::equirect::{Camera, ViewProjection, rot_from_slice};
+use crate::equirect::{Camera, ViewProjection, rot_from_value};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "paint.projectedTool";
@@ -58,7 +59,11 @@ impl ProjectedTool {
     pub fn new(s: &Session, p: &Value) -> Result<Self> {
         let cmd = p.get("command").and_then(Value::as_str).ok_or_else(|| bad("missing `command`"))?.to_owned();
         let label = label_of(&cmd).ok_or_else(|| bad(format!("{cmd} does not run in the projection view")))?;
-        let mut params = p.get("params").cloned().unwrap_or_else(|| json!({}));
+        let mut params = match p.get("params") {
+            None | Some(Value::Null) => json!({}),
+            Some(v @ Value::Object(_)) => v.clone(),
+            Some(_) => return Err(bad("`params` must be an object")),
+        };
         let q = p.get("projection").ok_or_else(|| bad("missing `projection`"))?;
         let g = |k: &str, d: f64| q.get(k).and_then(Value::as_f64).unwrap_or(d);
         let (w, h) = (g("width", 0.0), g("height", 0.0));
@@ -68,16 +73,21 @@ impl ProjectedTool {
         let proj = ViewProjection::new(Camera { yaw: g("yaw", 0.0), pitch: g("pitch", 0.0), fov: g("fov", 90.0) }, w, h);
         let view = Rect::new(0, 0, w as i32, h as i32);
         let st = s.active().ok_or(EngineError::NoDocument)?;
-        let layer = st.active_layer;
+        // The layer the tool's own params name, else the active one: both snapshots and the write-back use it.
+        let layer = crate::commands::explicit_layer(s, &params)?.or(st.active_layer);
         let (iw, ih) = (st.doc.size.width as i32, st.doc.size.height as i32);
         if iw < 2 || ih < 1 {
             return Err(EngineError::Other("document too small for a projected stroke".into()));
         }
         // The source half: the view rotated onto the source, or (History Brush) the state.
-        let rotation = match p.get("rotation").and_then(Value::as_array) {
-            Some(a) => Some(rot_from_slice(&a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).ok_or_else(|| bad("`rotation` must be 9 numbers"))?),
-            None => None,
+        let rotation = match p.get("rotation") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(rot_from_value(v).ok_or_else(|| bad("`rotation` must be a 3×3 rotation (9 numbers, row-major)"))?),
         };
+        // Patch's Destination mode writes into the source half, which nothing reads back.
+        if cmd == "paint.patch" && rotation.is_some() && params.get("mode").and_then(Value::as_str) == Some("destination") {
+            return Err(bad("Patch runs in Source mode in the projection view"));
+        }
         let history = cmd == "paint.historyBrush";
         let src_proj = if history { Some(proj) } else { rotation.map(|r| proj.rotated(&r)) };
         let history_src = if history { Some(crate::retouch_cmds::history_source(s, layer, &params, &cmd)?) } else { None };
@@ -108,6 +118,12 @@ impl ProjectedTool {
         };
         let all = params.get("sampleAllLayers").and_then(Value::as_bool).unwrap_or(false)
             || params.get("sampleLayer").and_then(Value::as_str).is_some_and(|v| v != "current");
+        // Each kept layer is a view (two with a source) of floats: refuse a request past the budget before resampling.
+        let halves = if src_proj.is_some() { 2.0 } else { 1.0 };
+        let kept = if all { st.doc.walk().iter().filter(|(_, _, l)| l.surface().is_some()).count().max(1) } else { 1 };
+        if w * h * halves > MAX_VIEW_PIXELS || w * h * halves * kept as f64 > 4.0 * MAX_VIEW_PIXELS {
+            return Err(bad("the projection view is larger than a projected tool can work in"));
+        }
         let mut doc = (*st.doc).clone();
         let ids: Vec<LayerId> = doc.walk().iter().map(|(_, _, l)| l.id).collect();
         for id in ids {
@@ -122,8 +138,10 @@ impl ProjectedTool {
             }
         }
         doc.selection = doc.selection.take().map(|m| to_view(&m, &proj, view, iw, ih));
-        for c in &mut doc.channels {
-            c.surface = Surface::new(c.surface.format());
+        // A targeted alpha channel is what the tool edits: it is resampled like the layer. The rest are left empty.
+        let channel = params.get("target").and_then(|t| t.get("channel")).and_then(Value::as_u64).map(|i| i as usize);
+        for (i, c) in doc.channels.iter_mut().enumerate() {
+            c.surface = if Some(i) == channel { finite(to_view(&c.surface, &proj, view, iw, ih)) } else { Surface::new(c.surface.format()) };
         }
         let width = if src_proj.is_some() { 2 * view.x1 } else { view.x1 };
         doc.size.width = width as u32;
@@ -222,10 +240,12 @@ pub fn projected_tool(s: &mut Session, p: &Value) -> Result<Value> {
                 .collect()
         })
         .unwrap_or_default();
-    let mut t = ProjectedTool::new(s, p)?;
-    if points.is_empty() && !matches!(t.cmd.as_str(), "paint.patch" | "paint.contentAwareMove") {
+    // Checked before the view is resampled.
+    let cmd = p.get("command").and_then(Value::as_str).unwrap_or_default();
+    if points.is_empty() && !matches!(cmd, "paint.patch" | "paint.contentAwareMove") {
         return Err(bad("no points"));
     }
+    let mut t = ProjectedTool::new(s, p)?;
     let (post, damage) = t.run(&points)?;
     let (layer, params, proj, pre, label) = (t.layer, t.params.clone(), t.proj, t.pre, t.label);
     let dmg = s.edit(label, |doc, _| {
@@ -233,9 +253,10 @@ pub fn projected_tool(s: &mut Session, p: &Value) -> Result<Value> {
         if damage.is_empty() {
             return Ok(Rect::EMPTY);
         }
-        let selection = doc.selection.clone();
+        // The tool already ran clipped by the selection (resampled into the view, as the preview shows it): weighting
+        // the change by it again would apply it twice.
         let (surf, _) = crate::channel_cmds::target_surface(doc, layer, &params)?;
-        Ok(write_back(surf, &proj, (&pre, &post), damage, (iw, ih), selection.as_ref(), None))
+        Ok(write_back(surf, &proj, (&pre, &post), damage, (iw, ih), None, None))
     })?;
     // The canvas uploads only the last damage to the GPU: without it the view keeps showing the
     // old pixels (or a previous stroke's rect) and the tool looks like it did nothing.
@@ -280,6 +301,23 @@ mod tests {
         s.execute(CMD, p).unwrap();
         let best = (322..330).map(|x| rgba(&s, x, 180)[0]).fold(0.0f32, f32::max);
         assert!(best > 0.3, "the band healed toward white: {best}");
+    }
+
+    /// Malformed requests fail with an error before anything is resampled, rather than panicking or being
+    /// misread: tool params that aren't an object, a rotation that isn't nine numbers, Patch's Destination mode.
+    #[test]
+    fn malformed_requests_are_refused() {
+        let mut s = doc();
+        let q = IDENTITY.concat();
+        for p in [
+            json!({"command": "paint.healingBrush", "params": [], "rotation": q, "projection": view(), "points": [[45, 100]]}),
+            json!({"command": "paint.spotHealing", "params": [], "projection": view(), "points": [[45, 100]]}),
+            json!({"command": "paint.healingBrush", "params": {}, "rotation": "turn", "projection": view(), "points": [[45, 100]]}),
+            json!({"command": "paint.healingBrush", "params": {}, "rotation": [1, 0, 0, 0, 1, 0, 0, 0, 1, null], "projection": view(), "points": [[45, 100]]}),
+            json!({"command": "paint.patch", "params": {"mode": "destination"}, "rotation": q, "projection": view()}),
+        ] {
+            assert!(s.execute(CMD, p.clone()).is_err(), "{p}");
+        }
     }
 
     /// A 32-bit float (EXR-like) latlong: smooth HDR gradient with texture, and a black dot.
