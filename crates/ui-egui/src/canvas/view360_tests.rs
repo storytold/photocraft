@@ -948,7 +948,7 @@ fn rotate_panorama_opens_previews_and_applies() {
     let mut app = app(800, 400, Tool::Hand);
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "image.rotatePanorama", json!({})).unwrap();
-    assert!(crate::dialogs::rotate_panorama::preview(&app).is_some_and(|q| q == photocraft_engine::equirect::IDENTITY));
+    assert!(crate::dialogs::rotate_panorama::preview(&app, app.session.documents()[0].doc.id).is_some_and(|q| q == photocraft_engine::equirect::IDENTITY));
     let c = RECT.center();
     let at = latlong_at(c);
     spot(&mut app, at, "#ff0000");

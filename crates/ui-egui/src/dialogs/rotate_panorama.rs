@@ -40,6 +40,8 @@ impl Turn {
 /// The Rotate Panorama dialog.
 pub(crate) struct RotatePanoramaDialog {
     turn: Turn,
+    /// The document it was opened for: only it previews the turn, and OK turns it.
+    doc: photocraft_doc::DocId,
 }
 
 impl StackDialog for RotatePanoramaDialog {
@@ -92,26 +94,39 @@ impl StackDialog for RotatePanoramaDialog {
 
 /// Opens the dialog for the active document.
 pub(crate) fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
-    app.session.active().ok_or_else(|| tl!("No document is open.").to_string())?;
-    app.framework.dialogs.open(RotatePanoramaDialog { turn: Turn::default() });
+    let doc = app.session.active().ok_or_else(|| tl!("No document is open.").to_string())?.doc.id;
+    app.framework.dialogs.open(RotatePanoramaDialog { turn: Turn::default(), doc });
     Ok(json!({"dialog": "photocraft.rotatePanorama"}))
 }
 
 /// The dialog's result pump (a `TAKERS` row): OK applies the turn.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    let doc = app.framework.dialogs.get::<RotatePanoramaDialog>().map(|d| d.doc);
     let Some(result) = app.framework.dialogs.take::<RotatePanoramaDialog>() else { return };
     if let DialogResult::Ok(turn) = result
         && turn.degrees() != [0.0; 3]
-        && let Err(e) = app.run(COMMAND, turn.params())
     {
-        app.ui.status = e;
-        app.ui.status_error = true;
+        // The document the dialog was opened for, even if another was picked while it was up.
+        if let Some(i) = doc.and_then(|d| app.session.documents().iter().position(|st| st.doc.id == d)) {
+            app.session.set_active(i);
+        }
+        if let Err(e) = app.run(COMMAND, turn.params()) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
     }
 }
 
-/// While the dialog is open, the rotation it would apply, for the 360° View's preview.
-pub(crate) fn preview(app: &PhotocraftApp) -> Option<Rot> {
-    let [yaw, pitch, roll] = app.framework.dialogs.get::<RotatePanoramaDialog>()?.turn.degrees();
+/// While the dialog is open, its document and turn: the canvas version follows it.
+pub(crate) fn key(app: &PhotocraftApp) -> Option<(u64, [u64; 3])> {
+    let d = app.framework.dialogs.get::<RotatePanoramaDialog>()?;
+    Some((d.doc.0, d.turn.degrees().map(f64::to_bits)))
+}
+
+/// While the dialog is open for document `doc`, the rotation it would apply, for that document's 360° View preview.
+pub(crate) fn preview(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> Option<Rot> {
+    let d = app.framework.dialogs.get::<RotatePanoramaDialog>().filter(|d| d.doc == doc)?;
+    let [yaw, pitch, roll] = d.turn.degrees();
     Some(photocraft_engine::projected_transform::panorama_rotation(yaw, pitch, roll))
 }
 
@@ -134,5 +149,20 @@ mod tests {
         let before = region_versions::canvas(&app);
         app.framework.dialogs.get_mut::<RotatePanoramaDialog>().expect("the dialog is open").turn.yaw = Some(30.0);
         assert_ne!(region_versions::canvas(&app), before);
+    }
+
+    /// The turn previews only in the document the dialog was opened for, and OK turns that one even if another
+    /// document was picked while it was up.
+    #[test]
+    fn the_turn_belongs_to_the_document_it_was_opened_for() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+        let first = app.session.documents()[0].doc.id;
+        app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
+        let second = app.session.active().unwrap().doc.id;
+        app.framework.dialogs.get_mut::<RotatePanoramaDialog>().expect("the dialog is open").turn.yaw = Some(30.0);
+        assert!(super::preview(&app, first).is_some() && super::preview(&app, second).is_none());
     }
 }

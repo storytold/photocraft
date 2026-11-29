@@ -564,7 +564,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
             hdr: super::display::hdr_preview(app, &doc),
             projection: Some([look.yaw, look.pitch, look.fov]),
             // Image › Rotate Panorama's preview: the content turned, before it is applied.
-            sphere_turn: crate::dialogs::rotate_panorama::preview(app).map(|q| quaternion(&transpose(&q))),
+            sphere_turn: crate::dialogs::rotate_panorama::preview(app, doc.id).map(|q| quaternion(&transpose(&q))),
         };
         crate::gpu_canvas::GpuCanvas::paint(&painter, rect, params);
         // The Navigator draws the same texture flat.
@@ -583,7 +583,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     // drawn is dropped. (Without any GPU, as in the headless tests, edits still run.)
     let blind = app.gpu.is_some() && !drawn;
     // Image › Rotate Panorama is open: the true horizon and the front, to line the turned image up with.
-    if crate::dialogs::rotate_panorama::preview(app).is_some() {
+    if crate::dialogs::rotate_panorama::preview(app, doc.id).is_some() {
         guides(&painter, rect, ppp, &vp, &colors);
     }
     let pass = super::view360_select::Pass { canvas: owner, rect, ppp, look: &look, vp: &vp };

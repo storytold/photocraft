@@ -36,6 +36,7 @@ layer.moveTo
 layer.translate
 image.imageRotation.flipCanvasHorizontal
 image.imageRotation.flipCanvasVertical
+image.rotatePanorama
 image.imageRotation.180
 image.imageRotation.90cw
 image.imageRotation.90ccw
@@ -46,7 +47,6 @@ paint.projectedTool
 select.projected
 layer.projectedRotate
 layer.projectedPlace
-image.rotatePanorama
 tools.setColors
 tools.swapColors
 tools.defaultColors

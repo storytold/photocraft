@@ -219,7 +219,11 @@ impl CallbackTrait for CanvasCallback {
             let ppp = info.pixels_per_point;
             let view = [self.rect.min.x * ppp, self.rect.min.y * ppp, self.rect.max.x * ppp, self.rect.max.y * ppp];
             let rects: Vec<[u32; 4]> = doc.tiles.iter().map(|t| t.rect).collect();
-            for (t, b) in doc.tiles.iter().zip(super::sphere::tile_boxes(look, view, self.params.doc_size, &rects)) {
+            // A Rotate Panorama preview turns the directions the shader samples, which the culling doesn't follow:
+            // while one shows, every tile draws over the whole view.
+            let turned = self.params.sphere_turn.is_some_and(|q| q != [0.0, 0.0, 0.0, 1.0]);
+            let boxes = if turned { vec![Some(view); rects.len()] } else { super::sphere::tile_boxes(look, view, self.params.doc_size, &rects) };
+            for (t, b) in doc.tiles.iter().zip(boxes) {
                 let Some([x0, y0, x1, y1]) = b else { continue };
                 let (x0, y0) = (x0.floor().max(cx0), y0.floor().max(cy0));
                 let (x1, y1) = (x1.ceil().min(cx1).min(sw as f32), y1.ceil().min(cy1).min(sh as f32));
