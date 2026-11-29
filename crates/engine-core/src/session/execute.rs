@@ -167,6 +167,11 @@ impl Session {
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        // A named layer is converted whatever else is selected; the menu (no params) is greyed
+        // with several layers selected (#17306).
+        if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
+            return crate::background_cmds::can_convert_active(self);
+        }
         channel_cmds::mask_target_enabled(self, spec.id, params).unwrap_or_else(|| (spec.enabled)(self))
     }
 

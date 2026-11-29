@@ -169,8 +169,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, path, |r| r.custom());
     }
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
-    // themes), Rendering Mode's select, the Memory Usage block and Memory Usage Percent's check box, which shows its
-    // label after the box as a check box in a row does.
+    // themes), Rendering Mode's select, the Memory Usage block and its labelled percent checkbox.
     for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb", "performance.memoryUsagePercent"] {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
