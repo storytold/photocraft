@@ -887,7 +887,8 @@ fn toggle_last_state(s: &mut Session) -> Result<Value> {
 /// Edit › Transform › Again: replay the last `edit.transform` on the selected layers (#6501).
 fn transform_again(s: &mut Session) -> Result<Value> {
     let ids = s.active().map(crate::transform_cmds::selection_targets).unwrap_or_default();
-    let p = transform_again_params(s, &ids)?;
+    let mut p = transform_again_params(s, &ids)?;
+    p["stepName"] = json!(crate::transform_cmds::TRANSFORM_AGAIN);
     s.execute("edit.transform", p)
 }
 
