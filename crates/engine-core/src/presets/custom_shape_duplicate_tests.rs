@@ -219,3 +219,18 @@ fn a_saved_library_group_named_custom_shapes_does_not_hide_the_custom_shapes() {
     let saved = s.presets().shapes.iter().find(|g| g.name == CUSTOM_GROUP).unwrap();
     assert_eq!(saved.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["TriS"], "the saved group is untouched");
 }
+
+/// Presets saved with a library group named "Custom Shapes" load with that group numbered, so the Shapes panel keys
+/// its shapes apart from the custom shapes of the same name and position.
+#[test]
+fn a_saved_library_group_named_custom_shapes_is_renamed_on_load() {
+    let mut s = two_tris();
+    let shape = super::all_groups(&s).pop().unwrap().items.swap_remove(0);
+    let saved = json!({"shapes": [super::Group::<super::ShapePreset>::new("Symbols", vec![]), super::Group::new(CUSTOM_GROUP, vec![shape])]});
+    s.load_presets_json(saved);
+    let names: Vec<String> = s.presets().shapes.iter().map(|g| g.name.clone()).collect();
+    assert_eq!(names, ["Symbols", "Custom Shapes 1"]);
+    edit(&mut s, json!({"action": "delete", "preset": "TriS", "group": "Custom Shapes 1", "position": 0})).unwrap();
+    assert!(s.presets().shapes[1].items.is_empty(), "the saved shape is deleted");
+    assert_eq!(library(&s), [("TriS".to_string(), 3), ("TriS".to_string(), 4)], "the custom shapes stay");
+}

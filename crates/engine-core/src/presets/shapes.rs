@@ -289,6 +289,18 @@ pub fn builtin() -> Vec<Group<ShapePreset>> {
     ]
 }
 
+/// Renames each of `groups` (preset groups, saved before "Custom Shapes" was reserved) named [`CUSTOM_GROUP`] to a
+/// numbered name, so the name means only the Define Custom Shape results and the panel keys the two groups apart.
+pub(crate) fn rename_reserved_groups(groups: &mut [Group<ShapePreset>]) {
+    for i in 0..groups.len() {
+        if groups[i].name != CUSTOM_GROUP {
+            continue;
+        }
+        let name = super::unique_group(CUSTOM_GROUP, |n| n == CUSTOM_GROUP || groups.iter().any(|g| g.name == n));
+        groups[i].name = name;
+    }
+}
+
 /// Every shape the panel shows: the preset groups plus Define Custom Shape results.
 pub fn all_groups(s: &Session) -> Vec<Group<ShapePreset>> {
     let mut g = s.presets().shapes.clone();
