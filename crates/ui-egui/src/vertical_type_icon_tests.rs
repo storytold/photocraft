@@ -147,7 +147,9 @@ fn parse(d: &str, out: &mut Vec<Subpath>) {
                             let control = quad.map(|(cx, cy)| (2.0 * x - cx, 2.0 * y - cy));
                             path.bends.extend(control);
                             (cubic, quad) = (None, control);
-                            path.curved = control.is_some();
+                            // A `T` after a cubic leaves no quadratic control to reflect, so its own
+                            // segment is straight; earlier curvature still stands.
+                            path.curved |= control.is_some();
                         }
                         'A' => {
                             // A curve stays inside the hull of its control points; an arc inside its
