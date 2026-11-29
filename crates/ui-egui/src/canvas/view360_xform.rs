@@ -23,6 +23,8 @@ use crate::PhotocraftApp;
 /// A Move drag or a Free Transform in progress.
 pub(crate) struct Xform {
     pub(crate) doc: usize,
+    /// The layer the preview shows, which the commit edits whatever is picked meanwhile.
+    layer: Option<photocraft_doc::LayerId>,
     pub(crate) kind: Kind,
     preview: XformPreview,
     /// The view it was set up in (yaw, pitch, fov, w, h).
@@ -60,9 +62,25 @@ fn view_json(cam: &ProjectionView, vp: &ViewProjection) -> serde_json::Value {
 /// The projection and size of view `idx` as last drawn.
 fn current(app: &PhotocraftApp, ctx: &egui::Context, idx: usize) -> Option<(ProjectionView, ViewProjection)> {
     let cam = app.ui.views.get(idx)?.projection?;
-    let ppp = ctx.pixels_per_point();
-    let r = app.last_canvas_rect;
-    Some((cam, ViewProjection::new(cam.camera(), f64::from(r.width() * ppp), f64::from(r.height() * ppp))))
+    let doc = app.session.documents().get(idx)?.doc.id;
+    let [w, h] = super::view360::pane_size(ctx, doc).unwrap_or_else(|| {
+        let (r, ppp) = (app.last_canvas_rect, ctx.pixels_per_point());
+        [f64::from(r.width() * ppp), f64::from(r.height() * ppp)]
+    });
+    Some((cam, ViewProjection::new(cam.camera(), w, h)))
+}
+
+/// The active layer of the active document.
+fn active_layer(app: &PhotocraftApp) -> Option<photocraft_doc::LayerId> {
+    app.session.active().and_then(|st| st.active_layer)
+}
+
+/// `params` with the layer the transform was set up on, when there is one.
+fn on_layer(mut params: serde_json::Value, layer: Option<photocraft_doc::LayerId>) -> serde_json::Value {
+    if let Some(id) = layer {
+        params["layer"] = json!(id.0);
+    }
+    params
 }
 
 /// Edit › Paste and Edit › Free Transform while the active view is in projection.
@@ -105,8 +123,9 @@ fn begin_transform(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize) -> 
     let preview = XformPreview::new(&app.session, &json!({"projection": view})).map_err(|e| e.to_string())?;
     let rect = preview.content_rect().ok_or("Nothing to transform in the view")?;
     let quad = corners(rect);
+    let layer = active_layer(app);
     app.view360_xform =
-        Some(Xform { doc: idx, kind: Kind::Transform { rect, quad, drag: None }, preview, view, texture: None, shown: None, dirty: false, last: 0.0 });
+        Some(Xform { doc: idx, layer, kind: Kind::Transform { rect, quad, drag: None }, preview, view, texture: None, shown: None, dirty: false, last: 0.0 });
     app.ui.status = tl!("Free Transform: drag the handles (Shift: free scale, Ctrl: distort), outside to rotate; Enter applies, Esc cancels.").to_string();
     app.ui.status_error = false;
     Ok(())
@@ -119,6 +138,12 @@ fn corners(r: [f64; 4]) -> [[f64; 2]; 4] {
 /// Whether a Free Transform holds the view (no looking around while it is up).
 pub(crate) fn holds_view(app: &PhotocraftApp, idx: usize) -> bool {
     app.view360_xform.as_ref().is_some_and(|x| x.doc == idx && matches!(x.kind, Kind::Transform { .. }))
+}
+
+/// Whether a Free Transform or a Move drag in document `idx` holds the camera: both are worked out in the view they
+/// began in.
+pub(crate) fn holds_camera(app: &PhotocraftApp, idx: usize) -> bool {
+    app.view360_xform.as_ref().is_some_and(|x| x.doc == idx)
 }
 
 impl Xform {
@@ -170,8 +195,10 @@ pub(crate) fn move_tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: 
         let view = view_json(cam, vp);
         match XformPreview::new(&app.session, &json!({"projection": view})) {
             Ok(preview) => {
+                let layer = active_layer(app);
                 app.view360_xform = Some(Xform {
                     doc: idx,
+                    layer,
                     kind: Kind::Move { start: vp.view_to_dir(x, y), q: photocraft_engine::equirect::IDENTITY },
                     preview,
                     view,
@@ -188,8 +215,9 @@ pub(crate) fn move_tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: 
         }
     }
     let Some(x) = app.view360_xform.as_mut().filter(|x| x.doc == idx && matches!(x.kind, Kind::Move { .. })) else { return };
+    // The release frame's position too: egui stops reporting the drag on it.
     if let (Some(p), Kind::Move { start, q }) = (response.interact_pointer_pos(), &mut x.kind)
-        && response.dragged()
+        && (response.dragged() || response.drag_stopped())
     {
         let [vx, vy] = to_view(p);
         let end = vp.view_to_dir(vx, vy);
@@ -212,7 +240,7 @@ pub(crate) fn move_tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: 
         let Some(x) = app.view360_xform.take() else { return };
         if let Kind::Move { q, .. } = x.kind
             && q != photocraft_engine::equirect::IDENTITY
-            && let Err(e) = app.run("layer.projectedRotate", json!({"rotation": q.concat()}))
+            && let Err(e) = app.run("layer.projectedRotate", on_layer(json!({"rotation": q.concat()}), x.layer))
         {
             app.ui.status = e;
             app.ui.status_error = true;
@@ -277,7 +305,18 @@ fn dragged(rect: [f64; 4], d: &Drag, p: [f64; 2], shift: bool, ctrl: bool) -> [[
             let src = corners(rect);
             let Some(h) = homography(src, q) else { return q };
             let Some(hi) = homography(q, src) else { return q };
-            let Some(s) = apply_h(&hi, p[0], p[1]) else { return q };
+            // The handle moves as far as the pointer does from where it was pressed, so a press beside the handle
+            // keeps its offset.
+            let (Some(now), Some(was)) = (apply_h(&hi, p[0], p[1]), apply_h(&hi, d.from[0], d.from[1])) else { return q };
+            let handle = match d.handle {
+                Handle::Corner(i) => src[i],
+                Handle::Edge(i) => {
+                    let (a, b) = (src[i], src[(i + 1) % 4]);
+                    [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]
+                }
+                _ => was,
+            };
+            let s = [handle[0] + now[0] - was[0], handle[1] + now[1] - was[1]];
             let mut r = rect;
             match d.handle {
                 Handle::Corner(i) => {
@@ -330,10 +369,14 @@ pub(crate) fn transform(
         let Some(x) = app.view360_xform.take() else { return true };
         if let Kind::Transform { rect: r, quad, .. } = x.kind
             && quad != corners(r)
-            && let Err(e) = app.run("layer.projectedPlace", json!({"source": "layer", "rect": r, "quad": quad, "projection": x.view}))
         {
-            app.ui.status = e;
-            app.ui.status_error = true;
+            let p = on_layer(json!({"source": "layer", "rect": r, "quad": quad, "projection": x.view}), x.layer);
+            if let Err(e) = app.run("layer.projectedPlace", p) {
+                // Still up, to be put right.
+                app.ui.status = e;
+                app.ui.status_error = true;
+                app.view360_xform = Some(x);
+            }
         }
         return true;
     }
@@ -355,10 +398,11 @@ pub(crate) fn transform(
         *drag = Some(Drag { handle: hit(quad, v, tol), from: v, quad: *quad });
     }
     if let (Some(d), Some(p)) = (*drag, response.interact_pointer_pos())
-        && response.dragged()
+        && (response.dragged() || response.drag_stopped())
     {
         let n = dragged(*r, &d, to_view(p), m.shift, m.command || m.ctrl);
-        if n != *quad && n.iter().all(|c| c[0].is_finite() && c[1].is_finite()) {
+        // Only a quad the commit takes: convex (a flip is fine) and not collapsed. Otherwise the last good one stays.
+        if n != *quad && photocraft_engine::projected_transform::Warp::new(*r, n).is_some() {
             *quad = n;
             x.dirty = true;
         }
@@ -383,4 +427,18 @@ pub(crate) fn transform(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An edge pressed beside its handle moves as far as the pointer does, not to where the pointer is.
+    #[test]
+    fn a_scale_drag_keeps_the_grab_offset() {
+        let rect = [0.0, 0.0, 100.0, 100.0];
+        let d = Drag { handle: Handle::Edge(1), from: [95.0, 50.0], quad: corners(rect) };
+        let q = dragged(rect, &d, [85.0, 50.0], false, false);
+        assert!((q[1][0] - 90.0).abs() < 1e-9, "the right edge moved 10 px: {q:?}");
+    }
 }
