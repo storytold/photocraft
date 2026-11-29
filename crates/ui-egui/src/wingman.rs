@@ -1,3 +1,4 @@
+mod catalog;
 use crate::PhotocraftApp;
 use craft_wingman::{Host, Tool};
 use serde_json::{Value, json};
@@ -72,6 +73,7 @@ fn arguments(name: &str, args: &Value) -> Result<Action, String> {
     for (key, value) in obj {
         let prop = action.schema["properties"].get(key).ok_or_else(|| format!("Unknown parameter {key}"))?;
         let valid = match prop["type"].as_str() {
+            Some("object") => value.is_object() && value.to_string().len() <= 65536,
             Some("integer") => value.is_i64() || value.is_u64(),
             Some("number") => value.is_number(),
             Some("string") => value.as_str().is_some_and(|s| s.len() <= 65536),
@@ -95,6 +97,30 @@ fn arguments(name: &str, args: &Value) -> Result<Action, String> {
 
 fn actions() -> Vec<Action> {
     vec![
+        action(
+            "find_photo_command",
+            "",
+            "Photo tools",
+            "Search the native tool and filter catalog by command, menu, label or keyword. Returns accepted parameters, access mode and current selection availability.",
+            json!({"query":{"type":"string"},"offset":{"type":"integer","minimum":0}}),
+            &[],
+        ),
+        action(
+            "read_photo_command",
+            "",
+            "Photo tools",
+            "Inspect the active image using an ID and argument object from find_photo_command.",
+            json!({"id":{"type":"string"},"parameters":{"type":"object"}}),
+            &["id", "parameters"],
+        ),
+        action(
+            "edit_photo_command",
+            "wingman.native",
+            "Photo tools",
+            "Apply a native command from find_photo_command to the active image; use its documented target and parameters. One command per approval.",
+            json!({"id":{"type":"string"},"parameters":{"type":"object"}}),
+            &["id", "parameters"],
+        ),
         action(
             "read_layer_text",
             "",
@@ -231,7 +257,7 @@ fn actions() -> Vec<Action> {
 }
 
 fn layer_info(l: &photocraft_doc::Layer) -> Value {
-    json!({"id":l.id.0,"name":l.name,"kind":l.content.kind_name(),"children":l.children().map_or(0,<[photocraft_doc::Layer]>::len),"visible":l.visible,"opacity":l.opacity,"blend":format!("{:?}", l.blend)})
+    json!({"id":l.id.0,"name":l.name,"kind":l.content.kind_name(),"children":l.children().map_or(0,<[photocraft_doc::Layer]>::len),"visible":l.visible,"opacity":l.opacity,"blend":format!("{:?}", l.blend),"fillOpacity":l.fill_opacity,"clipped":l.clipped,"locks":l.locks,"effects":l.effects.items.len(),"effectsEnabled":l.effects.enabled,"mask":l.mask.as_ref().map(|m|json!({"enabled":m.enabled,"linked":m.linked,"density":m.density,"feather":m.feather})),"vectorMask":l.vector_mask.as_ref().map(|m|json!({"enabled":m.enabled,"linked":m.linked,"density":m.density,"feather":m.feather}))})
 }
 
 impl Host for PhotocraftApp {
@@ -256,6 +282,37 @@ impl Host for PhotocraftApp {
             || "home".into(),
             |d| {
                 let mut hash = DefaultHasher::new();
+                let tool = &self.session.tools;
+                (
+                    tool.brush_rev,
+                    tool.presets_rev,
+                    self.session.active_layer_changes(),
+                    tool.mask_targeted,
+                    tool.foreground.map(f32::to_bits),
+                    tool.background.map(f32::to_bits),
+                )
+                    .hash(&mut hash);
+                format!("{:?}", d.channel_view.target).hash(&mut hash);
+                d.channel_view.selected_colors.hash(&mut hash);
+                (self.ui.mask_target, self.ui.vector_mask_target, &self.ui.selected_path).hash(&mut hash);
+                // Tool state can change without changing the document revision.
+                if let Some(f) = photocraft_engine::float_cmds::floating(d) {
+                    (f.layer.0, f.offset, f.revision, f.moved, std::sync::Arc::as_ptr(&f.parts)).hash(&mut hash);
+                }
+                match &d.symmetry {
+                    Some(photocraft_engine::symmetry_cmds::PaintingSymmetry::Path(p)) => {
+                        p.source.hash(&mut hash);
+                        for segment in &p.segments {
+                            for point in segment {
+                                point.map(f64::to_bits).hash(&mut hash);
+                            }
+                        }
+                    }
+                    Some(photocraft_engine::symmetry_cmds::PaintingSymmetry::Preset(p)) => {
+                        (p.mode.id(), p.center.map(f64::to_bits), p.rotation.to_bits()).hash(&mut hash);
+                    }
+                    None => {}
+                }
                 d.selected_layers().hash(&mut hash);
                 format!("{}:{}:{}:{}:{}", d.doc.id.0, self.session.active_generation(), d.revision, d.active_layer.map(|l| l.0).unwrap_or(0), hash.finish())
             },
@@ -286,6 +343,11 @@ impl Host for PhotocraftApp {
     }
     fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         let spec = arguments(name, args)?;
+        match name {
+            "find_photo_command" => return Ok(catalog::find(self, args)),
+            "read_photo_command" | "edit_photo_command" => return catalog::run(self, name == "edit_photo_command", args),
+            _ => {}
+        }
         if name == "inspect_context" {
             return self.reference(args["view"].as_str().ok_or("Expected a view name")?).ok_or_else(|| "No active document".into());
         }
@@ -320,9 +382,9 @@ impl Host for PhotocraftApp {
         }
         // The regular dispatcher owns undo and view invalidation. Mark the caller as
         // automation so configured script events don't inherit a physical user click.
-        let previous = std::mem::replace(&mut self.automation_input, true);
-        let result = self.run(spec.command, args.clone());
-        self.automation_input = previous;
-        result
+        if photocraft_engine::float_cmds::floating(d).is_some() || self.ui.transform.is_some() {
+            return Err("Finish the current floating selection or transform before editing".into());
+        }
+        catalog::dispatch(self, spec.command, args.clone())
     }
 }
