@@ -70,8 +70,11 @@ fn keeps_box_drag(id: &str) -> bool {
 
 /// Run a command id from any source (menu, shortcut, palette, automation).
 pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
-    // The regions that ran before it in this pass show its change in the next one.
-    app.commands_run += 1;
+    // The regions that ran before it in this pass show its change in the next one. A view command changes only what
+    // the view's regions hold in their versions.
+    if !crate::panels::region_versions::changes_only_the_view(app, id) {
+        app.commands_run += 1;
+    }
     ctx.request_repaint();
     if app.automation_input
         && let Some(authorize) = app.services.automation_command.as_ref()
@@ -151,6 +154,10 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     // where a Pen path was finished (closed, ↩/Esc, another tool) gives the path back to the Pen
     // rather than deleting it; Redo finishes it again. Step Backward/Forward step the same way.
     // An open Free Transform or Crop box steps itself first.
+    // Waiting Remove strokes are gesture state too: Undo takes back the last one first (#12544).
+    if id == "edit.undo" && crate::retouch_ui::remove_pending_undo_last(app) {
+        return Some(Ok(json!({"strokes": app.remove_pending.len()})));
+    }
     if let Some(r) = crate::vector_ui::pen_history_step(app, id) {
         return Some(r.map(|_| Value::Null));
     }
@@ -505,8 +512,7 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         // Channels › New Channel… without params: its dialog (with params: the engine). The
         // panel's New button makes one at once, as Photoshop's does.
         crate::channel_options_ui::NEW_CHANNEL if params.as_object().is_none_or(|o| o.is_empty()) => {
-            let dialog = crate::channel_options_ui::open_new_channel(app).ok_or("no document is open")?;
-            Ok(dialog_reply(dialog))
+            crate::channel_options_ui::open_new_channel(app).map(dialog_reply)
         }
         // Channels › Merge Channels… without params: its dialog, which picks the mode and the
         // documents (with params: the engine).
@@ -632,6 +638,7 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
                 // Several layers (artboards, say) selected: one file each (#3629).
                 let layers = app.session.active().map(|document| document.selected_layers()).unwrap_or_default();
                 if layers.len() > 1 {
+                    let layers = layers.to_vec();
                     Some(Ok(json!({"dialog": crate::export_dialog::open_layers(app, &layers)?.value()})))
                 } else {
                     Some(Ok(json!({"dialog": crate::export_dialog::open_layer(app, selected)?.value()})))
@@ -777,6 +784,10 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         // Image › Adjustments › Equalize with a selection asks what to equalize, as in Photoshop.
         crate::equalize_ui::COMMAND if params.as_object().is_none_or(|object| object.is_empty()) && crate::equalize_ui::asks(app) => {
             Some(Ok(dialog_reply(crate::equalize_ui::open(app))))
+        }
+        // Edit › Assign Profile on a document with layers asks first (#14235).
+        "edit.assignProfile" if params.as_object().is_none_or(|object| object.is_empty()) && crate::dialogs::assign_profile_layers_alert::asks(app) => {
+            Some(Ok(dialog_reply(crate::dialogs::assign_profile_layers_alert::open(app))))
         }
         fl if crate::filter_dialog::has_dialog(fl) && params.as_object().is_none_or(|object| object.is_empty()) => {
             Some(crate::filter_dialog::open(app, fl).map(dialog_reply))

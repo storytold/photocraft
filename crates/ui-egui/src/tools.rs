@@ -1,3 +1,4 @@
+pub mod adjustment_brush;
 pub(super) mod align_bar;
 pub mod analysis;
 pub mod artboard_tool;
@@ -36,6 +37,7 @@ pub(super) mod shape_gradient_ui;
 pub(super) mod shape_options;
 pub(super) mod shape_paint_ui;
 pub mod shape_stroke_ui;
+pub mod shape_task_bar;
 pub mod slice_ui;
 pub mod stroke_constraint;
 pub mod stroke_trace;
@@ -65,9 +67,15 @@ mod count_show_extras_tests;
 #[cfg(test)]
 mod crop_mode_tests;
 #[cfg(test)]
+mod freeform_shift_tests;
+#[cfg(test)]
 mod gradient_options_bar_mode_tests;
 #[cfg(test)]
 mod line_tool_defaults_tests;
+#[cfg(test)]
+mod note_import_show_tests;
+#[cfg(test)]
+mod object_selection_gear_tests;
 #[cfg(test)]
 mod object_selection_mode_tests;
 #[cfg(test)]
@@ -77,3 +85,9 @@ mod path_selection_shape_over_saved_path_tests;
 
 #[cfg(test)]
 mod art_history_reset_tip_tests;
+
+#[cfg(test)]
+mod object_selection_not_found_tests;
+
+#[cfg(test)]
+mod options_bar_field_labels_tests;

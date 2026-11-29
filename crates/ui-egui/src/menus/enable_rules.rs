@@ -14,7 +14,8 @@ fn background_blocks(id: &str, has_selection: bool) -> bool {
         return true;
     }
     if id.starts_with("layer.layerStyle.") {
-        // Global Light and Hide All Effects are document-wide.
+        // Global Light and Hide All Effects are document-wide (the engine greys Global Light when the
+        // Background is the only layer, #14681).
         return !matches!(id, "layer.layerStyle.globalLight" | "layer.layerStyle.hideAllEffects" | "layer.layerStyle.copyLayerStyle");
     }
     // Transforms and Content-Aware Scale need a selection on the Background (they then move the
@@ -201,7 +202,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     }
     // Only these commands depend on the selection; skip walking the layers for the rest.
     if selection_targets(id).is_some() || id == "layer.new.groupFromLayers" {
-        return disabled_for_selection(&st.doc, &st.selected_layers(), active, id);
+        return disabled_for_selection(&st.doc, st.selected_layers(), active, id);
     }
     disabled_for(&st.doc, active, id)
 }
@@ -297,7 +298,7 @@ mod tests {
                     ("layer.rasterize.layer", true),
                     ("layer.combineShapes.unite", true),
                     ("layer.delete.hiddenLayers", true),
-                    ("layer.layerStyle.globalLight", false),
+                    ("layer.layerStyle.globalLight", false), // no Background rule of its own; the engine greys it (#14681)
                 ],
             ),
             ("a selection frees the Background's transforms", background_with_selection, &[("edit.freeTransform", false), ("edit.contentAwareScale", false)]),
