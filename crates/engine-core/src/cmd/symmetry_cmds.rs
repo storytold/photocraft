@@ -237,6 +237,7 @@ pub(crate) fn symmetry_before_path_delete(s: &Session, path: &str) -> Option<(u6
 /// After Delete Path removed the path `before` was taken from: symmetry is off, and undoing that
 /// step puts the one it was back. The entries of steps history no longer holds are dropped.
 pub(crate) fn path_deleted(s: &mut Session, before: Option<(u64, PaintingSymmetry)>) {
+    let playing_action = s.action_history.is_some();
     let Some(st) = s.active_mut() else { return };
     let Some((from, symmetry)) = before else { return };
     st.symmetry = None;
@@ -252,7 +253,10 @@ pub(crate) fn path_deleted(s: &mut Session, before: Option<(u64, PaintingSymmetr
         from
     };
     let history = &st.history;
-    st.undo_symmetry.retain(|(kept_from, kept_to, _)| *kept_to != to && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
+    // A played action remaps the rows its own steps lose when it consolidates, so only a
+    // destination this delete replaces goes meanwhile; anywhere else a missing row is gone.
+    st.undo_symmetry
+        .retain(|(kept_from, kept_to, _)| *kept_to != to && (playing_action || (history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some())));
     st.undo_symmetry.push((from, to, symmetry));
 }
 

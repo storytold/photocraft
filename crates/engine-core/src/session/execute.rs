@@ -335,7 +335,8 @@ impl Session {
             st.coalesce = None;
         } else if key.is_none() || st.coalesce != key || !st.history.can_undo() {
             st.history.set_current_layers(prior);
-            let discarded = crate::symmetry_cmds::discarded_rows(st);
+            // Non-linear history keeps the redo states in front of this one, so it discards none.
+            let discarded = if st.history.non_linear { Vec::new() } else { crate::symmetry_cmds::discarded_rows(st) };
             st.history.record(label, before.clone(), layers);
             let changes = visibility_changes(&before, &st.doc);
             st.history.add_current_visibility(&changes);
