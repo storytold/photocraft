@@ -165,19 +165,12 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     }
 
     // Rows the app draws itself (`PrefsCustom`).
-    for path in [
-        "performance.memoryUsagePercent",
-        "performance.gpuAdapter",
-        "tools.pressureCurve",
-        "scratchDisks.disks",
-        "fileHandling.recentFiles",
-        "type.favoriteFonts",
-    ] {
+    for path in ["performance.gpuAdapter", "tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
-    // themes), Rendering Mode's select and the Memory Usage block.
-    for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb"] {
+    // themes), Rendering Mode's select, the Memory Usage block and its labelled percent checkbox.
+    for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb", "performance.memoryUsagePercent"] {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
     // The favourite fonts are the user's library, not a Type setting.
