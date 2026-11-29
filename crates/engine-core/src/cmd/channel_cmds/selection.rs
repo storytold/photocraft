@@ -107,8 +107,11 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let plane = source(s, p, cmd, true)?.into_iter().next().ok_or_else(|| bad(cmd, "the channel has no pixels"))?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let label = load_label(doc, p);
+    // A loaded channel meets the selection with channel arithmetic (multiply, screen), as Photoshop combines one:
+    // ⌘⇧⌥-clicking the composite again narrows a luminosity selection to brighter tones each time (lights,
+    // brighter lights, … up to the pure whites), where min / max would leave it unchanged.
     let selected = s.edit(label, |doc, _| {
-        doc.selection = sel::combine(doc.selection.as_ref(), &plane, doc.bounds(), mode);
+        doc.selection = sel::combine_scaled(doc.selection.as_ref(), &plane, doc.bounds(), mode);
         Ok(doc.selection.is_some())
     })?;
     Ok(json!({ "selected": selected }))
