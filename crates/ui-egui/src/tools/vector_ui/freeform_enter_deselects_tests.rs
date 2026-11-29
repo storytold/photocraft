@@ -78,6 +78,7 @@ fn enter_deselects_the_work_path_and_the_next_stroke_replaces_it() {
     assert!(path_rows(&st.doc, st.active_layer).iter().any(|r| r.kind == PathRow::Work), "the Work Path is still in the Paths panel");
     assert_eq!(state(&h), (None, false, steps, label), "but not selected nor drawn, and the History is as it was");
     assert_eq!(overlaid(&h), 0, "no outline on the canvas");
+    assert_eq!(make_enabled(&h), [false; 2], "the Make buttons are greyed");
 
     drag(&mut h, &sine(), None);
     assert_eq!(work_starts(&h), [[30.0, 50.0]], "the sine replaced the line");
