@@ -32,6 +32,10 @@ mod tests;
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
+fn can_new_channel(s: &Session) -> std::result::Result<(), String> {
+    let active = s.active().ok_or("no document open")?;
+    if active.doc.mode == ColorMode::Bitmap { Err("not available in Bitmap mode".into()) } else { Ok(()) }
+}
 fn has_channels(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     if s.active().is_some_and(|d| !d.doc.channels.is_empty()) { Ok(()) } else { Err("the document has no alpha channels".into()) }
@@ -198,7 +202,7 @@ pub fn specs() -> Vec<CommandSpec> {
             [],
             None,
             r##"{"name":str?,"fill":"black|white|selection"="black","color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"}"##,
-            has_doc,
+            can_new_channel,
             new_channel
         ),
         spec!(
