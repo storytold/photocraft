@@ -1104,15 +1104,17 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
 }
 
 /// Where the Shapes panel's selection and the Custom Shape tool's shape are before a Shapes panel rename or delete, as
-/// (group index, index in the group), and which shape a delete removes ([`shapes_before_edit`]).
+/// (group index, index in the group), and what a delete removes: (group index, index of the shape), or the whole group
+/// without an index ([`shapes_before_edit`]).
 struct ChosenShapes {
     selected: Option<(usize, usize)>,
     tool: Option<(usize, usize)>,
-    deleted: Option<(usize, usize)>,
+    deleted: Option<(usize, Option<usize>)>,
 }
 
 /// [`ChosenShapes`] before a Shapes panel rename or delete of `event`: a rename moves no shape but can change any
-/// shape's key ([`shape_keys`]), and a delete moves the shapes after the deleted one in its group up a place.
+/// shape's key ([`shape_keys`]), and a delete moves the shapes after the deleted one in its group up a place (a group's
+/// delete, the groups after it).
 fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<PresetKey>) -> Option<ChosenShapes> {
     if panel.id != SHAPES.id {
         return None;
@@ -1124,8 +1126,14 @@ fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEve
     match event {
         PresetEvent::Rename { .. } => Some(ChosenShapes { selected, tool, deleted: None }),
         // A delete clears the selection ([`after`]).
-        PresetEvent::Delete(PresetKey::Item(key)) => Some(ChosenShapes { selected: None, tool, deleted: shape_at(&groups, key) }),
-        PresetEvent::Footer(PresetFooterEvent::Delete) => Some(ChosenShapes { selected: None, tool, deleted: selected }),
+        PresetEvent::Delete(PresetKey::Item(key)) => {
+            Some(ChosenShapes { selected: None, tool, deleted: shape_at(&groups, key).map(|(gi, ii)| (gi, Some(ii))) })
+        }
+        PresetEvent::Footer(PresetFooterEvent::Delete) => Some(ChosenShapes { selected: None, tool, deleted: selected.map(|(gi, ii)| (gi, Some(ii))) }),
+        PresetEvent::Delete(PresetKey::Group(group)) => {
+            let deleted = groups.iter().position(|g| &g.name == group).map(|gi| (gi, None));
+            Some(ChosenShapes { selected: selected.filter(|(gi, _)| Some(*gi) != deleted.map(|(d, _)| d)), tool, deleted })
+        }
         _ => None,
     }
 }
@@ -1133,12 +1141,14 @@ fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEve
 /// After a Shapes panel rename or delete, the selection and the Custom Shape tool's shape, at `chosen` before it
 /// ([`shapes_before_edit`]), get their shapes' keys now: a name that became shared is keyed by group and position, one
 /// no longer shared by the name alone, and a shape a delete moved up by its new position, so each stays on its shape
-/// and the panel still shows it (#14291). A tool whose shape was deleted goes back to its default shape.
+/// and the panel still shows it (#14291). A tool whose shape (or its group) was deleted goes back to its default shape.
 fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) {
     let keys = shape_keys(&photocraft_engine::presets::shapes::all_groups(&app.session));
     let moved = |(gi, ii): (usize, usize)| match chosen.deleted {
-        Some(gone) if gone == (gi, ii) => None,
-        Some((dg, di)) if dg == gi && di < ii => Some((gi, ii - 1)),
+        Some((dg, None)) if dg == gi => None,
+        Some((dg, None)) if dg < gi => Some((gi - 1, ii)),
+        Some((dg, Some(di))) if dg == gi && di == ii => None,
+        Some((dg, Some(di))) if dg == gi && di < ii => Some((gi, ii - 1)),
         _ => Some((gi, ii)),
     };
     let key = |(gi, ii): (usize, usize)| keys.get(gi)?.get(ii).cloned();

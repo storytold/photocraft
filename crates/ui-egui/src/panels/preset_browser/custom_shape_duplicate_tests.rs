@@ -299,3 +299,23 @@ fn a_name_like_a_key_names_its_own_shape() {
         }
     }
 }
+
+/// Deleting the group of the Custom Shape tool's shape clears the tool's choice, also when another group has a shape of
+/// that name (the custom "Heart" here): the tool does not move to that shape. A shape in a later group stays chosen.
+#[test]
+fn deleting_the_tools_group_clears_the_tools_choice() {
+    let mut app = app_named("Heart", "B");
+    let ctx = egui::Context::default();
+    let groups = all_groups(&app.session);
+    let (gi, ii) = groups.iter().enumerate().find_map(|(gi, g)| Some((gi, g.items.iter().position(|s| s.name == "Heart")?))).unwrap();
+    let group = groups[gi].name.clone();
+    app.ui.presets_ui.custom_shape = shape_keys(&groups)[gi][ii].clone();
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Delete(PresetKey::Group(group.clone()))]);
+    assert!(all_groups(&app.session).iter().all(|g| g.name != group), "the group is gone");
+    assert!(app.ui.presets_ui.custom_shape.is_empty(), "cleared, not {:?}", app.ui.presets_ui.custom_shape);
+    // The custom "B", in the last group, stays chosen across another group's delete.
+    let mut app = app_named("Heart", "B");
+    app.ui.presets_ui.custom_shape = "B".into();
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Delete(PresetKey::Group(group))]);
+    assert_eq!(app.ui.presets_ui.custom_shape, "B");
+}
