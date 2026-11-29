@@ -11,13 +11,21 @@ use crate::Session;
 fn ramp() -> Session {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    let background = s.active().unwrap().doc.layers[0].id;
     for k in 0..10 {
-        let v = 100 + 5 * k;
-        s.execute("select.rect", json!({"x": 100 + 40 * k, "y": 350, "width": 40, "height": 100})).unwrap();
-        s.execute("edit.fill", json!({"color": format!("#{v:02x}{v:02x}{v:02x}")})).unwrap();
+        let v = f32::from(100 + 5 * k as u8) / 255.0;
+        fill(&mut s, background, photocraft_geom::Rect::new(100 + 40 * k, 350, 140 + 40 * k, 450), [v, v, v, 1.0]);
     }
-    s.execute("select.deselect", json!({})).unwrap();
     s
+}
+
+/// Paints `rect` of `layer` with `rgba` (0..1).
+fn fill(s: &mut Session, layer: photocraft_doc::LayerId, rect: photocraft_geom::Rect, rgba: [f32; 4]) {
+    s.edit("paint", |doc, _| {
+        doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(rect, &rgba);
+        Ok(())
+    })
+    .unwrap();
 }
 
 /// The columns of row `y` that are at least half selected: (first, end), or `None`. Every
@@ -85,10 +93,9 @@ fn transparent_pixels_do_not_pull_the_average() {
     for size in [1, 3, 5, 11, 31, 51, 101] {
         let mut s = Session::new();
         s.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
-        s.execute("layer.new.layer", json!({})).unwrap();
-        s.execute("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 150})).unwrap();
-        s.execute("edit.fill", json!({"color": "#dc1e1e"})).unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
+        let layer = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        let red = [220.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0];
+        fill(&mut s, photocraft_doc::LayerId(layer), photocraft_geom::Rect::new(100, 100, 300, 250), red);
         s.execute("select.magicWand", json!({"x": 102, "y": 170, "tolerance": 32, "sampleSize": size, "sampleAllLayers": false})).unwrap();
         assert_eq!(selected_row(&s, 170), Some((100, 300)), "sample size {size}");
         assert_eq!(selected_column(&s, 102), Some((100, 250)), "sample size {size}");

@@ -283,7 +283,9 @@ fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The wand's own Sample Size (#11777), not the Eyedropper's shared one.
     let mut size = SampleSize::from_pixels(app.ui.tool_options.magic_wand_sample_size).unwrap_or_default();
     SampleSizeSelect::new(Bind::bound(&mut size)).show(ui);
-    app.ui.tool_options.magic_wand_sample_size = size.pixels();
+    if size.pixels() != app.ui.tool_options.magic_wand_sample_size {
+        app.ui.tool_options.magic_wand_sample_size = size.pixels();
+    }
     divider(ui);
     if let Some(next) = number(ui, "tolerance", label("Tolerance"), f64::from(app.ui.tool_options.tolerance), 0.0..=255.0, None, None) {
         app.ui.tool_options.tolerance = next as f32;
