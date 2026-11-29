@@ -85,7 +85,7 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool) -> Vec<LayerId>
         // Fill opacity 0 hides the layer's own pixels, but with Blend Interior Effects as Group off
         // (the default) interior effects still paint over the shape. A visible shape at zero fill is
         // pickable when such effects are present.
-        if alpha * mask > 0.0 && l.opacity > 0.0 && l.fill_opacity <= 0.0 && !l.advanced.blend_interior && l.effects.items.iter().any(|e| e.enabled()) {
+        if alpha * mask > 0.0 && l.opacity > 0.0 && l.fill_opacity <= 0.0 && !l.advanced.blend_interior && visible_zero_fill_interior_effect(&l.effects) {
             out.push(l.id);
         }
     }
@@ -98,6 +98,27 @@ fn top_group(doc: &Document, id: LayerId) -> LayerId {
     let Some((path, _, _)) = doc.walk().into_iter().find(|(_, _, l)| l.id == id) else { return id };
     let depth = if path.get(..1).and_then(|p| doc.layer_at(p)).is_some_and(|t| t.artboard().is_some()) { 2 } else { 1 };
     path.get(..depth).and_then(|p| doc.layer_at(p)).map_or(id, |l| l.id)
+}
+
+fn visible_zero_fill_interior_effect(effects: &photocraft_doc::Effects) -> bool {
+    if !effects.enabled {
+        return false;
+    }
+    effects.items.iter().any(|e| match e {
+        // Exterior effects can paint outside the source shape; do not make the invisible fill pickable.
+        photocraft_doc::Effect::DropShadow(_) | photocraft_doc::Effect::OuterGlow(_) => false,
+        // Interior effects paint within/over the shape and can remain visible at zero fill when
+        // Blend Interior Effects as Group is off.
+        photocraft_doc::Effect::InnerShadow(s) => s.common.enabled && s.common.opacity > 0.0,
+        photocraft_doc::Effect::InnerGlow(g) => g.common.enabled && g.common.opacity > 0.0,
+        photocraft_doc::Effect::ColorOverlay { common, .. }
+        | photocraft_doc::Effect::GradientOverlay { common, .. }
+        | photocraft_doc::Effect::PatternOverlay { common, .. } => common.enabled && common.opacity > 0.0,
+        photocraft_doc::Effect::Satin(s) => s.common.enabled && s.common.opacity > 0.0,
+        // Stroke/Bevel can be interior but depend on position/geometry; be conservative and don't
+        // treat them as proof of visibility at the sampled pixel.
+        photocraft_doc::Effect::Stroke(_) | photocraft_doc::Effect::BevelEmboss(_) => false,
+    })
 }
 
 /// The topmost selectable layer at (x, y), or its outermost group if `group` is set.
