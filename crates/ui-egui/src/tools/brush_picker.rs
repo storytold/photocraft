@@ -30,6 +30,8 @@ use crate::state::Tool;
 /// thing.
 pub(crate) struct PickerInput<'a> {
     source: PresetSource<'a, BrushKey>,
+    /// The presets showing the tip alone: the recent row's tiles.
+    recent: PresetSource<'a, BrushKey>,
     current: Option<BrushKey>,
     values: BrushPickerValues,
     tip: &'a TipShape,
@@ -57,7 +59,7 @@ impl<'a> PickerInput<'a> {
         let round = *tip == TipShape::Round;
         let values = BrushPickerValues::new(f64::from(face.size), round.then_some(f64::from(face.hardness)))
             .with_tip(TipAngle::new(f64::from(face.angle), f64::from(face.roundness)));
-        Self { source: brush_source(presets, parts), current, values, tip, face }
+        Self { source: brush_source(presets, parts), recent: brush_source(presets, tip_only()), current, values, tip, face }
     }
 
     /// Every row's key, in list order, in the scope of `ui`.
@@ -73,6 +75,25 @@ impl<'a> PickerInput<'a> {
             .gear_rows(gear_rows)
             .resizable(SaveKey::new("photocraft.brush_picker"))
             .tip(tip_paint(self.tip, (self.face.hardness, self.face.angle, self.face.roundness)))
+            .recent_source(&self.recent)
+    }
+}
+
+/// The card parts of the recent row's tiles: the tip alone, whatever the presets below show.
+fn tip_only() -> BrushCardParts {
+    BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false)
+}
+
+/// Notes the current preset in the picker's recent row, once per frame, so a preset chosen anywhere (the picker, the
+/// Brushes panel, a key, the control channel) joins it; a deleted preset leaves it. The state is written only when it
+/// changes, so the picker's views replay at rest.
+pub(crate) fn note_recent(app: &mut PhotocraftApp) {
+    let tools = &app.session.tools;
+    let current = current_key(tools);
+    let exists = |key: &BrushKey| matches!(key, BrushKey::Preset(name) if tools.presets.iter().any(|p| &p.name == name));
+    let mut state = (*app.ui.brush_picker_state).clone();
+    if state.note_recent(current.as_ref(), exists) {
+        *app.ui.brush_picker_state = state;
     }
 }
 
@@ -280,9 +301,13 @@ pub(crate) fn open(app: &mut PhotocraftApp, at: [f32; 2]) {
     app.ui.brush_picker = Some(at);
 }
 
-/// Closes the canvas picker.
+/// Closes the canvas picker. A hold of its recent row ends, so a brush picked there takes its place in the row.
 pub(crate) fn close(app: &mut PhotocraftApp) {
     app.ui.brush_picker = None;
+    let mut state = (*app.ui.brush_picker_state).clone();
+    if state.release_recent() {
+        *app.ui.brush_picker_state = state;
+    }
 }
 
 /// PhotoCraft's view before the user changes it: name and stroke shown, tip hidden, search bar on, scale 1.
@@ -332,7 +357,6 @@ fn gear_rows(ui: &mut egui::Ui, section: GearSection) {
     match section {
         GearSection::Create => pending_row(ui, "New Brush Group…", None),
         GearSection::Parts => pending_row(ui, "Show Additional Preset Info", Some(true)),
-        GearSection::View => pending_row(ui, "Show Recent Brushes", Some(true)),
         GearSection::Library => {
             pending_row(ui, "Append Default Brushes…", None);
             pending_row(ui, "Export Selected Brushes…", None);
@@ -393,3 +417,7 @@ fn toggle_view(props: &mut ToggleProps<'_>, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "../brush_picker_gear_menu_tests.rs"]
 mod gear_menu_tests;
+
+#[cfg(test)]
+#[path = "../brush_picker_recent_tests.rs"]
+mod recent_tests;
