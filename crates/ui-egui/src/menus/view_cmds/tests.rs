@@ -382,7 +382,7 @@ fn arrange_layouts_floating_windows_and_matching() {
 }
 
 /// Match Zoom clamps the matched zoom to each document's own range: a 10 x 10 document can't go
-/// below the zoom at which its shorter side is 2 px, even  the source view is lower.
+/// below the zoom at which its shorter side is 2 px, even when the source view is lower.
 #[test]
 fn match_zoom_clamps_to_each_documents_zoom_range() {
     let lowest = craft::behavior::canvas::ZoomScheme::PHOTOSHOP.min(craft::behavior::kurbo::Size::new(10.0, 10.0)) as f32;
