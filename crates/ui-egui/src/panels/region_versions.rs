@@ -310,6 +310,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::canvas::filter_preview::canvas_key(app),
         crate::levels_clipping::canvas_key(app),
         crate::color_range_ui::canvas_key(app),
+        // Rotate Panorama's turn, which the 360° View previews while its dialog is open.
+        crate::dialogs::rotate_panorama::preview(app).map(|q| q.map(|row| row.map(f64::to_bits))),
     );
     let opening: Vec<_> = crate::jobs_ui::open_tabs(app).into_iter().map(|(job, _, fraction)| (job, fraction.map(f32::to_bits))).collect();
     let display = crate::monitor_status::view_display(app, app.ctx());
@@ -330,8 +332,9 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     )
 }
 
-/// A view as its canvas shows it next: the camera, the document size it last showed, how many view commands wait for
-/// its next pass (only that pass drains them) and a zoom ease asked.
+/// A view as its canvas shows it next: the camera (and the 360° View's, which the Navigator moves from outside the
+/// canvas), the document size it last showed, how many view commands wait for its next pass (only that pass drains them)
+/// and a zoom ease asked.
 fn view_key(view: &crate::state::View) -> impl Hash + '_ {
     let bits = |[x, y]: [f32; 2]| [x.to_bits(), y.to_bits()];
     (
@@ -342,6 +345,7 @@ fn view_key(view: &crate::state::View) -> impl Hash + '_ {
         view.zoom_animating,
         view.zoom_anchor.map(|(doc, screen)| (doc.map(f64::to_bits), bits(screen))),
         view.zoom_from.map(|(zoom, center)| (zoom.to_bits(), bits(center))),
+        view.projection.map(|p| [p.yaw.to_bits(), p.pitch.to_bits(), p.fov.to_bits()]),
     )
 }
 

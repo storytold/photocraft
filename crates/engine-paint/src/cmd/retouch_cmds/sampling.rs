@@ -6,7 +6,7 @@ use super::{Document, Footprint, LayerId, PixelFormat, Rect, Region, Result, Sur
 // Sampling sources
 // ---------------------------------------------------------------------------------------------
 
-pub(super) fn sample_layers(p: &Value, cmd: &str) -> Result<SampleLayers> {
+pub(crate) fn sample_layers(p: &Value, cmd: &str) -> Result<SampleLayers> {
     match string(p, "sampleLayer", "current") {
         "current" => Ok(SampleLayers::Current),
         "currentAndBelow" => Ok(SampleLayers::CurrentAndBelow),
