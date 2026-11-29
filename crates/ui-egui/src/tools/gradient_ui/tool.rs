@@ -34,7 +34,8 @@ pub(crate) struct GradientDraw {
     pub(crate) redraw: Option<LayerId>,
     /// Whether the last sample snapped to 45°.
     pub(crate) shift: bool,
-    /// Whether the pointer has moved `MIN_DRAG` screen pixels from the press: only then does the release draw.
+    /// Whether the pointer has moved `MIN_DRAG` screen pixels from the press: only then does the release draw (unless
+    /// it ends back on the press point).
     pub(crate) started: bool,
 }
 
@@ -139,6 +140,10 @@ impl CanvasTool for GradientTool<'_> {
         let (from, to, redraw, started) = (self.state.from, self.state.to, self.state.redraw, self.state.started);
         self.state.clear();
         let Some(from) = from.filter(|_| started) else { return };
+        // A drag that came back to its press point has no direction: it draws nothing, as on main.
+        if from == to {
+            return;
+        }
         self.scope.with_app(|app| commit(app, from, to, redraw));
     }
 

@@ -85,6 +85,17 @@ fn a_drag_that_started_draws_even_when_it_comes_back() {
 }
 
 #[test]
+fn a_drag_that_started_and_ends_on_the_press_point_changes_nothing() {
+    // A zero-length gradient has no direction; main drew nothing for it either.
+    for classic in [false, true] {
+        let mut app = app(classic, 1.0);
+        let before = state(&app);
+        drag(&mut app, &[110.0, 100.0]);
+        assert_eq!(state(&app), before, "classic {classic}: no layer, no History state, no pixels");
+    }
+}
+
+#[test]
 fn the_threshold_is_in_screen_pixels_at_other_zooms() {
     // At 200 % two document pixels are 4 screen pixels: the drag starts.
     let mut app = app(false, 2.0);
