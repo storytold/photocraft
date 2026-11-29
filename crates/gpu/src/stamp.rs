@@ -248,8 +248,11 @@ impl Compositor {
     }
 
     /// The textures of `layer`'s external mask: each cell's document rect and its texture (R32F or
-    /// R16F, readable with a copy), in no particular order.
+    /// R16F, readable with a copy), in no particular order. Empty for a layer without one.
     pub fn external_mask_cells(&self, layer: LayerId) -> Vec<(Rect, &wgpu::Texture)> {
+        if !self.has_external_mask(layer) {
+            return Vec::new();
+        }
         self.residents.iter().filter(|(k, _)| k.0 == layer && k.1 == Role::Mask).map(|(_, r)| (r.region, &r.texture)).collect()
     }
 

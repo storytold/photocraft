@@ -79,11 +79,15 @@ fn read_all(
     tag: u64,
 ) -> Vec<((i32, i32), Vec<f32>, u64)> {
     let mut out = Vec::new();
-    while !keys.is_empty() || rb.in_flight() > 0 {
-        let taken = rb.request(comp, ctx.device(), ctx.queue(), layer, &keys, tag);
+    for _ in 0..100 {
+        let taken = rb.request(comp, ctx.device(), ctx.queue(), layer, &keys, tag).unwrap();
         keys.drain(..taken);
-        out.extend(rb.poll(ctx.device(), true));
+        out.extend(rb.poll(ctx.device(), Some(std::time::Duration::from_secs(30))));
+        if keys.is_empty() && rb.in_flight() == 0 {
+            break;
+        }
     }
+    assert!(keys.is_empty() && rb.in_flight() == 0, "{} tiles never asked for, {} requests never answered", keys.len(), rb.in_flight());
     out
 }
 
