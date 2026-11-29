@@ -85,8 +85,9 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     // Fill source: foreground colour (default) or a pattern (the Paint Bucket "Fill" dropdown).
     let source = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground");
     // An Indexed Color fill writes one colour-table entry over the whole region, so it never adds
-    // a colour outside the table, and Anti-alias has no effect (#17746). Patterns keep today's fill.
-    let (c, aa) = match s.active().filter(|_| source != "pattern").and_then(|d| indexed_fill_color(&d.doc, p, c)) {
+    // a colour outside the table, and Anti-alias has no effect (#17746). Patterns and opacity
+    // below 100 % (#17747) keep today's fill.
+    let (c, aa) = match s.active().filter(|_| source != "pattern" && opacity >= 1.0).and_then(|d| indexed_fill_color(&d.doc, p, c)) {
         Some(entry) => (entry, false),
         None => (c, aa),
     };
