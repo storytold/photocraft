@@ -79,10 +79,15 @@ fn object_bounds_cached(app: &PhotocraftApp) -> Option<[f64; 4]> {
     if let Some(hit) = LAST.with_borrow(|last| last.as_ref().filter(|(k, _)| *k == key).map(|(_, b)| *b)) {
         return hit;
     }
-    // Only an answer is kept: that the bounds could not be worked out (the source can't be read just now) depends on
-    // more than the revision, and is asked again.
+    // An answer is kept, "none" included: transparent or undecodable content stays so until the document changes. What is
+    // not kept is that the source can't be read just now (a linked file that is not there): it can come back without
+    // the revision moving, so it is asked again.
     let b = photocraft_engine::smart_cmds::object_bounds(&st.doc, layer).map(|b| [f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)]);
-    if b.is_some() {
+    let readable = matches!(
+        st.doc.layer(layer).map(|l| &l.content),
+        Some(photocraft_doc::LayerContent::Smart(sm)) if photocraft_engine::smart_cmds::source_bytes(&st.doc.metadata, &sm.source).is_some()
+    );
+    if b.is_some() || readable {
         LAST.with_borrow_mut(|last| *last = Some((key, b)));
     }
     b

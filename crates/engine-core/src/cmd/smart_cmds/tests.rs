@@ -1805,6 +1805,40 @@ fn a_blur_gallery_filter_on_an_unrenderable_source_records_the_canvas() {
     assert_eq!(active_smart(&s).smart_filters[0].params[PIN_SPACE], json!("canvas"));
 }
 
+/// On a source that can't be rendered a Blur Gallery filter's pins are fractions of the canvas whatever the selection
+/// is: inside the selection the pixels equal those of the same filter applied with no selection, the selection only
+/// being the filter's mask.
+#[test]
+fn an_unrenderable_blur_gallery_filter_puts_its_pins_on_the_canvas_whatever_the_selection() {
+    let pins = json!({"pins": [{"x": 0.25, "y": 0.25, "blur": 12.0}, {"x": 0.75, "y": 0.75, "blur": 0.0}]});
+    let run = |selected: bool| {
+        let mut s = session(8);
+        paint(&mut s);
+        let id = convert(&mut s);
+        s.edit("source gone", |doc, _| {
+            smart_mut(doc, LayerId(id))?.source = SmartSource::Linked { path: "/no/such/source.pcraft".into() };
+            Ok(())
+        })
+        .unwrap();
+        if selected {
+            s.execute("select.rect", json!({"x": 6, "y": 8, "width": 20, "height": 20})).unwrap();
+        }
+        s.execute("filter.blurGallery.fieldBlur", pins.clone()).unwrap();
+        (flat(&s), active_smart(&s).filter_mask.is_some())
+    };
+    let ((with, masked), (without, _)) = (run(true), run(false));
+    assert!(masked, "the selection is the filter mask, as for a renderable source");
+    let mut differs_from_original = 0;
+    for y in 8..28 {
+        for x in 6..26 {
+            let i = (y * W + x) as usize;
+            assert!((0..4).all(|c| (with[i][c] - without[i][c]).abs() < 0.02), "at {x},{y}: {:?} vs {:?}", with[i], without[i]);
+            differs_from_original += 1;
+        }
+    }
+    assert!(differs_from_original > 0);
+}
+
 /// A tilt-shift's centre is a fraction of the object: for an object in the lower part of a taller
 /// canvas the sharp band sits at the object's vertical centre, not the canvas's.
 #[test]

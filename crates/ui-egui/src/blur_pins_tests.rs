@@ -181,3 +181,36 @@ fn bounds_that_could_not_be_worked_out_are_asked_again() {
     let _ = std::fs::remove_file(&path);
     assert_ne!(found, [0.0, 0.0, 400.0, 300.0], "the file is there now, with no edit in between: the object");
 }
+
+/// Content that is there but has no bounds (a fully transparent source) is an answer too: it is not worked out again
+/// on every pass while the document stays as it is. Seen by changing the file under the same revision: the answer
+/// stays the canvas, where bounds that were never kept would find the new content.
+#[test]
+fn bounds_of_a_transparent_object_are_kept_for_the_revision() {
+    let mut app = app_with(false);
+    make_object(&mut app);
+    let size = photocraft_geom::Size::new(40, 20);
+    let transparent = photocraft_doc::Document::new("source", size, photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+    let red = photocraft_doc::Document::with_background(
+        "source",
+        size,
+        photocraft_doc::ColorMode::Rgb,
+        photocraft_doc::SampleType::U8,
+        photocraft_color::Color::rgb(1.0, 0.0, 0.0),
+    );
+    let path = std::env::temp_dir().join(format!("pcraft-pins-clear-{}-{}.pcraft", std::process::id(), red.id.0));
+    std::fs::write(&path, photocraft_engine::smart_cmds::encode_source(&transparent).unwrap()).unwrap();
+    edit_smart(&mut app, |sm| sm.source = photocraft_doc::SmartSource::Linked { path: path.to_string_lossy().into_owned() });
+    let canvas = rect_of(&mut app);
+    assert_eq!(initial(&mut app, COMMAND).unwrap().1, canvas, "nothing to bound: the canvas");
+    std::fs::write(&path, photocraft_engine::smart_cmds::encode_source(&red).unwrap()).unwrap();
+    let again = initial(&mut app, COMMAND).unwrap().1;
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(again, canvas, "the answer is kept until the document changes");
+}
+
+/// The canvas of the active document, as the dialog's bounds name it.
+fn rect_of(app: &mut PhotocraftApp) -> [f64; 4] {
+    let b = app.session.active().unwrap().doc.bounds();
+    [f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)]
+}
