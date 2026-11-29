@@ -171,7 +171,8 @@ fn behind(d: [f32; 4], src: [f32; 4], k: f32) -> [f32; 4] {
 }
 
 /// Gradient tool over `area` (the selection bounds or canvas), composited by `mode` (a blend
-/// mode, or Behind, #12011).
+/// mode, or Behind, #12011). With [`FillMode::Clear`] the gradient erases: each pixel's alpha is
+/// multiplied by `1 − opacity × selection × gradient alpha` and its colour is kept (#17532).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_gradient(
     s: &mut Surface,
@@ -194,28 +195,26 @@ pub fn paint_gradient(
     let smooth_16 =
         fmt.sample == photocraft_color::SampleType::U16 && matches!(fmt.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale);
     let dither = dither && !smooth_16;
-    composite_area(
-        s,
-        area,
-        mode,
-        |x, y| opacity * selection.map_or(1.0, |m| m.sample_channel(x, y, 0)),
-        |x, y| {
-            // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
-            let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
-            let mut c = sample_stops(stops, if reverse { 1.0 - t } else { t });
-            if dither {
-                // One quantisation step of monochromatic noise breaks 8-bit banding without speckle.
-                let n = (photocraft_color::dither_noise(x, y) - 0.5) / 255.0;
-                for ch in c.iter_mut().take(3) {
-                    *ch = (*ch + n).clamp(0.0, 1.0);
-                }
+    let color = |x: i32, y: i32| {
+        // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
+        let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
+        let mut c = sample_stops(stops, if reverse { 1.0 - t } else { t });
+        if dither {
+            // One quantisation step of monochromatic noise breaks 8-bit banding without speckle.
+            let n = (photocraft_color::dither_noise(x, y) - 0.5) / 255.0;
+            for ch in c.iter_mut().take(3) {
+                *ch = (*ch + n).clamp(0.0, 1.0);
             }
-            c
-        },
-        lock_transparency,
-        None,
-        None,
-    );
+        }
+        c
+    };
+    let coverage = |x: i32, y: i32| {
+        let k = opacity * selection.map_or(1.0, |m| m.sample_channel(x, y, 0));
+        // Blending applies the gradient's alpha itself; Clear has no colour to carry it, so it
+        // goes into the strength.
+        if mode == FillMode::Clear && k > 0.0 { k * color(x, y)[3].clamp(0.0, 1.0) } else { k }
+    };
+    composite_area(s, area, mode, coverage, color, lock_transparency, None, None);
 }
 
 /// Paint bucket: fills the region similar to the seed pixel (on the layer's
