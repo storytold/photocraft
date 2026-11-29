@@ -18,10 +18,11 @@ use crate::{EngineError, Result, Session};
 /// Photoshop's largest brush diameter, in pixels.
 pub const MAX_SIZE: f32 = 5000.0;
 
-/// `[` / `]`: the next diameter in the key's direction, following the measured size table
-/// through 1500 px (#12936), then continuing in 100 px steps to the maximum. Intermediate
-/// sizes snap in that direction, and the 1 px endpoint stays reachable (#3229).
+/// `[` / `]`: round the diameter to the nearest whole pixel, then step to the strictly
+/// smaller or larger entry in the measured size table through 1500 px (#12936).
+/// The table continues in 100 px steps to the maximum, and 1 px stays reachable (#3229).
 fn size_step(size: f32, up: bool) -> f32 {
+    let size = size.round();
     let mut steps = [
         1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 125.0, 150.0, 175.0,
         200.0, 250.0, 300.0,
@@ -178,6 +179,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "brush_key_cmds/bracket_steps_tests.rs"]
 mod bracket_steps_tests;
+
+#[cfg(test)]
+#[path = "brush_size_keys_fractional_tests.rs"]
+mod brush_size_keys_fractional_tests;
 
 #[cfg(test)]
 mod tests {
