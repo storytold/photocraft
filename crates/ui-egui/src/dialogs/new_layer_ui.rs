@@ -35,7 +35,7 @@ pub(crate) fn opacity_param() -> Param {
 
 /// Open the dialog for the active document, with the name the layer would get.
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    let name = app.session.active().ok_or("no document open")?.doc.next_layer_name("Layer");
+    let name = app.session.active().ok_or("no document open")?.doc.next_layer_suggestion();
     Ok(params::open_param(app, COMMAND, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
         let neutral_modes: Vec<String> =
             BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()).map(|mode| mode.key().to_string()).collect();
@@ -127,7 +127,7 @@ pub(crate) mod testing {
 mod tests {
     use serde_json::json;
 
-    use super::testing::{set, top};
+    use super::testing::{fields, set, top};
     use super::*;
 
     fn app() -> Box<PhotocraftApp> {
@@ -185,6 +185,22 @@ mod tests {
         assert!((mode.center().y - opacity.center().y).abs() < 1.0, "Mode {mode:?} and Opacity {opacity:?} share a row");
         assert!(mode.right() <= opacity.left(), "Opacity is right of Mode");
         assert_eq!(opacity_param().unit, Some(UnitKind::Percent));
+    }
+
+    /// #17366: the dialog's prefilled name is the name `layer.new.layer` gives when the Name field
+    /// is empty or spaces only — the suggestion and the command default come from one rule.
+    #[test]
+    fn the_prefilled_name_is_the_name_the_command_would_give() {
+        let mut app = app();
+        app.run("layer.new.layer", json!({ "name": "Layer 7" })).unwrap();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+        let id = top(&app);
+        let prefill = fields(&app, id).text("name").map(|n| n.to_string()).unwrap_or_default();
+        assert_eq!(prefill, "Layer 8", "the prefill counts up from the highest Layer N");
+        set(&mut app, id, "name", json!("   ")).unwrap();
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        assert_eq!(top_layer(&app).name.as_str(), prefill, "spaces only gets the name the dialog suggested");
     }
 
     #[test]

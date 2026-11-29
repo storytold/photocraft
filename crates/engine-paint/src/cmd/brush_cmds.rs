@@ -58,16 +58,31 @@ fn always(_: &Session) -> std::result::Result<(), String> {
 /// Largest stroke coordinate accepted (a few times the largest document side, 300 000 px).
 pub(crate) const MAX_COORD: f64 = 1_000_000.0;
 
-/// Parse `points`: arrays `[x, y, pressure?, tiltX?, tiltY?, rotation?, timeMs?, wheel?]` or
+/// Parse `points`: arrays `[x, y, pressure?, tiltX?, tiltY?, rotation?, timeMs?, wheel?, pressurePresent?]` or
 /// objects `{"x":…, "y":…, "pressure":…, "tiltX":…, …, "time":…}`.
+/// The optional presence marker is 0/1 in arrays or `pressurePresent: false/true` in objects.
 pub fn parse_points(p: &Value, cmd: &str) -> Result<Vec<StrokePoint>> {
     let arr = p.get("points").and_then(Value::as_array).ok_or_else(|| bad(cmd, "missing `points`"))?;
+    // Invalid pressure or provenance must not silently become a mouse sample or be discarded.
+    if arr.iter().any(|v| match v {
+        Value::Array(a) => a.get(2).is_some_and(|v| v.as_f64().is_none()) || a.get(8).is_some_and(|v| !matches!(v.as_f64(), Some(0.0 | 1.0))),
+        Value::Object(o) => o.get("pressure").is_some_and(|v| v.as_f64().is_none()) || o.get("pressurePresent").is_some_and(|v| v.as_bool().is_none()),
+        _ => false,
+    }) {
+        return Err(bad(cmd, "point pressure must be numeric and its presence marker must be 0 or 1 in arrays or boolean in objects"));
+    }
     let pts: Vec<StrokePoint> = arr
         .iter()
         .filter_map(|v| match v {
             Value::Array(a) => {
                 let g = |i: usize| a.get(i).and_then(Value::as_f64);
-                let mut sp = StrokePoint::new(g(0)?, g(1)?, g(2).unwrap_or(1.0) as f32);
+                let mut sp = match g(2) {
+                    Some(pressure) => StrokePoint::new(g(0)?, g(1)?, pressure as f32),
+                    None => StrokePoint::without_pressure(g(0)?, g(1)?),
+                };
+                if let Some(present) = g(8) {
+                    sp.pressure_present = present == 1.0;
+                }
                 sp.tilt_x = g(3).unwrap_or(0.0) as f32;
                 sp.tilt_y = g(4).unwrap_or(0.0) as f32;
                 sp.rotation = g(5).unwrap_or(0.0) as f32;

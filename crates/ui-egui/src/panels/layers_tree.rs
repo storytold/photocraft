@@ -698,7 +698,9 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
             out
         }
         MenuKind::Mask(id) => {
-            let Some(mask) = tree.layer(&id).and_then(|l| l.mask.as_ref()) else { return Vec::new() };
+            let Some(l) = tree.layer(&id) else { return Vec::new() };
+            let Some(mask) = l.mask.as_ref() else { return Vec::new() };
+            let group = l.is_group();
             let mut out = commands(
                 vec![
                     Some((crate::layer_menu_ui::mask_toggle_label(mask.enabled), "layer.layerMask.enabled")),
@@ -707,6 +709,12 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
                 ],
                 false,
             );
+            // #17360: a group cannot apply a layer mask, so Apply is greyed on its mask thumbnail.
+            // The engine's own rule reads the active layer, which is not necessarily the row that
+            // was right-clicked, so the row itself decides.
+            if group {
+                out = out.into_iter().map(|e| if e.value().is_some_and(|v| v == "layer.layerMask.apply") { e.enabled(false) } else { e }).collect();
+            }
             out.push(Entry::separator());
             for (label, op) in
                 [(tl!("Add Mask to Selection"), "add"), (tl!("Subtract Mask from Selection"), "subtract"), (tl!("Intersect Mask with Selection"), "intersect")]
@@ -846,3 +854,7 @@ mod indexed_background_name_tests;
 #[cfg(test)]
 #[path = "layers_thumbnail_menu_tests.rs"]
 mod layers_thumbnail_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_group_mask_menu_tests.rs"]
+mod layers_group_mask_menu_tests;
