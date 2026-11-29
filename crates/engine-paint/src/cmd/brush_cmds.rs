@@ -409,7 +409,7 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
     }
     let dst = if st.doc.depth == SampleType::F32 { std::sync::Arc::new(craft_cms::builtin::linear_gray().clone()) } else { doc_profile };
     let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let Ok(t) = craft_cms::cached(&crate::color_cmds::working_profile(ColorMode::Rgb), &dst, opts) else { return c };
+    let Ok(t) = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts) else { return c };
     let mut out = [0.0f32; 16];
     if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
         return c;

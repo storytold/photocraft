@@ -95,3 +95,17 @@ fn other_profiles_and_modes_keep_todays_colour() {
     let want = [30.0 / 255.0, 120.0 / 255.0, 200.0 / 255.0];
     assert!((0..3).all(|i| (v[i] - want[i]).abs() < 1e-4), "RGB 8: {v:?}");
 }
+
+/// The foreground is RGB in the session's working RGB space, so another working RGB reads the same
+/// numbers as another colour: pure green in Adobe RGB (1998) is darker than in sRGB.
+#[test]
+fn the_foreground_is_read_in_the_working_rgb() {
+    let mut s = gray_doc(8, "#00ff00");
+    click(&mut s, json!({}));
+    let srgb = ink(&s);
+    let mut s = gray_doc(8, "#00ff00");
+    s.execute("edit.colorSettings", json!({"workingRgb": "adobe-rgb-compat"})).unwrap();
+    click(&mut s, json!({}));
+    let adobe = ink(&s);
+    assert!(adobe > srgb + 3.0, "green: {srgb:.2} % ink in sRGB, {adobe:.2} % in Adobe RGB");
+}
