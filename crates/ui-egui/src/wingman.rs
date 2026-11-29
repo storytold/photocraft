@@ -226,7 +226,11 @@ impl Host for PhotocraftApp {
                 json!({"name":d.doc.name,"width":d.doc.size.width,"height":d.doc.size.height,"mode":format!("{:?}",d.doc.mode),"bitDepth":d.doc.depth.bits(),"resolutionDpi":d.doc.resolution_dpi,"revision":d.revision})
             }
             "selection" => {
-                json!({"activeLayer":d.active_layer,"selectedLayers":d.selected_layers().iter().take(128).collect::<Vec<_>>(),"count":d.selected_layers().len(),"bounds":d.doc.selection.as_ref().map(|s| {let r = s.content_bounds(); [r.x0,r.y0,r.x1,r.y1]})})
+                let bounds = d.doc.selection.as_ref().map(|s| {
+                    let r = s.content_bounds();
+                    json!({"x":r.x0,"y":r.y0,"width":r.width(),"height":r.height()})
+                });
+                json!({"activeLayer":d.active_layer,"selectedLayers":d.selected_layers().iter().take(128).collect::<Vec<_>>(),"count":d.selected_layers().len(),"bounds":bounds})
             }
             "layers" => json!({"count":d.doc.layers.len(),"layers":d.doc.layers.iter().take(64).map(layer_info).collect::<Vec<_>>()}),
             _ => return None,
