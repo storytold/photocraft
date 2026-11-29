@@ -2,6 +2,7 @@
 //! (+60,+25) moves the selected components by (60,0) and (+60,+50) by (50,50). The live outline
 //! shows the same offset the release applies. ⇧ held at the press keeps adding or removing
 //! components, as before; the reference application moves nothing then, which this leaves open.
+//! A ⇧ drag of a component not selected before the press is not measured and moves freely.
 
 use egui::Modifiers;
 use photocraft_doc::vector::Path;
@@ -16,6 +17,8 @@ use crate::state::Tool;
 /// On the square's top edge and on the triangle's top edge.
 const ON_SQUARE: [f64; 2] = [200.0, 300.0];
 const ON_TRIANGLE: [f64; 2] = [500.0, 300.0];
+/// Off both components: a click there deselects them.
+const OFF_BOTH: [f64; 2] = [700.0, 100.0];
 
 /// The work path with two components, the square 100,300–300,500 and the triangle 400,300 /
 /// 600,300 / 500,500, both selected with Path Selection.
@@ -117,6 +120,34 @@ fn shift_at_the_press_still_removes_the_component() {
     let after = work(&app);
     assert_eq!(after, shown, "the release lands where the live outline showed");
     assert_eq!(after.subpaths[1], before.subpaths[1], "the triangle was deselected and stays");
+}
+
+/// Not measured, so as before: ⇧ during a drag that starts on a component not selected before the
+/// press (the press selects it alone) moves it freely.
+fn shift_drag_of_the_triangle_moves_freely(app: &mut PhotocraftApp) {
+    let before = work(app);
+    let to = drag_to(app, ON_TRIANGLE, [60.0, 25.0], Modifiers::NONE, Modifiers::SHIFT);
+    let shown = preview(app).expect("the drag previews the move");
+    tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, Modifiers::SHIFT);
+    let after = work(app);
+    assert_eq!(after, shown, "the release lands where the live outline showed");
+    assert_eq!(after.subpaths[1], before.transform(&Affine::translate(60.0, 25.0)).subpaths[1]);
+    assert_eq!(after.subpaths[0], before.subpaths[0], "the square was deselected and stays");
+}
+
+#[test]
+fn shift_drag_of_an_unselected_component_moves_freely() {
+    let mut app = setup();
+    click(&mut app, OFF_BOTH, Modifiers::NONE);
+    click(&mut app, ON_SQUARE, Modifiers::NONE);
+    shift_drag_of_the_triangle_moves_freely(&mut app);
+}
+
+#[test]
+fn shift_drag_with_no_component_selected_moves_freely() {
+    let mut app = setup();
+    click(&mut app, OFF_BOTH, Modifiers::NONE);
+    shift_drag_of_the_triangle_moves_freely(&mut app);
 }
 
 /// Not measured: the switch from the axis to 45° lies where the shorter leg is half the longer
