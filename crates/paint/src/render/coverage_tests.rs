@@ -242,13 +242,42 @@ fn tip_geometry_gives_the_rasterisers_values() {
             for y in rect.y0..rect.y1 {
                 for x in rect.x0..rect.x1 {
                     let v = g.value(x as f32 + 0.5 - g.cx, y as f32 + 0.5 - g.cy) * g.flow;
-                    worst = worst.max((v - cpu[pixel_index(rect, x, y)]).abs());
+                    let error = (v - cpu[pixel_index(rect, x, y)]).abs();
+                    // `max` would drop a NaN and pass.
+                    assert!(error.is_finite(), "size {size} at ({x}, {y}): {v} vs {}", cpu[pixel_index(rect, x, y)]);
+                    worst = worst.max(error);
                 }
             }
             // The same arithmetic; a rotation or a reordering by the rasteriser's fast paths moves a distance by about 1e-5 px.
             assert!(worst <= 1e-4, "size {size} hardness {hardness} roundness {roundness} angle {angle}: worst {worst}");
         }
     }
+}
+
+/// The angle of a projected dab goes into the GPU's maths, so one that isn't finite leaves the
+/// dab without geometry; an unprojected dab never reads it.
+#[test]
+fn a_projected_dab_with_a_non_finite_angle_has_no_geometry() {
+    let ctx = BrushContext::new(&BrushSettings::default());
+    let dab = |proj_scale| Dab { proj_scale, proj_angle: f32::NAN, ..Dab::round(photocraft_geom::Point { x: 20.0, y: 20.0 }, 10.0, 1.0) };
+    assert!(ctx.tip_geometry(&dab(0.6)).is_none());
+    assert!(ctx.tip_geometry(&dab(1.0)).is_some());
+}
+
+/// Coverage fed from the GPU marks its tile for a preview to redraw, as rasterising it would.
+#[test]
+fn a_fed_tile_is_dirty() {
+    let brush = BrushSettings { size: 20.0, ..BrushSettings::default() };
+    let mut renderer = StrokeRenderer::new(&brush, None, 1.0).gpu_coverage();
+    renderer.push_dabs(&[StrokePoint::new(100.0, 100.0, 1.0), StrokePoint::new(140.0, 100.0, 1.0)]);
+    renderer.finish_dabs();
+    let (keys, epoch) = renderer.unfed_keys();
+    let key = *keys.first().expect("the dabs touched a tile");
+    assert!(renderer.take_dirty_rect().is_empty(), "nothing is rasterised before a feed");
+    renderer.feed_coverage(key, &vec![0.5; (COV_TILE * COV_TILE) as usize], epoch);
+    let tile = Rect::new(key.0 * COV_TILE, key.1 * COV_TILE, (key.0 + 1) * COV_TILE, (key.1 + 1) * COV_TILE).intersect(&renderer.bounds());
+    assert!(!tile.is_empty());
+    assert!(renderer.take_dirty_rect().contains_rect(&tile));
 }
 
 /// The dabs a push generates do not depend on rasterising them: a generator on its own makes the

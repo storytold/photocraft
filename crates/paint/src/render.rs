@@ -436,6 +436,9 @@ impl BrushContext {
         let reach = profile.reach().max(rm);
         let (sn, cs) = d.angle.sin_cos();
         let proj = if d.proj_scale < 0.999 {
+            if !d.proj_angle.is_finite() {
+                return None;
+            }
             let (ps, pc) = d.proj_angle.sin_cos();
             [pc, ps, 1.0 / d.proj_scale.max(0.05) - 1.0]
         } else {
@@ -1404,6 +1407,7 @@ impl StrokeRenderer {
         let mut tile = CovTile::new();
         tile.cov.copy_from_slice(values);
         self.cov.tiles.insert(tile_key(key), tile);
+        self.cov.dirty.insert(key);
     }
 
     /// See [`DabGenerator::wants_time`].
