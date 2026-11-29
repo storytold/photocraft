@@ -422,6 +422,15 @@ mod smoothing_catch_up_default_tests;
 mod brush_spacing_elliptic_tip_tests;
 
 #[cfg(test)]
+mod brush_flip_jitter_tests;
+
+#[cfg(test)]
+mod brush_roundness_jitter_tests;
+
+#[cfg(test)]
+mod brush_spacing_fade_size_tests;
+
+#[cfg(test)]
 mod brush_noise_strength_tests;
 
 #[cfg(test)]
