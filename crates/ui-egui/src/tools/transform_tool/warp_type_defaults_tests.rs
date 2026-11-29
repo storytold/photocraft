@@ -7,7 +7,7 @@ use super::*;
 
 /// A 200 × 100 document with a type layer "Hello".
 fn type_app() -> Box<PhotocraftApp> {
-    let mut app = Box::new(PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()));
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
     app.sync_views();
     app.run("type.create", json!({"x": 10, "y": 60, "text": "Hello"})).unwrap();
