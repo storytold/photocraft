@@ -6,11 +6,10 @@ use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::runtime::env::Label;
-use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::text::TextField;
 use serde_json::json;
 
-use super::{note_alerts, show_note_options};
+use super::{NOTES, note_alerts, show_note_options};
 use crate::PhotocraftApp;
 use crate::history_keys;
 
@@ -35,8 +34,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .doc_key(NOTE_TEXT)
         .enabled(current.is_some());
     let events = field.show(ui).events;
-    if current.is_some() && std::mem::take(&mut app.ui.analysis.focus_note_text) {
-        let _ = focus::request(ui.ctx(), FocusTarget::Doc(NOTE_TEXT));
+    if current.is_some() && app.ui.analysis.focus_note_text && crate::panel_docking::focus_panel_body(app, ui, NOTES, NOTE_TEXT) {
+        app.ui.analysis.focus_note_text = false;
     }
     if let Some((i, ..)) = current {
         for event in events.iter() {

@@ -119,7 +119,7 @@ pub fn handles(id: &str) -> bool {
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
         "window.panel.measurementLog" => Some(crate::panel_docking::is_shown(app, MEASUREMENT_LOG)),
-        "window.panel.notes" => Some(crate::panel_docking::is_shown(app, NOTES)),
+        "window.panel.notes" => Some(crate::panel_docking::is_checked(app, NOTES)),
         "image.analysis.rulerTool" => Some(app.ui.tool == Tool::Ruler),
         "image.analysis.countTool" => Some(app.ui.tool == Tool::Count),
         _ => {
