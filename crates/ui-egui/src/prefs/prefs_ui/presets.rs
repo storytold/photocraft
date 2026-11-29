@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::params::ParamFamily;
+use crate::panels::preset_browser;
 
 /// The Preset Manager: the preset kind picked by its id, and the preset by its index in that kind's list.
 type Manager = HostedPresetManager<String>;
@@ -99,14 +100,7 @@ fn take_manager(app: &mut PhotocraftApp) {
     // Events of a pass that also changed the kind name rows of the old list, which the new kind's rows replace.
     if !kind_changed {
         for event in taken.events {
-            let request = match event {
-                PresetEvent::Rename { key, text, .. } => json!({"action": "rename", "kind": kind, "index": key, "newName": text}),
-                PresetEvent::Delete(key) => json!({"action": "delete", "kind": kind, "index": key}),
-                _ => continue,
-            };
-            if let Err(error) = app.run("edit.presets.presetManager", request) {
-                app.ui.status = error;
-            }
+            run_event(app, &kind, event);
         }
     }
     // Load… is the first and only action, offered for Brushes.
@@ -119,6 +113,26 @@ fn take_manager(app: &mut PhotocraftApp) {
         if kind_changed {
             manager.actions(actions_for(&kind));
         }
+    }
+}
+
+/// Runs a Preset Manager row's rename or delete of `kind`'s preset at the event's index. For a custom shape, the Shapes
+/// panel's selection and the Custom Shape tool's shape stay on their shapes, as after the panel's own rename or delete
+/// (#14291).
+pub(crate) fn run_event(app: &mut PhotocraftApp, kind: &str, event: PresetEvent<usize>) {
+    let (request, deleted) = match event {
+        PresetEvent::Rename { key, text, .. } => (json!({"action": "rename", "kind": kind, "index": key, "newName": text}), None),
+        PresetEvent::Delete(key) => (json!({"action": "delete", "kind": kind, "index": key}), Some(key)),
+        _ => return,
+    };
+    let chosen = (kind == "customShapes").then(|| preset_browser::shapes_before_manager_edit(app, deleted));
+    match app.run("edit.presets.presetManager", request) {
+        Ok(_) => {
+            if let Some(chosen) = chosen {
+                preset_browser::keep_chosen_shapes(app, chosen);
+            }
+        }
+        Err(error) => app.ui.status = error,
     }
 }
 
@@ -148,3 +162,7 @@ fn confirm_io(app: &mut PhotocraftApp, f: &DialogFields) -> Result<Value, String
         })
     }
 }
+
+#[cfg(test)]
+#[path = "preset_manager_shape_tests.rs"]
+mod preset_manager_shape_tests;

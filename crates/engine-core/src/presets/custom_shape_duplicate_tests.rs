@@ -143,3 +143,64 @@ fn the_custom_group_reaches_a_custom_shape_named_like_a_built_in_one() {
     assert_eq!(library(&s), [("Mine".to_string(), 3)]);
     assert_eq!(built_in(&s), before, "the built-in Heart is untouched");
 }
+
+/// The group and position of the first library (not custom) shape named `name`.
+fn library_at(s: &Session, name: &str) -> (String, usize) {
+    s.presets().shapes.iter().find_map(|g| Some((g.name.clone(), g.items.iter().position(|i| i.name == name)?))).unwrap()
+}
+
+/// How many library (not custom) shapes are named `name`.
+fn library_count(s: &Session, name: &str) -> usize {
+    s.presets().shapes.iter().flat_map(|g| &g.items).filter(|i| i.name == name).count()
+}
+
+/// With a custom "Heart", the Shapes panel keys the built-in Heart by its group and position too, so a `position`
+/// renames or deletes a library shape as well as a custom one; the custom Heart stays.
+#[test]
+fn a_position_renames_and_deletes_a_library_shape() {
+    let mut s = two_tris();
+    edit(&mut s, json!({"action": "rename", "preset": "TriS", "group": CUSTOM_GROUP, "position": 0, "name": "Heart"})).unwrap();
+    let (group, at) = library_at(&s, "Heart");
+    edit(&mut s, json!({"action": "rename", "preset": "Heart", "group": group, "position": at, "name": "Love"})).unwrap();
+    assert_eq!(library_at(&s, "Love"), (group.clone(), at), "the built-in Heart is renamed in place");
+    assert_eq!(library_count(&s, "Heart"), 0);
+    assert_eq!(library(&s), [("Heart".to_string(), 3), ("TriS".to_string(), 4)], "the custom Heart stays");
+    // A taken name is refused, as a rename by name is.
+    assert!(edit(&mut s, json!({"action": "rename", "preset": "Love", "group": group, "position": at, "name": "Star"})).is_err());
+    assert!(edit(&mut s, json!({"action": "delete", "preset": "Heart", "group": group, "position": at})).is_err(), "a stale name is refused");
+    edit(&mut s, json!({"action": "delete", "preset": "Love", "group": group, "position": at})).unwrap();
+    assert_eq!(library_count(&s, "Love"), 0, "the built-in is deleted");
+    assert_eq!(library(&s), [("Heart".to_string(), 3), ("TriS".to_string(), 4)], "the custom Heart stays");
+}
+
+/// Restoring the default shapes with `append` adds a second built-in "Heart" in another group: a position deletes the
+/// one in that group and keeps the other.
+#[test]
+fn a_position_picks_one_of_two_library_shapes_of_one_name() {
+    let mut s = crate::session();
+    s.execute("shape.presets.reset", json!({"append": true})).unwrap();
+    assert_eq!(library_count(&s, "Heart"), 2);
+    let (first, at) = library_at(&s, "Heart");
+    let second = s.presets().shapes.iter().rev().find(|g| g.items.iter().any(|i| i.name == "Heart")).unwrap().name.clone();
+    assert_ne!(first, second);
+    edit(&mut s, json!({"action": "delete", "preset": "Heart", "group": second, "position": at})).unwrap();
+    assert_eq!(library_count(&s, "Heart"), 1);
+    assert_eq!(library_at(&s, "Heart"), (first, at), "the first Heart stays");
+}
+
+/// "Custom Shapes" names the group of Edit › Define Custom Shape results, so no library group may take it: a library
+/// group of that name would hide the custom shapes from every lookup by group.
+#[test]
+fn the_custom_group_name_is_not_a_library_group_name() {
+    let mut s = two_tris();
+    let path = "M 0 0 L 10 0 L 10 10 Z";
+    assert!(s.execute("shape.presets.new", json!({"name": "Sq", "group": CUSTOM_GROUP, "path": path})).is_err(), "new in that group");
+    assert!(edit(&mut s, json!({"action": "newGroup", "name": CUSTOM_GROUP})).is_err(), "a new group of that name");
+    assert!(edit(&mut s, json!({"action": "renameGroup", "group": "Symbols", "name": CUSTOM_GROUP})).is_err(), "a group renamed to it");
+    assert!(edit(&mut s, json!({"action": "move", "preset": "Star", "to": CUSTOM_GROUP})).is_err(), "a move into it");
+    assert!(s.presets().shapes.iter().all(|g| g.name != CUSTOM_GROUP), "no library group took the name");
+    assert_eq!(library_at(&s, "Star").0, "Symbols", "the Star stays where it was");
+    // The custom shapes stay reachable by group and position.
+    edit(&mut s, json!({"action": "delete", "preset": "TriS", "group": CUSTOM_GROUP, "position": 1})).unwrap();
+    assert_eq!(library(&s), [("TriS".to_string(), 3)]);
+}

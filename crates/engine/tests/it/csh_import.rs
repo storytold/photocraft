@@ -131,3 +131,14 @@ fn csh_same_winding_inner_subpath_stays_a_hole_after_place_and_reload() {
     s.execute("edit.undo", json!({})).unwrap();
     assert!(photocraft_compose::flatten(&s.active().unwrap().doc).px.iter().all(|pixel| pixel[3] < 0.01));
 }
+
+/// "Custom Shapes" is the group of Edit › Define Custom Shape results: an import into a group of that name gets a
+/// numbered group of its own, so the custom shapes stay reachable by group.
+#[test]
+fn csh_import_does_not_take_the_custom_shapes_group_name() {
+    let mut session = Session::new();
+    let custom = photocraft_engine::presets::shapes::CUSTOM_GROUP;
+    let result = session.execute("shape.presets.importCsh", json!({"data": photocraft_paint::tile::b64_encode(&triangle_csh()), "group": custom})).unwrap();
+    assert_ne!(result["group"], custom);
+    assert!(session.presets().shapes.iter().all(|g| g.name != custom));
+}

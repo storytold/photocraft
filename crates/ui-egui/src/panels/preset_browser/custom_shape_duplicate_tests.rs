@@ -324,3 +324,43 @@ fn deleting_the_tools_group_clears_the_tools_choice() {
     assert_eq!(app.ui.presets_ui.custom_shape, "B");
     assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id).map(String::as_str), Some("B"), "a selection in another group stays");
 }
+
+/// With a custom "Heart", the built-in Heart is keyed by its group and position too, and the panel's Rename and Delete
+/// reach either row: each changes only its own shape.
+#[test]
+fn both_hearts_rename_and_delete_from_the_panel() {
+    let built_in = |app: &PhotocraftApp| {
+        let groups = all_groups(&app.session);
+        let at = groups.iter().position(|g| g.name == CUSTOM_GROUP).unwrap();
+        groups.iter().take(at).flat_map(|g| &g.items).map(|s| s.name.clone()).filter(|n| n == "Heart" || n == "Love").collect::<Vec<_>>()
+    };
+    let heart_keys = |app: &PhotocraftApp| {
+        let groups = all_groups(&app.session);
+        let keys = shape_keys(&groups);
+        let builtin = groups.iter().enumerate().find_map(|(gi, g)| Some(keys[gi][g.items.iter().position(|s| s.name == "Heart")?].clone())).unwrap();
+        (builtin, custom_keys(app)[0].clone())
+    };
+    // The built-in row.
+    let mut app = app_named("Heart", "B");
+    let (builtin, custom) = heart_keys(&app);
+    assert_ne!(builtin, custom);
+    perform(&mut app, PresetEvent::rename(PresetKey::Item(builtin), "Love"));
+    assert_eq!(built_in(&app), ["Love"]);
+    assert_eq!(library(&app), [("Heart".to_string(), 3), ("B".to_string(), 4)]);
+    let mut app = app_named("Heart", "B");
+    let key = heart_keys(&app).0;
+    perform(&mut app, PresetEvent::Delete(PresetKey::Item(key)));
+    assert!(built_in(&app).is_empty(), "the built-in Heart is deleted");
+    assert_eq!(library(&app), [("Heart".to_string(), 3), ("B".to_string(), 4)]);
+    // The custom row.
+    let mut app = app_named("Heart", "B");
+    let key = heart_keys(&app).1;
+    perform(&mut app, PresetEvent::rename(PresetKey::Item(key), "Mine"));
+    assert_eq!(built_in(&app), ["Heart"]);
+    assert_eq!(library(&app), [("Mine".to_string(), 3), ("B".to_string(), 4)]);
+    let mut app = app_named("Heart", "B");
+    let key = heart_keys(&app).1;
+    perform(&mut app, PresetEvent::Delete(PresetKey::Item(key)));
+    assert_eq!(built_in(&app), ["Heart"]);
+    assert_eq!(library(&app), [("B".to_string(), 4)]);
+}
