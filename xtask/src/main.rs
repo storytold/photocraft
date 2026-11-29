@@ -922,11 +922,11 @@ mod ci_tests {
         assert_eq!(test_build_args(&here.exclude, false).join(" "), build);
         assert_eq!(
             test_build_args(&here.exclude, true).join(" "),
-            "--workspace --locked --features heif,photocraft-io/corpus,photocraft-engine/corpus --exclude photocraft-web --lib --bins --tests"
+            "--workspace --locked --features heif,jxl,photocraft-io/corpus,photocraft-engine/corpus --exclude photocraft-web --lib --bins --tests"
         );
         // A package the build leaves out cannot get a feature.
         let args = test_build_args(&["photocraft-io".to_string()], true).join(" ");
-        assert!(args.contains("--features heif,photocraft-engine/corpus ") && !args.contains("photocraft-io/corpus"), "{args}");
+        assert!(args.contains("--features heif,jxl,photocraft-engine/corpus ") && !args.contains("photocraft-io/corpus"), "{args}");
     }
 
     #[test]

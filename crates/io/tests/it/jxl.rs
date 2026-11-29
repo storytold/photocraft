@@ -5,9 +5,9 @@
 use crate::common::raster;
 #[cfg(feature = "jxl")]
 use photocraft_color::{ColorMode, SampleType};
+use photocraft_io::import;
 #[cfg(feature = "jxl")]
 use photocraft_io::{ExportOptions, export};
-use photocraft_io::import;
 
 #[cfg(not(feature = "jxl"))]
 #[test]
