@@ -1,6 +1,7 @@
 //! Layer › New › Layer: Photoshop's New Layer options (name, Use Previous Layer to Create Clipping
 //! Mask, color label, mode, opacity, and Fill with neutral color), applied in one history step.
 
+use photocraft_color::ColorMode;
 use photocraft_doc::{BlendMode, LabelColor, Layer};
 use serde_json::{Value, json};
 
@@ -24,6 +25,26 @@ pub fn neutral_color(mode: BlendMode) -> Option<([f32; 3], &'static str)> {
     }
 }
 
+/// Layer › New › Layer is greyed in Indexed Color documents, as in the reference (#17370).
+pub(crate) fn enabled(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    match d.doc.mode {
+        ColorMode::Indexed => Err("New Layer is not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
+}
+
+/// The colour modes that can't hold a new layer: Indexed Color (greyed by [`enabled`]), Bitmap and
+/// Multichannel, where the reference's new-layer event fails as "not currently available" (#17370).
+fn mode_refusal(mode: ColorMode) -> Option<&'static str> {
+    match mode {
+        ColorMode::Indexed => Some("New Layer is not available in Indexed Color mode"),
+        ColorMode::Bitmap => Some("New Layer is not available in Bitmap mode"),
+        ColorMode::Multichannel => Some("New Layer is not available in Multichannel mode"),
+        _ => None,
+    }
+}
+
 /// A New Layer call's params, checked.
 pub(crate) struct NewLayer {
     clip: bool,
@@ -40,6 +61,9 @@ pub(crate) struct NewLayer {
 /// panel's ⌘/Ctrl-click), joining the clip group it lands in.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let NewLayer { clip, mode, opacity, label, neutral, below, name } = parse(p)?;
+    if let Some(why) = s.active().and_then(|d| mode_refusal(d.doc.mode)) {
+        return Err(EngineError::Other(why.into()));
+    }
     let place = if below { crate::layer_place::Place::Below } else { crate::layer_place::Place::Auto };
     let id = s.edit("New Layer", |doc, active| {
         let name = name.clone().unwrap_or_else(|| doc.next_layer_suggestion());
@@ -102,6 +126,9 @@ pub(crate) fn parse(p: &Value) -> Result<NewLayer> {
     Ok(NewLayer { clip, mode, opacity, label, neutral, below, name })
 }
 
+#[cfg(test)]
+#[path = "new_layer_indexed_tests.rs"]
+mod new_layer_indexed_tests;
 #[cfg(test)]
 mod tests {
     use crate::Session;
