@@ -167,7 +167,7 @@ fn the_command_reports_skipped_and_stopped_sets_without_a_prompt() {
     assert_eq!(r["stopped"]["index"], json!(1));
     assert_eq!(r["stopped"]["remaining"], json!(1));
     assert!(r["stopped"]["error"].as_str().unwrap().starts_with(photocraft_engine::DATA_SET_FILE_MISSING));
-    assert_eq!(r["skipped"], json!([]));
+    assert!(r.get("skipped").is_none(), "nothing was skipped: {r}");
     assert_eq!(files(&dir.join("stop")), ["001.png"]);
 
     // `start` resumes after the stop and keeps the numbering of the whole batch.

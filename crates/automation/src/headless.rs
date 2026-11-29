@@ -345,9 +345,10 @@ impl Headless {
             let mut result = exported(dir, written, &mut outputs)?;
             if let Some(report) = report {
                 let full = report.json(Vec::new());
-                result["skipped"] = full["skipped"].clone();
-                if let Some(stopped) = full.get("stopped") {
-                    result["stopped"] = stopped.clone();
+                for key in ["skipped", "stopped"] {
+                    if let Some(value) = full.get(key) {
+                        result[key] = value.clone();
+                    }
                 }
             }
             Ok(result)
