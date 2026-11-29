@@ -597,6 +597,46 @@ fn shift_adds_a_second_marquee() {
     assert!(selected(&app, latlong_at(pos2(80.0, 150.0))) && selected(&app, latlong_at(pos2(320.0, 150.0))));
 }
 
+/// Shift held at the press adds, even when it is let go before the drag gets far enough to start.
+#[test]
+fn shift_at_the_press_decides_the_mode() {
+    let mut app = app(800, 400, Tool::RectMarquee);
+    drag(&mut app, &[pos2(60.0, 120.0), pos2(80.0, 140.0), pos2(100.0, 180.0)]);
+    let (a, b) = (pos2(300.0, 120.0), pos2(340.0, 180.0));
+    pass(&mut app, vec![Event::PointerMoved(a)]);
+    pass_held(&mut app, vec![button_held(a, true, Modifiers::SHIFT)], Modifiers::SHIFT);
+    pass(&mut app, vec![Event::PointerMoved(a + vec2(20.0, 20.0))]);
+    pass(&mut app, vec![Event::PointerMoved(b)]);
+    pass(&mut app, vec![button(b, false)]);
+    assert!(selected(&app, latlong_at(pos2(80.0, 150.0))) && selected(&app, latlong_at(pos2(320.0, 150.0))), "both marquees");
+}
+
+/// A marquee being drawn holds the camera, as a stroke does: it is committed in the view it was drawn in.
+#[test]
+fn a_marquee_being_drawn_holds_the_camera() {
+    let mut app = app(800, 400, Tool::RectMarquee);
+    let (a, b) = (pos2(150.0, 100.0), pos2(250.0, 200.0));
+    pass(&mut app, vec![Event::PointerMoved(a)]);
+    pass(&mut app, vec![button(a, true)]);
+    pass(&mut app, vec![Event::PointerMoved(a + vec2(30.0, 30.0))]);
+    let before = look(&app);
+    app.ui.views[0].pending.push(ViewRequest::Command(ViewCommands::ZoomIn));
+    pass(&mut app, vec![Event::PointerMoved(b)]);
+    assert_eq!(look(&app), before, "the camera waits");
+    pass(&mut app, vec![button(b, false)]);
+    pass(&mut app, vec![]);
+    assert!(look(&app).fov < before.fov, "then zooms");
+}
+
+/// Select All has no edge on the sphere, so the ants draw no frame around the view.
+#[test]
+fn select_all_shows_no_ants() {
+    let mut app = app(800, 400, Tool::RectMarquee);
+    app.run("select.all", json!({})).unwrap();
+    pass(&mut app, vec![]);
+    assert!(app.view360_ants.as_ref().is_none_or(|a| !a.shows()), "no edge shows");
+}
+
 /// The Magic Wand selects the colour clicked in the view.
 #[test]
 fn the_magic_wand_selects_the_spot_clicked() {

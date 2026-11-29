@@ -128,6 +128,17 @@ fn drag_id(canvas: egui::Id) -> egui::Id {
     canvas.with("360-select")
 }
 
+/// Whether a selection (or a Patch move) is being drawn in the view of `canvas`.
+pub(crate) fn drawing(ctx: &egui::Context, canvas: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<Drag>(drag_id(canvas))).is_some()
+}
+
+/// The modifiers held when the primary button went down on the view of `canvas`: a drag combines by them, as on the
+/// flat canvas, even if they are let go before it starts.
+fn press_id(canvas: egui::Id) -> egui::Id {
+    canvas.with("360-select-press")
+}
+
 /// Where the marching ants are carried to while a Patch drag moves the selection (points).
 fn shift_id(canvas: egui::Id) -> egui::Id {
     canvas.with("360-ants-shift")
@@ -152,12 +163,16 @@ pub(crate) fn tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui
         ctx.set_cursor_icon(if moving { egui::CursorIcon::Move } else { egui::CursorIcon::Crosshair });
     }
     let modifiers = ctx.input(|i| i.modifiers);
+    if response.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()) {
+        ctx.data_mut(|d| d.insert_temp(press_id(canvas), modifiers));
+    }
+    let pressed = ctx.data(|d| d.get_temp::<egui::Modifiers>(press_id(canvas))).unwrap_or(modifiers);
     // The Magic Wand selects with a click.
     if tool == Tool::MagicWand {
         if response.clicked_by(PointerButton::Primary)
             && let Some(p) = response.interact_pointer_pos()
         {
-            let mode = mode(app, tool, modifiers);
+            let mode = mode(app, tool, pressed);
             commit(app, tool, mode, &[pass.to_view(p)], pass);
         }
         return;
@@ -166,16 +181,16 @@ pub(crate) fn tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui
         && let Some(p) = ctx.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos())
     {
         let q = pass.to_view(p);
-        let patch = tool == Tool::Patch && !modifiers.shift && !modifiers.alt && in_selection(app, pass.vp, q);
+        let patch = tool == Tool::Patch && !pressed.shift && !pressed.alt && in_selection(app, pass.vp, q);
         let d = if patch {
             Drag::Patch { start: q }
         } else {
-            Drag::Shape { mode: mode(app, if tool == Tool::Patch { Tool::Lasso } else { tool }, modifiers), points: vec![q] }
+            Drag::Shape { mode: mode(app, if tool == Tool::Patch { Tool::Lasso } else { tool }, pressed), points: vec![q] }
         };
         ctx.data_mut(|x| x.insert_temp(id, d));
     } else if response.clicked_by(PointerButton::Primary) && drag.is_none() {
         // A click with a marquee or the lasso: no shape.
-        let mode = mode(app, tool, modifiers);
+        let mode = mode(app, tool, pressed);
         commit(app, tool, mode, &[], pass);
         return;
     }
@@ -342,7 +357,12 @@ pub(crate) fn ants(app: &mut PhotocraftApp, ctx: &egui::Context, painter: &egui:
 
 /// Pixels on the 50% edge of mask `m` (`w` × `h`), and their bounding box `[x0, y0, x1, y1)`.
 fn edges(m: &[u8], w: u32, h: u32) -> (Vec<(u32, u32)>, [u32; 4]) {
-    let at = |x: i64, y: i64| -> bool { x >= 0 && y >= 0 && x < i64::from(w) && y < i64::from(h) && m[(y as usize) * w as usize + x as usize] >= 128 };
+    // Past the view's edge counts as the pixel at the edge, so a selection that runs out of the view gets no edge
+    // along the view's border (Select All draws no frame) while one that crosses it still shows where it crosses.
+    let at = |x: i64, y: i64| -> bool {
+        let (x, y) = (x.clamp(0, i64::from(w) - 1), y.clamp(0, i64::from(h) - 1));
+        m[(y as usize) * w as usize + x as usize] >= 128
+    };
     let mut out = Vec::new();
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
     for y in 0..h {
