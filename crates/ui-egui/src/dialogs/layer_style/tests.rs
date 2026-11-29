@@ -677,6 +677,20 @@ fn issue_steps_disable_stroke_add_overlay_untick_preview() {
     assert!(blue[2] > 0.9 && blue[1] < 0.1, "after OK only the overlay renders: {blue:?}");
 }
 
+/// A Stroke Emboss bevel (#13413) shows by name in the Bevel & Emboss page's Style menu, not as a blank.
+#[test]
+fn a_stroke_emboss_bevel_shows_its_style() {
+    let mut app = app_with_layer(16);
+    app.run("layer.layerStyle.bevelEmboss", json!({"style": "stroke"})).unwrap();
+    let id = open(&mut app, Some(EffectKind::BevelEmboss.key())).unwrap();
+    let bevel = first_of(&app, id, EffectKind::BevelEmboss);
+    assert_eq!(text(&draft(&app, id).style, bevel, "style").as_deref(), Some("stroke"));
+    let mut h = harness(app);
+    h.run_steps(3);
+    let style = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Style");
+    assert_eq!(style.value().as_deref(), Some("Stroke Emboss"));
+}
+
 /// New Style… saves the enabled instances and the pending opacity; a preset row applies it to the draft only.
 #[test]
 fn new_style_saves_pending_state_and_a_swatch_apply_restores_it() {
