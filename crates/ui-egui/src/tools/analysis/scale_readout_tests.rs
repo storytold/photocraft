@@ -80,12 +80,15 @@ fn dialog_width(h: &H) -> f32 {
 #[test]
 fn the_readout_follows_typing_and_long_units_stay_on_one_line_without_growing_the_dialog() {
     let mut h = open();
+    let (default_text, default_rect) = readout(&h);
+    assert_eq!(default_text, "1 pixel(s) = 1.0000 pixels");
     set(&mut h, "preset", json!("custom"));
     set(&mut h, "pixelLength", json!(200.0));
     set(&mut h, "logicalLength", json!(25.0));
     set(&mut h, "units", json!("Mikrometer"));
     let (text, short) = readout(&h);
     assert_eq!(text, "200 pixel(s) = 25.0000 Mikrometer", "live while typing");
+    assert!(short.width() > default_rect.width() + 20.0, "a readout that fits shows whole: {default_rect:?} vs {short:?}");
     let width = dialog_width(&h);
     assert!(width > 0.0, "the dialog has a frame");
 

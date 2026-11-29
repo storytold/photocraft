@@ -134,6 +134,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     }
 }
 
+/// The most characters of the scale readout that set its width: about the width of the dialog's fields.
+const READOUT_CHARS: usize = 46;
+
 /// The Measurement Scale readout: `<px> pixel(s) = <length, 4 decimals> <units>`, with `decimal` as the decimal mark,
 /// as the reference shows it while the values are typed (#17414). The Default preset reads 1 pixel(s) = 1 pixels.
 pub(crate) fn scale_readout(f: &DialogFields, decimal: char) -> String {
@@ -170,8 +173,10 @@ fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
             ParamDialog::command(key, tl!("Measurement Scale"), rows).below(|ui, f| {
                 // One line: units too long for it are cut with "…", so the dialog keeps its width (#17414).
                 let text = scale_readout(f, crate::i18n::decimal_separator().unwrap_or('.'));
-                // The sample gives the readout a fixed ideal width, so long units never widen the dialog.
-                Text::new(Label::from(text)).elide(Elide::End).sample(Label::from("1 pixel(s) = 1.0000 pixels")).show(ui);
+                // The readout asks for the width of its text up to READOUT_CHARS characters, so a short one shows whole
+                // and long units are cut with "…" instead of widening the dialog.
+                let sample: String = text.chars().take(READOUT_CHARS).collect();
+                Text::new(Label::from(text)).elide(Elide::End).sample(Label::from(sample)).show(ui);
             })
         }
         Kind::DataPoints => {
