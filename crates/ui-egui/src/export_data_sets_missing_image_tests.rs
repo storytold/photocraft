@@ -214,3 +214,41 @@ fn data_sets_changed_while_asking_end_the_export_instead_of_resuming_at_another_
     assert!(app.ui.status_error && app.ui.status.contains("changed"), "{}", app.ui.status);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn no_after_an_earlier_yes_lists_every_set_left_out() {
+    let dir = scratch("yes-no-status");
+    let out = dir.join("out");
+    let (mut app, ctx) = app(&dir, &[true, false, false, true]);
+    export_from_form(&mut app, &ctx, &out);
+    let (id, _) = question(&app).unwrap();
+    answer(&mut app, &ctx, id, true);
+    let (id, _) = question(&app).expect("set 3 asks too");
+    answer(&mut app, &ctx, id, false);
+    assert_eq!(files(&out), ["Data_Set_1.png"], "No writes nothing more");
+    let status = &app.ui.status;
+    assert!(status.contains("Data Set 2") && status.contains("Data Set 3") && !app.ui.status_error, "both sets left out are listed: {status}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn another_document_made_active_while_asking_does_not_stop_the_next_yes() {
+    let dir = scratch("other-doc");
+    let out = dir.join("out");
+    let (mut app, ctx) = app(&dir, &[true, false, false, true]);
+    export_from_form(&mut app, &ctx, &out);
+    let (id, _) = question(&app).unwrap();
+    // A second document, with no data sets, becomes the active one while the question is open.
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.sync_views();
+    let other = app.session.active().unwrap().doc.id;
+    answer(&mut app, &ctx, id, true);
+    assert_eq!(app.session.active().unwrap().doc.id, other, "the other document stays active");
+    let (id, message) = question(&app).expect("set 3 asks");
+    assert!(message.contains("Data Set 3"), "{message}");
+    answer(&mut app, &ctx, id, true);
+    assert!(question(&app).is_none());
+    assert_eq!(files(&out), ["Data_Set_1.png", "Data_Set_4.png"], "the export goes on with the document it ran on");
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let _ = std::fs::remove_dir_all(dir);
+}

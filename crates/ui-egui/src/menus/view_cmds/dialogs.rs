@@ -1122,7 +1122,9 @@ fn data_sets_went_on(app: &mut PhotocraftApp, doc: Option<photocraft_doc::DocId>
         return;
     };
     let message = crate::i18n::fmt(tl!("“{name}” was not exported: its replacement file was not found. Export the remaining data sets?"), &[("name", &name)]);
-    let sets = app.session.active().map(|st| st.doc.variables.data_sets.clone()).unwrap_or_default();
+    // The sets of the document the export ran on, as Yes compares them: a resumed run restores the document that was
+    // active, which may be another one by now.
+    let sets = app.session.documents().iter().find(|st| Some(st.doc.id) == doc).map(|st| st.doc.variables.data_sets.clone()).unwrap_or_default();
     let tag = DataSetsMissingImage { doc, sets, params, name, resume: index.saturating_add(1), skipped };
     let prompt = craft::ui::dialog::StandardPrompt::custom(message)
         .title(tl!("Data Sets as Files"))
@@ -1141,7 +1143,15 @@ pub(crate) fn data_sets_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, an
     let Some(mut pending) = answer.take_tag::<DataSetsMissingImage>() else { return false };
     pending.skipped.push(pending.name.clone());
     if answer.choice != craft::ui::dialog::PromptChoice::Proceed {
-        app.ui.status = crate::i18n::fmt(tl!("Data Sets as Files stopped at “{name}”"), &[("name", &pending.name)]);
+        // Sets skipped by an earlier Yes stay listed next to the one it stopped at.
+        app.ui.status = if pending.skipped.len() > 1 {
+            crate::i18n::fmt(
+                tl!("Data Sets as Files stopped at “{name}”. Data sets not exported (replacement file not found): {names}"),
+                &[("name", &pending.name), ("names", &pending.skipped.join(", "))],
+            )
+        } else {
+            crate::i18n::fmt(tl!("Data Sets as Files stopped at “{name}”"), &[("name", &pending.name)])
+        };
         app.ui.status_error = false;
         return true;
     }
