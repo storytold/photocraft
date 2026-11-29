@@ -65,6 +65,13 @@ fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
         x: a.x + (b.x - a.x) * f,
         y: a.y + (b.y - a.y) * f,
         pressure: a.pressure + (b.pressure - a.pressure) * ff,
+        pressure_present: if f <= 0.0 {
+            a.pressure_present
+        } else if f >= 1.0 {
+            b.pressure_present
+        } else {
+            a.pressure_present || b.pressure_present
+        },
         tilt_x: a.tilt_x + (b.tilt_x - a.tilt_x) * ff,
         tilt_y: a.tilt_y + (b.tilt_y - a.tilt_y) * ff,
         rotation: a.rotation + (b.rotation - a.rotation) * ff,
@@ -90,6 +97,7 @@ fn pull(brush: &StrokePoint, p: &StrokePoint, f: f64) -> StrokePoint {
         x: brush.x + (p.x - brush.x) * f,
         y: brush.y + (p.y - brush.y) * f,
         pressure: brush.pressure + (p.pressure - brush.pressure) * ff,
+        pressure_present: brush.pressure_present || p.pressure_present,
         tilt_x: brush.tilt_x + (p.tilt_x - brush.tilt_x) * ff,
         tilt_y: brush.tilt_y + (p.tilt_y - brush.tilt_y) * ff,
         rotation: (brush.rotation + dr * ff).rem_euclid(360.0),
@@ -830,8 +838,9 @@ pub fn apply_pose(b: &BrushSettings, mut p: StrokePoint) -> StrokePoint {
         if pose.override_rotation {
             p.rotation = pose.rotation;
         }
-        if pose.override_pressure {
+        if pose.override_pressure || !p.pressure_present {
             p.pressure = pose.pressure;
+            p.pressure_present = true;
         }
     }
     p
@@ -903,7 +912,15 @@ impl DabGenerator {
         let mut sm = std::mem::take(&mut self.scratch);
         sm.clear();
         for p in pts {
-            self.smoother.push(*p, &mut sm);
+            // Resolve each endpoint before smoothing interpolates mouse and pen pressures.
+            // Keep overrides and the unmeasured tilt/rotation behavior after smoothing as before.
+            let mut p = *p;
+            if !self.builder.brush.pose.override_pressure && !p.pressure_present {
+                let posed = apply_pose(&self.builder.brush, p);
+                p.pressure = posed.pressure;
+                p.pressure_present = posed.pressure_present;
+            }
+            self.smoother.push(p, &mut sm);
         }
         self.walk(&sm, dabs, dual);
         self.scratch = sm;
