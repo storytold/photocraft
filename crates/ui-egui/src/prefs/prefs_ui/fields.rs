@@ -228,6 +228,9 @@ fn label_override(key: &str) -> Option<&'static str> {
         "lowLatencyDrawing" => "Low-Latency Drawing (vsync off, applies at next launch)",
         "sizeLimitMb" => "Scratch Size Limit (MB, 0 = No Limit)",
         "gpuMemoryMb" => "GPU Memory (MB, 0 = Automatic)",
+        "openInCameraRaw" => "Open in RAW Develop",
+        "openAsSmartObject" => "Open as Smart Object",
+        "writeXmpSidecars" => "Write XMP sidecars",
         _ => return None,
     })
 }
@@ -252,6 +255,11 @@ pub(super) fn choice_label(v: &str) -> String {
         "ahd" => "AHD (adaptive homogeneity)".into(),
         "mhc" => "Malvar–He–Cutler".into(),
         "cpu" => "CPU (no GPU acceleration)".into(),
+        "displayP3" => "Display P3".into(),
+        "proPhoto" => "ProPhoto RGB".into(),
+        "srgb" => "sRGB IEC61966-2.1".into(),
+        "glossy" => "Glossy Paper".into(),
+        "matte" => "Matte Paper".into(),
         v => spelled(v),
     }
 }
@@ -302,3 +310,7 @@ mod language_label_tests {
         assert!(!rules(&ctx).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "../raw_defaults_labels_tests.rs"]
+mod raw_defaults_labels_tests;
