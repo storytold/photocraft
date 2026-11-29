@@ -231,6 +231,10 @@ mod perspective_crop_deselect_tests;
 mod perspective_crop_mirrored_tests;
 
 #[cfg(test)]
+#[path = "perspective_crop_snap_tests.rs"]
+mod perspective_crop_snap_tests;
+
+#[cfg(test)]
 mod tests {
     use craft::behavior::kurbo::Point;
     use craft::draw::ui::CropLength;
