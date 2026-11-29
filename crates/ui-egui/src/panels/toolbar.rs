@@ -10,6 +10,8 @@ use craft::ui::rails::{
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
+use photocraft_color::ColorMode;
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::ToolbarCustomization;
 
 use super::tool_commands;
@@ -379,16 +381,43 @@ fn show_drawer(
 /// foreground in front, Default Colors (D) and Switch Colors (X) over them, centred in the tool
 /// column.
 fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
-    let tools = &app.session.tools;
+    let [fg, bg] = chip_colors(app);
     let wells = [
-        PairWell::new(tl!("Set foreground color"), crate::panels::color::srgba(tools.foreground)),
-        PairWell::new(tl!("Set background color"), crate::panels::color::srgba(tools.background)),
+        PairWell::new(tl!("Set foreground color"), crate::panels::color::srgba(fg)),
+        PairWell::new(tl!("Set background color"), crate::panels::color::srgba(bg)),
     ];
     SwatchPair::new(tl!("Colors"), wells, Bind::bound(active))
         .popover(false)
         .click_activates(false)
         .default_button(tl!("Default Foreground and Background Colors (D)"))
         .swap_button(tl!("Switch Foreground and Background Colors (X)"))
+}
+
+/// The foreground and background as the chips draw them. In a Bitmap document each is drawn as
+/// its grey equivalent in the Gray working space (red 255,0,0 as 130,130,130), as in Photoshop;
+/// the stored colours keep their RGB values. Other modes draw the colours as they are (#17605).
+pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
+    let tools = &app.session.tools;
+    let colors = [tools.foreground, tools.background];
+    if app.session.active().is_none_or(|st| st.doc.mode != ColorMode::Bitmap) {
+        return colors;
+    }
+    colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c))
+}
+
+/// A tool colour (RGB in the RGB working space) through the Gray working space and back to the
+/// sRGB the chips draw in; `None` when a conversion fails.
+fn grey_equivalent(session: &photocraft_engine::Session, c: [f32; 4]) -> Option<[f32; 4]> {
+    let color = session.color();
+    let gray = color.working(ColorMode::Grayscale);
+    let srgb = std::sync::Arc::new(craft::cms::Builtin::Srgb.profile().clone());
+    let opts = craft::cms::TransformOptions { intent: craft::cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let mut g = [0.0f32; 16];
+    craft::cms::cached(&color.working(ColorMode::Rgb), &gray, opts).ok()?.eval(&[c[0], c[1], c[2]], &mut g).ok()?;
+    let mut out = [0.0f32; 16];
+    craft::cms::cached(&gray, &srgb, opts).ok()?.eval(&[g[0]], &mut out).ok()?;
+    let [r, gr, b] = [out[0], out[1], out[2]];
+    [r, gr, b].iter().all(|v| v.is_finite()).then(|| [r.clamp(0.0, 1.0), gr.clamp(0.0, 1.0), b.clamp(0.0, 1.0), c[3]])
 }
 
 /// The colour chips: a click on a chip opens the Color Picker for that colour (Photoshop).
@@ -419,3 +448,7 @@ fn chip_command(app: &mut PhotocraftApp, id: &str) {
         crate::type_tool::foreground_changed(app);
     }
 }
+
+#[cfg(test)]
+#[path = "../toolbar_bitmap_swatch_tests.rs"]
+mod toolbar_bitmap_swatch_tests;
