@@ -13,6 +13,8 @@ use crate::PhotocraftApp;
 mod bar;
 pub mod enable_rules;
 pub(crate) mod facts;
+#[cfg(test)]
+mod fade_label_tests;
 mod invoke;
 mod items;
 pub mod native_menu;
@@ -29,10 +31,10 @@ pub(crate) use invoke::{invoke_unguarded, panel_alias};
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
-pub use state::is_enabled;
 pub(crate) use state::reveal_label;
 #[cfg(test)]
 use state::translated_menu_label;
+pub use state::{fade_label, is_enabled};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
 /// rules (a full-window workspace, a pending crop). Both bars, the runtime's command gate and
@@ -82,16 +84,21 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], command: &Comm
     !is_live(&command.id) || gate.allows_under(rules, command)
 }
 
+pub(crate) use state::zoom_out_at_minimum;
+
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
 /// grey (no full screen without a document, #9349; none while type is edited), and the canvas colour keys of the
-/// held Hand while type is edited.
+/// held Hand while type is edited, and the document canvas's Zoom Out at its minimum.
 fn refused(app: &PhotocraftApp) -> Vec<CommandRef> {
     let screen_modes = crate::shortcut_dispatch::RUNTIME_COMMANDS
         .iter()
         .filter(|(id, _)| crate::shortcut_dispatch::is_screen_mode(id) && crate::view_cmds::is_enabled(app, id) == Some(false))
         .map(|(_, bridged)| bridged.command());
     let colors = crate::canvas_tool_menu::CanvasColorCommands::ALL.into_iter().filter(|_| app.ui.text_edit.is_some()).map(CommandRef::from);
-    screen_modes.chain(colors).collect()
+    // Full-window workspaces have their own canvas and zoom range.
+    let zoom_out =
+        (zoom_out_at_minimum(app) && crate::distort_ui::modal_workspace(app).is_none()).then(|| CommandRef::from(craft::ui::canvas::ViewCommands::ZoomOut));
+    screen_modes.chain(colors).chain(zoom_out).collect()
 }
 
 /// Top-level menus in Photoshop order.
@@ -126,6 +133,9 @@ mod arrange_menu_icons_tests;
 
 #[cfg(test)]
 mod bar_cursor_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod zoom_out_at_minimum_tests;
 
 #[cfg(test)]
 mod open_recent_tests {

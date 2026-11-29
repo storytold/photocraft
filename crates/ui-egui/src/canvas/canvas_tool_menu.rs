@@ -1503,7 +1503,8 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
             };
         }
         MenuKind::Pasteboard => return rows(menu).iter().flatten().any(|(_, id)| *id == command),
-        MenuKind::View if command == "view.fillScreen" => return app.session.active().is_some(),
+        // The Zoom tool’s context menu keeps Zoom Out available at the minimum.
+        MenuKind::View if matches!(command, "view.fillScreen" | "view.zoomOut") => return app.session.active().is_some(),
         MenuKind::View => return crate::menus::is_enabled(app, command),
         MenuKind::TypeEdit { .. } => {
             return match command {
@@ -1984,25 +1985,32 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
             out.push(Entry::separator());
             continue;
         };
-        let text = match row_label(app, menu, label, command) {
-            // Spelled out so `cargo xtask i18n-coverage` lists the new label.
-            "Free Transform Points" => tl!("Free Transform Points"),
-            "Fill Subpath…" => tl!("Fill Subpath…"),
-            "Fill Subpaths…" => tl!("Fill Subpaths…"),
-            "Stroke Subpath…" => tl!("Stroke Subpath…"),
-            "Stroke Subpaths…" => tl!("Stroke Subpaths…"),
-            "Rasterize Vector Mask" => tl!("Rasterize Vector Mask"),
-            // `layer_menu_ui::layer_count_label`'s labels, likewise (#12358).
-            "Duplicate Layer…" => tl!("Duplicate Layer…"),
-            "Delete Layer" => tl!("Delete Layer"),
-            "Duplicate Layers…" => tl!("Duplicate Layers…"),
-            "Delete Layers" => tl!("Delete Layers"),
-            "Rasterize Layers" => tl!("Rasterize Layers"),
-            "Hide Contextual Task Bar" => tl!("Hide Contextual Task Bar"),
-            "Show Contextual Task Bar" => tl!("Show Contextual Task Bar"),
-            key => tl!(key),
+        let shown = row_label(app, menu, label, command);
+        // The same label as Edit › Fade (#13803).
+        let text = if shown == "Fade…" {
+            crate::menus::fade_label(app)
+        } else {
+            match shown {
+                // Spelled out so `cargo xtask i18n-coverage` lists the new label.
+                "Free Transform Points" => tl!("Free Transform Points"),
+                "Fill Subpath…" => tl!("Fill Subpath…"),
+                "Fill Subpaths…" => tl!("Fill Subpaths…"),
+                "Stroke Subpath…" => tl!("Stroke Subpath…"),
+                "Stroke Subpaths…" => tl!("Stroke Subpaths…"),
+                "Rasterize Vector Mask" => tl!("Rasterize Vector Mask"),
+                // `layer_menu_ui::layer_count_label`'s labels, likewise (#12358).
+                "Duplicate Layer…" => tl!("Duplicate Layer…"),
+                "Delete Layer" => tl!("Delete Layer"),
+                "Duplicate Layers…" => tl!("Duplicate Layers…"),
+                "Delete Layers" => tl!("Delete Layers"),
+                "Rasterize Layers" => tl!("Rasterize Layers"),
+                "Hide Contextual Task Bar" => tl!("Hide Contextual Task Bar"),
+                "Show Contextual Task Bar" => tl!("Show Contextual Task Bar"),
+                key => tl!(key),
+            }
+            .to_string()
         };
-        out.push(Entry::new(command.to_string(), text.to_string()).enabled(entry_enabled(app, menu, command)).checked(mode_checked(app, menu, command)));
+        out.push(Entry::new(command.to_string(), text).enabled(entry_enabled(app, menu, command)).checked(mode_checked(app, menu, command)));
     }
     out
 }
