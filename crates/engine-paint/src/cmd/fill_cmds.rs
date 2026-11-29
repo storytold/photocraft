@@ -48,12 +48,14 @@ fn mode(p: &Value) -> Result<BlendMode> {
     }
 }
 
-/// Opacity in percent (0–100) → 0..1.
-fn opacity(p: &Value) -> Result<f32> {
+/// Opacity in percent (0–100) → 0..1. Dissolve takes it as a whole percent, as the reference application does: a
+/// scripted 50.4 % paints exactly the 50 % pattern and 50.6 % the 51 % one (#17480). Other modes keep the fraction.
+fn opacity(p: &Value, mode: BlendMode) -> Result<f32> {
     match p.get("opacity") {
         None | Some(Value::Null) => Ok(1.0),
         Some(v) => {
             let o = v.as_f64().filter(|o| o.is_finite()).ok_or_else(|| bad(format!("`opacity` must be a number 0..100, not {v}")))?;
+            let o = if mode == BlendMode::Dissolve { o.round() } else { o };
             Ok((o.clamp(0.0, 100.0) / 100.0) as f32)
         }
     }
@@ -71,7 +73,7 @@ fn flag(p: &Value, k: &str, d: bool) -> Result<bool> {
 pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let contents = contents(p)?;
     let mode = mode(p)?;
-    let opacity = opacity(p)?;
+    let opacity = opacity(p, mode)?;
     let preserve = flag(p, "preserveTransparency", false)?;
     let channel = crate::channel_cmds::is_channel_target(p);
     let id = if channel { None } else { Some(layer_param(s, p)?) };
@@ -169,3 +171,7 @@ mod tests;
 
 #[cfg(test)]
 mod mode_by_document_tests;
+
+#[cfg(test)]
+#[path = "fill_dissolve_opacity_rounding_tests.rs"]
+mod fill_dissolve_opacity_rounding_tests;
