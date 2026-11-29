@@ -1802,6 +1802,7 @@ fn painted_texts(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>) -> Vec<
         match shape {
             egui::Shape::Text(text) => out.push((text.galley.text().trim_end_matches(':').to_owned(), text.galley.rect.translate(text.pos.to_vec2()))),
             egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|clipped| collect(&clipped.shape, out)),
             _ => {}
         }
     }

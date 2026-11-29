@@ -92,10 +92,11 @@ pub(super) fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
     h.run_steps(3);
 }
 
-/// Scrolls the open paper list until the row `label` is shown: the list draws only the rows in view, so a row near
-/// the end is not in the access tree until the wheel has brought it into view.
+/// Scrolls the open paper list until the row `label` is shown: the list draws only the rows in view, so a row is not in
+/// the access tree until the wheel has brought it into view. The list can open scrolled to its chosen row, so the wheel
+/// goes down first and then up.
 fn reveal(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
-    for _ in 0..40 {
+    for step in 0..80 {
         if h.query_by_label(label).is_some() {
             return;
         }
@@ -104,7 +105,7 @@ fn reveal(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
         h.event(Event::MouseWheel {
             source: egui::MouseWheelSource::Unknown,
             unit: egui::MouseWheelUnit::Line,
-            delta: vec2(0.0, -3.0),
+            delta: vec2(0.0, if step < 40 { -3.0 } else { 3.0 }),
             phase: egui::TouchPhase::Move,
             modifiers: Modifiers::NONE,
         });

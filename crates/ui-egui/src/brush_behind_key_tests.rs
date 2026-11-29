@@ -34,6 +34,7 @@ fn options_show_behind(app: &mut PhotocraftApp, ctx: &Context) -> bool {
         match shape {
             egui::Shape::Text(text) => text.galley.text() == "Behind",
             egui::Shape::Vec(shapes) => shapes.iter().any(has_behind),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().any(|clipped| has_behind(&clipped.shape)),
             _ => false,
         }
     }

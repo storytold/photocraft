@@ -31,6 +31,8 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
 fn flatten<'a>(shape: &'a Shape, out: &mut Vec<&'a Shape>) {
     if let Shape::Vec(v) = shape {
         v.iter().for_each(|s| flatten(s, out));
+    } else if let Shape::PaintChunk(chunk) = shape {
+        chunk.iter().for_each(|clipped| flatten(&clipped.shape, out));
     } else {
         out.push(shape);
     }
