@@ -51,6 +51,13 @@ pub fn checked_source(st: &DocState, p: &Value, cmd: &str) -> Result<std::result
     Ok(Ok(doc))
 }
 
+/// Whether Fill › History has a source to paint from: the History panel's source, set and of this canvas size. The
+/// Fill dialog greys History in Contents when not (#17464); asking [`checked_source`], the check `edit.fill` runs,
+/// keeps the dropdown and the command from disagreeing.
+pub fn fill_source_usable(st: &DocState) -> bool {
+    matches!(checked_source(st, &Value::Null, "edit.fill"), Ok(Ok(_)))
+}
+
 /// The History Brush's refusals after Image › Mode, with Photoshop's alert texts (#12842): only
 /// the History Brush's pairs were measured (RGB to Grayscale, a depth change), so any other change,
 /// or both at once, converts the source as before. Document modes are compared: the pixel format
