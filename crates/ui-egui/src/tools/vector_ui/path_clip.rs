@@ -193,8 +193,8 @@ mod tests {
         // Edit › Copy routes to the path clipboard (the pixel clipboard is replaced)…
         app.run("edit.copy", json!({})).unwrap();
         let clip = app.session.path_clipboard.as_ref().expect("the component is on the path clipboard");
-        assert_eq!(clip.subpaths.len(), 1);
-        assert_eq!(clip.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(60.0, 60.0));
+        assert_eq!(clip.path.subpaths.len(), 1);
+        assert_eq!(clip.path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(60.0, 60.0));
         assert!(app.session.clipboard.is_none(), "a path clip replaces the pixel clip");
         assert_eq!(shape(&app).1.path.subpaths.len(), 2, "copy leaves the shape alone");
         // …and Edit › Paste lays it down as "Pasted Path": the component's centre (80, 80)
@@ -318,15 +318,22 @@ mod tests {
         drop(a);
     }
 
-    /// The keyboard route, as a person's ⌘C takes it: the modifier goes down first (the frames
-    /// between switch the overlay to Direct Selection's look), then C fires Edit › Copy, which
-    /// the intercept routes to the component clipboard, not the pixel copy.
+    /// The keyboard route, as a person's ⌘C/⌘V takes it: the modifier goes down first (the
+    /// frames between switch the overlay to Direct Selection's look), then C fires Edit › Copy,
+    /// which the intercept routes to the component clipboard, not the pixel copy — and V pastes
+    /// the component back into its own path, in place, with no view centre injected on the way.
     #[test]
     fn the_cmd_c_keystroke_copies_the_component() {
-        let (mut app, _id) = two_squares_inner_selected();
+        let (mut app, id) = two_squares_inner_selected();
         crate::canvas::testing::modifiers(&mut app, egui::Modifiers::COMMAND);
         crate::canvas::testing::key(&mut app, egui::Key::C, egui::Modifiers::COMMAND);
         assert!(app.session.path_clipboard.is_some(), "⌘C took the component onto the path clipboard");
+        crate::canvas::testing::key(&mut app, egui::Key::V, egui::Modifiers::COMMAND);
+        let sh = shape(&app).1;
+        assert_eq!(sh.path.subpaths.len(), 3, "⌘V returned the component to its path");
+        assert_eq!(sh.path.subpaths[2].knots[0].anchor, photocraft_geom::Point::new(60.0, 60.0), "in place, not view-centred");
+        assert_eq!(shape(&app).0, id);
+        assert!(saved(&app, "Pasted Path").is_none(), "no new saved path on the keyboard route");
     }
 
     /// Paste As (`as`: pixels/path/shape) and explicit params keep their own dispatch even with a
@@ -390,7 +397,7 @@ mod tests {
         assert_eq!(crate::path_components::selected(&app).map(|(.., heads)| heads), Some(vec![0]), "the joined component is one");
         app.run("edit.copy", json!({})).unwrap();
         let clip = app.session.path_clipboard.as_ref().expect("the component is on the path clipboard");
-        assert_eq!(clip.subpaths.len(), 2, "the joined component copies both subpaths");
+        assert_eq!(clip.path.subpaths.len(), 2, "the joined component copies both subpaths");
         app.ui.selected_path = None;
         app.run("edit.paste", json!({"center": [100.0, 50.0]})).unwrap();
         let pasted = saved(&app, "Pasted Path").expect("the pasted path");
@@ -398,11 +405,13 @@ mod tests {
         assert_eq!(pasted.components().len(), 1, "the pasted component stays one component");
     }
 
-    /// With no explicit centre, Paste is in place, as Photoshop pastes path components: the
-    /// pasted path keeps the copied component's coordinates, wherever the view is panned.
+    /// With no explicit centre or panel row, Paste returns the component to the path it was
+    /// copied from, in place, as Photoshop pastes path components: the shape gains a duplicate
+    /// of the component at the original coordinates, and no saved path appears — wherever the
+    /// view is panned.
     #[test]
-    fn paste_without_a_centre_pastes_in_place() {
-        let (mut app, _) = two_squares_inner_selected();
+    fn paste_without_a_centre_returns_the_component_to_its_path_in_place() {
+        let (mut app, id) = two_squares_inner_selected();
         app.run("edit.copy", json!({})).unwrap();
         app.sync_views();
         {
@@ -413,8 +422,9 @@ mod tests {
         }
         app.ui.selected_path = None;
         app.run("edit.paste", json!({})).unwrap();
-        let pasted = saved(&app, "Pasted Path").expect("the pasted path");
-        let anchors: Vec<_> = pasted.subpaths[0].knots.iter().map(|k| k.anchor).collect();
+        let sh = shape(&app).1;
+        assert_eq!(sh.path.subpaths.len(), 3, "the copy appended to the same path");
+        let anchors: Vec<_> = sh.path.subpaths[2].knots.iter().map(|k| k.anchor).collect();
         assert_eq!(
             anchors,
             vec![
@@ -423,8 +433,10 @@ mod tests {
                 photocraft_geom::Point::new(100.0, 100.0),
                 photocraft_geom::Point::new(60.0, 100.0),
             ],
-            "the copied component's coordinates, not the view centre"
+            "in place: the copied component's coordinates, not the view centre"
         );
+        assert!(saved(&app, "Pasted Path").is_none(), "no new saved path");
+        assert_eq!(shape(&app).0, id, "still the same layer");
     }
 
     /// Paste As with an OS SVG that is unchanged since its import must not clear a newer path

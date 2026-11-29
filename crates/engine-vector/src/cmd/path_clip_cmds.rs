@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
 use crate::vector_cmds::{bad, has_doc, is_work, layer_id, op_from, path_json, pt};
-use crate::{EngineError, Result, Session};
+use crate::{EngineError, PathClip, Result, Session};
 
 /// The pasted path's name, as in Photoshop's Paths panel.
 const PASTED: &str = "Pasted Path";
@@ -60,6 +60,17 @@ fn picked(path: &Path, indices: &[usize]) -> Path {
     Path { subpaths: indices.iter().filter_map(|&i| path.subpaths.get(i).cloned()).collect(), fill_rule: path.fill_rule, inverted: false }
 }
 
+/// Where the components came from, for a paste without an explicit target: the active document
+/// and the parameters that addressed the path (`name`/`layer`, without `subpaths`/`op`), as
+/// [`target_path`] takes them.
+fn clip_source(s: &Session, p: &Value) -> Option<(photocraft_doc::DocId, Value)> {
+    let doc = s.active()?.doc.id;
+    let mut src = p.as_object().cloned().unwrap_or_default();
+    src.remove("subpaths");
+    src.remove("op");
+    Some((doc, Value::Object(src)))
+}
+
 /// Edit › Copy for a path component: the addressed subpaths become the path clipboard, like
 /// Photoshop's; the document is untouched and the pixel clipboard is replaced.
 fn path_copy(s: &mut Session, p: &Value) -> Result<Value> {
@@ -70,7 +81,7 @@ fn path_copy(s: &mut Session, p: &Value) -> Result<Value> {
     if subpaths.subpaths.is_empty() {
         return Err(bad(CMD, "no subpaths to copy"));
     }
-    s.path_clipboard = Some(subpaths);
+    s.path_clipboard = Some(PathClip { path: subpaths, source: clip_source(s, p) });
     *s.clipboard = None;
     Ok(json!({ "copied": indices.len() }))
 }
@@ -98,7 +109,7 @@ fn path_cut(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     // One clipboard: a path clip replaces the pixel clip (as a pixel clip replaces this).
-    s.path_clipboard = Some(subpaths);
+    s.path_clipboard = Some(PathClip { path: subpaths, source: clip_source(s, p) });
     *s.clipboard = None;
     Ok(json!({ "cut": indices.len() }))
 }
@@ -131,16 +142,26 @@ fn path_paste(s: &mut Session, p: &Value) -> Result<Value> {
     let clip = s.path_clipboard.clone().ok_or_else(|| bad(CMD, "the clipboard is empty"))?;
     let mut moved = match paste_center(CMD, p)? {
         Some(c) => {
-            let (x0, y0, x1, y1) = clip.control_bounds().ok_or_else(|| bad(CMD, "the clipboard path has no points"))?;
+            let (x0, y0, x1, y1) = clip.path.control_bounds().ok_or_else(|| bad(CMD, "the clipboard path has no points"))?;
             let (dx, dy) = (c.x - (x0 + x1) / 2.0, c.y - (y0 + y1) / 2.0);
             if !dx.is_finite() || !dy.is_finite() || dx.abs() > 1_000_000.0 || dy.abs() > 1_000_000.0 {
                 return Err(bad(CMD, "the paste centre is too far from the path"));
             }
-            clip.transform(&Affine::translate(dx, dy))
+            clip.path.transform(&Affine::translate(dx, dy))
         }
-        None => clip,
+        None => clip.path.clone(),
     };
-    if p.get("name").is_some() {
+    // The paste's target: an explicit `name` wins; a `center` places a new saved path there;
+    // otherwise the components return to the path they were copied from, in place, as Photoshop
+    // pastes them — while that document is active and the path still resolves.
+    let target = if p.get("name").is_some() {
+        Some(p.clone())
+    } else if p.get("center").is_some() {
+        None
+    } else {
+        clip.source.as_ref().and_then(|(doc, src)| (s.active().is_some_and(|d| d.doc.id == *doc) && target_path(s, CMD, src).is_ok()).then(|| src.clone()))
+    };
+    if let Some(target) = target {
         // A targeted paste: the components append to the addressed path, with `op` overriding
         // their shape mode (like `path.set`'s append).
         if let Some(o) = p.get("op") {
@@ -149,7 +170,7 @@ fn path_paste(s: &mut Session, p: &Value) -> Result<Value> {
                 sp.op = op;
             }
         }
-        return crate::path_edit_cmds::edit_path(s, CMD, p, "Paste", |path| {
+        return crate::path_edit_cmds::edit_path(s, CMD, &target, "Paste", |path| {
             path.subpaths.extend(moved.subpaths.iter().cloned());
             Ok(())
         });
@@ -195,7 +216,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.paste",
             "Paste Path",
-            r#"{"center":[x,y]? (document coordinates the pasted path's bounds centre lands on; default: in place, as Photoshop pastes path components),"name":"work"|"layer"|saved-name?,"layer":id? (with "layer": the layer's shape path or vector mask),"op":"combine"|"subtract"|"intersect"|"exclude"|"join"? (the appended components' shape mode)} → {name,path} (with a name: the components append to the addressed path in one step; without: a new saved path "Pasted Path", numbered when the name is taken)"#,
+            r#"{"center":[x,y]? (document coordinates the pasted path's bounds centre lands on; default: in place, as Photoshop pastes path components),"name":"work"|"layer"|saved-name?,"layer":id? (with "layer": the layer's shape path or vector mask),"op":"combine"|"subtract"|"intersect"|"exclude"|"join"? (the appended components' shape mode)} → {name,path} (with a name: the components append to the addressed path in one step; without a name or center: back into the path they were copied from, in place, as Photoshop pastes them, while that document is active and the path resolves; else: a new saved path "Pasted Path", numbered when the name is taken)"#,
             true,
             path_paste,
         ),
@@ -248,8 +269,8 @@ mod tests {
         assert_eq!(shape_path(&s, id), before, "copy leaves the document alone");
         assert!(s.clipboard.is_none(), "a path clip replaces the pixel clip");
         let clip = s.path_clipboard.as_ref().unwrap();
-        assert_eq!(clip.subpaths.len(), 1);
-        assert_eq!(clip.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(100.0, 20.0));
+        assert_eq!(clip.path.subpaths.len(), 1);
+        assert_eq!(clip.path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(100.0, 20.0));
     }
 
     #[test]
@@ -262,33 +283,69 @@ mod tests {
         assert_eq!(path.subpaths.len(), 1);
         assert_eq!(path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(20.0, 20.0), "subpath 0 stays");
         let clip = s.path_clipboard.as_ref().unwrap();
-        assert_eq!(clip.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(100.0, 20.0));
+        assert_eq!(clip.path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(100.0, 20.0));
         assert_eq!(s.active().unwrap().history.undo_label(), Some("Cut"));
         assert!(s.undo());
         assert_eq!(shape_path(&s, id).subpaths.len(), 2, "undo restores the cut component");
     }
 
     #[test]
-    fn paste_creates_pasted_path_in_place_or_at_the_given_center() {
+    fn paste_without_a_target_returns_the_components_to_their_source_in_place() {
         let mut s = session();
         let id = two_rects(&mut s);
         s.execute("path.copy", json!({"name": "layer", "layer": id, "subpaths": [1]})).unwrap();
-        // Without a centre the paste is in place, as in Photoshop: the copy lies on the original.
+        // Without a name or centre the components return to the path they were copied from, in
+        // place, as Photoshop pastes them: the layer's path gains the duplicate, no saved path.
+        s.execute("path.paste", json!({})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert!(doc.paths.is_empty(), "no new saved path");
+        let LayerContent::Shape(sh) = &doc.layer(photocraft_doc::LayerId(id)).unwrap().content else { panic!("shape") };
+        assert_eq!(sh.path.subpaths.len(), 3, "the copy appended to its source path");
+        assert_eq!(sh.path.subpaths[2].knots[0].anchor, photocraft_geom::Point::new(100.0, 20.0), "in place: the copied coordinates");
+        assert_eq!(s.active().unwrap().history.undo_label(), Some("Paste"));
+        // An explicit centre places a new saved path there instead; a second keeps the first.
+        let r = s.execute("path.paste", json!({"center": [150.0, 70.0]})).unwrap();
+        assert_eq!(r["name"], json!("Pasted Path"));
+        let r = s.execute("path.paste", json!({"center": [150.0, 70.0]})).unwrap();
+        assert_eq!(r["name"], json!("Pasted Path 2"), "an earlier paste is never replaced");
+        let doc = &s.active().unwrap().doc;
+        let pasted = doc.paths.iter().find(|q| q.name == "Pasted Path").expect("the centred paste");
+        assert_eq!(pasted.path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(130.0, 50.0), "moved by (+30, +10)");
+    }
+
+    #[test]
+    fn paste_falls_back_to_a_pasted_path_when_the_source_is_gone() {
+        let mut s = session();
+        s.execute("path.set", json!({"name": "Origin", "path": {"subpaths": [{"closed": true, "knots": [[100, 20], [140, 20], [140, 60], [100, 60]]}]}}))
+            .unwrap();
+        s.execute("path.copy", json!({"name": "Origin", "subpaths": [0]})).unwrap();
+        s.execute("path.delete", json!({"name": "Origin"})).unwrap();
+        // The source no longer resolves: the paste becomes a new saved "Pasted Path", still in
+        // place (the copied coordinates), not centred anywhere.
         let r = s.execute("path.paste", json!({})).unwrap();
         assert_eq!(r["name"], json!("Pasted Path"));
         let doc = &s.active().unwrap().doc;
-        let pasted = doc.paths.iter().find(|q| q.name == "Pasted Path").expect("pasted path exists");
-        assert_eq!(pasted.path.subpaths.len(), 1);
-        assert_eq!(pasted.path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(100.0, 20.0), "in place: the copied coordinates");
-        // An explicit centre lands there exactly; a second paste preserves the first path.
-        let r = s.execute("path.paste", json!({"center": [150.0, 70.0]})).unwrap();
-        assert_eq!(r["name"], json!("Pasted Path 2"));
+        let pasted = doc.paths.iter().find(|q| q.name == "Pasted Path").expect("the fallback path");
+        assert_eq!(pasted.path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(100.0, 20.0), "in place");
+    }
+
+    #[test]
+    fn cut_then_paste_returns_the_component_to_its_path_in_place() {
+        let mut s = session();
+        let id = two_rects(&mut s);
+        s.execute("path.cut", json!({"name": "layer", "layer": id, "subpaths": [1]})).unwrap();
+        {
+            let doc = &s.active().unwrap().doc;
+            let LayerContent::Shape(sh) = &doc.layer(photocraft_doc::LayerId(id)).unwrap().content else { panic!("shape") };
+            assert_eq!(sh.path.subpaths.len(), 1, "the cut removed the component");
+        }
+        // Photoshop's cut-and-paste round trip: the component is back where it was, in one step.
+        s.execute("path.paste", json!({})).unwrap();
         let doc = &s.active().unwrap().doc;
-        let first = doc.paths.iter().find(|q| q.name == "Pasted Path").expect("the first path survives");
-        assert_eq!(first.path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(100.0, 20.0));
-        let pasted = doc.paths.iter().find(|q| q.name == "Pasted Path 2").expect("the second path is separate");
-        assert_eq!(pasted.path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(130.0, 50.0), "moved by (+30, +10)");
-        assert_eq!(s.active().unwrap().history.undo_label(), Some("Paste"));
+        let LayerContent::Shape(sh) = &doc.layer(photocraft_doc::LayerId(id)).unwrap().content else { panic!("shape") };
+        assert_eq!(sh.path.subpaths.len(), 2, "the paste returned the component to its path");
+        assert_eq!(sh.path.subpaths[1].knots[0].anchor, photocraft_geom::Point::new(100.0, 20.0), "in place");
+        assert!(doc.paths.is_empty(), "no new saved path");
     }
 
     #[test]
@@ -425,8 +482,8 @@ mod tests {
         let played = fresh.execute("actions.play", json!({"action": "Copy component"})).unwrap();
         assert!(played.get("failed").is_none(), "{played}");
         let clip = fresh.path_clipboard.as_ref().expect("the replayed copy populated the path clipboard");
-        assert_eq!(clip.subpaths.len(), 1);
-        assert_eq!(clip.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(100.0, 20.0));
+        assert_eq!(clip.path.subpaths.len(), 1);
+        assert_eq!(clip.path.subpaths[0].knots[0].anchor, photocraft_geom::Point::new(100.0, 20.0));
         // …and the clip it left pastes.
         let r = fresh.execute("path.paste", json!({"center": [100, 50]})).unwrap();
         assert_eq!(r["name"], json!("Pasted Path"));
