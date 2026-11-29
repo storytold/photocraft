@@ -27,7 +27,7 @@ fn suggested_for_selection(name: &str, include_empty: bool) -> (String, String) 
     if include_empty {
         app.session.restore_layer_selection(Some(layer), &[empty, layer], None).unwrap();
     }
-    app.run("layer.quickExportAsPng", json!({})).unwrap();
+    crate::menus::invoke(&mut app, &egui::Context::default(), "layer.quickExportAsPng", Value::Null).unwrap();
     let asked = files.requests();
     let [request] = asked.as_slice() else { panic!("one Save dialog: {asked:?}") };
     assert_eq!(request.kind, PickKind::Save);
