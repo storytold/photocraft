@@ -253,6 +253,14 @@ impl Host for PhotocraftApp {
         if crate::menus::menu_gate(self).0.modal {
             return Err("Finish the current dialog before editing".into());
         }
-        self.run(spec.command, args.clone())
+        if self.session.active_job().is_some() {
+            return Err("A PhotoCraft job is still running. Wait for it to finish before editing.".into());
+        }
+        // The regular dispatcher owns undo and view invalidation. Mark the caller as
+        // automation so configured script events don't inherit a physical user click.
+        let previous = std::mem::replace(&mut self.automation_input, true);
+        let result = self.run(spec.command, args.clone());
+        self.automation_input = previous;
+        result
     }
 }
