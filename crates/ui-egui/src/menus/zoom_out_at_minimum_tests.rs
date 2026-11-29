@@ -47,12 +47,7 @@ fn shortcut(h: &mut AppHarness, key: Key) {
     h.run_steps(4);
 }
 
-#[test]
-fn zoom_out_is_disabled_at_the_document_minimum_and_reenabled_after_zoom_in() -> Result<(), String> {
-    let mut h = at_minimum(10, 10, 0.2)?;
-    assert!(!zoom_out_menu_enabled(&mut h)?);
-    assert_eq!(control(&mut h, "ui.menu.invoke", json!({"id": "view.zoomOut"}))?["ok"], false);
-
+fn assert_zoom_out_in_accessibility_tree(h: &mut AppHarness, disabled: bool) {
     let at = h.get_by_label("View").rect().center();
     h.event(Event::PointerMoved(at));
     h.step();
@@ -61,10 +56,18 @@ fn zoom_out_is_disabled_at_the_document_minimum_and_reenabled_after_zoom_in() ->
         h.step();
     }
     h.run_steps(6);
-    assert!(h.get_by_role_and_label(Role::MenuItem, "Zoom Out").accesskit_node().is_disabled());
-
+    assert_eq!(h.get_by_role_and_label(Role::MenuItem, "Zoom Out").accesskit_node().is_disabled(), disabled);
     h.key_press(Key::Escape);
     h.run_steps(4);
+}
+
+#[test]
+fn zoom_out_is_disabled_at_the_document_minimum_and_reenabled_after_zoom_in() -> Result<(), String> {
+    let mut h = at_minimum(10, 10, 0.2)?;
+    assert!(!zoom_out_menu_enabled(&mut h)?);
+    assert_eq!(control(&mut h, "ui.menu.invoke", json!({"id": "view.zoomOut"}))?["ok"], false);
+    assert_zoom_out_in_accessibility_tree(&mut h, true);
+
     take_log(&h.ctx);
     shortcut(&mut h, Key::Minus);
     assert!(!take_log(&h.ctx).iter().any(|(id, outcome)| id == "view.zoomOut" && *outcome == Outcome::Ran));
@@ -73,6 +76,7 @@ fn zoom_out_is_disabled_at_the_document_minimum_and_reenabled_after_zoom_in() ->
     shortcut(&mut h, Key::Equals);
     assert!(h.state().current_zoom() > 0.2);
     assert!(zoom_out_menu_enabled(&mut h)?);
+    assert_zoom_out_in_accessibility_tree(&mut h, false);
     take_log(&h.ctx);
     shortcut(&mut h, Key::Minus);
     assert!(take_log(&h.ctx).iter().any(|(id, outcome)| id == "view.zoomOut" && *outcome == Outcome::Ran));
