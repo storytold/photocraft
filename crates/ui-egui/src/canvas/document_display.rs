@@ -172,9 +172,11 @@ pub(crate) fn checkerboard(app: &PhotocraftApp) -> Option<Checker> {
 pub(crate) fn view_target(app: &PhotocraftApp, idx: usize) -> ViewTarget {
     let doc = &app.session.documents()[idx].doc;
     let pages = super::artboard_ui::pages(app, idx);
+    let screen_ppi = app.session.prefs().units_and_rulers.screen_resolution;
+    // Print Size uses whole screen ppi. Keep sub-1 values from older settings usable.
     let mut target = ViewTarget::new(Size::new(f64::from(doc.size.width), f64::from(doc.size.height)))
         .ppi(f64::from(doc.resolution_dpi))
-        .screen_ppi(app.session.prefs().units_and_rulers.screen_resolution);
+        .screen_ppi(if screen_ppi >= 1.0 { screen_ppi.floor() } else { screen_ppi });
     if let Some(page) = pages.iter().find(|p| p.active == Some(true)).or_else(|| pages.last()) {
         target = target.artboard(page.rect);
     }
