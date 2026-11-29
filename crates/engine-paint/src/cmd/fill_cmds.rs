@@ -81,7 +81,14 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     check_mode_available(CMD, &st.doc, mode)?;
     let doc_bounds = st.doc.bounds();
     let sel = st.doc.selection.clone();
-    let area = sel.as_ref().map_or(doc_bounds, |m| m.content_bounds().intersect(&doc_bounds));
+    // With no selection a layer's pixels outside the canvas are filled too, as in the reference
+    // application (#17466); masks and channels keep the canvas.
+    let whole = id
+        .filter(|_| !crate::commands::is_mask_target(p))
+        .and_then(|id| st.doc.layer(id))
+        .and_then(|l| l.surface())
+        .map_or(doc_bounds, |surf| surf.content_bounds().union(&doc_bounds));
+    let area = sel.as_ref().map_or(whole, |m| m.content_bounds().intersect(&doc_bounds));
     let mut out = json!({ "contents": contents });
     let restore = contents == "history";
     let source = match contents {
@@ -171,6 +178,9 @@ mod tests;
 
 #[cfg(test)]
 mod mode_by_document_tests;
+
+#[cfg(test)]
+mod off_canvas_tests;
 
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
