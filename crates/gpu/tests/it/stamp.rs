@@ -6,7 +6,7 @@
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Color, Document, Fill, Layer, LayerContent, LayerId, LayerMask, Size};
 use photocraft_geom::Rect;
-use photocraft_gpu::{Compositor, GpuDab, MAX_IN_FLIGHT, MAX_TILES_PER_BUFFER, MaskPrecision, MaskReadback};
+use photocraft_gpu::{Compositor, GpuDab, MAX_IN_FLIGHT, MAX_TILES_PER_BUFFER, MaskPrecision, MaskReadback, StampStats, Unsupported};
 use photocraft_paint::{BrushContext, BrushSettings, Dab, StrokePoint, StrokeRenderer, TipGeometry};
 use photocraft_raster::Surface;
 
@@ -138,6 +138,14 @@ fn stamp(g: &mut Gpu, layer: LayerId, dabs: &[GpuDab]) -> usize {
     created
 }
 
+/// Stamp `dabs` in one call, whatever comes of it.
+fn try_stamp(g: &mut Gpu, layer: LayerId, dabs: &[GpuDab]) -> Result<StampStats, Unsupported> {
+    let mut encoder = g.device.create_command_encoder(&Default::default());
+    let stats = g.comp.stamp_dabs(&g.device, &g.queue, &mut encoder, layer, dabs);
+    g.queue.submit([encoder.finish()]);
+    stats
+}
+
 /// A mask texture's values (R32F or R16F), row-major over `rect`.
 fn read(g: &Gpu, texture: &wgpu::Texture, rect: Rect) -> Vec<f32> {
     let (w, h) = (rect.width(), rect.height());
@@ -185,8 +193,8 @@ fn mask_of(g: &Gpu, layer: LayerId) -> Vec<f32> {
         let values = read(g, texture, rect);
         for (i, v) in values.into_iter().enumerate() {
             let (x, y) = (rect.x0 + (i as u32 % rect.width()) as i32, rect.y0 + (i as u32 / rect.width()) as i32);
-            // A cell reaches to the tile grid, past the canvas.
-            if x < W && y < H {
+            // A cell reaches to the tile grid, and to wherever dabs went, past the canvas.
+            if (0..W).contains(&x) && (0..H).contains(&y) {
                 out[(y * W + x) as usize] = v;
             }
         }
@@ -339,8 +347,8 @@ fn a_render_leaves_the_external_mask_alone() {
     assert_eq!(at(&second, ix, iy), at(&first, ix, iy));
 }
 
-/// Cells exist only where dabs reach: a stroke inside one cell makes one texture, one across
-/// several makes each it touches; clearing the mask frees them, and the precision follows the
+/// Cells exist only where dabs reach, on the canvas or past it: a stroke inside one cell makes
+/// one texture, one across several makes each it touches; clearing the mask frees them, and the precision follows the
 /// device.
 #[test]
 fn cells_are_made_as_dabs_reach_them() {
@@ -357,9 +365,16 @@ fn cells_are_made_as_dabs_reach_them() {
     // One on the corner of four cells reaches all of those on the canvas.
     assert_eq!(stamp(&mut g, layer, &[dab_at(256.0, 256.0, 10.0)]), 3);
     assert_eq!(g.comp.external_mask_cells(layer).len(), 4);
-    // Outside the canvas: nothing.
-    assert_eq!(stamp(&mut g, layer, &[dab_at(-500.0, -500.0, 10.0), dab_at(5000.0, 40.0, 10.0)]), 0);
-    assert_eq!(g.comp.external_mask_cells(layer).len(), 4);
+    // Past the canvas too: each of these makes the cell it is in, over all of it.
+    let outside = [dab_at(-500.0, -500.0, 10.0), dab_at(5000.0, 40.0, 10.0)];
+    assert_eq!(stamp(&mut g, layer, &outside), 2);
+    {
+        let cells = g.comp.external_mask_cells(layer);
+        assert_eq!(cells.len(), 6);
+        for dab in outside {
+            assert!(cells.iter().any(|(r, _)| r.contains_rect(&dab.rect)), "no cell holds {:?}", dab.rect);
+        }
+    }
     g.comp.clear_external_mask(layer);
     assert!(g.comp.external_mask_cells(layer).is_empty());
     assert!(!g.comp.has_external_mask(layer));
@@ -476,4 +491,62 @@ fn a_read_back_of_a_layer_without_an_external_mask_is_refused() {
     doc.layer_mut(layer).and_then(|l| l.mask.as_mut()).expect("a mask").surface.fill_rect(Rect::new(0, 0, W, H), &[1.0]);
     photocraft_gpu::render_to_vec(&mut g.comp, &g.device, &g.queue, &doc, doc.bounds()).expect("renders");
     assert!(g.comp.external_mask_cells(layer).is_empty());
+}
+
+/// A dab past what a cell covers grows the cell: what was stamped stays, and the new dab lands
+/// beyond the canvas's tiles.
+#[test]
+fn a_dab_past_the_canvas_grows_its_cell_and_keeps_what_was_stamped() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    // Pages larger than the canvas, so its one cell starts smaller than a page.
+    g.comp.set_texture_limit(2048);
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    assert_eq!(stamp(&mut g, layer, &[dab_at(100.0, 100.0, 10.0)]), 1);
+    let readback = MaskReadback::new();
+    let before = read_back(&g, &readback, layer, &[(1, 1)], 1);
+    assert!(before[0].1.iter().any(|v| *v > 0.0));
+    assert_eq!(stamp(&mut g, layer, &[dab_at(700.0, 500.0, 40.0)]), 0, "the cell grows, none is made");
+    {
+        let cells = g.comp.external_mask_cells(layer);
+        assert_eq!(cells.len(), 1);
+        assert!(cells[0].0.y1 >= 540, "{:?}", cells[0].0);
+    }
+    let after = read_back(&g, &readback, layer, &[(1, 1), (10, 8)], 2);
+    assert_eq!(after[0].1, before[0].1, "the earlier dab is kept");
+    assert!(after[1].1.iter().any(|v| *v > 0.0), "the dab past the canvas's tiles is stamped");
+}
+
+#[test]
+fn an_external_mask_past_the_budget_is_refused_whole() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    assert_eq!(stamp(&mut g, layer, &[dab_at(100.0, 100.0, 10.0)]), 1);
+    let before = mask_of(&g, layer);
+    // Room for two R32F cells; the stroke wants all six, in either precision more than that.
+    let budget = 2 * 256 * 256 * 4;
+    g.comp.set_resident_budget(budget);
+    let refused = try_stamp(&mut g, layer, &every_cell());
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(g.comp.external_mask_cells(layer).len(), 1);
+    assert_eq!(mask_of(&g, layer), before);
+    assert!(g.comp.resident_bytes() <= budget);
+}
+
+#[test]
+fn a_failed_mask_cell_allocation_is_refused_and_leaves_no_cell() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    g.comp.fail_layer_allocs(1);
+    let dab = [dab_at(100.0, 100.0, 10.0)];
+    let refused = try_stamp(&mut g, layer, &dab);
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(g.comp.external_mask_cells(layer).is_empty());
+    assert!(try_stamp(&mut g, layer, &dab).is_ok());
+    assert_eq!(g.comp.external_mask_cells(layer).len(), 1);
 }

@@ -157,7 +157,9 @@ fn a_gpu_stroke_commits_paint_strokes_pixels() {
                 let d = s.active().unwrap();
                 d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().clone()
             };
-            let (a, b) = (layer(&s).read_region(Rect::new(0, 0, W, H)), layer(&plain).read_region(Rect::new(0, 0, W, H)));
+            // Over everything either stroke wrote, past the canvas too.
+            let painted = layer(&s).tile_bounds().union(&layer(&plain).tile_bounds());
+            let (a, b) = (layer(&s).read_region(painted), layer(&plain).read_region(painted));
             let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
             let differing = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x != y).count();
             let limit = if used == MaskPrecision::Full { 1.0 / 255.0 } else { 3.0 / 255.0 };

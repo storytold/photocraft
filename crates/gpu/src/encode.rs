@@ -351,7 +351,7 @@ impl Compositor {
     /// Drop least recently used resident pages until `incoming` more bytes fit in `budget`.
     /// Never drops what the current cell uses, nor `keep`. Returns how many pages were dropped
     /// and their bytes.
-    fn evict_residents(&mut self, budget: u64, incoming: u64, keep: Option<ResKey>) -> (usize, u64) {
+    pub(crate) fn evict_residents(&mut self, budget: u64, incoming: u64, keep: Option<ResKey>) -> (usize, u64) {
         let stamp = self.stamp;
         let pages: Vec<(u64, ResKey, u64)> = self
             .residents
