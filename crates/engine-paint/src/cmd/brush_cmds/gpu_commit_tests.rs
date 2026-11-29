@@ -244,9 +244,12 @@ fn a_smoothed_gpu_strokes_tail_is_what_finishing_makes_and_touches_nothing() {
     assert!(!tail.is_empty(), "a smoothed stroke lags its pen");
     assert_eq!((gpu.touched_keys(), gpu.renderer.bounds()), (touched, bounds), "the preview tail changes nothing of the stroke");
     assert!(tail.iter().all(|d| d.rect.intersect(&redraw) == d.rect), "the redraw rectangle holds the tail");
-    // The next tail's redraw also covers this one's.
-    let (_, next) = gpu.tail_dabs();
+    // The pen goes back across the stroke: the tail moves, and its redraw also covers the old one.
+    gpu.push_dabs(&points(&[[4.0, 4.0, 1.0]])).unwrap();
+    let (newest, next) = gpu.tail_dabs();
+    let area = newest.iter().fold(Rect::EMPTY, |r, d| r.union(&d.rect));
+    assert!(tail.iter().any(|d| d.rect.intersect(&area) != d.rect), "part of the old tail is outside the new one");
     assert!(tail.iter().all(|d| d.rect.intersect(&next) == d.rect), "the old tail is redrawn too");
     let finish = gpu.finish_dabs();
-    assert_eq!(tail.iter().map(|d| d.rect).collect::<Vec<_>>(), finish.iter().map(|d| d.rect).collect::<Vec<_>>(), "finishing makes the tail's dabs");
+    assert_eq!(newest.iter().map(|d| d.rect).collect::<Vec<_>>(), finish.iter().map(|d| d.rect).collect::<Vec<_>>(), "finishing makes the tail's dabs");
 }
