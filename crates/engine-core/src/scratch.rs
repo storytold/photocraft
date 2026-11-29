@@ -201,7 +201,7 @@ pub fn system_temp_dir() -> std::path::PathBuf {
 #[cfg(target_os = "linux")]
 mod linux {
     use photocraft_raster::memory::system::memory_backed_in;
-    use std::path::{Path, PathBuf};
+    use std::path::{Component, Path, PathBuf};
     use std::time::Duration;
 
     /// How long the folder lookups may take: the wait the scratch disk gives a slow folder.
@@ -215,16 +215,27 @@ mod linux {
         disk_backed_temp(&real(temp), || real(Path::new("/var/tmp")), &mountinfo, writable, cache_scratch)
     }
 
-    /// `path` with its deepest existing folder made canonical, so a folder not created yet is
-    /// placed on the mount that will hold it, through any symlink on the way.
+    /// `path` resolved one component at a time the way creating it will resolve it: each existing
+    /// folder made canonical, through any symlink, and each `..` stepping out of the folder
+    /// resolved so far, which is a real folder once created. So a folder not created yet is
+    /// placed on the mount that will hold it, even with a `..` after a folder that is missing.
     fn real(path: &Path) -> PathBuf {
-        path.ancestors()
-            .find_map(|dir| {
-                let canonical = std::fs::canonicalize(dir).ok()?;
-                let rest = path.strip_prefix(dir).ok()?;
-                Some(if rest.as_os_str().is_empty() { canonical } else { canonical.join(rest) })
-            })
-            .unwrap_or_else(|| path.to_path_buf())
+        let mut resolved = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                _ => {
+                    resolved.push(component);
+                    if let Ok(canonical) = std::fs::canonicalize(&resolved) {
+                        resolved = canonical;
+                    }
+                }
+            }
+        }
+        resolved
     }
 
     /// The disk-backed folder to spill to instead of the memory-backed `temp`, or `None` when
@@ -316,6 +327,32 @@ mod linux {
             std::os::unix::fs::symlink(real_root.join("target"), real_root.join("link")).unwrap();
             assert_eq!(real(&real_root.join("link/photocraft/scratch")), real_root.join("target/photocraft/scratch"));
             assert_eq!(real(&real_root.join("link")), real_root.join("target"), "an existing folder");
+        }
+
+        /// A `..` after a folder not created yet steps back to where creating the path will go, so
+        /// the mount check sees the folder that receives the scratch files, not the spelling.
+        #[test]
+        fn a_dot_dot_after_a_missing_folder_resolves_where_spilling_goes() {
+            let root = tempfile::tempdir().unwrap();
+            let real_root = std::fs::canonicalize(root.path()).unwrap();
+            std::fs::create_dir_all(real_root.join("deep/target")).unwrap();
+            std::os::unix::fs::symlink(real_root.join("deep/target"), real_root.join("link")).unwrap();
+            assert_eq!(real(&real_root.join("missing/./../link/scratch")), real_root.join("deep/target/scratch"), "through the symlink after `..`");
+            assert_eq!(
+                real(&real_root.join("link/../missing/scratch")),
+                real_root.join("deep/missing/scratch"),
+                "`..` leaves a symlink's target, not the link's folder"
+            );
+            assert_eq!(real(&real_root.join("missing/../target-scratch")), real_root.join("target-scratch"), "nothing left over of the missing folder");
+
+            let cache = real_root.join("deep/target");
+            let mountinfo = table(&[("/tmp", "tmpfs"), ("/var/tmp", "tmpfs"), (cache.to_str().unwrap(), "tmpfs")]);
+            let cache_scratch = || Some(real(&real_root.join("missing/../link/photocraft/scratch")));
+            assert_eq!(
+                disk_backed_temp(Path::new("/tmp"), || PathBuf::from("/var/tmp"), &mountinfo, |_| true, cache_scratch),
+                None,
+                "a cache spelt through a missing folder is still seen in memory"
+            );
         }
 
         #[test]
