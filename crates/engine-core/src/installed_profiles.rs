@@ -474,7 +474,7 @@ mod tests {
     #[test]
     fn import_stores_a_profile_rejects_bad_files_and_can_be_selected() {
         with_user_dir("import", |dir| {
-            let mut s = Session::new();
+            let mut s = crate::session();
             assert!(s.execute("edit.importProfile", json!({})).is_err());
             for bad in [
                 json!({"path": 1}),
