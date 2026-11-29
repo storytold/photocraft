@@ -167,8 +167,18 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     let mut reference_px = None;
     let mut warnings: Vec<String> = Vec::new();
     if vignette {
+        // The reference keeps its own pixels, but its placement carries the lens distortion `k1` that Geometric
+        // Distortion may fit: the estimate reads it warped by that placement, as it reads the layers that moved, and its
+        // correction measures radii in its own pixels, with no distortion.
+        let still_warped = match still {
+            Some((i, pl)) if pl.k1 != 0.0 => {
+                let b = surfs[i].content_bounds();
+                Some(if b.is_empty() { surfs[i].clone() } else { warp_placed(surfs[i], b, (0.0, 0.0), pl, (0.0, 0.0), interp)? })
+            }
+            _ => None,
+        };
         let mut layers: Vec<(&Surface, &Placement)> = warped.iter().zip(&moves).filter_map(|((_, px, _), &i)| Some((px, al.placements[i].as_ref()?))).collect();
-        layers.extend(still.map(|(i, pl)| (surfs[i], pl)));
+        layers.extend(still.map(|(i, pl)| (still_warped.as_ref().unwrap_or(surfs[i]), pl)));
         let v = estimate_vignette(&layers, size)?;
         if negligible(v) {
             warnings.push(NO_VIGNETTE.to_owned());
@@ -184,7 +194,7 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
                     warnings
                         .push(format!("Vignette Removal left the locked reference layer \"{}\" as it was", doc.layer(ids[i]).map_or("", |l| l.name.as_str())));
                 } else {
-                    reference_px = Some((ids[i], remove_vignette(surfs[i], pl, size, v)));
+                    reference_px = Some((ids[i], remove_vignette(surfs[i], &Placement { k1: 0.0, ..pl.clone() }, size, v)));
                 }
             }
         }

@@ -1,6 +1,8 @@
 //! Auto-Align's Vignette Removal (#14197): one falloff estimated from the layers' overlaps, as Photomerge does, and
 //! divided out of every aligned layer; off, and under Collage or Reposition, the layers come out as before.
 
+use photocraft_color::{ColorMode, PixelFormat};
+
 use super::*;
 
 const W: i32 = 400;
@@ -29,21 +31,31 @@ fn scene() -> Vec<[f32; 3]> {
     px
 }
 
+/// The CMYK test layers' black ink, everywhere.
+const BLACK_INK: f32 = 0.1;
+
 /// A canvas-sized layer: the scene seen from (`ox`, `oy`), darkened towards the corners by `exp(falloff · r²)`
-/// (r = 1 at a corner), as a lens does.
+/// (r = 1 at a corner), as a lens does. In CMYK the scene's light is printed in C, M and Y over [`BLACK_INK`].
 fn photo_layer(s: &mut Session, name: &str, ox: i32, oy: i32, falloff: f32) -> LayerId {
     let px = scene();
     s.execute("layer.new.layer", json!({"name": name})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
     s.edit("photo", |doc, _| {
         let surf = doc.layer_mut(id).unwrap().surface_mut().unwrap();
-        let mut row = vec![0.0f32; W as usize * 4];
+        let fmt = surf.format();
+        let n = fmt.channels();
+        let mut row = vec![0.0f32; W as usize * n];
         for y in 0..H {
             for x in 0..W {
                 let (dx, dy) = (x as f32 + 0.5 - W as f32 / 2.0, y as f32 + 0.5 - H as f32 / 2.0);
                 let v = (falloff * (dx * dx + dy * dy) / ((W * W + H * H) as f32 / 4.0)).exp();
                 let c = px[((y + oy) * (W + 120) + x + ox) as usize];
-                row[x as usize * 4..x as usize * 4 + 4].copy_from_slice(&[c[0] * v, c[1] * v, c[2] * v, 1.0]);
+                let q = &mut row[x as usize * n..(x as usize + 1) * n];
+                if fmt.mode == ColorMode::Cmyk {
+                    q.copy_from_slice(&[1.0 - c[0] * v, 1.0 - c[1] * v, 1.0 - c[2] * v, BLACK_INK, 1.0]);
+                } else {
+                    q.copy_from_slice(&[c[0] * v, c[1] * v, c[2] * v, 1.0]);
+                }
             }
             surf.write_region(Rect::new(0, y, W, y + 1), &row);
         }
@@ -53,10 +65,15 @@ fn photo_layer(s: &mut Session, name: &str, ox: i32, oy: i32, falloff: f32) -> L
     id
 }
 
-/// Two vignetted photos of one scene, 60 x 40 px apart, both selected.
+/// Two vignetted photos of one scene, `shift` apart, both selected.
 fn pair(falloff: f32, shift: (i32, i32)) -> (Session, [LayerId; 2]) {
+    pair_in("rgb", falloff, shift)
+}
+
+/// [`pair`] in a document of colour mode `mode`.
+fn pair_in(mode: &str, falloff: f32, shift: (i32, i32)) -> (Session, [LayerId; 2]) {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": W, "height": H, "background": "transparent"})).unwrap();
+    s.execute("file.new", json!({"width": W, "height": H, "mode": mode, "background": "transparent"})).unwrap();
     let a = photo_layer(&mut s, "A", 0, 0, falloff);
     let b = photo_layer(&mut s, "B", shift.0, shift.1, falloff);
     s.execute("layer.select", json!({"layer": a.0})).unwrap();
@@ -68,14 +85,24 @@ fn pixels(s: &Session, id: LayerId) -> Vec<f32> {
     s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().read_region(Rect::new(-200, -200, W + 200, H + 200))
 }
 
+/// The red, green and blue light of pixel `q` summed: what CMYK's inks let through.
+fn light(mode: ColorMode, q: &[f32]) -> f32 {
+    if mode == ColorMode::Cmyk { q[..3].iter().map(|c| (1.0 - c) * (1.0 - q[3])).sum() } else { q[..3].iter().sum() }
+}
+
+fn format(s: &Session) -> PixelFormat {
+    s.active().unwrap().doc.pixel_format()
+}
+
 /// How far apart the two aligned layers are where both are opaque: the mean |log| of their luminance ratio. The scene is
 /// the same in both, so what's left is each one's vignetting at a different place in the frame.
 fn mismatch(s: &Session, [a, b]: [LayerId; 2]) -> f64 {
     let (pa, pb) = (pixels(s, a), pixels(s, b));
+    let (mode, ch) = (format(s).mode, format(s).channels());
     let (mut sum, mut n) = (0.0, 0usize);
-    for (qa, qb) in pa.as_chunks::<4>().0.iter().zip(pb.as_chunks::<4>().0) {
-        if qa[3] > 0.999 && qb[3] > 0.999 {
-            let (la, lb) = (qa[..3].iter().sum::<f32>(), qb[..3].iter().sum::<f32>());
+    for (qa, qb) in pa.chunks_exact(ch).zip(pb.chunks_exact(ch)) {
+        if qa[ch - 1] > 0.999 && qb[ch - 1] > 0.999 {
+            let (la, lb) = (light(mode, qa), light(mode, qb));
             sum += f64::from((la / lb).ln().abs());
             n += 1;
         }
@@ -88,9 +115,10 @@ fn mismatch(s: &Session, [a, b]: [LayerId; 2]) -> f64 {
 fn corners(s: &Session, id: LayerId) -> f32 {
     let surf = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
     let b = surf.content_bounds();
+    let (mode, ch) = (format(s).mode, format(s).channels());
     let mut sum = 0.0;
     for (x, y) in [(b.x0 + 4, b.y0 + 4), (b.x1 - 34, b.y0 + 4), (b.x0 + 4, b.y1 - 34), (b.x1 - 34, b.y1 - 34)] {
-        sum += surf.read_region(Rect::new(x, y, x + 30, y + 30)).as_chunks::<4>().0.iter().map(|q| q[..3].iter().sum::<f32>()).sum::<f32>();
+        sum += surf.read_region(Rect::new(x, y, x + 30, y + 30)).chunks_exact(ch).map(|q| light(mode, q)).sum::<f32>();
     }
     sum / (4.0 * 900.0 * 3.0)
 }
@@ -103,7 +131,18 @@ fn align(s: &mut Session, params: Value) -> Value {
 
 #[test]
 fn shifted_vignetted_layers_come_out_flatter_with_their_corners_brightened() {
-    let (mut s, ids) = pair(-0.5, (60, 40));
+    shifted_layers_come_out_flatter("rgb");
+}
+
+/// CMYK samples are ink, which grows towards darkened corners: the falloff is fitted to their light, and the light of
+/// C, M and Y is brightened once, not again through K's.
+#[test]
+fn shifted_vignetted_cmyk_layers_come_out_flatter_with_their_corners_brightened() {
+    shifted_layers_come_out_flatter("cmyk");
+}
+
+fn shifted_layers_come_out_flatter(mode: &str) {
+    let (mut s, ids) = pair_in(mode, -0.5, (60, 40));
     let r = align(&mut s, json!({"projection": "auto"}));
     assert_eq!(r["vignette"], Value::Null, "off by default: {r}");
     let (before, plain) = (mismatch(&s, ids), ids.map(|id| pixels(&s, id)));

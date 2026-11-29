@@ -662,10 +662,12 @@ fn scale_sample(v: f32, f: f32, fmt: PixelFormat) -> f32 {
 /// [`panorama::photometric`] samples about 40 000 points of the overlaps anyway.
 const VIGNETTE_SIDE: usize = 1024;
 
-/// The colour channels and coverage of `surf`'s content, box-averaged over `k × k` pixels on a grid aligned to the origin.
+/// The light in `surf`'s colour channels and its coverage, box-averaged over `k × k` pixels on a grid aligned to the
+/// origin. CMYK reads as the red, green and blue light its inks let through, since the estimate fits light, not ink.
 fn roi_downsampled(surf: &Surface, k: usize) -> Result<RoiImage> {
     let fmt = surf.format();
-    let (n, cc) = (fmt.channels(), fmt.mode.color_channels());
+    let cmyk = fmt.mode == ColorMode::Cmyk;
+    let (n, cc) = (fmt.channels(), if cmyk { 3 } else { fmt.mode.color_channels() });
     let b = surf.content_bounds();
     if b.is_empty() {
         return Ok(RoiImage { x0: 0, y0: 0, w: 0, h: 0, ch: cc, px: Vec::new(), alpha: Vec::new() });
@@ -689,7 +691,8 @@ fn roi_downsampled(surf: &Surface, k: usize) -> Result<RoiImage> {
             let a = if fmt.alpha { q[n - 1] } else { 1.0 };
             alpha[cell] += a;
             for c in 0..cc {
-                px[cell * cc + c] += q[c] * a;
+                let light = if cmyk { (1.0 - q[c]) * (1.0 - q[3]) } else { q[c] };
+                px[cell * cc + c] += light * a;
             }
         }
     }
@@ -723,7 +726,8 @@ pub fn estimate_vignette(layers: &[(&Surface, &Placement)], size: (usize, usize)
 }
 
 /// `surf`, warped into canvas coordinates by `pl` from a `size` frame, with the falloff `vignette`
-/// ([`estimate_vignette`]) divided out of its colour channels.
+/// ([`estimate_vignette`]) divided out of its colour channels. CMYK brightens the light of C, M and Y; K's light
+/// multiplies theirs, so brightening it as well would brighten twice.
 pub fn remove_vignette(surf: &Surface, pl: &Placement, size: (usize, usize), vignette: [f64; 2]) -> Surface {
     let fmt = surf.format();
     let (n, cc) = (fmt.channels(), fmt.mode.color_channels());
@@ -736,7 +740,7 @@ pub fn remove_vignette(surf: &Surface, pl: &Placement, size: (usize, usize), vig
         surf.read_region_into(line, &mut row);
         for (x, q) in (b.x0..).zip(row.chunks_exact_mut(n)) {
             let f = photo.factor(0, 0, source_r2(pl, size, x as f64 + 0.5, y as f64 + 0.5));
-            for v in &mut q[..cc] {
+            for v in &mut q[..if fmt.mode == ColorMode::Cmyk { 3 } else { cc }] {
                 *v = scale_sample(*v, f, fmt);
             }
         }
