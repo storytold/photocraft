@@ -83,6 +83,8 @@ impl PhotocraftApp {
             patch_preview: None,
             cam_preview: None,
             data_set_preview: Default::default(),
+            view360_stroke: None,
+            view360_ants: None,
             held_erase: false,
             last_stroke_end: None,
             brush_resize: Default::default(),

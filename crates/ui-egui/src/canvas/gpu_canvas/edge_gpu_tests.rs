@@ -78,6 +78,7 @@ fn the_picture_covers_exactly_the_documents_rect_on_screen() {
             display: 0,
             output: 0,
             hdr: None,
+            projection: None,
         });
     }
     let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs);
