@@ -38,6 +38,10 @@ pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<
     let ctx = ui.ctx().clone();
     let out = tabs(app, ui);
     let response = out.response.clone();
+    // A floating document window's title bar dropped on the strip docks it (`document_windows`).
+    if response.rect.is_positive() {
+        app.dock_drop_rect = Some(response.rect);
+    }
     if let Some(menu) = apply(app, &ctx, out) {
         cx.keep::<TabMenu>().0 = Some(menu);
     }
@@ -237,9 +241,16 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
         mode_label(&st.doc).to_string()
     };
     let layer = active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default();
+    // An Indexed or Bitmap document names only its mode, with no bit depth: "(Index)",
+    // "(Bitmap)" (#17607). A mask target and every other mode keep "RGB/8" and so on.
+    let mode = match (mask || quick_mask, st.doc.mode) {
+        (false, photocraft_doc::ColorMode::Indexed) => "Index".to_string(),
+        (false, photocraft_doc::ColorMode::Bitmap) => "Bitmap".to_string(),
+        _ => format!("{model}/{}", st.doc.depth.bits()),
+    };
     // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
-    format!("{} @ {}% ({layer}{model}/{}){saving}", titled_name(app, st), fmt_zoom(zoom), st.doc.depth.bits())
+    format!("{} @ {}% ({layer}{mode}){saving}", titled_name(app, st), fmt_zoom(zoom))
 }
 
 /// The document's name as its tab and window title show it: "© name" when File Info marks it
@@ -278,3 +289,7 @@ pub(super) fn move_target_after_filter(visible: &[usize], from: usize, to: usize
 #[cfg(test)]
 #[path = "../file_info_copyright_title_tests.rs"]
 mod file_info_copyright_title_tests;
+
+#[cfg(test)]
+#[path = "tab_indexed_bitmap_label_tests.rs"]
+mod tab_indexed_bitmap_label_tests;
