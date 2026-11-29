@@ -745,6 +745,50 @@ fn free_transform_moves_the_selection_and_holds_the_view() {
     assert!(pixel(&app, u, v)[1] < 0.2, "moved: {:?}", pixel(&app, u, v));
 }
 
+/// While Free Transform is up the keys and the zoom commands don't move the camera either; the zoom waits.
+#[test]
+fn free_transform_holds_the_camera_against_keys() {
+    let mut app = app(800, 400, Tool::Hand);
+    let c = RECT.center();
+    let at = latlong_at(c);
+    spot(&mut app, at, "#ff0000");
+    app.run("select.rect", json!({"x": at[0] - 12.0, "y": at[1] - 12.0, "width": 24, "height": 24})).unwrap();
+    pass(&mut app, vec![]);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    let before = look(&app);
+    pass(&mut app, vec![Event::PointerMoved(c), button(c, true)]);
+    pass(&mut app, vec![button(c, false), key(egui::Key::ArrowRight)]);
+    app.ui.views[0].pending.push(ViewRequest::Command(ViewCommands::ZoomIn));
+    pass(&mut app, vec![]);
+    assert_eq!(look(&app), before, "the camera held");
+    pass(&mut app, vec![key(egui::Key::Escape)]);
+    pass(&mut app, vec![]);
+    assert!(look(&app).fov < before.fov, "the zoom ran once the transform ended");
+}
+
+/// A Move commits to the layer it started on, even when another is picked during the drag.
+#[test]
+fn a_move_turns_the_layer_it_started_on() {
+    let mut app = app(800, 400, Tool::Move);
+    let (from, to) = (pos2(150.0, 150.0), pos2(260.0, 120.0));
+    spot(&mut app, latlong_at(from), "#ff0000");
+    let first = app.session.active().and_then(|st| st.active_layer).expect("a layer");
+    app.run("layer.new.layer", json!({})).unwrap();
+    let second = app.session.active().and_then(|st| st.active_layer).expect("a new layer");
+    app.run("layer.select", json!({"layer": first.0})).unwrap();
+    pass(&mut app, vec![Event::PointerMoved(from)]);
+    pass(&mut app, vec![button(from, true)]);
+    pass(&mut app, vec![Event::PointerMoved(from + vec2(20.0, -5.0))]);
+    pass(&mut app, vec![Event::PointerMoved(to)]);
+    app.run("layer.select", json!({"layer": second.0})).unwrap();
+    pass(&mut app, vec![button(to, false)]);
+    pass(&mut app, vec![]);
+    app.run("layer.select", json!({"layer": first.0})).unwrap();
+    let [u, v] = latlong_at(to);
+    assert!(pixel(&app, u, v)[1] < 0.2, "the first layer's red moved: {:?}", pixel(&app, u, v));
+}
+
 /// Paste in the view lands the clipboard as a new layer in the middle of the view.
 #[test]
 fn paste_lands_where_the_view_looks() {

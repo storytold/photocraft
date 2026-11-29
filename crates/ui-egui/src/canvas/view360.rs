@@ -444,7 +444,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let owner = host.canvas_id();
     let mut stroking = app.view360_stroke.as_ref().is_some_and(|s| s.owner == owner);
     // So does a selection being drawn: it is committed in the view it is drawn in.
-    let holding = stroking || super::view360_select::drawing(&ctx, owner);
+    let holding = stroking || super::view360_select::drawing(&ctx, owner) || super::view360_xform::holds_camera(app, idx);
     if !holding {
         take_view_commands(&mut view, &mut look, iw, h_px);
     }
@@ -632,6 +632,11 @@ pub(crate) fn pane_size(ctx: &egui::Context, doc: DocId) -> Option<[f64; 2]> {
 /// Where a 360° View pass records the device-pixel size it draws document `doc` at.
 fn pane_id(doc: DocId) -> egui::Id {
     egui::Id::unique(("pc-view360-pane", doc.0))
+}
+
+/// The device-pixel size document `doc`'s 360° View last drew at.
+pub(crate) fn pane_size(ctx: &egui::Context, doc: DocId) -> Option<[f64; 2]> {
+    ctx.data(|d| d.get_temp::<[f64; 2]>(pane_id(doc)))
 }
 
 /// A stroke of the painting tools in the view: started on a press, extended as the pointer moves, shown live and

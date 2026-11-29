@@ -46,8 +46,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move",
             [],
             None,
-            r##"{"rotation":[9 numbers] (row-major, from where the drag started to where it ended)} — View › 360° View: the Move tool turns the active layer (or the selected part, with the selection) across the sphere"##,
-            has_paintable,
+            r##"{"rotation":[9 numbers] (row-major, from where the drag started to where it ended),"layer":id?=active} — View › 360° View: the Move tool turns the active layer (or the selected part, with the selection) across the sphere"##,
+            has_pixel_surface,
             crate::projected_transform::projected_rotate
         ),
         cmd!(
@@ -55,9 +55,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "Free Transform",
             [],
             None,
-            r##"{"source":"layer|clipboard","rect":[x0,y0,x1,y1] (layer: the view-px source),"quad":[[x,y]×4] (tl,tr,br,bl view px),"projection":{"yaw","pitch","fov","width","height"}} — View › 360° View: Free Transform of the active layer's content, or Paste as a new layer, mapped through the view onto the equirect pixels"##,
+            r##"{"source":"layer|clipboard","rect":[x0,y0,x1,y1] (layer: the view-px source),"quad":[[x,y]×4] (tl,tr,br,bl view px),"projection":{"yaw","pitch","fov","width","height"},"layer":id?=active} — View › 360° View: Free Transform of the active layer's content, or Paste as a new layer, mapped through the view onto the equirect pixels"##,
             has_doc,
             crate::projected_transform::projected_place
         ),
     ]
+}
+
+/// The active layer has pixels of its own to move (a shape layer with a raster mask doesn't).
+fn has_pixel_surface(s: &crate::Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
+    if l.surface().is_some() { Ok(()) } else { Err("the active layer has no pixels (rasterize it first)".into()) }
 }

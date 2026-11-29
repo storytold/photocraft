@@ -21,7 +21,7 @@ use photocraft_raster::Surface;
 use rayon::prelude::*;
 use serde_json::{Value, json};
 
-use crate::equirect::{Camera, Rot, ViewProjection, dir_to_equirect, equirect_to_dir, rot, rot_from_slice, view_rect_to_equirect};
+use crate::equirect::{Camera, IDENTITY, Rot, ViewProjection, dir_to_equirect, equirect_to_dir, rot, rot_from_value, view_rect_to_equirect};
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -35,6 +35,9 @@ pub fn projection_of(p: &Value, cmd: &str) -> Result<ViewProjection> {
     let (w, h) = (g("width", 0.0), g("height", 0.0));
     if !(w >= 1.0 && h >= 1.0 && w <= 16384.0 && h <= 16384.0) {
         return Err(bad(cmd, "`projection.width` and `height` must be 1..=16384"));
+    }
+    if w * h > crate::brush_cmds::projected::MAX_VIEW_PIXELS {
+        return Err(bad(cmd, "the projection view is larger than a projected edit can work in"));
     }
     Ok(ViewProjection::new(Camera { yaw: g("yaw", 0.0), pitch: g("pitch", 0.0), fov: g("fov", 90.0) }, w, h))
 }
@@ -58,16 +61,42 @@ impl Band {
     }
     /// Bilinear at pixel-centre position (x, y); a non-finite tap makes that channel nearest.
     fn sample(&self, x: f64, y: f64, out: &mut [f32]) {
+        self.sample_weighted(x, y, out, None, None);
+    }
+
+    /// [`Self::sample`] with colour weighted by what each tap contributes: its own alpha (`alpha`, the alpha channel)
+    /// and, for a selected edit, its selection coverage in `within`. A clear or unselected neighbour then adds no
+    /// colour to an edge; taps that are all opaque and selected give plain bilinear.
+    fn sample_weighted(&self, x: f64, y: f64, out: &mut [f32], alpha: Option<usize>, within: Option<&Band>) {
         let (fx, fy) = (x - 0.5, y - 0.5);
         let (x0, y0) = (fx.floor(), fy.floor());
         let (tx, ty) = ((fx - x0) as f32, (fy - y0) as f32);
         let (x0, y0) = (x0 as i64, y0 as i64);
-        let t = [self.tap(x0, y0), self.tap(x0 + 1, y0), self.tap(x0, y0 + 1), self.tap(x0 + 1, y0 + 1)];
+        let xy = [(x0, y0), (x0 + 1, y0), (x0, y0 + 1), (x0 + 1, y0 + 1)];
+        let t = xy.map(|(x, y)| self.tap(x, y));
         let k = [(1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty];
         let near = t[usize::from(tx >= 0.5) + 2 * usize::from(ty >= 0.5)];
+        // Each tap's colour weight: bilinear times alpha times selection.
+        let mut wk = k;
+        if alpha.is_some() || within.is_some() {
+            for (i, w) in wk.iter_mut().enumerate() {
+                let a = alpha.map_or(1.0, |a| self.buf[t[i] + a].clamp(0.0, 1.0));
+                let m = within.map_or(1.0, |m| m.buf[m.tap(xy[i].0, xy[i].1)].clamp(0.0, 1.0));
+                *w *= if a.is_finite() { a } else { 1.0 } * m;
+            }
+        }
+        let wsum: f32 = wk.iter().sum();
         for (c, o) in out.iter_mut().enumerate().take(self.n) {
             let v = [self.buf[t[0] + c], self.buf[t[1] + c], self.buf[t[2] + c], self.buf[t[3] + c]];
-            *o = if v.iter().all(|v| v.is_finite()) { v[0] * k[0] + v[1] * k[1] + v[2] * k[2] + v[3] * k[3] } else { self.buf[near + c] };
+            *o = if !v.iter().all(|v| v.is_finite()) {
+                self.buf[near + c]
+            } else if Some(c) == alpha || (alpha.is_none() && within.is_none()) {
+                v[0] * k[0] + v[1] * k[1] + v[2] * k[2] + v[3] * k[3]
+            } else if wsum > 0.0 {
+                (v[0] * wk[0] + v[1] * wk[1] + v[2] * wk[2] + v[3] * wk[3]) / wsum
+            } else {
+                self.buf[near + c]
+            };
         }
     }
 }
@@ -82,11 +111,21 @@ fn over(base: &mut [f32], top: &[f32], ka: f32, alpha: Option<usize>) {
             let ta = (top[a] * ka).clamp(0.0, 1.0);
             let ba = base[a].clamp(0.0, 1.0);
             let oa = ta + ba * (1.0 - ta);
+            // A term whose weight is zero is left out, so an `inf` it would multiply by zero doesn't make NaN.
+            let (wt, wb) = (ta, ba * (1.0 - ta));
             for c in 0..base.len() {
                 if c == a {
                     continue;
                 }
-                base[c] = if oa > 0.0 { (top[c] * ta + base[c] * ba * (1.0 - ta)) / oa } else { 0.0 };
+                base[c] = if oa <= 0.0 {
+                    0.0
+                } else if wb <= 0.0 {
+                    top[c]
+                } else if wt <= 0.0 {
+                    base[c]
+                } else {
+                    (top[c] * wt + base[c] * wb) / oa
+                };
             }
             base[a] = oa;
         }
@@ -105,6 +144,9 @@ fn clear(px: &mut [f32], k: f32, alpha: Option<usize>, bg: &[f32]) {
     let k = k.clamp(0.0, 1.0);
     if let Some(a) = alpha {
         px[a] *= 1.0 - k;
+    } else if bg.len() >= px.len() && k >= 1.0 {
+        // Copied, not blended: `inf + (bg − inf)` would be NaN.
+        px.copy_from_slice(&bg[..px.len()]);
     } else if bg.len() >= px.len() && k > 0.0 {
         for (c, b) in px.iter_mut().zip(bg) {
             *c += (*b - *c) * k;
@@ -234,11 +276,15 @@ fn move_region(r: Rect, q: &Rot, iw: i32, ih: i32) -> MoveRegion {
 
 pub fn projected_rotate(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.projectedRotate";
-    let a = p.get("rotation").and_then(Value::as_array).ok_or_else(|| bad(CMD, "missing `rotation`"))?;
-    let q = rot_from_slice(&a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).ok_or_else(|| bad(CMD, "`rotation` must be 9 numbers"))?;
+    let a = p.get("rotation").ok_or_else(|| bad(CMD, "missing `rotation`"))?;
+    let q = rot_from_value(a).ok_or_else(|| bad(CMD, "`rotation` must be a 3×3 rotation (9 numbers, row-major)"))?;
     let inv = transpose(&q);
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let id = st.active_layer.ok_or_else(|| bad(CMD, "no active layer"))?;
+    let id = crate::commands::explicit_layer(s, p)?.or(st.active_layer).ok_or_else(|| bad(CMD, "no active layer"))?;
+    // No turn moves nothing: the clear-and-composite would otherwise thin partly selected pixels.
+    if q.iter().flatten().zip(IDENTITY.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-12) {
+        return Ok(json!({}));
+    }
     let label = if st.doc.selection.is_some() { "Move Selection Contents" } else { "Move" };
     // Tests: the whole sphere, to check the region-limited move against.
     let full = p.get("_fullSphere").and_then(Value::as_bool).unwrap_or(false);
@@ -300,12 +346,12 @@ pub fn projected_rotate(s: &mut Session, p: &Value) -> Result<Value> {
                             }
                             sb.sample(u, v, &mut m);
                             if m[0] > 0.0 {
-                                src.sample(u, v, &mut c);
+                                src.sample_weighted(u, v, &mut c, alpha, Some(sb));
                                 over(px, &c, m[0], alpha);
                             }
                         }
                         None => {
-                            src.sample(u, v, &mut c);
+                            src.sample_weighted(u, v, &mut c, alpha, None);
                             px.copy_from_slice(&c);
                         }
                     }
@@ -400,9 +446,14 @@ pub fn apply_h(m: &[f64; 9], x: f64, y: f64) -> Option<[f64; 2]> {
 fn quad_of(p: &Value, k: &str, cmd: &str) -> Result<[[f64; 2]; 4]> {
     let a = p.get(k).and_then(Value::as_array).filter(|a| a.len() == 4).ok_or_else(|| bad(cmd, format!("`{k}` must be four [x, y] corners")))?;
     let mut q = [[0.0; 2]; 4];
+    let corner = || bad(cmd, format!("`{k}` must be four [x, y] corners of finite numbers"));
     for (i, c) in a.iter().enumerate() {
-        let c = c.as_array().filter(|c| c.len() >= 2).ok_or_else(|| bad(cmd, format!("`{k}` must be four [x, y] corners")))?;
-        q[i] = [c[0].as_f64().unwrap_or(0.0), c[1].as_f64().unwrap_or(0.0)];
+        let c = c.as_array().filter(|c| c.len() >= 2).ok_or_else(corner)?;
+        let (x, y) = (c[0].as_f64().ok_or_else(corner)?, c[1].as_f64().ok_or_else(corner)?);
+        if !x.is_finite() || !y.is_finite() {
+            return Err(corner());
+        }
+        q[i] = [x, y];
     }
     Ok(q)
 }
@@ -416,9 +467,20 @@ pub struct Warp {
 }
 
 impl Warp {
+    /// `None` for a quad that isn't convex (either winding, so a flip is fine): a concave or crossed quad has its
+    /// horizon inside the source, which folds the pixels over and lets them land outside it.
     pub fn new(src: [f64; 4], quad: [[f64; 2]; 4]) -> Option<Warp> {
+        if !photocraft_algo::transform::convex_quad_any_winding(&quad) {
+            return None;
+        }
         let corners = [[src[0], src[1]], [src[2], src[1]], [src[2], src[3]], [src[0], src[3]]];
-        let h = homography(corners, quad)?;
+        let mut h = homography(corners, quad)?;
+        // Oriented so the weight is positive across the source (a convex quad's has one sign there): then the
+        // inverse's weight is positive over the quad, and a strong perspective isn't refused as past the horizon.
+        let (cx, cy) = ((src[0] + src[2]) / 2.0, (src[1] + src[3]) / 2.0);
+        if h[6] * cx + h[7] * cy + h[8] < 0.0 {
+            h = h.map(|v| -v);
+        }
         Some(Warp { src, quad, inv: invert3(&h)? })
     }
     /// The source position (in `src` space) shown at view position `v`, if inside the source.
@@ -492,23 +554,28 @@ pub(crate) fn place_new_layer(
                     let (x0, y0i) = (fx.floor() as i64, fy.floor() as i64);
                     let (tx, ty) = ((fx - fx.floor()) as f32, (fy - fy.floor()) as f32);
                     let px = &mut line[x * n..(x + 1) * n];
-                    let mut wsum = 0.0;
-                    for (dx, dy, k) in [(0, 0, (1.0 - tx) * (1.0 - ty)), (1, 0, tx * (1.0 - ty)), (0, 1, (1.0 - tx) * ty), (1, 1, tx * ty)] {
+                    let taps = [(0, 0, (1.0 - tx) * (1.0 - ty)), (1, 0, tx * (1.0 - ty)), (0, 1, (1.0 - tx) * ty), (1, 1, tx * ty)];
+                    let at = |dx: i64, dy: i64| {
                         let (xx, yy) = (x0 + dx, y0i + dy);
-                        if k <= 0.0 || xx < 0 || yy < 0 || xx >= cw || yy >= ch {
-                            continue;
+                        (xx >= 0 && yy >= 0 && xx < cw && yy < ch).then(|| ((yy * cw + xx) as usize) * n)
+                    };
+                    // A tap holding `inf` or `NaN` (an HDR sun) makes the pixel its nearest, as the module docs say,
+                    // so it isn't dropped while its alpha stays.
+                    let finite = taps.iter().all(|&(dx, dy, k)| k <= 0.0 || at(dx, dy).is_none_or(|i| ibuf[i..i + n].iter().all(|v| v.is_finite())));
+                    if !finite {
+                        if let Some(i) = at(i64::from(tx >= 0.5), i64::from(ty >= 0.5)) {
+                            px.copy_from_slice(&ibuf[i..i + n]);
                         }
-                        let i = ((yy * cw + xx) as usize) * n;
+                        continue;
+                    }
+                    for (dx, dy, k) in taps {
+                        let Some(i) = at(dx, dy).filter(|_| k > 0.0) else { continue };
                         let a = ibuf[i + n - 1] * k;
                         for c in 0..n - 1 {
-                            if ibuf[i + c].is_finite() {
-                                px[c] += ibuf[i + c] * a;
-                            }
+                            px[c] += ibuf[i + c] * a;
                         }
                         px[n - 1] += a;
-                        wsum += k;
                     }
-                    let _ = wsum;
                     if px[n - 1] > 0.0 {
                         for c in 0..n - 1 {
                             px[c] /= px[n - 1];
@@ -549,9 +616,19 @@ pub fn projected_place(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The active layer's content inside `rect` (view px).
     let r = p.get("rect").and_then(Value::as_array).filter(|a| a.len() == 4).ok_or_else(|| bad(CMD, "missing `rect` [x0, y0, x1, y1]"))?;
-    let src = [0, 1, 2, 3].map(|i| r[i].as_f64().unwrap_or(0.0));
-    let warp = Warp::new(src, quad).ok_or_else(|| bad(CMD, "the quad is degenerate"))?;
-    let id = st.active_layer.ok_or_else(|| bad(CMD, "no active layer"))?;
+    let src: Vec<f64> = r
+        .iter()
+        .map(Value::as_f64)
+        .collect::<Option<_>>()
+        .filter(|v: &Vec<f64>| v.iter().all(|v| v.is_finite()))
+        .ok_or_else(|| bad(CMD, "`rect` must be four finite numbers"))?;
+    let src = [src[0], src[1], src[2], src[3]];
+    let warp = Warp::new(src, quad).ok_or_else(|| bad(CMD, "the quad must be convex and not degenerate"))?;
+    let id = crate::commands::explicit_layer(s, p)?.or(st.active_layer).ok_or_else(|| bad(CMD, "no active layer"))?;
+    // A quad on its own source moves nothing: leave partly selected pixels as they are.
+    if quad == [[src[0], src[1]], [src[2], src[1]], [src[2], src[3]], [src[0], src[3]]] {
+        return Ok(json!({"damage": [0, 0, 0, 0]}));
+    }
     let bgc = s.tools.background;
     let dmg = s.edit("Free Transform", |doc, _| {
         let sel = doc.selection.clone();
@@ -590,7 +667,7 @@ pub fn projected_place(s: &mut Session, p: &Value) -> Result<Value> {
                         None => 1.0,
                     };
                     if k > 0.0 {
-                        sband.sample(u, vv, &mut c);
+                        sband.sample_weighted(u, vv, &mut c, alpha, mband.as_ref());
                         over(px, &c, k, alpha);
                     }
                 }
@@ -889,6 +966,48 @@ mod tests {
         assert!((px(&s, 1500, 800)[0] - (0.1 + 1500.0 / 2048.0)).abs() < 1e-3);
         let sel = s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
         assert!(sel.contains(1020, 60) && !sel.contains(1020, 520), "{sel:?}");
+    }
+
+    /// A strong but convex perspective places pixels (its homography's weight is negative until oriented), while a
+    /// concave quad, a crossed one and a corner that isn't a number are refused.
+    #[test]
+    fn free_transform_takes_convex_quads_and_refuses_the_rest() {
+        let w = Warp::new([100.0, 100.0, 150.0, 150.0], [[100.0, 100.0], [150.0, 100.0], [150.0, 150.0], [100.0, 200.0]]).expect("convex");
+        assert!(w.back([110.0, 120.0]).is_some(), "a point inside the quad maps back");
+        assert!(Warp::new([0.0, 0.0, 200.0, 200.0], [[101.0, 0.0], [200.0, 0.0], [200.0, 200.0], [0.0, 200.0]]).is_some(), "convex still");
+        assert!(Warp::new([0.0, 0.0, 200.0, 200.0], [[150.0, 150.0], [200.0, 0.0], [200.0, 200.0], [0.0, 200.0]]).is_none(), "concave");
+        assert!(Warp::new([0.0, 0.0, 2.0, 2.0], [[100.5, 100.5], [98.5, 100.5], [98.5, 98.5], [100.5, 102.5]]).is_none(), "crossed");
+        let mut s = doc();
+        let view = json!({"yaw": 0.0, "pitch": 0.0, "fov": 60.0, "width": 800, "height": 600});
+        let q = json!([["x", 100], [150, 100], [150, 150], [100, 150]]);
+        assert!(s.execute("layer.projectedPlace", json!({"projection": view, "rect": [100, 100, 150, 150], "quad": q, "source": "layer"})).is_err());
+    }
+
+    /// A Move or Free Transform that moves nothing leaves partly selected pixels as they were.
+    #[test]
+    fn no_move_changes_nothing() {
+        let mut s = doc();
+        s.execute("select.rect", json!({"x": 1000, "y": 500, "width": 40, "height": 40, "feather": 8})).unwrap();
+        let before = px(&s, 1000, 520);
+        let steps = s.active().unwrap().history.past_len();
+        s.execute("layer.projectedRotate", json!({"rotation": IDENTITY.concat()})).unwrap();
+        let view = json!({"yaw": 0.0, "pitch": 0.0, "fov": 60.0, "width": 800, "height": 600});
+        let r = [300.0, 200.0, 500.0, 400.0];
+        let q = [[300.0, 200.0], [500.0, 200.0], [500.0, 400.0], [300.0, 400.0]];
+        s.execute("layer.projectedPlace", json!({"projection": view, "rect": r, "quad": q, "source": "layer"})).unwrap();
+        assert_eq!(px(&s, 1000, 520), before);
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "no History step");
+    }
+
+    /// Compositing over or clearing a pixel holding `inf` gives the new colour, not NaN.
+    #[test]
+    fn full_cover_replaces_an_inf_pixel() {
+        let mut base = [f32::INFINITY, 0.5, 0.5, 1.0];
+        over(&mut base, &[0.2, 0.3, 0.4, 1.0], 1.0, Some(3));
+        assert_eq!(base, [0.2, 0.3, 0.4, 1.0]);
+        let mut px = [f32::INFINITY, 0.5, 0.5];
+        clear(&mut px, 1.0, None, &[1.0, 1.0, 1.0]);
+        assert_eq!(px, [1.0, 1.0, 1.0]);
     }
 
     #[test]
