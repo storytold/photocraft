@@ -20,9 +20,10 @@ use photocraft_engine::paint::MAX_BRUSH_SIZE;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// Screen points of vertical drag that take the hardness from 0 % to 100 %: Photoshop's rate,
-/// where 50 points down from 0 % give 13 % (#11891).
-const HARDNESS_TRAVEL: f32 = 385.0;
+/// Screen points of vertical drag that take the hardness from 0 % to 100 %: Photoshop's rate of
+/// 0.25 % per screen point (#11891, #17569), where 50 points down from 0 % give 13 % and 150 points
+/// give 38 %.
+const HARDNESS_TRAVEL: f32 = 400.0;
 /// Screen points of vertical drag that take the opacity from 0 % to 100 % when "Vary Round Brush
 /// Hardness on HUD" is off.
 const OPACITY_TRAVEL: f32 = 200.0;
@@ -89,7 +90,10 @@ impl PaintResize {
         let Some(space) = cx.space() else { return false };
         let brush = &app.session.tools.brush;
         let level = if varies_hardness(app) { brush.hardness } else { brush.opacity };
-        let start = BrushDimensions::new(f64::from(brush.size), f64::from(level));
+        // The drag starts from the whole percent the readout shows (#17569): the brush keeps the
+        // level as `f32`, where 38 % is a hair below 0.38, which would round a 25.5 % result down.
+        let level = (f64::from(level) * 100.0).round() / 100.0;
+        let start = BrushDimensions::new(f64::from(brush.size), level);
         if self.resize.begin(&space.view, pointer.pos, start, &options(app)).is_none() {
             return false;
         }
@@ -170,3 +174,7 @@ impl PaintResize {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../brush_resize_hardness_rate_tests.rs"]
+mod brush_resize_hardness_rate_tests;
