@@ -124,6 +124,7 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
 fn consolidate(s: &mut Session, group: &ActionHistory) {
     for before in &group.before {
         let Some(st) = s.docs.iter_mut().find(|st| st.doc.id == before.id) else { continue };
+        let mut recorded = false;
         if st.history.was_purged_since(&before.history) {
             st.history.end_visibility_capture();
             continue;
@@ -147,6 +148,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             history.record(format!("Action: {}", group.name), before.doc.clone(), st.layer_target());
             history.add_current_visibility(&visibility);
             st.coalesce = None;
+            recorded = true;
         }
         history.preserve_action_clear(&st.history);
         if let Some(source) = history.preserve_action_brush_source(&st.history) {
@@ -172,6 +174,9 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         }
         st.history = history;
         st.trim_history();
+        // The single row above replaces the steps' rows, so a symmetry entry recorded by a step
+        // ends at that row instead of its discarded one (#17580).
+        crate::symmetry_cmds::history_consolidated(st, recorded);
     }
 }
 

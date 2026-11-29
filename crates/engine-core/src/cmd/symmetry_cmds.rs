@@ -254,6 +254,24 @@ pub(crate) fn restore_symmetry_after_undo(st: &mut DocState, left: Option<u64>) 
     st.symmetry = Some(symmetry.clone());
 }
 
+/// Action playback records its steps and then replaces them with one "Action:" row, so an entry
+/// whose `to` row was dropped now ends at the group's row (#17580). `recorded` is false for a
+/// document the action left unchanged: there its dropped entries describe steps that were undone
+/// inside the action, and remapping them would turn off the symmetry the inner undo brought back.
+pub(crate) fn history_consolidated(st: &mut DocState, recorded: bool) {
+    let current = st.history.row_id(st.history.past_len());
+    let history = &st.history;
+    st.undo_symmetry.retain_mut(|(from, to, _)| {
+        if history.row_of(*to).is_none() {
+            match current {
+                Some(id) if recorded => *to = id,
+                _ => return false,
+            }
+        }
+        history.row_of(*from).is_some()
+    });
+}
+
 /// Redo of Delete Path deletes the path again, so the symmetry it turned off goes off again too.
 pub(crate) fn clear_symmetry_after_redo(st: &mut DocState) {
     let Some(current) = st.history.row_id(st.history.past_len()) else { return };

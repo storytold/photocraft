@@ -61,6 +61,36 @@ fn deleting_the_work_path_by_an_alias_turns_symmetry_off_too() {
     }
 }
 
+/// A played action is one history state (#17580): undoing the action must bring the path and the
+/// symmetry back, and redoing it must turn the symmetry off again.
+#[test]
+fn undoing_a_played_action_that_deleted_the_symmetry_path_brings_it_back() {
+    let mut s = session();
+    add_path(&mut s, "Path 1");
+    s.execute("actions.record", json!({"name": "Cut Path"})).unwrap();
+    s.execute("path.delete", json!({"name": "Path 1"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    // A document the action has not run on yet, with the same path under symmetry.
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    add_path(&mut s, "Path 1");
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    let original = symmetry(&s);
+
+    let played = s.execute("actions.play", json!({"action": "Cut Path"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(!has_path(&s, "Path 1"), "the action deleted the path");
+    assert!(symmetry(&s).is_null(), "so symmetry is off");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(has_path(&s, "Path 1"), "undo restores the path");
+    assert_eq!(symmetry(&s), original, "undo restores the symmetry with it");
+
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(!has_path(&s, "Path 1"));
+    assert!(symmetry(&s).is_null(), "redo deletes the path again, so symmetry is off again");
+}
+
 #[test]
 fn deleting_the_work_path_turns_symmetry_off_too() {
     let mut s = session();
