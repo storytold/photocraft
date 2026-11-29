@@ -17,6 +17,8 @@ pub mod fill_key_cmds;
 mod gradient_alpha_method_tests;
 #[cfg(test)]
 mod gradient_mask_history_name_tests;
+#[cfg(test)]
+mod paint_bucket_indexed_palette_tests;
 pub mod paint_cmds;
 pub mod pick_cmds;
 pub mod redeye_cmds;
