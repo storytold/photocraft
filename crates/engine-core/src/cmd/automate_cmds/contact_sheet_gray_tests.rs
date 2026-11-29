@@ -18,9 +18,10 @@ fn colour_files(name: &str) -> String {
     dir
 }
 
-/// Runs Contact Sheet II on `dir` and returns each thumbnail layer's centre pixel by name.
+/// Runs Contact Sheet II on `dir` with Flatten All Layers off and returns each thumbnail layer's
+/// centre pixel by name.
 fn sheet_centres(s: &mut Session, dir: &str, mode: &str, depth: u32) -> Vec<(String, Vec<f32>)> {
-    let p = json!({"input": dir, "units": "pixels", "width": 500, "height": 120, "resolution": 72, "columns": 5, "rows": 1, "caption": false, "mode": mode, "depth": depth});
+    let p = json!({"input": dir, "units": "pixels", "width": 500, "height": 120, "resolution": 72, "columns": 5, "rows": 1, "caption": false, "mode": mode, "depth": depth, "flatten": false});
     s.execute("file.automate.contactSheetII", p).unwrap();
     let d = &s.active().unwrap().doc;
     d.layers
