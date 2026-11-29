@@ -3600,6 +3600,23 @@ fn content_aware_move_selects_only_where_the_content_landed_for_a_selection_past
     assert!(at(60, 30), "a landed pixel stays selected");
 }
 
+/// Past the canvas edge an inverted selection stays selected through repeated moves (the default pixel's plane is
+/// not patched with zeros there), so a later Transform Selection does not warp in an unselected stripe.
+#[test]
+fn content_aware_move_keeps_an_inverted_selection_uniform_past_the_canvas_edge() {
+    let mut s = session(128, 64, 8, "rgb");
+    paint_layer(&mut s, with_object(100, 26));
+    let st = s.active_mut().unwrap();
+    std::sync::Arc::make_mut(&mut st.doc).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
+    for _ in 0..2 {
+        let r = s.execute("paint.contentAwareMove", json!({"offset": [20, 0]}));
+        assert!(r.is_ok(), "{r:?}");
+    }
+    assert!(!selected(&s, 10, 10) && !selected(&s, 39, 10), "the strips the moves vacated are not selected");
+    assert!(selected(&s, 60, 10), "landed pixels stay selected");
+    assert!(selected(&s, 140, 10) && selected(&s, 200, 30), "past the edge the plane is still the default");
+}
+
 #[test]
 fn content_aware_move_heavily_scaled_down_landing_on_no_pixel_is_refused() {
     let mut s = session(128, 64, 8, "rgb");

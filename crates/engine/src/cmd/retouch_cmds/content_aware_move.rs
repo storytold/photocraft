@@ -330,6 +330,19 @@ fn selects_something(s: &Surface) -> bool {
     s.default_pixel().first().copied().unwrap_or(0.0) > 0.0 || !s.content_bounds().is_empty()
 }
 
+/// The parts of `r` outside `keep`: above, below, left of and right of it.
+fn outside_of(r: Rect, keep: Rect) -> impl Iterator<Item = Rect> {
+    let (y0, y1) = (keep.y0.clamp(r.y0, r.y1), keep.y1.clamp(r.y0, r.y1));
+    [
+        Rect::new(r.x0, r.y0, r.x1, y0),
+        Rect::new(r.x0, y1, r.x1, r.y1),
+        Rect::new(r.x0, y0, keep.x0.clamp(r.x0, r.x1), y1),
+        Rect::new(keep.x1.clamp(r.x0, r.x1), y0, r.x1, y1),
+    ]
+    .into_iter()
+    .filter(|piece| !piece.is_empty())
+}
+
 /// `sel` (the selection after the move) kept only where the content landed: `dest` for a plain move, the part of it the
 /// mapped area covers (`shape(r)`: which pixels of `r` the area covers) for a transformed one. Whatever the selection's
 /// default pixel: what was shifted or warped past the canvas edge, onto pixels nothing was pasted on, or (inverted
@@ -338,36 +351,38 @@ fn selects_something(s: &Surface) -> bool {
 /// (a solid fill shares one tile however large it is); no canvas-sized surface is built, and the selection stays
 /// inverted.
 fn clip_to_landed(mut sel: Surface, canvas: Rect, dest: Rect, shape: Option<&dyn Fn(Rect) -> Vec<bool>>) -> Surface {
-    let inverted = sel.default_pixel().first().copied().unwrap_or(0.0) > 0.0;
+    let default = sel.default_pixel();
+    let inverted = default.first().copied().unwrap_or(0.0) > 0.0;
     let zero = vec![0.0; sel.channels().max(1)];
-    // The rects of `r` outside `dest`: above, below, left of and right of it.
-    let outside = |r: Rect| {
-        [
-            Rect::new(r.x0, r.y0, r.x1, dest.y0.clamp(r.y0, r.y1)),
-            Rect::new(r.x0, dest.y1.clamp(r.y0, r.y1), r.x1, r.y1),
-            Rect::new(r.x0, dest.y0.clamp(r.y0, r.y1), dest.x0.clamp(r.x0, r.x1), dest.y1.clamp(r.y0, r.y1)),
-            Rect::new(dest.x1.clamp(r.x0, r.x1), dest.y0.clamp(r.y0, r.y1), r.x1, dest.y1.clamp(r.y0, r.y1)),
-        ]
-        .into_iter()
-        .filter(|piece| !piece.is_empty())
-    };
-    // Only the tiles it holds have anything outside `dest` to clear in a selection that selects nothing by default.
-    let held: Vec<Rect> = sel.tiles().map(|(tc, _)| tc.rect()).collect();
     let content = sel.content_bounds().intersect(&dest);
+    // Only the tiles it holds have anything outside `dest` to clear in a selection that selects nothing by default.
+    // What is outside `dest` but on the canvas is cleared; past the canvas edge the plane stays what it was (the default
+    // pixel), so an inverted selection is not left patchy there for a later Transform Selection to warp in.
+    let held: Vec<Rect> = sel.tiles().map(|(tc, _)| tc.rect()).collect();
     for t in held {
-        for piece in outside(t) {
+        let on_canvas = t.intersect(&canvas);
+        for piece in outside_of(on_canvas, dest) {
             sel.fill_rect(piece, &zero);
+        }
+        for piece in outside_of(t, canvas) {
+            sel.fill_rect(piece, &default);
         }
     }
     if inverted {
-        for piece in outside(canvas) {
+        for piece in outside_of(canvas, dest) {
             sel.fill_rect(piece, &zero);
         }
     }
+    // Tiles that are now all default read the same as none.
+    sel.prune();
     let Some(shape) = shape else { return sel };
     let bpp = sel.format().bytes_per_pixel();
     let span = if inverted { dest } else { content };
     for tc in span.tiles() {
+        // A selection that selects nothing by default has nothing to clear where it holds no tile.
+        if !inverted && sel.tile(tc).is_none() {
+            continue;
+        }
         let tr = tc.rect().intersect(&span);
         let landed = shape(tr);
         if landed.iter().all(|l| *l) {
@@ -1040,6 +1055,19 @@ mod tests {
         })
         .unwrap();
         s
+    }
+
+    #[test]
+    fn clipping_leaves_the_plane_past_the_canvas_edge_as_it_was() {
+        let canvas = Rect::new(0, 0, 300, 100);
+        let mut sel = Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
+        // Unselected patches left by an earlier move: one wholly past the canvas edge, one across it.
+        sel.fill_rect(Rect::new(520, 0, 600, 50), &[0.0]);
+        sel.fill_rect(Rect::new(280, 0, 330, 50), &[0.0]);
+        let out = clip_to_landed(sel, canvas, Rect::new(20, 0, 300, 100), None);
+        assert!(out.sample_channel(550, 10, 0) > 0.0 && out.sample_channel(310, 10, 0) > 0.0, "past the edge the plane is the default again");
+        assert_eq!(out.sample_channel(10, 10, 0), 0.0, "the vacated strip is cleared");
+        assert!(out.tiles().all(|(tc, _)| !tc.rect().intersect(&canvas).is_empty()), "no tile is held wholly past the canvas");
     }
 
     #[test]
