@@ -341,7 +341,11 @@ impl LiveStroke {
     /// couldn't.
     fn run_gpu_work(&mut self) -> Option<String> {
         let work = self.paint.take_gpu_work();
-        self.gpu.as_mut().and_then(|g| g.run(work, false).err())
+        let done = self.gpu.as_mut()?.run(work, false);
+        if done.is_ok() {
+            self.paint.readback_asked();
+        }
+        done.err()
     }
 
     /// The document as the stroke last painted it.
@@ -658,7 +662,7 @@ pub(crate) fn stroke_command(app: &PhotocraftApp, tool: Tool) -> &'static str {
 pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<LiveStroke> {
     static STROKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let st = app.session.active()?;
-    // A Brush or Pencil stroke the GPU can draw: its dabs, not its pixels, are made on the thread.
+    // A Brush stroke the GPU can draw: its dabs, not its pixels, are made on the thread.
     let mut gpu = None;
     let stroke = if d.tool == Tool::MixerBrush {
         let points = app.stylus.stroke_points(&d.points);
@@ -708,9 +712,24 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
         begin_brush_stroke(app, d, &mut gpu)?
     };
     let n = STROKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xff_ffff;
-    let damage = vec![stroke.bounds()];
-    let seed = stroke.seed();
-    let (paint, gpu) = start_paint(stroke, gpu)?;
+    let mut damage = vec![stroke.bounds()];
+    let mut seed = stroke.seed();
+    let (paint, gpu) = match gpu {
+        None => (PaintThread::start(stroke), None),
+        Some((ui, mode)) => match PaintThread::start_gpu(stroke, mode) {
+            Some(paint) => (paint, Some(ui)),
+            // A GPU stroke needs a thread of its own (its release waits for the canvas). Without
+            // one its mask goes, and the stroke is the CPU overlay's, which can paint inline.
+            None => {
+                drop(ui);
+                let (cmd, p) = brush_stroke_request(app, d);
+                let stroke = begin_overlay_stroke(app, cmd, &p)?;
+                damage = vec![stroke.bounds()];
+                seed = stroke.seed();
+                (PaintThread::start(stroke), None)
+            }
+        },
+    };
     Some(LiveStroke {
         seed,
         paint,
@@ -728,23 +747,23 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
 /// and the canvas allow it (`gpu` then takes the canvas's and the thread's side of it), else the
 /// CPU overlay stroke, which gives the same pixels. `None` if neither can begin.
 fn begin_brush_stroke(app: &PhotocraftApp, d: &PaintStroke, gpu: &mut Option<(GpuUi, GpuMode)>) -> Option<EngineStroke> {
-    let p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
-    let cmd = stroke_command(app, d.tool);
+    let (cmd, p) = brush_stroke_request(app, d);
     if let Some(begun) = gpu_dabs::begin(app, cmd, &p) {
         *gpu = Some((begun.ui, begun.mode));
         return Some(EngineStroke::Brush(begun.live));
     }
-    let live = photocraft_engine::brush_cmds::LiveStroke::begin_overlay(&app.session, cmd, &p).ok()?;
-    Some(EngineStroke::Brush(Box::new(live)))
+    begin_overlay_stroke(app, cmd, &p)
 }
 
-/// Start `stroke` painting on its thread. A GPU stroke needs a thread of its own (its release waits
-/// for the canvas): without one there is no live stroke, and the commit renders it.
-fn start_paint(stroke: EngineStroke, gpu: Option<(GpuUi, GpuMode)>) -> Option<(PaintThread, Option<GpuUi>)> {
-    match gpu {
-        Some((ui, mode)) => Some((PaintThread::start_gpu(stroke, mode)?, Some(ui))),
-        None => Some((PaintThread::start(stroke), None)),
-    }
+/// The command and params a live Brush, Pencil or Eraser stroke of `d` begins with.
+fn brush_stroke_request(app: &PhotocraftApp, d: &PaintStroke) -> (&'static str, serde_json::Value) {
+    (stroke_command(app, d.tool), stroke_params(app, d, &app.stylus.stroke_points(&d.points)))
+}
+
+/// The CPU overlay stroke of `cmd` with `params`.
+fn begin_overlay_stroke(app: &PhotocraftApp, cmd: &str, params: &serde_json::Value) -> Option<EngineStroke> {
+    let live = photocraft_engine::brush_cmds::LiveStroke::begin_overlay(&app.session, cmd, params).ok()?;
+    Some(EngineStroke::Brush(Box::new(live)))
 }
 
 /// Render the points of `stroke` the live stroke hasn't seen yet, with the pen pressure, tilt and
@@ -788,9 +807,11 @@ pub(super) fn feed_live_stroke_waiting(app: &mut PhotocraftApp, stroke: &PaintSt
     l.paint.push(pts);
     let steps = l.paint.catch_up(wait);
     if let Some(why) = l.run_gpu_work() {
-        // As a failed step: the stroke is dropped (its mask with it) and the commit renders it.
+        // As a failed preview: the mask goes now, and the release renders the stroke from the
+        // points, with the seed the preview used.
         log::warn!("GPU dabs stopped, the stroke is rendered on release: {why}");
-        app.live_stroke = None;
+        l.preview_failed = true;
+        l.gpu = None;
     } else {
         take_steps(app, stroke.tool, steps);
     }
@@ -827,9 +848,10 @@ fn take_steps(app: &mut PhotocraftApp, tool: Tool, steps: Vec<Step>) {
     }
 }
 
-/// Is the live stroke still painting points it was given?
+/// Is the live stroke still painting points it was given? One whose preview failed is fed no
+/// more: nothing will take what it still paints.
 pub(super) fn live_stroke_busy(app: &PhotocraftApp) -> bool {
-    app.live_stroke.as_ref().is_some_and(|l| l.paint.busy())
+    app.live_stroke.as_ref().is_some_and(|l| !l.preview_failed && l.paint.busy())
 }
 
 impl PhotocraftApp {
@@ -1051,7 +1073,7 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) {
 /// (`"fromLive"`), and the canvas refreshes only what it hadn't shown yet (`CommittedStroke`).
 fn land_pending_stroke(app: &mut PhotocraftApp, pending: PendingStroke, settled: Settled) {
     // The GPU stroke's mask is cleared when `pending` is dropped, at the end of this function.
-    app.perf.gpu_dab_strokes += u64::from(pending.gpu.is_some());
+    let had_gpu = pending.gpu.is_some();
     let PendingStroke { doc, key, mut damage, cmd, params, .. } = pending;
     // The live stroke can't show these points: the commit renders the stroke itself.
     let Some(steps) = settled.damage else {
@@ -1080,6 +1102,8 @@ fn land_pending_stroke(app: &mut PhotocraftApp, pending: PendingStroke, settled:
     if r.get("fromLive").and_then(serde_json::Value::as_bool) == Some(true)
         && let Some((revision, after)) = after
     {
+        // Only a commit that took the live pixels is the GPU's.
+        app.perf.gpu_dab_strokes += u64::from(had_gpu);
         let relayout = before.map_or(DRect::EMPTY, |b| photocraft_compose::relayout_damage(&b, &after)).union(&undithered);
         app.committed_stroke = Some(CommittedStroke { doc, revision, key, damage, relayout });
     } else {

@@ -40,8 +40,13 @@ const READBACK_POLL: Duration = Duration::from_millis(3);
 /// it gives up and the commit renders the stroke itself.
 const HAND_OVER_WAIT: Duration = Duration::from_secs(10);
 
-/// Blocking polls the end of a GPU stroke makes for its read-backs (one waits for all of them).
-const FINAL_POLLS: usize = 4;
+/// How long the end of a GPU stroke waits for its read-backs, once the canvas has asked for them,
+/// before it gives up and the commit renders the stroke itself (a GPU that stops completing work
+/// must not hold up what waits for the commit).
+pub(super) const FINAL_READBACK_WAIT: Duration = Duration::from_secs(5);
+
+/// The longest one poll of that wait blocks.
+const FINAL_POLL_SLICE: Duration = Duration::from_millis(100);
 
 /// A coverage tile read back from the GPU: its key, its values and the epoch it was asked at.
 pub(super) type Coverage = ((i32, i32), Vec<f32>, u64);
@@ -76,6 +81,8 @@ pub(super) struct GpuMode {
     /// stroke pixels.
     pub(super) doc: Arc<photocraft_doc::Document>,
     pub(super) source: Arc<dyn CoverageSource>,
+    /// [`FINAL_READBACK_WAIT`] (tests: shorter).
+    pub(super) final_wait: Duration,
 }
 
 /// The stroke as last painted, for the canvas to show.
@@ -270,15 +277,21 @@ impl Shared {
             // The canvas takes the shown tail back as it stamps these (`GpuUi::run`): the real
             // dabs land on the settled coverage, and every read-back follows them.
             let last: Vec<GpuDab> = live.finish_dabs().iter().map(gpu_dab).collect();
+            // What has arrived by now is fed first, so the last request leaves it out.
+            for (key, values, tag) in gpu.source.poll(None) {
+                live.feed_coverage(key, &values, tag);
+            }
             let (keys, epoch) = live.unfed_keys();
             work.push(GpuWork::Dabs(last));
             work.push(GpuWork::Read(keys, epoch));
             if self.hand_over(work, wake) {
-                for _ in 0..FINAL_POLLS {
-                    for (key, values, tag) in gpu.source.poll(Some(Duration::from_secs(30))) {
+                let deadline = Instant::now().checked_add(gpu.final_wait);
+                loop {
+                    let left = deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(Instant::now()));
+                    for (key, values, tag) in gpu.source.poll(Some(left.min(FINAL_POLL_SLICE))) {
                         live.feed_coverage(key, &values, tag);
                     }
-                    if gpu.source.in_flight() == 0 {
+                    if gpu.source.in_flight() == 0 || left.is_zero() {
                         break;
                     }
                 }
@@ -541,6 +554,14 @@ impl PaintThread {
         std::mem::take(&mut self.gpu_taken)
     }
 
+    /// A GPU stroke: the canvas asked for coverage tiles. Wakes a thread that went to sleep with
+    /// none in flight, so it feeds them while the pen holds still.
+    pub(super) fn readback_asked(&self) {
+        // Under the lock: the thread is then either asleep or yet to look at the read-back.
+        let _state = self.shared.lock();
+        self.shared.changed.notify_all();
+    }
+
     /// Is the stroke still painting points it was given, or holding steps `catch_up` hasn't taken?
     /// (A step can finish just after a frame's wait ran out; the next frame must collect it.)
     pub(super) fn busy(&self) -> bool {
@@ -660,6 +681,7 @@ mod tests {
     use photocraft_engine::Session;
     use photocraft_engine::brush_cmds::LiveStroke;
     use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn a_stroke_painted_on_the_thread_in_any_batches_equals_one_painted_inline() {
@@ -786,15 +808,74 @@ mod tests {
         }
     }
 
+    /// Tiles the test hands the stroke's thread, which count as one request in flight.
+    #[derive(Default)]
+    struct QueuedSource(Mutex<Vec<Coverage>>);
+
+    impl QueuedSource {
+        fn queue(&self) -> MutexGuard<'_, Vec<Coverage>> {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    }
+
+    impl CoverageSource for QueuedSource {
+        fn poll(&self, _wait: Option<Duration>) -> Vec<Coverage> {
+            std::mem::take(&mut *self.queue())
+        }
+
+        fn in_flight(&self) -> usize {
+            usize::from(!self.queue().is_empty())
+        }
+    }
+
+    /// A read-back whose one request never completes: a wait takes all the time it is given.
+    struct HungSource;
+
+    impl CoverageSource for HungSource {
+        fn poll(&self, wait: Option<Duration>) -> Vec<Coverage> {
+            if let Some(wait) = wait {
+                std::thread::sleep(wait);
+            }
+            Vec::new()
+        }
+
+        fn in_flight(&self) -> usize {
+            1
+        }
+    }
+
+    /// Counts the polls of a read-back whose requests the test makes.
+    #[derive(Default)]
+    struct CountingSource {
+        in_flight: AtomicUsize,
+        polls: AtomicUsize,
+    }
+
+    impl CoverageSource for CountingSource {
+        fn poll(&self, _wait: Option<Duration>) -> Vec<Coverage> {
+            self.polls.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        }
+
+        fn in_flight(&self) -> usize {
+            self.in_flight.load(Ordering::SeqCst)
+        }
+    }
+
     /// A GPU stroke's thread on a document: the stroke, the document it shows and the first dabs.
     fn gpu_thread() -> (PaintThread, Arc<photocraft_doc::Document>) {
+        gpu_thread_with(Arc::new(NoCoverage), FINAL_READBACK_WAIT)
+    }
+
+    /// [`gpu_thread`] reading its coverage back from `source`, waiting `final_wait` at the release.
+    fn gpu_thread_with(source: Arc<dyn CoverageSource>, final_wait: Duration) -> (PaintThread, Arc<photocraft_doc::Document>) {
         let mut s = Session::new();
         s.execute("file.new", json!({"width": 400, "height": 120, "background": "white"})).unwrap();
         s.execute("layer.new.layer", json!({"name": "paint"})).unwrap();
         let p = json!({"brush": {"size": 12, "hardness": 0.3, "flow": 0.6}, "color": "#d02060", "opacity": 0.8, "smoothing": 0.0, "target": "pixels", "points": [[20, 60, 1.0]]});
         let (live, _first) = LiveStroke::begin_gpu(&s, "paint.stroke", &p).unwrap();
         let doc = live.gpu_preview().unwrap().doc;
-        let mode = GpuMode { doc: doc.clone(), source: Arc::new(NoCoverage) };
+        let mode = GpuMode { doc: doc.clone(), source, final_wait };
         (PaintThread::start_gpu(EngineStroke::Brush(Box::new(live)), mode).expect("a thread of its own"), doc)
     }
 
@@ -839,31 +920,71 @@ mod tests {
         assert!(thread.take_gpu_work().is_empty(), "work comes out once");
     }
 
+    /// The work a finishing GPU stroke hands the canvas at the release, once it has.
+    fn handed_over<R>(finishing: &Finishing<R>) -> Vec<GpuWork> {
+        let start = Instant::now();
+        loop {
+            if let Some(work) = finishing.take_gpu_work() {
+                return work;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "the thread hands the canvas its work at the release");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Whether the finished stroke can commit; `None` if it didn't come back.
+    fn can_commit(stroke: Option<EngineStroke>) -> Option<bool> {
+        stroke.map(|stroke| match stroke {
+            EngineStroke::Brush(live) => live.into_commit().is_ok(),
+            _ => false,
+        })
+    }
+
     #[test]
     fn a_gpu_stroke_waits_at_the_release_for_the_canvas_to_do_its_work_and_then_commits() {
         for answer in [true, false] {
-            let (mut thread, _doc) = gpu_thread();
+            let source = Arc::new(QueuedSource::default());
+            let (mut thread, _doc) = gpu_thread_with(source.clone(), FINAL_READBACK_WAIT);
             for i in 1..=20 {
                 thread.push(move_to(i));
             }
-            let mut finishing = thread.finish_with(move_to(21), |steps, stroke| (steps.len(), stroke.is_some()), || {});
-            let start = Instant::now();
-            let work = loop {
-                if let Some(work) = finishing.take_gpu_work() {
-                    break work;
-                }
-                assert!(start.elapsed() < Duration::from_secs(10), "the thread hands the canvas its work at the release");
-                std::thread::sleep(Duration::from_millis(1));
-            };
+            let mut finishing = thread.finish_with(move_to(21), |steps, stroke| (steps.len(), can_commit(stroke)), || {});
+            let work = handed_over(&finishing);
             // The release's own dabs, then the request for every tile not yet read back.
-            let [.., GpuWork::Dabs(_), GpuWork::Read(keys, _)] = work.as_slice() else { panic!("the work ends with the last dabs and a request") };
+            let [.., GpuWork::Dabs(_), GpuWork::Read(keys, epoch)] = work.as_slice() else { panic!("the work ends with the last dabs and a request") };
             assert!(!keys.is_empty());
-            let (steps, kept) = {
-                assert!(matches!(finishing.poll(), Wait::Pending), "no result before the canvas answered");
-                finishing.gpu_served(answer);
-                finishing.wait_forever().expect("the result follows the canvas's answer")
-            };
-            assert!(steps >= 1 && kept, "answer {answer}: the stroke comes back");
+            assert!(matches!(finishing.poll(), Wait::Pending), "no result before the canvas answered");
+            // The tiles are there to be read: a stroke whose canvas said it did the work takes them.
+            source.queue().extend(keys.iter().map(|key| (*key, vec![0.0; 64 * 64], *epoch)));
+            finishing.gpu_served(answer);
+            let (steps, committed) = finishing.wait_forever().expect("the result follows the canvas's answer");
+            assert!(steps >= 1, "answer {answer}: the release's points are a step");
+            assert_eq!(committed, Some(answer), "only a stroke whose canvas did the work can commit");
+        }
+    }
+
+    #[test]
+    fn a_gpu_strokes_release_ends_when_its_readback_never_completes() {
+        let (thread, _doc) = gpu_thread_with(Arc::new(HungSource), Duration::from_millis(200));
+        let mut finishing = thread.finish_with(move_to(1), |_, stroke| can_commit(stroke), || {});
+        handed_over(&finishing);
+        finishing.gpu_served(true);
+        let Wait::Ready(committed) = finishing.wait(Duration::from_secs(10)) else { panic!("the release gives up on the read-back") };
+        assert_eq!(committed, Some(false), "tiles never read back: the command renders the stroke");
+    }
+
+    #[test]
+    fn a_ui_readback_wakes_an_idle_gpu_stroke_thread() {
+        let source = Arc::new(CountingSource::default());
+        let (thread, _doc) = gpu_thread_with(source.clone(), FINAL_READBACK_WAIT);
+        // Let the thread go to sleep with nothing in flight.
+        std::thread::sleep(Duration::from_millis(50));
+        source.in_flight.store(1, Ordering::SeqCst);
+        thread.readback_asked();
+        let start = Instant::now();
+        while source.polls.load(Ordering::SeqCst) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(5), "the thread looks at the read-back");
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 

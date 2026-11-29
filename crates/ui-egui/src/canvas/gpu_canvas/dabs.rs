@@ -51,6 +51,12 @@ impl GpuCanvas {
             && res.compositor.as_ref().is_some_and(|c| c.supports(doc).is_ok())
     }
 
+    /// Whether the device blends R32F, so a stroke's mask can hold its coverage in full
+    /// (`Compositor::full_precision_masks`).
+    pub(crate) fn full_precision_masks(&self) -> bool {
+        Compositor::full_precision_masks(&self.rs.device)
+    }
+
     /// Give `layer`'s mask to the compositor, over `canvas` (`Compositor::begin_external_mask`);
     /// the precision it holds coverage in, or `None` without a compositor.
     pub(crate) fn begin_external_mask(&self, doc: DocId, layer: LayerId, canvas: Rect) -> Option<MaskPrecision> {

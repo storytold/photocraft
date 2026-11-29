@@ -1,11 +1,12 @@
-//! Brush and Pencil strokes whose dabs the GPU draws in the live canvas (#17133, phase 2).
+//! Brush strokes whose dabs the GPU draws in the live canvas (#17133, phase 2).
 //!
 //! The stroke's thread makes only the dabs (`LiveStroke::begin_gpu`, `push_dabs`); the canvas
 //! stamps them into an external mask of the stroke's colour layer in the wgpu compositor, which
 //! draws the live document with it, and asks for the mask's 64 px coverage tiles back as they go
 //! calm, so that at the release the CPU has the coverage the commit composites
 //! (`paint_thread`). The commit is the pixels `paint.stroke` writes, to within the coverage's
-//! precision. A stroke the GPU can't draw (see `LiveStroke::gpu_preview`: a selection, the eraser,
+//! precision, so the mask must be R32F: a device that can't blend it never takes this path. A
+//! stroke the GPU can't draw (that, or see `LiveStroke::gpu_preview`: a selection, the eraser,
 //! a deeper document…) is a CPU overlay stroke, silently: it gives the same pixels.
 //!
 //! A smoothed stroke lags the pen, and the live document also shows its tail: what ending the
@@ -25,14 +26,14 @@ use std::sync::Arc;
 use photocraft_doc::{DocId, LayerId};
 use photocraft_engine::brush_cmds::LiveStroke;
 use photocraft_engine::paint::TipGeometry;
-use photocraft_gpu::{GpuDab, MaskReadback};
+use photocraft_gpu::{GpuDab, MaskPrecision, MaskReadback};
 
 /// Side of the coverage tiles a stroke is read back in.
 const TILE: i32 = 64;
 use serde_json::Value;
 
 use super::PhotocraftApp;
-use super::paint_thread::{CoverageSource, GpuMode, GpuWork};
+use super::paint_thread::{CoverageSource, FINAL_READBACK_WAIT, GpuMode, GpuWork};
 use crate::gpu_canvas::GpuCanvas;
 
 /// A dab as the stamping shader takes it.
@@ -105,9 +106,17 @@ pub(super) fn begin(app: &PhotocraftApp, cmd: &str, params: &Value) -> Option<Be
     if !app.render_path.gpu_draws(st.doc.id.0) || !gpu.dabs_ready(&st.doc) {
         return None;
     }
+    // The commit is made from the mask, and an R16F one can stall short of the CPU's coverage
+    // (`MaskPrecision::Half`).
+    if !gpu.full_precision_masks() {
+        return None;
+    }
     let (mut live, first) = LiveStroke::begin_gpu(&app.session, cmd, params).ok()?;
     let preview = live.gpu_preview().ok()?;
-    gpu.begin_external_mask(preview.doc.id, preview.layer, preview.doc.bounds())?;
+    if gpu.begin_external_mask(preview.doc.id, preview.layer, preview.doc.bounds())? != MaskPrecision::Full {
+        gpu.clear_external_mask(preview.layer);
+        return None;
+    }
     let readback = MaskReadback::new();
     let mut ui = GpuUi {
         gpu: gpu.clone(),
@@ -125,7 +134,7 @@ pub(super) fn begin(app: &PhotocraftApp, cmd: &str, params: &Value) -> Option<Be
     // A lone first dab is the stroke's tail until the pen moves.
     ui.show_tail(&live.tail_dabs().0.iter().map(gpu_dab).collect::<Vec<_>>()).ok()?;
     let source = coverage_source(readback, gpu)?;
-    Some(Begun { live: Box::new(live), ui, mode: GpuMode { doc: preview.doc, source } })
+    Some(Begun { live: Box::new(live), ui, mode: GpuMode { doc: preview.doc, source, final_wait: FINAL_READBACK_WAIT } })
 }
 
 /// Reads the mask's tiles back and feeds them to the stroke on its thread.
@@ -175,7 +184,20 @@ impl GpuUi {
     ///
     /// A `Tail` that a later `Dabs` or `Tail` of the same batch replaces is never seen by anything
     /// (the next one takes it back before anything is asked), so it is not stamped.
-    pub(super) fn run(&mut self, work: Vec<GpuWork>, all: bool) -> Result<(), String> {
+    ///
+    /// With `all`, the batch's last `Read` names every tile whose coverage is still to come, so it
+    /// replaces the backlog and the batch's earlier reads: each tile is copied once.
+    pub(super) fn run(&mut self, mut work: Vec<GpuWork>, all: bool) -> Result<(), String> {
+        let last_read = work.iter().rposition(|w| matches!(w, GpuWork::Read(..)));
+        if all && let Some(last) = last_read {
+            self.backlog.clear();
+            let mut i = 0;
+            work.retain(|w| {
+                let keep = i == last || !matches!(w, GpuWork::Read(..));
+                i += 1;
+                keep
+            });
+        }
         let last_stamp = work.iter().rposition(|w| matches!(w, GpuWork::Dabs(_) | GpuWork::Tail(_)));
         for (i, item) in work.into_iter().enumerate() {
             match item {
@@ -291,6 +313,12 @@ impl GpuUi {
     #[cfg(test)]
     pub(super) fn for_test(gpu: GpuCanvas, layer: LayerId) -> Self {
         Self { gpu, layer, readback: MaskReadback::new(), backlog: VecDeque::new(), tail_tiles: HashSet::new(), tail_saved: 0, tails_stamped: 0 }
+    }
+
+    /// Staging bytes the read-backs asked for so far have copied (tests).
+    #[cfg(test)]
+    pub(super) fn bytes_requested(&self) -> u64 {
+        self.readback.bytes_requested()
     }
 
     /// Requests queued that no read-back was asked for yet (tests).

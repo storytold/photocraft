@@ -18,10 +18,22 @@ fn render_state() -> Option<eframe::egui_wgpu::RenderState> {
             if std::env::var_os("PHOTOCRAFT_REQUIRE_GPU_TESTS").is_some() {
                 std::panic::resume_unwind(error);
             }
-            eprintln!("skipping the GPU dabs canvas test: no GPU adapter");
+            let why = error.downcast_ref::<&str>().copied().or_else(|| error.downcast_ref::<String>().map(String::as_str)).unwrap_or("no message");
+            eprintln!("skipping the GPU dabs canvas test: GPU setup failed: {why}");
             None
         }
     }
+}
+
+/// [`render_state`] for the tests that need the GPU to draw a stroke's dabs, which it does only
+/// into an R32F mask.
+fn dabs_render_state() -> Option<eframe::egui_wgpu::RenderState> {
+    let rs = render_state()?;
+    if !photocraft_gpu::Compositor::full_precision_masks(&rs.device) {
+        eprintln!("skipping the GPU dabs canvas test: no float32-blendable");
+        return None;
+    }
+    Some(rs)
 }
 
 /// An app on the GPU canvas with a white background under an empty layer, the Brush set to paint a
@@ -95,18 +107,27 @@ fn assert_commit_matches_paint_stroke(app: &mut PhotocraftApp, what: &str) {
     let gpu = layer_pixels(app);
     assert!(gpu.iter().any(|v| *v != 0.0), "{what}: the stroke is in the layer");
     let cpu = replayed(app);
-    // R32F is within a few 1e-6 of the CPU's coverage; R16F rounds each blend (and lavapipe worse
-    // than a GPU), see `gpu_commit_tests`.
-    let full = photocraft_gpu::Compositor::full_precision_masks(&app.gpu.as_ref().unwrap().device());
-    let limit = (if full { 1.0 / 255.0 } else { 3.0 / 255.0 }) + 4.0 * f32::EPSILON;
+    // R32F, the only mask a stroke takes the GPU path with, is within a few 1e-6 of the CPU's
+    // coverage.
+    let limit = 1.0 / 255.0 + 4.0 * f32::EPSILON;
     let worst = gpu.iter().zip(&cpu).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-    assert!(worst <= limit, "{what}: the committed stroke differs from paint.stroke by {:.2}/255 (full precision {full})", worst * 255.0);
+    assert!(worst <= limit, "{what}: the committed stroke differs from paint.stroke by {:.2}/255", worst * 255.0);
+}
+
+/// The app's device asks for R32F blending where the adapter has it: without it no stroke takes
+/// the GPU path.
+#[test]
+fn the_apps_device_blends_r32f_where_the_adapter_can() {
+    let _guard = photocraft_testkit::gpu_lock();
+    let Some(rs) = render_state() else { return };
+    let can = rs.adapter.features().contains(eframe::wgpu::Features::FLOAT32_BLENDABLE);
+    assert_eq!(photocraft_gpu::Compositor::full_precision_masks(&rs.device), can);
 }
 
 #[test]
 fn a_brush_stroke_draws_on_the_gpu_and_commits_paint_strokes_pixels() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
+    let Some(rs) = dabs_render_state() else { return };
     let mut app = app_on_gpu(rs, 0.0);
     let pts = path();
     drag(&mut app, &pts[..21]);
@@ -158,7 +179,7 @@ fn a_stroke_the_gpu_cannot_draw_takes_the_cpu_overlay_path_and_commits_as_before
 #[test]
 fn cancelling_a_gpu_stroke_clears_its_mask_and_commits_nothing() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
+    let Some(rs) = dabs_render_state() else { return };
     let mut app = app_on_gpu(rs, 0.0);
     let steps = app.session.active().unwrap().history.past_len();
     let pts = path();
@@ -177,7 +198,7 @@ fn cancelling_a_gpu_stroke_clears_its_mask_and_commits_nothing() {
 #[test]
 fn a_gpu_stroke_whose_canvas_fell_to_the_cpu_is_rendered_by_its_command_on_release() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
+    let Some(rs) = dabs_render_state() else { return };
     let mut app = app_on_gpu(rs, 0.0);
     let pts = path();
     drag(&mut app, &pts[..10]);
@@ -202,7 +223,7 @@ fn a_gpu_stroke_whose_canvas_fell_to_the_cpu_is_rendered_by_its_command_on_relea
 #[test]
 fn switching_document_during_a_gpu_stroke_clears_its_mask() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
+    let Some(rs) = dabs_render_state() else { return };
     let mut app = app_on_gpu(rs, 0.0);
     let pts = path();
     drag(&mut app, &pts[..12]);
@@ -217,18 +238,20 @@ fn switching_document_during_a_gpu_stroke_clears_its_mask() {
 }
 
 #[test]
-fn a_gpu_stroke_the_gpu_fails_to_stamp_is_dropped_and_rendered_by_its_command_on_release() {
+fn a_gpu_stroke_the_gpu_fails_to_stamp_is_rendered_with_its_seed_by_its_command_on_release() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let mut app = app_on_gpu(rs, 0.0);
+    let Some(rs) = dabs_render_state() else { return };
+    // Size Jitter: each dab's size comes from the stroke's seed.
+    let mut app = app_with(Some(rs), 0.0, json!({"shapeDynamics": {"enabled": true, "size": {"jitter": 1.0}}}));
     let pts = path();
     drag(&mut app, &pts[..10]);
     let layer = mask_layer(&app);
+    let seed = app.live_stroke.as_ref().and_then(|l| l.seed).expect("the stroke's seed");
     // The compositor loses the stroke's mask (as if it had been rebuilt): the next stamp is refused.
     app.gpu.as_ref().unwrap().clear_external_mask(layer);
     assert!(!has_mask(&app, layer));
     tool_event(&mut app, ToolEvent::Move { x: pts[10][0], y: pts[10][1], pressure: 1.0 }, M);
-    assert!(app.live_stroke.is_none(), "the failed step drops the live stroke");
+    assert!(app.live_stroke.as_ref().is_some_and(|l| l.preview_failed && l.gpu.is_none()), "the failed step ends the preview");
     for p in &pts[11..] {
         tool_event(&mut app, ToolEvent::Move { x: p[0], y: p[1], pressure: 1.0 }, M);
     }
@@ -236,8 +259,33 @@ fn a_gpu_stroke_the_gpu_fails_to_stamp_is_dropped_and_rendered_by_its_command_on
     assert!(app.pending_stroke.is_none() && !has_mask(&app, layer));
     assert!(app.committed_stroke.is_none(), "the command rendered the stroke itself");
     assert_eq!(app.perf.gpu_dab_strokes, 0);
-    assert!(layer_pixels(&app).iter().any(|v| *v != 0.0), "the whole stroke is in the layer");
     assert!(!app.ui.status_error, "{}", app.ui.status);
+    let params = &app.session.journal.iter().rev().find(|(name, _)| name == "paint.stroke").expect("the stroke was committed").1;
+    assert_eq!(params["seed"].as_u64(), Some(seed), "the preview's seed");
+    assert_eq!(params["points"].as_array().map(Vec::len), Some(pts.len()), "every point");
+    let committed = layer_pixels(&app);
+    assert!(committed.iter().any(|v| *v != 0.0), "the whole stroke is in the layer");
+    assert!(committed == replayed(&mut app), "the commit is paint.stroke's pixels");
+}
+
+/// A GPU stroke whose last tiles can't be read back is rendered by its command, and doesn't count
+/// as one the GPU drew.
+#[test]
+fn a_gpu_stroke_whose_mask_is_lost_at_release_is_rendered_and_not_counted() {
+    let _guard = photocraft_testkit::gpu_lock();
+    let Some(rs) = dabs_render_state() else { return };
+    let mut app = app_on_gpu(rs, 0.0);
+    let pts = path();
+    drag(&mut app, &pts);
+    let layer = mask_layer(&app);
+    app.gpu.as_ref().unwrap().clear_external_mask(layer);
+    release(&mut app, pts[30]);
+    assert!(app.live_stroke.is_none() && app.pending_stroke.is_none(), "the commit landed");
+    assert!(app.committed_stroke.is_none(), "the command rendered the stroke itself");
+    assert_eq!(app.perf.gpu_dab_strokes, 0);
+    let committed = layer_pixels(&app);
+    assert!(committed.iter().any(|v| *v != 0.0), "the whole stroke is in the layer");
+    assert!(committed == replayed(&mut app), "the commit is paint.stroke's pixels");
 }
 
 /// The canvas's pixels of the active document as premultiplied RGBA.
@@ -252,7 +300,7 @@ fn canvas_texels(app: &PhotocraftApp) -> Vec<[f32; 4]> {
 #[test]
 fn a_smoothed_brush_stroke_takes_the_gpu_path_and_looks_and_commits_like_the_cpu_overlay() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
+    let Some(rs) = dabs_render_state() else { return };
     for (amount, catch_up) in [(0.1, false), (0.6, false), (0.6, true), (0.9, true)] {
         let what = format!("smoothing {amount}, catching up at the end: {catch_up}");
         let extra = json!({"smoothing": {"amount": amount, "catchUpOnEnd": catch_up}});
@@ -363,4 +411,35 @@ fn a_read_back_never_sees_the_smoothing_tail() {
     let settled_now = ui.read_unchecked(&keys);
     assert_eq!(second.iter().map(|c| &c.1).collect::<Vec<_>>(), settled_now.iter().map(|c| &c.1).collect::<Vec<_>>(), "the read saw no tail");
     assert!(second.iter().zip(&first).any(|(a, b)| a.1 != b.1), "the second step's dabs are in it");
+}
+
+/// At the release the last request names every tile still unread: what was queued before it is
+/// not copied as well.
+#[test]
+fn the_release_requests_each_unread_tile_once() {
+    use super::gpu_dabs::GpuUi;
+    use super::paint_thread::GpuWork;
+    let _guard = photocraft_testkit::gpu_lock();
+    let Some(rs) = render_state() else { return };
+    let mut app = app_on_gpu(rs, 0.0);
+    testing::frame(&mut app);
+    let (doc, layer) = {
+        let st = app.session.active().unwrap();
+        (st.doc.clone(), st.active_layer.unwrap())
+    };
+    let gpu = app.gpu.clone().expect("a GPU canvas");
+    gpu.begin_external_mask(doc.id, layer, doc.bounds()).expect("a compositor");
+    let mut ui = GpuUi::for_test(gpu, layer);
+    let keys = vec![(0, 1), (1, 1)];
+    // A request for tiles under the tail waits in the backlog.
+    let settled = vec![dab_at(60.0, 80.0), dab_at(62.0, 84.0)];
+    let tail = vec![dab_at(66.0, 80.0), dab_at(70.0, 82.0)];
+    ui.run(vec![GpuWork::Dabs(settled), GpuWork::Tail(tail)], false).unwrap();
+    ui.run(vec![GpuWork::Read(keys.clone(), 1)], false).unwrap();
+    assert_eq!((ui.backlog_len(), ui.bytes_requested()), (1, 0), "held while the tail is shown");
+    // The release: its dabs take the tail back, then its request names those tiles again.
+    ui.run(vec![GpuWork::Dabs(vec![]), GpuWork::Read(keys.clone(), 2)], true).unwrap();
+    assert_eq!(ui.backlog_len(), 0);
+    let bytes = ui.bytes_requested();
+    assert!(bytes > 0 && bytes <= keys.len() as u64 * 64 * 256, "each tile copied once: {bytes} bytes");
 }
