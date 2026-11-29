@@ -12,20 +12,13 @@ mod tests;
 
 pub(super) fn available(app: &PhotocraftApp) -> bool {
     app.session.prefs().interface.show_wingman_pane
-        && app.session.active().is_some()
-        && (app.ui.chrome.home != Some(app.session.documents().len()) || !app.jobs.opens.is_empty())
         && !app.ui.view.screen_mode.body_only()
         && !app.smart_svg.modal_open()
         && crate::distort_ui::modal_workspace(app).is_none()
 }
 
-pub(super) fn launcher(ui: &mut egui::Ui, enabled: bool, open: bool) -> bool {
-    if !enabled {
-        return false;
-    }
-    craft_wingman::install(ui.ctx());
-    let icon = egui::Image::new(craft_wingman::icon()).fit_to_exact_size(egui::vec2(18.0, 18.0));
-    ui.add(egui::Button::image_and_text(icon, "Wingman").selected(open)).on_hover_text("Open or close Wingman").clicked()
+fn visible_image(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some() && (app.ui.chrome.home != Some(app.session.documents().len()) || !app.jobs.opens.is_empty())
 }
 
 pub(super) fn toggle(app: &mut PhotocraftApp) {
@@ -47,11 +40,21 @@ pub(super) fn pane(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         return;
     }
     let max = (ui.available_width() * 0.65).max(1.0);
-    egui::Panel::right("wingman").resizable(true).min_size(max.min(195.0)).default_size(max.min(330.0)).max_size(max).show(ui, |ui| {
-        let mut chat = std::mem::take(&mut app.wingman);
-        chat.show(ui, app);
-        app.wingman = chat;
-    });
+    let mut chat = std::mem::take(&mut app.wingman);
+    let panel = egui::Panel::right("wingman")
+        .resizable(true)
+        .min_size(max.min(195.0))
+        .default_size(max.min(330.0))
+        .max_size(max)
+        .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(8))
+        .show(ui, |ui| chat.show(ui, app));
+    app.wingman = chat;
+    if panel.inner {
+        app.wingman_open = false;
+        if let Some(id) = app.wingman_launcher {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+    }
 }
 struct Action {
     tool: Tool,
@@ -265,10 +268,13 @@ fn layer_info(l: &photocraft_doc::Layer) -> Value {
 
 impl Host for PhotocraftApp {
     fn supports_visual(&self) -> bool {
-        self.session.active().is_some()
+        visible_image(self)
     }
     fn visual_png(&self) -> Result<Vec<u8>, String> {
         use image::ImageEncoder as _;
+        if !visible_image(self) {
+            return Err("Open an image to attach its preview".into());
+        }
         let d = self.session.active().ok_or("No image is open")?;
         let preview = photocraft_compose::thumbnail(&d.doc, 1024);
         let mut out = Vec::new();
@@ -281,6 +287,9 @@ impl Host for PhotocraftApp {
         "PhotoCraft"
     }
     fn target(&self) -> String {
+        if !visible_image(self) {
+            return "home".into();
+        }
         self.session.active().map_or_else(
             || "home".into(),
             |d| {
@@ -325,6 +334,9 @@ impl Host for PhotocraftApp {
         &["document", "selection", "layers"]
     }
     fn reference(&self, name: &str) -> Option<Value> {
+        if !visible_image(self) {
+            return None;
+        }
         let d = self.session.active()?;
         Some(match name {
             "document" => {
@@ -346,6 +358,9 @@ impl Host for PhotocraftApp {
     }
     fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         let spec = arguments(name, args)?;
+        if !visible_image(self) {
+            return Err("Open an image to use document tools".into());
+        }
         match name {
             "find_photo_command" => return Ok(catalog::find(self, args)),
             "read_photo_command" | "edit_photo_command" => return catalog::run(self, name == "edit_photo_command", args),

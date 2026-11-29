@@ -51,6 +51,8 @@ impl PhotocraftApp {
             wingman: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             wingman_open: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            wingman_launcher: None,
             session,
             ui: UiState::default(),
             services,

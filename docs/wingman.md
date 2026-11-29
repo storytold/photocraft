@@ -2,7 +2,7 @@
 
 [Command index](wingman-commands.md) · [Capability map](wingman-parity.md)
 
-Enable **Show Wingman pane** in **Preferences → Interface**, then select **Wingman** in the desktop app’s top bar. Drag the pane’s left edge to resize it.
+Enable **Show Wingman pane** in **Preferences → Interface**, then select the labeled **Wingman** tile at the right of the top bar. Drag the pane’s left edge to resize it. On Home, chat and provider setup remain available; document tools and previews require a visible image.
 
 Use `@document`, `@layers` or `@selection` to attach live context. Wingman can inspect nested groups, select by layer ID, add text or solid fills, move layers, create masks, and adjust selected pixels. Layer lists run bottom to top. Rectangles use image pixels (`x, y, width, height`); layer opacity runs from 0 to 1, and type sizes are in points.
 

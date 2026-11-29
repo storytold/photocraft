@@ -6,11 +6,18 @@ Pixel layers, vector paths and layer masks are distinct targets. Read the select
 
 ## Photo tools
 
+The native sampler commands use image pixel coordinates, just like Shift-click with the Eyedropper. Sampler edits change view state, not image pixels or undo history.
+
 | Tool | Use |
 | --- | --- |
 | `find_photo_command` | Read · Search the native tool and filter catalog by command, menu, label or keyword. Returns accepted parameters, access mode and current selection availability. |
 | `read_photo_command` | Read · Inspect the active image using an ID and argument object from find_photo_command. |
 | `edit_photo_command` | Edit · Apply a native command from find_photo_command to the active image; use its documented target and parameters. One command per approval. |
+
+| Access | Category | Native IDs |
+| --- | --- | --- |
+| Read | view | `view.colorSamplers.list` |
+| Edit | view | `view.colorSamplers.add`, `view.colorSamplers.move`, `view.colorSamplers.delete`, `view.colorSamplers.clear` |
 
 ## Type
 

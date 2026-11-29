@@ -2,7 +2,7 @@
 //! Admission is explicit: a future plugin or file command cannot silently become an agent tool.
 use super::*;
 const READ: &str = "channel.list image.analysis.info layer.frame.info layer.pickAt layer.vectorMask.info layerComp.list notes.list
-path.info path.list shape.info timeline.info type.hitTest type.info";
+path.info path.list shape.info timeline.info type.hitTest type.info view.colorSamplers.list";
 const EDIT: &str = "channel.delete channel.duplicate channel.move channel.new channel.newSpot channel.options channel.rename
 channel.setVisible channel.target channel.target.composite channel.target.layerMask channel.target.slot3
 channel.target.slot4 channel.target.slot5 channel.target.slot6 channel.target.slot7 channel.target.slot8
@@ -101,7 +101,8 @@ type.openType.numerals.proportionalOldstyle type.openType.numerals.tabular type.
 type.openType.numerals.tabularOldstyle type.openType.oldstyle type.openType.ordinals type.openType.ornaments
 type.openType.standardLigatures type.openType.stylisticAlternates type.openType.stylisticSets.set type.openType.swash
 type.openType.titlingAlternates type.orientation.horizontal type.orientation.vertical type.rasterize
-type.rasterizeTypeLayer type.setPathPlacement type.setStyle type.updateAllTextLayers type.warpText";
+type.rasterizeTypeLayer type.setPathPlacement type.setStyle type.updateAllTextLayers type.warpText
+view.colorSamplers.add view.colorSamplers.clear view.colorSamplers.delete view.colorSamplers.move";
 fn admitted(id: &str, write: bool) -> bool {
     (if write { EDIT } else { READ }).split_ascii_whitespace().any(|s| s == id)
 }

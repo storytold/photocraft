@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn home_chat_cannot_inspect_or_edit_the_image_behind_it() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width":32,"height":24})).unwrap();
+    let count = app.session.documents().len();
+    app.ui.chrome.home = Some(count);
+    assert!(!app.supports_visual());
+    assert!(app.reference("document").is_none());
+    assert!(app.visual_png().is_err());
+    assert!(app.call("new_layer", &json!({"name":"Hidden"})).is_err());
+    app.ui.chrome.home = None;
+    assert!(app.reference("document").is_some());
+    let edit = json!({"id":"view.colorSamplers.add","parameters":{"x":7,"y":3}});
+    assert!(app.call("read_photo_command", &edit).is_err());
+    assert_eq!(app.call("edit_photo_command", &edit).unwrap()["count"], 1);
+    assert_eq!(app.call("read_photo_command", &json!({"id":"view.colorSamplers.list","parameters":{}})).unwrap()["samplers"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn selected_rectangle_is_reported_in_tool_coordinates() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width":32,"height":24})).unwrap();
