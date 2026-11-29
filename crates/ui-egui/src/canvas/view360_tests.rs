@@ -490,6 +490,31 @@ fn the_clone_stamp_paints_from_the_alt_click_source() {
     assert!(c[0] > 0.9 && c[1] < 0.2, "cloned red: {c:?}");
 }
 
+/// Alt pressed partway through a Clone Stamp stroke doesn't take the gesture from it: the stroke still commits on
+/// release, and the source stays where it was set.
+#[test]
+fn alt_during_a_clone_stroke_still_commits_it() {
+    let mut app = app(800, 400, Tool::CloneStamp);
+    app.session.tools.brush.size = 16.0;
+    let (source, dest) = (pos2(300.0, 150.0), pos2(110.0, 150.0));
+    spot(&mut app, latlong_at(source), "#ff0000");
+    pass(&mut app, vec![Event::PointerMoved(source)]);
+    pass_held(&mut app, vec![button_held(source, true, Modifiers::ALT)], Modifiers::ALT);
+    pass_held(&mut app, vec![button_held(source, false, Modifiers::ALT)], Modifiers::ALT);
+    let set = look(&app).clone_source;
+    let steps = app.session.documents()[0].history.past_len();
+    pass(&mut app, vec![Event::PointerMoved(dest)]);
+    pass(&mut app, vec![button(dest, true)]);
+    pass(&mut app, vec![Event::PointerMoved(dest + vec2(8.0, 0.0))]);
+    pass(&mut app, vec![Event::PointerMoved(dest + vec2(16.0, 0.0))]);
+    assert!(app.view360_stroke.is_some(), "the stroke is being drawn");
+    pass_held(&mut app, vec![Event::PointerMoved(dest + vec2(20.0, 0.0))], Modifiers::ALT);
+    pass_held(&mut app, vec![button_held(dest + vec2(20.0, 0.0), false, Modifiers::ALT)], Modifiers::ALT);
+    pass(&mut app, vec![]);
+    assert_eq!(app.session.documents()[0].history.past_len(), steps + 1, "the stroke committed");
+    assert_eq!(look(&app).clone_source, set, "the source didn't move");
+}
+
 /// The Healing Brush without a source says so and paints nothing.
 #[test]
 fn healing_without_a_source_says_so() {

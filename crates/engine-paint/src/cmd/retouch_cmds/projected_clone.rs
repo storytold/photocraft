@@ -7,27 +7,37 @@
 //! projected Brush does (`brush_cmds::projected`). One History step per stroke.
 
 use photocraft_geom::Rect;
-use photocraft_paint::retouch::{Region, apply_coverage, stroke_coverage};
+use photocraft_paint::retouch::{Region, apply_coverage};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use super::{SampleLayers, bad, blend_param, composite_region, damage_json, parse_brush, run_stroke, sample_layers};
-use crate::brush_cmds::projected::{crop_cov, to_view, write_back};
-use crate::equirect::{Camera, ViewProjection, rot_from_slice, view_rect_to_equirect};
+use crate::brush_cmds::projected::{MAX_VIEW_PIXELS, crop_cov, to_view, write_back};
+use crate::equirect::{Camera, Rot, ViewProjection, rot_from_value, view_rect_to_equirect};
 use crate::{Result, Session};
 
 const CMD: &str = "paint.projectedClone";
 
-pub(super) fn projected_clone(s: &mut Session, p: &Value) -> Result<Value> {
+/// The view (`projection`, within the size budget) and the source `rotation` (exactly nine numbers, a rotation).
+fn view_and_rotation(p: &Value) -> Result<(ViewProjection, Rot)> {
     let q = p.get("projection").ok_or_else(|| bad(CMD, "missing `projection`"))?;
     let g = |k: &str, d: f64| q.get(k).and_then(Value::as_f64).unwrap_or(d);
     let (w, h) = (g("width", 0.0), g("height", 0.0));
     if !(w >= 1.0 && h >= 1.0 && w <= 16384.0 && h <= 16384.0) {
         return Err(bad(CMD, "`projection.width` and `height` must be 1..=16384"));
     }
+    // The preview holds the target and the source over the whole view.
+    if 2.0 * w * h > MAX_VIEW_PIXELS {
+        return Err(bad(CMD, "the projection view is larger than a projected Clone Stamp can work in"));
+    }
     let proj = ViewProjection::new(Camera { yaw: g("yaw", 0.0), pitch: g("pitch", 0.0), fov: g("fov", 90.0) }, w, h);
-    let rotation: Vec<f64> = p.get("rotation").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-    let rotation = rot_from_slice(&rotation).ok_or_else(|| bad(CMD, "`rotation` must be a 3×3 rotation (9 numbers, row-major)"))?;
+    let rotation = p.get("rotation").and_then(rot_from_value).ok_or_else(|| bad(CMD, "`rotation` must be a 3×3 rotation (9 numbers, row-major)"))?;
+    Ok((proj, rotation))
+}
+
+pub(super) fn projected_clone(s: &mut Session, p: &Value) -> Result<Value> {
+    let (proj, rotation) = view_and_rotation(p)?;
+    let (w, h) = (proj.w, proj.h);
     let src_proj = proj.rotated(&rotation);
     let (stroke, id) = parse_brush(s, p, CMD)?;
     let which = sample_layers(p, CMD)?;
@@ -37,7 +47,8 @@ pub(super) fn projected_clone(s: &mut Session, p: &Value) -> Result<Value> {
         if iw < 2 || ih < 1 {
             return Err(bad(CMD, "document too small for a projected stroke"));
         }
-        let (bounds, cov) = stroke_coverage(&stroke);
+        // The dense coverage is admitted against the stroke budget before it is allocated.
+        let (bounds, cov) = super::coverage(CMD, &stroke)?;
         let view = Rect::new(0, 0, w as i32, h as i32);
         let work = bounds.intersect(&view);
         if work.is_empty() {
@@ -68,15 +79,22 @@ pub(super) fn projected_clone(s: &mut Session, p: &Value) -> Result<Value> {
         if damage.is_empty() {
             return Ok(Rect::EMPTY);
         }
-        // How much of the target the clone replaces: its coverage at the stroke's opacity.
-        let cover: Vec<f32> = (damage.y0..damage.y1)
-            .flat_map(|y| (damage.x0..damage.x1).map(move |x| (x, y)))
-            .map(|(x, y)| {
-                let i = (y - work.y0) as usize * work.width() as usize + (x - work.x0) as usize;
-                (cov.get(i).copied().unwrap_or(0.0) * stroke.brush.opacity).clamp(0.0, 1.0)
-            })
-            .collect();
-        Ok(write_back(surf, &proj, (&pre_view, &post), damage, (iw, ih), sel, Some(&cover)))
+        // How much of the target the clone replaces: its coverage at the stroke's opacity, times the source's alpha
+        // (a clear source paints nothing, so the detail under it stays). Only Normal replaces.
+        let n = source.channels();
+        let alpha = source.format().alpha.then(|| source.read_region(damage));
+        let cover: Option<Vec<f32>> = (mode == photocraft_color::BlendMode::Normal).then(|| {
+            (damage.y0..damage.y1)
+                .flat_map(|y| (damage.x0..damage.x1).map(move |x| (x, y)))
+                .enumerate()
+                .map(|(k, (x, y))| {
+                    let i = (y - work.y0) as usize * work.width() as usize + (x - work.x0) as usize;
+                    let a = alpha.as_ref().map_or(1.0, |b| b[k * n + n - 1].clamp(0.0, 1.0));
+                    (cov.get(i).copied().unwrap_or(0.0) * stroke.brush.opacity * a).clamp(0.0, 1.0)
+                })
+                .collect()
+        });
+        Ok(write_back(surf, &proj, (&pre_view, &post), damage, (iw, ih), sel, cover.as_deref().map(|c| (c, lock))))
     })?;
     Ok(json!({ "damage": damage_json(dmg) }))
 }
@@ -85,15 +103,8 @@ pub(super) fn projected_clone(s: &mut Session, p: &Value) -> Result<Value> {
 /// and the rotated source resampled into the whole view once.
 pub fn projected_clone_preview(s: &Session, p: &Value) -> Result<crate::brush_cmds::projected::ProjectedPreview> {
     use crate::brush_cmds::projected::{PreviewKind, ProjectedPreview};
-    let q = p.get("projection").ok_or_else(|| bad(CMD, "missing `projection`"))?;
-    let g = |k: &str, d: f64| q.get(k).and_then(Value::as_f64).unwrap_or(d);
-    let (w, h) = (g("width", 0.0), g("height", 0.0));
-    if !(w >= 1.0 && h >= 1.0 && w <= 16384.0 && h <= 16384.0) {
-        return Err(bad(CMD, "`projection.width` and `height` must be 1..=16384"));
-    }
-    let proj = ViewProjection::new(Camera { yaw: g("yaw", 0.0), pitch: g("pitch", 0.0), fov: g("fov", 90.0) }, w, h);
-    let rotation: Vec<f64> = p.get("rotation").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-    let rotation = rot_from_slice(&rotation).ok_or_else(|| bad(CMD, "`rotation` must be a 3×3 rotation"))?;
+    let (proj, rotation) = view_and_rotation(p)?;
+    let (w, h) = (proj.w, proj.h);
     let src_proj = proj.rotated(&rotation);
     let mut pp = p.clone();
     pp["points"] = json!([[0, 0]]);
@@ -166,6 +177,22 @@ mod tests {
         s.execute(CMD, json!({"points": [[80, 60]], "size": 30, "hardness": 100, "rotation": q.concat(), "projection": view})).unwrap();
         let off = stray(&s, 710, 730, [1.0, 0.0, 0.0, 1.0]);
         assert!(off < 0.02, "the stripes show through the clone by {off}");
+    }
+
+    /// A clear source paints nothing, so the detail under the clone stays: it isn't smoothed to the view's samples.
+    #[test]
+    fn a_clear_source_leaves_the_detail_alone() {
+        use crate::brush_cmds::projected::tests::striped;
+        let mut s = striped(1.0);
+        s.execute("select.rect", json!({"x": 1020, "y": 300, "width": 120, "height": 120})).unwrap();
+        s.execute("edit.clear", json!({})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        let p = ViewProjection::new(Camera { yaw: 0.0, pitch: 0.0, fov: 90.0 }, 160.0, 120.0);
+        let q = rotation_between(p.view_to_dir(80.0, 60.0), crate::equirect::equirect_to_dir(1080.0, 360.0, 1440.0, 720.0));
+        let view = json!({"yaw": 0.0, "pitch": 0.0, "fov": 90.0, "width": 160, "height": 120});
+        s.execute(CMD, json!({"points": [[80, 60]], "size": 30, "hardness": 100, "rotation": q.concat(), "projection": view})).unwrap();
+        let lum: Vec<f32> = (710..714).map(|x| rgba(&s, x, 360)[0]).collect();
+        assert!(lum.windows(2).all(|w| (w[0] - w[1]).abs() > 0.9), "the stripes are still there: {lum:?}");
     }
 
     #[test]

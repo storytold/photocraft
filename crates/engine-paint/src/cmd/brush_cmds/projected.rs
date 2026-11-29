@@ -118,8 +118,10 @@ pub(crate) fn to_view(target: &Surface, proj: &ViewProjection, r: Rect, iw: i32,
 /// `pre` is the target resampled into the view, so it is smoother than the target wherever the view shows fewer
 /// pixels than the target has: adding the change alone keeps that finer detail under the stroke. `cover` (one value
 /// per pixel of `damage`, 0 to 1) is how much of the target the stroke replaces, as the Clone Stamp's coverage times
-/// its opacity: that much of the detail goes too, so a solid stroke leaves only what it painted, as it does in the
-/// flat view. Tools that adjust what is under them (Blur, Dodge) pass none and keep it.
+/// its opacity (and, for the Clone Stamp, the source's alpha): that much of the detail goes too, so a solid stroke
+/// leaves only what it painted, as it does in the flat view. Tools that adjust what is under them (Blur, Dodge, a
+/// blend mode other than Normal) pass none and keep it. The flag with it (a transparency-locked target) keeps the
+/// target's own alpha detail.
 pub(crate) fn write_back(
     target: &mut Surface,
     proj: &ViewProjection,
@@ -127,7 +129,7 @@ pub(crate) fn write_back(
     damage: Rect,
     (iw, ih): (i32, i32),
     selection: Option<&Surface>,
-    cover: Option<&[f32]>,
+    cover: Option<(&[f32], bool)>,
 ) -> Rect {
     if damage.is_empty() {
         return Rect::EMPTY;
@@ -147,7 +149,10 @@ pub(crate) fn write_back(
     let (dw, dh) = (i64::from(damage.width()), i64::from(damage.height()));
     let (bw, bh) = ((dw + B - 1) / B, (dh + B - 1) / B);
     let mut blocks = vec![false; (bw * bh).max(0) as usize];
-    let cover = cover.filter(|c| c.len() as i64 == dw * dh);
+    let (cover, keep_alpha) = match cover {
+        Some((c, keep)) if c.len() as i64 == dw * dh => (Some(c), keep),
+        _ => (None, false),
+    };
     let pre_buf = cover.map(|_| pre.read_region(damage));
     for (i, px) in diff.chunks(n).enumerate() {
         if px.iter().any(|v| *v != 0.0) || cover.is_some_and(|c| c[i] > 0.0) {
@@ -212,9 +217,9 @@ pub(crate) fn write_back(
                         sample_buf(pre_buf, damage, n, vx, vy, &mut was);
                     }
                     for c in 0..n {
-                        // The detail the view didn't show, `target − pre`, goes as far as the stroke covers. Alpha
-                        // only where the stroke changed it, so a stroke on a transparency-locked layer keeps its alpha.
-                        let keeps = Some(c) == alpha && b[c] == 0.0;
+                        // The detail the view didn't show, `target − pre`, goes as far as the stroke covers; a
+                        // transparency-locked layer keeps its alpha.
+                        let keeps = Some(c) == alpha && keep_alpha;
                         let lost = if keeps { 0.0 } else { a[0].clamp(0.0, 1.0) * (line[i * n + c] - was[c]) };
                         let d = (b[c] - if lost.is_finite() { lost } else { 0.0 }) * k;
                         if d != 0.0 && d.is_finite() {
@@ -302,7 +307,8 @@ impl ProjectedPreview {
             PreviewKind::Brush { brush, lock } => photocraft_paint::render_stroke(&mut post, brush, &pts, self.sel.as_ref(), *lock, 1.0),
             PreviewKind::Clone { source, brush, mode, lock } => {
                 let stroke = photocraft_paint::Stroke { brush: (**brush).clone(), points: pts };
-                let (bounds, cov) = photocraft_paint::retouch::stroke_coverage(&stroke);
+                // Admitted against the stroke budget before the dense coverage exists, as the commit is.
+                let (bounds, cov) = photocraft_paint::retouch::stroke_coverage_within(&stroke, crate::retouch_cmds::MAX_STROKE_PIXELS)?;
                 let work = bounds.intersect(&self.view);
                 if work.is_empty() {
                     return None;
@@ -421,9 +427,11 @@ pub fn paint_projected_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         if damage.is_empty() {
             return Ok(Rect::EMPTY);
         }
-        // How much of the target the stroke replaces: its coverage at the brush's opacity.
-        let cover: Vec<f32> = stroke.coverage_in(damage).into_iter().map(|c| (c * brush.opacity).clamp(0.0, 1.0)).collect();
-        Ok(write_back(surf, &proj, (&pre, &post), damage, (iw, ih), selection.as_ref(), Some(&cover)))
+        // How much of the target the stroke replaces: its coverage at the brush's opacity. Only a Normal stroke
+        // replaces; the other blend modes (Multiply, Behind…) work from what is there, so its detail stays.
+        let cover: Option<Vec<f32>> = (brush.mode == photocraft_color::BlendMode::Normal)
+            .then(|| stroke.coverage_in(damage).into_iter().map(|c| (c * brush.opacity).clamp(0.0, 1.0)).collect());
+        Ok(write_back(surf, &proj, (&pre, &post), damage, (iw, ih), selection.as_ref(), cover.as_deref().map(|c| (c, lock))))
     })?;
     Ok(damage_json(s, dmg))
 }
@@ -487,6 +495,28 @@ pub(crate) mod tests {
         paint(&mut s);
         let alphas: Vec<f32> = (710..714).map(|x| rgba(&s, x, 360)[3]).collect();
         assert!(alphas.windows(2).all(|w| (w[0] - w[1]).abs() > 0.7), "the locked alpha keeps its stripes: {alphas:?}");
+    }
+
+    /// Unlocked, a solid stroke fills the alpha it covers too, even where the coarse view read the stripes as one
+    /// even alpha. A Multiply stroke works from what is there, so white over the stripes leaves them as they were.
+    #[test]
+    fn only_a_normal_stroke_replaces_hidden_detail() {
+        let stroke = |s: &mut Session, mode: &str, color: &str| {
+            let p = json!({
+                "points": [[80, 60], [80, 60]],
+                "size": 30, "hardness": 1.0, "color": color, "mode": mode,
+                "projection": {"yaw": 0.0, "pitch": 0.0, "fov": 90.0, "width": 160, "height": 120}
+            });
+            s.execute("paint.projectedStroke", p).unwrap();
+        };
+        let mut s = striped(0.25);
+        stroke(&mut s, "normal", "#ff0000");
+        let off = stray(&s, 710, 730, [1.0, 0.0, 0.0, 1.0]);
+        assert!(off < 0.02, "an unlocked layer keeps none of the stripes' alpha: {off}");
+        let mut s = striped(1.0);
+        stroke(&mut s, "multiply", "#ffffff");
+        let lum: Vec<f32> = (710..714).map(|x| rgba(&s, x, 360)[0]).collect();
+        assert!(lum.windows(2).all(|w| (w[0] - w[1]).abs() > 0.9), "white Multiply keeps the stripes: {lum:?}");
     }
 
     #[test]

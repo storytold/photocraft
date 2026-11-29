@@ -48,7 +48,7 @@ fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
 /// A single stroke's accumulated coverage must stay at or under this many pixels (8192², so a
 /// stroke corner to corner across a 24–36 MP canvas fits). Larger footprints return an error
 /// instead of allocating.
-const MAX_STROKE_PIXELS: u64 = 67_108_864;
+pub(crate) const MAX_STROKE_PIXELS: u64 = 67_108_864;
 
 /// Refuse a stroke whose footprint would not fit the coverage budget, from the points and brush
 /// size alone, before the renderer allocates anything for it.
