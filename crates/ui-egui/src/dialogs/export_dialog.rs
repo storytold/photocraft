@@ -1321,7 +1321,8 @@ pub fn share(app: &mut PhotocraftApp) -> Result<Value, String> {
     let stem = name.rsplit_once('.').map_or(name.as_str(), |(a, _)| a);
     let stem: String = stem.chars().map(|c| if ['\\', '/', ':', '*', '?', '"', '<', '>', '|'].contains(&c) || c.is_control() { '_' } else { c }).collect();
     let stem = if stem.trim().is_empty() { "photocraft".to_string() } else { stem };
-    let dir = std::env::temp_dir().join("photocraft-share");
+    // One folder per running app, so two windows never write the same file.
+    let dir = std::env::temp_dir().join("photocraft-share").join(std::process::id().to_string());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{stem}.jpg")).to_string_lossy().into_owned();
     let r = app.run("file.export.share", json!({"path": path}))?;
