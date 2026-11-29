@@ -254,7 +254,10 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
                     Some(v) => v.as_f64().filter(|v| v.is_finite() && (1.0..=300_000.0).contains(v)).ok_or_else(|| bad(format!("{k} must be 1..=300000"))),
                 }
             };
-            f.transform.m = [n("width", a)?, b, c, n("height", d)?, x, y];
+            // The frame keeps the layer's centre, as in the reference (#17325): a new width or height moves the
+            // origin by half the change. `normalized` gives an axis-aligned transform, so `b` and `c` are 0.
+            let (w, h) = (n("width", a)?, n("height", d)?);
+            f.transform.m = [w, b, c, h, x + (a - w) / 2.0, y + (d - h) / 2.0];
         }
         if !f.valid() {
             return Err(bad("invalid converted frame"));
@@ -414,6 +417,8 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 #[cfg(test)]
 mod content_name_tests;
+#[cfg(test)]
+mod convert_resize_tests;
 #[cfg(test)]
 mod from_layers_hidden_tests;
 #[cfg(test)]
