@@ -10,7 +10,7 @@ const H: u32 = 600;
 /// The issue's layer, alone in a document with no background: the grey ramp (100, 105, …, 145 from
 /// x 100, 40 px blocks at y 350–450) and a red rectangle on transparency.
 fn document_without_background() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": W, "height": H, "depth": 8, "background": "transparent"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     paint_new_layer(&mut s, W, H, |x, y| {
@@ -78,7 +78,7 @@ fn an_active_adjustment_layer_keeps_the_composite_cut() {
 /// CodeRabbit on #14824: 16-bit documents were not measured and keep their cut.
 #[test]
 fn a_16_bit_layer_keeps_its_cut() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": W, "height": H, "depth": 16, "background": "transparent"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     paint_new_layer(&mut s, W, H, |x, y| {
