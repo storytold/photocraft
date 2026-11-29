@@ -43,7 +43,7 @@ fn grey(k: u8) -> u8 {
 /// › Mode command (the reference's "Lab document" and "CMYK document" rows), or left as the
 /// `create` mode (its RGB and Grayscale rows).
 fn ramp(create: &str, depth: u32, mode: Option<&str>) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": W, "height": H, "mode": create, "depth": depth})).unwrap();
     paint_ramp(&mut s, &|k| {
         let v = grey(k) as f32 / 255.0;
@@ -58,7 +58,7 @@ fn ramp(create: &str, depth: u32, mode: Option<&str>) -> Session {
 /// An 8-bit CMYK document with each block filled directly with its ink from [`INKS`]: one fill
 /// per block, so the blocks are uniform and no conversion or dither is involved (#11785).
 fn ink_ramp() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": W, "height": H, "mode": "cmyk", "depth": 8})).unwrap();
     paint_ramp(&mut s, &|k| {
         let mut v = [1.0f32; 5];
