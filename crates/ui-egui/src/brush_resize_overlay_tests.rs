@@ -28,13 +28,13 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     h
 }
 
-/// The shapes under `shape`, each with the clip it is painted under: a retained paint chunk's child keeps its own clip,
-/// intersected with the chunk's, as the tessellator does.
 fn flatten<'a>(shape: &'a Shape, clip: egui::Rect, out: &mut Vec<(&'a Shape, egui::Rect)>) {
-    match shape {
-        Shape::Vec(v) => v.iter().for_each(|s| flatten(s, clip, out)),
-        Shape::PaintChunk(chunk) => chunk.iter().for_each(|clipped| flatten(&clipped.shape, clip.intersect(clipped.clip_rect), out)),
-        shape => out.push((shape, clip)),
+    if let Shape::Vec(v) = shape {
+        v.iter().for_each(|s| flatten(s, clip, out));
+    } else if let Shape::PaintChunk(shapes) = shape {
+        shapes.iter().for_each(|clipped| flatten(&clipped.shape, clip.intersect(clipped.clip_rect), out));
+    } else {
+        out.push((shape, clip));
     }
 }
 

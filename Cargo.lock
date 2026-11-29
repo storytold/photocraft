@@ -1918,7 +1918,7 @@ dependencies = [
 [[package]]
 name = "craft-ipp"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=3eb5b528b08211844bc5c95c5a4fd169894d52ff#af4e8181e69dd26d6f3537b881dd78ec466d374d"
+source = "git+https://github.com/storytold/craft-libs?rev=bfd8fec34b2b0c7ecc5855f5ffc2c2f3e138bafc#bfd8fec34b2b0c7ecc5855f5ffc2c2f3e138bafc"
 
 [[package]]
 name = "craft-jpeg"
@@ -2030,20 +2030,9 @@ source = "git+https://github.com/storytold/craft-libs?rev=bfd8fec34b2b0c7ecc5855
 dependencies = [
  "blake3",
  "craft-atomic",
- "craft-pcraft-format 0.1.0 (git+https://github.com/storytold/craft-libs?rev=bfd8fec34b2b0c7ecc5855f5ffc2c2f3e138bafc)",
+ "craft-pcraft-format",
  "craft-zip",
  "ruzstd",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "craft-pcraft-format"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=3eb5b528b08211844bc5c95c5a4fd169894d52ff#af4e8181e69dd26d6f3537b881dd78ec466d374d"
-dependencies = [
- "flate2",
- "serde",
- "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -6742,7 +6731,7 @@ dependencies = [
  "craft-develop-model",
  "craft-file-formats",
  "craft-image-codecs",
- "craft-pcraft-format 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3eb5b528b08211844bc5c95c5a4fd169894d52ff)",
+ "craft-pcraft-format",
  "craft-print",
  "craft-psd",
  "craft-tracked",
@@ -6834,7 +6823,7 @@ dependencies = [
  "blake3",
  "craft-image-codecs",
  "craft-pcraft-bundle",
- "craft-pcraft-format 0.1.0 (git+https://github.com/storytold/craft-libs?rev=bfd8fec34b2b0c7ecc5855f5ffc2c2f3e138bafc)",
+ "craft-pcraft-format",
  "craft-zip",
  "crc32fast",
  "exacl",
@@ -10806,7 +10795,7 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/storytold/winit.git?rev=a517b3846ee8457d84ee4975110bfda6797c44dc#a517b3846ee8457d84ee4975110bfda6797c44dc"
+source = "git+https://github.com/storytold/winit.git?rev=f8b490f135ea439dd31aae100bb5591c63cb076f#f8b490f135ea439dd31aae100bb5591c63cb076f"
 dependencies = [
  "ahash",
  "android-activity",
