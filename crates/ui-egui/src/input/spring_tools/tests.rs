@@ -187,3 +187,19 @@ fn a_tool_picked_while_a_letter_is_held_stands() {
     assert_eq!(h.state().ui.tool, Tool::Lasso);
     assert_eq!(h.state().ui.spring, None);
 }
+
+/// A tool the user gave another group's letter is in that group: the letter pressed from it cycles the group and
+/// doesn't spring back, however long it is held.
+#[test]
+fn a_shared_letter_held_from_its_own_group_does_not_spring() {
+    let mut h = harness(Tool::Hand);
+    h.state_mut().run("prefs.set", json!({"path": "shortcuts.tools.select.hand", "value": "B"})).unwrap();
+    h.state_mut().session.edit_prefs(|p| p.tools.use_shift_key_for_tool_switch = false);
+    h.run_steps(2);
+    down(&mut h, Key::B);
+    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    assert_eq!(h.state().ui.tool, Tool::Brush, "B steps from the Hand Tool to the next tool that has it");
+    up(&mut h, Key::B);
+    assert_eq!(h.state().ui.tool, Tool::Brush, "the step stands");
+    assert_eq!(h.state().ui.spring, None);
+}

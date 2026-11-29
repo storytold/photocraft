@@ -87,7 +87,8 @@ pub(crate) fn profiles_of(prefs: &Preferences) -> Profiles {
 }
 
 /// The keymap the dialog and the offer edit: the rows the runtime catalog binds, the platform the
-/// runtime's keymap is built for, and the preferences' bindings as overrides.
+/// runtime's keymap is built for, and the preferences' bindings as overrides. Tools may share a key, as
+/// Photoshop lets them: two tools on one key are no conflict here.
 pub(crate) fn draft_keymap(app: &PhotocraftApp) -> Keymap {
     let platform = windows::os_of(app.ctx());
     // The runtime catalog's held rows while they are current; built here before the first frame holds them.
@@ -97,6 +98,7 @@ pub(crate) fn draft_keymap(app: &PhotocraftApp) -> Keymap {
     };
     Keymap::new(rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows()).collect(), Scopes::new(), platform)
         .with_reserved(reserved::system(platform))
+        .with_shared_tool_keys(true)
         .with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
 }
 

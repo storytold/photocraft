@@ -88,9 +88,11 @@ pub fn pressed(app: &mut PhotocraftApp, letter: char, before: Tool, plain: bool,
         }
         return;
     }
-    // The current group's own key cycles it (or keeps it), as a tap always has.
+    // The current group's own key cycles it (or keeps it), as a tap always has. The group is the tools that
+    // share the key, by their letter or the user's choice.
     let tool = app.ui.tool;
-    app.ui.spring = (before.key() != letter).then(|| Spring { previous: before, tool, keys: vec![letter], since: at, up: None, used: false, released: false });
+    let own_group = crate::tool_shortcuts::plain_key(app, before).is_some_and(|key| crate::tool_shortcuts::letter(key) == letter);
+    app.ui.spring = (!own_group).then(|| Spring { previous: before, tool, keys: vec![letter], since: at, up: None, used: false, released: false });
 }
 
 /// Is `tool` in effect only while its letter is held (or its drag finishes)? A tap that turns out

@@ -91,9 +91,12 @@ pub fn command_defs() -> Vec<CommandDef> {
 
 /// The keymap of `prefs` on `platform`: [`command_defs`] with the system's reserved chords and the
 /// preferences' bindings as overrides. The headless import passes `Platform::current()`; the UI
-/// passes the platform of its runtime.
+/// passes the platform of its runtime. Tools may share a key, as Photoshop lets them.
 pub fn keymap(prefs: &Preferences, platform: Platform) -> Keymap {
-    Keymap::new(command_defs(), Scopes::new(), platform).with_reserved(reserved::system(platform)).with_overrides(prefs_overrides(prefs))
+    Keymap::new(command_defs(), Scopes::new(), platform)
+        .with_reserved(reserved::system(platform))
+        .with_shared_tool_keys(true)
+        .with_overrides(prefs_overrides(prefs))
 }
 
 /// The preferences' bindings as keymap overrides: per command the main key and the further keys in

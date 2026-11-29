@@ -1,7 +1,8 @@
-//! Toolbar tools in Edit › Keyboard Shortcuts (#4086). Explicit assignments select an
-//! individual tool; unchanged tools keep Photoshop's shared keys and Shift cycling.
+//! Toolbar tools in Edit › Keyboard Shortcuts (#4086). As in Photoshop, tools whose key (their
+//! letter or the user's) is the same plain key share it and cycle; a key with modifiers selects
+//! its one tool like any other command shortcut.
 
-use craft::keymap::{Binding, CommandDef, CommandKind, Scope};
+use craft::keymap::{Binding, Chord, CommandDef, CommandKind, Key, Scope};
 use craft::ui::runtime::commands::CommandRef;
 
 use crate::{PhotocraftApp, state::Tool};
@@ -20,14 +21,28 @@ pub(crate) fn default(tool: Tool) -> Option<String> {
     (tool.key() != '\0').then(|| tool.key().to_string())
 }
 
-#[cfg(test)]
+/// The key in effect for `tool`: the user's (Edit › Keyboard Shortcuts), else its letter.
 pub(crate) fn shortcut(app: &PhotocraftApp, tool: Tool) -> Option<String> {
     crate::shortcuts::effective_shortcut(app, &id(tool), default(tool).as_deref())
 }
 
-/// Whether the user left `tool`'s key alone: a tool the user gave its own key leaves its letter's group.
-pub(crate) fn uses_default(app: &PhotocraftApp, tool: Tool) -> bool {
-    !app.session.prefs().shortcuts.contains_key(&id(tool))
+/// The tool's key when it has no modifiers: every tool with the same one is in its group, whether
+/// the key is the tools' letter or one the user gave them.
+pub(crate) fn plain_key(app: &PhotocraftApp, tool: Tool) -> Option<Key> {
+    Chord::parse(&shortcut(app, tool)?).ok().filter(|chord| chord.mods.is_none()).map(|chord| chord.key)
+}
+
+/// The letter of a plain key as `Tool::key` writes it (upper case); `'\0'` for a key that is no letter (F6).
+pub(crate) fn letter(key: Key) -> char {
+    key.name().chars().next().filter(|_| key.is_letter()).unwrap_or('\0')
+}
+
+/// The tools that share the plain key `key`, in the toolbar layout's order across slots (Edit › Toolbar).
+pub(crate) fn group(app: &PhotocraftApp, key: Key) -> Vec<Tool> {
+    let mut group: Vec<Tool> = Tool::ALL.iter().copied().filter(|t| plain_key(app, *t) == Some(key)).collect();
+    let order = crate::panels::toolbar::layout_order(&app.session.prefs().toolbar);
+    group.sort_by_key(|t| order.iter().position(|x| x == t).unwrap_or(usize::MAX));
+    group
 }
 
 /// One catalog row per tool: kind `Tool` in the group of its letter, so the tools that share a letter cycle, with the

@@ -194,3 +194,33 @@ fn a_user_shortcut_wins_over_a_default_it_was_not_moved_from() {
     let log = crate::shortcut_dispatch::take_log(&ctx);
     assert_eq!(log.last().map(|i| i.0.as_str()), Some("select.modify.feather"), "{log:?}");
 }
+
+/// Photoshop lets tools share a key: B given to the Move Tool in the dialog is taken from no tool, so Move joins
+/// the tools on B, and the saved key cycles them all.
+#[test]
+fn a_tool_given_another_tools_key_shares_it_after_ok() {
+    use crate::state::Tool;
+    let brushes = ["tools.select.brush", "tools.select.pencil", "tools.select.colorReplacement", "tools.select.mixerBrush"];
+    let mut h = harness();
+    assert_eq!(holders(h.state(), "B"), brushes, "the key's holders before the edit");
+    // In the dialog's keymap two tools on one key are no conflict.
+    let mut draft = super::shortcuts::draft_keymap(h.state());
+    let move_tool = CommandRef::new("tools.select.move");
+    draft.assign(&move_tool, Binding::parse("B").unwrap(), Policy::Keep).unwrap();
+    assert!(draft.conflicts_with(&move_tool).is_empty(), "{:?}", draft.conflicts_with(&move_tool));
+
+    edit_and_ok(&mut h, "tools.select.move", "B");
+    let mut after = holders(h.state(), "B");
+    after.sort();
+    let mut want: Vec<&str> = brushes.iter().copied().chain(["tools.select.move"]).collect();
+    want.sort();
+    assert_eq!(after, want, "the Move Tool joined the tools on B");
+
+    h.state_mut().ui.tool = Tool::Zoom;
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        tap(&mut h, Key::B, Modifiers::SHIFT);
+        seen.push(h.state().ui.tool);
+    }
+    assert_eq!(seen, [Tool::Move, Tool::Brush, Tool::Pencil, Tool::ColorReplacement, Tool::MixerBrush, Tool::Move]);
+}

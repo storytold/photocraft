@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use rustc_hash::FxHashMap;
 
 use craft::color_ui::ui::SwatchesCommand;
-use craft::keymap::{Binding, Chord, CommandDef, CommandKind, Overrides, Scope};
+use craft::keymap::{Binding, Chord, CommandDef, CommandKind, Key, Overrides, Scope};
 use craft::layers::ui::panel::LayersPanelCommands;
 use craft::ui::canvas::{MomentaryCommands, PickStep, ViewCommands, tool_pick};
 use craft::ui::docking::WorkspaceCommands;
@@ -621,21 +621,24 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         // A tool command a key fired: its letter picks within the group; a click or a menu row selects the tool itself.
         let keyed_tool = || (f.source == FireSource::Key).then(|| crate::panels::tool_commands::ToolCommand::from_ref(&f.command)).flatten();
         if let Some(tool) = crate::tool_shortcuts::tool(id).or_else(|| keyed_tool().map(crate::panels::tool_commands::tool_of)) {
-            match f.phase {
-                // A key the user gave this tool selects exactly it (#4086); its letter belongs to the group.
-                FirePhase::Press if !crate::tool_shortcuts::uses_default(app, tool) => crate::tool_memory::select(app, tool),
-                FirePhase::Press => {
-                    let step = tool_step(app, f);
-                    pick_tool(app, tool.key(), step, true, f.time);
+            // The tool's plain key, its letter or the user's (#4086), belongs to every tool that has it, as Photoshop
+            // lets tools share a key. The runtime fires one of them: the group is found from the key.
+            let key = crate::tool_shortcuts::plain_key(app, tool);
+            match (f.phase, key) {
+                (FirePhase::Press, Some(key)) => {
+                    let step = tool_step(app, key);
+                    pick_tool(app, key, step, true, f.time);
                 }
-                FirePhase::Release => crate::spring_tools::released(app, tool.key(), f.time),
-                FirePhase::Repeat => {}
+                // A key with modifiers selects exactly its tool.
+                (FirePhase::Press, None) => crate::tool_memory::select(app, tool),
+                (FirePhase::Release, Some(key)) => crate::spring_tools::released(app, crate::tool_shortcuts::letter(key), f.time),
+                (FirePhase::Release | FirePhase::Repeat, _) => {}
             }
             continue;
         }
-        if let Some(letter) = next_in_group_letter(id) {
+        if let Some(key) = next_in_group_letter(id).and_then(Key::from_char) {
             if f.phase == FirePhase::Press {
-                pick_tool(app, letter, PickStep::Next, false, f.time);
+                pick_tool(app, key, PickStep::Next, false, f.time);
             }
             continue;
         }
@@ -646,20 +649,24 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
     }
 }
 
-/// The step a tool letter takes: with Preferences › Tools › Use Shift Key for Tool Switch the plain letter keeps the
-/// group's current tool (Shift+letter is [`next_in_group_id`]'s row); with it off the plain letter cycles a group
-/// whose tools share the letter.
-fn tool_step(app: &PhotocraftApp, fired: &Fired) -> PickStep {
-    if app.session.prefs().tools.use_shift_key_for_tool_switch { PickStep::Last } else { PickStep::of(fired) }
+/// The step a tool key takes: with Preferences › Tools › Use Shift Key for Tool Switch the plain key keeps the
+/// group's current tool where Shift+key steps it (a tool letter: [`next_in_group_id`]'s row); with it off the plain
+/// key cycles the tools that share it. A key the user gave several tools that has no Shift row (F6) cycles on its
+/// own either way, or its other tools could not be reached.
+fn tool_step(app: &PhotocraftApp, key: Key) -> PickStep {
+    let letter = crate::tool_shortcuts::letter(key);
+    let shift_steps = letter != '\0' && Tool::ALL.iter().any(|t| t.key() == letter);
+    if app.session.prefs().tools.use_shift_key_for_tool_switch && shift_steps { PickStep::Last } else { PickStep::Next }
 }
 
-/// Selects the tool the key `letter` picks. The group is the tools of that letter the user has not remapped, in the
-/// toolbar layout's order across slots (Edit › Toolbar); the rail's last-used memory is `app.ui.group_tools`, with the group's index among the letters as
-/// the slot. `plain` is a letter press with no Shift step: only those spring (#2672). `at` is the press's input time.
-fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool, at: f64) {
-    let mut group: Vec<Tool> = Tool::ALL.iter().copied().filter(|t| t.key() == letter && crate::tool_shortcuts::uses_default(app, *t)).collect();
-    let order = crate::panels::toolbar::layout_order(&app.session.prefs().toolbar);
-    group.sort_by_key(|t| order.iter().position(|x| x == t).unwrap_or(usize::MAX));
+/// Selects the tool the plain key `key` picks. The group is the tools with that key, their letter or the user's
+/// ([`crate::tool_shortcuts::group`]), in the toolbar layout's order across slots (Edit › Toolbar); the rail's
+/// last-used memory is `app.ui.group_tools`, with the group's index among the letters as
+/// the slot. `plain` is a press with no Shift step: only those spring, and only on a letter (#2672). `at` is the
+/// press's input time.
+fn pick_tool(app: &mut PhotocraftApp, key: Key, step: PickStep, plain: bool, at: f64) {
+    let group = crate::tool_shortcuts::group(app, key);
+    let letter = crate::tool_shortcuts::letter(key);
     let tools: Vec<RailTool<Tool>> = group.iter().map(|t| RailTool::new(*t, crate::panels::tool_commands::command_of(*t))).collect();
     let refs: Vec<&RailTool<Tool>> = tools.iter().collect();
     let slot = 0;
@@ -671,7 +678,7 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
     let Some(picked) = tool_pick(&refs, slot, &before, &last, step, |_| true).map(|t| t.id) else { return };
     app.ui.tool = picked;
     crate::tool_memory::ended_by_tool(app);
-    crate::spring_tools::pressed(app, letter, before, plain, at);
+    crate::spring_tools::pressed(app, letter, before, plain && letter != '\0', at);
     if app.ui.spring.is_none() {
         // Permanent key choices own the tool; held-key switches keep the pen marker.
         app.stylus.tool_before_eraser = None;
