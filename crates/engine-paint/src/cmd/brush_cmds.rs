@@ -688,10 +688,13 @@ pub use photocraft_engine_core::LiveCommit;
 ///   backdrop, so a stroke past the layer's own bounds would stay hidden until it is released;
 /// - the layer is the Background and a layer in the document knocks out: deep knockout renders the
 ///   Background alone, without the stroke's colour layer above it;
-/// - a layer in the document is thresholded (Hard Mix, Lighter or Darker Color, Blend If, a
-///   Threshold or Posterize adjustment): the preview blends the stroke in floating point and the
-///   commit rounds it to the layer's depth, so a difference below one level could flip a pixel
-///   (Hard Mix turning black to white);
+/// - a layer in the document blends in a mode where a change below one level can move the result
+///   far ([`amplifies_rounding`]): a threshold (Hard Mix, Lighter or Darker Color, Dissolve's
+///   alpha cutoff, XOR's bits), a division (Color Burn, Color Dodge, Vivid Light, Divide,
+///   Reflect, Glow and the Paint.NET burn and dodge) or a hue taken from a near-grey colour (Hue,
+///   Saturation); or it has Blend If, or is a Threshold or Posterize adjustment. The preview blends
+///   the stroke in floating point and the commit rounds it to the layer's depth, so such a
+///   difference could flip a pixel (Hard Mix turning black to white);
 /// - the group would pass the deepest nesting a document may hold.
 fn overlay_path(
     doc: &photocraft_doc::Document,
@@ -753,7 +756,7 @@ fn overlay_path(
         return None;
     }
     if any_layer(&doc.layers, &|l| {
-        matches!(l.blend, BlendMode::HardMix | BlendMode::LighterColor | BlendMode::DarkerColor)
+        amplifies_rounding(l.blend)
             || !l.blend_if.is_default()
             || matches!(&l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Threshold { .. } | photocraft_doc::Adjustment::Posterize { .. }))
     }) {
@@ -765,6 +768,30 @@ fn overlay_path(
         return None;
     }
     Some(path)
+}
+
+/// Whether a change below one level in what `mode` blends can move its result far (see
+/// [`overlay_path`]).
+fn amplifies_rounding(mode: photocraft_color::BlendMode) -> bool {
+    use photocraft_color::BlendMode;
+    matches!(
+        mode,
+        BlendMode::HardMix
+            | BlendMode::LighterColor
+            | BlendMode::DarkerColor
+            | BlendMode::Dissolve
+            | BlendMode::Xor
+            | BlendMode::ColorBurn
+            | BlendMode::ColorDodge
+            | BlendMode::VividLight
+            | BlendMode::Divide
+            | BlendMode::Reflect
+            | BlendMode::Glow
+            | BlendMode::PaintNetColorBurn
+            | BlendMode::PaintNetColorDodge
+            | BlendMode::Hue
+            | BlendMode::Saturation
+    )
 }
 
 /// Whether `f` holds for any layer in `layers` or inside their groups.
