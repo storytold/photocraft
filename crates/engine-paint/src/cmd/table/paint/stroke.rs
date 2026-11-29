@@ -18,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Projected Brush Stroke",
             [],
             None,
-            r##"{…paint.stroke params, with "points" and "size" in view pixels…,"projection":{"yaw":deg,"pitch":deg,"fov":deg (vertical),"width":px,"height":px}} — View › 360° View: a stroke drawn in the perspective view of a 2:1 equirectangular document, reprojected onto its pixels"##,
+            r##"{…paint.stroke params except "fill" (refused), with "points" and "size" in view pixels…,"projection":{"yaw":deg,"pitch":deg,"fov":deg (vertical),"width":px,"height":px}} — View › 360° View: a stroke drawn in the perspective view of a 2:1 equirectangular document, reprojected onto its pixels"##,
             has_paintable,
             crate::brush_cmds::paint_projected_stroke
         ),

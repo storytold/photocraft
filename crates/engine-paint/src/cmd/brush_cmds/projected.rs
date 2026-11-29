@@ -17,6 +17,10 @@ use super::{bad, damage_json, erase_locked, parse_points, resolve_brush, stroke_
 use crate::equirect::{Camera, ViewProjection, view_rect_to_equirect};
 use crate::{EngineError, Result, Session};
 
+/// The most view pixels a projected stroke resamples into (an 8K screen with room to spare): each
+/// working copy is this many pixels of floats, so a view past it is refused before allocating.
+pub(crate) const MAX_VIEW_PIXELS: f64 = 40_000_000.0;
+
 /// The view the stroke was drawn in, from `"projection": {"yaw", "pitch", "fov", "width", "height"}`.
 fn projection(p: &Value) -> Result<ViewProjection> {
     let q = p.get("projection").ok_or_else(|| bad("paint.projectedStroke", "missing `projection`"))?;
@@ -24,6 +28,9 @@ fn projection(p: &Value) -> Result<ViewProjection> {
     let (w, h) = (g("width", 0.0), g("height", 0.0));
     if !(w >= 1.0 && h >= 1.0 && w <= 16384.0 && h <= 16384.0) {
         return Err(bad("paint.projectedStroke", "`projection.width` and `height` must be 1..=16384"));
+    }
+    if w * h > MAX_VIEW_PIXELS {
+        return Err(bad("paint.projectedStroke", "the projection view is larger than a projected stroke can work in"));
     }
     Ok(ViewProjection::new(Camera { yaw: g("yaw", 0.0), pitch: g("pitch", 0.0), fov: g("fov", 90.0) }, w, h))
 }
@@ -304,6 +311,9 @@ pub fn paint_projected_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     if pts.is_empty() {
         return Err(bad("paint.projectedStroke", "no points"));
     }
+    if p.get("fill").and_then(Value::as_bool) == Some(true) {
+        return Err(bad("paint.projectedStroke", "`fill` is not supported in the projection view"));
+    }
     let brush = with_blend_mode(resolve_brush(s, p, "paint.projectedStroke")?, p);
     let label = if brush.erase { "Eraser" } else { "Brush Tool" };
     let (bg, bg_inks) = (s.tools.background, s.tools.picked_role_cmyk(1));
@@ -317,8 +327,12 @@ pub fn paint_projected_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
         let mut brush = brush;
         erase_locked(&mut brush, lock, bg, bg_inks);
-        // The view-space area the stroke can reach: its points, padded by the brush.
-        let reach = (f64::from(brush.size) * 0.75 + 4.0).ceil();
+        // The view-space area the stroke can reach: its points, padded by the brush, how far
+        // Scattering can push a dab (its amount times the tip size) and a Dual Brush tip's radius.
+        let size = f64::from(brush.size.max(1.0));
+        let scatter = if brush.scattering.enabled { size * f64::from(brush.scattering.scatter.jitter.max(0.0)) } else { 0.0 };
+        let dual = if brush.dual_brush.enabled { f64::from(brush.dual_brush.size.max(0.0)) * 0.5 } else { 0.0 };
+        let reach = (size * 0.75 + 4.0 + scatter + dual).ceil();
         let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
         for q in &pts {
             (x0, y0, x1, y1) = (x0.min(q.x), y0.min(q.y), x1.max(q.x), y1.max(q.y));
@@ -366,6 +380,31 @@ mod tests {
         assert_eq!(rgba(&s, 180, 180)[3], 0.0, "the opposite side is untouched");
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(rgba(&s, 540, 180)[3], 0.0, "undone");
+    }
+
+    #[test]
+    fn scattered_dabs_land_beyond_the_tip_radius() {
+        // Scattering pushes dabs several tip sizes from the line; the commit must keep them.
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 2880, "height": 1440, "background": "transparent"})).unwrap();
+        let p = json!({
+            "points": [[200, 150], [200, 150]],
+            "size": 10, "hardness": 1.0, "color": "#ff0000", "seed": 7,
+            "brush": {"scattering": {"enabled": true, "bothAxes": true, "count": 16, "scatter": {"jitter": 8.0}}},
+            "projection": {"yaw": 0.0, "pitch": 0.0, "fov": 90.0, "width": 400, "height": 300}
+        });
+        s.execute("paint.projectedStroke", p).unwrap();
+        // The view centre is u = 1440, v = 720; one view pixel is about 2.3 document pixels there.
+        let mut far = 0.0f64;
+        for y in (620..820).step_by(2) {
+            for x in (1340..1540).step_by(2) {
+                if rgba(&s, x, y)[3] > 0.5 {
+                    far = far.max(f64::from((x - 1440).abs().max((y - 720).abs())));
+                }
+            }
+        }
+        // The old pad, 0.75 × size + 4 = 11.5 view pixels, clipped them under 40 document pixels.
+        assert!(far > 60.0, "scattered dabs reached {far} px from the centre");
     }
 
     #[test]

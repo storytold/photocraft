@@ -168,7 +168,57 @@ pub fn rot_from_slice(v: &[f64]) -> Option<Rot> {
             }
         }
     }
+    // Orthonormal rows with a negative determinant mirror the sphere instead of turning it.
+    if dot(q[0], cross(q[1], q[2])) <= 0.0 {
+        return None;
+    }
     Some(q)
+}
+
+/// A rotation from a JSON value: exactly nine finite numbers, row-major, orthonormal with a
+/// positive determinant.
+pub fn rot_from_value(v: &serde_json::Value) -> Option<Rot> {
+    let a = v.as_array()?;
+    let n: Option<Vec<f64>> = a.iter().map(serde_json::Value::as_f64).collect();
+    rot_from_slice(&n?)
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// The latitude range (radians) of the directions through view rectangle `r`. The directions
+/// form a convex patch bounded by four great-circle arcs, so the extremes are at a corner or
+/// where an edge's great circle peaks between its corners (a pole inside is the caller's).
+fn lat_range(p: &ViewProjection, r: [f64; 4]) -> (f64, f64) {
+    let c = [p.view_to_dir(r[0], r[1]), p.view_to_dir(r[2], r[1]), p.view_to_dir(r[2], r[3]), p.view_to_dir(r[0], r[3])];
+    let lat = |d: [f64; 3]| d[1].clamp(-1.0, 1.0).asin();
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    for d in c {
+        lo = lo.min(lat(d));
+        hi = hi.max(lat(d));
+    }
+    for k in 0..4 {
+        let (a, b) = (c[k], c[(k + 1) % 4]);
+        let n = cross(a, b);
+        if dot(n, n) < 1e-24 {
+            continue;
+        }
+        let n = normalize(n);
+        // The great circle's highest point: the up axis less its part along the normal.
+        let t = [-n[1] * n[0], 1.0 - n[1] * n[1], -n[1] * n[2]];
+        if dot(t, t) < 1e-24 {
+            continue;
+        }
+        let t = normalize(t);
+        for s in [t, [-t[0], -t[1], -t[2]]] {
+            if dot(cross(a, s), n) >= 0.0 && dot(cross(s, b), n) >= 0.0 {
+                lo = lo.min(lat(s));
+                hi = hi.max(lat(s));
+            }
+        }
+    }
+    (lo, hi)
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -204,18 +254,19 @@ pub fn view_rect_to_equirect(p: &ViewProjection, r: [f64; 4], iw: u32, ih: u32, 
     let (fw, fh) = (iw as f64, ih as f64);
     let n = 24;
     let mut us = Vec::with_capacity((n + 1) * (n + 1));
-    let (mut vmin, mut vmax) = (f64::MAX, f64::MIN);
     for j in 0..=n {
         for i in 0..=n {
             let x = r[0] + (r[2] - r[0]) * i as f64 / n as f64;
             let y = r[1] + (r[3] - r[1]) * j as f64 / n as f64;
-            let [u, v] = p.view_to_equirect(x, y, fw, fh);
-            us.push(u);
-            vmin = vmin.min(v);
-            vmax = vmax.max(v);
+            us.push(p.view_to_equirect(x, y, fw, fh)[0]);
         }
     }
-    // The grid spacing in equirect pixels bounds what lies between samples.
+    // Rows come from the exact latitude range. Columns: longitude runs one way along a great
+    // circle that misses the poles, so the corners hold the extremes and the samples between
+    // them pick the right side of the seam.
+    let (lo, hi) = lat_range(p, r);
+    let (mut vmin, mut vmax) = ((0.5 - hi / PI) * fh, (0.5 - lo / PI) * fh);
+    // The grid spacing in equirect pixels, for slack.
     let step = {
         let a = p.view_to_equirect(r[0], r[1], fw, fh);
         let b = p.view_to_equirect(r[0] + (r[2] - r[0]) / n as f64, r[1] + (r[3] - r[1]) / n as f64, fw, fh);
@@ -383,8 +434,38 @@ mod tests {
                 let x = r[0] + (r[2] - r[0]) * i as f64 / 40.0;
                 let y = r[1] + (r[3] - r[1]) * j as f64 / 40.0;
                 let [u, v] = p.view_to_equirect(x, y, iw as f64, ih as f64);
-                assert!(rects.iter().any(|q| u >= q[0] as f64 && u <= q[2] as f64 && v >= q[1] as f64 && v <= q[3] as f64), "({u},{v}) not in {rects:?}");
+                // The pixel the paint loop visits: rects are half-open, the south pole is the last row.
+                let (pu, pv) = (u.floor() as i64, (v.floor() as i64).min(i64::from(ih) - 1));
+                assert!(rects.iter().any(|q| pu >= q[0] && pu < q[2] && pv >= q[1] && pv < q[3]), "({u},{v}) not in {rects:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_wide_rect_near_the_pole_keeps_every_row_it_touches() {
+        // The pole sits just above a very wide view, where the edge between two corners rises
+        // well past either of them.
+        let (iw, ih) = (8000u32, 4000u32);
+        let p = ViewProjection::new(Camera { yaw: 0.0, pitch: 44.9, fov: 90.0 }, 16384.0, 100.0);
+        let r = [0.0, 0.0, 16000.0, 100.0];
+        let rects = view_rect_to_equirect(&p, r, iw, ih, 0.0);
+        let held = |u: f64, v: f64| rects.iter().any(|q| (u as i64) >= q[0] && (u as i64) < q[2] && (v as i64) >= q[1] && (v as i64) < q[3]);
+        for y in 0..400 {
+            for x in (0..iw).step_by(4) {
+                let (u, v) = (x as f64 + 0.5, y as f64 + 0.5);
+                if p.equirect_to_view(u, v, iw as f64, ih as f64).is_some_and(|[a, b]| a >= r[0] && a <= r[2] && b >= r[1] && b <= r[3]) {
+                    assert!(held(u, v), "({u},{v}) not in {rects:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_mirror_is_not_a_rotation() {
+        assert!(rot_from_slice(&IDENTITY.concat()).is_some());
+        assert!(rot_from_slice(&[-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]).is_none());
+        assert!(rot_from_value(&serde_json::json!([1, 0, 0, 0, 1, 0, 0, 0, 1])).is_some());
+        assert!(rot_from_value(&serde_json::json!([1, 0, 0, 0, 1, 0, 0, 0, 1, null])).is_none());
+        assert!(rot_from_value(&serde_json::json!([1, 0, 0, 0, 1, 0, 0, null, 1])).is_none());
     }
 }
