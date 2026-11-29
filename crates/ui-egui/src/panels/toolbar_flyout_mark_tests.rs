@@ -35,6 +35,15 @@ fn open_shape_flyout(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     h.run_steps(4);
 }
 
+/// Inspect leaf paint shapes whether built directly or retained as a chunk.
+fn leaf_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| leaf_shapes(shape, out)),
+        egui::Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| leaf_shapes(&clipped.shape, out)),
+        shape => out.push(shape),
+    }
+}
+
 #[test]
 fn the_shape_flyout_checks_the_shown_tool_and_marks_no_other() {
     let mut h = harness();
@@ -49,8 +58,10 @@ fn the_shape_flyout_checks_the_shown_tool_and_marks_no_other() {
     // What each row paints in its mark column, the room before its tool icon (the row's image): the shown tool's
     // check (a stroked path), nothing at all for the others. The accessible state alone would not catch a row that
     // paints a mark it does not report.
-    let output = h.output();
-    let shapes = painted(&output.shapes);
+    let mut shapes = Vec::new();
+    for clipped in &h.output().shapes {
+        leaf_shapes(&clipped.shape, &mut shapes);
+    }
     for (name, _, row) in &rows {
         let inside: Vec<&egui::Shape> = shapes.iter().copied().filter(|shape| row.contains(shape.visual_bounding_rect().center())).collect();
         let icon = inside.iter().find(|shape| matches!(shape, egui::Shape::Mesh(_))).map(|shape| shape.visual_bounding_rect());
@@ -73,18 +84,4 @@ fn the_shape_flyout_checks_the_shown_tool_and_marks_no_other() {
         })
         .count();
     assert_eq!(rings, 0, "no row of the flyout draws an empty ring");
-}
-
-/// The shapes a frame painted, with shape lists and retained paint chunks opened.
-fn painted(shapes: &[egui::epaint::ClippedShape]) -> Vec<&egui::Shape> {
-    fn open<'a>(shape: &'a egui::Shape, into: &mut Vec<&'a egui::Shape>) {
-        match shape {
-            egui::Shape::Vec(list) => list.iter().for_each(|shape| open(shape, into)),
-            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|clipped| open(&clipped.shape, into)),
-            shape => into.push(shape),
-        }
-    }
-    let mut out = Vec::new();
-    shapes.iter().for_each(|clipped| open(&clipped.shape, &mut out));
-    out
 }

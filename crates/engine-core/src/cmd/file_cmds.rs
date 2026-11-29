@@ -490,6 +490,10 @@ mod layers_to_files_single_layer_tests;
 mod layers_to_files_png_names_tests;
 
 #[cfg(test)]
+#[path = "file_cmds/layers_to_files_adjustment_tests.rs"]
+mod layers_to_files_adjustment_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/place_job_tests.rs"]
 mod place_job_tests;
 
