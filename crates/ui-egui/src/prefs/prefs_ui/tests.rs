@@ -1837,8 +1837,8 @@ fn the_interface_page_lists_appearance_presentation_then_options_on_one_label_co
 }
 
 /// The rows of Preferences › Performance that draw their own label or heading show it once: the window adds no second
-/// "Rendering mode" beside the select's own, and no "Memory usage (MB)" beside the Memory Usage heading. Memory Usage
-/// Percent's check box shows no text, so the window's label is its only one.
+/// "Rendering mode" beside the select's own, no "Memory usage (MB)" beside the Memory Usage heading, and no "Memory Usage
+/// Percent" beside the check box's own.
 #[test]
 fn self_labelled_performance_rows_show_their_label_once() {
     let (_, files) = app_with_store();
