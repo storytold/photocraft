@@ -251,18 +251,20 @@ fn with_tiled_documents_the_bar_sits_on_the_active_tile() {
     }
     // The documents are the same size at the same zoom: the bars are one tile width apart.
     assert!(centres[1] - centres[0] > 200.0, "the bar follows the active tile: {centres:?}");
-    // A click into the first tile activates its document while the frame is drawn: the second
-    // tile, drawn after it as the active one, must not put the new document's bar on itself.
+    // A click into the first tile activates its document. `SplitViews` reports the activation after
+    // it has drawn every pane, so the pass of the press still shows the second document's own bar on
+    // its own tile; from the next pass the bar is under the first document's frame, never the first
+    // document's frame mapped onto the second tile.
     let y = bar(&h).expect("bar").top() - 120.0;
     let at = pos2(centres[0], y);
     h.event(egui::Event::PointerMoved(at));
     h.run_steps(2);
     button(&mut h, at, true);
     assert_eq!(h.state().session.active_index(), Some(0), "the click activates the first tile");
-    if let Some(b) = bar(&h) {
-        assert!((b.center().x - centres[0]).abs() < 100.0, "the bar is on the first tile, not {} (the second)", b.center().x);
-    }
     button(&mut h, at, false);
+    h.run_steps(2);
+    let b = bar(&h).expect("the first document's bar");
+    assert!((b.center().x - centres[0]).abs() < 100.0, "the bar is on the first tile, not {} (the second)", b.center().x);
 }
 
 #[test]
