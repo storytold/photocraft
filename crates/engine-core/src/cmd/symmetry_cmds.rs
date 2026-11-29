@@ -2,6 +2,7 @@
 //! Path samples reflect across their nearest segment, including curved paths.
 
 use photocraft_doc::{LayerContent, vector::Path};
+use photocraft_ops::History;
 use photocraft_paint::{
     StrokePoint,
     symmetry::{MAX_COORDINATE, PresetSymmetry, SymmetryMode},
@@ -240,6 +241,16 @@ pub(crate) fn path_deleted(s: &mut Session, before: Option<(u64, PaintingSymmetr
     let Some((from, symmetry)) = before else { return };
     st.symmetry = None;
     let Some(to) = st.history.row_id(st.history.past_len()) else { return };
+    // A delete coalesced into the step it follows shares that step's row, so its capture named the
+    // row its own undo lands on: the state below it is where the entry has to start.
+    let from = if from == to {
+        match st.history.past_len().checked_sub(1).and_then(|below| st.history.row_id(below)) {
+            Some(below) => below,
+            None => return,
+        }
+    } else {
+        from
+    };
     let history = &st.history;
     st.undo_symmetry.retain(|(kept_from, kept_to, _)| *kept_to != to && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
     st.undo_symmetry.push((from, to, symmetry));
@@ -275,21 +286,22 @@ fn path_missing(st: &DocState, name: &str) -> bool {
 }
 
 /// Action playback records its steps and then replaces them with one "Action:" row, so an entry
-/// whose `to` row was dropped now ends at the group's row, and one whose `from` row was dropped
-/// starts from the state the group's undo lands on (#17580). `recorded` is false for a document
-/// the action left unchanged: there its dropped entries describe steps that were undone inside
-/// the action, and remapping them would turn off the symmetry the inner undo brought back.
-pub(crate) fn history_consolidated(st: &mut DocState, recorded: bool, boundary: Option<u64>) {
+/// whose `to` was one of those steps now ends at the group's row, and one whose `from` was starts
+/// from the state the group's undo lands on (#17580). `prior` is the history the action started
+/// from: its rows come back with the group's, so an entry naming them needs no remap even when
+/// the budget evicted them while the action played. `recorded` is false for a document the action
+/// left unchanged: there its dropped entries describe steps that were undone inside the action,
+/// and remapping them would turn off the symmetry the inner undo brought back.
+pub(crate) fn history_consolidated(st: &mut DocState, recorded: bool, boundary: Option<u64>, prior: &History) {
     let current = st.history.row_id(st.history.past_len());
-    let history = &st.history;
     st.undo_symmetry.retain_mut(|(from, to, _)| {
-        if history.row_of(*to).is_none() {
+        if prior.row_of(*to).is_none() {
             match current {
                 Some(id) if recorded => *to = id,
                 _ => return false,
             }
         }
-        if history.row_of(*from).is_some() {
+        if prior.row_of(*from).is_some() {
             return true;
         }
         match boundary {
@@ -302,9 +314,20 @@ pub(crate) fn history_consolidated(st: &mut DocState, recorded: bool, boundary: 
     });
 }
 
-/// A recorded edit dropped the rows in front of it (or history trimmed old ones): an entry that
-/// names a dropped row describes a step that can no longer be undone to, and it must go before
-/// [`history_consolidated`] could remap it onto a later group's row.
+/// The rows a new recorded step discards: the redo states in front of the current one.
+pub(crate) fn discarded_rows(st: &DocState) -> Vec<u64> {
+    st.history.row_ids().skip(st.history.past_len() + 1).collect()
+}
+
+/// A recorded edit discards the redo states in front of it: an entry naming one describes a step
+/// that can no longer be undone to, and it must go before [`history_consolidated`] could remap it
+/// onto a later group's row.
+pub(crate) fn drop_entries_naming(st: &mut DocState, rows: &[u64]) {
+    st.undo_symmetry.retain(|(from, to, _)| !rows.contains(from) && !rows.contains(to));
+}
+
+/// The history holds no rows of an entry any more: its step cannot be undone to again. A played
+/// action keeps such entries until it consolidates, which remaps the rows of its own steps.
 pub(crate) fn keep_live_entries(st: &mut DocState) {
     let history = &st.history;
     st.undo_symmetry.retain(|(from, to, _)| history.row_of(*from).is_some() && history.row_of(*to).is_some());

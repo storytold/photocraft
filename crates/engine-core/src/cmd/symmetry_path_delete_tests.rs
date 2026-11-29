@@ -273,3 +273,51 @@ fn redoing_a_played_action_with_a_discarded_temporary_path_keeps_the_symmetry() 
     assert!(has_path(&s, "Path 1"));
     assert_eq!(symmetry(&s), original, "the temporary path's absence must not clear the live symmetry");
 }
+
+/// A delete coalesced into the edit it follows shares that step's row (#17580): the undo of that
+/// one row lands on the state before both, so it brings the path and the symmetry back.
+#[test]
+fn undoing_a_coalesced_edit_that_deleted_the_symmetry_path_brings_it_back() {
+    let mut s = session();
+    add_path(&mut s, "Path 1");
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    let original = symmetry(&s);
+
+    // One gesture: reshape the path, then delete it, both in the same history step.
+    s.execute("path.set", json!({"name": "Path 1", "coalesce": "gesture", "path": {"subpaths": [{"knots": [[100, 50], [160, 50], [200, 120]]}]}})).unwrap();
+    s.execute("path.delete", json!({"name": "Path 1", "coalesce": "gesture"})).unwrap();
+    assert!(symmetry(&s).is_null(), "the deleted path is gone, so symmetry is off");
+
+    assert!(s.undo());
+    assert!(has_path(&s, "Path 1"), "the one step undoes both edits");
+    assert_eq!(symmetry(&s), original, "so the symmetry comes back with the path");
+}
+
+/// An action longer than a small history budget (#17580): the rows the budget evicts while it
+/// plays still say which step the group's undo lands on, so the symmetry comes back with the path.
+#[test]
+fn undoing_a_played_action_wider_than_the_history_budget_brings_the_symmetry_back() {
+    let mut s = session();
+    add_path(&mut s, "Path 1");
+    s.execute("actions.record", json!({"name": "Cut Then Pad"})).unwrap();
+    s.execute("path.delete", json!({"name": "Path 1"})).unwrap();
+    for i in 0..6 {
+        add_path(&mut s, &format!("Pad {i}"));
+    }
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    add_path(&mut s, "Path 1");
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    let original = symmetry(&s);
+
+    // The action records more steps than this budget holds, so the rows of its first step go.
+    s.active_mut().unwrap().history.max_states = 3;
+    let played = s.execute("actions.play", json!({"action": "Cut Then Pad"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(!has_path(&s, "Path 1"));
+
+    assert!(s.undo());
+    assert!(has_path(&s, "Path 1"), "undo restores the path");
+    assert_eq!(symmetry(&s), original, "so the symmetry comes back with it");
+}
