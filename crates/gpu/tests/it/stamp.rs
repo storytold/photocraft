@@ -550,3 +550,27 @@ fn a_failed_mask_cell_allocation_is_refused_and_leaves_no_cell() {
     assert!(try_stamp(&mut g, layer, &dab).is_ok());
     assert_eq!(g.comp.external_mask_cells(layer).len(), 1);
 }
+
+#[test]
+fn reset_cache_keeps_a_strokes_external_mask() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    stamp(&mut g, layer, &every_cell());
+    let before = mask_of(&g, layer);
+    assert!(before.iter().any(|v| *v > 0.5));
+    g.comp.reset_cache();
+    assert_eq!(mask_of(&g, layer), before);
+}
+
+/// A document closed before its stroke stamped anything has no page to be found by.
+#[test]
+fn closing_a_document_drops_its_external_masks() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    g.comp.retain_docs(|d| d != doc.id);
+    assert!(!g.comp.has_external_mask(layer));
+}

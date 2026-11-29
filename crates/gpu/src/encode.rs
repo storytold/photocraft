@@ -93,9 +93,7 @@ impl Compositor {
         // texture uploads or effect maps, so none of those cached pixels can be trusted.
         self.prefix.clear();
         // An external mask's pixels come from stamping, not from uploads this encoder may lose.
-        let external = std::mem::take(&mut self.external);
-        self.residents.retain(|k, _| k.1 == Role::Mask && external.contains_key(&k.0));
-        self.external = external;
+        self.drop_uploaded_residents();
         self.fx.clear();
         self.patterns.clear();
         self.temps.clear();

@@ -274,6 +274,13 @@ impl Compositor {
         self.prefix.clear();
     }
 
+    /// Drop every resident page that uploads can bring back. An external mask's pixels come from
+    /// stamping alone, so its cells stay.
+    pub(crate) fn drop_uploaded_residents(&mut self) {
+        let external = &self.external;
+        self.residents.retain(|k, _| k.1 == Role::Mask && external.contains_key(&k.0));
+    }
+
     fn drop_external_cells(&mut self, layer: LayerId) {
         self.residents.retain(|k, _| !(k.0 == layer && k.1 == Role::Mask));
     }
