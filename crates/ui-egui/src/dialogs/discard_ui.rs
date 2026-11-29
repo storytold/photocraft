@@ -76,6 +76,10 @@ fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, V
 
 /// Park `id` behind a prompt if it would discard unsaved work. Returns whether it did.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
+    // A released stroke still being committed lands first: until then its document can look saved.
+    if reach(id).is_some() {
+        crate::canvas::settle_pending_stroke(app, true);
+    }
     let (target, docs) = discarded(app, id, params);
     if docs.is_empty() {
         return false;

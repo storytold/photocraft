@@ -4,9 +4,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use photocraft_color::{Color, ColorMode, SampleType};
+use photocraft_doc::Document;
+use photocraft_geom::Size;
 use serde_json::json;
 
-use super::strokes::{feed_live_stroke_waiting, live_stroke_busy, stroke_command};
+use super::strokes::{events_reach_document, feed_live_stroke_waiting, live_stroke_busy, stroke_command};
 use super::{PhotocraftApp, Tool, ToolEvent, settle_pending_stroke, testing, tool_event};
 
 const M: egui::Modifiers = egui::Modifiers::NONE;
@@ -283,4 +286,67 @@ fn a_panic_while_the_commit_is_made_falls_back_to_rendering_the_stroke() {
     assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "one edit");
     assert!(app.committed_stroke.is_none(), "rendered again, not taken from the lost thread");
     assert_commit_replays(&mut app, "paint.stroke", "panicked commit");
+}
+
+/// Another document becoming active while the commit is pending, as a background open finishing
+/// does, doesn't take the stroke: it lands on the document it was drawn on.
+#[test]
+fn a_pending_stroke_lands_on_its_own_document_when_another_becomes_active() {
+    let mut app = app_for(Tool::Brush);
+    let home = app.session.active().unwrap().doc.id;
+    let steps = app.session.active().unwrap().history.past_len();
+    let release = release_with_commit_pending(&mut app);
+    let opened = Document::with_background("opened", Size::new(160, 60), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let index = app.session.add_document(opened, None);
+    let untouched = app.session.active().unwrap().doc.clone();
+    release();
+    wait_until("the stroke lands", || {
+        settle_pending_stroke(&mut app, false);
+        app.pending_stroke.is_none()
+    });
+    assert_eq!(app.session.active_index(), Some(index), "the opened document stays in front");
+    assert!(Arc::ptr_eq(&untouched, &app.session.active().unwrap().doc), "the opened document is untouched");
+    let st = app.session.tracked(home).unwrap();
+    assert_eq!(st.history.past_len(), steps + 1, "one edit on the stroke's document");
+    assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(60, 30)[3] > 0.5, "the stroke is painted there");
+    assert!(app.committed_stroke.as_ref().is_some_and(|c| c.doc == home), "the commit took the live stroke's pixels");
+}
+
+/// Closing the window while the commit is pending lands the stroke first, so the unsaved-changes
+/// check sees it.
+#[test]
+fn a_window_close_lands_a_pending_stroke_and_asks_to_save_it() {
+    let mut app = app_for(Tool::Brush);
+    let st = app.session.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    let release = release_with_commit_pending(&mut app);
+    let slow = release_soon(release);
+    let mut info = egui::ViewportInfo::default();
+    info.events.push(egui::ViewportEvent::Close);
+    let mut input = egui::RawInput::default();
+    input.viewports.insert(egui::ViewportId::ROOT, info);
+    let mut out = crate::app::framework::close_path_frame(&mut app, input);
+    out.textures_delta.clear();
+    slow.join().unwrap();
+    let commands = out.viewport_output.remove(&egui::ViewportId::ROOT).map(|o| o.commands).unwrap_or_default();
+    assert!(commands.iter().any(|c| matches!(c, egui::ViewportCommand::CancelClose)), "the close is held: {commands:?}");
+    assert!(app.discard.is_some(), "the unsaved-changes prompt is open");
+    assert!(app.pending_stroke.is_none());
+    assert!(layer_alpha(&app, 60, 30) > 0.5, "the stroke is painted");
+}
+
+/// A pen or finger lifting arrives as a button release, a touch end and the pointer leaving; none of
+/// them reads or changes the document, so the release frame doesn't wait for the commit.
+#[test]
+fn a_pen_or_mouse_release_alone_does_not_reach_the_document() {
+    let pos = egui::pos2(1.0, 1.0);
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: M };
+    let touch = |phase| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos, force: None };
+    let lift = [button(false), touch(egui::TouchPhase::End), egui::Event::PointerGone];
+    assert!(!events_reach_document(&[button(false)]));
+    assert!(!events_reach_document(&lift));
+    let mut with_key = lift.to_vec();
+    with_key.push(egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: M });
+    assert!(events_reach_document(&with_key));
+    assert!(events_reach_document(&[button(true), touch(egui::TouchPhase::Start)]));
 }
