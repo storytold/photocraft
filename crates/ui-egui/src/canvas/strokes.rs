@@ -518,18 +518,43 @@ fn resolve_pending(app: &mut PhotocraftApp, pending: PendingStroke, outcome: Wai
         Wait::Pending => app.pending_stroke = Some(pending),
         // The thread stopped without a result: the commit renders the stroke itself.
         Wait::Lost => {
-            let _ = app.run(pending.cmd, pending.params);
+            let _ = run_on_stroke_document(app, pending.doc, pending.cmd, pending.params);
             app.session.clear_live_stroke();
         }
     }
 }
 
+/// Runs a pending stroke's command on the document it was drawn on, `doc`, even when another became
+/// active while its commit was made: that document is active for the command, then the one in front
+/// is again. `None` once `doc` is closed.
+fn run_on_stroke_document(
+    app: &mut PhotocraftApp,
+    doc: photocraft_doc::DocId,
+    cmd: &str,
+    params: serde_json::Value,
+) -> Option<Result<serde_json::Value, String>> {
+    let home = app.session.documents().iter().position(|st| st.doc.id == doc)?;
+    let front = app.session.active().map(|st| st.doc.id).filter(|front| *front != doc);
+    if app.session.active_index() != Some(home) {
+        app.session.set_active(home);
+    }
+    let result = app.run(cmd, params);
+    // By id: the command's bookkeeping may move tabs.
+    if let Some(i) = front.and_then(|front| app.session.documents().iter().position(|st| st.doc.id == front)) {
+        app.session.set_active(i);
+    }
+    Some(result)
+}
+
 /// Does `event` come from something that can read or change the document (a key, a click, text, a
-/// drop), as pointer motion, scrolling, zooming and focus changes do not?
+/// drop), as pointer motion, scrolling, zooming and focus changes do not? A touch or pen contact
+/// also arrives as emulated pointer events, which are judged instead (a pen-down still counts through
+/// `PointerButton` with `pressed: true`).
 pub(crate) fn event_reaches_document(event: &egui::Event) -> bool {
     !matches!(
         event,
         egui::Event::PointerMoved(_)
+            | egui::Event::Touch { .. }
             | egui::Event::MouseMoved(_)
             | egui::Event::MouseWheel { .. }
             | egui::Event::Zoom(_)
@@ -538,11 +563,16 @@ pub(crate) fn event_reaches_document(event: &egui::Event) -> bool {
     )
 }
 
-/// Does this frame's input hold an event that [`event_reaches_document`]? A button release doesn't
-/// count: the press before it already landed the stroke, and a pass of the release's own frame
-/// (egui can run a frame twice) still holds the release that made the stroke pending.
+/// Does this frame's input [`events_reach_document`]?
 pub(crate) fn frame_input_reaches_document(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.events.iter().any(|e| event_reaches_document(e) && !matches!(e, egui::Event::PointerButton { pressed: false, .. })))
+    ctx.input(|i| events_reach_document(&i.events))
+}
+
+/// Do `events` hold one that [`event_reaches_document`]? A button release doesn't count: the press
+/// before it already landed the stroke, and a pass of the release's own frame (egui can run a frame
+/// twice) still holds the release that made the stroke pending.
+pub(super) fn events_reach_document(events: &[egui::Event]) -> bool {
+    events.iter().any(|e| event_reaches_document(e) && !matches!(e, egui::Event::PointerButton { pressed: false, .. }))
 }
 
 /// How long a release waits for the stroke's commit before the canvas goes on without it. Tests
@@ -1012,8 +1042,7 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) {
     let finishing = paint.finish_with(rest, Settled::of, wake);
     let mut pending = PendingStroke { finishing, shown, doc, revision, key, damage, cmd, params: p, gpu };
     // A click or key in the release's frame acts on the document next: land the stroke first.
-    let release = |e: &egui::Event| matches!(e, egui::Event::PointerButton { pressed: false, .. });
-    let after = app.ctx().input(|i| i.events.iter().any(|e| event_reaches_document(e) && !release(e)));
+    let after = frame_input_reaches_document(app.ctx());
     let outcome = pending.wait(if after { std::time::Duration::MAX } else { app.stroke_commit_wait });
     resolve_pending(app, pending, outcome);
 }
@@ -1026,7 +1055,9 @@ fn land_pending_stroke(app: &mut PhotocraftApp, pending: PendingStroke, settled:
     let PendingStroke { doc, key, mut damage, cmd, params, .. } = pending;
     // The live stroke can't show these points: the commit renders the stroke itself.
     let Some(steps) = settled.damage else {
-        let _ = app.run(cmd, params);
+        if run_on_stroke_document(app, doc, cmd, params).is_none() {
+            app.session.clear_live_stroke();
+        }
         return;
     };
     damage.extend(steps);
@@ -1041,10 +1072,10 @@ fn land_pending_stroke(app: &mut PhotocraftApp, pending: PendingStroke, settled:
         }
     }
     let started = crate::gpu_canvas::now_ms();
-    let result = app.run(cmd, params);
+    let result = run_on_stroke_document(app, doc, cmd, params);
     app.perf.stage.stroke_ms += crate::gpu_canvas::now_ms() - started;
     app.session.clear_live_stroke();
-    let Ok(r) = result else { return };
+    let Some(Ok(r)) = result else { return };
     let after = app.session.documents().iter().find(|st| st.doc.id == doc).map(|st| (st.revision, st.doc.clone()));
     if r.get("fromLive").and_then(serde_json::Value::as_bool) == Some(true)
         && let Some((revision, after)) = after

@@ -12,9 +12,10 @@
 //!   `paint.stroke`, then renders what the canvas redraws at release (the relayout damage and the
 //!   overlay's bounds). The next frame can start only after all of it.
 //! - `async`: the release frame hands the stroke to a thread for `into_commit` and waits at most
-//!   `STROKE_COMMIT_WAIT` for it, as `commit_brush_stroke` does; until the commit is ready the
-//!   canvas shows the live document, which is already on the GPU, so those frames render nothing.
-//!   The frame that finds the commit ready runs `paint.stroke` and renders the release damage.
+//!   `STROKE_COMMIT_WAIT` for it, as `commit_brush_stroke` does; a commit ready by then lands in
+//!   that frame. Otherwise the canvas shows the live document, which is already on the GPU, and the
+//!   landing frame, which starts on the worker's repaint request (not on a 60 Hz boundary), runs
+//!   `paint.stroke` and renders the release damage.
 //!
 //! - `cpu-live` and `gpu-live` run the whole stroke as the canvas does (#17133 phase 2): the points
 //!   go to a paint thread frame by frame, the UI thread waits at most `STROKE_COMMIT_WAIT` for the
@@ -46,8 +47,6 @@ const W: i32 = 4928;
 const H: i32 = 3280;
 /// The canvas's wait for the commit in the release frame (`PhotocraftApp::stroke_commit_wait`).
 const STROKE_COMMIT_WAIT: Duration = Duration::from_millis(6);
-/// How often the UI thread draws a frame while the commit is pending (a 60 Hz display).
-const FRAME: Duration = Duration::from_micros(16_667);
 
 /// Pushes a coverage tile stays untouched before the `gpu-live` stroke reads it back (the canvas's `CALM_PUSHES`).
 const CALM_PUSHES: u64 = 4;
@@ -753,15 +752,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::thread::spawn(move || {
             let _ = tx.send(live.into_commit());
         });
-        let mut ready = rx.recv_timeout(STROKE_COMMIT_WAIT).ok();
-        let release = ms(pen_up);
-        // Frames that show the live document: nothing changed on the GPU, so they draw nothing new.
-        while ready.is_none() {
-            ready = rx.recv_timeout(FRAME).ok();
+        if let Ok(commit) = rx.recv_timeout(STROKE_COMMIT_WAIT) {
+            // Ready in time: the release frame lands it.
+            let (t, mb) = land(&mut s, commit?, params, overlay, (&mut comp, &device, &queue, &mut display))?;
+            (ms(pen_up), t, mb)
+        } else {
+            // The release frame ends here, showing the live document: nothing new to draw.
+            let release = ms(pen_up);
+            let commit = rx.recv()??;
+            let (t, mb) = land(&mut s, commit, params, overlay, (&mut comp, &device, &queue, &mut display))?;
+            (release, t, mb)
         }
-        let commit = ready.ok_or("no commit")??;
-        let (t, mb) = land(&mut s, commit, params, overlay, (&mut comp, &device, &queue, &mut display))?;
-        (release, t, mb)
     };
     let committed = ms(pen_up);
     println!(
