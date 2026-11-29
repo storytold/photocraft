@@ -69,7 +69,8 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool) -> Vec<LayerId>
         };
         // As the compositor sees it: density applied, all ones when the mask is disabled.
         let mask = l.mask.as_ref().map_or(1.0, |m| m.value(x, y));
-        if alpha * mask > 0.0 {
+        let layer_opacity = (l.opacity * l.fill_opacity).clamp(0.0, 1.0);
+        if alpha * mask * layer_opacity > 0.0 {
             out.push(l.id);
         }
     }
@@ -549,5 +550,30 @@ mod tests {
         let list = s.execute("layer.pickAt", json!({"x": 5, "y": 5, "list": true})).unwrap();
         let ids: Vec<_> = list["layers"].as_array().unwrap().iter().map(|l| l["layer"].clone()).collect();
         assert_eq!(ids, vec![json!(red.0), json!(bg.0)]);
+    }
+
+    /// A fully transparent layer contributes no visible pixels, so Auto-Select clicks through it
+    /// the way the compositor does.
+    #[test]
+    fn zero_opacity_layers_are_clicked_through() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        let bg = s.active().unwrap().doc.layers[0].id;
+        s.execute("layer.new.layer", json!({"name": "Red"})).unwrap();
+        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        let red = s.active().unwrap().active_layer.unwrap();
+        let pick = |s: &mut Session| s.execute("layer.pickAt", json!({"x": 5, "y": 5, "select": false})).unwrap()["layer"].clone();
+        let list = |s: &mut Session| s.execute("layer.pickAt", json!({"x": 5, "y": 5, "list": true, "select": false})).unwrap()["layers"].clone();
+
+        s.execute("layer.setProps", json!({"layer": red.0, "opacity": 0.0})).unwrap();
+        assert_eq!(pick(&mut s), bg.0, "layer opacity 0 is invisible");
+        assert_eq!(list(&mut s), json!([{"layer": bg.0, "name": "Background"}]));
+
+        s.execute("layer.setProps", json!({"layer": red.0, "opacity": 1.0})).unwrap();
+        s.execute("layer.layerStyle.blendingOptions", json!({"layer": red.0, "fillOpacity": 0})).unwrap();
+        assert_eq!(pick(&mut s), bg.0, "fill opacity 0 is invisible");
+
+        s.execute("layer.layerStyle.blendingOptions", json!({"layer": red.0, "fillOpacity": 20})).unwrap();
+        assert_eq!(pick(&mut s), red.0, "partially visible is still pickable");
     }
 }
