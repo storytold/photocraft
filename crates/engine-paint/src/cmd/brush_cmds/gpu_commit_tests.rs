@@ -79,6 +79,36 @@ fn a_commit_with_coverage_still_to_read_back_is_refused() {
     assert!(gpu.into_commit().is_err(), "a tile was never fed");
 }
 
+/// A single point's dab is made when the stroke ends: before that no tile is unfed, and
+/// committing would lose the dab.
+#[test]
+fn a_gpu_stroke_cannot_commit_before_its_last_dabs() {
+    let s = scene(8, &|_| ());
+    let mut p = brush(json!({}));
+    p["points"] = json!([PTS[0]]);
+    let (early, _) = LiveStroke::begin_gpu(&s, "paint.stroke", &p).unwrap();
+    assert!(early.into_commit().is_err(), "the last dabs were not made");
+    let (mut gpu, _) = LiveStroke::begin_gpu(&s, "paint.stroke", &p).unwrap();
+    gpu.finish_dabs();
+    let (keys, e) = gpu.unfed_keys();
+    for k in keys {
+        gpu.feed_coverage(k, &vec![0.0; 64 * 64], e);
+    }
+    assert!(gpu.into_commit().is_ok());
+}
+
+#[test]
+fn push_is_refused_on_a_gpu_stroke() {
+    let s = scene(8, &|_| ());
+    let mut p = brush(json!({}));
+    p["points"] = json!([PTS[0]]);
+    let (mut gpu, _) = LiveStroke::begin_gpu(&s, "paint.stroke", &p).unwrap();
+    let (points_before, touched_before) = (gpu.points.len(), gpu.touched_keys());
+    assert!(gpu.push(&points(&PTS[1..])).is_err());
+    assert_eq!(gpu.points.len(), points_before);
+    assert_eq!(gpu.touched_keys(), touched_before);
+}
+
 #[test]
 fn a_gpu_stroke_draws_no_coverage_itself() {
     let mut p = brush(json!({}));
