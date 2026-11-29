@@ -119,6 +119,8 @@ mod font_commit_tests;
 mod font_picker_tests;
 #[cfg(test)]
 mod panels_toggle_tests;
+#[cfg(test)]
+mod paragraph_mixed_alignment_tests;
 
 #[cfg(test)]
 mod tests;
