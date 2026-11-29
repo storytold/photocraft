@@ -96,7 +96,14 @@ impl SphereView {
         let wrap = |t: f64| t.sin().atan2(t.cos());
         let cost = |t: f64| (t.clamp(-lim, lim) - t).abs() * 10.0 + (t.clamp(-lim, lim) - now).abs();
         let (a, b) = (wrap(want.asin() - base), wrap(std::f64::consts::PI - want.asin() - base));
-        let pitch = if cost(a) <= cost(b) { a } else { b }.clamp(-lim, lim);
+        let fits = |t: f64| t.abs() <= lim;
+        let pitch = match (fits(a), fits(b)) {
+            (true, false) => a,
+            (false, true) => b,
+            _ if cost(a) <= cost(b) => a,
+            _ => b,
+        }
+        .clamp(-lim, lim);
         let a = cz * pitch.cos() - cy * pitch.sin();
         let yaw = dir[0].atan2(dir[2]) - cx.atan2(a);
         self.yaw = wrap_deg(yaw.to_degrees()) as f32;
@@ -152,7 +159,12 @@ pub(crate) fn command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, Strin
     let num = |k: &str| -> Result<Option<f32>, String> {
         match p.get(k) {
             None | Some(Value::Null) => Ok(None),
-            Some(v) => v.as_f64().filter(|v| v.is_finite()).map(|v| Some(v as f32)).ok_or_else(|| format!("{k} must be a number")),
+            Some(v) => {
+                let v = v.as_f64().ok_or_else(|| format!("{k} must be a number"))?;
+                // A finite number past f32's range would turn infinite and be put back to a default.
+                let f = v as f32;
+                if f.is_finite() { Ok(Some(f)) } else { Err(format!("{k} is out of range")) }
+            }
         }
     };
     let (yaw, pitch, fov) = (num("yaw")?, num("pitch")?, num("fov")?);
@@ -196,6 +208,8 @@ pub(crate) fn command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, Strin
 /// points so far (view device pixels and pressure) and the engine's live preview of them.
 pub(crate) struct Stroke360 {
     doc: DocId,
+    /// The canvas the stroke was started on: only its pass extends, commits or drops it.
+    owner: egui::Id,
     params: Value,
     points: Vec<[f64; 3]>,
     preview: ProjectedPreview,
@@ -336,7 +350,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let (iw, ih) = (f64::from(doc.size.width), f64::from(doc.size.height));
     let (w_px, h_px) = (f64::from(rect.width() * ppp), f64::from(rect.height() * ppp));
     let mut look = view.projection.unwrap_or_default();
-    take_view_commands(&mut view, &mut look, iw, h_px);
+    // A stroke being drawn on this canvas holds the camera: its points are in the view it started in.
+    let owner = host.canvas_id();
+    let stroking = app.view360_stroke.as_ref().is_some_and(|s| s.owner == owner);
+    if !stroking {
+        take_view_commands(&mut view, &mut look, iw, h_px);
+    }
+    // The size this view draws at, for the Navigator's outline.
+    ctx.data_mut(|d| d.insert_temp(pane_id(doc.id), [w_px, h_px]));
 
     let response = ui.interact(rect, host.canvas_id().with("360"), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
@@ -354,16 +375,17 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let space = ctx.input(|i| i.key_down(egui::Key::Space));
     let gesture = gesture(tool, space);
     // Escape drops a stroke being drawn.
-    if app.view360_stroke.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+    if stroking && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         app.view360_stroke = None;
     }
-    // A stroke whose release this view never saw (the window lost the pointer) ends without painting.
-    if !ctx.input(|i| i.pointer.any_down()) && !response.drag_stopped() {
+    // A stroke whose release its own view never saw (the window lost the pointer) ends without painting. Another
+    // window's pass has its own pointer, so it leaves the stroke alone.
+    if stroking && !ctx.input(|i| i.pointer.any_down()) && !response.drag_stopped() {
         app.view360_stroke = None;
     }
     let to_view = |p: Pos2| -> [f64; 2] { [f64::from((p.x - rect.min.x) * ppp), f64::from((p.y - rect.min.y) * ppp)] };
     let size = [w_px, h_px];
-    if response.hovered() {
+    if response.hovered() && !stroking {
         let dy = ctx.input(|i| i.smooth_scroll_delta.y);
         if dy != 0.0 {
             // The spot under the pointer stays under it.
@@ -374,11 +396,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
             }
         }
     }
-    if response.has_focus() {
+    if response.has_focus() && !stroking {
         look_keys(&ctx, &mut look);
     }
     let painting = gesture == Gesture::Paint && active;
-    let looks = response.dragged_by(PointerButton::Middle) || (response.dragged_by(PointerButton::Primary) && !painting);
+    let looks = !stroking && (response.dragged_by(PointerButton::Middle) || (response.dragged_by(PointerButton::Primary) && !painting));
     let grabbed = host.canvas_id().with("360-grab");
     if looks {
         match app.session.prefs().tools.sphere_drag {
@@ -452,8 +474,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
         });
     }
 
-    if painting {
-        paint(app, &ctx, &response, &painter, &Frame { rect, look, vp, doc: doc.id });
+    // With a GPU but no picture the user can't see what a stroke would change, so none starts and one being drawn
+    // is dropped. (Without any GPU, as in the headless tests, strokes still run.)
+    let blind = app.gpu.is_some() && !drawn;
+    if blind && stroking {
+        app.view360_stroke = None;
+    }
+    if painting && !blind {
+        paint(app, &ctx, &response, &painter, &Frame { rect, look, vp, doc: doc.id, owner });
     } else if response.hovered() {
         ctx.set_cursor_icon(match gesture {
             Gesture::Zoom if ctx.input(|i| i.modifiers.alt) => egui::CursorIcon::ZoomOut,
@@ -471,6 +499,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     });
     let name = crate::i18n::fmt(tl!("360° View, {readout}"), &[("readout", &readout)]);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, &name));
+    // Editable only while a painting tool works on a drawn picture; looking around changes no pixels.
+    if !(painting && !blind) {
+        ctx.accesskit_node_builder(response.id, |node| node.set_read_only());
+    }
     view.projection = Some(look);
     view
 }
@@ -481,26 +513,39 @@ struct Frame {
     look: SphereView,
     vp: ViewProjection,
     doc: DocId,
+    owner: egui::Id,
+}
+
+/// Where a 360° View pass records the device-pixel size it draws document `doc` at.
+fn pane_id(doc: DocId) -> egui::Id {
+    egui::Id::unique(("pc-view360-pane", doc.0))
 }
 
 /// A Brush or Eraser stroke in the view: started on a press, extended as the pointer moves, shown with the engine's
 /// brush and committed on release as `paint.projectedStroke`. The brush outline follows the pointer.
 fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response, painter: &egui::Painter, frame: &Frame) {
-    let Frame { rect, look, vp, doc } = frame;
-    let (rect, doc) = (*rect, *doc);
+    let Frame { rect, look, vp, doc, owner } = frame;
+    let (rect, doc, owner) = (*rect, *doc, *owner);
     let ppp = ctx.pixels_per_point();
     let to_view = |p: Pos2| -> [f64; 2] { [f64::from((p.x - rect.min.x) * ppp), f64::from((p.y - rect.min.y) * ppp)] };
     let pressure = f64::from(app.stylus.pressure());
     let start = |app: &mut PhotocraftApp, at: [f64; 2]| -> Option<Stroke360> {
-        let params = json!({
+        let mut params = json!({
             "erase": app.ui.tool == Tool::Eraser,
             "zoom": 1.0,
             "target": crate::canvas::paint_target(app),
             "projection": {"yaw": look.yaw, "pitch": look.pitch, "fov": look.fov, "width": vp.w, "height": vp.h},
+            // The preview and the commit share one jitter seed, from where the stroke starts.
+            "seed": crate::retouch_ui::stroke_seed(&[[at[0], at[1], 0.0]]),
         });
+        // The layer the preview shows is the one the commit paints, whatever is picked meanwhile.
+        if let Some(layer) = app.session.active().and_then(|st| st.active_layer) {
+            params["layer"] = json!(layer.0);
+        }
         match ProjectedPreview::brush(&app.session, &params) {
             Ok(preview) => Some(Stroke360 {
                 doc,
+                owner,
                 params,
                 points: vec![[at[0], at[1], pressure]],
                 preview,
@@ -523,7 +568,7 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
     }
     if response.dragged_by(PointerButton::Primary)
         && let Some(p) = response.interact_pointer_pos()
-        && let Some(stroke) = app.view360_stroke.as_mut().filter(|s| s.doc == doc)
+        && let Some(stroke) = app.view360_stroke.as_mut().filter(|s| s.doc == doc && s.owner == owner)
     {
         let [x, y] = to_view(p);
         if stroke.points.last().is_none_or(|q| (q[0] - x).abs() + (q[1] - y).abs() > 0.25) {
@@ -531,14 +576,14 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
         }
     }
     let finished = if response.drag_stopped_by(PointerButton::Primary) {
-        app.view360_stroke.take().filter(|s| s.doc == doc)
+        app.view360_stroke.take().filter(|s| s.doc == doc && s.owner == owner)
     } else if response.clicked() {
         // A click is one dab.
         response.interact_pointer_pos().and_then(|p| start(app, to_view(p)))
     } else {
         None
     };
-    if let Some(stroke) = app.view360_stroke.as_mut().filter(|s| s.doc == doc) {
+    if let Some(stroke) = app.view360_stroke.as_mut().filter(|s| s.doc == doc && s.owner == owner) {
         stroke.draw(ctx, painter, rect, ppp);
     }
     if let Some(mut stroke) = finished {
@@ -618,9 +663,12 @@ pub(crate) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize) 
             look.scale_fov((-dy * 0.002).exp());
         }
     }
-    let canvas = app.last_canvas_rect;
-    let ppp = app.canvas_ppp();
-    let view = [f64::from(canvas.width() * ppp), f64::from(canvas.height() * ppp)];
+    // The size the document's 360° View draws at, or the canvas area before it has drawn.
+    let doc_id = app.session.documents().get(idx).map(|st| st.doc.id);
+    let view = doc_id.and_then(|d| ctx.data(|m| m.get_temp::<[f64; 2]>(pane_id(d)))).unwrap_or_else(|| {
+        let (canvas, ppp) = (app.last_canvas_rect, app.canvas_ppp());
+        [f64::from(canvas.width() * ppp), f64::from(canvas.height() * ppp)]
+    });
     let painter = ui.painter_at(rect);
     for line in outline(&look, view, [iw, ih], rect) {
         painter.add(egui::Shape::line(line.clone(), Stroke::new(3.0, colors.halo)));

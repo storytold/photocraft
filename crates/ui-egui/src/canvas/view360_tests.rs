@@ -87,10 +87,60 @@ fn escape_drops_a_stroke_being_drawn() {
     pass(&mut app, vec![button(c, true)]);
     pass(&mut app, vec![Event::PointerMoved(c + vec2(20.0, 0.0))]);
     pass(&mut app, vec![Event::PointerMoved(c + vec2(40.0, 0.0))]);
+    assert!(app.view360_stroke.is_some(), "the stroke is being drawn");
     let key = Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
     pass(&mut app, vec![key]);
+    assert!(app.view360_stroke.is_none(), "Escape dropped it");
     pass(&mut app, vec![button(c + vec2(40.0, 0.0), false)]);
     assert_eq!(app.session.documents()[0].history.past_len(), before);
+}
+
+fn key(key: egui::Key) -> Event {
+    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+}
+
+/// While a stroke is drawn the camera stays put: its points are in the view it began in. Afterwards the keys look
+/// around again.
+#[test]
+fn a_stroke_holds_the_camera() {
+    let mut app = app(800, 400, Tool::Brush);
+    let c = RECT.center();
+    pass(&mut app, vec![Event::PointerMoved(c)]);
+    pass(&mut app, vec![button(c, true)]);
+    pass(&mut app, vec![Event::PointerMoved(c + vec2(20.0, 0.0))]);
+    let before = look(&app);
+    pass(&mut app, vec![key(egui::Key::ArrowRight)]);
+    app.ui.views[0].pending.push(ViewRequest::Command(ViewCommands::ZoomIn));
+    pass(&mut app, vec![]);
+    assert_eq!(look(&app), before, "the camera didn't move mid-stroke");
+    pass(&mut app, vec![button(c + vec2(20.0, 0.0), false)]);
+    pass(&mut app, vec![]);
+    assert!(look(&app).fov < before.fov, "the zoom asked for mid-stroke runs once it ends");
+    pass(&mut app, vec![key(egui::Key::ArrowRight)]);
+    assert!(look(&app).yaw > before.yaw, "the keys turn the view again");
+}
+
+/// A stroke commits to the layer it started on, even when another layer is picked while it is drawn.
+#[test]
+fn a_stroke_paints_the_layer_it_started_on() {
+    let mut app = app(800, 400, Tool::Brush);
+    app.session.tools.brush.size = 12.0;
+    let first = app.session.active().and_then(|st| st.active_layer).expect("a layer");
+    app.run("layer.new.layer", json!({})).unwrap();
+    let second = app.session.active().and_then(|st| st.active_layer).expect("a new layer");
+    app.run("layer.select", json!({"layer": first.0})).unwrap();
+    let c = RECT.center();
+    pass(&mut app, vec![Event::PointerMoved(c)]);
+    pass(&mut app, vec![button(c, true)]);
+    pass(&mut app, vec![Event::PointerMoved(c + vec2(20.0, 0.0))]);
+    app.run("layer.select", json!({"layer": second.0})).unwrap();
+    pass(&mut app, vec![button(c + vec2(20.0, 0.0), false)]);
+    pass(&mut app, vec![]);
+    let doc = &app.session.documents()[0].doc;
+    let px = |id| doc.layer(id).and_then(|l| l.surface()).map(|s| s.read_region(photocraft_geom::Rect::new(400, 200, 401, 201)));
+    assert!(px(second).is_none_or(|p| p[3] == 0.0), "the layer picked mid-stroke is untouched");
+    // The white Background turned the foreground colour, black, under the stroke.
+    assert!(px(first).is_some_and(|p| p[0] < 0.5), "the stroke landed on its own layer: {:?}", px(first));
 }
 
 /// The zoom commands change the field of view, and a placement waits for the flat view.

@@ -198,7 +198,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 /// The latitude range (radians) of the directions through view rectangle `r`. The directions
 /// form a convex patch bounded by four great-circle arcs, so the extremes are at a corner or
 /// where an edge's great circle peaks between its corners (a pole inside is the caller's).
-fn lat_range(p: &ViewProjection, r: [f64; 4]) -> (f64, f64) {
+pub fn view_rect_lat_range(p: &ViewProjection, r: [f64; 4]) -> (f64, f64) {
     let c = [p.view_to_dir(r[0], r[1]), p.view_to_dir(r[2], r[1]), p.view_to_dir(r[2], r[3]), p.view_to_dir(r[0], r[3])];
     let lat = |d: [f64; 3]| d[1].clamp(-1.0, 1.0).asin();
     let (mut lo, mut hi) = (f64::MAX, f64::MIN);
@@ -272,7 +272,7 @@ pub fn view_rect_to_equirect(p: &ViewProjection, r: [f64; 4], iw: u32, ih: u32, 
     // Rows come from the exact latitude range. Columns: longitude runs one way along a great
     // circle that misses the poles, so the corners hold the extremes and the samples between
     // them pick the right side of the seam.
-    let (lo, hi) = lat_range(p, r);
+    let (lo, hi) = view_rect_lat_range(p, r);
     let (mut vmin, mut vmax) = ((0.5 - hi / PI) * fh, (0.5 - lo / PI) * fh);
     // The grid spacing in equirect pixels, for slack.
     let step = {

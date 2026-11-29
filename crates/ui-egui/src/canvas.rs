@@ -211,6 +211,10 @@ pub fn canvas_view(
     let aspect = sync_view_to_document(app, &mut view, &doc);
     // View › 360° View draws and takes input on its own.
     if view.projection.is_some() {
+        if primary && app.session.active_index() == Some(idx) {
+            // As below: a flat gesture begun on another document ends when this one becomes active.
+            tools::end_foreign_gesture(app, &ctx, doc.id.0);
+        }
         let started = view.projection;
         let view = view360::show(app, ui, host, rect, view, output);
         // The primary canvas's camera is the document's own: the next pass starts from it. Only a camera this pass

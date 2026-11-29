@@ -2,7 +2,7 @@
 //! tile over the screen and keeps the directions that land in it; scissoring each draw to the part of the view the
 //! tile can reach keeps the fragment work near one screen's worth, whatever the number of tiles.
 
-use photocraft_engine::equirect::{Camera, ViewProjection};
+use photocraft_engine::equirect::{Camera, ViewProjection, view_rect_lat_range};
 
 /// Cells across and down the view in which [`tile_boxes`] samples the projection.
 const COLS: usize = 24;
@@ -37,11 +37,13 @@ pub(crate) fn tile_boxes(look: [f32; 3], view: [f32; 4], doc: [u32; 2], tiles: &
             let base = quad[0][0];
             let us = quad.map(|[u, _]| u - iw * ((u - base) / iw).round());
             let (mut u0, mut u1) = (us.iter().copied().fold(f64::MAX, f64::min), us.iter().copied().fold(f64::MIN, f64::max));
-            let (mut v0, mut v1) = (quad.iter().map(|q| q[1]).fold(f64::MAX, f64::min), quad.iter().map(|q| q[1]).fold(f64::MIN, f64::max));
-            // A cell's edges are great circles, which bow between its corners on the latlong.
-            let (du, dv) = ((u1 - u0) * 0.25 + 2.0, (v1 - v0) * 0.25 + 2.0);
-            (u0, u1, v0, v1) = (u0 - du, u1 + du, v0 - dv, v1 + dv);
             let [x0, y0] = at(i, j);
+            // A cell's edges are great circles, which bow between its corners on the latlong: rows come from their
+            // exact latitude range. Longitude runs one way along each edge, so the corners bound the columns.
+            let (lo, hi) = view_rect_lat_range(&vp, [x0, y0, x0 + cw, y0 + ch]);
+            let (mut v0, mut v1) = ((0.5 - hi / std::f64::consts::PI) * ih - 2.0, (0.5 - lo / std::f64::consts::PI) * ih + 2.0);
+            let du = (u1 - u0) * 0.25 + 2.0;
+            (u0, u1) = (u0 - du, u1 + du);
             if near(north, x0, y0) {
                 (u0, u1, v0) = (0.0, iw, 0.0);
             }
@@ -111,6 +113,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A thin, tall view whose rays pass just by the pole still reaches the top row of tiles beside it.
+    #[test]
+    fn a_cell_beside_the_pole_reaches_the_top_row() {
+        let doc = [12800, 6400];
+        let side = 64;
+        let all = tiles(doc, side);
+        let look = [0.0, 40.2, 150.0];
+        let (w, h) = (48.0, 1600.0);
+        let boxes = tile_boxes(look, [0.0, 0.0, w as f32, h as f32], doc, &all);
+        let (x, y) = (28.5, 546.5);
+        let t = tile_at(look, w, h, doc, side, x, y);
+        let b = boxes[t].unwrap_or_else(|| panic!("tile {t} has no box"));
+        assert!(x as f32 >= b[0] && x as f32 <= b[2] && y as f32 >= b[1] && y as f32 <= b[3], "pixel {x}, {y} is outside tile {t}'s box {b:?}");
     }
 
     /// A narrow look at the horizon leaves the tiles behind the camera and at the poles undrawn.

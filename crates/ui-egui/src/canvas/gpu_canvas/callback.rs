@@ -58,7 +58,10 @@ impl CanvasCallback {
     /// The 360° View camera (yaw, pitch, field of view in degrees), `None` for the flat view or a camera that isn't
     /// finite.
     fn look(&self) -> Option<[f32; 3]> {
-        self.params.projection.filter(|look| look.iter().all(|v| v.is_finite()))
+        // Normalized as the engine does it, so the shader and the tile bounds see the same camera.
+        let [yaw, pitch, fov] = self.params.projection.filter(|look| look.iter().all(|v| v.is_finite()))?;
+        let c = photocraft_engine::equirect::Camera { yaw: f64::from(yaw), pitch: f64::from(pitch), fov: f64::from(fov) }.normalized();
+        Some([c.yaw as f32, c.pitch as f32, c.fov as f32])
     }
 
     /// Screen-pixel origin of document (0, 0) (snapped to whole pixels) and device px per doc px.

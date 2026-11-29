@@ -114,7 +114,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// ([`families_key`](crate::type_tool::families_key)). Every other panel shows only what every version holds.
 pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     match id {
-        "navigator" => version(app, (view(app), adjustment_preview(app))),
+        "navigator" => version(app, (view(app), sphere(app), adjustment_preview(app))),
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
             let requests = (app.layers_rename, app.find_layers_focus, app.pending_reveal.as_ref().map(|(layer, _)| *layer), app.move_pick, filter_pick);
@@ -242,6 +242,12 @@ fn bar_view(app: &PhotocraftApp) -> Option<u64> {
 }
 
 /// The active document's view as the canvas showed it: its zoom, centre and turn.
+/// The active view's 360° View camera, when it is on.
+fn sphere(app: &PhotocraftApp) -> Option<[u32; 3]> {
+    let idx = app.session.active_index()?;
+    app.ui.views.get(idx)?.projection.map(|l| [l.yaw.to_bits(), l.pitch.to_bits(), l.fov.to_bits()])
+}
+
 fn view(app: &PhotocraftApp) -> Option<[u64; 5]> {
     crate::canvas::active_view(app)
         .map(|view| [view.zoom.to_bits(), view.center.x.to_bits(), view.center.y.to_bits(), view.rotation.to_bits(), u64::from(view.flip_x)])
