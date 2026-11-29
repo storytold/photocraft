@@ -645,7 +645,8 @@ fn coverage(g: &Gpu<'_>, comp: &mut Compositor, brush: &BrushSettings, points: u
                         f32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
                     };
                     let (px, py) = (rect.x0 + x as i32, rect.y0 + y as i32);
-                    if px < w && py < h {
+                    // A cell reaches wherever dabs went, past the canvas too.
+                    if (0..w).contains(&px) && (0..h).contains(&py) {
                         mask[(py * w + px) as usize] = v;
                     }
                 }

@@ -157,9 +157,15 @@ fn a_gpu_stroke_commits_paint_strokes_pixels() {
                 let d = s.active().unwrap();
                 d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().clone()
             };
-            // Over everything either stroke wrote, past the canvas too.
+            // Over everything either stroke wrote, past the canvas too. Premultiplied: out there
+            // the layer is transparent, where the colour of an unseen pixel says nothing (on the
+            // canvas it is opaque, so nothing changes).
             let painted = layer(&s).tile_bounds().union(&layer(&plain).tile_bounds());
-            let (a, b) = (layer(&s).read_region(painted), layer(&plain).read_region(painted));
+            let premultiplied = |s: &Session| {
+                let px = layer(s).read_region(painted);
+                px.as_chunks::<4>().0.iter().flat_map(|p| [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]).collect::<Vec<f32>>()
+            };
+            let (a, b) = (premultiplied(&s), premultiplied(&plain));
             let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
             let differing = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x != y).count();
             let limit = if used == MaskPrecision::Full { 1.0 / 255.0 } else { 3.0 / 255.0 };
