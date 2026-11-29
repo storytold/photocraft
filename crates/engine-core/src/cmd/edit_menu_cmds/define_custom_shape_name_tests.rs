@@ -125,3 +125,17 @@ fn script_params_fail_cleanly() {
     }
     assert_eq!(names(&s).len(), 2);
 }
+
+/// A name that is all spaces once cut at 240 characters is refused like a spaces-only one, not stored blank.
+#[test]
+fn a_name_blank_after_the_cut_is_refused() {
+    let typed = format!("{}X", " ".repeat(MAX_SHAPE_NAME));
+    assert_eq!(custom_shape_name(&typed), None);
+    let mut s = with_square(10.0, 40.0);
+    let err = define(&mut s, &typed).unwrap_err().to_string();
+    assert!(err.contains(SHAPE_NAME_REQUIRED), "{err}");
+    assert!(names(&s).is_empty(), "nothing stored: {:?}", names(&s));
+    // Spaces around a name that survives the cut are kept.
+    let kept = format!("{}X{}", " ".repeat(MAX_SHAPE_NAME - 2), " ".repeat(5));
+    assert_eq!(custom_shape_name(&kept), Some(format!("{}X ", " ".repeat(MAX_SHAPE_NAME - 2))));
+}

@@ -89,12 +89,11 @@ pub const MAX_SHAPE_NAME: usize = 240;
 pub const SHAPE_NAME_REQUIRED: &str = "You must specify a name for the shape.";
 
 /// The name Define Custom Shape stores for the `typed` one: as typed, spaces included, cut at [`MAX_SHAPE_NAME`]
-/// characters (never inside one). `None` for an empty or spaces-only name, which is refused.
+/// characters (never inside one). `None` for an empty or spaces-only name, which is refused, also when only spaces are
+/// left once it is cut.
 pub fn custom_shape_name(typed: &str) -> Option<String> {
-    if typed.trim().is_empty() {
-        return None;
-    }
-    Some(typed.chars().take(MAX_SHAPE_NAME).collect())
+    let name: String = typed.chars().take(MAX_SHAPE_NAME).collect();
+    (!name.trim().is_empty()).then_some(name)
 }
 
 /// Stores the path as a new custom shape, after any of the same name (a taken name adds a second shape, #14291).

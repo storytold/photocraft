@@ -213,3 +213,89 @@ fn a_drag_with_a_path_operation_adds_the_chosen_shape() {
     assert_eq!(active_layer(&app), layer);
     assert_eq!(active_shape_knots(&app), 8, "the square joins the square");
 }
+
+/// An app with three custom shapes named "TriS": a triangle, a square, then a pentagon.
+fn app_three() -> Box<PhotocraftApp> {
+    let mut app = app();
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [120, 60], [50, 100], [0, 60]]}]}}))
+        .unwrap();
+    app.run("edit.defineCustomShape", json!({"name": "TriS"})).unwrap();
+    app
+}
+
+/// Deleting the first of three "TriS" keeps the Custom Shape tool on the shape it chose: the second (the square) and
+/// the third (the pentagon) move up one place, and the tool still draws each, not the shape now at its old place.
+#[test]
+fn deleting_an_earlier_shape_keeps_the_tool_on_its_shape() {
+    let ctx = egui::Context::default();
+    for (chosen, knots) in [(1, 4), (2, 5)] {
+        let mut app = app_three();
+        let keys = custom_keys(&app);
+        app.ui.presets_ui.custom_shape = keys[chosen].clone();
+        apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Delete(PresetKey::Item(keys[0].clone()))]);
+        assert_eq!(library(&app), [("TriS".to_string(), 4), ("TriS".to_string(), 5)]);
+        assert_eq!(app.ui.presets_ui.custom_shape, custom_keys(&app)[chosen - 1], "shape {chosen} moved up");
+        finish_custom_shape(&mut app, [20.0, 20.0, 100.0, 100.0], true, json!(null), json!(null));
+        assert!(!app.ui.status_error, "{}", app.ui.status);
+        assert_eq!(active_shape_knots(&app), knots, "the tool draws shape {chosen}");
+    }
+}
+
+/// Deleting the Custom Shape tool's shape (here with the footer's Delete on the selection) leaves the tool on none of
+/// the remaining "TriS": it goes back to its default shape.
+#[test]
+fn deleting_the_tools_shape_clears_the_tools_choice() {
+    let mut app = app_three();
+    let ctx = egui::Context::default();
+    let keys = custom_keys(&app);
+    app.ui.presets_ui.selected.insert(SHAPES.id.into(), keys[1].clone());
+    app.ui.presets_ui.custom_shape = keys[1].clone();
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]);
+    assert_eq!(library(&app), [("TriS".to_string(), 3), ("TriS".to_string(), 5)]);
+    assert!(app.ui.presets_ui.custom_shape.is_empty(), "cleared, not {:?}", app.ui.presets_ui.custom_shape);
+    assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id), None);
+}
+
+/// Two shapes of one name and size of path but different outlines get different thumbnails under the same panel key
+/// (a delete moves a shape onto another's key).
+#[test]
+fn a_thumbnail_key_tells_outlines_apart() {
+    let app = app_three();
+    let shapes: Vec<_> = all_groups(&app.session).into_iter().find(|g| g.name == CUSTOM_GROUP).unwrap().items;
+    let (mut a, mut b) = (shapes[1].clone(), shapes[1].clone());
+    b.path.subpaths[0].knots[0].anchor.x += 1.0;
+    assert_ne!(super::shape_key("TriS", &a), super::shape_key("TriS", &b));
+    a.path = b.path.clone();
+    assert_eq!(super::shape_key("TriS", &a), super::shape_key("TriS", &b), "the same outline shares its picture");
+}
+
+/// A shape name or group name holding the key separator round-trips: a custom shape literally named like another
+/// shape's key names itself, not that shape.
+#[test]
+fn a_name_like_a_key_names_its_own_shape() {
+    use photocraft_engine::presets::Group;
+    use photocraft_engine::presets::shapes::ShapePreset;
+    let mut app = app();
+    let groups = all_groups(&app.session);
+    let (gi, ii) = groups.iter().enumerate().find_map(|(gi, g)| Some((gi, g.items.iter().position(|s| s.name == "Heart")?))).unwrap();
+    let literal = format!("Heart\u{1f}{}\u{1f}{ii}", groups[gi].name);
+    app.run("edit.defineCustomShape", json!({"name": literal})).unwrap();
+    let groups = all_groups(&app.session);
+    let at = groups.iter().position(|g| g.name == CUSTOM_GROUP).unwrap();
+    let key = shape_keys(&groups)[at].last().unwrap().clone();
+    assert_eq!(super::shape_name(&key), literal);
+    assert_eq!(super::shape_at(&groups, &key), Some((at, groups[at].items.len() - 1)));
+    // Shared names in groups whose names hold the separator, or the escape, round-trip too.
+    let shape = |name: &str| ShapePreset { name: name.into(), ..groups[at].items[0].clone() };
+    let odd = [
+        Group { name: "a\u{1f}b".into(), items: vec![shape("x\u{1f}y"), shape("x\u{1f}y")] },
+        Group { name: "c\u{1e}\u{1f}".into(), items: vec![shape("\u{1e}"), shape("\u{1e}")] },
+    ];
+    for (gi, keys) in shape_keys(&odd).iter().enumerate() {
+        for (ii, key) in keys.iter().enumerate() {
+            assert_eq!(super::shape_at(&odd, key), Some((gi, ii)), "{key:?}");
+            let r = shape_ref(key, true);
+            assert_eq!((r["preset"].as_str(), r["group"].as_str()), (Some(odd[gi].items[ii].name.as_str()), Some(odd[gi].name.as_str())));
+        }
+    }
+}
