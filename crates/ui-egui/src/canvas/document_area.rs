@@ -226,7 +226,7 @@ pub(super) fn single_canvas_document(app: &PhotocraftApp) -> Option<usize> {
 
 /// The view the single canvas of the main window shows, of [`single_canvas_document`]: the active document's front
 /// view in the full-screen modes, else [`main_canvas_key`].
-fn single_canvas_key(app: &PhotocraftApp) -> Option<ViewKey> {
+pub(crate) fn single_canvas_key(app: &PhotocraftApp) -> Option<ViewKey> {
     if super::document_windows::full_screen_shows_active(app) {
         return front_key(app, app.session.active_index()?);
     }

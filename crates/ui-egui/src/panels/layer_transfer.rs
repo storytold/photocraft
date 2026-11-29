@@ -252,9 +252,11 @@ fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 
     };
     match crate::canvas::document_area::arranged_view_cells(app, app.last_canvas_rect) {
         Some(cells) => cells.into_iter().find(|(_, _, r)| r.contains(p)).map(|(host, d, _)| (d, doc_point(host))),
+        // The single canvas: the view it shows, which need not be its document's front view (that one may float).
         None => {
-            let d = app.session.active_index()?;
-            Some((d, doc_point(CanvasHost::main_front(app, d))))
+            let key = crate::canvas::document_area::single_canvas_key(app)?;
+            let d = crate::canvas::tabs::document_index(app, key.doc)?;
+            Some((d, doc_point(CanvasHost { view: key.view, ..CanvasHost::main(d) })))
         }
     }
 }
