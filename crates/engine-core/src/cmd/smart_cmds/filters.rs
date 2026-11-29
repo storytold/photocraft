@@ -93,15 +93,9 @@ pub(crate) fn add_smart_filter_in(
     {
         map.insert(super::PIN_SPACE.into(), json!("canvas"));
     }
-    // The selection is the filter's mask, as above; a Blur Gallery filter's pins are fractions of the canvas whatever it
-    // is, as recorded (the re-render and the dialog, which ignores the selection on a smart layer, read them so too).
+    // A Blur Gallery filter's pins are fractions of the canvas whatever the selection is, as recorded (the re-render and the dialog, which ignores the selection on a smart layer, read them so too).
     let blur_gallery = super::is_blur_gallery(&sf.command);
     let bounds = selection.map(Surface::content_bounds).filter(|b| !b.is_empty() && !blur_gallery).unwrap_or(canvas);
-    if let Some(sel) = selection
-        && sm.filter_mask.is_none()
-    {
-        sm.filter_mask = Some(mask_from_selection(sel));
-    }
     let cache = sm.cache.as_ref().ok_or_else(|| other("smart object has no pixels"))?;
     let out = crate::filters::apply_filter_to_surface_in(&sf.command, &sf.params, cache, bounds, selection, canvas, ctx)?
         .ok_or_else(|| other(format!("unknown filter {}", sf.command)))?;

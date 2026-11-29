@@ -79,15 +79,18 @@ fn object_bounds_cached(app: &PhotocraftApp) -> Option<[f64; 4]> {
     if let Some(hit) = LAST.with_borrow(|last| last.as_ref().filter(|(k, _)| *k == key).map(|(_, b)| *b)) {
         return hit;
     }
-    // An answer is kept, "none" included: transparent or undecodable content stays so until the document changes. What is
-    // not kept is that the source can't be read just now (a linked file that is not there): it can come back without
-    // the revision moving, so it is asked again.
-    let b = photocraft_engine::smart_cmds::object_bounds(&st.doc, layer).map(|b| [f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)]);
+    // Whether the source can be read decides first, once: a source that can't be read just now (a linked file that is not
+    // there) can come back without the revision moving, so nothing is kept for it. Read, its answer is kept, "none"
+    // included (transparent or undecodable content stays so until the document changes).
     let readable = matches!(
         st.doc.layer(layer).map(|l| &l.content),
         Some(photocraft_doc::LayerContent::Smart(sm)) if photocraft_engine::smart_cmds::source_bytes(&st.doc.metadata, &sm.source).is_some()
     );
-    if b.is_some() || readable {
+    let b = readable
+        .then(|| photocraft_engine::smart_cmds::object_bounds(&st.doc, layer))
+        .flatten()
+        .map(|b| [f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)]);
+    if readable {
         LAST.with_borrow_mut(|last| *last = Some((key, b)));
     }
     b

@@ -1806,8 +1806,7 @@ fn a_blur_gallery_filter_on_an_unrenderable_source_records_the_canvas() {
 }
 
 /// On a source that can't be rendered a Blur Gallery filter's pins are fractions of the canvas whatever the selection
-/// is: inside the selection the pixels equal those of the same filter applied with no selection, the selection only
-/// being the filter's mask.
+/// is: inside the selection the pixels equal those of the same filter applied with no selection.
 #[test]
 fn an_unrenderable_blur_gallery_filter_puts_its_pins_on_the_canvas_whatever_the_selection() {
     let pins = json!({"pins": [{"x": 0.25, "y": 0.25, "blur": 12.0}, {"x": 0.75, "y": 0.75, "blur": 0.0}]});
@@ -1824,19 +1823,27 @@ fn an_unrenderable_blur_gallery_filter_puts_its_pins_on_the_canvas_whatever_the_
             s.execute("select.rect", json!({"x": 6, "y": 8, "width": 20, "height": 20})).unwrap();
         }
         s.execute("filter.blurGallery.fieldBlur", pins.clone()).unwrap();
-        (flat(&s), active_smart(&s).filter_mask.is_some())
+        flat(&s)
     };
-    let ((with, masked), (without, _)) = (run(true), run(false));
-    assert!(masked, "the selection is the filter mask, as for a renderable source");
-    let mut differs_from_original = 0;
+    let (with, without) = (run(true), run(false));
+    // The same document before any filter, to see that the blur did something inside the selection.
+    let unfiltered = {
+        let mut s = session(8);
+        paint(&mut s);
+        convert(&mut s);
+        flat(&s)
+    };
+    let mut changed = 0;
     for y in 8..28 {
         for x in 6..26 {
             let i = (y * W + x) as usize;
             assert!((0..4).all(|c| (with[i][c] - without[i][c]).abs() < 0.02), "at {x},{y}: {:?} vs {:?}", with[i], without[i]);
-            differs_from_original += 1;
+            if (0..4).any(|c| (with[i][c] - unfiltered[i][c]).abs() > 0.02) {
+                changed += 1;
+            }
         }
     }
-    assert!(differs_from_original > 0);
+    assert!(changed > 0, "the filter changed pixels inside the selection");
 }
 
 /// A tilt-shift's centre is a fraction of the object: for an object in the lower part of a taller
