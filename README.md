@@ -227,6 +227,8 @@ PhotoCraft's PSD support is a standalone crate written from Adobe's public speci
 
 ### Wingman (desktop)
 
+See the [Wingman guide](docs/wingman.md) for context references, examples and configuration.
+
 Enable **Show Wingman pane** in **Preferences → Interface**, then select **Wingman** on the top bar. In the pane, open the configuration to choose a provider and model.
 
 Use `@document`, `@selection` or `@layers` to attach image context. Wingman can inspect nested layer groups, adjust colors, crop the canvas, create type and masks, or change layer properties. Edits go through PhotoCraft’s normal undo history. Image-capable models can request a preview of the composited image with approval.
