@@ -1140,6 +1140,9 @@ mod red_eye_context_menu_tests;
 mod clone_stamp_indexed_bar_tests;
 
 #[cfg(test)]
+mod edit_presets_submenu_tests;
+
+#[cfg(test)]
 mod place_visible_centre_tests;
 
 #[cfg(test)]
