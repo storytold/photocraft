@@ -54,9 +54,10 @@ pub(super) fn small_caps_mode(caps: Caps, face_has_smcp: bool) -> SmallCapsMode 
     }
 }
 
-/// A style's horizontal scale; unset (zero or negative) is 100%.
-pub(super) fn effective_horizontal_scale(st: &CharStyle) -> f32 {
-    if st.horizontal_scale > 0.0 && st.horizontal_scale.is_finite() { st.horizontal_scale } else { 1.0 }
+/// A style's horizontal scale; a negative or non-finite value (unset) is 100 %, while an explicit
+/// 0 % is kept so the glyphs vanish instead of drawing at full width (#17962).
+pub(crate) fn effective_horizontal_scale(st: &CharStyle) -> f32 {
+    if st.horizontal_scale.is_finite() && st.horizontal_scale >= 0.0 { st.horizontal_scale } else { 1.0 }
 }
 
 /// OpenType feature settings of a character style (CSS `font-feature-settings` items).
