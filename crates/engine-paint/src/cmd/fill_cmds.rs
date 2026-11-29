@@ -3,10 +3,12 @@
 //! Contents: Foreground / Background / Color / Content-Aware / Pattern / History / Black /
 //! 50% Gray / White, blended with `mode` at `opacity`, optionally preserving the target's
 //! transparency. The selection (or the whole canvas) is filled, as one history step ("Fill").
+//! In an Indexed Color document the layer pixels stay inside the colour table: the fill colour
+//! snaps to its nearest entry and opacity is a threshold at 50 % (Dissolve keeps its odds).
 //! Every parameter is validated: a bad one is an error, never a panic.
 
 use photocraft_algo::content_aware::FillOptions;
-use photocraft_color::BlendMode;
+use photocraft_color::{BlendMode, ColorMode};
 use photocraft_geom::Rect;
 #[cfg(test)]
 use photocraft_geom::TILE_SIZE;
@@ -17,7 +19,7 @@ use serde_json::{Value, json};
 use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
 use crate::content_sampling::{content_aware, content_aware_options};
 pub use crate::pixel_fill::greyed_modes;
-use crate::pixel_fill::{Blend, Source, blend_into, check_mode_available, read_rgba};
+use crate::pixel_fill::{Blend, Source, blend_into, check_mode_available, keep_in_color_table, read_rgba};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
@@ -79,6 +81,16 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let id = if channel { None } else { Some(layer_param(s, p)?) };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     check_mode_available(CMD, &st.doc, mode)?;
+    let table = indexed_table(&st.doc, p);
+    // Indexed: every pixel is filled or left as it was, never a blend towards a colour outside the table.
+    let threshold = table.is_some() && mode != BlendMode::Dissolve;
+    let opacity = if !threshold {
+        opacity
+    } else if opacity >= 0.5 {
+        1.0
+    } else {
+        0.0
+    };
     let doc_bounds = st.doc.bounds();
     let sel = st.doc.selection.clone();
     let area = sel.as_ref().map_or(doc_bounds, |m| m.content_bounds().intersect(&doc_bounds));
@@ -142,6 +154,11 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
+    // One colour fills as its nearest table entry, uniform over the area, with no dither.
+    let source = match (&table, source) {
+        (Some(t), Source::Color(c) | Source::Cmyk { rgba: c, .. }) => Source::Color(table_color(t, c)),
+        (_, source) => source,
+    };
     if area.is_empty() {
         return Ok(out);
     }
@@ -151,11 +168,31 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit("Fill", |doc, _| {
             let sel = doc.selection.clone();
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
-            blend_into(surf, area, &source, sel.as_ref(), Blend { mode, opacity, keep_alpha: preserve || lock, restore })?;
+            let pre = table.as_ref().map(|_| surf.clone());
+            blend_into(surf, area, &source, sel.as_ref(), Blend { mode, opacity, keep_alpha: preserve || lock, restore, threshold })?;
+            // Patterns, history, Content-Aware and the other blend modes snap per pixel.
+            if let (Some(t), Some(pre)) = (&table, &pre) {
+                keep_in_color_table(t, pre, surf, area);
+            }
             Ok(())
         })
     })?;
     Ok(out)
+}
+
+/// The colour table a fill on `p`'s target must stay inside: an Indexed Color document's, when the
+/// target is layer pixels (masks and channels are gray, not indexed).
+fn indexed_table(doc: &photocraft_doc::Document, p: &Value) -> Option<photocraft_doc::ColorTable> {
+    let pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    doc.color_table.clone().filter(|t| pixels && doc.mode == ColorMode::Indexed && !t.colors.is_empty())
+}
+
+/// `c` as its nearest entry of `table` (the transparent entry for a mostly transparent `c`).
+fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
+    let mut px = [c];
+    photocraft_algo::quantize::quantize(&mut px, 1, &table.colors, photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
+    let [c] = px;
+    c
 }
 
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.
@@ -175,3 +212,6 @@ mod mode_by_document_tests;
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
 mod fill_dissolve_opacity_rounding_tests;
+
+#[cfg(test)]
+mod indexed_palette_tests;

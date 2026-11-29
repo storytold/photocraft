@@ -1,0 +1,180 @@
+//! #17472: Edit › Fill in an Indexed Color document stays inside the colour table. A colour fill
+//! writes the nearest table entry, uniform over the selection, and opacity is a threshold at 50 %
+//! (Dissolve keeps its odds). Fills in the other colour modes are unchanged.
+
+use super::*;
+use serde_json::json;
+
+const BLACK: [u8; 3] = [0, 0, 0];
+const WHITE: [u8; 3] = [255, 255, 255];
+const RED: [u8; 3] = [255, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+/// The issue's selection, 50,25-150,75.
+const SEL: Rect = Rect { x0: 50, y0: 25, x1: 150, y1: 75 };
+
+/// A 200 × 100 blue Indexed document whose Exact table is black, white, red and blue (a patch of each
+/// in the corners), with the issue's selection and foreground (200,30,30) / background (30,30,200).
+fn indexed() -> Session {
+    indexed_with(&[])
+}
+
+/// [`indexed`] with a 10 × 10 patch of each of `extra` (along the bottom edge) in the table too.
+fn indexed_with(extra: &[&str]) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    for (x, c) in [(0, "#000000"), (190, "#ff0000")] {
+        s.execute("select.rect", json!({"x": x, "y": 0, "width": 10, "height": 10, "antiAlias": false})).unwrap();
+        s.execute("edit.fill", json!({"color": c})).unwrap();
+    }
+    s.execute("select.rect", json!({"x": 0, "y": 90, "width": 10, "height": 10, "antiAlias": false})).unwrap();
+    s.execute("edit.fill", json!({"color": "#ffffff"})).unwrap();
+    for (i, c) in (1..).zip(extra) {
+        s.execute("select.rect", json!({"x": 20 * i, "y": 90, "width": 10, "height": 10, "antiAlias": false})).unwrap();
+        s.execute("edit.fill", json!({"color": c})).unwrap();
+    }
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": false})).unwrap();
+    assert_eq!(s.active().unwrap().doc.mode, ColorMode::Indexed);
+    select(&mut s);
+    s.execute("tools.setColors", json!({"foreground": "#c81e1e", "background": "#1e1ec8"})).unwrap();
+    s
+}
+
+fn select(s: &mut Session) {
+    s.execute("select.rect", json!({"x": SEL.x0, "y": SEL.y0, "width": SEL.width(), "height": SEL.height(), "antiAlias": false})).unwrap();
+}
+
+fn table(s: &Session) -> Vec<[u8; 3]> {
+    let mut t = s.active().unwrap().doc.color_table.as_ref().expect("an Indexed document has a table").colors.clone();
+    t.sort_unstable();
+    t
+}
+
+/// Every pixel of the active layer as 8-bit RGB, with its position.
+fn pixels(s: &Session) -> Vec<((i32, i32), [u8; 3])> {
+    let st = s.active().unwrap();
+    let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    let b = st.doc.bounds();
+    (b.y0..b.y1)
+        .flat_map(|y| (b.x0..b.x1).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let c = surf.rgba(x, y);
+            ((x, y), [0, 1, 2].map(|i| (c[i] * 255.0).round() as u8))
+        })
+        .collect()
+}
+
+/// The distinct colours inside the selection, and whether everything outside it kept `before`.
+fn fill_result(s: &Session, before: &[((i32, i32), [u8; 3])]) -> (Vec<[u8; 3]>, bool) {
+    let after = pixels(s);
+    let mut inside: Vec<[u8; 3]> = after.iter().filter(|((x, y), _)| SEL.contains(*x, *y)).map(|(_, c)| *c).collect();
+    inside.sort_unstable();
+    inside.dedup();
+    let outside_kept = after.iter().zip(before).filter(|(((x, y), _), _)| !SEL.contains(*x, *y)).all(|((_, a), (_, b))| a == b);
+    (inside, outside_kept)
+}
+
+#[test]
+fn each_colour_fill_writes_the_nearest_table_entry_over_the_selection() {
+    let cases: [(Value, &[[u8; 3]]); 8] = [
+        (json!({"contents": "foreground"}), &[RED]),
+        (json!({"contents": "background"}), &[BLUE]),
+        (json!({"contents": "color", "color": "#33cc66"}), &[BLACK]),
+        (json!({"contents": "color", "color": "#8c8c8c"}), &[WHITE]),
+        // Equally near red and blue: either is a nearest entry (the tie-break was not measured).
+        (json!({"contents": "color", "color": "#800080"}), &[RED, BLUE]),
+        (json!({"contents": "black"}), &[BLACK]),
+        (json!({"contents": "gray"}), &[WHITE]),
+        (json!({"contents": "white"}), &[WHITE]),
+    ];
+    for (params, want) in cases {
+        let mut s = indexed();
+        let (table_before, before, steps) = (table(&s), pixels(&s), s.active().unwrap().history.past_len());
+        s.execute(CMD, params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
+        let (inside, outside_kept) = fill_result(&s, &before);
+        assert!(inside.len() == 1 && want.contains(&inside[0]), "{params}: the selection holds {inside:?}, wanted one of {want:?}");
+        assert!(outside_kept, "{params}: nothing outside the selection changes");
+        assert_eq!(table(&s), table_before, "{params}: the colour table is unchanged");
+        assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{params}: one history state");
+    }
+}
+
+#[test]
+fn opacity_is_a_threshold_at_one_half() {
+    for (opacity, want) in [(1.0, BLUE), (25.0, BLUE), (49.0, BLUE), (50.0, WHITE), (51.0, WHITE), (75.0, WHITE), (100.0, WHITE)] {
+        let mut s = indexed();
+        let before = pixels(&s);
+        s.execute(CMD, json!({"contents": "white", "opacity": opacity})).unwrap();
+        let (inside, outside_kept) = fill_result(&s, &before);
+        assert_eq!(inside, vec![want], "White over blue at {opacity} %");
+        assert!(outside_kept, "{opacity} %: nothing outside the selection changes");
+    }
+}
+
+#[test]
+fn a_feathered_selection_edge_is_filled_or_left_never_blended() {
+    // With grey in the table, a faint white over blue would snap to grey if it were blended.
+    let mut s = indexed_with(&["#808080"]);
+    s.execute("select.modify.feather", json!({"radius": 8})).unwrap();
+    let sel = s.active().unwrap().doc.selection.clone().expect("a feathered selection");
+    s.execute(CMD, json!({"contents": "white"})).unwrap();
+    let px = pixels(&s);
+    let (mut faint, mut strong) = (0, 0);
+    for ((x, y), c) in px.into_iter().filter(|((x, y), _)| SEL.contains(*x, *y)) {
+        let k = sel.rgba(x, y)[0];
+        if k > 0.0 && k < 0.5 {
+            faint += 1;
+            assert_eq!(c, BLUE, "({x}, {y}) is selected at {k}: left as it was");
+        } else if k >= 0.5 {
+            strong += 1;
+            assert_eq!(c, WHITE, "({x}, {y}) is selected at {k}: fully filled");
+        }
+    }
+    assert!(faint > 0 && strong > 0, "the feather has both kinds of edge pixel ({faint}, {strong})");
+}
+
+#[test]
+fn dissolve_paints_a_share_of_pixels_in_the_full_table_colour() {
+    let mut s = indexed();
+    s.execute(CMD, json!({"contents": "foreground", "mode": "dissolve", "opacity": 50})).unwrap();
+    let inside: Vec<[u8; 3]> = pixels(&s).into_iter().filter(|((x, y), _)| SEL.contains(*x, *y)).map(|(_, c)| c).collect();
+    let red = inside.iter().filter(|c| **c == RED).count();
+    assert!(inside.iter().all(|c| *c == RED || *c == BLUE), "every pixel is the snapped fill or untouched");
+    let share = red as f64 / inside.len() as f64;
+    assert!((0.3..0.7).contains(&share), "about half the pixels take the fill, got {share}");
+}
+
+#[test]
+fn other_contents_and_blend_modes_stay_inside_the_table() {
+    for params in [
+        // Red screened over blue is magenta, which the table lacks.
+        json!({"contents": "foreground", "mode": "screen"}),
+        json!({"contents": "color", "color": "#c81e1e", "mode": "multiply"}),
+        json!({"contents": "color", "color": "#33cc66", "mode": "difference", "opacity": 80}),
+        json!({"contents": "contentAware", "seed": 3}),
+    ] {
+        let mut s = indexed();
+        let palette = table(&s);
+        s.execute(CMD, params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
+        let off: Vec<[u8; 3]> = pixels(&s).into_iter().map(|(_, c)| c).filter(|c| !palette.contains(c)).collect();
+        assert!(off.is_empty(), "{params}: {} pixels outside the table, e.g. {:?}", off.len(), off.first());
+    }
+}
+
+#[test]
+fn other_colour_modes_still_blend_and_keep_the_colour() {
+    for mode in ["rgb", "cmyk", "lab", "grayscale"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 64, "height": 64, "mode": mode, "background": "white"})).unwrap();
+        s.execute(CMD, json!({"contents": "black", "opacity": 25})).unwrap();
+        let st = s.active().unwrap();
+        let v = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(10, 10)[0];
+        assert!(v > 0.05 && v < 0.95, "{mode}: 25 % black over white is a grey, got {v}");
+    }
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+    s.execute(CMD, json!({"contents": "color", "color": "#c81e1e"})).unwrap();
+    let st = s.active().unwrap();
+    let c = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(10, 10);
+    assert_eq!([0, 1, 2].map(|i| (c[i] * 255.0).round() as u8), [200, 30, 30], "an RGB fill keeps its colour");
+}

@@ -97,13 +97,13 @@ pub fn read_rgba(src: &Surface, area: Rect, purpose: &str) -> Result<Vec<[f32; 4
 /// a paste into a layer mask or channel, which keeps the pasted pixels' luminosity (#1035).
 pub fn composite_over(surf: &mut Surface, src: &Surface, area: Rect, limit: Option<&Surface>) -> Result<()> {
     let source = Source::Pixels(area, read_rgba(src, area, "pasting pixels")?);
-    blend_into(surf, area, &source, limit, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false })
+    blend_into(surf, area, &source, limit, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false })
 }
 
 /// `area` of `surf` filled with an opaque `color` (Normal, 100 %), weighted by `sel` when given:
 /// Clear on a targeted alpha channel or the Quick Mask (#2734).
 pub fn fill_color(surf: &mut Surface, area: Rect, color: [f32; 4], sel: Option<&Surface>) -> Result<()> {
-    blend_into(surf, area, &Source::Color(color), sel, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false })
+    blend_into(surf, area, &Source::Color(color), sel, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false })
 }
 
 /// Reuse Edit › Fill's compositing for Edit › Stroke. The stroke's rasterized band
@@ -124,7 +124,7 @@ pub fn blend_color_mask(
         Some(cmyk) if color[3] >= 1.0 => Source::Cmyk { rgba: color, cmyk },
         _ => Source::Color(color),
     };
-    blend_into(surf, area, &source, Some(coverage), Blend { mode, opacity, keep_alpha: preserve_transparency, restore: false })
+    blend_into(surf, area, &source, Some(coverage), Blend { mode, opacity, keep_alpha: preserve_transparency, restore: false, threshold: false })
 }
 
 /// How the source goes onto the target.
@@ -136,6 +136,9 @@ pub struct Blend {
     pub keep_alpha: bool,
     /// Normal mode replaces the pixels, transparency included (History: back to that state).
     pub restore: bool,
+    /// Each pixel is either fully painted or left as it is, at a coverage of one half (an Indexed
+    /// Color document's fill, which never blends towards a colour outside the table).
+    pub threshold: bool,
 }
 
 /// `d` moved towards `c` by `k`, in premultiplied space (straight RGBA in and out).
@@ -198,6 +201,45 @@ pub fn blend_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&
     Ok(())
 }
 
+/// Map the pixels of `r` that differ from `pre` to their nearest entry of `table`, with no dither,
+/// so a fill in an Indexed Color document never leaves the colour table. One tile at a time.
+pub fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: &mut Surface, r: Rect) {
+    use photocraft_algo::quantize::{Dither, quantize};
+    if table.colors.is_empty() {
+        return;
+    }
+    let fmt = surf.format();
+    let n = fmt.channels();
+    let mut enc = [0.0f32; 8];
+    for tc in r.tiles() {
+        let t = tc.rect().intersect(&r);
+        if t.is_empty() || !surf.has_tiles_in(t) {
+            continue;
+        }
+        let (before, mut data) = (pre.read_region(t), surf.read_region(t));
+        let (mut changed, mut px) = (Vec::new(), Vec::new());
+        for (i, (q, b)) in data.chunks_exact(n).zip(before.chunks_exact(n)).enumerate() {
+            if q != b {
+                changed.push(i);
+                px.push(to_rgba(&fmt, q));
+            }
+        }
+        if px.is_empty() {
+            continue;
+        }
+        let w = px.len();
+        quantize(&mut px, w, &table.colors, Dither::None, 0.0, table.transparent.map(usize::from));
+        let mut mapped = changed.into_iter().zip(px).peekable();
+        for (i, q) in data.chunks_exact_mut(n).enumerate() {
+            if let Some((_, c)) = mapped.next_if(|(j, _)| *j == i) {
+                let m = from_rgba_into(&fmt, c, &mut enc);
+                q.iter_mut().zip(enc.iter().take(m)).for_each(|(d, v)| *d = *v);
+            }
+        }
+        surf.write_region(t, &data);
+    }
+}
+
 /// The selection's coverage over one tile (its channel 0).
 pub struct Mask<'a> {
     bytes: Option<photocraft_raster::TileBytes<'a>>,
@@ -230,7 +272,7 @@ impl<'a> Mask<'a> {
 
 /// Blend into one tile's encoded pixels (`bytes`, the tile at `origin`) over `tr`.
 pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rect, tr: Rect, source: &Source, mask: Option<&Mask>, b: Blend) {
-    let Blend { mode, opacity, keep_alpha, restore } = b;
+    let Blend { mode, opacity, keep_alpha, restore, threshold } = b;
     let n = fmt.channels();
     let bpp = fmt.bytes_per_pixel();
     let blend = if mode == BlendMode::Dissolve { BlendMode::Normal } else { mode };
@@ -252,6 +294,9 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
         let row = (y - origin.y0) as usize * TILE_SIZE as usize;
         for x in tr.x0..tr.x1 {
             let mut k = mask.map_or(1.0, |m| m.at(x, y)) * opacity;
+            if threshold {
+                k = if k >= 0.5 { 1.0 } else { 0.0 };
+            }
             if k <= 0.0 {
                 continue;
             }
