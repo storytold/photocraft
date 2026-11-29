@@ -1091,10 +1091,12 @@ pub(crate) fn data_sets_run(app: &mut PhotocraftApp, ctx: &egui::Context, mut re
     }
 }
 
-/// The question a missing replacement image asks: the document, the export's parameters, the set
-/// it stopped at and where the batch resumes, and the sets skipped so far.
+/// The question a missing replacement image asks: the document and its data sets as the export
+/// read them, the export's parameters, the set it stopped at and where the batch resumes, and the
+/// sets skipped so far.
 pub(crate) struct DataSetsMissingImage {
     pub(crate) doc: Option<photocraft_doc::DocId>,
+    pub(crate) sets: Vec<photocraft_doc::DataSet>,
     pub(crate) params: Value,
     pub(crate) name: String,
     pub(crate) resume: usize,
@@ -1120,7 +1122,8 @@ fn data_sets_went_on(app: &mut PhotocraftApp, doc: Option<photocraft_doc::DocId>
         return;
     };
     let message = crate::i18n::fmt(tl!("“{name}” was not exported: its replacement file was not found. Export the remaining data sets?"), &[("name", &name)]);
-    let tag = DataSetsMissingImage { doc, params, name, resume: index.saturating_add(1), skipped };
+    let sets = app.session.active().map(|st| st.doc.variables.data_sets.clone()).unwrap_or_default();
+    let tag = DataSetsMissingImage { doc, sets, params, name, resume: index.saturating_add(1), skipped };
     let prompt = craft::ui::dialog::StandardPrompt::custom(message)
         .title(tl!("Data Sets as Files"))
         .icon(craft::behavior::IconId::new("info"))
@@ -1140,6 +1143,13 @@ pub(crate) fn data_sets_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, an
     if answer.choice != craft::ui::dialog::PromptChoice::Proceed {
         app.ui.status = crate::i18n::fmt(tl!("Data Sets as Files stopped at “{name}”"), &[("name", &pending.name)]);
         app.ui.status_error = false;
+        return true;
+    }
+    // The batch resumes by position: data sets edited while the question was open would resume at
+    // another set, so the export ends there instead.
+    let current = |app: &PhotocraftApp| app.session.documents().iter().find(|st| Some(st.doc.id) == pending.doc).map(|st| st.doc.variables.data_sets.clone());
+    if pending.doc.is_some() && current(app).as_ref() != Some(&pending.sets) {
+        crate::dialogs::alerts::report_error(app, tl!("Data Sets as Files stopped: the data sets changed while the question was open"));
         return true;
     }
     let mut params = pending.params.clone();

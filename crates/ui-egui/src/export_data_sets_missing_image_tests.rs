@@ -196,3 +196,21 @@ fn bad_missing_image_and_start_params_are_errors_not_panics() {
     assert!(files(&dir.join("out")).is_empty(), "a refused batch writes nothing");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn data_sets_changed_while_asking_end_the_export_instead_of_resuming_at_another_set() {
+    let dir = scratch("changed");
+    let out = dir.join("out");
+    let (mut app, ctx) = app(&dir, &[true, false, true]);
+    export_from_form(&mut app, &ctx, &out);
+    let (id, _) = question(&app).unwrap();
+    // Reorder the sets while the question is open: position 2 is now another set.
+    let sets = app.run("variables.list", json!({})).unwrap()["dataSets"].as_array().unwrap().clone();
+    let reordered: Vec<Value> = [2, 0, 1].iter().map(|i| sets[*i].clone()).collect();
+    app.run("image.variables.dataSets", json!({"dataSets": reordered})).unwrap();
+    answer(&mut app, &ctx, id, true);
+    assert!(question(&app).is_none());
+    assert_eq!(files(&out), ["Data_Set_1.png"], "nothing more is written");
+    assert!(app.ui.status_error && app.ui.status.contains("changed"), "{}", app.ui.status);
+    let _ = std::fs::remove_dir_all(dir);
+}
