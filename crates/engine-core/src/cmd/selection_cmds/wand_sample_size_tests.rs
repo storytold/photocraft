@@ -71,6 +71,15 @@ fn a_global_match_compares_the_clicked_pixel_against_the_average_too() {
 }
 
 #[test]
+fn a_contiguous_fill_needs_a_clicked_pixel_close_to_the_average() {
+    // The same 102 reference: the clicked 100 is two levels away, past Tolerance 1, so the fill
+    // has nowhere to start and nothing is selected.
+    let mut s = ramp();
+    s.execute("select.magicWand", json!({"x": 139, "y": 400, "tolerance": 1, "sampleSize": 3, "antiAlias": false})).unwrap();
+    assert_eq!(selected_row(&s, 400), None, "the clicked pixel is not similar to the reference");
+}
+
+#[test]
 fn transparent_pixels_do_not_pull_the_average() {
     // A red rectangle on a layer that is transparent around it; Sample All Layers off.
     for size in [1, 3, 5, 11, 31, 51, 101] {

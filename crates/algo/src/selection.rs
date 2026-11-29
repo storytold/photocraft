@@ -361,7 +361,7 @@ pub fn wand_region_by(
 /// [`wand_region_within`] comparing every pixel against `reference` instead of the clicked pixel's
 /// own colour: the Magic Wand's Sample Size average (#11777). The image stays as it is, so in a
 /// global match (`contiguous` off) the clicked pixel is taken only when it is within Tolerance of
-/// `reference` too; a contiguous fill still starts from the clicked pixel.
+/// `reference` too; a contiguous fill finds nothing when the clicked pixel is not.
 #[allow(clippy::too_many_arguments)]
 pub fn wand_region_with_reference(
     img: &[[u8; 4]],
@@ -431,7 +431,8 @@ fn region_by_rule(
     if !inside((seed.1 - area.y0) as usize * w + (seed.0 - area.x0) as usize) {
         return None;
     }
-    let target = reference.unwrap_or(img[(seed.1 - area.y0) as usize * w + (seed.0 - area.x0) as usize]);
+    let seed_px = img[(seed.1 - area.y0) as usize * w + (seed.0 - area.x0) as usize];
+    let target = reference.unwrap_or(seed_px);
     let tol = (tolerance + 1e-3).floor().max(0.0) as i32;
     // Copying a selection can leave RGB under zero alpha. Those invisible colours must not
     // split a transparent region into pieces, as if the copied source were still visible.
@@ -443,6 +444,11 @@ fn region_by_rule(
             _ => p[3] != 0 && distance.rgb(p, target) <= tol && (p[..3] == target[..3] || (p[3] as i32 - target[3] as i32).abs() <= tol),
         },
     };
+    // A clicked pixel that is not similar to the reference starts no region. Without a separate
+    // reference it is the reference, so this holds for every rule.
+    if !similar(seed_px) {
+        return None;
+    }
     let mut marks = vec![0u8; w * h];
     let (mut bx0, mut by0, mut bx1, mut by1) = (usize::MAX, usize::MAX, 0usize, 0usize);
     if contiguous {
