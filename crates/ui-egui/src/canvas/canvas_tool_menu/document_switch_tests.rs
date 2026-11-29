@@ -74,6 +74,7 @@ fn the_menu_closes_when_another_document_becomes_active() {
     assert!(available(&app, &menu, "layer.new.layerViaCut"));
     activate(&mut app, 1);
     assert!(!available(&app, &menu, "layer.new.layerViaCut"), "no row is available on another document");
+    assert!(!entry_enabled(&app, &menu, "layer.new.layerViaCut"), "and none lists as enabled");
     close_stale(&mut app);
     assert!(app.ui.canvas_tool_menu.is_none(), "the next frame closes it");
 }

@@ -1509,6 +1509,10 @@ fn choose_pasteboard(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &s
 }
 
 pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> bool {
+    // Rows of a menu opened on another document list greyed until it closes (#12359).
+    if !opened_here(app, menu) {
+        return false;
+    }
     match &menu.kind {
         MenuKind::Crop { .. } => return crop_enabled(app, menu, command),
         MenuKind::Guide => {
