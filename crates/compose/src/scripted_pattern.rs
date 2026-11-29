@@ -125,8 +125,25 @@ pub struct BrickFill {
     pub jitter: Jitter,
 }
 
-/// Most tiles looked at for one pixel (overlapping, rotated tiles): bounds the work of extreme settings.
-const MAX_CANDIDATES: usize = 1024;
+/// Most tiles composited into one pixel, front to back: bounds the work of extreme overlaps. Only a pixel whose
+/// frontmost tiles all let some of it through ever reaches it; an opaque tile ends the pixel at once.
+const MAX_LAYERS: usize = 1024;
+
+/// The x range where the convex polygon `corners` (in order) meets the line at height `y`, if it does.
+fn span(corners: &[(f64, f64); 4], y: f64) -> Option<(f64, f64)> {
+    let mut range: Option<(f64, f64)> = None;
+    for i in 0..4 {
+        let (a, b) = (corners[i], corners[(i + 1) % 4]);
+        if (a.1 - y) * (b.1 - y) > 0.0 {
+            continue;
+        }
+        let x = if a.1 == b.1 { [a.0, b.0] } else { [a.0 + (b.0 - a.0) * (y - a.1) / (b.1 - a.1); 2] };
+        for x in x {
+            range = Some(range.map_or((x, x), |(lo, hi)| (lo.min(x), hi.max(x))));
+        }
+    }
+    range
+}
 
 impl BrickFill {
     /// The tiles of a `width` x `height` pattern laid out over `rect` (row-major straight RGBA, transparent where no
@@ -144,14 +161,17 @@ impl BrickFill {
         let (pitch_x, pitch_y) = ((tw + spacing).max(1.0), (th + spacing).max(1.0));
         let shift = if self.offset.is_finite() { self.offset / 100.0 * tw } else { 0.0 };
         let angle = if self.angle.is_finite() { self.angle } else { 0.0 };
-        // How far a rotated tile reaches from its centre.
-        let reach = if angle.rem_euclid(180.0) == 0.0 { (tw / 2.0, th / 2.0) } else { (tw.hypot(th) / 2.0, tw.hypot(th) / 2.0) };
+        let (c, s) = (angle.to_radians().cos(), angle.to_radians().sin());
+        // The tile centres that put a pixel inside their tile form the turned tile rectangle around the pixel: its
+        // corners, relative to the pixel, and how far it reaches down.
+        let (a, b) = (tw / 2.0, th / 2.0);
+        let corners = [(a, b), (a, -b), (-a, -b), (-a, b)].map(|(hx, hy)| (hx * c + hy * s, -hx * s + hy * c));
+        let reach_y = s.abs() * a + c.abs() * b;
         let placement = |row: i64, col: i64| {
             let x0 = col as f64 * pitch_x - if row.rem_euclid(2) == 1 { shift } else { 0.0 };
             let y0 = row as f64 * pitch_y;
             let (cx, cy) = (x0 + tw / 2.0, y0 + th / 2.0);
             // The corner the tile's (0, 0) lands on once it is turned about its centre (y down, counter-clockwise).
-            let (c, s) = (angle.to_radians().cos(), angle.to_radians().sin());
             let (hx, hy) = (-tw / 2.0, -th / 2.0);
             let origin = (cx + hx * c + hy * s, cy - hx * s + hy * c);
             Placement::anchored(origin, true, (0.0, 0.0), scale as f32, angle as f32)
@@ -160,19 +180,20 @@ impl BrickFill {
         for y in rect.y0..rect.y1 {
             let py = f64::from(y) + 0.5;
             // Rows whose tiles can reach this line, the last drawn (topmost) first.
-            let top_row = ((py + reach.1 - th / 2.0) / pitch_y).floor() as i64;
-            let low_row = ((py - reach.1 - th / 2.0) / pitch_y).ceil() as i64;
+            let top_row = ((py + reach_y - th / 2.0) / pitch_y).floor() as i64;
+            let low_row = ((py - reach_y - th / 2.0) / pitch_y).ceil() as i64;
             for x in rect.x0..rect.x1 {
                 let px = f64::from(x) + 0.5;
                 let mut acc = [0.0f32; 4];
-                let mut looked = 0;
+                let mut layers = 0;
                 'rows: for row in (low_row..=top_row).rev() {
+                    // Only the tiles of this row whose centre lies in the turned rectangle around the pixel cover it.
+                    let Some((lo, hi)) = span(&corners, row as f64 * pitch_y + th / 2.0 - py) else { continue };
                     let row_shift = if row.rem_euclid(2) == 1 { shift } else { 0.0 };
-                    let right = ((px + row_shift + reach.0 - tw / 2.0) / pitch_x).floor() as i64;
-                    let left = ((px + row_shift - reach.0 - tw / 2.0) / pitch_x).ceil() as i64;
+                    let right = ((px + hi + row_shift - tw / 2.0) / pitch_x).floor() as i64;
+                    let left = ((px + lo + row_shift - tw / 2.0) / pitch_x).ceil() as i64;
                     for col in (left..=right).rev() {
-                        looked += 1;
-                        if looked > MAX_CANDIDATES || acc[3] >= 1.0 {
+                        if layers >= MAX_LAYERS || acc[3] >= 1.0 {
                             break 'rows;
                         }
                         let place = placement(row, col);
@@ -180,15 +201,19 @@ impl BrickFill {
                         if !(0.0..f64::from(width)).contains(&u) || !(0.0..f64::from(height)).contains(&v) {
                             continue;
                         }
+                        layers += 1;
                         let mut q = tile.sample_area(&place, px, py);
                         let d = self.jitter.offsets(row, col);
-                        for c in 0..3 {
-                            q[c] = (q[c] + d[c]).clamp(0.0, 1.0);
+                        // Without a drift a tile keeps its exact colour, also a float one past 1.
+                        for ch in 0..3 {
+                            if d[ch] != 0.0 {
+                                q[ch] = (q[ch] + d[ch]).clamp(0.0, 1.0);
+                            }
                         }
                         // Front to back: what is already in front covers this tile.
                         let k = q[3] * (1.0 - acc[3]);
-                        for c in 0..3 {
-                            acc[c] += q[c] * k;
+                        for ch in 0..3 {
+                            acc[ch] += q[ch] * k;
                         }
                         acc[3] += k;
                     }

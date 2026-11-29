@@ -199,3 +199,20 @@ fn brick_fill_runs_in_every_mode_and_depth() {
         assert_eq!(undo_label(&s).as_deref(), Some("Fill"), "{mode}/{depth}");
     }
 }
+
+#[test]
+fn a_long_turned_tile_still_covers_pixels_far_from_its_centre() {
+    // A 4000 x 4 tile overlapping its neighbours by the most (2 px between rows) and turned 45°: about 2000 rows of
+    // tiles lie near each pixel, and the one that covers (1000, 200) has its centre 1000 px above it.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4000, "height": 4, "background": "white"})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    s.execute("edit.definePattern", json!({"name": "bar", "rect": [0, 0, 4000, 4]})).unwrap();
+    s.execute("file.new", json!({"width": 1200, "height": 400, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 995, "y": 195, "width": 10, "height": 10})).unwrap();
+    let p = json!({"pattern": "bar", "spacing": -2, "offsetBetweenRows": 0, "patternRotateAngle": 45});
+    s.execute("edit.fill", brick(p)).unwrap();
+    let px = pixel(&s, 1000, 200);
+    assert!(px[3] > 0.99 && rgb8(px) == RED, "{px:?}");
+}
