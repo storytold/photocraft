@@ -29,8 +29,7 @@ fn the_title_is_the_document_name_without_its_extension() {
 
 #[test]
 fn the_author_title_and_copyright_status_labels_are_title_case() {
-    let mut app = app_with_document("oracle.psd");
-    let (rows, _) = super::dialogs::file_info_form(&mut app).expect("File Info form");
+    let rows = crate::file_info_ui::basic_rows();
     let label = |key: &str| rows.iter().find(|p| p.key == key).map(|p| p.label.as_str()).unwrap_or_default();
     assert_eq!(label("authorTitle"), "Author Title");
     assert_eq!(label("copyrightStatus"), "Copyright Status");

@@ -172,6 +172,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
             path: None,
             made: None,
             content_aware: None,
+            free_transform_warp: false,
         });
         Ok(())
     };
@@ -340,6 +341,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         path: None,
         made: None,
         content_aware: None,
+        free_transform_warp: false,
     });
     Ok(())
 }
@@ -508,6 +510,7 @@ pub(crate) fn begin_content_aware(
         path: None,
         made: None,
         content_aware: Some(Default::default()),
+        free_transform_warp: false,
     });
     Ok(())
 }
@@ -609,6 +612,7 @@ fn begin_lone(
         path: None,
         made: None,
         content_aware: None,
+        free_transform_warp: false,
     });
     Ok(())
 }
@@ -640,6 +644,7 @@ fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocra
         path: Some(params),
         made: None,
         content_aware: None,
+        free_transform_warp: false,
     });
     Ok(())
 }
@@ -700,6 +705,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
         path: None,
         made: None,
         content_aware: None,
+        free_transform_warp: false,
     });
     Ok(())
 }
@@ -733,6 +739,10 @@ pub fn begin_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         }
     }
     enter_warp(app, ctx);
+    // Edit › Transform › Warp commits as "Warp", also when it switches an open box into Warp mode.
+    if let Some(t) = app.ui.transform.as_mut() {
+        t.free_transform_warp = false;
+    }
     Ok(())
 }
 
@@ -780,6 +790,11 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         [x, y]
     });
     report_warp(app, Warp::custom(mesh, rect), false, false);
+    // The warp toggle of an untouched Free Transform box: the commit is a Free Transform step
+    // (#17579). Edit › Transform › Warp clears it again ([`begin_warp`]).
+    if let Some(t) = app.ui.transform.as_mut() {
+        t.free_transform_warp = untouched;
+    }
 }
 
 /// Whether the active layer is warped: a Warp box is open on it, or it is a smart object with a

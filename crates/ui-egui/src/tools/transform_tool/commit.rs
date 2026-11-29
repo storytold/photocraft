@@ -81,7 +81,13 @@ pub fn commit(app: &mut PhotocraftApp) {
     let made = t.made;
     let r = if let Some(w) = &warp {
         // The warp's bounds are the frame it was built over (a stored smart warp's, or Warp Text's).
-        app.run("edit.transform.warp", json!({"layer": t.layer, "rect": w.bounds, "warp": w, "interpolation": interpolation}))
+        let mut p = json!({"layer": t.layer, "rect": w.bounds, "warp": w, "interpolation": interpolation});
+        // Free Transform's warp toggle on a pixel layer is a Free Transform step (#17579).
+        let pixels = app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer))).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
+        if t.free_transform_warp && pixels {
+            p["stepName"] = json!("Free Transform");
+        }
+        app.run("edit.transform.warp", p)
     } else {
         let mut p = json!({"rect": rect, "quad": quad, "interpolation": interpolation});
         if t.layers.is_empty() {
@@ -493,3 +499,7 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
     }
     json!({"transform": app.ui.transform})
 }
+
+#[cfg(test)]
+#[path = "warp_history_name_tests.rs"]
+mod warp_history_name_tests;
