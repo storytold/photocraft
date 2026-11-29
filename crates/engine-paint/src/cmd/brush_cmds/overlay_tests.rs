@@ -301,7 +301,8 @@ fn an_overlay_commit_takes_the_pixels_paint_stroke_renders() {
 fn the_smoothing_tail_shows_mid_stroke_as_finishing_would_draw_it() {
     let build = || scene(8, &|_| ());
     let s = build();
-    let mut p = brush(json!({"smoothing": 0.7}));
+    // The tail is only drawn when the stroke catches up on its end, which is off by default.
+    let mut p = brush(json!({"smoothing": 0.7, "brush": {"size": 22, "hardness": 0.3, "flow": 0.6, "smoothing": {"catchUpOnEnd": true}}}));
     p["points"] = json!([PTS[0]]);
     let mut live = LiveStroke::begin_overlay(&s, "paint.stroke", &p).unwrap();
     assert!(live.is_overlay());
