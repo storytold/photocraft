@@ -137,3 +137,21 @@ fn the_panels_delete_button_asks_about_a_group() {
     assert!(state.doc.layer(folder).is_none());
     assert_eq!(state.doc.layers.len(), 3, "the group's two layers stay beside the Background");
 }
+
+#[test]
+fn a_layer_named_in_the_params_is_the_one_asked_about_or_deleted() {
+    let (s, [_, folder, low, high]) = grouped();
+    let mut app = app_with(s);
+    app.run(COMMAND, json!({"layer": "Low"})).unwrap();
+    assert!(app.framework.dialogs.is_empty(), "a named plain layer is not the selected group");
+    assert!(!exists(&app, low) && exists(&app, folder) && exists(&app, high));
+
+    let (s, [_, folder, low, _]) = grouped();
+    let mut app = app_with(s);
+    app.run(COMMAND, json!({"layer": low.0})).unwrap();
+    app.run(COMMAND, json!({"layer": {"name": "Folder"}})).unwrap();
+    let ctx = app.ctx().clone();
+    let id = pending(&app);
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert!(!exists(&app, folder), "the question asks about the group the name resolves to");
+}

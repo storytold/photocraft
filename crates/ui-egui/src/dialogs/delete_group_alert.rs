@@ -24,17 +24,15 @@ pub(crate) struct PendingGroupDelete {
     selected: Vec<u64>,
 }
 
-/// The one group `params` deletes when it has layers in it.
+/// The one group `params` deletes when it has layers in it, resolved the way `layer.delete`
+/// resolves it: a multi-selection without `layer` deletes every selected layer, and a `layer` id,
+/// name or index names its layer. A `layer` the engine refuses asks nothing, so the engine reports it.
 fn target_group(app: &PhotocraftApp, params: &Value) -> Option<(LayerId, String)> {
     let state = app.session.active()?;
-    let id = match params.get("layer").and_then(Value::as_u64) {
-        Some(id) => LayerId(id),
-        None => match state.selected_layers() {
-            [only] => *only,
-            [] => state.active_layer?,
-            _ => return None,
-        },
-    };
+    if params.get("layer").is_none() && state.selected_layers().len() > 1 {
+        return None;
+    }
+    let id = photocraft_engine::cmd::layer_param(&app.session, params).ok()?;
     let layer = state.doc.layer(id)?;
     match &layer.content {
         LayerContent::Group(group) if !group.children.is_empty() => Some((id, layer.name.clone())),
