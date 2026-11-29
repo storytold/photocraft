@@ -181,3 +181,62 @@ fn deleting_another_path_or_a_path_beside_a_preset_changes_nothing() {
     s.execute("path.delete", json!({"name": "Path 1"})).unwrap();
     assert_eq!(symmetry(&s), preset, "a preset symmetry survives the path being deleted");
 }
+
+/// An action can delete a path it made itself before it deletes the path whose symmetry was in
+/// force at its start: undo must bring back the symmetry of the boundary, not stop at the entry
+/// of the path the action only made temporarily.
+#[test]
+fn undoing_a_played_action_that_cut_its_own_path_then_the_symmetry_path_restores_the_boundary_one() {
+    let mut s = session();
+    add_path(&mut s, "Path 1");
+    s.execute("actions.record", json!({"name": "Guide then Cut"})).unwrap();
+    add_path(&mut s, "Guide");
+    s.execute("paint.symmetryFromPath", json!({"name": "Guide"})).unwrap();
+    s.execute("path.delete", json!({"name": "Guide"})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    s.execute("path.delete", json!({"name": "Path 1"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    add_path(&mut s, "Path 1");
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    let original = symmetry(&s);
+
+    let played = s.execute("actions.play", json!({"action": "Guide then Cut"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(!has_path(&s, "Path 1") && !has_path(&s, "Guide"));
+    assert!(symmetry(&s).is_null());
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(has_path(&s, "Path 1"), "undo restores the path");
+    assert!(!has_path(&s, "Guide"), "the guide only ever existed inside the action");
+    assert_eq!(symmetry(&s), original, "the symmetry in force at the action's start comes back");
+}
+
+/// An action that deletes the symmetry path and then undoes that delete leaves the path in place:
+/// redoing the action must not turn the symmetry off on a path that is still there.
+#[test]
+fn redoing_a_played_action_that_put_the_symmetry_path_back_keeps_the_symmetry() {
+    let mut s = session();
+    add_path(&mut s, "Path 1");
+    s.execute("actions.record", json!({"name": "Cut and Repent"})).unwrap();
+    add_path(&mut s, "Guide");
+    s.execute("path.delete", json!({"name": "Path 1"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    add_path(&mut s, "Path 1");
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    let original = symmetry(&s);
+
+    let played = s.execute("actions.play", json!({"action": "Cut and Repent"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(has_path(&s, "Path 1"), "the action deletes the path and puts it back");
+    assert_eq!(symmetry(&s), original, "playing it leaves the symmetry on its path");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(has_path(&s, "Path 1"), "the redo puts the path back too");
+    assert_eq!(symmetry(&s), original, "so the redo keeps the symmetry rather than clearing it");
+}

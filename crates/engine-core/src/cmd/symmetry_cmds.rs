@@ -250,13 +250,18 @@ pub(crate) fn path_deleted(s: &mut Session, before: Option<(u64, PaintingSymmetr
 pub(crate) fn restore_symmetry_after_undo(st: &mut DocState, left: Option<u64>) {
     let Some(left) = left else { return };
     let Some(id) = st.history.row_id(st.history.past_len()) else { return };
-    let Some((_, _, symmetry)) = st.undo_symmetry.iter().find(|(from, to, _)| *from == id && *to == left) else { return };
     // A path symmetry needs its path: an action that made the path itself may have deleted it
-    // again, and the state its undo lands on never had one.
-    if symmetry.path_source().is_some_and(|name| path_missing(st, name)) {
-        return;
+    // again, and the state its undo lands on never had one. An action can hold more than one
+    // delete, all consolidated onto this pair, so keep looking past an entry whose path is not
+    // there instead of stopping at it (#17580).
+    let restored = st
+        .undo_symmetry
+        .iter()
+        .find(|(from, to, symmetry)| *from == id && *to == left && !symmetry.path_source().is_some_and(|name| path_missing(st, name)))
+        .map(|(_, _, symmetry)| symmetry.clone());
+    if let Some(symmetry) = restored {
+        st.symmetry = Some(symmetry);
     }
-    st.symmetry = Some(symmetry.clone());
 }
 
 /// The document no longer holds the path symmetry `name` mirrors across: the work path answers to
@@ -306,9 +311,12 @@ pub(crate) fn keep_live_entries(st: &mut DocState) {
 }
 
 /// Redo of Delete Path deletes the path again, so the symmetry it turned off goes off again too.
+/// A grouped action may have deleted the path and undone that delete, leaving it in place: only a
+/// path that is really gone from the redone document turns symmetry off.
 pub(crate) fn clear_symmetry_after_redo(st: &mut DocState) {
     let Some(current) = st.history.row_id(st.history.past_len()) else { return };
-    if st.undo_symmetry.iter().any(|(_, to, _)| *to == current) {
+    let deleted = st.undo_symmetry.iter().any(|(_, to, symmetry)| *to == current && symmetry.path_source().is_some_and(|name| path_missing(st, name)));
+    if deleted {
         st.symmetry = None;
     }
 }
