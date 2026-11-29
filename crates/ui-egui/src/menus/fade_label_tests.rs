@@ -5,7 +5,7 @@
 use super::*;
 use serde_json::json;
 
-fn app() -> crate::PhotocraftApp {
+fn app() -> Box<crate::PhotocraftApp> {
     let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     app
