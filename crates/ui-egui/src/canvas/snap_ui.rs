@@ -60,7 +60,7 @@ fn selection_moves(app: &PhotocraftApp) -> bool {
 /// group does not snap to its own layers' starting edges), the type layer being edited (a paragraph-box handle drag
 /// does not snap to the text it resizes, #6819), the layers of the open Free Transform and the shape layers the shape
 /// scale box or a corner widget is pressing.
-fn moving_set(app: &PhotocraftApp) -> Vec<LayerId> {
+pub(crate) fn moving_set(app: &PhotocraftApp) -> Vec<LayerId> {
     if moves_as_move_tool(app) && crate::move_ui::color_target(app).is_some() {
         return app.session.active().and_then(|st| st.active_layer).into_iter().collect();
     }
