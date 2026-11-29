@@ -1,6 +1,7 @@
 //! Auto-Align's Vignette Removal (#14197): one falloff estimated from the layers' overlaps, as Photomerge does, and
 //! divided out of every aligned layer; off, and under Collage or Reposition, the layers come out as before.
 
+use photocraft_color::convert::{lab_to_srgb, srgb_to_lab};
 use photocraft_color::{ColorMode, PixelFormat};
 
 use super::*;
@@ -35,8 +36,9 @@ fn scene() -> Vec<[f32; 3]> {
 const BLACK_INK: f32 = 0.1;
 
 /// A canvas-sized layer: the scene seen from (`ox`, `oy`), darkened towards the corners by `exp(falloff · r²)`
-/// (r = 1 at a corner), as a lens does. In CMYK the scene's light is printed in C, M and Y over [`BLACK_INK`].
-fn photo_layer(s: &mut Session, name: &str, ox: i32, oy: i32, falloff: f32) -> LayerId {
+/// (r = 1 at a corner), as a lens does. `look` is the document's mode, or `cmyk-k` for the scene in grey in K alone; in
+/// `cmyk` the scene's light is printed in C, M and Y over [`BLACK_INK`].
+fn photo_layer(s: &mut Session, look: &str, name: &str, ox: i32, oy: i32, falloff: f32) -> LayerId {
     let px = scene();
     s.execute("layer.new.layer", json!({"name": name})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
@@ -51,10 +53,15 @@ fn photo_layer(s: &mut Session, name: &str, ox: i32, oy: i32, falloff: f32) -> L
                 let v = (falloff * (dx * dx + dy * dy) / ((W * W + H * H) as f32 / 4.0)).exp();
                 let c = px[((y + oy) * (W + 120) + x + ox) as usize];
                 let q = &mut row[x as usize * n..(x as usize + 1) * n];
-                if fmt.mode == ColorMode::Cmyk {
-                    q.copy_from_slice(&[1.0 - c[0] * v, 1.0 - c[1] * v, 1.0 - c[2] * v, BLACK_INK, 1.0]);
-                } else {
-                    q.copy_from_slice(&[c[0] * v, c[1] * v, c[2] * v, 1.0]);
+                let c = c.map(|c| c * v);
+                match look {
+                    "cmyk" => q.copy_from_slice(&[1.0 - c[0], 1.0 - c[1], 1.0 - c[2], BLACK_INK, 1.0]),
+                    "cmyk-k" => q.copy_from_slice(&[0.0, 0.0, 0.0, 1.0 - (c[0] + c[1] + c[2]) / 3.0, 1.0]),
+                    "lab" => {
+                        let [l, a, b] = srgb_to_lab(c);
+                        q.copy_from_slice(&[l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0, 1.0]);
+                    }
+                    _ => q.copy_from_slice(&[c[0], c[1], c[2], 1.0]),
                 }
             }
             surf.write_region(Rect::new(0, y, W, y + 1), &row);
@@ -70,12 +77,13 @@ fn pair(falloff: f32, shift: (i32, i32)) -> (Session, [LayerId; 2]) {
     pair_in("rgb", falloff, shift)
 }
 
-/// [`pair`] in a document of colour mode `mode`.
-fn pair_in(mode: &str, falloff: f32, shift: (i32, i32)) -> (Session, [LayerId; 2]) {
+/// [`pair`] drawn as [`photo_layer`]'s `look`.
+fn pair_in(look: &str, falloff: f32, shift: (i32, i32)) -> (Session, [LayerId; 2]) {
     let mut s = crate::session();
+    let mode = look.split('-').next().unwrap_or(look);
     s.execute("file.new", json!({"width": W, "height": H, "mode": mode, "background": "transparent"})).unwrap();
-    let a = photo_layer(&mut s, "A", 0, 0, falloff);
-    let b = photo_layer(&mut s, "B", shift.0, shift.1, falloff);
+    let a = photo_layer(&mut s, look, "A", 0, 0, falloff);
+    let b = photo_layer(&mut s, look, "B", shift.0, shift.1, falloff);
     s.execute("layer.select", json!({"layer": a.0})).unwrap();
     s.execute("layer.select", json!({"layer": b.0, "mode": "add"})).unwrap();
     (s, [a, b])
@@ -85,9 +93,13 @@ fn pixels(s: &Session, id: LayerId) -> Vec<f32> {
     s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().read_region(Rect::new(-200, -200, W + 200, H + 200))
 }
 
-/// The red, green and blue light of pixel `q` summed: what CMYK's inks let through.
+/// The red, green and blue light of pixel `q` summed: what CMYK's inks let through, and Lab's colour in sRGB.
 fn light(mode: ColorMode, q: &[f32]) -> f32 {
-    if mode == ColorMode::Cmyk { q[..3].iter().map(|c| (1.0 - c) * (1.0 - q[3])).sum() } else { q[..3].iter().sum() }
+    match mode {
+        ColorMode::Cmyk => q[..3].iter().map(|c| (1.0 - c) * (1.0 - q[3])).sum(),
+        ColorMode::Lab => lab_to_srgb([q[0] * 100.0, q[1] * 255.0 - 128.0, q[2] * 255.0 - 128.0]).iter().sum(),
+        _ => q[..3].iter().sum(),
+    }
 }
 
 fn format(s: &Session) -> PixelFormat {
@@ -141,8 +153,36 @@ fn shifted_vignetted_cmyk_layers_come_out_flatter_with_their_corners_brightened(
     shifted_layers_come_out_flatter("cmyk");
 }
 
-fn shifted_layers_come_out_flatter(mode: &str) {
-    let (mut s, ids) = pair_in(mode, -0.5, (60, 40));
+/// A grey printed in K alone can only brighten if K thins out.
+#[test]
+fn shifted_vignetted_cmyk_layers_in_black_ink_alone_come_out_flatter_with_their_corners_brightened() {
+    shifted_layers_come_out_flatter("cmyk-k");
+}
+
+/// Lab's lightness is brightened, and its a and b only as far as a brighter light would take them: no colour cast.
+#[test]
+fn shifted_vignetted_lab_layers_come_out_flatter_without_a_colour_cast() {
+    let ab = |s: &Session, id: LayerId| {
+        let surf = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+        let b = surf.content_bounds();
+        let px = surf.read_region(Rect::new(b.x0 + 4, b.y0 + 4, b.x0 + 34, b.y0 + 34));
+        let mean = |c: usize| px.as_chunks::<4>().0.iter().map(|q| q[c] * 255.0 - 128.0).sum::<f32>() / 900.0;
+        [mean(1), mean(2)]
+    };
+    let (mut s, ids) = pair_in("lab", -0.5, (60, 40));
+    align(&mut s, json!({"projection": "auto"}));
+    let before = ids.map(|id| ab(&s, id));
+    let (s, ids) = shifted_layers_come_out_flatter("lab");
+    for (i, id) in ids.into_iter().enumerate() {
+        let after = ab(&s, id);
+        assert!((0..2).all(|c| (after[c] - before[i][c]).abs() < 5.0), "layer {i}'s corner a and b stay put: {after:?} vs {:?}", before[i]);
+    }
+}
+
+/// Aligns a shifted vignetted pair drawn as `look` without and with Vignette Removal, checks the second is flatter with
+/// brighter corners, and returns it.
+fn shifted_layers_come_out_flatter(look: &str) -> (Session, [LayerId; 2]) {
+    let (mut s, ids) = pair_in(look, -0.5, (60, 40));
     let r = align(&mut s, json!({"projection": "auto"}));
     assert_eq!(r["vignette"], Value::Null, "off by default: {r}");
     let (before, plain) = (mismatch(&s, ids), ids.map(|id| pixels(&s, id)));
@@ -160,6 +200,7 @@ fn shifted_layers_come_out_flatter(mode: &str) {
     for (i, id) in ids.into_iter().enumerate() {
         assert!(corners(&s, id) > dark[i] * 1.1, "layer {i}'s corners are brighter, the reference's too: {r}");
     }
+    (s, ids)
 }
 
 #[test]

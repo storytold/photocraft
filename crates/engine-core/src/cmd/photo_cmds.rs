@@ -663,11 +663,13 @@ fn scale_sample(v: f32, f: f32, fmt: PixelFormat) -> f32 {
 const VIGNETTE_SIDE: usize = 1024;
 
 /// The light in `surf`'s colour channels and its coverage, box-averaged over `k × k` pixels on a grid aligned to the
-/// origin. CMYK reads as the red, green and blue light its inks let through, since the estimate fits light, not ink.
+/// origin. The estimate fits light: CMYK reads as the red, green and blue light its inks let through, Lab as one
+/// channel, its lightness as encoded luminance ([`lab_light`]).
 fn roi_downsampled(surf: &Surface, k: usize) -> Result<RoiImage> {
     let fmt = surf.format();
     let cmyk = fmt.mode == ColorMode::Cmyk;
-    let (n, cc) = (fmt.channels(), if cmyk { 3 } else { fmt.mode.color_channels() });
+    let lab = fmt.mode == ColorMode::Lab;
+    let (n, cc) = (fmt.channels(), if cmyk { 3 } else if lab { 1 } else { fmt.mode.color_channels() });
     let b = surf.content_bounds();
     if b.is_empty() {
         return Ok(RoiImage { x0: 0, y0: 0, w: 0, h: 0, ch: cc, px: Vec::new(), alpha: Vec::new() });
@@ -691,7 +693,13 @@ fn roi_downsampled(surf: &Surface, k: usize) -> Result<RoiImage> {
             let a = if fmt.alpha { q[n - 1] } else { 1.0 };
             alpha[cell] += a;
             for c in 0..cc {
-                let light = if cmyk { (1.0 - q[c]) * (1.0 - q[3]) } else { q[c] };
+                let light = if cmyk {
+                    (1.0 - q[c]) * (1.0 - q[3])
+                } else if lab {
+                    lab_light(q[0])
+                } else {
+                    q[c]
+                };
                 px[cell * cc + c] += light * a;
             }
         }
@@ -726,8 +734,8 @@ pub fn estimate_vignette(layers: &[(&Surface, &Placement)], size: (usize, usize)
 }
 
 /// `surf`, warped into canvas coordinates by `pl` from a `size` frame, with the falloff `vignette`
-/// ([`estimate_vignette`]) divided out of its colour channels. CMYK brightens the light of C, M and Y; K's light
-/// multiplies theirs, so brightening it as well would brighten twice.
+/// ([`estimate_vignette`]) divided out of its colour channels: of the light that CMYK's inks let through
+/// ([`brighten_cmyk`]) and of Lab's lightness ([`brighten_lab`]).
 pub fn remove_vignette(surf: &Surface, pl: &Placement, size: (usize, usize), vignette: [f64; 2]) -> Surface {
     let fmt = surf.format();
     let (n, cc) = (fmt.channels(), fmt.mode.color_channels());
@@ -740,13 +748,72 @@ pub fn remove_vignette(surf: &Surface, pl: &Placement, size: (usize, usize), vig
         surf.read_region_into(line, &mut row);
         for (x, q) in (b.x0..).zip(row.chunks_exact_mut(n)) {
             let f = photo.factor(0, 0, source_r2(pl, size, x as f64 + 0.5, y as f64 + 0.5));
-            for v in &mut q[..if fmt.mode == ColorMode::Cmyk { 3 } else { cc }] {
-                *v = scale_sample(*v, f, fmt);
+            match fmt.mode {
+                ColorMode::Cmyk => brighten_cmyk(q, f, fmt),
+                ColorMode::Lab => brighten_lab(q, f, fmt),
+                _ => {
+                    for v in &mut q[..cc] {
+                        *v = scale_sample(*v, f, fmt);
+                    }
+                }
             }
         }
         out.write_region(line, &row);
     }
     out
+}
+
+/// CMYK pixel `q` with the red, green and blue light its inks let through brightened by the factor `f`, within range
+/// unless float. Only C, M and Y thin out while they can carry it; K thins out as far as the brightest light needs, so a
+/// grey printed in K alone still brightens.
+fn brighten_cmyk(q: &mut [f32], f: f32, fmt: PixelFormat) {
+    let float = fmt.sample == SampleType::F32;
+    let light: [f32; 3] = std::array::from_fn(|c| {
+        let l = (1.0 - q[c]) * (1.0 - q[3]) * f;
+        if float { l } else { l.clamp(0.0, 1.0) }
+    });
+    let k = q[3].min(1.0 - light.iter().fold(0.0f32, |a, l| a.max(*l))).max(0.0);
+    if k >= 1.0 {
+        return;
+    }
+    for c in 0..3 {
+        let v = 1.0 - light[c] / (1.0 - k);
+        q[c] = if float { v } else { v.clamp(0.0, 1.0) };
+    }
+    q[3] = k;
+}
+
+/// Lab's encoded L (0..1 for L* 0..100) as relative luminance Y.
+fn lab_luminance(l: f32) -> f32 {
+    let t = (l * 100.0 + 16.0) / 116.0;
+    if t > 6.0 / 29.0 { t * t * t } else { 3.0 * (6.0f32 / 29.0).powi(2) * (t - 4.0 / 29.0) }
+}
+
+/// Relative luminance `y` as Lab's encoded L.
+fn lab_lightness(y: f32) -> f32 {
+    let t = if y > (6.0f32 / 29.0).powi(3) { y.cbrt() } else { y / (3.0 * (6.0f32 / 29.0).powi(2)) + 4.0 / 29.0 };
+    (116.0 * t - 16.0) / 100.0
+}
+
+/// Lab's encoded L as the sRGB-encoded luminance the vignette is fitted to and divided out of, as RGB's encoded values
+/// are.
+fn lab_light(l: f32) -> f32 {
+    photocraft_color::convert::linear_to_srgb(lab_luminance(l).max(0.0))
+}
+
+/// Lab pixel `q` with its light ([`lab_light`]) brightened by the factor `f`. a and b grow with `(L* + 16)`, as they do
+/// when the light itself is brighter, so a neutral pixel stays neutral.
+fn brighten_lab(q: &mut [f32], f: f32, fmt: PixelFormat) {
+    let float = fmt.sample == SampleType::F32;
+    let light = scale_sample(lab_light(q[0]), f, fmt);
+    let l = lab_lightness(photocraft_color::convert::srgb_to_linear(light));
+    let l = if float { l } else { l.clamp(0.0, 1.0) };
+    let grow = (l * 100.0 + 16.0) / (q[0] * 100.0 + 16.0).max(1e-6);
+    q[0] = l;
+    for v in &mut q[1..3] {
+        let ab = ((*v * 255.0 - 128.0) * grow + 128.0) / 255.0;
+        *v = if float { ab } else { ab.clamp(0.0, 1.0) };
+    }
 }
 
 /// Per-image seam weights (1 inside an image's seam region, else 0) over each ROI.
