@@ -252,3 +252,21 @@ fn another_document_made_active_while_asking_does_not_stop_the_next_yes() {
     assert!(!app.ui.status_error, "{}", app.ui.status);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_variable_bound_anew_while_asking_ends_the_export() {
+    let dir = scratch("rebound");
+    let out = dir.join("out");
+    let (mut app, ctx) = app(&dir, &[true, false, true]);
+    export_from_form(&mut app, &ctx, &out);
+    let (id, _) = question(&app).unwrap();
+    // Bind the variable to another layer while the question is open: the rest would come from it.
+    app.run("layer.new.layer", json!({"name": "other"})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("image.variables.define", json!({"defs": [{"name": "photo", "layer": layer, "type": "pixelReplacement"}]})).unwrap();
+    answer(&mut app, &ctx, id, true);
+    assert!(question(&app).is_none());
+    assert_eq!(files(&out), ["Data_Set_1.png"], "nothing more is written");
+    assert!(app.ui.status_error && app.ui.status.contains("changed"), "{}", app.ui.status);
+    let _ = std::fs::remove_dir_all(dir);
+}
