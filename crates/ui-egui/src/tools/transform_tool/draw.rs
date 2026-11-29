@@ -419,3 +419,7 @@ pub(crate) fn selection_map(app: &PhotocraftApp, document: DocId) -> Option<Poin
         None => PointMap::new(|_| None),
     })
 }
+
+#[cfg(test)]
+#[path = "warp_grid_type_tests.rs"]
+mod warp_grid_type_tests;
