@@ -19,8 +19,9 @@ fn folder(name: &str, all: bool) -> String {
     dir
 }
 
+/// Runs the command with Flatten All Layers off, so each image and caption stays a layer of its own.
 fn sheet(dir: &str, extra: Value) -> Document {
-    let mut p = json!({"input": dir});
+    let mut p = json!({"input": dir, "flatten": false});
     if let (Some(p), Value::Object(extra)) = (p.as_object_mut(), extra) {
         p.extend(extra);
     }
