@@ -18,7 +18,7 @@ use photocraft_paint::GrayTile;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
-pub use crate::brush_defs::MAX_TIP;
+pub use crate::brush_defs::{MAX_DEFINED_TIP, MAX_TIP};
 use crate::brush_defs::{sampled_brush, validate_brush};
 use crate::cmd::has_paintable;
 use crate::commands::{CommandSpec, is_mask_target, paint_surface};
@@ -58,16 +58,31 @@ fn always(_: &Session) -> std::result::Result<(), String> {
 /// Largest stroke coordinate accepted (a few times the largest document side, 300 000 px).
 pub(crate) const MAX_COORD: f64 = 1_000_000.0;
 
-/// Parse `points`: arrays `[x, y, pressure?, tiltX?, tiltY?, rotation?, timeMs?, wheel?]` or
+/// Parse `points`: arrays `[x, y, pressure?, tiltX?, tiltY?, rotation?, timeMs?, wheel?, pressurePresent?]` or
 /// objects `{"x":…, "y":…, "pressure":…, "tiltX":…, …, "time":…}`.
+/// The optional presence marker is 0/1 in arrays or `pressurePresent: false/true` in objects.
 pub fn parse_points(p: &Value, cmd: &str) -> Result<Vec<StrokePoint>> {
     let arr = p.get("points").and_then(Value::as_array).ok_or_else(|| bad(cmd, "missing `points`"))?;
+    // Invalid pressure or provenance must not silently become a mouse sample or be discarded.
+    if arr.iter().any(|v| match v {
+        Value::Array(a) => a.get(2).is_some_and(|v| v.as_f64().is_none()) || a.get(8).is_some_and(|v| !matches!(v.as_f64(), Some(0.0 | 1.0))),
+        Value::Object(o) => o.get("pressure").is_some_and(|v| v.as_f64().is_none()) || o.get("pressurePresent").is_some_and(|v| v.as_bool().is_none()),
+        _ => false,
+    }) {
+        return Err(bad(cmd, "point pressure must be numeric and its presence marker must be 0 or 1 in arrays or boolean in objects"));
+    }
     let pts: Vec<StrokePoint> = arr
         .iter()
         .filter_map(|v| match v {
             Value::Array(a) => {
                 let g = |i: usize| a.get(i).and_then(Value::as_f64);
-                let mut sp = StrokePoint::new(g(0)?, g(1)?, g(2).unwrap_or(1.0) as f32);
+                let mut sp = match g(2) {
+                    Some(pressure) => StrokePoint::new(g(0)?, g(1)?, pressure as f32),
+                    None => StrokePoint::without_pressure(g(0)?, g(1)?),
+                };
+                if let Some(present) = g(8) {
+                    sp.pressure_present = present == 1.0;
+                }
                 sp.tilt_x = g(3).unwrap_or(0.0) as f32;
                 sp.tilt_y = g(4).unwrap_or(0.0) as f32;
                 sp.rotation = g(5).unwrap_or(0.0) as f32;
@@ -367,7 +382,40 @@ fn apply_auto_erase(brush: &mut BrushSettings, surf: &Surface, start: Option<&St
 /// The Pencil's brush: the session brush made aliased (every pixel fully painted or untouched,
 /// dabs on the pixel grid), hard and at full flow, with the options-bar mode.
 fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
-    pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)
+    let mut brush = pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)?;
+    // A mask, an alpha channel or a single colour channel takes the colour as before.
+    let layer_pixels = !is_mask_target(p) && !crate::channel_cmds::is_channel_target(p) && crate::color_channels::target(s, p)?.is_none();
+    if layer_pixels {
+        brush.color = pencil_gray_in_doc(s, brush.color);
+    }
+    Ok(brush)
+}
+
+/// The Pencil's colour (straight RGB in the RGB working space) as a Grayscale document takes it
+/// (#17559): converted through `craft-cms` (relative colorimetric, black point compensation) into
+/// the document's gray, not the Rec. 601 luma sum. In 8 and 16 bit that is the document's own
+/// gray profile (RGB 30,120,200 becomes 63.5 % ink, as the reference paints it); in 32 bit the
+/// linear version of it, as the 32-bit document stores linear light (82.7 % ink). It is returned
+/// as equal R, G and B, so the pixel conversion keeps it. Other modes, a failed conversion, and
+/// Grayscale documents outside the default gray working space (not measured) keep the colour.
+fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
+    use crate::color_cmds::ColorExt;
+    use photocraft_color::{ColorMode, SampleType};
+    let Some(st) = s.active().filter(|st| st.doc.mode == ColorMode::Grayscale) else { return c };
+    let default_gray = craft_cms::Builtin::DotGain20Compat;
+    let doc_profile = crate::color_cmds::document_profile(&st.doc);
+    if s.color().settings.working_gray != default_gray.id() || doc_profile.content_hash() != default_gray.profile().content_hash() {
+        return c;
+    }
+    let dst = if st.doc.depth == SampleType::F32 { std::sync::Arc::new(craft_cms::builtin::linear_gray().clone()) } else { doc_profile };
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let Ok(t) = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts) else { return c };
+    let mut out = [0.0f32; 16];
+    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
+        return c;
+    }
+    let g = out[0].clamp(0.0, 1.0);
+    [g, g, g, c[3]]
 }
 
 /// `brush` with the Pencil's hard, aliased tip, or the Eraser's Block (`"block": true`).
@@ -926,6 +974,10 @@ fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSet
         tolerance: pct(p, "tolerance", 30.0).max(0.01),
         anti_alias: flag(p, "antiAlias", true),
         color: brush.color,
+        // The inks the foreground was picked as, when it was picked as CMYK (the same pair a Brush
+        // stroke carries, `BrushSettings::color_cmyk`): in a CMYK document the Color blend works on
+        // those channels (#11918).
+        color_inks: brush.color_cmyk.map(|(_, inks)| inks),
         background: s.tools.background,
     };
     let id = layer_id(s, p)?;
@@ -937,13 +989,17 @@ pub const COLOR_REPLACEMENT_STEP: &str = "Color Replacement Tool";
 
 fn color_replacement(s: &mut Session, p: &Value) -> Result<Value> {
     let (stroke, rs, id) = color_replacement_setup(s, p)?;
+    let cmyk = doc_cmyk_space(s);
     // The reference application names every click, stroke and Shift+click segment "Color
     // Replacement Tool" (#11933); the command's label is the same, so recorded actions match.
-    let dmg = s.edit(COLOR_REPLACEMENT_STEP, |doc, _| {
-        let sel = doc.selection.clone();
-        let lock = doc.effective_locks(id).transparency;
-        let surf = paint_surface(doc, id, &json!({}))?;
-        apply_color_replacement(surf, &stroke, &rs, sel.as_ref(), lock).map_err(|e| bad("paint.colorReplacement", e.to_string()))
+    // The dab's colour conversions run in the document's own CMYK space, as a Brush stroke's do (#11918).
+    let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+        s.edit(COLOR_REPLACEMENT_STEP, |doc, _| {
+            let sel = doc.selection.clone();
+            let lock = doc.effective_locks(id).transparency;
+            let surf = paint_surface(doc, id, &json!({}))?;
+            apply_color_replacement(surf, &stroke, &rs, sel.as_ref(), lock).map_err(|e| bad("paint.colorReplacement", e.to_string()))
+        })
     })?;
     Ok(damage_json(s, dmg))
 }
@@ -952,8 +1008,14 @@ fn color_replacement(s: &mut Session, p: &Value) -> Result<Value> {
 /// recolouring per dab as the commit, so the preview at the last point is the committed result.
 pub fn live_color_replacement(s: &Session, p: &Value) -> Result<crate::retouch_cmds::LiveDab> {
     let (stroke, rs, id) = color_replacement_setup(s, p)?;
-    crate::retouch_cmds::LiveDab::with_effect(s, "paint.colorReplacement", p, stroke, Some(id), 0, |pre| Box::new(color_replacement_effect(pre.clone(), rs)))?
-        .with_tail_preview()
+    let cmyk = doc_cmyk_space(s);
+    // The same CMYK space as the commit, so the preview's dabs recolour the same device colours.
+    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+        crate::retouch_cmds::LiveDab::with_effect(s, "paint.colorReplacement", p, stroke, Some(id), 0, |pre| {
+            Box::new(color_replacement_effect(pre.clone(), rs))
+        })
+    })?
+    .with_tail_preview()
 }
 
 fn brush_json(b: &BrushSettings) -> Value {
@@ -1067,7 +1129,13 @@ fn presets_set_current(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn has_selection_and_pixels(s: &Session) -> std::result::Result<(), String> {
-    s.active().ok_or("no document")?;
+    let d = s.active().ok_or("no document")?;
+    // The area the command reads (selection, else canvas) is limited, not just the painted
+    // extent, like Photoshop (#14275).
+    let area = d.doc.selection.as_ref().map_or_else(|| d.doc.bounds(), |sel| sel.content_bounds().intersect(&d.doc.bounds()));
+    if area.width().max(area.height()) > MAX_DEFINED_TIP {
+        return Err(format!("the area is larger than {MAX_DEFINED_TIP} px"));
+    }
     Ok(())
 }
 
@@ -1574,6 +1642,10 @@ mod tests;
 mod color_replacement_modes_tests;
 
 #[cfg(test)]
+#[path = "color_replacement_cmyk_tests.rs"]
+mod color_replacement_cmyk_tests;
+
+#[cfg(test)]
 mod mixer_live_tests;
 
 #[cfg(test)]
@@ -1591,3 +1663,6 @@ mod define_brush_color_density_tests;
 
 #[cfg(test)]
 mod filter_mask_stroke_tests;
+
+#[cfg(test)]
+mod define_brush_size_limit_tests;

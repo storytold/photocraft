@@ -31,6 +31,8 @@ pub mod artboard_cmds;
 pub mod atn_cmds;
 pub mod automate_cmds;
 pub mod background_cmds;
+#[cfg(test)]
+mod brightness_contrast_refusals_tests;
 pub mod brush_preset_cmds;
 pub mod channel_cmds;
 pub mod color_cmds;
@@ -71,6 +73,8 @@ pub mod image_cmds;
 pub mod layer_copy_cmds;
 #[cfg(test)]
 mod layer_duplicate_new_document_history_tests;
+#[cfg(test)]
+mod layer_duplicate_new_document_name_tests;
 #[cfg(test)]
 mod layer_from_background_name_tests;
 pub mod layer_label_cmds;
@@ -117,6 +121,8 @@ pub mod solid_fill_cmds;
 pub mod style_asl_cmds;
 pub mod swatch_cmds;
 pub mod symmetry_cmds;
+#[cfg(test)]
+mod symmetry_path_delete_tests;
 pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;

@@ -70,8 +70,11 @@ fn keeps_box_drag(id: &str) -> bool {
 
 /// Run a command id from any source (menu, shortcut, palette, automation).
 pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
-    // The regions that ran before it in this pass show its change in the next one.
-    app.commands_run += 1;
+    // The regions that ran before it in this pass show its change in the next one. A view command changes only what
+    // the view's regions hold in their versions.
+    if !crate::panels::region_versions::changes_only_the_view(app, id) {
+        app.commands_run += 1;
+    }
     ctx.request_repaint();
     if app.automation_input
         && let Some(authorize) = app.services.automation_command.as_ref()
@@ -151,6 +154,10 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     // where a Pen path was finished (closed, ↩/Esc, another tool) gives the path back to the Pen
     // rather than deleting it; Redo finishes it again. Step Backward/Forward step the same way.
     // An open Free Transform or Crop box steps itself first.
+    // Waiting Remove strokes are gesture state too: Undo takes back the last one first (#12544).
+    if id == "edit.undo" && crate::retouch_ui::remove_pending_undo_last(app) {
+        return Some(Ok(json!({"strokes": app.remove_pending.len()})));
+    }
     if let Some(r) = crate::vector_ui::pen_history_step(app, id) {
         return Some(r.map(|_| Value::Null));
     }
