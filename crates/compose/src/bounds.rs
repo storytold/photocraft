@@ -129,7 +129,13 @@ fn cached_bounds(s: &Surface, kind: Kind, default: &[u8], scan: impl Fn(&Tile) -
 }
 
 /// Pixel scans and spill reads must not hold the cache lock used by input handling.
-fn tile_bounds(cache: &Mutex<Cache>, tile: &Arc<Tile>, kind: Kind, default: &[u8], scan: impl FnOnce() -> Option<(u16, u16, u16, u16)>) -> Option<(u16, u16, u16, u16)> {
+fn tile_bounds(
+    cache: &Mutex<Cache>,
+    tile: &Arc<Tile>,
+    kind: Kind,
+    default: &[u8],
+    scan: impl FnOnce() -> Option<(u16, u16, u16, u16)>,
+) -> Option<(u16, u16, u16, u16)> {
     let key = (Arc::as_ptr(tile) as usize, kind);
     let purge_generation = {
         let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
