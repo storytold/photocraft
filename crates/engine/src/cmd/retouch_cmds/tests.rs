@@ -3559,7 +3559,7 @@ fn content_aware_move_of_an_inverted_selection_follows_a_rotated_landing_shape()
     paint_layer(&mut s, with_object(100, 26));
     // The whole canvas selected through the default pixel alone, rotated about its centre without moving.
     let st = s.active_mut().unwrap();
-    std::sync::Arc::make_mut(st.doc_mut()).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
+    std::sync::Arc::make_mut(&mut st.doc).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
     let r = s.execute("paint.contentAwareMove", json!({"offset": [0, 0], "rotate": 30}));
     assert!(r.is_ok(), "{r:?}");
     // The canvas corners are outside the rotated rectangle: no content landed there, so they are not selected.
@@ -3577,7 +3577,7 @@ fn selected_after_move(first: i32, params: serde_json::Value) -> Vec<bool> {
     // `select.rect` would clip), as a transformed selection can.
     let mut sel = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
     sel.write_interleaved(photocraft_geom::Rect::new(first, 22, 40, 42), &vec![255u8; (40 - first) as usize * 20]);
-    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(sel);
+    std::sync::Arc::make_mut(&mut s.active_mut().unwrap().doc).selection = Some(sel);
     let r = s.execute("paint.contentAwareMove", params);
     assert!(r.is_ok(), "{r:?}");
     (0..64).flat_map(|y| (0..128).map(move |x| (x, y))).map(|(x, y)| selected(&s, x, y)).collect()
