@@ -15,12 +15,12 @@ use super::lens_batch_layout_tests::{H, field, open_in, params, set, source_fold
 use super::lens_batch_sources::{UNSAVED, USE};
 use crate::PhotocraftApp;
 
-fn en<T>(run: impl FnOnce() -> T) -> T {
+pub(super) fn en<T>(run: impl FnOnce() -> T) -> T {
     crate::i18n::with_language(crate::i18n::Lang::EN, run)
 }
 
 /// An app whose file pickers answer `answers` and which opens image files.
-fn app_answering(answers: impl IntoIterator<Item = Picked>) -> (Box<PhotocraftApp>, Arc<ScriptedFiles>) {
+pub(super) fn app_answering(answers: impl IntoIterator<Item = Picked>) -> (Box<PhotocraftApp>, Arc<ScriptedFiles>) {
     let files = Arc::new(ScriptedFiles::answering(answers));
     let services = crate::Services {
         files: Some(files.clone()),
@@ -33,7 +33,7 @@ fn app_answering(answers: impl IntoIterator<Item = Picked>) -> (Box<PhotocraftAp
 }
 
 /// The dialog over [`app_answering`].
-fn opened_answering(answers: impl IntoIterator<Item = Picked>) -> (H, DialogId, Arc<ScriptedFiles>) {
+pub(super) fn opened_answering(answers: impl IntoIterator<Item = Picked>) -> (H, DialogId, Arc<ScriptedFiles>) {
     let (app, files) = app_answering(answers);
     let (h, id) = open_in(app);
     (h, id, files)
@@ -53,7 +53,7 @@ fn path(dir: &Path, name: &str) -> String {
 }
 
 /// Clicks the group's button `label`: the topmost one, as Output has a Browse… of its own below.
-fn press(h: &mut H, label: &str) {
+pub(super) fn press(h: &mut H, label: &str) {
     h.query_all_by_label(label).min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap_or_else(|| panic!("no {label}")).click();
     h.run_steps(3);
     h.state_mut().poll_file_dialog();
