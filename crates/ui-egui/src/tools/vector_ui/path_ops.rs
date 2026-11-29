@@ -760,6 +760,8 @@ pub(crate) struct PathSelectionDrag {
     pub mods: craft::keymap::Mods,
     /// Whether Shift is held now, during the drag.
     pub shift: bool,
+    /// Whether the press landed on a component selected before it; only that drag ⇧ constrains.
+    pub on_selected: bool,
     /// What the press targeted; a drag whose owner is no longer valid shows and commits nothing.
     pub owner: Option<super::VectorOwner>,
     /// How far View › Snap To pulls the path at `last`, added to the pointer's travel (#19817).
@@ -770,7 +772,7 @@ impl PathSelectionDrag {
     /// Whether ⇧ locks the move ([`path_selection_end`]). A locked move takes no View › Snap To
     /// pull (#19817), which would take it off its axis or 45° line.
     fn locked(&self) -> bool {
-        self.shift && !self.mods.shift
+        self.shift && !self.mods.shift && self.on_selected
     }
 }
 
@@ -794,6 +796,14 @@ impl PathSelectionTool {
     pub(crate) fn owned_by(&mut self, owner: super::VectorOwner) {
         if let Some(d) = &mut self.drag {
             d.owner = Some(owner);
+        }
+    }
+
+    /// Records whether the press landed on a component selected before it. The Vector family's
+    /// `drain` calls it after a `Press` event, with what `path_components::press` returned.
+    pub(crate) fn pressed_on_selected(&mut self, yes: bool) {
+        if let Some(d) = &mut self.drag {
+            d.on_selected = yes;
         }
     }
 
@@ -871,7 +881,8 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
 
     fn press(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) -> craft::ui::canvas::ToolAction {
         let Some(at) = doc_point(pointer, cx) else { return craft::ui::canvas::ToolAction::Ignored };
-        self.tool.drag = Some(PathSelectionDrag { start: at, last: at, mods: pointer.mods, shift: pointer.mods.shift, owner: None, snap: [0.0; 2] });
+        self.tool.drag =
+            Some(PathSelectionDrag { start: at, last: at, mods: pointer.mods, shift: pointer.mods.shift, on_selected: false, owner: None, snap: [0.0; 2] });
         self.tool.events.push(PathSelectionEvent::Press { at, shift: pointer.mods.shift });
         craft::ui::canvas::ToolAction::Claimed
     }
@@ -947,7 +958,8 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
 /// moves (+60,+25) by (60,0) and (+60,+50) by (50,50) (#13285). Where it switches between them is
 /// not measured, nor is ⇧ let go again (the drag then moves freely, as before). ⇧ held at the
 /// press keeps adding or removing components (`path_components::press`) and its drag moves freely
-/// as before, although the reference application moves nothing then.
+/// as before, although the reference application moves nothing then. A drag that did not start on
+/// a component selected before the press is not measured either and moves freely, as before.
 pub(crate) fn path_selection_end(d: &PathSelectionDrag, end: [f64; 2]) -> [f64; 2] {
     if !d.locked() {
         return end;

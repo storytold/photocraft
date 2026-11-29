@@ -193,19 +193,19 @@ pub(crate) fn over_component(app: &PhotocraftApp, at: [f64; 2]) -> bool {
 
 /// Path Selection's press at `at`: selects the component there (⇧ adds or removes it). Pressing a
 /// selected component keeps the selection, so the drag moves all of it; pressing off every
-/// component deselects, unless ⇧ is held.
-pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], shift: bool) {
+/// component deselects, unless ⇧ is held. Whether the press landed on a component selected before it.
+pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], shift: bool) -> bool {
     let tol = press_tolerance(app);
     let Some((r, path)) = target(app) else {
         app.ui.direct_selection = DirectSelection::default();
-        return;
+        return false;
     };
     let current = selected(app).filter(|(sr, ..)| *sr == r).map(|(.., heads)| heads).unwrap_or_default();
     let Some(hit) = component_at(&path, at, tol) else {
         if !shift {
             app.ui.direct_selection = DirectSelection::default();
         }
-        return;
+        return false;
     };
     let was_selected = current.contains(&hit.start);
     let heads: Vec<usize> = match (shift, was_selected) {
@@ -232,6 +232,7 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], shift: bool) {
             ..Default::default()
         }
     };
+    was_selected
 }
 
 /// Path Selection's drag by `d` with components selected on the path it edits: moves those
