@@ -8,7 +8,7 @@ use crate::Session;
 
 /// 800 × 500 with a Levels adjustment, a Color Fill and a rectangle shape at 200,300–350,400.
 fn doc() -> (Session, LayerId, LayerId) {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 500})).unwrap();
     s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
     s.execute("layer.newFillLayer.solidColor", json!({"color": "#3366cc"})).unwrap();
@@ -143,7 +143,7 @@ fn a_thin_sheared_quad_is_not_a_rectangle() {
 /// A kept shape's stroke scales with the crop, as in Image Size: by the mean of the axis scales.
 #[test]
 fn a_scaled_rectangular_crop_scales_the_stroke_width() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 500})).unwrap();
     let id = LayerId(s.execute("shape.create", json!({"rect": [200, 300, 150, 100], "stroke": {"width": 4}})).unwrap()["layer"].as_u64().unwrap());
     // 602 x 402 onto 1204 x 402: x2 across, x1 down, mean 1.5.
