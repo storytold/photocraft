@@ -32,6 +32,8 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             .thumbnails(&thumbs, &source)
             .links(&links[..])
             .home_layout(Label::from(crate::native_menu::APP_NAME), &footer[..])
+            // The New button's own words, as before the framework move (#17978).
+            .new_label(Label::from(tl!("New file")))
             .max_recent(HOME_RECENT)
             .card_zoom(HOME_CARD_ZOOM)
             .drop_hint(Label::from(tl!("Drop an image or PSD anywhere to open it.")))

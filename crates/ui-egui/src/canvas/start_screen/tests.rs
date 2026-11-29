@@ -67,3 +67,11 @@ fn recent_cards_keep_one_size_in_a_wider_window() {
     assert!((narrow - wide).abs() < 1.0, "a card is {narrow} points wide at 1100 and {wide} at 1600");
     assert!(wide < 300.0, "a card is a card, not a share of the row: {wide}");
 }
+
+/// #17978: the New button reads "New file", as before the framework move, not the framework's "New…".
+#[test]
+fn the_new_button_reads_new_file() {
+    let h = harness();
+    assert!(h.query_by_label("New file").is_some(), "the New button reads New file");
+    assert!(h.query_by_label("New…").is_none(), "the framework's word is replaced");
+}
