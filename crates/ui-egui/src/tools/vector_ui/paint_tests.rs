@@ -841,7 +841,7 @@ fn cmyk_library_swatches_keep_shape_fill_and_stroke_inks() {
         }
         app.run("shape.create", json!({"rect": [20, 20, 80, 60], "fill": [0.2, 0.4, 0.6, 0.5], "stroke": {"width": 5, "color": "#ee3355"}})).unwrap();
         let mut h = harness(app, properties);
-        chip(&h, "Fill").click();
+        chip(&h, if properties { "Fill" } else { "Fill color" }).click();
         h.run_steps(4);
         click_swatch(&mut h, "Inks Fill");
         h.key_press(Key::Escape);
