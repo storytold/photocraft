@@ -28,7 +28,12 @@ fn new_shape_groups(cur: &[Group<ShapePreset>], incoming: Vec<Group<ShapePreset>
     let (reserved, plain): (Vec<_>, Vec<_>) = incoming.into_iter().partition(|g| g.name == CUSTOM_GROUP);
     let mut fresh = new_groups(cur, plain);
     for mut g in reserved {
-        if cur.iter().chain(&fresh).any(|e| e.name.starts_with(CUSTOM_GROUP) && e.items == g.items) {
+        // "Custom Shapes" or "Custom Shapes N": the names this gives such a group.
+        let numbered = |n: &str| {
+            n == CUSTOM_GROUP
+                || n.strip_prefix(CUSTOM_GROUP).and_then(|r| r.strip_prefix(' ')).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        };
+        if cur.iter().chain(&fresh).any(|e| numbered(&e.name) && e.items == g.items) {
             continue;
         }
         g.name = crate::presets::unique_group(CUSTOM_GROUP, |n| n == CUSTOM_GROUP || cur.iter().chain(&fresh).any(|e| e.name == n));
@@ -246,6 +251,14 @@ mod tests {
         assert_eq!(names, ["Custom Shapes 1", "Custom Shapes 2"]);
         let r = s.execute("edit.presets.migratePresets", json!({"path": file.to_string_lossy()})).unwrap();
         assert_eq!(r["migrated"], 0, "a second migration adds nothing");
+        // A group whose name only starts with "Custom Shapes" was not made by a migration: the same shapes there don't
+        // count as migrated already.
+        let mut s = crate::session();
+        let backup = "Custom Shapes Backup";
+        s.presets_mut().shapes.push(Group::new(backup, vec![serde_json::from_value(heart).unwrap()]));
+        let r = s.execute("edit.presets.migratePresets", json!({"path": file.to_string_lossy()})).unwrap();
+        assert_eq!(r["added"]["shapes"], 1);
+        assert!(s.presets().shapes.iter().any(|g| g.name == "Custom Shapes 1"));
         let _ = std::fs::remove_file(file);
     }
 }
