@@ -28,6 +28,10 @@ fn shown_diff(a: &Document, b: &Document, w: i32, h: i32) -> f32 {
         .flat_map(|y| (0..w).map(move |x| (x, y)))
         .map(|(x, y)| {
             let (p, q) = (a.get(x, y), b.get(x, y));
+            // `f32::max` drops a NaN, so a pixel with a non-finite channel is scored before comparing.
+            if p.iter().chain(q.iter()).any(|v| !v.is_finite()) {
+                return f32::INFINITY;
+            }
             (0..3).map(|c| (p[c] * p[3] - q[c] * q[3]).abs()).chain([(p[3] - q[3]).abs()]).fold(0.0, f32::max)
         })
         .fold(0.0, f32::max)

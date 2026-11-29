@@ -81,7 +81,16 @@ fn flat(doc: &photocraft_doc::Document) -> Vec<[f32; 4]> {
 /// The largest difference between two composites, in premultiplied channels and alpha.
 fn worst(a: &[[f32; 4]], b: &[[f32; 4]]) -> f32 {
     assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(p, q)| (0..3).map(|c| (p[c] * p[3] - q[c] * q[3]).abs()).chain([(p[3] - q[3]).abs()]).fold(0.0f32, f32::max)).fold(0.0, f32::max)
+    a.iter()
+        .zip(b)
+        .map(|(p, q)| {
+            // `f32::max` drops a NaN, so a pixel with a non-finite channel is scored before comparing.
+            if p.iter().chain(q).any(|v| !v.is_finite()) {
+                return f32::INFINITY;
+            }
+            (0..3).map(|c| (p[c] * p[3] - q[c] * q[3]).abs()).chain([(p[3] - q[3]).abs()]).fold(0.0f32, f32::max)
+        })
+        .fold(0.0, f32::max)
 }
 
 fn points(v: &[[f64; 3]]) -> Vec<StrokePoint> {
@@ -413,11 +422,15 @@ fn a_document_the_preview_would_show_differently_keeps_the_pixel_path() {
     };
     let cases: Vec<(&str, Tweak)> = vec![
         ("a group with effects", group_effects),
-        ("Fill below 100% in Color Burn", t(|s| tweak(s, |l| (l.blend, l.fill_opacity) = (BlendMode::ColorBurn, 0.5)))),
+        ("Fill below 100% in Linear Burn", t(|s| tweak(s, |l| (l.blend, l.fill_opacity) = (BlendMode::LinearBurn, 0.5)))),
+        ("Color Dodge at full Fill", t(|s| tweak(s, |l| l.blend = BlendMode::ColorDodge))),
+        ("Dissolve", t(|s| tweak(s, |l| l.blend = BlendMode::Dissolve))),
         ("a loose layer next to an artboard", board),
         ("the Background under a knockout", background_under_knockout),
         ("Hard Mix above", above(|l| l.blend = BlendMode::HardMix)),
         ("Darker Color above", above(|l| l.blend = BlendMode::DarkerColor)),
+        ("Color Dodge above", above(|l| l.blend = BlendMode::ColorDodge)),
+        ("Hue above", above(|l| l.blend = BlendMode::Hue)),
         ("Threshold above", above(|l| l.content = LayerContent::Adjustment(Adjustment::Threshold { level: 0.5 }))),
         ("Posterize above", above(|l| l.content = LayerContent::Adjustment(Adjustment::Posterize { levels: 4 }))),
     ];
