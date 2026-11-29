@@ -874,6 +874,8 @@ mod color_replacement_digit_keys_tests;
 #[cfg(test)]
 mod color_replacement_tests;
 #[cfg(test)]
+mod eyedropper_shift_sampler_tests;
+#[cfg(test)]
 mod home_recent_gate_tests;
 #[cfg(test)]
 mod layers_panel_nodes;
@@ -1024,6 +1026,9 @@ mod hidden_layer_tests;
 mod warp_text_dialog_tests;
 
 #[cfg(test)]
+mod options_bar_lead_centred_tests;
+
+#[cfg(test)]
 mod options_bar_mode_wheel_tests;
 
 #[cfg(test)]
@@ -1112,6 +1117,8 @@ mod doc_tab_menu_tests;
 mod preferences_submenu_tests;
 #[cfg(test)]
 mod selection_move_step_tests;
+#[cfg(test)]
+mod vertical_type_icon_tests;
 #[cfg(test)]
 mod view_guides_submenu_tests;
 
