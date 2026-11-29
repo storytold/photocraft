@@ -85,6 +85,18 @@ fn a_placed_ai_re_renders_in_its_frame() {
 }
 
 #[test]
+fn stack_mode_keeps_a_placed_ai_in_its_frame() {
+    let (mut s, id) = placed((100.0, 50.0));
+    let doc = Arc::make_mut(s.active_mut().unwrap().doc_mut());
+    super::super::filters::smart_mut(doc, id).unwrap().stack_mode = Some(photocraft_doc::StackMode::Maximum);
+    let doc = &s.active().unwrap().doc;
+    let sm = smart(doc, id).unwrap();
+    let rendered = render(doc, sm).unwrap().unwrap();
+    assert_eq!(rendered.content_bounds(), Rect::new(20, 30, 120, 80));
+    assert_eq!(super::super::rendering::source_box(doc, sm), Some([0.0, 0.0, 100.0, 50.0]), "the frame, not the 400 × 300 page");
+}
+
+#[test]
 fn toggling_a_smart_filter_keeps_a_full_page_pdf_in_its_placed_frame() {
     let (mut s, id) = placed((400.0, 300.0));
     let doc = Arc::make_mut(s.active_mut().unwrap().doc_mut());
