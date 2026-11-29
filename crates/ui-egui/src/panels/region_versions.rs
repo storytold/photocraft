@@ -321,7 +321,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::levels_clipping::canvas_key(app),
         crate::color_range_ui::canvas_key(app),
         // Rotate Panorama's turn, which the 360° View previews while its dialog is open.
-        crate::dialogs::rotate_panorama::preview(app).map(|q| q.map(|row| row.map(f64::to_bits))),
+        crate::dialogs::rotate_panorama::key(app),
     );
     let opening: Vec<_> = crate::jobs_ui::open_tabs(app).into_iter().map(|(job, _, fraction)| (job, fraction.map(f32::to_bits))).collect();
     let display = crate::monitor_status::view_display(app, app.ctx());
