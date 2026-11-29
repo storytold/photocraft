@@ -50,6 +50,8 @@ const STROKE_COMMIT_WAIT: Duration = Duration::from_millis(6);
 
 /// Pushes a coverage tile stays untouched before the `gpu-live` stroke reads it back (the canvas's `CALM_PUSHES`).
 const CALM_PUSHES: u64 = 4;
+/// How long the `gpu-live` stroke's end waits for its read-backs (the canvas's `FINAL_READBACK_WAIT`).
+const FINAL_READBACK_WAIT: Duration = Duration::from_secs(5);
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
@@ -89,16 +91,32 @@ fn wait(device: &wgpu::Device) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// What a landing's time went to, in ms.
+struct Landing {
+    offer: f64,
+    execute: f64,
+    damage: f64,
+    render: f64,
+    gpu_wait: f64,
+}
+
+impl std::fmt::Display for Landing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { offer, execute, damage, render, gpu_wait } = self;
+        write!(f, "landing_phases_ms offer={offer:.2} execute={execute:.2} damage={damage:.2} render={render:.2} gpu_wait={gpu_wait:.2}")
+    }
+}
+
 /// The release frame's tail: commit the stroke with the live pixels, then render what the canvas
-/// redraws at release. Returns the time it took and the MB it uploaded.
-/// Its phases (offer, `paint.stroke`, damage, render, GPU wait) are printed as `landing_phases_ms`.
+/// redraws at release. Returns the time it took, the MB it uploaded and its phases, for the caller
+/// to print once its own timers have stopped.
 fn land(
     s: &mut Session,
     commit: photocraft_engine::brush_cmds::LiveCommit,
     params: serde_json::Value,
     overlay: Rect,
     gpu: (&mut Compositor, &wgpu::Device, &wgpu::Queue, &mut Display),
-) -> Result<(f64, f64), Box<dyn std::error::Error>> {
+) -> Result<(f64, f64, Landing), Box<dyn std::error::Error>> {
     let (comp, device, queue, display) = gpu;
     let t = Instant::now();
     let before = s.active().ok_or("no document")?.doc.clone();
@@ -122,8 +140,8 @@ fn land(
         t_wait = ms(t4);
         mb = stats.bytes_uploaded as f64 / 1e6;
     }
-    println!("landing_phases_ms offer={t_offer:.2} execute={t_exec:.2} damage={t_damage:.2} render={t_render:.2} gpu_wait={t_wait:.2}");
-    Ok((ms(t), mb))
+    let phases = Landing { offer: t_offer, execute: t_exec, damage: t_damage, render: t_render, gpu_wait: t_wait };
+    Ok((ms(t), mb, phases))
 }
 
 /// A dab as the stamping shader takes it.
@@ -273,6 +291,8 @@ fn paint_thread(mut live: LiveStroke, read: Option<Read>, from_ui: Receiver<Down
                 if read.is_some() {
                     let t = Instant::now();
                     let last: Vec<GpuDab> = live.finish_dabs().iter().map(gpu_dab).collect();
+                    // What has arrived by now is fed first, so the last request leaves it out.
+                    feed(&mut live, &read, None);
                     let work = vec![Work::Dabs(last), Work::Read(live.unfed_keys())];
                     ph.finish_dabs = ms(t);
                     ph.final_sent = Some(Instant::now());
@@ -280,11 +300,13 @@ fn paint_thread(mut live: LiveStroke, read: Option<Read>, from_ui: Receiver<Down
                         return;
                     }
                     ph.served_recv = Some(Instant::now());
-                    for _ in 0..4 {
-                        let (p, f) = feed(&mut live, &read, Some(Duration::from_secs(30)));
+                    let waiting = Instant::now();
+                    loop {
+                        let left = FINAL_READBACK_WAIT.saturating_sub(waiting.elapsed());
+                        let (p, f) = feed(&mut live, &read, Some(left.min(Duration::from_millis(100))));
                         ph.poll_wait += p;
                         ph.feed += f;
-                        if read.as_ref().is_none_or(|r| r.readback.in_flight() == 0) {
+                        if read.as_ref().is_none_or(|r| r.readback.in_flight() == 0) || left.is_zero() {
                             break;
                         }
                     }
@@ -331,7 +353,11 @@ impl Ui {
     /// has room, all of them with `all`.
     fn run(&mut self, g: &mut Gpu<'_>, work: Vec<Work>, all: bool) -> Result<(), Box<dyn std::error::Error>> {
         // As the canvas's `GpuUi::run`: dabs take the tail back first, a request is asked for as it
-        // comes (before the step's tail), a tail replaced in the same batch is not stamped.
+        // comes (before the step's tail), a tail replaced in the same batch is not stamped, and the
+        // release's one request replaces the backlog.
+        if all && work.iter().any(|w| matches!(w, Work::Read(_))) {
+            self.backlog.clear();
+        }
         let last_stamp = work.iter().rposition(|w| matches!(w, Work::Dabs(_) | Work::Tail(_)));
         for (i, item) in work.into_iter().enumerate() {
             match item {
@@ -564,8 +590,9 @@ fn live_run(
                 ui.run(g, work, true)?;
                 serve_stamp = ui.t_stamp - s0;
                 serve_ask = ui.t_ask - a0;
-                tx.send(Down::Served(true))?;
+                // Taken before the send: the thread may receive it before `send` returns.
                 served_at = Some(Instant::now());
+                tx.send(Down::Served(true))?;
                 Ok(None)
             }
             Up::Done(result, ph) => {
@@ -588,15 +615,17 @@ fn live_run(
             Err(RecvTimeoutError::Disconnected) => return Err("the paint thread stopped".into()),
         }
     }
-    let release = ms(pen_up);
-    // Frames that show the live document go by until the commit is ready.
+    // A commit ready within that wait lands in the release frame. Otherwise the frame ends here,
+    // showing the live document, and a later one lands the commit.
+    let frame_ended = commit.is_none().then(|| ms(pen_up));
     while commit.is_none() {
         let Ok(m) = rx.recv() else { return Err("the paint thread stopped".into()) };
         commit = serve(m, g)?;
     }
     let (commit, overlay) = commit.ok_or("no commit")?;
     let landing_start = Instant::now();
-    let (landing, mb) = land(s, commit, params, overlay, (&mut *g.comp, g.device, g.queue, &mut display))?;
+    let (landing, mb, landing_phases) = land(s, commit, params, overlay, (&mut *g.comp, g.device, g.queue, &mut display))?;
+    let release = frame_ended.unwrap_or_else(|| ms(pen_up));
     let (tail_per_step, tails) = ui.as_ref().map_or((0.0, 0), |u| (u.tail_saved as f64 / u.tails.max(1) as f64, u.tails));
     if let Some(ui) = ui.as_ref() {
         g.comp.clear_external_mask(ui.layer);
@@ -608,6 +637,7 @@ fn live_run(
         (Some(a), Some(b)) => b.saturating_duration_since(a).as_secs_f64() * 1e3,
         _ => f64::NAN,
     };
+    println!("{landing_phases}");
     println!(
         "pen_up_phases_ms (instants from pen-up) thread_finish_recv={:.2} thread_final_sent={:.2} ui_final_recv={:.2} ui_served={:.2} thread_served_recv={:.2} thread_done_sent={:.2} ui_done_recv={:.2} landing_start={:.2}\n\
          pen_up_phases_ms (durations) finish_dabs={:.2} handshake_wait={:.2} (final sent to UI recv) stamp={serve_stamp:.2} request_all={serve_ask:.2} serve_total={:.2} serve_to_thread={:.2} poll_wait={:.2} feed={:.2} into_commit={:.2} done_gap={:.2} (thread send to UI recv)",
@@ -658,6 +688,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let smoothing: f64 = args.iter().position(|a| a == "--smoothing").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(0.0);
     let pace_ms: f64 = args.iter().position(|a| a == "--pace-ms").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(8.0);
+    let pace = Duration::try_from_secs_f64(pace_ms / 1e3).map_err(|_| "--pace-ms must be a finite number ≥ 0")?;
 
     let adapter = pollster::block_on(
         wgpu::Instance::default()
@@ -723,7 +754,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if mode.ends_with("-live") {
         let mut g = Gpu { comp: &mut comp, device: &device, queue: &queue };
-        return live_run(mode == "gpu-live", &mut g, &mut s, params, &pts, Duration::from_secs_f64(pace_ms / 1e3));
+        return live_run(mode == "gpu-live", &mut g, &mut s, params, &pts, pace);
     }
     // The stroke as the canvas showed it at pen-up: painted, and its live document on the GPU.
     params["points"] = json!([pts[0]]);
@@ -741,10 +772,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let overlay = live.overlay_bounds().unwrap_or(Rect::EMPTY);
 
     let pen_up = Instant::now();
-    let (release, landing, mb) = if mode == "sync" {
+    let (release, landing, mb, landing_phases) = if mode == "sync" {
         let commit = live.into_commit()?;
-        let (t, mb) = land(&mut s, commit, params, overlay, (&mut comp, &device, &queue, &mut display))?;
-        (ms(pen_up), t, mb)
+        let (t, mb, phases) = land(&mut s, commit, params, overlay, (&mut comp, &device, &queue, &mut display))?;
+        (ms(pen_up), t, mb, phases)
     } else {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -752,17 +783,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         if let Ok(commit) = rx.recv_timeout(STROKE_COMMIT_WAIT) {
             // Ready in time: the release frame lands it.
-            let (t, mb) = land(&mut s, commit?, params, overlay, (&mut comp, &device, &queue, &mut display))?;
-            (ms(pen_up), t, mb)
+            let (t, mb, phases) = land(&mut s, commit?, params, overlay, (&mut comp, &device, &queue, &mut display))?;
+            (ms(pen_up), t, mb, phases)
         } else {
             // The release frame ends here, showing the live document: nothing new to draw.
             let release = ms(pen_up);
             let commit = rx.recv()??;
-            let (t, mb) = land(&mut s, commit, params, overlay, (&mut comp, &device, &queue, &mut display))?;
-            (release, t, mb)
+            let (t, mb, phases) = land(&mut s, commit, params, overlay, (&mut comp, &device, &queue, &mut display))?;
+            (release, t, mb, phases)
         }
     };
     let committed = ms(pen_up);
+    println!("{landing_phases}");
     println!(
         "mode={mode} size={size} hardness={hardness} dabs={dabs}\n\
          release_frame_ms={release:.2}\n\
