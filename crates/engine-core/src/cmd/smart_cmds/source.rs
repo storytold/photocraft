@@ -408,6 +408,18 @@ pub(super) fn placed_source_image(file_name: &str, bytes: &[u8], fmt: PixelForma
         None => source_image(file_name, bytes, fmt),
     };
     let Some(placed) = placed_pdf(bytes, sm) else { return own() };
+    let key = (placement_key(bytes, &placed), fmt, None);
+    if let Some(img) = cache_get(&key) {
+        return Ok(img);
+    }
+    let Some(doc) = placed_pdf_document(file_name, bytes, &placed)? else { return own() };
+    let img = SourceImage { surface: Arc::new(flattened_source(&doc, fmt)?), bounds: doc.bounds() };
+    cache_put(key, img.clone());
+    Ok(img)
+}
+
+/// The file, page and frame a placed PDF is drawn from.
+fn placement_key(bytes: &[u8], placed: &photocraft_io::smart_map::PlacedPdf) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(b"placed-pdf\0");
     h.update(bytes);
@@ -415,33 +427,36 @@ pub(super) fn placed_source_image(file_name: &str, bytes: &[u8], fmt: PixelForma
     for v in [placed.frame.0, placed.frame.1, placed.dpi.unwrap_or(0.0)] {
         h.update(&v.to_bits().to_le_bytes());
     }
-    let key = (*h.finalize().as_bytes(), fmt, None);
-    if let Some(img) = cache_get(&key) {
-        return Ok(img);
-    }
-    match known_placement(&key.0) {
-        Some(Placement::Own) => return own(),
+    *h.finalize().as_bytes()
+}
+
+/// The placed page of a PDF drawn in its frame, or `None` when the frame is the PDF's own
+/// canvas, so the file opens as usual.
+pub(super) fn placed_pdf_document(file_name: &str, bytes: &[u8], placed: &photocraft_io::smart_map::PlacedPdf) -> Result<Option<Document>> {
+    let key = placement_key(bytes, placed);
+    match known_placement(&key) {
+        Some(Placement::Own) => return Ok(None),
         Some(Placement::Failed(why)) => return Err(other(why)),
         None => {}
     }
     if photocraft_io::pdf_default_canvas(bytes) == Some((placed.frame.0.round() as u64, placed.frame.1.round() as u64)) {
-        remember_placement(key.0, Placement::Own);
-        return own();
+        remember_placement(key, Placement::Own);
+        return Ok(None);
     }
-    crate::memory_gate::ensure(&format!("render the smart object \u{201c}{file_name}\u{201d}"), crate::memory_gate::smart_render_need(bytes))?;
-    let doc = match photocraft_io::import_placed_pdf(file_name, bytes, &placed, &photocraft_raster::Interrupt::NONE) {
-        Ok(doc) => doc,
+    crate::memory_gate::ensure(
+        &format!("render the smart object \u{201c}{file_name}\u{201d}"),
+        crate::memory_gate::placed_pdf_render_need(bytes, placed.frame),
+    )?;
+    match photocraft_io::import_placed_pdf(file_name, bytes, placed, &photocraft_raster::Interrupt::NONE) {
+        Ok(doc) => Ok(Some(doc)),
         Err(e) => {
             let why = format!("can't read smart object contents \"{file_name}\": {e}");
             if !matches!(e, photocraft_io::IoError::OutOfMemory(_)) {
-                remember_placement(key.0, Placement::Failed(why.clone()));
+                remember_placement(key, Placement::Failed(why.clone()));
             }
-            return Err(other(why));
+            Err(other(why))
         }
-    };
-    let img = SourceImage { surface: Arc::new(flattened_source(&doc, fmt)?), bounds: doc.bounds() };
-    cache_put(key, img.clone());
-    Ok(img)
+    }
 }
 
 /// What [`placed_source_image`] found out about a placed PDF without drawing it in its frame.

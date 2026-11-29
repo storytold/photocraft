@@ -189,6 +189,14 @@ pub(crate) fn smart_render_need(bytes: &[u8]) -> u64 {
     source_pixels(bytes).saturating_mul(SMART_RENDER_BYTES_PER_PX.saturating_add(layers))
 }
 
+/// A placed PDF's re-render: [`smart_render_need`] for reading the file, plus the frame it is
+/// drawn into (its stored size rounded up to whole pixels). The frame comes from the document,
+/// not the file, so a small PDF can carry one as large as the rasterizer allows.
+pub(crate) fn placed_pdf_render_need(bytes: &[u8], frame: (f64, f64)) -> u64 {
+    let px = (frame.0.ceil() as u64).saturating_mul(frame.1.ceil() as u64);
+    smart_render_need(bytes).saturating_add(px.saturating_mul(SMART_RENDER_BYTES_PER_PX))
+}
+
 /// Image Size to `nw` x `nh`: the resampled pixel surfaces and masks (each layer's tiles scaled
 /// by the change of area, capped at a full canvas) in the document's pixel size, plus every
 /// distinct embedded smart object re-rendered from its source at once.
