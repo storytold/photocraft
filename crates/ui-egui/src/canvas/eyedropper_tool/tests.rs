@@ -38,10 +38,11 @@ fn eyedropper_drag_updates_the_sampled_colour() {
 /// size, round `at`.
 fn ring_band(paint: &egui::FullOutput, at: egui::Pos2, color: egui::Color32) -> bool {
     fn flatten<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
-        if let egui::Shape::Vec(v) = shape {
-            v.iter().for_each(|s| flatten(s, out));
-        } else {
-            out.push(shape);
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| flatten(s, out)),
+            // egui replays an unchanged paint record as a chunk: an idle pass's ring can sit in one.
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|clipped| flatten(&clipped.shape, out)),
+            _ => out.push(shape),
         }
     }
     let ring_sized = |r: egui::Rect| (150.0..260.0).contains(&r.width()) && r.expand(1.0).contains(at);
