@@ -85,6 +85,8 @@ mod recovery_tests;
 mod shortcut_capture_tests;
 #[cfg(test)]
 mod shortcut_set_tests;
+#[cfg(test)]
+mod shortcut_undo_tests;
 
 #[cfg(test)]
 mod tests;
