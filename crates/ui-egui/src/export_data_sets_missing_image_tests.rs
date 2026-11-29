@@ -286,3 +286,19 @@ fn a_document_edited_while_asking_ends_the_export() {
     assert!(app.ui.status_error && app.ui.status.contains("changed"), "{}", app.ui.status);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_missing_last_set_after_a_yes_still_lists_the_set_left_out() {
+    let dir = scratch("yes-then-last");
+    let out = dir.join("out");
+    let (mut app, ctx) = app(&dir, &[true, false, false]);
+    export_from_form(&mut app, &ctx, &out);
+    let (id, _) = question(&app).unwrap();
+    answer(&mut app, &ctx, id, true);
+    assert!(question(&app).is_none(), "the last set keeps today's error, no question");
+    assert_eq!(files(&out), ["Data_Set_1.png"]);
+    let status = &app.ui.status;
+    assert!(app.ui.status_error && status.starts_with(photocraft_engine::DATA_SET_FILE_MISSING), "{status}");
+    assert!(status.contains("Data Set 2"), "the set an earlier Yes left out stays listed: {status}");
+    let _ = std::fs::remove_dir_all(dir);
+}

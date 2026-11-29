@@ -1119,7 +1119,12 @@ fn data_sets_went_on(app: &mut PhotocraftApp, doc: Option<photocraft_doc::DocId>
     let index = stopped.get("index").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
     let remaining = stopped.get("remaining").and_then(Value::as_u64).unwrap_or(0);
     let (Some(index), true) = (index, remaining > 0) else {
-        let error = stopped.get("error").and_then(Value::as_str).unwrap_or(photocraft_engine::DATA_SET_FILE_MISSING).to_owned();
+        let mut error = stopped.get("error").and_then(Value::as_str).unwrap_or(photocraft_engine::DATA_SET_FILE_MISSING).to_owned();
+        // Sets an earlier Yes left out stay listed next to the last set's error.
+        if !skipped.is_empty() {
+            error.push(' ');
+            error.push_str(&crate::i18n::fmt(tl!("Data sets not exported (replacement file not found): {names}"), &[("names", &skipped.join(", "))]));
+        }
         crate::notices::error(app, error);
         return;
     };
