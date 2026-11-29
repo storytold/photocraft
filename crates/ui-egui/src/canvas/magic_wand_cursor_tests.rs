@@ -40,7 +40,7 @@ fn the_standard_cursor_is_the_wand_icon_with_its_tip_on_the_pointer() {
     };
     assert_eq!(icon, crate::icons::tool_icon(Tool::MagicWand), "the toolbar's own icon");
     // The wand's tip lies in the upper right quarter of the glyph's 24-unit box.
-    assert!(hotspot.x > 12.0 && hotspot.y < 12.0, "the hotspot is at the tip, got {hotspot:?}");
+    assert!((12.0..=24.0).contains(&hotspot.x) && (0.0..12.0).contains(&hotspot.y), "the hotspot is at the tip, got {hotspot:?}");
     assert!(badge.is_none());
 }
 
