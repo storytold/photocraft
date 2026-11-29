@@ -598,13 +598,14 @@ pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     b.size * f
 }
 
-/// Distance after this dab: its current pre-jitter short axis times the spacing.
+/// Distance after this dab: checked spacing uses its current pre-jitter short axis.
+/// Unchecked spacing falls back to the full diameter when a segment has no usable timestamps.
 fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     // The two initial Airbrush dabs share Fade step zero, as in DabBuilder::build_step.
     let step = if brush.build_up { step.saturating_sub(1) } else { step };
     let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step };
     let d = base_diameter(brush, &s).max(1.0);
-    let short_axis = if brush.aliased && brush.square { d } else { d * brush.roundness.clamp(0.01, 1.0) };
+    let short_axis = if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * brush.roundness.clamp(0.01, 1.0) };
     f64::from(short_axis * brush.spacing.max(0.01)).max(0.5)
 }
 
