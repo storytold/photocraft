@@ -171,6 +171,7 @@ mod path_blur_speed_clamp;
 mod path_transform_target;
 mod pdn;
 mod pen_path_append;
+mod pencil_grayscale_foreground;
 mod photoshop_oracles;
 mod pixel_lock_edits;
 mod place_steps_measure;
