@@ -584,6 +584,7 @@ fn builder(
     move |fields: &mut DialogFields| {
         let mut params = params.clone();
         rows::refresh_installed(&key, &mut params);
+        let params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
             .reset_to(reset.clone())
@@ -671,6 +672,13 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
     {
         crate::dialogs::alerts::report_error(app, e);
     }
+}
+
+/// Color Settings with the RGB, CMYK and Gray policies all Off: "Ask When Pasting" and "Missing Profiles" are greyed,
+/// their values kept; "Ask When Opening" stays (#14245). A row that may hold no value takes no input.
+fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param> {
+    let all_off = ["policyRgb", "policyCmyk", "policyGray"].iter().all(|key| fields.text(key) == Some("off"));
+    params.iter().map(|p| if all_off && matches!(p.key.as_str(), "askOnPaste" | "askOnMissing") { p.clone().disabled() } else { p.clone() }).collect()
 }
 
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
@@ -808,6 +816,9 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.remove("center");
         map.insert("centerX".into(), json!(x));
         map.insert("centerY".into(), json!(y));
+    }
+    if command == crate::dialogs::contact_sheet_ui::COMMAND {
+        crate::dialogs::contact_sheet_ui::command_params(&mut map);
     }
     if command == crate::dialogs::image_processor_ui::COMMAND {
         crate::dialogs::image_processor_ui::nest(&mut map);
