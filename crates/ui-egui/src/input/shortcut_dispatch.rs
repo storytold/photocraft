@@ -739,18 +739,30 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     let outcome = if missing || !crate::menus::is_enabled(app, command_id) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
         let template = "{label} is not available: {reason}";
-        app.ui.status = crate::i18n::fmt(tl!(template), &[("label", crate::i18n::tr_id(crate::i18n::current(), id, &label(id))), ("reason", tl!(&why))]);
+        app.ui.status = crate::i18n::fmt(
+            tl!(template),
+            &[
+                ("label", crate::i18n::tr_id(crate::i18n::current(), id, &label(id))),
+                ("reason", &crate::app::translated_refusal(&why).unwrap_or_else(|| tl!(&why).to_string())),
+            ],
+        );
         app.ui.status_error = true;
         Outcome::Disabled(why)
     } else if ctx.data(|d| d.get_temp::<bool>(dry_run_id())).unwrap_or(false) {
         Outcome::Ran
     } else {
+        let reported = std::cell::Cell::new(false);
         let r = if let Some(name) = action {
             // Use the normal command path: synthetic input and every nested action
             // step must still pass the automation authorizer.
             crate::menus::invoke(app, ctx, "actions.play", json!({"action": name})).and_then(|v| {
                 crate::actions::report_play(app, &v);
-                if v.get("failed").is_some_and(|f| f.is_object()) { Err(app.ui.status.clone()) } else { Ok(v) }
+                if v.get("failed").is_some_and(|f| f.is_object()) {
+                    reported.set(true);
+                    Err(app.ui.status.clone())
+                } else {
+                    Ok(v)
+                }
             })
         } else if last && id == crate::new_layer_ui::COMMAND {
             // The plain shortcut asks with the New Layer dialog first, like the menu item; ⌥ makes the layer at once
@@ -766,7 +778,9 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
         match r {
             Ok(_) => Outcome::Ran,
             Err(e) => {
-                app.ui.status = e.clone();
+                // A played action's failed step is already in the status (`report_play`), as its "Step N (id) failed" line;
+                // any other error (a refusal, the automation gate) is shown in the interface language.
+                app.ui.status = if reported.get() { e.clone() } else { crate::app::refusal_status(&e) };
                 app.ui.status_error = true;
                 Outcome::Failed(e)
             }
