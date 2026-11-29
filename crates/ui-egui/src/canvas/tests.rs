@@ -666,6 +666,7 @@ fn flattened_paint_shapes(output: &egui::FullOutput) -> Vec<&egui::Shape> {
     fn open<'a>(shape: &'a egui::Shape, into: &mut Vec<&'a egui::Shape>) {
         match shape {
             egui::Shape::Vec(list) => list.iter().for_each(|shape| open(shape, into)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|clipped| open(&clipped.shape, into)),
             shape => into.push(shape),
         }
     }

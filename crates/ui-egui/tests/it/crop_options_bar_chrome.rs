@@ -47,6 +47,7 @@ fn drawn<State>(h: &Harness<'_, State>) -> Vec<String> {
         match shape {
             egui::Shape::Text(shape) => text.push(shape.galley.job.text.clone()),
             egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, text)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|clipped| collect(&clipped.shape, text)),
             _ => {}
         }
     }

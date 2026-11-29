@@ -315,6 +315,7 @@ fn meshes_with(shapes: &[egui::epaint::ClippedShape], tex: egui::TextureId) -> u
         match s {
             egui::Shape::Mesh(m) => usize::from(m.texture_id == tex),
             egui::Shape::Vec(v) => v.iter().map(|s| count(s, tex)).sum(),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().map(|clipped| count(&clipped.shape, tex)).sum(),
             _ => 0,
         }
     }
