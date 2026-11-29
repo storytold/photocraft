@@ -1970,12 +1970,17 @@ pub fn close_stale(app: &mut PhotocraftApp) {
 /// spelling suggestions, the crop rows, the point entry, then the table's rows. The layer menu is
 /// `layer_pick_ui::entries`, the brush-mode menu `brush_mode_menu::entries`.
 pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>> {
-    match &menu.kind {
+    // These two list their own rows, past `entry_enabled`: grey them on another document too (#12359).
+    let here = opened_here(app, menu);
+    let own = match &menu.kind {
         MenuKind::Layers { layers, depth, isolate } => {
-            return crate::layer_pick_ui::entries(layers, depth, *isolate, app.session.active().and_then(|s| s.active_layer).map(|l| l.0));
+            Some(crate::layer_pick_ui::entries(layers, depth, *isolate, app.session.active().and_then(|s| s.active_layer).map(|l| l.0)))
         }
-        MenuKind::BrushMode { plain } => return crate::brush_mode_menu::entries(app, menu.tool, *plain),
-        _ => {}
+        MenuKind::BrushMode { plain } => Some(crate::brush_mode_menu::entries(app, menu.tool, *plain)),
+        _ => None,
+    };
+    if let Some(rows) = own {
+        return if here { rows } else { rows.into_iter().map(|e| e.enabled(false)).collect() };
     }
     let mut out = Vec::new();
     let spelling = spelling_rows(menu);

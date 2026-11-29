@@ -57,8 +57,11 @@ fn a_layer_row_chosen_after_a_document_switch_runs_nowhere() {
     let (mut app, ctx) = two_documents(Tool::Count);
     right_click(&mut app, 40.0, 40.0);
     assert!(app.ui.canvas_tool_menu.is_some(), "the Count tool's layer menu opens on A");
+    let menu = app.ui.canvas_tool_menu.clone().unwrap();
+    assert!(entries(&app, &menu).iter().any(|e| e.is_item() && e.is_enabled()), "rows are enabled on A");
     let before = state(&app);
     activate(&mut app, 1);
+    assert!(entries(&app, &menu).iter().all(|e| !e.is_enabled()), "on B every row lists greyed");
     let r = choose(&mut app, &ctx, "layer.delete");
     assert_eq!(r["ok"], false, "{r}");
     assert!(app.ui.canvas_tool_menu.is_none());
