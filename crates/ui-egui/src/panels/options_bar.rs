@@ -8,9 +8,10 @@ use craft::behavior::{EditEvents, IconId, NumberCodec};
 use craft::ui::bars::{Bar, BarHome, BarKind, BarOutput, BarTool};
 use craft::ui::buttons::{IconButton, PopupMark, ToggleButton};
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, MemoProps, MemoView, Outbox, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
+use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
 use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft::ui::text::{NumberField, RangeAlert};
@@ -287,18 +288,21 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The bar lead's view.
+/// The bar lead's view. Its members sit in a row of their own: a memoized view's children take no slots on the bar's
+/// line, so without the row they would stand at the top of the view, the small arrow above the icon's middle (#17946).
 fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
-    let home = BarHome::new(tl!("Home").to_owned(), Bind::given(props.home_on)).enabled(props.home_enabled).show(ui);
-    if home.events.value().is_some() {
-        props.out.send(LeadEvent::Home);
-    }
-    let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).show(ui);
-    // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
-    let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
-    if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
-        props.out.send(LeadEvent::Reset(reset));
-    }
+    let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
+        let home = BarHome::new(tl!("Home").to_owned(), Bind::given(props.home_on)).enabled(props.home_enabled).show(ui);
+        if home.events.value().is_some() {
+            props.out.send(LeadEvent::Home);
+        }
+        let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).show(ui);
+        // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
+        let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
+        if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
+            props.out.send(LeadEvent::Reset(reset));
+        }
+    });
 }
 
 /// The Mode, Opacity and Flow of the stamp tools, Healing and Art History: the tool's own brush's, kept per tool like its
