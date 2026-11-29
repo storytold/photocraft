@@ -102,6 +102,19 @@ fn mask_value(d: vec2<i32>) -> f32 {
             v = textureLoad(mask_tex, m, 0).r;
         }
     }
+    if ((op.flags & (F_COVER | F_HDR)) == (F_COVER | F_HDR)) {
+        // LayerMask::values_into applies density only below 1. With a normalized mask and
+        // density, 1 minus the rounded loss is a multiple of 2^-24: below a loss of 0.5 that
+        // is the result's f32 spacing, and above it the loss already lies on that grid.
+        // Round and subtract in units of 2^-24 so the backend cannot fuse the subtraction
+        // with the density multiplication and change whether coverage is full or partial.
+        if (op.mask_density >= 1.0) { return v; }
+        let loss = op.mask_density * (1.0 - v);
+        if (loss >= 0.0 && loss <= 1.0) {
+            let steps = u32(round(loss * 16777216.0));
+            return f32(16777216u - steps) * (1.0 / 16777216.0);
+        }
+    }
     return 1.0 - op.mask_density * (1.0 - v);
 }
 

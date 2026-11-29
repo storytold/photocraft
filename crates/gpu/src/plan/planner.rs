@@ -533,6 +533,15 @@ impl<'a> Planner<'a> {
                 layer.name
             )));
         }
+        if float
+            && let LayerContent::Fill(f @ Fill::Gradient { .. }) = &layer.content
+            && layer.fill_cache.as_ref().is_none_or(|c| c.fill != *f)
+        {
+            return Err(Unsupported(format!(
+                "Blend Clipped Layers as Group off on `{}`, a 32-bit base with an uncached gradient (composited on the CPU)",
+                layer.name
+            )));
+        }
         if float && self.mask_use(layer).is_some_and(|m| TexKind::for_surface(Role::Mask, m.surface.get().format()) == TexKind::R16F) {
             return Err(Unsupported(format!(
                 "Blend Clipped Layers as Group off on `{}`, a 32-bit base with a 16-bit, vector or feathered mask (composited on the CPU)",
