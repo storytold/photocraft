@@ -50,10 +50,13 @@ fn subpaths(svg: &str) -> Vec<Subpath> {
     out
 }
 
-/// Walks one path's commands, recording the point each one draws to; a new `M` starts a subpath.
+/// Walks one path's commands, recording the points each one draws to or bends around, so a curve or
+/// an arc that bulges away from its endpoints is still measured; a new `M` starts a subpath.
 fn parse(d: &str, out: &mut Vec<Subpath>) {
     let mut points = Subpath::new();
     let (mut x, mut y) = (0.0f32, 0.0f32);
+    // The last control points, whose reflection `S` and `T` draw through.
+    let (mut cubic, mut quad) = (None::<(f32, f32)>, None::<(f32, f32)>);
     for (command, args) in commands(d) {
         let values = numbers(&args);
         let upper = command.to_ascii_uppercase();
@@ -67,6 +70,7 @@ fn parse(d: &str, out: &mut Vec<Subpath>) {
             _ => 0,
         };
         if group == 0 {
+            (cubic, quad) = (None, None);
             if points.len() > 1 {
                 out.push(std::mem::take(&mut points));
             }
@@ -76,28 +80,69 @@ fn parse(d: &str, out: &mut Vec<Subpath>) {
             if values.len() < group {
                 break;
             }
+            let at = |value: f32, current: f32| if relative { current + value } else { value };
             match upper {
                 'M' => {
-                    let (px, py) = if relative { (x + values[0], y + values[1]) } else { (values[0], values[1]) };
+                    let (px, py) = (at(values[0], x), at(values[1], y));
                     if index == 0 && points.len() > 1 {
                         out.push(std::mem::take(&mut points));
                     }
                     (x, y) = (px, py);
                     points.push((x, y));
+                    (cubic, quad) = (None, None);
                 }
                 'H' => {
-                    x = if relative { x + values[0] } else { values[0] };
+                    x = at(values[0], x);
                     points.push((x, y));
+                    (cubic, quad) = (None, None);
                 }
                 'V' => {
-                    y = if relative { y + values[0] } else { values[0] };
+                    y = at(values[0], y);
                     points.push((x, y));
+                    (cubic, quad) = (None, None);
                 }
                 _ => {
-                    // Lines, curves and arcs all end where their last pair says.
-                    let (px, py) = (values[group - 2], values[group - 1]);
-                    (x, y) = if relative { (x + px, y + py) } else { (px, py) };
-                    points.push((x, y));
+                    let (px, py) = (at(values[group - 2], x), at(values[group - 1], y));
+                    let mut drawn = Subpath::new();
+                    match upper {
+                        'C' => {
+                            drawn.push((at(values[0], x), at(values[1], y)));
+                            drawn.push((at(values[2], x), at(values[3], y)));
+                            (cubic, quad) = (drawn.last().copied(), None);
+                        }
+                        'S' => {
+                            if let Some((cx, cy)) = cubic {
+                                drawn.push((2.0 * x - cx, 2.0 * y - cy));
+                            }
+                            drawn.push((at(values[0], x), at(values[1], y)));
+                            (cubic, quad) = (drawn.last().copied(), None);
+                        }
+                        'Q' => {
+                            let control = (at(values[0], x), at(values[1], y));
+                            drawn.push(control);
+                            (cubic, quad) = (None, Some(control));
+                        }
+                        'T' => {
+                            let control = quad.map(|(cx, cy)| (2.0 * x - cx, 2.0 * y - cy));
+                            drawn.extend(control);
+                            (cubic, quad) = (None, control);
+                        }
+                        'A' => {
+                            // A curve stays inside the hull of its control points; an arc inside its
+                            // ellipse, whose bounds are the corner points added here.
+                            if let Some((left, top, right, bottom)) =
+                                arc_bounds((x, y), (px, py), values[0], values[1], values[2], values[3] != 0.0, values[4] != 0.0)
+                            {
+                                drawn.push((left, top));
+                                drawn.push((right, bottom));
+                            }
+                            (cubic, quad) = (None, None);
+                        }
+                        _ => (cubic, quad) = (None, None),
+                    }
+                    (x, y) = (px, py);
+                    drawn.push((x, y));
+                    points.extend(drawn);
                 }
             }
         }
@@ -105,6 +150,29 @@ fn parse(d: &str, out: &mut Vec<Subpath>) {
     if points.len() > 1 {
         out.push(points);
     }
+}
+
+/// The bounds of the ellipse an SVG arc runs along, which contains the arc and any bulge away from
+/// its endpoints; the arc's arguments are `rx ry rotation large-arc sweep`.
+fn arc_bounds(from: (f32, f32), to: (f32, f32), rx: f32, ry: f32, rotation: f32, large_arc: bool, sweep: bool) -> Option<(f32, f32, f32, f32)> {
+    let (rx, ry) = (rx.abs(), ry.abs());
+    if rx <= 0.0 || ry <= 0.0 || from == to {
+        return None;
+    }
+    let (sin, cos) = rotation.to_radians().sin_cos();
+    let ((dx, dy), (mx, my)) = (((from.0 - to.0) / 2.0, (from.1 - to.1) / 2.0), ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0));
+    let (x1, y1) = (cos * dx + sin * dy, -sin * dx + cos * dy);
+    // SVG 1.1 F.6.6: grow radii that are too small to reach the endpoints, then find the centre.
+    let scale = (x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry)).sqrt().max(1.0);
+    let (rx, ry) = (rx * scale, ry * scale);
+    let numerator = (rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1).max(0.0);
+    let denominator = rx * rx * y1 * y1 + ry * ry * x1 * x1;
+    let sign = if large_arc == sweep { -1.0 } else { 1.0 };
+    let coefficient = sign * (numerator / denominator).sqrt();
+    let (cx, cy) = (coefficient * rx * y1 / ry, -coefficient * ry * x1 / rx);
+    let (center_x, center_y) = (cos * cx - sin * cy + mx, sin * cx + cos * cy + my);
+    let (extent_x, extent_y) = ((rx * cos).hypot(ry * sin), (rx * sin).hypot(ry * cos));
+    Some((center_x - extent_x, center_y - extent_y, center_x + extent_x, center_y + extent_y))
 }
 
 /// A path's command letters, each with the argument text that follows it.
