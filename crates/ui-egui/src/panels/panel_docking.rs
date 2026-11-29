@@ -20,7 +20,7 @@ use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::{
     focus::{self, FocusTarget},
-    measure,
+    measure, overlay,
 };
 use serde_json::{Map, Value, json};
 
@@ -67,7 +67,7 @@ pub(crate) fn focus_panel_body(app: &mut PhotocraftApp, ui: &egui::Ui, panel: &'
     if ui.is_sizing_pass() || measure::active(ui.ctx()) {
         return false;
     }
-    if app.ui.flyout.as_deref() == Some(panel) {
+    if app.ui.flyout.as_deref() == Some(panel) && overlay::drawing_parent(ui.ctx()).is_some() {
         app.dock_model.flyout_focus = Some((panel, target));
         return true;
     }
