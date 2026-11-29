@@ -6,10 +6,10 @@ use serde_json::json;
 use crate::PhotocraftApp;
 
 fn presets_rows(app: &PhotocraftApp) -> Vec<(String, String)> {
-    crate::menus::menu_items(app).into_iter().filter(|i| i.path.iter().map(String::as_str).eq(["Edit", "Presets"])).map(|i| (i.id, i.label)).collect()
+    crate::menus::menu_rows(app).into_iter().filter(|r| r.path == ["Edit", "Presets"]).map(|r| (r.command.id, r.label)).collect()
 }
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
 }
 
@@ -30,7 +30,7 @@ fn ui_menu_list_reports_the_same_rows() {
     let mut app = app();
     let ctx = egui::Context::default();
     let (req, _rx) = crate::control::ControlRequest::new("ui.menu.list", json!({}));
-    let crate::control::Outcome::Done(listed) = crate::control::handle(&mut app, &ctx, &req) else { panic!("ui.menu.list replies at once") };
+    let crate::control::Reply::Done(listed) = crate::control::handle(&mut app, &ctx, &req) else { panic!("ui.menu.list replies at once") };
     let rows: Vec<&str> = listed["result"]
         .as_array()
         .or_else(|| listed.as_array())
@@ -45,9 +45,10 @@ fn ui_menu_list_reports_the_same_rows() {
 #[test]
 fn export_import_presets_is_in_no_menu_nor_in_the_shortcut_and_menus_lists() {
     let app = app();
-    assert!(!crate::menus::menu_items(&app).iter().any(|i| i.id == "edit.presets.exportImportPresets" || i.label.contains("Export/Import")));
-    // Edit › Keyboard Shortcuts (and the Menus tab, which lists the same rows) has no such row.
-    assert!(!crate::prefs_ui::shortcut_items(&app).iter().any(|(id, ..)| id == "edit.presets.exportImportPresets"));
+    let is_export_import = |r: &craft::menu::Row| r.command.id == "edit.presets.exportImportPresets" || r.label.contains("Export/Import");
+    assert!(!crate::menus::menu_rows(&app).iter().any(is_export_import));
+    // Edit › Keyboard Shortcuts' Menus tab lists the rows before Edit › Menus customization: no such row there either.
+    assert!(!crate::menus::base_rows(&app).iter().any(is_export_import));
 }
 
 #[test]
