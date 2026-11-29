@@ -118,10 +118,10 @@ fn pick_kind(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str, kind: &str) {
     h.run_steps(2);
 }
 
-/// Clicks the popover's swatch `name`: a list item labelled "<name>, <hex>" in the Swatches list. The list is the Solid
+/// Clicks the popover's swatch `name`: a list item labelled "<name>, <color value>" in the Swatches list. The list is the Solid
 /// paint's, and a group's rows show once its header is open (the group named by the swatch's first word).
 fn click_swatch(h: &mut Harness<'_, Box<PhotocraftApp>>, name: &str) {
-    let prefix = format!("{name}, #");
+    let prefix = format!("{name}, ");
     let found = |h: &Harness<'_, Box<PhotocraftApp>>| {
         h.query_all_by_role(egui::accesskit::Role::ListItem).any(|n| n.accesskit_node().label().as_deref().is_some_and(|l| l.starts_with(&prefix)))
     };
@@ -836,6 +836,7 @@ fn cmyk_library_swatches_keep_shape_fill_and_stroke_inks() {
     for properties in [false, true] {
         let mut app = app("cmyk", 8);
         app.run("swatches.newGroup", json!({"name": "Inks"})).unwrap();
+        app.run("swatches.moveGroup", json!({"group": "Inks", "to": 0})).unwrap();
         for (name, values) in [("Inks Fill", fill), ("Inks Stroke", stroke)] {
             app.run("swatches.add", json!({"group": "Inks", "name": name, "color": {"model": "cmyk", "values": values.map(|v| v * 100.0)}})).unwrap();
         }
