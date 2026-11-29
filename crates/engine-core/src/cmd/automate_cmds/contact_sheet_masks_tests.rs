@@ -7,9 +7,10 @@ use photocraft_doc::{BlendMode, Document};
 use photocraft_geom::Rect;
 
 /// 2×2 cells of 100×50 px at 72 ppi (no outer margin); 10 px spacing insets each image box by 5 px,
-/// so without captions a cell's mask spans x 0..100 / 100..200 and y 0..45 / 50..95.
+/// so without captions a cell's mask spans x 0..100 / 100..200 and y 0..45 / 50..95. Flatten All
+/// Layers is off unless `extra` sets it, so the image layers and their masks stay.
 fn sheet(s: &mut Session, dir: &str, extra: Value) -> Vec<usize> {
-    let mut p = json!({"input": dir, "units": "pixels", "width": 200, "height": 100, "resolution": 72, "columns": 2, "rows": 2, "caption": false, "autoSpacing": false, "horizontal": 10, "vertical": 10});
+    let mut p = json!({"input": dir, "units": "pixels", "width": 200, "height": 100, "resolution": 72, "columns": 2, "rows": 2, "caption": false, "autoSpacing": false, "horizontal": 10, "vertical": 10, "flatten": false});
     if let (Some(p), Value::Object(extra)) = (p.as_object_mut(), extra) {
         p.extend(extra);
     }
