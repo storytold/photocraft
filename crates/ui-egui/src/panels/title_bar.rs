@@ -12,6 +12,8 @@ use super::{PhotocraftApp, brand};
 /// window's title bar and the caption buttons take its ends; with the system's frame it shows the content and no title.
 pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let title = title_text(app);
+    #[cfg(not(target_arch = "wasm32"))]
+    let (enabled, open, mut toggle) = (app.session.prefs().interface.show_wingman_pane, app.wingman_open, false);
     let out = TitleBar::new().show_titled(
         ui,
         Title::new(title),
@@ -22,8 +24,19 @@ pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 crate::menus::menu_bar(app, ui);
             }
         },
-        |_, _| {},
+        |ui, _| {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                toggle = crate::wingman::launcher(ui, enabled, open);
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = ui;
+        },
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    if toggle {
+        crate::wingman::toggle(app);
+    }
     // The bar never closes the window: File › Exit asks about unsaved work first.
     if out.close_requested {
         let _ = crate::menus::invoke(app, ui.ctx(), "file.exit", serde_json::json!({}));

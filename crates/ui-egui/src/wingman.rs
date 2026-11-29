@@ -1,0 +1,258 @@
+use crate::PhotocraftApp;
+use craft_wingman::{Host, Tool};
+use serde_json::{Value, json};
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+#[cfg(test)]
+mod tests;
+
+pub(super) fn launcher(ui: &mut egui::Ui, enabled: bool, open: bool) -> bool {
+    if !enabled {
+        return false;
+    }
+    craft_wingman::install(ui.ctx());
+    let icon = egui::Image::new(craft_wingman::icon()).fit_to_exact_size(egui::vec2(18.0, 18.0));
+    ui.add(egui::Button::image_and_text(icon, "Wingman").selected(open)).on_hover_text("Open or close Wingman").clicked()
+}
+
+pub(super) fn toggle(app: &mut PhotocraftApp) {
+    app.wingman_open = !app.wingman_open;
+    if !app.wingman_open {
+        app.wingman.close();
+    }
+}
+
+pub(super) fn pane(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    if !app.session.prefs().interface.show_wingman_pane && app.wingman_open {
+        toggle(app);
+    }
+    if !app.wingman_open {
+        return;
+    }
+    let max = (ui.available_width() * 0.65).max(1.0);
+    egui::Panel::right("wingman").resizable(true).min_size(max.min(195.0)).default_size(max.min(330.0)).max_size(max).show(ui, |ui| {
+        let mut chat = std::mem::take(&mut app.wingman);
+        chat.show(ui, app);
+        app.wingman = chat;
+    });
+}
+struct Action {
+    tool: Tool,
+    name: &'static str,
+    command: &'static str,
+    schema: Value,
+}
+
+fn action(name: &'static str, command: &'static str, section: &str, description: &str, properties: Value, required: &[&str]) -> Action {
+    let schema = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+    Action { tool: Tool::new(name, description, schema.clone(), !command.is_empty()).section(section), name, command, schema }
+}
+
+fn arguments(name: &str, args: &Value) -> Result<Action, String> {
+    let action = actions().into_iter().find(|spec| spec.name == name).ok_or("Unknown Wingman tool")?;
+    let obj = args.as_object().ok_or("Expected a JSON object")?;
+    for key in action.schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if !obj.contains_key(key) {
+            return Err(format!("Missing {key}"));
+        }
+    }
+    for (key, value) in obj {
+        let prop = action.schema["properties"].get(key).ok_or_else(|| format!("Unknown parameter {key}"))?;
+        let valid = match prop["type"].as_str() {
+            Some("integer") => value.is_i64() || value.is_u64(),
+            Some("number") => value.is_number(),
+            Some("string") => value.as_str().is_some_and(|s| s.len() <= 65536),
+            Some("boolean") => value.is_boolean(),
+            Some("array") => value.as_array().is_some_and(|a| {
+                a.len() >= prop["minItems"].as_u64().unwrap_or(0) as usize
+                    && a.len() <= prop["maxItems"].as_u64().unwrap_or(256) as usize
+                    && a.iter().all(|v| if prop["items"]["type"] == "integer" { v.is_u64() } else { v.is_number() })
+            }),
+            _ => false,
+        };
+        if !valid
+            || prop["enum"].as_array().is_some_and(|values| !values.contains(value))
+            || value.as_f64().is_some_and(|v| prop["minimum"].as_f64().is_some_and(|min| v < min) || prop["maximum"].as_f64().is_some_and(|max| v > max))
+        {
+            return Err(format!("Invalid {key}: expected {prop}"));
+        }
+    }
+    Ok(action)
+}
+
+fn actions() -> Vec<Action> {
+    vec![
+        action(
+            "inspect_context",
+            "",
+            "Document",
+            "Read the active document, selection or layers before editing.",
+            json!({"view":{"type":"string","enum":["document","selection","layers"]}}),
+            &["view"],
+        ),
+        action(
+            "solid_fill_layer",
+            "layer.newFillLayer.solidColor",
+            "Color",
+            "Create an editable solid-color fill layer using a CSS hex color.",
+            json!({"color":{"type":"string"}}),
+            &["color"],
+        ),
+        action(
+            "create_text_layer",
+            "type.create",
+            "Type",
+            "Create editable point text at a document position, with font, size in points and hex color.",
+            json!({"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string"},"font":{"type":"string"},"size":{"type":"number","minimum":1,"maximum":2000},"color":{"type":"string"},"align":{"type":"string","enum":["left","center","right"]}}),
+            &["x", "y", "text"],
+        ),
+        action(
+            "crop_canvas",
+            "image.crop",
+            "Canvas",
+            "Crop the image to this pixel rectangle.",
+            json!({"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"width":{"type":"integer","minimum":1,"maximum":32768},"height":{"type":"integer","minimum":1,"maximum":32768}}),
+            &["x", "y", "width", "height"],
+        ),
+        action(
+            "list_layers",
+            "",
+            "Layers",
+            "List the current stack or children of a group by ID. Layers are bottom-to-top.",
+            json!({"group":{"type":"integer","minimum":0},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":128}}),
+            &[],
+        ),
+        action("select_layer", "layer.select", "Layers", "Select the layer by exact ID.", json!({"layer":{"type":"integer","minimum":0}}), &["layer"]),
+        action(
+            "set_layer_properties",
+            "layer.setProps",
+            "Layers",
+            "Rename the target layer or set blend, visibility, lock and opacity (0–1). Omit layer to edit the current layer.",
+            json!({"layer":{"type":"integer","minimum":0},"name":{"type":"string"},"visible":{"type":"boolean"},"opacity":{"type":"number","minimum":0,"maximum":1},"fill":{"type":"number","minimum":0,"maximum":1},"blend":{"type":"string"},"locked":{"type":"boolean"}}),
+            &[],
+        ),
+        action(
+            "new_layer",
+            "layer.new.layer",
+            "Layers",
+            "Create a named empty pixel layer above the selected layer.",
+            json!({"name":{"type":"string"}}),
+            &["name"],
+        ),
+        action("new_group", "layer.new.group", "Layers", "Create a named layer group.", json!({"name":{"type":"string"}}), &["name"]),
+        action("duplicate_layer", "layer.duplicate", "Layers", "Duplicate the active layer in this document.", json!({}), &[]),
+        action(
+            "move_layer",
+            "layer.translate",
+            "Arrange",
+            "Translate selected layers, or a layer by ID, in document pixels.",
+            json!({"layer":{"type":"integer","minimum":0},"dx":{"type":"integer","minimum":-2147483648,"maximum":2147483647},"dy":{"type":"integer","minimum":-2147483648,"maximum":2147483647}}),
+            &["dx", "dy"],
+        ),
+        action("bring_forward", "layer.arrange.bringForward", "Arrange", "Move the selected layer forward one stacking position.", json!({}), &[]),
+        action("send_backward", "layer.arrange.sendBackward", "Arrange", "Move the selected layer backward one stacking position.", json!({}), &[]),
+        action(
+            "select_rectangle",
+            "select.rect",
+            "Selection",
+            "Create a pixel selection, optionally elliptical. Coordinates are document pixels.",
+            json!({"x":{"type":"integer","minimum":-2147483648,"maximum":2147483647},"y":{"type":"integer","minimum":-2147483648,"maximum":2147483647},"width":{"type":"integer","minimum":1,"maximum":32768},"height":{"type":"integer","minimum":1,"maximum":32768},"mode":{"type":"string","enum":["replace","add","subtract","intersect"]},"ellipse":{"type":"boolean"}}),
+            &["x", "y", "width", "height"],
+        ),
+        action("deselect", "select.deselect", "Selection", "Clear the pixel selection.", json!({}), &[]),
+        action("invert_selection", "select.inverse", "Selection", "Invert the current pixel selection.", json!({}), &[]),
+        action(
+            "mask_selection",
+            "layer.layerMask.revealSelection",
+            "Masks",
+            "Create a mask revealing the pixel selection on the current layer.",
+            json!({}),
+            &[],
+        ),
+        action("create_clipping_mask", "layer.createClippingMask", "Masks", "Clip the active layer to the layer below.", json!({}), &[]),
+        action("remove_clipping_mask", "layer.releaseClippingMask", "Masks", "Release the active layer’s clipping mask.", json!({}), &[]),
+        action(
+            "brightness_contrast",
+            "image.adjustments.brightnessContrast",
+            "Color",
+            "Adjust brightness (−150 to 150) and contrast (−50 to 100) on the selected pixels/layer.",
+            json!({"brightness":{"type":"integer","minimum":-150,"maximum":150},"contrast":{"type":"integer","minimum":-50,"maximum":100}}),
+            &["brightness", "contrast"],
+        ),
+        action("desaturate", "image.adjustments.desaturate", "Color", "Desaturate the selected pixels through the native adjustment.", json!({}), &[]),
+        action("flip_horizontal", "image.imageRotation.flipCanvasHorizontal", "Canvas", "Mirror the entire canvas horizontally.", json!({}), &[]),
+        action("flip_vertical", "image.imageRotation.flipCanvasVertical", "Canvas", "Flip the entire canvas vertically.", json!({}), &[]),
+    ]
+}
+
+fn layer_info(l: &photocraft_doc::Layer) -> Value {
+    json!({"id":l.id.0,"name":l.name,"kind":l.content.kind_name(),"children":l.children().map_or(0,<[photocraft_doc::Layer]>::len),"visible":l.visible,"opacity":l.opacity,"blend":format!("{:?}", l.blend)})
+}
+
+impl Host for PhotocraftApp {
+    fn supports_visual(&self) -> bool {
+        self.session.active().is_some()
+    }
+    fn visual_png(&self) -> Result<Vec<u8>, String> {
+        use image::ImageEncoder as _;
+        let d = self.session.active().ok_or("No image is open")?;
+        let preview = photocraft_compose::thumbnail(&d.doc, 1024);
+        let mut out = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut out)
+            .write_image(&preview.pixels, preview.width, preview.height, image::ExtendedColorType::Rgba8)
+            .map_err(|e| e.to_string())?;
+        Ok(out)
+    }
+    fn app_name(&self) -> &'static str {
+        "PhotoCraft"
+    }
+    fn target(&self) -> String {
+        self.session.active().map_or_else(
+            || "home".into(),
+            |d| {
+                let mut hash = DefaultHasher::new();
+                d.selected_layers().hash(&mut hash);
+                format!("{}:{}:{}:{}:{}", d.doc.id.0, self.session.active_generation(), d.revision, d.active_layer.map(|l| l.0).unwrap_or(0), hash.finish())
+            },
+        )
+    }
+    fn references(&self) -> &'static [&'static str] {
+        &["document", "selection", "layers"]
+    }
+    fn reference(&self, name: &str) -> Option<Value> {
+        let d = self.session.active()?;
+        Some(match name {
+            "document" => {
+                json!({"name":d.doc.name,"width":d.doc.size.width,"height":d.doc.size.height,"mode":format!("{:?}",d.doc.mode),"bitDepth":d.doc.depth.bits(),"resolutionDpi":d.doc.resolution_dpi,"revision":d.revision})
+            }
+            "selection" => {
+                json!({"activeLayer":d.active_layer,"selectedLayers":d.selected_layers().iter().take(128).collect::<Vec<_>>(),"count":d.selected_layers().len(),"bounds":d.doc.selection.as_ref().map(|s| {let r = s.content_bounds(); [r.x0,r.y0,r.x1,r.y1]})})
+            }
+            "layers" => json!({"count":d.doc.layers.len(),"layers":d.doc.layers.iter().take(64).map(layer_info).collect::<Vec<_>>()}),
+            _ => return None,
+        })
+    }
+    fn tools(&self) -> Vec<Tool> {
+        actions().into_iter().map(|s| s.tool).collect()
+    }
+    fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        let spec = arguments(name, args)?;
+        if name == "inspect_context" {
+            return self.reference(args["view"].as_str().ok_or("Expected a view name")?).ok_or_else(|| "No active document".into());
+        }
+        let d = self.session.active().ok_or("No image is open")?;
+        if name == "list_layers" {
+            let layers: &[photocraft_doc::Layer] = match args["group"].as_u64() {
+                Some(id) => d.doc.layer(photocraft_doc::LayerId(id)).and_then(|l| l.children()).ok_or("Unknown layer group")?,
+                None => &d.doc.layers,
+            };
+            let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+            let limit = args["limit"].as_u64().unwrap_or(64) as usize;
+            return Ok(json!({"offset":offset,"count":layers.len(),"layers":layers.iter().skip(offset).take(limit).map(layer_info).collect::<Vec<_>>() }));
+        }
+        if crate::menus::menu_gate(self).0.modal {
+            return Err("Finish the current dialog before editing".into());
+        }
+        self.run(spec.command, args.clone())
+    }
+}
