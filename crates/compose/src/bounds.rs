@@ -30,6 +30,7 @@ enum Kind {
 struct Cache {
     entries: HashMap<(usize, Kind), Entry>,
     sweep_at: usize,
+    purge_generation: u64,
 }
 
 const MIN_SWEEP: usize = 1 << 16;
@@ -42,16 +43,22 @@ fn next_sweep(survivors: usize) -> usize {
 
 fn cache() -> &'static Mutex<Cache> {
     static C: std::sync::OnceLock<Mutex<Cache>> = std::sync::OnceLock::new();
-    C.get_or_init(|| Mutex::new(Cache { entries: HashMap::new(), sweep_at: MIN_SWEEP }))
+    C.get_or_init(|| Mutex::new(Cache { entries: HashMap::new(), sweep_at: MIN_SWEEP, purge_generation: 0 }))
+}
+
+impl Cache {
+    fn purge(&mut self) {
+        self.entries.clear();
+        self.sweep_at = MIN_SWEEP;
+        self.purge_generation = self.purge_generation.wrapping_add(1);
+    }
 }
 
 pub(crate) fn purge() {
-    let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
-    cache.entries.clear();
-    cache.sweep_at = MIN_SWEEP;
+    cache().lock().unwrap_or_else(|e| e.into_inner()).purge();
 }
 
-/// `Surface::content_bounds`, cached per tile.
+/// Surface content bounds, cached per tile.
 pub fn content_bounds(s: &Surface) -> Rect {
     if s.tile_count() == 0 {
         return Rect::EMPTY;
@@ -109,26 +116,9 @@ fn half_opaque_tile_bounds(bytes: &[u8], bpp: usize) -> Option<(u16, u16, u16, u
 /// The union over `s`'s tiles of `scan` (tile-local bounds), each looked up by tile identity,
 /// `kind` and `default` before scanning.
 fn cached_bounds(s: &Surface, kind: Kind, default: &[u8], scan: impl Fn(&Tile) -> Option<(u16, u16, u16, u16)>) -> Rect {
-    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    if c.entries.len() > c.sweep_at {
-        c.entries.retain(|_, e| e.tile.strong_count() > 0);
-        c.sweep_at = next_sweep(c.entries.len());
-    }
     let mut out = Rect::EMPTY;
     for (coord, t) in s.tiles() {
-        let key = (Arc::as_ptr(t) as usize, kind);
-        let hit = c.entries.get(&key).filter(|e| e.tile.upgrade().is_some_and(|u| Arc::ptr_eq(&u, t)) && *e.default == *default).map(|e| e.bounds);
-        let b = match hit {
-            Some(b) => b,
-            None => {
-                let generation = photocraft_raster::spill::read_error_generation();
-                let b = scan(t);
-                if photocraft_raster::spill::check_since(generation).is_ok() && t.scratch_health().is_ok() {
-                    c.entries.insert(key, Entry { tile: Arc::downgrade(t), default: default.into(), bounds: b });
-                }
-                b
-            }
-        };
+        let b = tile_bounds(cache(), t, kind, default, || scan(t));
         if let Some((x0, y0, x1, y1)) = b {
             let o = coord.rect();
             let r = Rect::new(o.x0 + x0 as i32, o.y0 + y0 as i32, o.x0 + x1 as i32, o.y0 + y1 as i32);
@@ -138,9 +128,63 @@ fn cached_bounds(s: &Surface, kind: Kind, default: &[u8], scan: impl Fn(&Tile) -
     out
 }
 
+/// Pixel scans and spill reads must not hold the cache lock used by input handling.
+fn tile_bounds(cache: &Mutex<Cache>, tile: &Arc<Tile>, kind: Kind, default: &[u8], scan: impl FnOnce() -> Option<(u16, u16, u16, u16)>) -> Option<(u16, u16, u16, u16)> {
+    let key = (Arc::as_ptr(tile) as usize, kind);
+    let purge_generation = {
+        let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if c.entries.len() > c.sweep_at {
+            c.entries.retain(|_, e| e.tile.strong_count() > 0);
+            c.sweep_at = next_sweep(c.entries.len());
+        }
+        if let Some(hit) = c.entries.get(&key).filter(|e| e.tile.upgrade().is_some_and(|u| Arc::ptr_eq(&u, tile)) && *e.default == *default) {
+            return hit.bounds;
+        }
+        c.purge_generation
+    };
+    let generation = photocraft_raster::spill::read_error_generation();
+    let bounds = scan();
+    if photocraft_raster::spill::check_since(generation).is_ok() && tile.scratch_health().is_ok() {
+        let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if c.purge_generation == purge_generation {
+            c.entries.insert(key, Entry { tile: Arc::downgrade(tile), default: default.into(), bounds });
+        }
+    }
+    bounds
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_misses_scan_without_holding_the_shared_lock() {
+        let mut surface = Surface::new(photocraft_color::PixelFormat::RGBA8);
+        surface.fill_rect(Rect::new(1, 2, 30, 40), &[0.2, 0.4, 0.6, 1.0]);
+        let (_, tile) = surface.tiles().next().unwrap();
+        let cache = Mutex::new(Cache { entries: HashMap::new(), sweep_at: MIN_SWEEP, purge_generation: 0 });
+        let default = [0u8; 4];
+        let actual = tile_bounds(&cache, tile, Kind::Content, &default, || {
+            assert!(cache.try_lock().is_ok(), "pixel scanning must not hold the shared bounds-cache lock");
+            tile.content_bounds(&default)
+        });
+        assert_eq!(actual, tile.content_bounds(&default));
+    }
+
+    #[test]
+    fn purging_during_a_scan_does_not_repopulate_the_cache() {
+        let mut surface = Surface::new(photocraft_color::PixelFormat::RGBA8);
+        surface.fill_rect(Rect::new(1, 2, 30, 40), &[0.2, 0.4, 0.6, 1.0]);
+        let (_, tile) = surface.tiles().next().unwrap();
+        let cache = Mutex::new(Cache { entries: HashMap::new(), sweep_at: MIN_SWEEP, purge_generation: 0 });
+        let default = [0u8; 4];
+        let actual = tile_bounds(&cache, tile, Kind::Content, &default, || {
+            cache.lock().unwrap().purge();
+            tile.content_bounds(&default)
+        });
+        assert_eq!(actual, tile.content_bounds(&default), "an in-flight caller still gets its bounds");
+        assert!(cache.lock().unwrap().entries.is_empty(), "Purge also discards in-flight cache fills");
+    }
 
     #[test]
     fn sweeps_again_only_past_twice_the_survivors() {
