@@ -162,8 +162,9 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         .unwrap_or(st.doc.bounds());
     let f = geometry(&json!({"x":bounds.x0,"y":bounds.y0,"width":bounds.width(),"height":bounds.height()}))?;
     // The frame is the next "Frame N", as an empty frame is, unless the caller names it (#17329).
+    // A blank name is no name, as it is to the grouping; one that is not text is left for it to refuse.
     let mut grouping = p.clone();
-    if p.get("name").is_none_or(Value::is_null) {
+    if p.get("name").is_none_or(|n| n.is_null() || n.as_str().is_some_and(|n| n.trim().is_empty())) {
         grouping["name"] = json!(st.doc.next_layer_name("Frame"));
     }
     let journal = s.journal.len();

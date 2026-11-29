@@ -65,6 +65,19 @@ fn convert_to_frame_does_not_take_a_frame_number() {
 }
 
 #[test]
+fn a_blank_name_takes_the_frame_number_as_no_name_does() {
+    for blank in [json!(""), json!("  "), Value::Null] {
+        let (mut s, red, _) = session();
+        let r = s.execute("layer.new.frameFromLayers", json!({"layer": red.0, "name": blank})).unwrap();
+        let g = s.active().unwrap().doc.layer(LayerId(r["layer"].as_u64().unwrap())).unwrap();
+        assert_eq!(g.name, "Frame 1", "name {blank:?}");
+    }
+    // A name that is not text is still refused, not replaced.
+    let (mut s, red, _) = session();
+    assert!(s.execute("layer.new.frameFromLayers", json!({"layer": red.0, "name": 7})).is_err());
+}
+
+#[test]
 fn the_step_is_add_frame_to_layers_and_a_given_name_wins() {
     let (mut s, red, _) = session();
     let before = s.active().unwrap().history.entries().len();
