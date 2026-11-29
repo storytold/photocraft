@@ -140,6 +140,18 @@ mod tests {
     }
 
     #[test]
+    fn failed_profile_preparation_does_not_start_with_stable() {
+        let fixture = Fixture::new();
+        let root = fixture.root.join("not-a-directory");
+        std::fs::write(&root, b"an ordinary file").unwrap();
+        let argv = craft_nightly::launch_arguments(&root, &[]);
+        let spec = launch_profile::profile_spec_with_extra(Vec::new());
+        let result = craft_nightly::prepare_launch(craft_nightly::BuildFlavor::NightlyV1, &spec, argv, &launch_profile::startup_options());
+        assert!(matches!(result, Err(ProfileError::NotADirectory(_))));
+        assert_eq!(std::fs::read(&root).unwrap(), b"an ordinary file");
+    }
+
+    #[test]
     fn nightly_profile_reopens_after_saving_settings_and_session_state() {
         let fixture = Fixture::new();
         let spec = launch_profile::profile_spec_with_extra(Vec::new());
