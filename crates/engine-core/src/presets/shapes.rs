@@ -318,17 +318,25 @@ fn preset_name(p: &Value) -> Option<&str> {
 fn locate(s: &Session, p: &Value, cmd: &str) -> Result<Option<(usize, usize)>> {
     let groups = all_groups(s);
     let name = preset_name(p);
+    // "Custom Shapes" is always the custom shapes, the last group, also when a preset group saved before the name was
+    // reserved has it.
+    let group_at = |group: &str| {
+        if group == CUSTOM_GROUP { (!s.edit_state.custom_shapes.is_empty()).then(|| groups.len() - 1) } else { groups.iter().position(|g| g.name == group) }
+    };
     let Some(position) = p.get("position") else {
         let Some(name) = name else { return Ok(None) };
-        let group = str_param(p, "group");
-        let found = find(&groups, name, group)
-            .or_else(|| find(&groups, name.trim(), group))
-            .ok_or_else(|| bad(cmd, format!("no shape \"{name}\" (see shape.presets.list)")))?;
-        return Ok(Some(found));
+        let found = match str_param(p, "group") {
+            Some(group) => group_at(group).and_then(|gi| {
+                let items = &groups.get(gi)?.items;
+                items.iter().position(|i| i.name == name).or_else(|| items.iter().position(|i| i.name == name.trim())).map(|ii| (gi, ii))
+            }),
+            None => find(&groups, name, None).or_else(|| find(&groups, name.trim(), None)),
+        };
+        return found.map(Some).ok_or_else(|| bad(cmd, format!("no shape \"{name}\" (see shape.presets.list)")));
     };
     let position = position.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`position` must be a whole number from 0"))?;
     let group = str_param(p, "group").ok_or_else(|| bad(cmd, "`position` needs the shape's `group`"))?;
-    let gi = groups.iter().position(|g| g.name == group).ok_or_else(|| bad(cmd, format!("no shape group \"{group}\" (see shape.presets.list)")))?;
+    let gi = group_at(group).ok_or_else(|| bad(cmd, format!("no shape group \"{group}\" (see shape.presets.list)")))?;
     let shape = groups[gi].items.get(position).ok_or_else(|| bad(cmd, format!("group \"{group}\" has no shape {position}")))?;
     if let Some(name) = name.filter(|n| *n != shape.name) {
         return Err(bad(cmd, format!("shape {position} of \"{group}\" is \"{}\", not \"{name}\"", shape.name)));

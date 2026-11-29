@@ -204,3 +204,18 @@ fn the_custom_group_name_is_not_a_library_group_name() {
     edit(&mut s, json!({"action": "delete", "preset": "TriS", "group": CUSTOM_GROUP, "position": 1})).unwrap();
     assert_eq!(library(&s), [("TriS".to_string(), 3)]);
 }
+
+/// A library group named "Custom Shapes" saved before the name was reserved does not take the custom shapes' place:
+/// that group name, with or without a position, still renames and deletes only custom shapes.
+#[test]
+fn a_saved_library_group_named_custom_shapes_does_not_hide_the_custom_shapes() {
+    let mut s = two_tris();
+    let shape = super::all_groups(&s).pop().unwrap().items.swap_remove(0);
+    s.presets_mut().shapes.push(super::Group::new(CUSTOM_GROUP, vec![shape]));
+    edit(&mut s, json!({"action": "delete", "preset": "TriS", "group": CUSTOM_GROUP, "position": 0})).unwrap();
+    assert_eq!(library(&s), [("TriS".to_string(), 4)], "the custom triangle is deleted");
+    edit(&mut s, json!({"action": "rename", "preset": "TriS", "group": CUSTOM_GROUP, "name": "Square"})).unwrap();
+    assert_eq!(library(&s), [("Square".to_string(), 4)], "the custom square is renamed");
+    let saved = s.presets().shapes.iter().find(|g| g.name == CUSTOM_GROUP).unwrap();
+    assert_eq!(saved.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["TriS"], "the saved group is untouched");
+}
