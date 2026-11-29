@@ -83,6 +83,38 @@ fn arguments(name: &str, args: &Value) -> Result<Action, String> {
 fn actions() -> Vec<Action> {
     vec![
         action(
+            "read_layer_text",
+            "",
+            "Type",
+            "Read a text layer by ID, with base font and point size. Offset and returned next are Unicode character counts.",
+            json!({"layer":{"type":"integer","minimum":0},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":8192}}),
+            &["layer"],
+        ),
+        action(
+            "edit_layer_text",
+            "type.edit",
+            "Type",
+            "Replace the whole text of an editable text layer by ID, preserving its styles.",
+            json!({"layer":{"type":"integer","minimum":0},"text":{"type":"string"}}),
+            &["layer", "text"],
+        ),
+        action(
+            "hue_saturation",
+            "image.adjustments.hueSaturation",
+            "Color",
+            "Adjust hue in degrees and saturation/lightness as signed percentages.",
+            json!({"hue":{"type":"integer","minimum":-180,"maximum":180},"saturation":{"type":"integer","minimum":-100,"maximum":100},"lightness":{"type":"integer","minimum":-100,"maximum":100}}),
+            &[],
+        ),
+        action(
+            "gaussian_blur",
+            "filter.blur.gaussianBlur",
+            "Filter",
+            "Apply native Gaussian blur to the targeted layer/selection with a pixel radius.",
+            json!({"radius":{"type":"number","minimum":0.1,"maximum":250}}),
+            &["radius"],
+        ),
+        action(
             "inspect_context",
             "",
             "Document",
@@ -253,6 +285,19 @@ impl Host for PhotocraftApp {
             let offset = args["offset"].as_u64().unwrap_or(0) as usize;
             let limit = args["limit"].as_u64().unwrap_or(64) as usize;
             return Ok(json!({"offset":offset,"count":layers.len(),"layers":layers.iter().skip(offset).take(limit).map(layer_info).collect::<Vec<_>>() }));
+        }
+        if name == "read_layer_text" {
+            let id = args["layer"].as_u64().ok_or("Expected a layer ID")?;
+            let layer = d.doc.layer(photocraft_doc::LayerId(id)).ok_or("Unknown layer")?;
+            let photocraft_doc::LayerContent::Text(text) = &layer.content else {
+                return Err("This is not an editable text layer".into());
+            };
+            let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+            let mut chars = text.text.chars().skip(offset);
+            let slice: String = chars.by_ref().take(args["limit"].as_u64().unwrap_or(2048) as usize).collect();
+            return Ok(
+                json!({"font":text.font_family,"sizePt":text.size_pt,"next":offset.saturating_add(slice.chars().count()),"more":chars.next().is_some(),"text":slice}),
+            );
         }
         if crate::menus::menu_gate(self).0.modal {
             return Err("Finish the current dialog before editing".into());
