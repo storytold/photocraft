@@ -415,7 +415,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     // A stroke being drawn on this canvas holds the camera: its points are in the view it started in.
     let owner = host.canvas_id();
     let mut stroking = app.view360_stroke.as_ref().is_some_and(|s| s.owner == owner);
-    if !stroking {
+    // So does a selection being drawn: it is committed in the view it is drawn in.
+    let holding = stroking || super::view360_select::drawing(&ctx, owner);
+    if !holding {
         take_view_commands(&mut view, &mut look, iw, h_px);
     }
     // The size this view draws at, for the Navigator's outline.
@@ -460,7 +462,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     }
     let to_view = |p: Pos2| -> [f64; 2] { [f64::from((p.x - rect.min.x) * ppp), f64::from((p.y - rect.min.y) * ppp)] };
     let size = [w_px, h_px];
-    if response.hovered() && !stroking {
+    if response.hovered() && !holding {
         let dy = ctx.input(|i| i.smooth_scroll_delta.y);
         if dy != 0.0 {
             // The spot under the pointer stays under it.
@@ -471,12 +473,12 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
             }
         }
     }
-    if response.has_focus() && !stroking {
+    if response.has_focus() && !holding {
         look_keys(&ctx, &mut look);
     }
-    // A stroke already under way takes its movement and release even when Space has turned the gesture to Look.
-    let painting = (matches!(gesture, Gesture::Paint | Gesture::Select) || stroking) && active;
-    let looks = !stroking && (response.dragged_by(PointerButton::Middle) || (response.dragged_by(PointerButton::Primary) && !painting));
+    // A stroke or selection already under way takes its movement and release even when Space has turned the gesture to Look.
+    let painting = (matches!(gesture, Gesture::Paint | Gesture::Select) || holding) && active;
+    let looks = !holding && (response.dragged_by(PointerButton::Middle) || (response.dragged_by(PointerButton::Primary) && !painting));
     let grabbed = host.canvas_id().with("360-grab");
     if looks {
         match app.session.prefs().tools.sphere_drag {

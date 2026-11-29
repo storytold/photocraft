@@ -31,6 +31,9 @@ fn projection(p: &Value) -> Result<ViewProjection> {
     if !(w >= 1.0 && h >= 1.0 && w <= 16384.0 && h <= 16384.0) {
         return Err(bad("`projection.width` and `height` must be 1..=16384"));
     }
+    if w * h > crate::brush_cmds::projected::MAX_VIEW_PIXELS {
+        return Err(bad("the projection view is larger than a projected selection can work in"));
+    }
     Ok(ViewProjection::new(Camera { yaw: g("yaw", 0.0), pitch: g("pitch", 0.0), fov: g("fov", 90.0) }, w, h))
 }
 
@@ -58,8 +61,10 @@ fn points(p: &Value) -> Vec<(f32, f32)> {
 
 /// `"rect": [x0, y0, x1, y1]` in view pixels, normalised.
 fn rect4(p: &Value) -> Option<[f32; 4]> {
-    let v: Vec<f32> = p.get("rect")?.as_array()?.iter().filter_map(Value::as_f64).map(|v| v as f32).collect();
-    if v.len() < 4 || v.iter().any(|v| !v.is_finite()) {
+    // Exactly four numbers, each where it was given: a `null` doesn't shift the rest along.
+    let a = p.get("rect")?.as_array().filter(|a| a.len() == 4)?;
+    let v: Vec<f32> = a.iter().map(|v| v.as_f64().map(|v| v as f32)).collect::<Option<_>>()?;
+    if v.iter().any(|v| !v.is_finite()) {
         return None;
     }
     Some([v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
@@ -128,7 +133,20 @@ fn view_mask(s: &Session, p: &Value, proj: &ViewProjection, view: Rect) -> Resul
             let &(x, y) = pts.first().ok_or_else(|| bad("the Magic Wand needs `points`: [[x, y]]"))?;
             let px = view_pixels(s, proj, view, all)?;
             let img = sel::rgba8_image(&px, view);
-            let r = sel::wand_region(&img, view, (x.floor() as i32, y.floor() as i32), f(p, "tolerance", 32.0) as f32, b(p, "contiguous", true), aa);
+            // As the flat Magic Wand: a contiguous Subtract or Intersect grows only through the current selection
+            // (resampled into the view), so a seed outside it finds nothing. A global match ignores it.
+            let contiguous = b(p, "contiguous", true);
+            let mode = SelectionMode::parse(p.get("mode").and_then(Value::as_str).unwrap_or("replace"));
+            let within = (contiguous && matches!(mode, SelectionMode::Subtract | SelectionMode::Intersect))
+                .then(|| {
+                    let st = s.active()?;
+                    let (iw, ih) = (st.doc.size.width as i32, st.doc.size.height as i32);
+                    let m = to_view(st.doc.selection.as_ref()?, proj, view, iw, ih);
+                    Some(sel::mask_from_surface(Some(&m), view))
+                })
+                .flatten();
+            let seed = (x.floor() as i32, y.floor() as i32);
+            let r = sel::wand_region_within(&img, view, seed, f(p, "tolerance", 32.0) as f32, contiguous, aa, within.as_deref());
             ("Magic Wand", r.map(|r| region_to_mask(&r, view)).unwrap_or_else(|| vec![0.0; view.size().area() as usize]))
         }
         "quick" => {
@@ -228,7 +246,8 @@ fn combine(old: Option<&Surface>, regions: &[Region], mode: SelectionMode) -> Op
             let old = old?;
             // Only where the new shape reaches can anything stay.
             regions.iter().fold(None, |acc, r| {
-                let kept = sel::combine_region(Some(old), Some(r), SelectionMode::Intersect)?;
+                // A region the old selection doesn't reach keeps what earlier regions kept (one across the seam).
+                let Some(kept) = sel::combine_region(Some(old), Some(r), SelectionMode::Intersect) else { return acc };
                 let mut v = Vec::new();
                 kept.read_region_into(r.bbox, &mut v);
                 let ch = kept.channels();
@@ -382,6 +401,28 @@ mod tests {
         assert!(cov(&s, 172, 82) > 0.99 && cov(&s, 188, 82) < 0.01, "intersected");
         s.execute("edit.undo", json!({})).unwrap();
         assert!(cov(&s, 188, 82) > 0.99, "undo restores");
+    }
+
+    /// Intersecting with a marquee across the seam keeps the overlap on either side, even when the old selection
+    /// reaches only one of them.
+    #[test]
+    fn intersect_across_the_seam_keeps_the_side_that_overlaps() {
+        let mut s = doc();
+        s.execute("select.rect", json!({"x": 340, "y": 70, "width": 20, "height": 40})).unwrap();
+        s.execute(CMD, json!({"kind": "rect", "rect": [80, 80, 120, 120], "mode": "intersect", "projection": view(180.0)})).unwrap();
+        assert!(cov(&s, 355, 90) > 0.99, "the right edge's overlap stays");
+    }
+
+    /// As the flat Magic Wand, a contiguous Subtract from a seed outside the selection finds nothing to take away,
+    /// and a rect with a gap in it is refused rather than read along.
+    #[test]
+    fn wand_subtract_grows_only_through_the_selection() {
+        let mut s = doc();
+        s.execute(CMD, json!({"kind": "rect", "rect": [90, 90, 110, 110], "projection": view(0.0)})).unwrap();
+        s.execute(CMD, json!({"kind": "wand", "points": [[20, 20]], "mode": "subtract", "projection": view(0.0)})).unwrap();
+        assert!(cov(&s, 180, 90) > 0.99, "the selection is untouched");
+        assert!(s.execute(CMD, json!({"kind": "rect", "rect": [60, null, 60, 140, 140], "projection": view(0.0)})).is_err());
+        assert!(cov(&s, 180, 90) > 0.99, "and the bad rect replaced nothing");
     }
 
     #[test]
