@@ -1132,7 +1132,7 @@ fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEve
         PresetEvent::Footer(PresetFooterEvent::Delete) => Some(ChosenShapes { selected: None, tool, deleted: selected.map(|(gi, ii)| (gi, Some(ii))) }),
         PresetEvent::Delete(PresetKey::Group(group)) => {
             let deleted = groups.iter().position(|g| &g.name == group).map(|gi| (gi, None));
-            Some(ChosenShapes { selected: selected.filter(|(gi, _)| Some(*gi) != deleted.map(|(d, _)| d)), tool, deleted })
+            Some(ChosenShapes { selected, tool, deleted })
         }
         _ => None,
     }
@@ -1141,7 +1141,8 @@ fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEve
 /// After a Shapes panel rename or delete, the selection and the Custom Shape tool's shape, at `chosen` before it
 /// ([`shapes_before_edit`]), get their shapes' keys now: a name that became shared is keyed by group and position, one
 /// no longer shared by the name alone, and a shape a delete moved up by its new position, so each stays on its shape
-/// and the panel still shows it (#14291). A tool whose shape (or its group) was deleted goes back to its default shape.
+/// and the panel still shows it (#14291). A selection whose group was deleted is cleared, and a tool whose shape (or its
+/// group) was deleted goes back to its default shape.
 fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) {
     let keys = shape_keys(&photocraft_engine::presets::shapes::all_groups(&app.session));
     let moved = |(gi, ii): (usize, usize)| match chosen.deleted {
@@ -1153,8 +1154,16 @@ fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) {
     };
     let key = |(gi, ii): (usize, usize)| keys.get(gi)?.get(ii).cloned();
     let ui = &mut app.ui.presets_ui;
-    if let Some(new) = chosen.selected.and_then(moved).and_then(key) {
-        ui.selected.insert(SHAPES.id.into(), new);
+    match chosen.selected.map(moved) {
+        Some(None) => {
+            ui.selected.remove(SHAPES.id);
+        }
+        Some(Some(at)) => {
+            if let Some(new) = key(at) {
+                ui.selected.insert(SHAPES.id.into(), new);
+            }
+        }
+        None => {}
     }
     match chosen.tool.map(moved) {
         Some(None) => ui.custom_shape.clear(),
