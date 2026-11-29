@@ -382,7 +382,40 @@ fn apply_auto_erase(brush: &mut BrushSettings, surf: &Surface, start: Option<&St
 /// The Pencil's brush: the session brush made aliased (every pixel fully painted or untouched,
 /// dabs on the pixel grid), hard and at full flow, with the options-bar mode.
 fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
-    pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)
+    let mut brush = pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)?;
+    // A mask, an alpha channel or a single colour channel takes the colour as before.
+    let layer_pixels = !is_mask_target(p) && !crate::channel_cmds::is_channel_target(p) && crate::color_channels::target(s, p)?.is_none();
+    if layer_pixels {
+        brush.color = pencil_gray_in_doc(s, brush.color);
+    }
+    Ok(brush)
+}
+
+/// The Pencil's colour (straight RGB in the RGB working space) as a Grayscale document takes it
+/// (#17559): converted through `craft-cms` (relative colorimetric, black point compensation) into
+/// the document's gray, not the Rec. 601 luma sum. In 8 and 16 bit that is the document's own
+/// gray profile (RGB 30,120,200 becomes 63.5 % ink, as the reference paints it); in 32 bit the
+/// linear version of it, as the 32-bit document stores linear light (82.7 % ink). It is returned
+/// as equal R, G and B, so the pixel conversion keeps it. Other modes, a failed conversion, and
+/// Grayscale documents outside the default gray working space (not measured) keep the colour.
+fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
+    use crate::color_cmds::ColorExt;
+    use photocraft_color::{ColorMode, SampleType};
+    let Some(st) = s.active().filter(|st| st.doc.mode == ColorMode::Grayscale) else { return c };
+    let default_gray = craft_cms::Builtin::DotGain20Compat;
+    let doc_profile = crate::color_cmds::document_profile(&st.doc);
+    if s.color().settings.working_gray != default_gray.id() || doc_profile.content_hash() != default_gray.profile().content_hash() {
+        return c;
+    }
+    let dst = if st.doc.depth == SampleType::F32 { std::sync::Arc::new(craft_cms::builtin::linear_gray().clone()) } else { doc_profile };
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let Ok(t) = craft_cms::cached(&crate::color_cmds::working_profile(ColorMode::Rgb), &dst, opts) else { return c };
+    let mut out = [0.0f32; 16];
+    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
+        return c;
+    }
+    let g = out[0].clamp(0.0, 1.0);
+    [g, g, g, c[3]]
 }
 
 /// `brush` with the Pencil's hard, aliased tip, or the Eraser's Block (`"block": true`).
