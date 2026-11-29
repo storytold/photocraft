@@ -199,6 +199,8 @@ pub struct EditorSetup {
     /// The last clipping report from the Levels editor. This is shared across the per-pass setup clones so a
     /// release report clears the overlay while an automation-set value remains until the editor reports a change.
     pub reported_clipping: Arc<std::sync::Mutex<Option<LevelsClip>>>,
+    /// The document is 32 bits per channel: Brightness/Contrast shows Clip to SDR.
+    pub thirty_two_bit: bool,
 }
 
 impl Default for EditorSetup {
@@ -212,6 +214,7 @@ impl Default for EditorSetup {
             tone: None,
             stale: false,
             reported_clipping: Arc::new(std::sync::Mutex::new(None)),
+            thirty_two_bit: false,
         }
     }
 }
@@ -231,7 +234,8 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
     match (kind, value) {
         ("brightnessContrast", AdjustValue::BrightnessContrast { value }) => {
             let legacy = value.legacy;
-            let out = BrightnessContrastEditor::new("Brightness/Contrast", Bind::bound(&mut *value)).context(context).show(ui);
+            let out =
+                BrightnessContrastEditor::new("Brightness/Contrast", Bind::bound(&mut *value)).context(context).clip_to_sdr(setup.thirty_two_bit).show(ui);
             let reset = context.is_dialog();
             *value = reset_legacy_toggle(*value, legacy, reset);
             lifted(out.events.map(|value| reset_legacy_toggle(value, legacy, reset)), |value| AdjustValue::BrightnessContrast { value })
@@ -529,3 +533,6 @@ mod tests {
 
 #[cfg(test)]
 mod ui_tests;
+
+#[cfg(test)]
+mod brightness_contrast_clip_sdr_tests;

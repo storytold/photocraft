@@ -583,6 +583,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         tone: None,
         stale: false,
         reported_clipping: Arc::new(Mutex::new(None)),
+        thirty_two_bit: app.session.active().is_some_and(|s| s.doc.depth.bits() == 32),
     }
 }
 
