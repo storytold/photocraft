@@ -10,10 +10,12 @@ fn shows_grid(app: &PhotocraftApp) -> bool {
     let (Some(t), Some(pv)) = (app.ui.transform.as_ref(), app.transform_preview.as_ref()) else { panic!("Warp is open") };
     let w = t.session.warp().expect("the Warp phase");
     let mut out = Shown::default();
-    let _ = egui::Context::default().run_ui(Default::default(), |ui| {
+    let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
         let rect = ui.max_rect();
         show_warp(t, pv, w, ui, rect, &mut out);
     });
+    // The pass's font atlas upload is not for a renderer here.
+    output.textures_delta.clear();
     out.mesh.is_some()
 }
 
