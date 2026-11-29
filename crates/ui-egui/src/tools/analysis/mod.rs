@@ -37,6 +37,10 @@ mod count_readout_tests;
 mod note_show_on_new_tests;
 
 #[cfg(test)]
+#[path = "../notes_panel_layout_tests.rs"]
+mod notes_panel_layout_tests;
+
+#[cfg(test)]
 #[path = "../count_options_bar_tests.rs"]
 mod count_options_bar_tests;
 

@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use super::PhotocraftApp;
 use crate::app::framework::{SourceStates, StatesOf, derived_states, no_states};
+use crate::tools::analysis::NOTES;
 
 /// One registered panel.
 pub(crate) struct PanelEntry {
@@ -164,6 +165,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::comps_ui::run_fired,
         ..panel("layerComps", || tl!("Layer Comps").to_string(), "copy", LEAST, super::comps_ui::panel)
     },
+    panel(NOTES, || tl!("Notes").to_string(), "square_plus", LEAST, |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
     PanelEntry {
         heights: Some(LAYERS_HEIGHTS),
         rows: super::layers_panel_ui::panel_rows,
@@ -223,7 +225,6 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     floating("modifierKeys", || tl!("Modifier Keys").to_string(), "keyboard", [240.0, 140.0], |app, ui| scrolled(app, ui, crate::modifier_keys::panel)),
     floating("gradientEditor", || tl!("Gradient Editor").to_string(), "blend", [520.0, 440.0], |app, ui| scrolled(app, ui, crate::gradient_ui::editor::show)),
     floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body),
-    floating("notes", || tl!("Notes").to_string(), "square_plus", [260.0, 300.0], |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
 ];
 
 /// The Color panel menu's states, from the panel's own state.
@@ -314,16 +315,13 @@ pub(crate) const LEGACY_GROUPS: &[(&str, &[&str])] = &[
 /// The height of the Timeline's frame below the canvas.
 const TIMELINE_HEIGHT: f32 = 220.0;
 
-/// The window width the floating panels' default places are laid out for: the Measurement Log and Notes keep their
-/// distance from the window's end edge in a window this wide.
+/// The window width the Measurement Log's default floating position is laid out for.
 const REFERENCE_WIDTH: f32 = 1440.0;
 
-/// Where a panel that floats by default opens: the Measurement Log and Notes at their places near the end edge,
-/// the others at (400, 140).
+/// Where a panel that floats by default opens: the Measurement Log near the end edge, the others at (400, 140).
 fn float_rect(id: &str, size: [f32; 2]) -> Rect {
     let min = match id {
         "measurementLog" => pos2(REFERENCE_WIDTH - 300.0 - size[0], 470.0),
-        "notes" => pos2(REFERENCE_WIDTH - 40.0 - size[0], 300.0),
         _ => pos2(400.0, 140.0),
     };
     Rect::from_min_size(min, vec2(size[0], size[1]))
@@ -335,10 +333,11 @@ const EXPANDED_GROUPS: [&str; 4] = ["color", "properties", "character", "layers"
 /// The width of the Start dock's split: the toolbar's dock takes its column's own width.
 const TOOLBAR_DOCK_WIDTH: f32 = 60.0;
 
-/// The old group `key` as a dock group of its panels in the one tab order.
-fn legacy_group(key: &str) -> Group<String> {
+/// A built-in workspace group. Notes shares the Layer Comps group without joining the legacy visibility settings.
+fn workspace_group(key: &str) -> Group<String> {
     let panels: &[&str] = LEGACY_GROUPS.iter().find(|(group, _)| *group == key).map_or(&[], |(_, panels)| *panels);
-    Group::new(panels.iter().map(|panel| (*panel).to_owned()).collect(), 0)
+    let notes = (key == "history").then_some(NOTES);
+    Group::new(panels.iter().copied().chain(notes).map(str::to_owned).collect(), 0)
 }
 
 /// Every panel laid out: the toolbar's column in a dock at the start edge, the canvas with the Timeline below it, an
@@ -347,9 +346,9 @@ fn legacy_group(key: &str) -> Group<String> {
 /// so every closed panel keeps the place it comes back to.
 fn full_layout() -> Layout<String> {
     let toolbar = Column::new(vec![Group::new(vec![TOOLBAR.to_owned()], 0)]).with_steps(1);
-    let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| legacy_group(key)).collect());
+    let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| workspace_group(key)).collect());
     let icons =
-        Column::new(LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(legacy_group).collect()).with_iconic(true);
+        Column::new(LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group).collect()).with_iconic(true);
     let canvas =
         Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(vec!["timeline".to_owned()], 0));
     let beside = Node::split(Axis::X, SplitSize::Ratio(0.8), canvas, Node::dock(DockEdge::End, vec![expanded, icons]));
