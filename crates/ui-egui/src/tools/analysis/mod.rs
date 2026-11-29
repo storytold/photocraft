@@ -8,6 +8,8 @@
 //! [`note_alerts`].
 
 use craft::behavior::Selection;
+use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use photocraft_engine::analysis_cmds;
 use photocraft_engine::color_cmds::ColorExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -172,8 +174,12 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
                 _ => "auto",
             };
             let r = app.run(id, json!({"source": source}));
-            if r.is_ok() {
-                let _ = crate::panel_docking::show_panel(app, MEASUREMENT_LOG, Some(true));
+            match &r {
+                Ok(_) => {
+                    let _ = crate::panel_docking::show_panel(app, MEASUREMENT_LOG, Some(true));
+                }
+                Err(e) if e.starts_with(analysis_cmds::NO_DATA_POINTS) => no_data_points_alert(app, e),
+                Err(_) => {}
             }
             r
         }
@@ -197,6 +203,43 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         "measurementLog.export" => export_log(app, None),
         _ => return None,
     })
+}
+
+/// The tag of the alert Record Measurements shows when no data point is enabled for the source (#17407).
+pub(crate) struct NoDataPoints;
+
+/// The reference's warning when Record Measurements has no data point to record for the source named in `error`:
+/// OK, or Set Data Points… to open Select Data Points with the current set. Nothing was recorded.
+fn no_data_points_alert(app: &mut PhotocraftApp, error: &str) {
+    let source = error.strip_prefix(analysis_cmds::NO_DATA_POINTS).and_then(|rest| rest.split_once('.')).map_or("", |(name, _)| name);
+    let name = match source {
+        "Ruler Tool" => tl!("Ruler Tool"),
+        "Count Tool" => tl!("Count Tool"),
+        _ => tl!("Selection"),
+    };
+    let message = crate::i18n::fmt(tl!("There are no measurement data points currently enabled for the {source}."), &[("source", name)]);
+    let prompt = StandardPrompt::custom(message)
+        .title(tl!("PhotoCraft"))
+        .paragraph(tl!("Data points must be set before measurements can be recorded."))
+        .icon(craft::behavior::IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK"))
+        .button(PromptChoice::Alternate, tl!("Set Data Points…"))
+        .escape(PromptChoice::Proceed)
+        .tag(NoDataPoints);
+    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+}
+
+/// The `PROMPTS` entry of that alert: Set Data Points… opens Select Data Points, whose OK only stores the set.
+pub(crate) fn no_data_points_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    if answer.take_tag::<NoDataPoints>().is_none() {
+        return false;
+    }
+    if answer.choice == PromptChoice::Alternate
+        && let Err(error) = dialogs::open(app, dialogs::Kind::DataPoints)
+    {
+        crate::dialogs::alerts::report_error(app, error);
+    }
+    true
 }
 
 /// Export the Measurement Log (or the given rows) as CSV through the save picker.
@@ -251,3 +294,7 @@ pub(super) fn status_on_err(app: &mut PhotocraftApp, r: Result<Value, String>) {
         app.ui.status_error = false;
     }
 }
+
+#[cfg(test)]
+#[path = "record_no_data_points_alert_tests.rs"]
+mod record_no_data_points_alert_tests;

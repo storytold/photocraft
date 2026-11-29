@@ -122,6 +122,7 @@ struct UiRuleFacts<'a> {
     /// a brush resize.
     modal: (usize, bool, Option<&'static str>, bool, bool),
     selected_guide: bool,
+    zoom_out_at_minimum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
     /// The locked workspace greys the panel commands that move, float or close panels.
@@ -248,6 +249,7 @@ impl<'a> RuleFacts<'a> {
                     app.brush_resize.active(),
                 ),
                 selected_guide: crate::guide_select::selected(app).is_some(),
+                zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len()),
