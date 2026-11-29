@@ -512,8 +512,7 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         // Channels › New Channel… without params: its dialog (with params: the engine). The
         // panel's New button makes one at once, as Photoshop's does.
         crate::channel_options_ui::NEW_CHANNEL if params.as_object().is_none_or(|o| o.is_empty()) => {
-            let dialog = crate::channel_options_ui::open_new_channel(app).ok_or("no document is open")?;
-            Ok(dialog_reply(dialog))
+            crate::channel_options_ui::open_new_channel(app).map(dialog_reply)
         }
         // Channels › Merge Channels… without params: its dialog, which picks the mode and the
         // documents (with params: the engine).

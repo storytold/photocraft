@@ -90,7 +90,7 @@ pub(crate) fn toolbar(app: &PhotocraftApp) -> u64 {
 /// its menu titles are in, whether the menus are in the bar (not in the macOS menu bar) and whether the bar takes the
 /// menu keys (F10, Alt, Alt+letter), which a dialog or the shortcut recorder holds back: a dialog closed with Escape
 /// runs no command, and the bar registers for the keys again only when it runs. An open menu is an overlay, so the
-/// view runs while one is shown.
+/// view runs while one is shown. View › Zoom Out changes state at the document's minimum.
 pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
     let (gate, _) = crate::menus::menu_gate(app);
     let keys = (gate.modal, gate.recording_shortcut);
@@ -98,7 +98,10 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
     let wingman = (crate::wingman::available(app), app.wingman_open);
     #[cfg(target_arch = "wasm32")]
     let wingman = ();
-    version(app, (super::title_bar::title_text(app), crate::i18n::current().code(), app.services.native_menu.is_none(), keys, wingman))
+    version(
+        app,
+        (super::title_bar::title_text(app), crate::i18n::current().code(), app.services.native_menu.is_none(), keys, crate::menus::zoom_out_at_minimum(app), wingman),
+    )
 }
 
 /// The version of panel `id`'s body. The Navigator shows the active view and the adjustment preview its picture
