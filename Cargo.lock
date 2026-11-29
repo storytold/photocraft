@@ -7009,6 +7009,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "photocraft-share-win"
+version = "0.23.1"
+dependencies = [
+ "windows",
+ "windows-collections",
+]
+
+[[package]]
 name = "photocraft-tablet"
 version = "0.23.1"
 dependencies = [
@@ -7082,6 +7090,7 @@ dependencies = [
  "photocraft-plugins",
  "photocraft-raster",
  "photocraft-raw",
+ "photocraft-share-win",
  "photocraft-testkit",
  "photocraft-text",
  "photocraft-vector",

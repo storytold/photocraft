@@ -95,7 +95,6 @@ pub(crate) fn edit_key(app: &PhotocraftApp) -> (Option<End>, bool) {
 }
 
 /// The options bar of the active tool. It is the same arrangement in every theme.
-///
 /// Each pass applies the commit or cancel its own bar took; a second pass of a frame applies none of the first pass's.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let tool = app.ui.tool;
@@ -104,11 +103,36 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(ending) = &ending {
         bar = bar.commit_cancel(ending.commit.clone(), ending.cancel.clone());
     }
+    // Share sits in the bar's end group: at the right end, outside the scroll. The group never touches
+    // `app`; it only records the click, which is handled after the bar is shown.
+    let share_enabled = app.session.active().is_some();
+    let mut share_clicked = false;
+    bar = bar.trailing(|ui, _| share_button(ui, share_enabled, &mut share_clicked));
     // A value control of the bar takes the wheel without a click, as the Mode dropdown and the fields did.
     let shown = bar.show(ui, |ui, _| with_env(ui, |set| set.wheel = Some(WheelScope::Free), |ui| body(app, ui)));
+    if share_clicked
+        && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.export.shareJpg", json!({}))
+    {
+        app.ui.status = e;
+    }
     if let Some(ending) = ending {
         answer(app, ui, tool, ending.end, &shown.output);
     }
+}
+
+/// The Share button for the bar's end group: it only records the click.
+fn share_button(ui: &mut egui::Ui, enabled: bool, clicked: &mut bool) {
+    ui.add_enabled_ui(enabled, |ui| {
+        let label = "Share";
+        let share = ToggleButton::new(tl!(label), Bind::given(false))
+            .icon(IconId::new("share"))
+            .icon_only()
+            .tooltip(tl!(label).to_owned())
+            .show(ui);
+        if share.value().is_some() {
+            *clicked = true;
+        }
+    });
 }
 
 /// Runs the ending the bar's commit or cancel button asked for.

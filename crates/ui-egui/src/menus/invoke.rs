@@ -614,6 +614,7 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
     let result = match id {
         "file.export.exportAs" => Some(Ok(json!({"dialog": crate::export_dialog::open(app)?.value()}))),
         "file.export.quickExportAsPng" => Some(crate::export_dialog::quick_export_png(app)),
+        "file.export.shareJpg" => Some(crate::export_dialog::share(app)),
         "file.export.renderVideo" if params.get("dir").is_none() => {
             #[cfg(target_arch = "wasm32")]
             {

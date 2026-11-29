@@ -1311,6 +1311,26 @@ fn quick_export(app: &mut PhotocraftApp, p: Value) -> Result<Value, String> {
     Ok(r)
 }
 
+/// File › Export › Share…: Quick Export's JPEG at quality 90 into a temp folder.
+pub fn share(app: &mut PhotocraftApp) -> Result<Value, String> {
+    if cfg!(target_arch = "wasm32") {
+        return Err("Share only works in the desktop app".into());
+    }
+    let name = app.session.active().ok_or("no document")?.doc.name.to_string();
+    let stem = name.rsplit_once('.').map_or(name.as_str(), |(a, _)| a);
+    let stem: String = stem.chars().map(|c| if ['\\', '/', ':', '*', '?', '"', '<', '>', '|'].contains(&c) || c.is_control() { '_' } else { c }).collect();
+    let stem = if stem.trim().is_empty() { "photocraft".to_string() } else { stem };
+    let dir = std::env::temp_dir().join("photocraft-share");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{stem}.jpg")).to_string_lossy().into_owned();
+    let r = app.run("file.export.share", json!({"path": path}))?;
+    #[cfg(windows)]
+    photocraft_share_win::share_file(&path)?;
+    let template = "Exported {path}";
+    app.ui.status = crate::i18n::fmt(tl!(template), &[("path", r["path"].as_str().unwrap_or_default())]);
+    Ok(r)
+}
+
 #[cfg(test)]
 mod preserve_details_tests;
 #[cfg(test)]

@@ -68,6 +68,7 @@ sys-locale = "=0.3.2"
 # uses, pinned to the same version.
 [target.'cfg(target_os = "windows")'.dependencies]
 winsafe = { version = "=0.0.29", default-features = false, features = ["kernel", "dxgi", "advapi"] }
+photocraft-share-win = { path = "../share-win" }
 
 [dev-dependencies]
 photocraft-io = { workspace = true, features = ["testgen"] }
