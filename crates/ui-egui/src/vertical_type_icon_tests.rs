@@ -89,7 +89,15 @@ fn parse(d: &str, out: &mut Vec<Subpath>) {
             _ => 0,
         };
         if group == 0 {
+            // `Z` draws the segment back to the subpath's start and leaves the pen there, so a closed
+            // outline is not just its vertices and a relative command after it starts from the start.
             (cubic, quad) = (None, None);
+            if let Some(&start) = path.vertices.first() {
+                if path.vertices.last() != Some(&start) {
+                    path.vertices.push(start);
+                }
+                (x, y) = start;
+            }
             if path.vertices.len() > 1 {
                 out.push(std::mem::take(&mut path));
             }
@@ -147,7 +155,9 @@ fn parse(d: &str, out: &mut Vec<Subpath>) {
                             let control = quad.map(|(cx, cy)| (2.0 * x - cx, 2.0 * y - cy));
                             path.bends.extend(control);
                             (cubic, quad) = (None, control);
-                            path.curved = control.is_some();
+                            // A `T` after a cubic leaves no quadratic control to reflect, so its own
+                            // segment is straight; earlier curvature still stands.
+                            path.curved |= control.is_some();
                         }
                         'A' => {
                             // A curve stays inside the hull of its control points; an arc inside its
@@ -210,7 +220,8 @@ fn commands(d: &str) -> Vec<(char, String)> {
     out
 }
 
-/// The numbers in a command's argument text (`1-1` is two numbers, as SVG writes them).
+/// The numbers in a command's argument text, as SVG writes them: `1-1` is two numbers, a second dot
+/// starts the next one (`1.2.3` is 1.2 and .3) and `1e2` is an exponent, not 1 and 2.
 fn numbers(args: &str) -> Vec<f32> {
     let bytes = args.as_bytes();
     let mut out = Vec::new();
@@ -224,8 +235,29 @@ fn numbers(args: &str) -> Vec<f32> {
         if bytes[i] == b'+' || bytes[i] == b'-' {
             i += 1;
         }
-        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
-            i += 1;
+        let mut dot = false;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'0'..=b'9' => i += 1,
+                b'.' if !dot => {
+                    dot = true;
+                    i += 1;
+                }
+                _ => break,
+            }
+        }
+        // An exponent belongs to this number only with digits after it.
+        if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+            let mut after = i + 1;
+            if after < bytes.len() && (bytes[after] == b'+' || bytes[after] == b'-') {
+                after += 1;
+            }
+            if after < bytes.len() && bytes[after].is_ascii_digit() {
+                while after < bytes.len() && bytes[after].is_ascii_digit() {
+                    after += 1;
+                }
+                i = after;
+            }
         }
         if let Ok(value) = args[start..i].parse() {
             out.push(value);
@@ -234,6 +266,25 @@ fn numbers(args: &str) -> Vec<f32> {
         }
     }
     out
+}
+
+/// The helper reads the number forms SVG allows, so a glyph written with them is measured as the
+/// rasteriser draws it.
+#[test]
+fn the_path_helper_reads_packed_and_exponent_numbers() {
+    assert_eq!(numbers("1.2.3"), vec![1.2, 0.3], "a second dot starts the next number");
+    assert_eq!(numbers("1e2-5"), vec![100.0, -5.0], "an exponent is part of its number");
+    assert_eq!(numbers("12 6V5a1 1 0 0 1 1-1"), vec![12.0, 6.0, 5.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, -1.0], "a sign starts the next number");
+}
+
+/// `Z` closes back onto the subpath's start, both as a segment and as the pen's place.
+#[test]
+fn the_path_helper_closes_a_subpath_on_z() {
+    let mut out = Vec::new();
+    parse("M2 2h4v4Zm5 5l1 0", &mut out);
+    assert_eq!(out.len(), 2, "the close ends the subpath");
+    assert_eq!(out[0].vertices, vec![(2.0, 2.0), (6.0, 2.0), (6.0, 6.0), (2.0, 2.0)], "the close adds the segment back to the start");
+    assert_eq!(out[1].vertices, vec![(7.0, 7.0), (8.0, 7.0)], "a relative move after Z starts from the subpath's start");
 }
 
 /// The drawing's bounds on the grid: left, top, right and bottom.
@@ -256,10 +307,12 @@ fn the_vertical_glyph_draws_the_type_and_a_downward_arrow() {
     let bar = paths.iter().find(|p| p.ink().all(|&(_, y)| y < 7.0) && p.ink().any(|&(x, _)| x > 20.0)).expect("the glyph draws the T's crossbar");
     let stem = paths
         .iter()
-        .find(|p| p.vertices.len() == 2 && p.vertices[0].0 == p.vertices[1].0 && (p.vertices[1].1 - p.vertices[0].1).abs() > 10.0)
-        .expect("the glyph draws the T's stem");
-    let foot =
-        paths.iter().find(|p| p.vertices.len() == 2 && p.vertices[0].1 == p.vertices[1].1 && p.vertices[0].1 > 19.0).expect("the glyph draws the T's foot");
+        .find(|p| !p.curved && p.vertices.len() == 2 && p.vertices[0].0 == p.vertices[1].0 && (p.vertices[1].1 - p.vertices[0].1).abs() > 10.0)
+        .expect("the glyph draws the T's stem as one straight segment");
+    let foot = paths
+        .iter()
+        .find(|p| !p.curved && p.vertices.len() == 2 && p.vertices[0].1 == p.vertices[1].1 && p.vertices[0].1 > 19.0)
+        .expect("the glyph draws the T's foot as one straight segment");
     assert!(stem.vertices[0].0 > 12.0, "the T is narrowed and moved right to leave room for the arrow");
     assert!(foot.vertices.iter().all(|&(x, _)| x > 12.0), "the foot sits under the stem, clear of the arrow");
 
@@ -273,7 +326,11 @@ fn the_vertical_glyph_draws_the_type_and_a_downward_arrow() {
     let shaft = paths
         .iter()
         .find(|p| {
-            p.vertices.len() == 2 && p.vertices[0].0 == p.vertices[1].0 && (p.vertices[1].0 - apex.0).abs() < 0.01 && (p.vertices[1].1 - apex.1).abs() < 0.01
+            !p.curved
+                && p.vertices.len() == 2
+                && p.vertices[0].0 == p.vertices[1].0
+                && (p.vertices[1].0 - apex.0).abs() < 0.01
+                && (p.vertices[1].1 - apex.1).abs() < 0.01
         })
         .expect("the arrow's shaft ends at its head's tip");
     assert!(shaft.vertices[0].1 < apex.1, "the shaft runs down to the tip, so the arrow points down");
