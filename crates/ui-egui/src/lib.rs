@@ -33,6 +33,7 @@ pub mod dialogs;
 pub mod dock;
 pub(crate) mod edit_session;
 pub mod file_dialog;
+mod file_info_ui;
 pub mod file_open;
 pub mod frame_stages;
 pub mod gpu_memo;
@@ -287,6 +288,7 @@ use tools::shape_gradient_ui;
 use tools::shape_options;
 use tools::shape_paint_ui;
 pub use tools::shape_stroke_ui;
+pub use tools::shape_task_bar;
 pub use tools::slice_ui;
 pub use tools::stroke_constraint;
 pub use tools::stroke_trace;
@@ -467,6 +469,10 @@ pub struct PhotocraftApp {
     pub(crate) properties_hidden: u64,
     /// The Color Picker dialog asking for a screen sample: the dialog and the field that took it.
     pub(crate) dialog_dropper: Option<(craft::ui::dialog::DialogId, String)>,
+    /// The tool that was active before the foreground or background Color Picker's dropper made the Eyedropper the
+    /// active tool, which comes back when the dropper is released, or that the tool stands (#16746). `None` until the
+    /// armed picker's switch happened.
+    pub(crate) dialog_dropper_tool: Option<dialogs::canvas_input::DropperTool>,
     /// The child dialog (colour picker or contour editor) the open Layer Style dialog has, with that dialog's id.
     pub(crate) layer_style_child: Option<(craft::ui::dialog::DialogId, dialogs::layer_style::Child)>,
     /// What each open Color Picker edits (`color_picker_ui`).
@@ -1018,6 +1024,9 @@ mod warp_text_dialog_tests;
 mod options_bar_mode_wheel_tests;
 
 #[cfg(test)]
+mod options_bar_percent_arrow_repeat_tests;
+
+#[cfg(test)]
 mod field_wheel_app_tests;
 
 #[cfg(test)]
@@ -1120,3 +1129,6 @@ mod clone_stamp_indexed_bar_tests;
 
 #[cfg(test)]
 mod place_visible_centre_tests;
+
+#[cfg(test)]
+mod file_info_categories_tests;

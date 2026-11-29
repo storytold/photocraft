@@ -223,3 +223,29 @@ fn create_gives_the_new_document_the_picked_pixel_aspect() {
     create_with(&mut h, |o| o.pixel_aspect = "custom:1.25:Cinema".into());
     assert_eq!(h.state().ui.view.pixel_aspect, SQUARE_PIXELS);
 }
+
+/// #14032: Don't Color Manage, picked under Color Profile, stays picked across a colour mode change, and Create makes
+/// an untagged document of that mode with `file.new`'s `profile: "none"`.
+#[test]
+fn dont_color_manage_survives_a_mode_change_and_creates_an_untagged_document() {
+    let mut h = harness(app());
+    let id = open(&mut h);
+    h.get_by_label("Color Profile").click();
+    h.run_steps(3);
+    h.get_by_label("Don't Color Manage").click();
+    h.run_steps(3);
+    let shown = |h: &crate::new_doc_remember_tests::AppHarness| crate::new_doc_remember_tests::options(h.state(), id);
+    assert_eq!(shown(&h).profile.as_deref(), Some(UNMANAGED));
+    h.get_by_label("Color Mode").click();
+    h.run_steps(3);
+    h.get_by_label("CMYK Color").click();
+    h.run_steps(3);
+    let after = shown(&h);
+    assert_eq!((after.color_mode, after.profile.as_deref()), (DialogMode::Cmyk, Some(UNMANAGED)), "the mode changed and the entry stayed");
+    assert!(press_create(&mut h, id), "Create is enabled");
+    let doc = &h.state().session.active().expect("a document was created").doc;
+    assert_eq!(doc.mode, ColorMode::Cmyk);
+    assert!(doc.icc_profile.is_none(), "Don't Color Manage embeds no profile");
+    let recent = &h.state().session.presets().recent_documents;
+    assert_eq!(recent[0].profile.as_deref(), Some(UNMANAGED), "Create sent `profile: \"none\"`");
+}
