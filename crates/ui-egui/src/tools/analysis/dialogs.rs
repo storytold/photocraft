@@ -7,7 +7,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::display::{Elide, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
-use craft::ui::runtime::env::{Label, UnitKind};
+use craft::ui::runtime::env::{Env, Label, UnitKind};
 use photocraft_doc::Document;
 use photocraft_engine::analysis_cmds;
 use serde_json::{Value, json};
@@ -171,8 +171,9 @@ fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
                 custom(Param::new("units", tl!("Logical Units:"), ParamKind::text("pixels"))),
             ];
             ParamDialog::command(key, tl!("Measurement Scale"), rows).below(|ui, f| {
-                // One line: units too long for it are cut with "…", so the dialog keeps its width (#17414).
-                let text = scale_readout(f, crate::i18n::decimal_separator().unwrap_or('.'));
+                // One line: units too long for it are cut with "…", so the dialog keeps its width (#17414). The decimal
+                // mark is the one the fields above write: the system's (any mark, not only `.` or `,`) or the host's.
+                let text = scale_readout(f, Env::of(ui).format().separators().0);
                 // The readout asks for the width of its text up to READOUT_CHARS characters, so a short one shows whole
                 // and long units are cut with "…" instead of widening the dialog.
                 let sample: String = text.chars().take(READOUT_CHARS).collect();
