@@ -123,7 +123,7 @@ fn ok_runs_the_command_with_the_same_params() {
     );
     let sources = source_folder();
     let results = tempfile::tempdir().unwrap();
-    set(&mut h, id, "input", json!({"files": [sources.path().join("a.png")], "useFolder": false}));
+    set(&mut h, id, "input", json!([sources.path().join("a.png")]));
     set(&mut h, id, "output", json!(results.path().to_string_lossy()));
     crate::dialogs::testing::confirm(h.state_mut(), id).expect("OK is accepted");
     h.run_steps(4);

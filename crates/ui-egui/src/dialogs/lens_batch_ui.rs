@@ -3,10 +3,7 @@
 //! top to bottom, with the reference captions and the Edge entries in the reference order.
 //!
 //! The rows are the command's params, so OK, `ui.dialog.set` and `ui.dialog.confirm` work as for every form. Source
-//! Files (#13979) is the framework's files row: Use (Files or Folder), the list, Browse…, Remove and Add Open Files;
-//! [`command_params`] turns it into the command's `input`, the listed paths in list order or the folder.
-
-use std::path::{Path, PathBuf};
+//! Files (#13979) is the row of [`lens_batch_sources`](super::lens_batch_sources): its list is the command's `input`.
 
 use craft::host::{PickRequest, Picked};
 use craft::ui::buttons::Button;
@@ -15,11 +12,13 @@ use craft::ui::dialog::DialogId;
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{FieldValue, HostedParamDialog, Param, ParamKind};
-use serde_json::{Map, Value, json};
-
-use crate::PhotocraftApp;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::requests::PathKind;
+use serde_json::{Map, Value, json};
+
+use super::lens_batch_sources;
+
+use crate::PhotocraftApp;
 
 pub(crate) const COMMAND: &str = photocraft_engine::lens_cmds::LENS_BATCH;
 
@@ -42,7 +41,7 @@ fn folder(key: &str, label: &'static str, default: String) -> Param {
 pub(crate) fn rows(app: &PhotocraftApp, dir: String) -> Vec<Param> {
     vec![
         Param::section(tl!("Source Files")),
-        Param::files("input", tl!("Source Files")).folder_mode(true).open_files(saved_documents(app)),
+        lens_batch_sources::row(!app.session.documents().is_empty()),
         Param::section(tl!("Destination Folder")),
         Param::new("format", tl!("File Type"), ParamKind::choice(opts(&FORMATS), Some("psd".into()))),
         folder("output", tl!("Output"), format!("{dir}/corrected")),
@@ -58,25 +57,13 @@ pub(crate) fn rows(app: &PhotocraftApp, dir: String) -> Vec<Param> {
     ]
 }
 
-/// The open documents Add Open Files lists: those saved to a file and unchanged since, in tab order. A modified or
-/// never-saved one has nothing on disk to correct.
-fn saved_documents(app: &PhotocraftApp) -> Vec<PathBuf> {
-    app.session.documents().iter().filter(|d| !d.is_dirty()).filter_map(|d| d.path.clone()).map(PathBuf::from).collect()
-}
-
-/// The images of `folder` the batch reads, for Source Files in Folder mode.
-pub(crate) fn listing(_app: &PhotocraftApp, folder: &Path) -> Vec<PathBuf> {
-    photocraft_engine::file_cmds::list_images(&folder.to_string_lossy()).unwrap_or_default().into_iter().map(PathBuf::from).collect()
-}
-
-/// Source Files as the command's `input`: the folder in Folder mode, else the listed paths in list order.
+/// Source Files as the command's `input`: the listed paths in list order, in both modes. What Use and the selection
+/// keep is not sent.
 pub(crate) fn command_params(map: &mut Map<String, Value>) {
-    let use_folder = map.remove("input.useFolder").and_then(|v| v.as_bool()).unwrap_or(false);
-    let folder = map.remove("input.folder");
-    if use_folder && let Some(folder) = folder.filter(|f| f.as_str().is_some_and(|f| !f.is_empty())) {
-        map.insert("input".into(), folder);
-    } else if !map.get("input").is_some_and(Value::is_array) {
-        map.insert("input".into(), json!([]));
+    map.remove(lens_batch_sources::USE);
+    map.remove(lens_batch_sources::SELECTED);
+    if !map.get(lens_batch_sources::INPUT).is_some_and(Value::is_array) {
+        map.insert(lens_batch_sources::INPUT.into(), json!([]));
     }
 }
 
