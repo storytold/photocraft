@@ -224,6 +224,10 @@ impl PhotocraftApp {
                 if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
                     crate::dialogs::alerts::alert(self, e.clone());
                 }
+                let quick_mask_refusal = photocraft_engine::channel_cmds::BITMAP_QUICK_MASK_REFUSAL;
+                if id == crate::panels::QUICK_MASK && e == quick_mask_refusal {
+                    crate::dialogs::alerts::alert(self, tl!(quick_mask_refusal));
+                }
                 self.ui.status = translated_refusal(e).map_or_else(|| e.clone(), |reason| tl!(reason).into());
                 self.ui.status_error = true;
                 // The reference application refuses a locked type layer (#14499) and a missing
