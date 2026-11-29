@@ -95,7 +95,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
     let (gate, _) = crate::menus::menu_gate(app);
     let keys = (gate.modal, gate.recording_shortcut);
     #[cfg(not(target_arch = "wasm32"))]
-    let wingman = (app.session.prefs().interface.show_wingman_pane, app.wingman_open);
+    let wingman = (crate::wingman::available(app), app.wingman_open);
     #[cfg(target_arch = "wasm32")]
     let wingman = ();
     version(app, (super::title_bar::title_text(app), crate::i18n::current().code(), app.services.native_menu.is_none(), keys, wingman))

@@ -6,6 +6,15 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 #[cfg(test)]
 mod tests;
 
+pub(super) fn available(app: &PhotocraftApp) -> bool {
+    app.session.prefs().interface.show_wingman_pane
+        && app.session.active().is_some()
+        && (app.ui.chrome.home != Some(app.session.documents().len()) || !app.jobs.opens.is_empty())
+        && !app.ui.view.screen_mode.body_only()
+        && !app.smart_svg.modal_open()
+        && crate::distort_ui::modal_workspace(app).is_none()
+}
+
 pub(super) fn launcher(ui: &mut egui::Ui, enabled: bool, open: bool) -> bool {
     if !enabled {
         return false;
@@ -22,10 +31,14 @@ pub(super) fn toggle(app: &mut PhotocraftApp) {
     }
 }
 
-pub(super) fn pane(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    if !app.session.prefs().interface.show_wingman_pane && app.wingman_open {
+pub(super) fn close_if_unavailable(app: &mut PhotocraftApp, panels_hidden: bool) {
+    if app.wingman_open && (panels_hidden || !available(app)) {
         toggle(app);
     }
+}
+
+pub(super) fn pane(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bool) {
+    close_if_unavailable(app, panels_hidden);
     if !app.wingman_open {
         return;
     }

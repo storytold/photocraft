@@ -13,7 +13,7 @@ use super::{PhotocraftApp, brand};
 pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let title = title_text(app);
     #[cfg(not(target_arch = "wasm32"))]
-    let (enabled, open, mut toggle) = (app.session.prefs().interface.show_wingman_pane, app.wingman_open, false);
+    let (enabled, open, mut toggle) = (crate::wingman::available(app), app.wingman_open, false);
     let out = TitleBar::new().show_titled(
         ui,
         Title::new(title),
