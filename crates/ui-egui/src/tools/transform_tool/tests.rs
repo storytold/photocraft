@@ -472,6 +472,26 @@ fn save_for_web_is_off_under_a_pending_transform() {
     assert!(crate::menus::is_enabled(&app, SAVE_FOR_WEB), "back after the box closes");
 }
 
+/// Share exports the committed document, so, like Save for Web (#6737), it is refused while a box
+/// is pending: the picture would leave out the move. Neither the menu id nor the engine command writes.
+/// `menus::is_enabled` also needs an export service, which this test app has none of, so the
+/// refusal is checked where it happens: `intercept`.
+#[test]
+fn share_is_refused_under_a_pending_transform() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
+    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg").is_none(), "not refused with no box");
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert!(matches!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg"), Some(Err(_))), "refused under the box");
+    assert!(crate::menus::invoke(&mut app, &ctx, "file.export.shareJpg", json!({})).is_err(), "Share doesn't run");
+    let path = std::env::temp_dir().join(format!("pc-share-{}.jpg", std::process::id())).to_string_lossy().into_owned();
+    let r = app.run("file.export.share", json!({"path": path}));
+    assert!(r.is_err() && !std::path::Path::new(&path).exists(), "nor does the engine command write");
+    assert!(app.ui.transform.is_some(), "the box stays open");
+    cancel(&mut app);
+    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg").is_none(), "not refused after the box closes");
+}
+
 /// Layer › Copy CSS reads the committed document, so, as Save for Web (#6737), it is off while a
 /// box is pending: the clipboard never gets the bounds from before the move. After Cancel it
 /// copies the old place, after a commit the new one.
