@@ -105,14 +105,20 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         "white" => Source::Color([1.0; 4]),
         "pattern" => {
             let pat = crate::pattern_cmds::resolve_param(s, CMD, p)?;
-            let (scale, angle, _, phase) = crate::pattern_cmds::placement(CMD, p)?;
+            // Fill has no pattern phase: one a script or a recorded step carries is ignored,
+            // malformed or not, and the tiles start at the canvas origin (#17468).
+            let mut no_phase = p.clone();
+            if let Some(o) = no_phase.as_object_mut() {
+                o.remove("phase");
+            }
+            let (scale, angle, _, _) = crate::pattern_cmds::placement(CMD, &no_phase)?;
             // Where a pattern fill layer and a Pattern Overlay paint the pattern through the grey
             // profile (an 8- or 16-bit Grayscale document in the default grey space), so does
             // Edit › Fill (#14975).
             let space = photocraft_compose::pattern::PatternSpace::of_pixels(&st.doc);
             let tile = photocraft_compose::pattern::Tile::new_in(&pat, space).ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
             // Photoshop's Fill uses the canvas origin.
-            let place = photocraft_compose::pattern::Placement::new(Rect::EMPTY, false, phase, scale, angle);
+            let place = photocraft_compose::pattern::Placement::new(Rect::EMPTY, false, (0.0, 0.0), scale, angle);
             out["pattern"] = json!(pat.id);
             Source::Pixels(area, photocraft_compose::pattern::render(&tile, &place, area))
         }
@@ -171,6 +177,9 @@ mod tests;
 
 #[cfg(test)]
 mod mode_by_document_tests;
+
+#[cfg(test)]
+mod pattern_phase_tests;
 
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
