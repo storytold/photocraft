@@ -213,6 +213,38 @@ fn undoing_a_played_action_that_cut_its_own_path_then_the_symmetry_path_restores
     assert_eq!(symmetry(&s), original, "the symmetry in force at the action's start comes back");
 }
 
+/// The same action, but the document already had a `Guide` path before playback: undo brings back
+/// both `Guide` and `Path 1`, and the symmetry to restore is still the one in force at the
+/// action's start, not the temporary one the action put on `Guide`.
+#[test]
+fn undo_of_an_action_that_cut_a_guide_it_found_restores_the_starting_symmetry() {
+    let mut s = session();
+    add_path(&mut s, "Path 1");
+    s.execute("actions.record", json!({"name": "Guide then Cut"})).unwrap();
+    add_path(&mut s, "Guide");
+    s.execute("paint.symmetryFromPath", json!({"name": "Guide"})).unwrap();
+    s.execute("path.delete", json!({"name": "Guide"})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    s.execute("path.delete", json!({"name": "Path 1"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    add_path(&mut s, "Path 1");
+    add_path(&mut s, "Guide");
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    let original = symmetry(&s);
+
+    let played = s.execute("actions.play", json!({"action": "Guide then Cut"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(!has_path(&s, "Path 1") && !has_path(&s, "Guide"));
+    assert!(symmetry(&s).is_null());
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(has_path(&s, "Path 1") && has_path(&s, "Guide"), "undo restores both paths");
+    assert_eq!(symmetry(&s)["source"], "Path 1", "the symmetry in force at the action's start comes back");
+    assert_eq!(symmetry(&s), original);
+}
+
 /// An action that deletes the symmetry path and then undoes that delete leaves the path in place:
 /// redoing the action must not turn the symmetry off on a path that is still there.
 #[test]
