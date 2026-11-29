@@ -411,7 +411,7 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Pl
         // A press the focused component holds (the Layers rows' stacking and visibility keys)
         // is the component's and reaches no app command.
         let held = focus_holds(&h.ctx, chord);
-        press_in_one_frame(&mut h, &sc);
+        press(&mut h, &sc);
         let log = take_log(&h.ctx);
         if typing && !chord.has_command() && !chord.is_function_key() {
             // A focused text field keeps its typing / editing keys: nothing may fire.
@@ -432,7 +432,7 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Pl
     if !typing {
         for t in Tool::ALL.into_iter().filter(|t| t.key() != '\0') {
             h.state_mut().ui.tool = if t.key() == 'H' { Tool::Move } else { Tool::Hand };
-            press_in_one_frame(&mut h, &t.key().to_string());
+            press(&mut h, &t.key().to_string());
             if h.state().ui.tool.key() != t.key() {
                 failures.push(format!("{place:?}: tool key {} left {:?}", t.key(), h.state().ui.tool));
             }

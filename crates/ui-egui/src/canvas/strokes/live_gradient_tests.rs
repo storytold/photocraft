@@ -23,7 +23,8 @@ fn app(overlay: bool) -> Box<PhotocraftApp> {
         flow: 1.0,
         pressure_size: false,
         ..Default::default()
-    };
+    }
+    .into();
     s.tools.brush.smoothing.enabled = false;
     s.tools.foreground = [0.0, 0.0, 0.0, 1.0];
     let id = s.active().unwrap().active_layer.unwrap();

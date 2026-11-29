@@ -35,6 +35,11 @@ impl View {
             .aspect(f64::from(aspect))
     }
 
+    /// Takes `zoom` points per document unit, shown at `ppp` device pixels per point, and leaves the centre and rotation.
+    pub(crate) fn set_zoom(&mut self, zoom: f64, ppp: f32) {
+        self.zoom = (zoom * f64::from(ppp)) as f32;
+    }
+
     /// Takes the zoom, centre and rotation of `view`, shown at `ppp` device pixels per point.
     pub(crate) fn set_from(&mut self, view: &CanvasView, ppp: f32) {
         self.zoom = (view.zoom * f64::from(ppp)) as f32;
@@ -63,6 +68,10 @@ impl CanvasHost {
     /// the dialogs' canvas picks work on: the floating document window that draws it, else the main document area.
     /// A New Window for Document keeps a view of its own, so it is never the document's own canvas.
     pub(crate) fn primary(app: &PhotocraftApp, idx: usize) -> Self {
+        // The full-screen modes show a floating document in the main document area, its window put away (#16846).
+        if super::document_windows::full_screen_shows_active(app) {
+            return Self::main(idx);
+        }
         let window = app
             .ui
             .document_windows
@@ -513,7 +522,7 @@ fn canvas_controls(
     crate::blur_pins::overlay(app, ui, rect);
     let doc = app.session.documents()[host.idx].doc.id;
     if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc) {
-        let mods = craft::ui::runtime::pointer::frame(ui.ctx()).mods;
+        let mods = craft::ui::runtime::pointer::mods(ui.ctx());
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, mods);
     }
     crate::type_tool::canvas_controls(app, ui, rect);
@@ -573,7 +582,6 @@ fn canvas_controls(
         }
         crate::frame_tool::task_bar::show(ui, app, bar_area);
     }
-    crate::crop_ui::each_pass(app);
     crate::vector_ui::shapes::show_preview(app, ui, rect, &space.view);
     crate::tools::brush_feedback::show(ui, app, rect, pointer);
     if shown != space.view {
