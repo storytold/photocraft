@@ -109,7 +109,7 @@ fn desktop() -> (Harness<'static, App>, Rc<RefCell<Host>>) {
         app.run("file.new", json!({"width": 200, "height": 150, "name": "floated.png"})).unwrap();
         app.sync_views();
         let document = app.session.documents()[0].doc.id;
-        assert!(app.ui.document_windows.float(&document, window_rect()).is_some(), "the document floats");
+        assert!(app.ui.document_windows.float(&crate::state::ViewKey::first(document), window_rect()).is_some(), "the document floats");
         app
     });
     h.run_steps(4);

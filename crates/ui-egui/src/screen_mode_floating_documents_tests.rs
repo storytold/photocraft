@@ -141,7 +141,14 @@ fn a_mix_of_docked_and_floating_documents_keeps_its_windows() {
     let mut h = floating_pair();
     let big = index_of(app(&h), "big");
     let big_id = app(&h).session.documents()[big].doc.id;
-    let window = app(&h).ui.document_windows.floating.iter().find(|(g, _)| g.documents.contains(&big_id)).map(|(g, _)| g.id).expect("big floats");
+    let window = app(&h)
+        .ui
+        .document_windows
+        .floating
+        .iter()
+        .find(|(g, _)| g.documents.contains(&crate::state::ViewKey::first(big_id)))
+        .map(|(g, _)| g.id)
+        .expect("big floats");
     // Docking the big document back: its window closes and it joins the tabs.
     h.state_mut().0.ui.document_windows.close_window(window);
     h.run_steps(2);

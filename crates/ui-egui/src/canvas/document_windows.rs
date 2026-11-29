@@ -16,7 +16,7 @@ use photocraft_doc::DocId;
 use super::canvas_view;
 use super::document_display::CanvasHost;
 use crate::PhotocraftApp;
-use crate::state::View;
+use crate::state::{View, ViewKey};
 
 /// The smallest a document window gets: the Zoom Resizes Windows wrap never shrinks it below this.
 const MIN_SIZE: Vec2 = vec2(240.0, 160.0);
@@ -30,10 +30,103 @@ fn wants_wrap(preference: bool, before: &View, after: &View) -> bool {
     preference && after.zoom.to_bits() != before.zoom.to_bits() && !sizing(before) && !sizing(after)
 }
 
-/// Closes the floating window `id`: its own view goes, and its documents return to the docked tabs.
+/// Closes the floating window `id`: its views return to the docked tabs, each keeping its own view state.
 fn close_window(app: &mut PhotocraftApp, id: u64) {
-    app.ui.window_views.remove(&id);
     app.ui.document_windows.close_window(id);
+}
+
+/// The key of document `idx`'s front view: the view `app.ui.views[idx]` holds, which the Navigator, the status bar,
+/// the View menu and the tools work on. `None` with no document `idx`.
+pub(crate) fn front_key(app: &PhotocraftApp, idx: usize) -> Option<ViewKey> {
+    app.session.documents().get(idx).map(|st| app.ui.extra_views.front(st.doc.id))
+}
+
+/// The view of `key`: its document's front view in `app.ui.views`, any other in `app.ui.extra_views`. `None` when
+/// its document is closed or the view is gone.
+pub(crate) fn view_of(app: &PhotocraftApp, key: ViewKey) -> Option<View> {
+    let idx = super::tabs::document_index(app, key.doc)?;
+    if app.ui.extra_views.front(key.doc) == key { app.ui.views.get(idx).cloned() } else { app.ui.extra_views.get(key).cloned() }
+}
+
+/// The view of `key` to edit in place, wherever it is kept ([`view_of`]).
+pub(crate) fn view_mut(app: &mut PhotocraftApp, key: ViewKey) -> Option<&mut View> {
+    if app.ui.extra_views.front(key.doc) == key {
+        let idx = super::tabs::document_index(app, key.doc)?;
+        app.ui.views.get_mut(idx)
+    } else {
+        app.ui.extra_views.get_mut(key)
+    }
+}
+
+/// Stores `view` as the view of `key`, wherever that view is kept ([`view_of`]).
+pub(crate) fn store_view(app: &mut PhotocraftApp, key: ViewKey, view: View) {
+    if let Some(slot) = view_mut(app, key) {
+        *slot = view;
+    }
+}
+
+/// Makes `key` its document's front view: its view moves into `app.ui.views` and the one there waits in
+/// `app.ui.extra_views` under its own key. Nothing changes for the front view or a view no longer kept.
+pub(crate) fn make_front(app: &mut PhotocraftApp, key: ViewKey) {
+    let front = app.ui.extra_views.front(key.doc);
+    if front == key {
+        return;
+    }
+    let Some(idx) = super::tabs::document_index(app, key.doc) else { return };
+    if app.ui.views.get(idx).is_none() {
+        return;
+    }
+    let Some(incoming) = app.ui.extra_views.remove(key) else { return };
+    let Some(slot) = app.ui.views.get_mut(idx) else { return };
+    let outgoing = std::mem::replace(slot, incoming);
+    app.ui.extra_views.insert(front, outgoing);
+    app.ui.extra_views.set_front(key);
+}
+
+/// Activates the view `key`: its document becomes the active one and the view its front view.
+pub(crate) fn activate_view(app: &mut PhotocraftApp, key: ViewKey) {
+    let Some(idx) = super::tabs::document_index(app, key.doc) else { return };
+    make_front(app, key);
+    app.session.set_active(idx);
+}
+
+/// The views of document `doc` that a tab, pane or window shows, docked groups first.
+pub(crate) fn views_of(app: &PhotocraftApp, doc: DocId) -> Vec<ViewKey> {
+    let windows = &app.ui.document_windows;
+    windows
+        .docked
+        .iter()
+        .chain(windows.floating.iter().map(|(group, _)| group))
+        .flat_map(|group| group.documents.iter())
+        .filter(|k| k.doc == doc)
+        .copied()
+        .collect()
+}
+
+/// Closes the view `key` when its document has another one: the tab, pane or window goes, the document stays open,
+/// and when `key` was in front another view of the document takes its place. `false` (nothing changes) for a
+/// document's last view: closing that closes the document, which the caller does through the guarded close.
+pub(crate) fn close_view(app: &mut PhotocraftApp, key: ViewKey) -> bool {
+    let views = views_of(app, key.doc);
+    let Some(other) = views.iter().copied().find(|k| *k != key) else { return false };
+    if !views.contains(&key) {
+        return false;
+    }
+    if app.ui.extra_views.front(key.doc) == key {
+        make_front(app, other);
+    }
+    let windows = &mut app.ui.document_windows;
+    for group in windows.docked.iter_mut().chain(windows.floating.iter_mut().map(|(group, _)| group)) {
+        let Some(at) = group.documents.iter().position(|k| *k == key) else { continue };
+        group.documents.remove(at);
+        if group.shown == Some(key) {
+            group.shown = group.documents.get(at).or_else(|| at.checked_sub(1).and_then(|before| group.documents.get(before))).copied();
+        }
+    }
+    windows.docked.retain(|group| !group.documents.is_empty());
+    windows.floating.retain(|(group, _)| !group.documents.is_empty());
+    app.ui.extra_views.remove(key);
+    true
 }
 
 /// Puts `app.ui.document_windows` in step with the open documents: a document no group holds joins the docked
@@ -41,9 +134,10 @@ fn close_window(app: &mut PhotocraftApp, id: u64) {
 /// it. The framework keeps groups of document ids and has no add of its own, so a new document floats in a
 /// throwaway window and closing that window docks it.
 pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
+    app.ui.extra_views.retain_documents(ids);
     let windows = &mut app.ui.document_windows;
     for group in windows.docked.iter_mut().chain(windows.floating.iter_mut().map(|(group, _)| group)) {
-        group.documents.retain(|id| ids.contains(id));
+        group.documents.retain(|key| ids.contains(&key.doc));
         if group.shown.is_some_and(|shown| !group.documents.contains(&shown)) {
             group.shown = group.documents.first().copied();
         }
@@ -53,8 +147,11 @@ pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
     for id in emptied {
         close_window(app, id);
     }
+    // A new document's first view; a document showing any view already (its first one may have closed) keeps those.
     for id in ids {
-        app.ui.document_windows.add_document(id);
+        if views_of(app, *id).is_empty() {
+            app.ui.document_windows.add_document(&ViewKey::first(*id));
+        }
     }
 }
 
@@ -82,18 +179,18 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let dock_target = app.dock_drop_rect;
     for (id, rect) in windows {
         let shown = app.ui.document_windows.floating.iter().find(|(g, _)| g.id == id).and_then(|(g, _)| g.shown.or_else(|| g.documents.first().copied()));
-        let Some(doc) = shown.and_then(|d| crate::canvas::tabs::document_index(app, d)) else { continue };
+        let Some((key, doc)) = shown.and_then(|key| Some((key, crate::canvas::tabs::document_index(app, key.doc)?))) else { continue };
         let title = format!("{} — window {}", crate::canvas::tabs::titled_name(app, &app.session.documents()[doc]), id);
-        // A New Window for Document keeps its own view beside the document's; any other floating window
-        // draws the document's own view, which the Navigator, the status bar's zoom and the View commands
-        // edit (#11276). Either is read here, inside the loop: a Scroll All Windows pan in a window drawn
-        // earlier in it may have moved it since the list was taken.
-        let own = app.ui.window_views.contains_key(&id);
-        let Some(start) = (if own { app.ui.window_views.get(&id) } else { app.ui.views.get(doc) }).cloned() else { continue };
+        // The window draws the view it shows: its document's front view, which the Navigator, the status bar's zoom
+        // and the View commands edit (#11276), or another view of the document (New Window for Document), kept beside
+        // it. It is read here, inside the loop: a Scroll All Windows pan in a window drawn earlier in it may have
+        // moved it since the list was taken.
+        let Some(start) = super::document_windows::view_of(app, key) else { continue };
         let preference = app.session.prefs().general.zoom_resizes_windows;
         let size = app.session.documents()[doc].doc.size;
         let doc_size = Size::new(f64::from(size.width), f64::from(size.height));
-        let focused = app.session.active_index() == Some(doc);
+        // The active document's front view is the one the tools work on.
+        let focused = app.session.active_index() == Some(doc) && app.ui.extra_views.front(key.doc) == key;
         let bar_title = {
             let text = crate::canvas::tabs::tab_title_at(app, doc, start.zoom * 100.0);
             if app.session.documents()[doc].is_dirty() { Title::unsaved(text) } else { Title::new(text) }
@@ -111,7 +208,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             // The window's status bar along its bottom, before the canvas takes the rest; a zoom typed into it applies
             // to the view the canvas draws this pass.
-            let host = CanvasHost { idx: doc, window: Some(id) };
+            let host = CanvasHost { idx: doc, window: Some(id), view: key.view };
             let shown = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view);
             let edited = egui::Panel::bottom(egui::IdSalt::new(("floating document status", id)))
                 .resizable(false)
@@ -125,7 +222,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             // A second run of the body in one pass continues from the first run's view; the wrap rule
             // compares with the view the window started the pass with, so both runs file the same ask.
-            let (after, canvas) = document_window_canvas(app, ui, id, doc, view.clone(), focused);
+            let (after, canvas) = document_window_canvas(app, ui, host, view.clone(), focused);
             // The view the window's canvas showed this pass, kept by the tool host that ran in it.
             if wants_wrap(preference, &start, &after)
                 && let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)
@@ -137,14 +234,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let output = inner.output;
         dock |= os_move_dropped(app, ui.ctx(), id, output.response.id, bar_rect, dock_target);
         if dock {
-            docked.push((id, doc));
+            docked.push((id, key));
             continue;
         }
         follow_os_window(app, ui.ctx(), id, output.response.id);
         if output.close_requested.is_some() {
-            if own {
-                // A New Window for Document is a second view: closing it leaves the document open.
-                closed.push(id);
+            if views_of(app, key.doc).len() > 1 {
+                // One of two views of a document (New Window for Document): closing it leaves the document open.
+                closed.push(key);
             } else {
                 // Closing a floating document closes the document, as in the reference application, through the
                 // guarded close the tab's × takes: a document with unsaved changes asks first, and the window stays
@@ -153,29 +250,24 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 super::tabs::close_document(app, ui.ctx(), doc_id);
             }
         }
-        if output.focus_gained && app.session.active_index() != Some(doc) {
-            app.session.set_active(doc);
+        // A window that takes the focus activates the view it shows.
+        if output.focus_gained && (app.session.active_index() != Some(doc) || app.ui.extra_views.front(key.doc) != key) {
+            activate_view(app, key);
         }
         // A window that took the wanted size shows the whole image: centre it. One the work area capped
         // keeps the zoomed spot.
         if output.wrapped == Some(Wrapped::Fits) {
             view.center = [size.width as f32 / 2.0, size.height as f32 / 2.0];
         }
-        if own {
-            if let Some(v) = app.ui.window_views.get_mut(&id) {
-                *v = view;
-            }
-        } else if let Some(v) = app.ui.views.get_mut(doc) {
-            *v = view;
-        }
+        store_view(app, key, view);
     }
-    for id in closed {
-        close_window(app, id);
+    for key in closed {
+        close_view(app, key);
     }
     // A window whose title bar was dropped on the main window's tabs goes back into them, its document in front.
-    for (id, doc) in docked {
+    for (id, key) in docked {
         close_window(app, id);
-        app.session.set_active(doc);
+        activate_view(app, key);
         // The OS window closes in the next pass, the first that no longer shows it; nothing else may ask for one.
         ui.ctx().request_repaint();
     }
@@ -286,17 +378,16 @@ struct ShownBar {
     close: bool,
 }
 
-/// The canvas of the document window `window` showing document `doc`, drawn in its own viewport.
+/// The canvas `host` of a document window, drawn in its own viewport.
 /// Returns the view after this frame's input and the canvas rect.
 ///
 /// While a framework modal is open in the main viewport, the framework drops presses, keys, wheel
 /// and text in this viewport (`drop_under_modal`) and keeps moves and releases, so the canvas is as
 /// inert as the main one's; no layer of its own is needed here.
-pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, window: u64, doc: usize, view: View, focused: bool) -> (View, Rect) {
+pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost, view: View, focused: bool) -> (View, Rect) {
     let mut out = (view.clone(), Rect::NOTHING);
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(crate::theme::Tokens::get(ui.ctx()).canvas)).show(ui, |ui| {
         let rect = ui.available_rect_before_wrap();
-        let host = CanvasHost { idx: doc, window: Some(window) };
         out = (canvas_view(app, ui, host, rect, view, focused).0, rect);
     });
     out

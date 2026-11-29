@@ -9,23 +9,25 @@ use egui::{Pos2, Response};
 use photocraft_doc::DocId;
 use photocraft_engine::jobs::JobId;
 
+use super::document_windows::{activate_view, close_view, front_key, view_of, views_of};
 use super::{PhotocraftApp, fmt_zoom, mode_label};
 use crate::file_open::DropTo;
+use crate::state::ViewKey;
 use serde_json::json;
 
 /// A tab of the document strip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum DocTab {
-    /// An open document.
-    Doc(DocId),
+    /// A view of an open document: a document with a second view (New Window for Document) has two tabs.
+    View(ViewKey),
     /// A file still opening in the background (#210): its job.
     Opening(JobId),
 }
 
-/// The tab menu while it is open: the document it was asked for and where it hangs. It names the document, not its
-/// place on the strip, so a reorder while the menu is open cannot point it at another tab.
+/// The tab menu while it is open: the view it was asked for and where it hangs. It names the view, not its place on
+/// the strip, so a reorder while the menu is open cannot point it at another tab.
 #[derive(Clone, Debug, Default)]
-struct TabMenu(Option<(DocId, Pos2)>);
+struct TabMenu(Option<(ViewKey, Pos2)>);
 
 /// The index of document `id` in the session's document list.
 pub(crate) fn document_index(app: &PhotocraftApp, id: DocId) -> Option<usize> {
@@ -48,16 +50,17 @@ pub(super) fn strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<
     tab_menu(app, ui, cx, &response);
 }
 
-/// The tab strip: a tab per docked document, in document order, then one per file still opening. The tab of the
-/// document the main canvas shows is selected, or the opening file whose progress is shown.
+/// The tab strip: a tab per docked view, in document order (a document's views side by side), then one per file
+/// still opening. The tab of the view the main canvas shows is selected, or the opening file whose progress is shown.
+/// A document's views carry the same title, each with its own zoom.
 pub(super) fn tabs(app: &PhotocraftApp, ui: &mut egui::Ui) -> DocumentTabsOutput<DocTab> {
     let docs = app.session.documents();
-    let mut tabs: Vec<DocumentTab<DocTab>> = docked_document_indices(app)
+    let mut tabs: Vec<DocumentTab<DocTab>> = docked_view_keys(app)
         .into_iter()
-        .filter_map(|i| {
+        .filter_map(|(i, key)| {
             let st = docs.get(i)?;
-            let zoom = app.ui.views.get(i).map_or(100.0, |v| v.zoom * 100.0);
-            Some(DocumentTab::new(DocTab::Doc(st.doc.id), tab_title_at(app, i, zoom)).modified(st.is_dirty()))
+            let zoom = view_of(app, key).map_or(100.0, |v| v.zoom * 100.0);
+            Some(DocumentTab::new(DocTab::View(key), tab_title_at(app, i, zoom)).modified(st.is_dirty()))
         })
         .collect();
     tabs.extend(
@@ -65,7 +68,7 @@ pub(super) fn tabs(app: &PhotocraftApp, ui: &mut egui::Ui) -> DocumentTabsOutput
             .into_iter()
             .map(|(job, name, fraction)| DocumentTab::new(DocTab::Opening(job), name).progress(fraction).close_label(tl!("Cancel opening"))),
     );
-    let selected = app.jobs.focus.map(DocTab::Opening).or_else(|| main_canvas_document(app).and_then(|i| docs.get(i)).map(|st| DocTab::Doc(st.doc.id)));
+    let selected = app.jobs.focus.map(DocTab::Opening).or_else(|| main_canvas_key(app).map(DocTab::View));
     let mut strip =
         DocumentTabs::new(tl!("Documents"), &tabs).reorderable(true).tear_off(true).large(app.session.prefs().workspace.large_tabs).takes_files(true);
     if let Some(tab) = selected {
@@ -76,42 +79,42 @@ pub(super) fn tabs(app: &PhotocraftApp, ui: &mut egui::Ui) -> DocumentTabsOutput
 
 /// Applies what the user did on the strip this pass. The strip reports only the input its own pass received, so a
 /// second pass of a frame applies nothing twice. Returns the tab menu a right click asked for.
-pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, out: DocumentTabsOutput<DocTab>) -> Option<(DocId, Pos2)> {
+pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, out: DocumentTabsOutput<DocTab>) -> Option<(ViewKey, Pos2)> {
     let mut menu = None;
     // A Move-tool drag over a tab turns into a layer transfer to that document (`layer_transfer`).
-    if let Some(DocTab::Doc(id)) = out.hovered
+    if let Some(DocTab::View(key)) = out.hovered
         && crate::layer_transfer::pointer_if_armed(app, ctx).is_some()
-        && let Some(i) = document_index(app, id)
+        && let Some(i) = document_index(app, key.doc)
     {
         crate::layer_transfer::over_tab(app, ctx, i);
     }
     for event in out.events {
         match event {
             DocumentTabsEvent::Selected(tab) | DocumentTabsEvent::Picked(tab) | DocumentTabsEvent::Activated(tab) => show_tab(app, tab),
-            DocumentTabsEvent::CloseRequested(DocTab::Doc(id)) => close_document(app, ctx, id),
+            DocumentTabsEvent::CloseRequested(DocTab::View(key)) => close_tab(app, ctx, key),
             DocumentTabsEvent::CloseRequested(DocTab::Opening(job)) => {
                 let _ = crate::jobs_ui::cancel(app, job);
             }
             DocumentTabsEvent::Reordered { documents, before, .. } => reorder(app, ctx, &documents, before),
             DocumentTabsEvent::TornOff { documents, at, .. } => {
                 for tab in documents {
-                    if let DocTab::Doc(id) = tab {
-                        run(app, ctx, "window.arrange.floatInWindow", json!({"document": id.0, "position": [at.x, at.y]}));
+                    if let DocTab::View(key) = tab {
+                        run(app, ctx, "window.arrange.floatInWindow", json!({"document": key.doc.0, "view": key.view, "position": [at.x, at.y]}));
                     }
                 }
             }
             DocumentTabsEvent::FilesDropped { files, before, .. } => {
                 // The files open before the tab they were dropped in front of, or after every document.
                 let slot = match before {
-                    Some(DocTab::Doc(id)) => document_index(app, id),
+                    Some(DocTab::View(key)) => document_index(app, key.doc),
                     _ => None,
                 }
                 .unwrap_or(app.session.documents().len());
                 app.open_dropped(ctx, files, DropTo::Slot(slot));
             }
             DocumentTabsEvent::ContextMenu(request) => {
-                if let DocTab::Doc(id) = request.key {
-                    menu = Some((id, request.at));
+                if let DocTab::View(key) = request.key {
+                    menu = Some((key, request.at));
                 }
             }
             _ => {}
@@ -127,12 +130,20 @@ pub(super) fn close_document(app: &mut PhotocraftApp, ctx: &egui::Context, id: D
     }
 }
 
-/// A chosen tab: a document tab shows that document, an opening tab its progress.
+/// A tab's close: one of two views of a document closes alone, leaving the document open; a document's last view
+/// closes the document through the guarded close.
+pub(super) fn close_tab(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewKey) {
+    if !close_view(app, key) {
+        close_document(app, ctx, key.doc);
+    }
+}
+
+/// A chosen tab: a view's tab shows that view of its document, an opening tab its progress.
 fn show_tab(app: &mut PhotocraftApp, tab: DocTab) {
     match tab {
-        DocTab::Doc(id) => {
-            if let Some(i) = document_index(app, id) {
-                app.session.set_active(i);
+        DocTab::View(key) => {
+            if document_index(app, key.doc).is_some() {
+                activate_view(app, key);
                 app.jobs.focus = None;
             }
         }
@@ -144,7 +155,7 @@ fn show_tab(app: &mut PhotocraftApp, tab: DocTab) {
 /// the matching place in the document list, floating documents keeping theirs.
 fn reorder(app: &mut PhotocraftApp, ctx: &egui::Context, moved: &[DocTab], before: Option<DocTab>) {
     let Some(from) = moved.iter().find_map(|tab| match tab {
-        DocTab::Doc(id) => document_index(app, *id),
+        DocTab::View(key) => document_index(app, key.doc),
         DocTab::Opening(_) => None,
     }) else {
         return;
@@ -152,9 +163,13 @@ fn reorder(app: &mut PhotocraftApp, ctx: &egui::Context, moved: &[DocTab], befor
     let visible = docked_document_indices(app);
     let remaining: Vec<usize> = visible.iter().copied().filter(|&d| d != from).collect();
     let before = match before {
-        Some(DocTab::Doc(id)) => document_index(app, id),
+        Some(DocTab::View(key)) => document_index(app, key.doc),
         _ => None,
     };
+    // A document's views stay side by side: a view dropped beside another view of its document moves nothing.
+    if before == Some(from) {
+        return;
+    }
     let to = before.and_then(|b| remaining.iter().position(|&d| d == b)).unwrap_or(remaining.len());
     let target = move_target_after_filter(&visible, from, to, app.session.documents().len());
     if target != from {
@@ -173,7 +188,8 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, id: &'static str, params: s
 /// The tab menu for the document a right click (or the menu key) named, at the place the request gave. It closes
 /// when an entry runs, when it is dismissed and when its document is gone.
 fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, strip: &Response) {
-    let Some((id, at)) = cx.keep::<TabMenu>().0 else { return };
+    let Some((key, at)) = cx.keep::<TabMenu>().0 else { return };
+    let id = key.doc;
     let Some(index) = document_index(app, id) else {
         cx.keep::<TabMenu>().0 = None;
         return;
@@ -195,7 +211,14 @@ fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, str
         cx.keep::<TabMenu>().0 = None;
     }
     if let Some((_, command, params, _)) = picked.and_then(|row| items.into_iter().nth(row)) {
-        run(app, ui.ctx(), command, params);
+        match command {
+            // The tab's own view, when its document has another: Close closes that view, Move to New Window floats it.
+            "file.close" if close_view(app, key) => {}
+            "window.arrange.floatInWindow" if views_of(app, id).len() > 1 => {
+                run(app, ui.ctx(), command, json!({"document": id.0, "view": key.view}));
+            }
+            _ => run(app, ui.ctx(), command, params),
+        }
     }
 }
 
@@ -253,9 +276,29 @@ pub(crate) fn titled_name(app: &PhotocraftApp, st: &photocraft_engine::DocState)
     format!("{}{}", if copyrighted { "\u{a9} " } else { "" }, st.doc.name)
 }
 
-/// The documents with a tab in the main window, in document order: every one not floating in its own window.
+/// The documents with a tab in the main window, in document order: every one with a view not floating in its own
+/// window.
 pub(super) fn docked_document_indices(app: &PhotocraftApp) -> Vec<usize> {
     app.session.documents().iter().enumerate().filter(|(_, st)| !crate::view_cmds::document_is_floating(app, st.doc.id)).map(|(i, _)| i).collect()
+}
+
+/// Whether the view `key` shows in a floating window.
+pub(crate) fn view_floats(app: &PhotocraftApp, key: ViewKey) -> bool {
+    app.ui.document_windows.floating.iter().any(|(group, _)| group.documents.contains(&key))
+}
+
+/// The docked views of document `idx`, in the order of their groups: the views a tab shows. A document no group
+/// holds yet (opened this pass) shows its front view.
+fn docked_views_of(app: &PhotocraftApp, idx: usize) -> Vec<ViewKey> {
+    let Some(st) = app.session.documents().get(idx) else { return Vec::new() };
+    let views: Vec<ViewKey> = views_of(app, st.doc.id).into_iter().filter(|key| !view_floats(app, *key)).collect();
+    if views.is_empty() { front_key(app, idx).into_iter().collect() } else { views }
+}
+
+/// The tabs of the main window's strip: each docked document's docked views, with the document's index, in document
+/// order.
+pub(crate) fn docked_view_keys(app: &PhotocraftApp) -> Vec<(usize, ViewKey)> {
+    docked_document_indices(app).into_iter().flat_map(|i| docked_views_of(app, i).into_iter().map(move |key| (i, key))).collect()
 }
 
 /// The document the main window's single canvas shows: the active one, or the first docked one while the active
@@ -266,6 +309,21 @@ pub(super) fn main_canvas_document(app: &PhotocraftApp) -> Option<usize> {
         return app.session.active_index();
     }
     docked_document_indices(app).into_iter().next()
+}
+
+/// The view the main window's single canvas shows, of [`main_canvas_document`]: its front view while that is docked,
+/// else its first docked view.
+pub(super) fn main_canvas_key(app: &PhotocraftApp) -> Option<ViewKey> {
+    docked_key_of(app, main_canvas_document(app)?)
+}
+
+/// The view of document `idx` the main window shows: its front view while that is docked, else its first docked view.
+pub(super) fn docked_key_of(app: &PhotocraftApp, idx: usize) -> Option<ViewKey> {
+    let front = front_key(app, idx)?;
+    if !view_floats(app, front) {
+        return Some(front);
+    }
+    docked_views_of(app, idx).into_iter().next()
 }
 
 /// Convert a final tab index in the visible (docked-only) strip to the document list index,

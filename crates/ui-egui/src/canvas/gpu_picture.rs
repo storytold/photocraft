@@ -20,6 +20,9 @@ mod tests;
 pub(crate) struct GpuRequest<'a> {
     pub ctx: &'a egui::Context,
     pub idx: usize,
+    /// Which view of the document the canvas shows (`ViewKey::view`): two canvases of one document in one viewport
+    /// (two panes of its views, #16893) keep a GPU view each.
+    pub doc_view: u32,
     pub doc: &'a Arc<Document>,
     /// The display the canvas is on (`None`: the main window's).
     pub output: Option<u32>,
@@ -90,7 +93,7 @@ pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Opti
         let reduced = [doc.size.width.div_ceil(k), doc.size.height.div_ceil(k)];
         let shown = filter_preview_display_doc(app, doc, key);
         let display = sync_display_lut(app, &shown, key, output);
-        let view_key = egui::Id::unique(("pc-canvas-proxy", ctx.viewport_id(), idx)).value();
+        let view_key = egui::Id::unique(("pc-canvas-proxy", ctx.viewport_id(), idx, req.doc_view)).value();
         let params = base(key, preview_size, view_key, display, hdr_preview(app, doc));
         let growth = [(preview_size[0] as f32 - reduced[0] as f32) / 2.0, (preview_size[1] as f32 - reduced[1] as f32) / 2.0];
         let bounds = preview_bounds(doc.size, photocraft_geom::Size::new(preview_size[0], preview_size[1]), k);
@@ -100,13 +103,13 @@ pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Opti
     if viewport_pages::show(app, ctx, idx, req.view, req.zoom, req.live) {
         app.perf.gpu = true;
         let key = viewport_pages::stream_key(doc.id.0);
-        let view_key = egui::Id::unique(("pc-canvas-pages", ctx.viewport_id(), doc.id.0)).value();
+        let view_key = egui::Id::unique(("pc-canvas-pages", ctx.viewport_id(), doc.id.0, req.doc_view)).value();
         let display = sync_display_lut(app, doc, key, output);
         return Some(plain(base(key, doc_size, view_key, display, hdr_preview(app, doc)), Shows::Pages));
     }
     if ensure_gpu(app, ctx, idx, redraw_focus(req.target, req.view), req.live) {
         app.perf.gpu = true;
-        let view_key = egui::Id::unique(("pc-canvas", ctx.viewport_id(), idx)).value();
+        let view_key = egui::Id::unique(("pc-canvas", ctx.viewport_id(), idx, req.doc_view)).value();
         let display = sync_display_lut(app, doc, doc.id.0, output);
         return Some(plain(base(doc.id.0, doc_size, view_key, display, hdr_preview(app, doc)), Shows::Document));
     }
