@@ -9,7 +9,7 @@ use crate::Session;
 /// 800 × 600, white, with a grey ramp of ten 40 px blocks from x 100 (100, 105, …, 145) at
 /// y 350–450.
 fn ramp() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     let background = s.active().unwrap().doc.layers[0].id;
     for k in 0..10 {
@@ -91,7 +91,7 @@ fn a_contiguous_fill_needs_a_clicked_pixel_close_to_the_average() {
 fn transparent_pixels_do_not_pull_the_average() {
     // A red rectangle on a layer that is transparent around it; Sample All Layers off.
     for size in [1, 3, 5, 11, 31, 51, 101] {
-        let mut s = Session::new();
+        let mut s = crate::session();
         s.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
         let layer = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
         let red = [220.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0];
