@@ -1,6 +1,6 @@
-//! #17544: the Gradient tool's dither adds no noise in 16-bit documents, where the reference's
-//! dither on and dither off give the same smooth ramp. 8 bit keeps its one-step noise, and 32 bit
-//! keeps today's behaviour (not measured).
+//! #17544: the Gradient tool's dither adds no noise in 16-bit RGB and Grayscale documents, where
+//! the reference's dither on and dither off give the same smooth ramp. 8 bit keeps its one-step
+//! noise, and 32 bit and 16-bit CMYK and Lab keep today's behaviour (not measured).
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_raster::Surface;
@@ -36,6 +36,8 @@ fn patch(s: &Surface) -> Vec<f32> {
 const RGB16: PixelFormat = PixelFormat::RGBA16;
 const GRAY16: PixelFormat = PixelFormat { mode: ColorMode::Grayscale, sample: SampleType::U16, alpha: true };
 const GRAY32: PixelFormat = PixelFormat { mode: ColorMode::Grayscale, sample: SampleType::F32, alpha: true };
+const CMYK16: PixelFormat = PixelFormat { mode: ColorMode::Cmyk, sample: SampleType::U16, alpha: true };
+const LAB16: PixelFormat = PixelFormat { mode: ColorMode::Lab, sample: SampleType::U16, alpha: true };
 
 #[test]
 fn rgb_16_bit_dither_on_paints_what_dither_off_paints() {
@@ -75,5 +77,17 @@ fn thirty_two_bit_keeps_its_noise() {
         // Today's amplitude: at most half an 8-bit step either way.
         let most = on.iter().zip(&off).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
         assert!(most <= 0.5 / 255.0 + 1e-6, "{fmt:?}: {most}");
+    }
+}
+
+#[test]
+fn cmyk_and_lab_16_bit_keep_their_noise() {
+    // Not measured in the issue, so these keep today's dither. The noise is added to the RGB
+    // colour before the conversion, so a channel moves by less than one 8-bit step.
+    for fmt in [CMYK16, LAB16] {
+        let (on, off) = (patch(&painted(fmt, true)), patch(&painted(fmt, false)));
+        assert_ne!(on, off, "{fmt:?}");
+        let most = on.iter().zip(&off).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(most < 1.0 / 255.0, "{fmt:?}: {most}");
     }
 }

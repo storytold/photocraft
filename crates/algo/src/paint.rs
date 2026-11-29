@@ -186,9 +186,13 @@ pub fn paint_gradient(
     selection: Option<&Surface>,
     lock_transparency: bool,
 ) {
-    // 16-bit documents get no dither noise: the reference's dither on and off give the same
-    // smooth ramp there (#17544). 8 and 32 bit keep the one 8-bit step of noise.
-    let dither = dither && s.format().sample != photocraft_color::SampleType::U16;
+    // 16-bit RGB and Grayscale get no dither noise: the reference's dither on and off give the
+    // same smooth ramp there (#17544). Other 16-bit models (CMYK, Lab) weren't measured and keep
+    // the noise, as do 8 and 32 bit.
+    let fmt = s.format();
+    let smooth_16 =
+        fmt.sample == photocraft_color::SampleType::U16 && matches!(fmt.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale);
+    let dither = dither && !smooth_16;
     composite_area(
         s,
         area,
