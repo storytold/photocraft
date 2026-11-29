@@ -38,7 +38,7 @@ fn fill_rect(s: &mut Session, [x, y, width, height]: [u32; 4], color: &str) {
 }
 
 fn issue_document(depth: u64) -> Doc {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600, "depth": depth, "mode": "rgb"})).unwrap();
     let background = active(&s);
     fill_rect(&mut s, [0, 0, 400, 600], "#808080");
@@ -128,7 +128,7 @@ fn an_earlier_one_layer_state_paints_its_own_pixels_into_a_later_layer() {
 #[test]
 fn a_one_layer_source_that_is_not_a_background_paints_too() {
     for depth in DEPTHS {
-        let mut s = Session::new();
+        let mut s = crate::session();
         s.execute("file.new", json!({"width": 40, "height": 20, "depth": depth, "background": "transparent"})).unwrap();
         s.execute("paint.stroke", json!({"points": [[0, 10], [40, 10]], "size": 12, "hardness": 1.0, "color": "#0000ff"})).unwrap();
         let state = steps(&s);
@@ -225,7 +225,7 @@ fn a_one_layer_source_that_is_not_a_pixel_layer_keeps_refusing() {
         }),
     ];
     for (kind, make) in kinds {
-        let mut s = Session::new();
+        let mut s = crate::session();
         s.execute("file.new", json!({"width": 40, "height": 20, "background": "transparent"})).unwrap();
         make(&mut s);
         let state = steps(&s);
@@ -308,4 +308,19 @@ fn the_art_history_brush_follows_the_same_one_layer_rule() {
     assert!(s.execute("paint.artHistoryBrush", p).is_err(), "Setup");
     assert_eq!(steps(&s), before, "Setup: no state");
     assert!(pixel(&s, new, 175, 300)[3] < 0.01, "Setup: nothing painted");
+}
+
+/// An alpha channel targeted in the Channels panel (no `target` param) is the stroke's target for
+/// the live stroke as for the commit: one made after a one-layer source is refused by both, so the
+/// one-layer rule for a layer's pixels never shows a live stroke the commit then refuses.
+#[test]
+fn an_inherited_alpha_channel_target_is_refused_live_as_on_commit() {
+    let Doc { mut s, .. } = issue_document(8);
+    s.execute("channel.new", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": 0})).unwrap();
+    let p = stroke(&json!({"snapshot": 0}), json!([[300, 300]]));
+    let before = steps(&s);
+    assert!(s.execute("paint.historyBrush", p.clone()).is_err(), "commit");
+    assert!(LiveRetouch::begin(&s, "paint.historyBrush", &p).is_err(), "live");
+    assert_eq!(steps(&s), before, "no state");
 }
