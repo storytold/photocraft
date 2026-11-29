@@ -65,7 +65,7 @@ fn a_click_on_the_first_block_selects_the_whole_ramp() {
 
 #[test]
 fn a_click_on_the_120_block_selects_the_whole_ramp() {
-    let r = select(&Layer { composite: false }, &[(180.0, 400.0)], 30.0);
+    let r = select(&Layer { composite: false }, &[(280.0, 400.0)], 30.0);
     assert!(is_whole_ramp(&r), "bounds {:?}", r.bbox);
 }
 
