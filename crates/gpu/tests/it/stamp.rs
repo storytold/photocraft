@@ -365,8 +365,8 @@ fn cells_are_made_as_dabs_reach_them() {
     // One on the corner of four cells reaches all of those on the canvas.
     assert_eq!(stamp(&mut g, layer, &[dab_at(256.0, 256.0, 10.0)]), 3);
     assert_eq!(g.comp.external_mask_cells(layer).len(), 4);
-    // Past the canvas too: each of these makes the cell it is in, over all of it.
-    let outside = [dab_at(-500.0, -500.0, 10.0), dab_at(5000.0, 40.0, 10.0)];
+    // Past the canvas too: each of these is well inside one cell, and makes it.
+    let outside = [dab_at(-384.0, -384.0, 10.0), dab_at(5000.0, 40.0, 10.0)];
     assert_eq!(stamp(&mut g, layer, &outside), 2);
     {
         let cells = g.comp.external_mask_cells(layer);
