@@ -2,7 +2,8 @@
 //! uses of the framework's `EyedropperTool`.
 //!
 //! As the Eyedropper tool, a press and each drag sample the foreground (Alt: the background), and a
-//! Shift press places a colour sampler instead (Shift+Alt on a sampler deletes it, #11748). As
+//! Shift press places a colour sampler instead, or grabs the one it is on, and the drag moves it
+//! (Shift+Alt on a sampler deletes it, #11748). As
 //! the Alt stand-in, every sample goes to the foreground, because Alt is the key that called the
 //! stand-in, and Shift+Alt adds a colour sampler at the clicked pixel instead (#11890). As the
 //! Triangle or Custom Shape stand-in, a sample also becomes the tool's solid Fill, and Shift+Alt
@@ -39,6 +40,8 @@ pub(crate) struct EyedropperState {
     /// The running press added (or, with the Eyedropper, deleted) a colour sampler, so its drags
     /// sample nothing.
     sampler_added: bool,
+    /// The colour sampler the running Shift press grabbed or placed; its drags move it (#11748).
+    grabbed: Option<usize>,
 }
 
 /// The Eyedropper over PhotoCraft's sampling, options and colours. A pick applies only in the
@@ -133,12 +136,23 @@ impl<'a> PcEyedropper<'a> {
         !self.stand_in
     }
 
-    /// The Eyedropper tool's Shift press at the pointer (#11748).
-    fn shift_press(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
-        let Some(space) = cx.space() else { return };
+    /// The Eyedropper tool's Shift press at the pointer (#11748). Returns the sampler the drag
+    /// that follows moves: the one the press is on, or the one it placed.
+    fn shift_press(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> Option<usize> {
+        let space = cx.space()?;
         let p = space.view.to_doc(pointer.pos);
         let alt = pointer.mods.alt;
-        self.scope.with_app(|app| shift_click(app, p.x, p.y, alt));
+        self.scope.with_app(|app| shift_click(app, p.x, p.y, alt))
+    }
+
+    /// The drag of a Shift press moves the sampler it holds to the pixel under the pointer, as the
+    /// Color Sampler tool's drag does; off the canvas it stays on the last pixel inside.
+    fn move_grabbed(&mut self, index: usize, pointer: &ToolPointer, cx: &ToolContext<'_>) {
+        let Some(space) = cx.space() else { return };
+        let p = space.view.to_doc(pointer.pos);
+        self.scope.with_app(|app| {
+            let _ = app.run("view.colorSamplers.move", json!({"index": index, "x": p.x, "y": p.y}));
+        });
     }
 
     /// Shift+Alt: adds a colour sampler at the clicked pixel, as the Color Sampler tool places one.
@@ -169,27 +183,34 @@ impl<'a> PcEyedropper<'a> {
 
 /// An Eyedropper Shift+click at document point (`x`, `y`) (#11748): adds a colour sampler on the
 /// clicked pixel, as the Color Sampler tool places one, and leaves the foreground alone. With Alt
-/// on an existing sampler it deletes that one instead. At the 10-sampler limit the Color Sampler
-/// tool's alert opens and nothing is added; off the canvas nothing happens.
-fn shift_click(app: &mut PhotocraftApp, x: f64, y: f64, alt: bool) {
-    if alt && let Some(index) = crate::analysis::sampler_at(app, [x, y]) {
+/// on an existing sampler it deletes that one instead; without Alt on an existing sampler it grabs
+/// that one, and adds nothing. At the 10-sampler limit the Color Sampler tool's alert opens and
+/// nothing is added; off the canvas nothing happens. Returns the sampler the press grabbed or
+/// placed, which the press's drag moves.
+fn shift_click(app: &mut PhotocraftApp, x: f64, y: f64, alt: bool) -> Option<usize> {
+    if let Some(index) = crate::analysis::sampler_at(app, [x, y]) {
+        if !alt {
+            return Some(index);
+        }
         if let Err(e) = app.run("view.colorSamplers.delete", json!({"index": index})) {
             app.ui.status = e;
             app.ui.status_error = true;
         }
-        return;
+        return None;
     }
-    let Some((size, full)) = app.session.active().map(|d| (d.doc.size, d.color_samplers.len() >= photocraft_engine::sampler_cmds::MAX_SAMPLERS)) else {
-        return;
-    };
+    let (size, count) = app.session.active().map(|d| (d.doc.size, d.color_samplers.len()))?;
     if !((0.0..f64::from(size.width)).contains(&x) && (0.0..f64::from(size.height)).contains(&y)) {
-        return;
+        return None;
     }
-    if full {
+    if count >= photocraft_engine::sampler_cmds::MAX_SAMPLERS {
         crate::analysis::canvas::open_max_samplers_alert(app);
+        None
     } else if let Err(e) = app.run("view.colorSamplers.add", json!({"x": x, "y": y})) {
         app.ui.status = e;
         app.ui.status_error = true;
+        None
+    } else {
+        Some(count)
     }
 }
 
@@ -202,8 +223,9 @@ fn on_sampler(app: &PhotocraftApp, x: f64, y: f64) -> bool {
 impl CanvasTool for PcEyedropper<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         self.state.sampler_added = false;
+        self.state.grabbed = None;
         if self.shift_edits_samplers() && pointer.mods.shift {
-            self.shift_press(pointer, cx);
+            self.state.grabbed = self.shift_press(pointer, cx);
             self.state.sampler_added = true;
             return ToolAction::Claimed;
         }
@@ -220,6 +242,10 @@ impl CanvasTool for PcEyedropper<'_> {
         // The moves of a press that added a sampler sample nothing, Shift held or not; Shift
         // pressed in the middle of a sampling drag keeps the Eyedropper sampling. While Shift+Alt
         // stay held, the painting tools' stand-in samples nothing either.
+        if let Some(index) = self.state.grabbed {
+            self.move_grabbed(index, pointer, cx);
+            return;
+        }
         if self.state.sampler_added || (self.shift_adds_samplers() && pointer.mods.shift) {
             return;
         }
@@ -229,11 +255,13 @@ impl CanvasTool for PcEyedropper<'_> {
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         self.state.sampler_added = false;
+        self.state.grabbed = None;
         self.inner.release(pointer, cx);
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
         self.state.sampler_added = false;
+        self.state.grabbed = None;
         self.inner.cancel(reason, cx);
     }
 
