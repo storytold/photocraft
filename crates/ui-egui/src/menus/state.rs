@@ -1,8 +1,20 @@
+use craft::behavior::{canvas::ZoomScheme, kurbo::Size};
 use craft::menu::{LANGUAGE_COMMAND, THEME_COMMAND};
 use photocraft_engine::color_cmds::ColorExt;
 
 use super::invoke::{panel_alias, proof_preset, workspace_id};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
+
+/// Whether View › Zoom Out has stopped at a document-specific minimum.
+pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
+    let Some(document) = app.session.active() else { return false };
+    let size = document.doc.size;
+    let scheme = ZoomScheme::PHOTOSHOP;
+    let minimum = scheme.min(Size::new(f64::from(size.width), f64::from(size.height)));
+    // The lowest ladder stop stays available. Compare other minima in the view's precision:
+    // 20% stored in the view is slightly above 20% stored in the scheme.
+    minimum > scheme.rungs[0] && app.current_zoom() <= minimum as f32
+}
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     // Shortcut-only: the tool host owns presses during a gesture.
@@ -110,6 +122,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "select.transformSelection" => app.ui.transform.is_none() && app.session.is_enabled("select.transformSelection"),
         // ⇧[ / ⇧] only step the hardness of a tool that paints with the brush tip, as in Photoshop.
         "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => app.ui.tool.is_brushlike(),
+        "view.zoomOut" => app.session.active().is_some() && !zoom_out_at_minimum(app),
         i if (i.starts_with("view.zoom") || (i.starts_with("view.") && crate::shortcut_dispatch::is_bridged(i))) || i == "window.newWindowForDocument" => {
             app.session.active().is_some()
         }
