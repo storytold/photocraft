@@ -359,7 +359,8 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
         return;
     }
-    if !esc_taken && app.session.active().is_some_and(|st| st.doc.selection.is_some()) && crate::window_keys::take_escape(ctx) {
+    // The Brush leaves the selection alone on an idle Esc, as the reference application does (#17609).
+    if !esc_taken && app.ui.tool != Tool::Brush && app.session.active().is_some_and(|st| st.doc.selection.is_some()) && crate::window_keys::take_escape(ctx) {
         if let Err(e) = app.run("select.deselect", json!({})) {
             app.ui.status = e;
             app.ui.status_error = true;
@@ -416,3 +417,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tool_key_default_tests.rs"]
 mod tool_key_default_tests;
+
+#[cfg(test)]
+#[path = "brush_escape_keeps_selection_tests.rs"]
+mod brush_escape_keeps_selection_tests;

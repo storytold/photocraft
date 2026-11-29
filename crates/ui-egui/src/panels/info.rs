@@ -14,10 +14,11 @@ pub(crate) fn hover_pixel(app: &PhotocraftApp) -> Option<(i32, i32)> {
 /// the Eyedropper's Sample Size over the box it reads at the view zoom, as in Photoshop (#1649,
 /// #11751), and cached per pixel, revision, size and zoom.
 pub(crate) fn pointer_sample(app: &mut PhotocraftApp, (x, y): (i32, i32)) -> Option<[f32; 4]> {
-    let rev = app.session.active()?.revision;
+    let st = app.session.active()?;
+    let (doc, rev) = (st.doc.id, st.revision);
     let sample_size = app.ui.tool_options.eyedropper.size.pixels();
     let zoom = app.current_zoom();
-    let key = (x, y, rev, sample_size, zoom.to_bits());
+    let key = (doc, x, y, rev, sample_size, zoom.to_bits());
     if let Some((k, v)) = app.info_sample
         && k == key
     {
@@ -28,6 +29,21 @@ pub(crate) fn pointer_sample(app: &mut PhotocraftApp, (x, y): (i32, i32)) -> Opt
     let v = [*v.first()?, *v.get(1)?, *v.get(2)?, *v.get(3)?];
     app.info_sample = Some((key, v));
     Some(v)
+}
+
+fn pointer_cmyk_sample(app: &mut PhotocraftApp, (x, y): (i32, i32)) -> Option<[f32; 4]> {
+    let st = app.session.active()?;
+    let size = app.ui.tool_options.eyedropper.size;
+    let key = (st.doc.id, x, y, st.revision, size.pixels(), app.current_zoom().to_bits());
+    if let Some((stored, value)) = app.info_cmyk_sample
+        && stored == key
+    {
+        return value;
+    }
+    let value = crate::canvas::sampling::native_color(app, [f64::from(x) + 0.5, f64::from(y) + 0.5], size, craft::color_ui::ui::SampleSource::All)
+        .map(|(_, inks)| inks);
+    app.info_cmyk_sample = Some((key, value));
+    value
 }
 
 /// The Info panel's W and H for a size of `wh` px (the selection's or the pending crop frame's):
@@ -103,7 +119,10 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
     let color = rgba.map(|c| {
         // Colour-managed CMYK in percent like Photoshop's readout, through the same conversion as the Color
         // Picker (#8101) and the Color Sampler readout (`sampler_cmds::device_cmyk`).
-        let cmyk = photocraft_color::convert::with_cmyk_space(cmyk_space.as_ref(), || photocraft_engine::sampler_cmds::device_cmyk(c[0], c[1], c[2]));
+        let native = pointer.and_then(|point| pointer_cmyk_sample(app, point));
+        let cmyk = native.map(|inks| inks.map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as i32)).unwrap_or_else(|| {
+            photocraft_color::convert::with_cmyk_space(cmyk_space.as_ref(), || photocraft_engine::sampler_cmds::device_cmyk(c[0], c[1], c[2]))
+        });
         InfoColor::from_parts([byte(c[0]), byte(c[1]), byte(c[2])], cmyk.map(|v| v.clamp(0, 100) as u8))
     });
     // Measured from the rulers' zero point (#2955).
@@ -209,6 +228,63 @@ mod tests {
         assert_eq!(b[0]["rgb"], json!([255, 0, 0]), "an edit shows");
         app.run("view.colorSamplers.add", json!({"x": 8, "y": 8})).unwrap();
         assert_eq!(sampler_readouts(&mut app).len(), 2, "so does a new sampler");
+    }
+
+    /// Hovering the canvas or dragging the Eyedropper updates `hover_doc` and the Info panel's
+    /// colour and position readouts; leaving the canvas clears them (#16654).
+    #[test]
+    fn canvas_hover_and_eyedropper_drag_update_info_readings() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+
+        use crate::canvas::document_display::CanvasHost;
+        use crate::state::{Tool, View};
+
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+        app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": "pixels"})).unwrap();
+        app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app.session
+            .edit("blue half", |doc, active| {
+                let id = active.unwrap();
+                let surf = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+                surf.fill_rect(photocraft_geom::Rect::new(50, 0, 100, 100), &[0.0, 0.0, 1.0, 1.0]);
+                Ok(())
+            })
+            .unwrap();
+        let mut view = View { zoom: 1.0, center: [50.0, 50.0], doc_size: [100, 100], ..Default::default() };
+        view.clear_pending();
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
+        let step = |app: &mut PhotocraftApp, events: Vec<Event>| {
+            let input = RawInput { screen_rect: Some(rect), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                crate::canvas::canvas_view(app, ui, CanvasHost::main(0), rect, view.clone(), true);
+            });
+            out.textures_delta.clear();
+        };
+
+        // Hover over the red half: Info reports red and (20, 30).
+        step(&mut app, vec![Event::PointerMoved(pos2(20.5, 30.5))]);
+        let r = readings(&mut app, &[]);
+        assert_eq!(r.color.map(|c| c.rgb), Some([255, 0, 0]), "hovered red pixel");
+        let pos = r.position.expect("hovered position");
+        assert!(pos[0].as_str().starts_with("20") && pos[1].as_str().starts_with("30"), "got {pos:?}");
+
+        // Dragging the Eyedropper into the blue half keeps updating the Info readout.
+        app.ui.tool = Tool::Eyedropper;
+        step(&mut app, vec![Event::PointerButton { pos: pos2(20.5, 30.5), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        step(&mut app, vec![Event::PointerMoved(pos2(75.5, 40.5))]);
+        let r = readings(&mut app, &[]);
+        assert_eq!(r.color.map(|c| c.rgb), Some([0, 0, 255]), "dragged blue pixel");
+        let pos = r.position.expect("dragged position");
+        assert!(pos[0].as_str().starts_with("75") && pos[1].as_str().starts_with("40"), "got {pos:?}");
+
+        // Releasing and leaving the canvas clears the readings.
+        step(&mut app, vec![Event::PointerButton { pos: pos2(75.5, 40.5), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+        step(&mut app, vec![Event::PointerGone]);
+        let r = readings(&mut app, &[]);
+        assert_eq!(r.color, None, "cleared after leaving canvas");
+        assert_eq!(r.position, None, "position cleared after leaving canvas");
     }
 }
 

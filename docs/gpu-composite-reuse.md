@@ -28,17 +28,20 @@ clipping group's planning, and a deep knockout builds its target (a cleared slot
 Background composited onto it, even when occlusion left the Background out of the plan) fresh at
 each use, so only the root stack's accumulated backdrop is live between units. The other options
 still return `Unsupported` from the GPU planner and use the CPU path: Blend Interior Effects as
-Group with effects, Transparency Shapes Layer off with effects or a special-eight blend mode on a
-layer drawn atop its clipping base (Blend Clipped Layers as Group on; individually blended clipped
-layers run on the GPU), and Color Burn, Color Dodge, Vivid Light or Hard Mix with Transparency
-Shapes Layer off in a 16/32-bit document, or without effects on an adapter with half-float
-accumulation (their Fill formula divides by a quantity that reaches 0 at full Fill, so the alpha
-precision half floats lose shows). So does Blend Clipped Layers as Group off in a 32-bit float
-document when the base takes more than one pass (a group, or a pattern fill without cached pixels),
-since its coverage would go through an accumulator slot, which may be half float, or wears a 16-bit,
-vector or feathered mask, which uploads as half floats. A one-pass 32-bit base has its coverage read
-from a full-precision copy of its pixels (16 bytes a pixel on the GPU). A later GPU implementation
-of any of them preserves the boundary invariant.
+Group with effects and Transparency Shapes Layer off with
+effects or a special-eight blend mode on a layer drawn atop its clipping base (Blend Clipped
+Layers as Group on). Color Burn, Color Dodge, Vivid Light and Hard Mix with Transparency Shapes
+Layer off also use the CPU in a 16/32-bit document, or without effects on an adapter with
+half-float accumulation. Their Fill formula divides by a quantity that reaches 0 at full Fill,
+where the loss of alpha precision matters.
+
+In a 32-bit float document, Blend Clipped Layers as Group off uses the CPU when the base takes
+more than one pass (a group or an uncached pattern fill), uses an uncached gradient fill, or has a
+16-bit, vector or feathered mask. Multi-pass coverage and those masks can round through half
+floats. The interpolated gradient ramp can make an opaque stop appear partly transparent. A
+32-bit raster or cached fill base has its coverage read from a full-precision copy of its pixels
+(16 bytes a pixel on the GPU). The coverage pass rounds fractional mask density like the CPU
+before classifying full coverage.
 
 ## Invalidation
 
