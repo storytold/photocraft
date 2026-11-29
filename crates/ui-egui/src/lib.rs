@@ -83,6 +83,9 @@ pub use file_dialog::{FileDialogAnswer, FileDialogFn, FileDialogReply, FileDialo
 pub use file_open::OsEvent;
 pub use state::{Tool, UiState};
 
+#[cfg(test)]
+mod paint_test_support;
+
 mod app;
 mod input;
 mod prefs;
