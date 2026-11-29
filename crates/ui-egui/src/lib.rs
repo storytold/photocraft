@@ -287,6 +287,7 @@ use tools::shape_gradient_ui;
 use tools::shape_options;
 use tools::shape_paint_ui;
 pub use tools::shape_stroke_ui;
+pub use tools::shape_task_bar;
 pub use tools::slice_ui;
 pub use tools::stroke_constraint;
 pub use tools::stroke_trace;
@@ -461,14 +462,16 @@ pub struct PhotocraftApp {
     /// The Properties panel's adjustment edit in progress, with the tone editor's shown channel
     /// (`adjust_editors::PropertiesAdjust`).
     pub(crate) adjust_session: Option<adjust_editors::PropertiesAdjust>,
-    /// Twice the passes the Properties panel was not in front or ran without showing the Reset session's layer: the
+    /// Twice the passes the Properties panel was not in front or ran showing no adjustment layer's controls: the
     /// session (`adjust_editors`) takes a layer's settings anew after the panel stopped showing it. A pass count would
     /// also move while the panel replays its memoized body, which is still showing it.
     pub(crate) properties_hidden: u64,
-    /// Whether the Properties panel's run showed the Reset session's layer (`properties_hidden`).
-    pub(crate) properties_tracked: bool,
     /// The Color Picker dialog asking for a screen sample: the dialog and the field that took it.
     pub(crate) dialog_dropper: Option<(craft::ui::dialog::DialogId, String)>,
+    /// The tool that was active before the foreground or background Color Picker's dropper made the Eyedropper the
+    /// active tool, which comes back when the dropper is released, or that the tool stands (#16746). `None` until the
+    /// armed picker's switch happened.
+    pub(crate) dialog_dropper_tool: Option<dialogs::canvas_input::DropperTool>,
     /// The child dialog (colour picker or contour editor) the open Layer Style dialog has, with that dialog's id.
     pub(crate) layer_style_child: Option<(craft::ui::dialog::DialogId, dialogs::layer_style::Child)>,
     /// What each open Color Picker edits (`color_picker_ui`).
@@ -499,6 +502,9 @@ pub struct PhotocraftApp {
     filter_preview_worker: crate::dialogs::filter_preview_worker::Worker,
     /// Full CPU canvas redraws running in the background, by document (#4024).
     pub(crate) redraws: std::collections::HashMap<photocraft_doc::DocId, background_redraw::Redraw>,
+    /// How many redraw blocks have landed (`background_redraw::poll`): they reach the GPU canvas between the document
+    /// area's runs, so the area's version holds the count (`region_versions::canvas`).
+    pub(crate) redraw_landed: u64,
     /// The last finished background redraws, for going back to a state drawn a moment ago (#6528).
     pub(crate) kept: background_redraw::KeptComposites,
     /// Select › Color Range dialog preview (proxy document + mask / image textures).
@@ -747,6 +753,8 @@ mod eyedropper_context_menu_tests;
 #[cfg(test)]
 mod menu_automate_groups_tests;
 #[cfg(test)]
+mod paint_bucket_options_fields_tests;
+#[cfg(test)]
 mod patch_rasterize_prompt_tests;
 #[cfg(test)]
 mod patch_shift_constrain_tests;
@@ -838,6 +846,8 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod navigator_gpu_tests;
 
+#[cfg(test)]
+mod color_picker_drag_tests;
 #[cfg(test)]
 mod color_swatch_tests;
 #[cfg(test)]
@@ -938,6 +948,8 @@ mod move_shift_click_tests;
 mod move_target_default_tests;
 
 #[cfg(test)]
+mod paint_bucket_pasteboard_color_tests;
+#[cfg(test)]
 mod wand_press_inside_selection_tests;
 
 #[cfg(test)]
@@ -1009,6 +1021,9 @@ mod warp_text_dialog_tests;
 
 #[cfg(test)]
 mod options_bar_mode_wheel_tests;
+
+#[cfg(test)]
+mod options_bar_percent_arrow_repeat_tests;
 
 #[cfg(test)]
 mod field_wheel_app_tests;
