@@ -92,23 +92,26 @@ pub(super) fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
     h.run_steps(3);
 }
 
-/// Scrolls the open paper list until the row `label` is shown: the list draws only the rows in view, so a row near
-/// the end is not in the access tree until the wheel has brought it into view.
+/// Scrolls the open paper list until the row `label` is shown: the list draws only the rows in view, so a row out of
+/// view is not in the access tree until the wheel has brought it in. The list opens scrolled to the chosen paper, so
+/// the row can be above it as well as below: scroll down to the end, then up to the top.
 fn reveal(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
-    for _ in 0..40 {
-        if h.query_by_label(label).is_some() {
-            return;
+    for dy in [-3.0, 3.0] {
+        for _ in 0..40 {
+            if h.query_by_label(label).is_some() {
+                return;
+            }
+            let list = h.query_all_by_role(egui::accesskit::Role::ListBox).last().expect("an open list").rect();
+            h.hover_at(list.center());
+            h.event(Event::MouseWheel {
+                source: egui::MouseWheelSource::Unknown,
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, dy),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            });
+            h.run_steps(2);
         }
-        let list = h.query_all_by_role(egui::accesskit::Role::ListBox).last().expect("an open list").rect();
-        h.hover_at(list.center());
-        h.event(Event::MouseWheel {
-            source: egui::MouseWheelSource::Unknown,
-            unit: egui::MouseWheelUnit::Line,
-            delta: vec2(0.0, -3.0),
-            phase: egui::TouchPhase::Move,
-            modifiers: Modifiers::NONE,
-        });
-        h.run_steps(2);
     }
     panic!("the row {label} never came into view");
 }
