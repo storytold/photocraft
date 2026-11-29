@@ -126,6 +126,8 @@ mod symmetry_path_delete_tests;
 pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;
+#[cfg(test)]
+mod transform_preset_history_name_tests;
 pub mod type_cmds;
 pub mod type_extra_cmds;
 #[cfg(test)]
