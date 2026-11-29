@@ -310,8 +310,13 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
             }
         }
     }
-    if let Some(d) = selected {
-        app.session.set_active(d);
+    if let Some(d) = selected
+        && d != active
+        && app.session.set_active(d)
+    {
+        // The panes drew with the document active before the press: the task bars, the active pane and the tab
+        // highlight would show the old one for this frame, so the frame is drawn again with the new one.
+        ui.ctx().request_discard("a pane activated its document");
     }
     // A clean document can leave the session immediately, so close only after the pane indices were used.
     for id in closing {
