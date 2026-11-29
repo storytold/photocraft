@@ -293,32 +293,22 @@ fn layer_mask_display_options() {
 
 #[test]
 fn quick_mask_round_trip_keeps_select_all() {
-    // #2743 case 2: a full selection comes back full, in either mode.
+    // #2743 case 2: a full selection comes back full with Color Indicates: Selected Areas. With
+    // Masked Areas an all-white Quick Mask masks nothing and leaves no selection (#17491).
     for depth in [8, 16] {
-        for indicates in ["masked", "selected"] {
-            let mut s = session_depth(depth);
-            s.execute("channel.options", json!({"channel": "quickMask", "indicates": indicates})).unwrap();
-            s.execute("select.all", json!({})).unwrap();
-            s.execute("select.editInQuickMaskMode", json!({})).unwrap();
-            s.execute("select.editInQuickMaskMode", json!({})).unwrap();
-            assert!(doc(&s).selection.is_some(), "depth {depth} {indicates}: Select All survives");
-            assert_eq!((sel_at(&s, 0, 0), sel_at(&s, 39, 19)), (1.0, 1.0), "depth {depth} {indicates}");
-            // Switching the mode in between doesn't change what is selected.
-            s.execute("select.editInQuickMaskMode", json!({})).unwrap();
-            let other = if indicates == "masked" { "selected" } else { "masked" };
-            s.execute("channel.options", json!({"channel": "quickMask", "indicates": other})).unwrap();
-            s.execute("select.editInQuickMaskMode", json!({})).unwrap();
-            assert_eq!((sel_at(&s, 0, 0), sel_at(&s, 39, 19)), (1.0, 1.0), "depth {depth} {indicates}→{other}");
-        }
+        let mut s = session_depth(depth);
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+        s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+        assert!(doc(&s).selection.is_none(), "depth {depth} masked: all white is no selection");
+        let mut s = session_depth(depth);
+        s.execute("channel.options", json!({"channel": "quickMask", "indicates": "selected"})).unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+        s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+        assert!(doc(&s).selection.is_some(), "depth {depth} selected: Select All survives");
+        assert_eq!((sel_at(&s, 0, 0), sel_at(&s, 39, 19)), (1.0, 1.0), "depth {depth} selected");
     }
-    // A no-selection entry followed by Select All entry: the second one isn't "no selection".
-    let mut s = session();
-    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
-    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
-    s.execute("select.all", json!({})).unwrap();
-    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
-    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
-    assert_eq!(sel_at(&s, 20, 10), 1.0);
 }
 
 #[test]

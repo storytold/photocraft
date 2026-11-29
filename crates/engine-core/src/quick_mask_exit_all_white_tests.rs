@@ -1,0 +1,94 @@
+//! Leaving Quick Mask (Color Indicates: Masked Areas) with an all-white channel leaves no
+//! selection, whatever was selected before entering. Partial values still turn into a partial
+//! selection (#17491).
+
+use crate::Session;
+use serde_json::json;
+
+/// 200 x 100 px RGB document, as in the issue's measurement.
+fn session(depth: u32) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100, "depth": depth, "background": "white"})).unwrap();
+    s
+}
+
+/// Fills the whole Quick Mask with the grey `v` (0..=255), as Edit > Fill with that colour does:
+/// in Quick Mask mode Clear fills the mask with the background colour, and nothing is selected.
+fn fill_quick_mask(s: &mut Session, v: u8) {
+    let g = f32::from(v) / 255.0;
+    s.tools.background = [g, g, g, 1.0];
+    s.execute("edit.clear", json!({})).unwrap();
+}
+
+fn sel_at(s: &Session, x: i32, y: i32) -> f32 {
+    s.active().unwrap().doc.selection.as_ref().map_or(0.0, |m| m.sample_channel(x, y, 0))
+}
+
+#[test]
+fn all_white_quick_mask_leaves_no_selection_after_a_rectangle() {
+    for depth in [8, 16, 32] {
+        let mut s = session(depth);
+        s.execute("select.rect", json!({"x": 50, "y": 25, "width": 100, "height": 50})).unwrap();
+        s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        fill_quick_mask(&mut s, 255);
+        s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert!(doc.selection.is_none(), "depth {depth}: all white is no selection, not Select All");
+    }
+}
+
+#[test]
+fn all_white_quick_mask_leaves_no_selection_after_select_all() {
+    let mut s = session(8);
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    fill_quick_mask(&mut s, 255);
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert!(s.active().unwrap().doc.selection.is_none());
+}
+
+#[test]
+fn all_white_quick_mask_leaves_no_selection_without_one_before() {
+    let mut s = session(8);
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    fill_quick_mask(&mut s, 255);
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert!(s.active().unwrap().doc.selection.is_none());
+}
+
+#[test]
+fn partial_values_keep_todays_selection() {
+    for (v, want) in [(128u8, 128.0f32), (81, 81.0)] {
+        let mut s = session(8);
+        s.execute("select.rect", json!({"x": 50, "y": 25, "width": 100, "height": 50})).unwrap();
+        s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        fill_quick_mask(&mut s, v);
+        s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+        assert!(s.active().unwrap().doc.selection.is_some(), "channel {v}: a partial selection");
+        for (x, y) in [(0, 0), (100, 50), (199, 99)] {
+            let got = (sel_at(&s, x, y) * 255.0).round();
+            assert_eq!(got, want, "channel {v} at {x},{y}");
+        }
+    }
+}
+
+#[test]
+fn selected_areas_all_white_keeps_todays_select_all() {
+    // Not measured: Color Indicates: Selected Areas keeps today's behaviour.
+    let mut s = session(8);
+    s.execute("channel.options", json!({"channel": "quickMask", "indicates": "selected"})).unwrap();
+    s.execute("select.rect", json!({"x": 50, "y": 25, "width": 100, "height": 50})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    fill_quick_mask(&mut s, 255);
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!((sel_at(&s, 0, 0), sel_at(&s, 199, 99)), (1.0, 1.0));
+}
+
+#[test]
+fn rectangle_round_trip_is_unchanged() {
+    let mut s = session(8);
+    s.execute("select.rect", json!({"x": 50, "y": 25, "width": 100, "height": 50})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!((sel_at(&s, 60, 30), sel_at(&s, 10, 10)), (1.0, 0.0));
+}

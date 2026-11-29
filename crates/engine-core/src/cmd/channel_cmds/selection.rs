@@ -145,12 +145,13 @@ pub(super) fn uniform(vals: &[f32], target: f32) -> bool {
     vals.iter().all(|v| (v - target).abs() <= 0.5 / 255.0)
 }
 
-/// The selection a Quick Mask channel turns back into. All white is Select All, unless Quick
-/// Mask was entered with no selection and the white is its untouched masked-areas start.
+/// The selection a Quick Mask channel turns back into. An all-white masked-areas channel masks
+/// nothing and leaves no selection, whatever was selected on entering, as in the reference
+/// application (#17491). Selected Areas keeps all white as Select All.
 fn selection_from(doc: &Document, ch: &AlphaChannel) -> Option<Surface> {
     let area = doc.bounds();
     let vals = read_plane(&ch.surface, area);
-    if doc.quick_mask_unselected && ch.indicates != ColorIndicates::SelectedAreas && uniform(&vals, 1.0) {
+    if ch.indicates != ColorIndicates::SelectedAreas && uniform(&vals, 1.0) {
         return None;
     }
     sel::combine(None, &vals, area, SelectionMode::Replace)
