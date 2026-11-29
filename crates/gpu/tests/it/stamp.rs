@@ -4,7 +4,7 @@
 //! same dabs.
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Color, Document, Fill, Layer, LayerContent, LayerId, LayerMask, Size};
+use photocraft_doc::{Adjustment, Color, Document, Fill, Layer, LayerContent, LayerId, LayerMask, Size};
 use photocraft_geom::Rect;
 use photocraft_gpu::{Compositor, GpuDab, MAX_IN_FLIGHT, MAX_TILES_PER_BUFFER, MaskPrecision, MaskReadback, StampStats, Unsupported};
 use photocraft_paint::{BrushContext, BrushSettings, Dab, StrokePoint, StrokeRenderer, TipGeometry};
@@ -573,4 +573,27 @@ fn closing_a_document_drops_its_external_masks() {
     g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
     g.comp.retain_docs(|d| d != doc.id);
     assert!(!g.comp.has_external_mask(layer));
+}
+
+/// A stroke changes its mask without changing the document, so no cached composite may hold its
+/// layer; the layers below it are still composited once and reused.
+#[test]
+fn a_live_external_mask_keeps_the_composite_below_it_cached() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (mut doc, layer) = document(1.0);
+    let invert = || Layer::new("invert", LayerContent::Adjustment(Adjustment::Invert));
+    // Two adjustments under the stroke's layer and two over it.
+    for _ in 0..2 {
+        doc.layers.insert(1, invert());
+        doc.layers.push(invert());
+    }
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    stamp(&mut g, layer, &every_cell());
+    let render = |g: &mut Gpu| photocraft_gpu::render_to_vec_stats(&mut g.comp, &g.device, &g.queue, &doc, doc.bounds()).expect("renders");
+    let (first, _) = render(&mut g);
+    render(&mut g);
+    let (third, stats) = render(&mut g);
+    assert!(stats.prefix_hits > 0, "{stats:?}");
+    assert_eq!(third, first);
 }

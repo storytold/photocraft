@@ -169,8 +169,12 @@ impl Compositor {
         let runs = batch_runs(&plan);
         let checkpoint = if flush {
             let starts = run_starts(&runs);
-            let resumable: Vec<_> = plan.checkpoints.iter().filter(|c| starts.get(c.pass_end).copied().unwrap_or(false)).copied().collect();
-            self.invalidate_external_prefix(doc);
+            // A live external mask's pixels change without its document layer changing, so the
+            // prefix's snapshot comparison cannot see it: only the checkpoints below the lowest
+            // such layer are offered, and they stay cached while the stroke is drawn.
+            let floor = self.external.keys().filter_map(|id| doc.path_of(*id)?.first().copied()).min().unwrap_or(usize::MAX);
+            let resumable: Vec<_> =
+                plan.checkpoints.iter().filter(|c| c.layer_end <= floor && starts.get(c.pass_end).copied().unwrap_or(false)).copied().collect();
             self.prefix.prepare(doc, &resumable)
         } else {
             None

@@ -304,17 +304,6 @@ impl Compositor {
         key.1 == Role::Mask && self.external.contains_key(&key.0)
     }
 
-    /// Drop the lower-stack composites that include an external mask's layer: its pixels change
-    /// without its document layer changing, so the prefix's snapshot comparison cannot see it. A
-    /// composite of the layers *below* it stays.
-    pub(crate) fn invalidate_external_prefix(&mut self, doc: &super::Document) {
-        for layer in self.external.keys() {
-            if let Some(root) = doc.path_of(*layer).and_then(|p| p.first().copied()) {
-                self.prefix.invalidate_from(root);
-            }
-        }
-    }
-
     /// The area `layer`'s external mask covers once `rects` are stamped, and the cells to make
     /// or grow for them.
     fn plan_cells(&self, layer: LayerId, rects: &[Rect]) -> (Rect, Vec<CellPlan>) {
