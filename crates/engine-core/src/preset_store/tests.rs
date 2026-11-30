@@ -484,11 +484,17 @@ fn startup_attachment_keeps_numeric_calls_in_their_source_list() {
 
     let mut reopened = crate::session();
     assert!(reopened.attach_preset_store(open(Box::new(mem))).is_empty());
-    let early = reopened.execute("actions.get", json!({"action": "Early"})).unwrap();
-    assert_eq!(early["steps"], json!([["actions.play", {"action": 0}], ["actions.play", {"action": -1}]]));
-    let other = reopened.execute("actions.get", json!({"action": "Other"})).unwrap();
+    let effective_steps = |name| {
+        let action = reopened.actions().list.actions().iter().find(|action| action.name == name).unwrap();
+        action
+            .steps
+            .iter()
+            .map(|step| (&step.command, crate::actions_cmds::playback_params(&reopened, &step.command, &step.params).unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(json!(effective_steps("Early")), json!([["actions.play", {"action": 0}], ["actions.play", {"action": -1}]]));
     assert_eq!(
-        other["steps"],
+        json!(effective_steps("Other")),
         json!([
             ["actions.play", {"action": -1}],
             ["file.automate.batch", {"action": 2}],
@@ -498,6 +504,30 @@ fn startup_attachment_keeps_numeric_calls_in_their_source_list() {
             ["actions.play", {"action": -1}]
         ])
     );
+
+    let scoped_batch = json!({
+        "source": "open",
+        "action": "Caller",
+        "calledActions": [{"name": "Embedded", "steps": [["layer.new.layer", {"name": "From embedded target"}]]}],
+    });
+    for session in [&mut s, &mut reopened] {
+        if session.active().is_none() {
+            session.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+        }
+        let played = session.execute("file.automate.batch", scoped_batch.clone()).unwrap();
+        assert_eq!(played["errors"], json!([]), "{played}");
+        assert_eq!(session.active().unwrap().doc.layers.last().unwrap().name, "From embedded target");
+    }
+
+    let mut steps = [("file.automate.batch".into(), scoped_batch)];
+    let captured = crate::actions_cmds::called_actions(reopened.actions().list.actions(), &mut steps);
+    let mut droplet_session = crate::session();
+    droplet_session.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    droplet_session.actions_mut().list = ActionList::from_file(ActionsFile::new(captured, Vec::new()));
+    let [(command, params)] = steps;
+    let played = droplet_session.execute(&command, params).unwrap();
+    assert_eq!(played["errors"], json!([]), "{played}");
+    assert_eq!(droplet_session.active().unwrap().doc.layers.last().unwrap().name, "From embedded target");
 }
 
 /// A large pattern opens as a small preview (texture libraries run to gigabytes) and is read at
