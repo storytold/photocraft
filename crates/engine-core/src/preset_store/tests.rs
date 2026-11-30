@@ -452,6 +452,54 @@ fn stored_action_ids_move_to_names_on_load() {
     assert!(!saved.contains(id), "{saved}");
 }
 
+#[test]
+fn startup_attachment_keeps_numeric_calls_in_their_source_list() {
+    use crate::actions_cmds::{Action, ActionStep};
+
+    let mem = MemBackend::default();
+    let store = json!({"version": 1, "actions": [
+        {"name": "Target", "steps": [["layer.new.layer", {"name": "From saved target"}]]},
+        {"name": "Clash", "steps": []},
+        {"name": "Caller", "steps": [["actions.play", {"action": 0}]]},
+        {"name": "Other", "steps": [
+            ["actions.play", {"action": 1}],
+            ["file.automate.batch", {"action": 0}],
+            ["file.automate.createDroplet", {"action": 0}],
+            ["file.automate.batch", {"steps": [["actions.play", {"action": 0}]]}],
+            ["file.automate.batch", {"steps": [["actions.play", {"action": 0}]], "calledActions": []}],
+            ["actions.play", {"action": 4}]
+        ]}
+    ]});
+    mem.write(ACTIONS_FILE, &serde_json::to_vec(&store).unwrap()).unwrap();
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action::new("Clash", Vec::new())).unwrap();
+    let early = vec![ActionStep::new("actions.play", json!({"action": 0})), ActionStep::new("actions.play", json!({"action": 2}))];
+    s.actions_mut().list.push(Action::new("Early", early)).unwrap();
+    assert!(s.attach_preset_store(open(Box::new(mem.clone()))).is_empty());
+
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Caller"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(s.active().unwrap().doc.layers.last().unwrap().name, "From saved target");
+
+    let mut reopened = crate::session();
+    assert!(reopened.attach_preset_store(open(Box::new(mem))).is_empty());
+    let early = reopened.execute("actions.get", json!({"action": "Early"})).unwrap();
+    assert_eq!(early["steps"], json!([["actions.play", {"action": 0}], ["actions.play", {"action": -1}]]));
+    let other = reopened.execute("actions.get", json!({"action": "Other"})).unwrap();
+    assert_eq!(
+        other["steps"],
+        json!([
+            ["actions.play", {"action": -1}],
+            ["file.automate.batch", {"action": 2}],
+            ["file.automate.createDroplet", {"action": 2}],
+            ["file.automate.batch", {"steps": [["actions.play", {"action": 2}]]}],
+            ["file.automate.batch", {"steps": [["actions.play", {"action": 0}]], "calledActions": []}],
+            ["actions.play", {"action": -1}]
+        ])
+    );
+}
+
 /// A large pattern opens as a small preview (texture libraries run to gigabytes) and is read at
 /// full size when it is used; its preview file goes with it on delete.
 #[test]

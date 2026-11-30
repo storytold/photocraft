@@ -324,6 +324,37 @@ pub(crate) fn shift_action_calls(step: &mut ActionStep, at: usize, count: usize)
     });
 }
 
+/// Relocate numeric selectors from one startup list into the attached list. A missing or
+/// discarded source row must still fail instead of taking a slot in the other list.
+pub(crate) fn relocate_action_indices(list: &mut ActionList, rows: &[Option<usize>]) {
+    for &row in rows.iter().flatten() {
+        for step in 0..list.step_count(row) {
+            let mut edited = list.actions()[row].steps[step].clone();
+            let mut changed = false;
+            visit_calls(step_calls(std::slice::from_mut(&mut edited)), &mut |id, params, _| {
+                match id {
+                    "actions.play" => {}
+                    "file.automate.batch" | "file.automate.createDroplet" if params.get("set").is_none_or(Value::is_null) => {
+                        if params.get("steps").is_some() {
+                            return;
+                        }
+                    }
+                    _ => return,
+                }
+                let Some(index) = params.get("action").and_then(num).and_then(|index| usize::try_from(index).ok()) else { return };
+                let target = rows.get(index).copied().flatten();
+                if target != Some(index) {
+                    params["action"] = target.map_or_else(|| json!(-1), |row| json!(row));
+                    changed = true;
+                }
+            });
+            if changed {
+                let _ = list.replace_step(row, step, edited);
+            }
+        }
+    }
+}
+
 /// Capture transitive Play Action, Conditional and Batch dependencies for a standalone droplet
 /// (#2794, #6804). Ordinary references become names; normalized copies keep source-list order.
 /// A named Batch with its own action list selects an untouched source copy at an exported index,

@@ -57,7 +57,7 @@ use photocraft_paint::{BrushPreset, BrushSettings, GrayTile, Pattern, PresetCapt
 use serde::{Deserialize, Serialize};
 
 use crate::Session;
-use crate::actions_cmds::{ActionList, ActionsFile, name_id_shortcuts};
+use crate::actions_cmds::{ActionList, ActionsFile, name_id_shortcuts, relocate_action_indices};
 use craft::automation::actions::ActionsFileError;
 
 mod patterns;
@@ -1226,15 +1226,20 @@ impl PresetStoreExt for Session {
         } else {
             name_id_shortcuts(self, &action_ids);
             let ActionsFile { actions, sets, .. } = disk.to_file();
-            for action in actions {
-                // A name the session already has is refused: the session's wins.
-                let _ = self.actions_mut().list.push(action);
+            let list = &mut self.actions_mut().list;
+            let live_count = list.actions().len();
+            // A name the session already has is refused: the session's wins.
+            let disk_rows: Vec<_> = actions.into_iter().map(|action| list.push(action).ok()).collect();
+            if list.actions().len() > live_count {
+                let live_rows: Vec<_> = (0..live_count).map(Some).collect();
+                relocate_action_indices(list, &live_rows);
+                relocate_action_indices(list, &disk_rows);
             }
             for set in sets {
-                let _ = self.actions_mut().list.new_set(&set);
+                let _ = list.new_set(&set);
             }
             // The merged list differs from the file even when nothing was added.
-            self.actions_mut().list.touch();
+            list.touch();
         }
         self.brush_presets_changed();
         self.sync_preset_store();
