@@ -29,6 +29,10 @@ const HARDNESS_TRAVEL: f32 = 400.0;
 const OPACITY_TRAVEL: f32 = 200.0;
 /// The overlay alpha of the preview tint.
 const TINT_ALPHA: u8 = 110;
+/// The Background Eraser's third readout row: the reference shows "Opacity : 50 %" there, the
+/// tool's Tolerance after Reset Tool and not an opacity the tool has (#18053). Unmeasured for other
+/// Tolerance values, so the row stays at 50 until they are (#18053).
+const BACKGROUND_ERASER_READOUT_OPACITY: f64 = 50.0;
 
 /// The brush resize drag of the painting tools, kept in `PhotocraftApp::brush_resize`. The painting tool takes it
 /// out of the app for each call, so its methods get the app as an argument.
@@ -98,7 +102,7 @@ impl PaintResize {
             return false;
         }
         self.key += 1;
-        self.hud(cx);
+        self.hud(app, cx);
         true
     }
 
@@ -108,7 +112,7 @@ impl PaintResize {
         let Some(space) = cx.space() else { return };
         let step = self.resize.track(&space.view, pointer.pos);
         self.apply(app, step);
-        self.hud(cx);
+        self.hud(app, cx);
     }
 
     /// The button came up: the last values stay.
@@ -126,13 +130,20 @@ impl PaintResize {
 
     /// Asks for the diameter and level readout beside the pointer while a resize runs. `hud`, not `readout`: Show
     /// Transformation Values never hides it. The request lasts one pass, so the tool repeats it every pass.
-    pub(crate) fn hud(&self, cx: &mut ToolContext<'_>) {
+    /// The Background Eraser gets a third row, Opacity (#18053).
+    pub(crate) fn hud(&self, app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
         if !self.resize.active() {
             return;
         }
 
         let words = cx.words::<CanvasControlWords>();
-        let rows = self.resize.readout_rows(&cx.units(), &words);
+        let mut rows = self.resize.readout_rows(&cx.units(), &words);
+        // The reference's third row is there beside a Hardness row; with "Vary Round Brush Hardness on HUD" off the
+        // level row is already Opacity, and a second one would repeat it.
+        if app.ui.tool == Tool::BackgroundEraser && varies_hardness(app) {
+            let opacity = cx.units().percent(BACKGROUND_ERASER_READOUT_OPACITY);
+            rows.push((words.opacity.clone(), opacity));
+        }
         cx.hud(rows);
     }
 
@@ -174,6 +185,10 @@ impl PaintResize {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "brush_resize_background_eraser_opacity_row_tests.rs"]
+mod background_eraser_opacity_row_tests;
 
 #[cfg(test)]
 #[path = "../brush_resize_hardness_rate_tests.rs"]
