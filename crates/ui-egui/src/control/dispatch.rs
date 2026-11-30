@@ -171,9 +171,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         return run_waiting(app, wait, |app| {
             // These bypass `menus::invoke`: a Type box drag in progress applies its box first.
             crate::type_box_preview::end_drag(app);
+            let revealed = crate::layer_reveal::mark(app);
             let previous = std::mem::replace(&mut app.programmatic_playback, true);
             let result = app.run(id, params);
             app.programmatic_playback = previous;
+            crate::layer_reveal::file(app, revealed);
             result
         });
     }
