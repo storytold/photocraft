@@ -1,6 +1,7 @@
 //! A control request that would change the document or drive the pointer is refused while the person holds a
 //! painting stroke, so the stroke lands as drawn (#17589, #17590, #17593). Reads still answer, and a stroke the
 //! control channel itself drives keeps taking requests.
+#![cfg(not(target_arch = "wasm32"))]
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 
