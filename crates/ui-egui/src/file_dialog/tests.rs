@@ -1100,7 +1100,7 @@ fn render_video_menu_asks_for_directory_and_writes_frames_only_after_confirmatio
     ));
     let path = dir.to_string_lossy().into_owned();
 
-    let result = menus::invoke(&mut app, &ctx, "file.export.renderVideo", json!({})).unwrap();
+    let result = menus::invoke(&mut app, &ctx, "file.export.renderVideo", json!({"format": "png"})).unwrap();
     assert_eq!(result["fileDialog"], "folder");
     assert_eq!(last_request(&files).kind, PickKind::Folder);
     assert!(!dir.exists(), "a menu click must not create an output directory");
@@ -1109,7 +1109,7 @@ fn render_video_menu_asks_for_directory_and_writes_frames_only_after_confirmatio
     app.poll_file_dialog();
     assert!(!dir.exists(), "cancelling the picker must not render video");
 
-    menus::invoke(&mut app, &ctx, "file.export.renderVideo", json!({})).unwrap();
+    menus::invoke(&mut app, &ctx, "file.export.renderVideo", json!({"format": "png"})).unwrap();
     answer(&files, chose(&path));
     app.poll_file_dialog();
     let rendered: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path()).collect();
@@ -1693,3 +1693,5 @@ fn save_types_list_the_document_formats_then_the_rest_by_name() {
 }
 
 mod image_sequence_tests;
+#[path = "render_video_tests.rs"]
+mod render_video_tests;

@@ -252,3 +252,36 @@ fn each_file_is_one_frame_even_an_animated_gif() {
     assert!((0..v.len()).all(|i| super::frame_pixels(v, i).pixel(20, 15) == RED), "each file's first frame");
     assert_eq!(s.active().unwrap().doc.timeline.as_ref().unwrap().duration, 2);
 }
+
+/// An OpenEXR run opens as a 32-bit document and Render Video writes it back as OpenEXR frames,
+/// each frame's own pixels with values above 1 kept.
+#[test]
+fn an_exr_run_renders_back_to_exr_frames_with_values_above_one() {
+    let d = folder("exr-render");
+    for (i, red) in [2.0f32, 4.0].into_iter().enumerate() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 6, "depth": 32})).unwrap();
+        s.edit("Fill", |doc, active| {
+            let fmt = doc.pixel_format();
+            let all = photocraft_geom::Rect { x0: 0, y0: 0, x1: 8, y1: 6 };
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(all, &photocraft_raster::from_rgba(&fmt, [red, 0.5, 0.25, 1.0]));
+            Ok(())
+        })
+        .unwrap();
+        let bytes = photocraft_io::export(&s.active().unwrap().doc, "exr", &photocraft_io::ExportOptions::default()).unwrap().bytes;
+        std::fs::write(d.join(format!("plate.{:04}.exr", i + 1)), bytes).unwrap();
+    }
+    let mut s = crate::session();
+    open(&mut s, &d, "plate.0001.exr", json!({})).unwrap();
+    let out = d.join("out");
+    s.execute("file.export.renderVideo", json!({"dir": out.to_string_lossy(), "format": "exr"})).unwrap();
+    let stem = safe_stem(&s.active().unwrap().doc.name);
+    let red: Vec<f32> = (0..2)
+        .map(|f| {
+            let bytes = std::fs::read(out.join(format!("{stem}_{f:04}.exr"))).unwrap();
+            let doc = photocraft_io::import("frame.exr", &bytes).unwrap().document;
+            photocraft_compose::flatten_to_surface(&doc, doc.pixel_format(), None).pixel(3, 3)[0]
+        })
+        .collect();
+    assert!(red[0] > 1.5 && red[1] > red[0] + 1.0, "each frame keeps its own value above 1: {red:?}");
+}

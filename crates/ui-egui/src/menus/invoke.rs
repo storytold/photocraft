@@ -618,12 +618,14 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let document = app.session.active().ok_or("no document")?.doc.id;
-                let mut render_params = params.as_object().cloned().unwrap_or_default();
-                Some(app.ask_folder(move |app, dir| {
-                    render_params.insert("dir".into(), json!(dir));
-                    app.with_document(document, |app| app.run("file.export.renderVideo", Value::Object(render_params)))
-                }))
+                // A format given skips the format dialog and asks only for the folder.
+                match params.get("format").and_then(Value::as_str) {
+                    Some(format) => {
+                        let document = app.session.active().ok_or("no document")?.doc.id;
+                        Some(crate::dialogs::render_video_ui::ask_folder_and_render(app, document, format))
+                    }
+                    None => Some(crate::dialogs::render_video_ui::open(app).map(|id| json!({"dialog": id.value()}))),
+                }
             }
         }
         layer if matches!(layer, "layer.exportAs" | "layer.quickExportAsPng") && params.as_object().is_none_or(|object| object.is_empty()) => {
