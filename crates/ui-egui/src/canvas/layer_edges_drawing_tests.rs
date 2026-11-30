@@ -42,8 +42,8 @@ fn blue_meshes(shapes: &[ClippedShape]) -> Vec<&Mesh> {
 
 fn covers(mesh: &Mesh, sample: Pos2) -> bool {
     let side = |a: Pos2, b: Pos2| (b.x - a.x) * (sample.y - a.y) - (b.y - a.y) * (sample.x - a.x);
-    mesh.indices.chunks_exact(3).any(|tri| {
-        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| mesh.vertices[i as usize].pos);
+    mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
+        let [a, b, c] = (*tri).map(|i| mesh.vertices[i as usize].pos);
         let signs = [side(a, b), side(b, c), side(c, a)];
         signs.iter().all(|&s| s >= 0.0) || signs.iter().all(|&s| s <= 0.0)
     })
