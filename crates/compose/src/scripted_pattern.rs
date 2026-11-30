@@ -1,6 +1,6 @@
 //! Scripted patterns: Edit › Fill › Pattern with Script on lays the chosen pattern out as separate tiles instead of a
-//! plain repeat. Brick Fill, Cross Weave, Place Along Path, Random Fill and Spiral paint today; the others extend
-//! [`SCRIPTS`], [`controls`] and [`render`] with their own layout.
+//! plain repeat. Every script paints: Brick Fill, Cross Weave, Place Along Path, Random Fill, Spiral and Symmetry Fill
+//! ([`symmetry`]); each has its own [`controls`] and layout in [`render`].
 //!
 //! Every script shares the per-tile Color and Brightness randomness ([`Jitter`]): at 0 a tile keeps the pattern's
 //! exact colours, above 0 each placed tile drifts by its own random amount. Areas no tile covers stay transparent.
@@ -14,6 +14,10 @@ use photocraft_vector::flatten::flatten_path;
 
 use crate::pattern::{Placement, Tile};
 
+pub mod symmetry;
+
+pub use symmetry::{SYMMETRY_TYPES, SymmetryFill};
+
 /// The scripts in the Script list's order: (parameter value, name). The name is also the script dialog's title.
 pub const SCRIPTS: [(&str, &str); 6] = [
     ("brickFill", "Brick Fill"),
@@ -25,7 +29,7 @@ pub const SCRIPTS: [(&str, &str); 6] = [
 ];
 
 /// The scripts that paint today; the rest are listed but answer "not supported yet".
-pub const SUPPORTED: [&str; 5] = ["brickFill", "crossWeave", "placeAlongPath", "randomFill", "spiral"];
+pub const SUPPORTED: [&str; 6] = ["brickFill", "crossWeave", "placeAlongPath", "randomFill", "spiral", "symmetryFill"];
 
 /// Whether `script` keeps its tiles near the selected path when there is one.
 pub fn uses_path(script: &str) -> bool {
@@ -137,6 +141,14 @@ pub fn controls(script: &str, width: u32, height: u32) -> Option<Vec<Control>> {
             Control::check("alternatePatterns", true),
             Control::new("scaleProgression", 100.0, 90.0, 110.0, 0),
             Control::check("skipSymbolRotation", false),
+            Control::new("colorRandomness", 0.05, 0.0, 1.0, 2),
+            Control::new("brightnessRandomness", 0.1, 0.0, 1.0, 2),
+        ]),
+        "symmetryFill" => Some(vec![
+            Control::new("symmetryType", symmetry::DEFAULT_TYPE as f64, 1.0, SYMMETRY_TYPES.len() as f64, 0),
+            Control::new("patternScale", 1.0, 0.25, 1.25, 2),
+            Control::new("translationAlongWidth", 75.0, -100.0, 100.0, 0),
+            Control::new("translationAlongHeight", 75.0, -100.0, 100.0, 0),
             Control::new("colorRandomness", 0.05, 0.0, 1.0, 2),
             Control::new("brightnessRandomness", 0.1, 0.0, 1.0, 2),
         ]),
@@ -424,12 +436,13 @@ impl CrossWeave {
     }
 }
 
-/// Where a scripted pattern goes: the `rect` it paints, the document `canvas` (its bounds) and, for a script that
-/// [`uses_path`], the selected `path` when there is one.
+/// Where a scripted pattern goes: the `rect` it paints, the document `canvas` (its bounds), the `centre` a symmetry
+/// turns about and, for a script that [`uses_path`], the selected `path` when there is one.
 #[derive(Clone, Copy, Debug)]
 pub struct Area<'a> {
     pub rect: Rect,
     pub canvas: Rect,
+    pub centre: (f64, f64),
     pub path: Option<&'a [Polyline]>,
 }
 
@@ -437,7 +450,7 @@ pub struct Area<'a> {
 /// from `value` (by [`Control`] key) and the per-tile randomness from `seed`. `None` for a script that does not paint
 /// yet.
 pub fn render(script: &str, value: &dyn Fn(&str) -> f64, seed: u64, tile: &Tile, size: (u32, u32), area: Area) -> Option<Vec<[f32; 4]>> {
-    let Area { rect, canvas, path } = area;
+    let Area { rect, canvas, centre, path } = area;
     let jitter = Jitter { color: value("colorRandomness") as f32, brightness: value("brightnessRandomness") as f32, seed };
     let (width, height) = size;
     match script {
@@ -488,6 +501,16 @@ pub fn render(script: &str, value: &dyn Fn(&str) -> f64, seed: u64, tile: &Tile,
                 jitter,
             };
             Some(layout.render(tile, width, height, path.unwrap_or_default(), rect))
+        }
+        "symmetryFill" => {
+            let fill = SymmetryFill {
+                kind: value("symmetryType"),
+                scale: value("patternScale"),
+                shift: (value("translationAlongWidth"), value("translationAlongHeight")),
+                centre,
+                jitter,
+            };
+            Some(fill.render(tile, width, height, rect))
         }
         _ => None,
     }

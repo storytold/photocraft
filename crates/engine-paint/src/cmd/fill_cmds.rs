@@ -214,7 +214,10 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                 } else {
                     None
                 };
-                let place = photocraft_compose::scripted_pattern::Area { rect: area, canvas: doc_bounds, path: path.as_deref() };
+                // A symmetry turns about the selection's centre, the canvas centre without one.
+                let centre = if sel.is_some() { area } else { doc_bounds };
+                let centre = (f64::from(centre.x0 + centre.x1) / 2.0, f64::from(centre.y0 + centre.y1) / 2.0);
+                let place = photocraft_compose::scripted_pattern::Area { rect: area, canvas: doc_bounds, centre, path: path.as_deref() };
                 Source::Pixels(area, scripted(p, script, &tile, &pat, place)?)
             } else {
                 // Photoshop's Fill uses the canvas origin.

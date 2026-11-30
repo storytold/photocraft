@@ -11,7 +11,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{MemoryStage, SaveKey};
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::value_drag::SliderScale;
-use photocraft_compose::scripted_pattern::{Area, Control, SCRIPTS, controls, greyed_by, render, sample_curve, uses_path};
+use photocraft_compose::scripted_pattern::{Area, Control, SCRIPTS, SYMMETRY_TYPES, controls, greyed_by, render, sample_curve, uses_path};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -64,6 +64,9 @@ fn label(key: &str) -> Label {
         "alternatePatterns" => tl!("Alternate patterns"),
         "scaleProgression" => tl!("Scale progression"),
         "skipSymbolRotation" => tl!("Skip symbol rotation"),
+        "symmetryType" => tl!("Symmetry type"),
+        "translationAlongWidth" => tl!("Pattern translation along width"),
+        "translationAlongHeight" => tl!("Pattern translation along height"),
         _ => tl!("Value"),
     })
 }
@@ -74,6 +77,8 @@ fn unit(key: &str) -> Option<Label> {
         "spacing" | "density" | "maxDistanceFromPath" | "ringSpacing" | "patternSpacing" | "distanceFromPath" => Some(Label::from(tl!("px"))),
         "offsetBetweenRows" | "scaleProgression" => Some(Label::from(tl!("%"))),
         "patternRotateAngle" | "angleFromPath" => Some(Label::from(tl!("°"))),
+        "translationAlongWidth" => Some(Label::from(tl!("% of width"))),
+        "translationAlongHeight" => Some(Label::from(tl!("% of height"))),
         _ => None,
     }
 }
@@ -96,6 +101,16 @@ pub(crate) fn script_options() -> Vec<(String, Label)> {
     SCRIPTS.iter().map(|(k, _)| (k.to_string(), title(k))).collect()
 }
 
+/// The values picked from a list instead of typed: Symmetry Fill's type, held as the entry's number ("1".."33").
+fn is_choice(key: &str) -> bool {
+    key == "symmetryType"
+}
+
+/// The Symmetry type list: the 33 types by number, in the reference order.
+fn symmetry_types() -> Vec<(String, Label)> {
+    SYMMETRY_TYPES.iter().enumerate().map(|(i, name)| ((i + 1).to_string(), Label::from(tl!(name)))).collect()
+}
+
 /// The dialog rows of `script`'s `controls`; Max distance from path is greyed without a selected path (`has_path`).
 fn rows(script: &str, controls: &[Control], has_path: bool) -> Vec<Param> {
     let presets = PRESETS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
@@ -106,6 +121,11 @@ fn rows(script: &str, controls: &[Control], has_path: bool) -> Vec<Param> {
             .separated_at(4),
     ];
     for c in controls {
+        if is_choice(c.key) {
+            let default = format!("{}", c.default as i64);
+            rows.push(Param::new(c.key, label(c.key), ParamKind::choice(symmetry_types(), Some(default))));
+            continue;
+        }
         if c.toggle {
             rows.push(Param::new(c.key, label(c.key), ParamKind::bool(c.default >= 0.5)));
             continue;
@@ -125,15 +145,17 @@ fn rows(script: &str, controls: &[Control], has_path: bool) -> Vec<Param> {
     rows
 }
 
-/// The value of `c` in `f`, a check box as 1 (on) or 0 (off).
+/// The value of `c` in `f`, a check box as 1 (on) or 0 (off), a list entry as its number.
 fn value(f: &DialogFields, c: &Control) -> Option<f64> {
-    if c.toggle { f.bool(c.key).map(|on| f64::from(u8::from(on))) } else { f.number(c.key) }
+    if c.toggle { f.bool(c.key).map(|on| f64::from(u8::from(on))) } else { f.number(c.key).or_else(|| f.text(c.key)?.parse().ok()) }
 }
 
-/// Sets `c` in `f` to `v`, a check box on from 0.5.
+/// Sets `c` in `f` to `v`, a check box on from 0.5, a list entry by its number.
 fn set_value(f: &mut DialogFields, c: &Control, v: f64) {
     if c.toggle {
         f.set(c.key, v >= 0.5);
+    } else if is_choice(c.key) {
+        f.set(c.key, format!("{}", c.clamp(v).round() as i64));
     } else {
         f.set(c.key, v);
     }
@@ -324,7 +346,14 @@ fn preview(
     let get = |k: &str| controls.iter().zip(&values).find(|(c, _)| c.key == k).map_or(0.0, |(_, v)| *v);
     let curve = (on_path && uses_path(script)).then(|| sample_curve(PREVIEW));
     let area = photocraft_geom::Rect::new(0, 0, PREVIEW as i32, PREVIEW as i32);
-    let px = render(script, &get, 1, &tile, (p.width, p.height), Area { rect: area, canvas: area, path: curve.as_deref() })?;
+    let px = render(
+        script,
+        &get,
+        1,
+        &tile,
+        (p.width, p.height),
+        Area { rect: area, canvas: area, centre: (f64::from(PREVIEW) / 2.0, f64::from(PREVIEW) / 2.0), path: curve.as_deref() },
+    )?;
     let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let rgba: Vec<u8> = px.iter().flat_map(|q| [0, 1, 2].map(|c| level(q[c] * q[3] + (1.0 - q[3]))).into_iter().chain([255])).collect();
     let image = egui::ColorImage::from_rgba_unmultiplied([PREVIEW as usize, PREVIEW as usize], &rgba);
@@ -349,3 +378,7 @@ fn path_exists(app: &PhotocraftApp, name: &str) -> bool {
 #[cfg(test)]
 #[path = "fill_script_ui_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "fill_script_symmetry_ui_tests.rs"]
+mod symmetry_tests;
