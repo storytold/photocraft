@@ -227,7 +227,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, script: &str, mut fill: Value, held:
             .values(Bind::bound(fields))
             .previews(true)
             .alt_resets(false)
-            .extra_buttons(vec![("reset".to_owned(), FooterButton::new(tl!("Reset").to_string(), DialogRole::Other))])
+            .extra_buttons(vec![("reset".to_owned(), FooterButton::new(tl!("Reset").to_string(), DialogRole::Other).stays_open(true))])
     }))
 }
 
