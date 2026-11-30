@@ -932,8 +932,9 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 /// Update remaining selectors after a Classic Actions deletion. The shared call walker skips
 /// steps inside Batch's embedded action scope, but the named Batch's own selector uses the caller.
 fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, deleted: &Action, name_survives: bool, scoped_name_survives: bool) {
-    let old_len = list.len() + 1;
-    for row in 0..list.len() {
+    let surviving = list.actions().len();
+    let old_len = surviving + 1;
+    for row in 0..surviving {
         for step in 0..list.step_count(row) {
             let original = &list.actions()[row].steps[step];
             if !matches!(original.command.as_str(), "actions.play" | "actions.conditional" | "file.automate.batch" | "file.automate.createDroplet") {
