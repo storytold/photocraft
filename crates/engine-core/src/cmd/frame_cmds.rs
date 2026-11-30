@@ -26,6 +26,33 @@ fn frames_enabled(s: &Session) -> std::result::Result<(), String> {
 fn has_layer(s: &Session) -> std::result::Result<(), String> {
     s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or("select a layer".into())
 }
+/// Frame from Layers, as measured in the reference (#17327): greyed when the one targeted layer
+/// is a type or shape layer (those take Convert to Frame), a group or a frame. Pixel layers,
+/// the Background, smart objects and the kinds not measured (fill and adjustment layers,
+/// artboards, several selected layers) keep it.
+fn frame_from_layers_enabled(s: &Session) -> std::result::Result<(), String> {
+    has_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() > 1 {
+        return Ok(());
+    }
+    let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("select a layer")?;
+    match &l.content {
+        LayerContent::Text(_) | LayerContent::Shape(_) => Err("type and shape layers take Convert to Frame".into()),
+        LayerContent::Group(_) if l.frame.is_some() => Err("the layer is already a frame".into()),
+        LayerContent::Group(_) if l.artboard().is_none() => Err("a group can't be framed".into()),
+        _ => Ok(()),
+    }
+}
+/// Convert to Frame works on a type or shape layer only (#17327).
+fn convert_enabled(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("select a shape or type layer")?;
+    match l.content {
+        LayerContent::Text(_) | LayerContent::Shape(_) => Ok(()),
+        _ => Err("select a shape or type layer".into()),
+    }
+}
 /// The enclosing frame, including a frame's selected content.
 pub fn frame_of(doc: &Document, id: LayerId) -> Option<LayerId> {
     let path = doc.path_of(id)?;
@@ -394,7 +421,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         CommandSpec {
             menu: &["Layer", "New"],
-            ..spec("layer.new.frameFromLayers", "Frame from Layers", r#"{"layer":id?,"name":str?}"#, has_layer, frame_from_layers)
+            ..spec("layer.new.frameFromLayers", "Frame from Layers", r#"{"layer":id?,"name":str?}"#, frame_from_layers_enabled, frame_from_layers)
         },
         spec(
             "layer.frame.set",
@@ -404,7 +431,7 @@ pub fn specs() -> Vec<CommandSpec> {
             set,
         ),
         CommandSpec { journal: false, ..spec("layer.frame.info", "Frame Info", r#"{"layer":id?}"#, has_doc, query) },
-        spec("layer.frame.convert", "Convert to Frame", r#"{"layer":id?,"name":str?,"width":px?,"height":px?}"#, has_doc, convert),
+        spec("layer.frame.convert", "Convert to Frame", r#"{"layer":id?,"name":str?,"width":px?,"height":px?}"#, convert_enabled, convert),
         spec(
             "layer.frame.setContent",
             "Replace Frame Content",
@@ -419,6 +446,8 @@ pub fn specs() -> Vec<CommandSpec> {
 mod content_name_tests;
 #[cfg(test)]
 mod convert_resize_tests;
+#[cfg(test)]
+mod enabled_by_kind_tests;
 #[cfg(test)]
 mod from_layers_hidden_tests;
 #[cfg(test)]
