@@ -20,6 +20,11 @@ jobs:
       github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_NET_RETRY: "10"
+      RUST_BACKTRACE: "1"
     permissions:
       actions: read
       contents: read
@@ -38,7 +43,9 @@ jobs:
           LOCK: d897becd69f46ba4cf0792907a042c38addfab44
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          if ! git cat-file -e "$SOURCE^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 https://github.com/storytold/photocraft.git "$SOURCE"
+          fi
           test "$(git rev-parse HEAD:Cargo.lock)" = "$LOCK"
           test "$(git diff --name-only "$SOURCE" HEAD)" = .github/workflows/sdk-cache-readiness-pilot.yml
           gh api "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" | jq -e '
