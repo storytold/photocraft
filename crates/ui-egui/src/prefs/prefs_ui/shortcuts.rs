@@ -95,9 +95,10 @@ pub(crate) fn draft_keymap(app: &PhotocraftApp) -> Keymap {
         Some(rows) => rows.to_vec(),
         None => crate::shortcut_dispatch::command_rows(app),
     };
-    Keymap::new(rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows()).collect(), Scopes::new(), platform)
-        .with_reserved(reserved::system(platform))
-        .with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
+    let mut rows: Vec<_> = rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows()).collect();
+    // A run started with Use Legacy Undo Shortcuts lists the undo keys it uses as their defaults (#14319).
+    crate::shortcut_dispatch::legacy_undo_defaults(&mut rows, app.session.prefs().legacy_undo_keys);
+    Keymap::new(rows, Scopes::new(), platform).with_reserved(reserved::system(platform)).with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
 }
 
 /// How a `.kys` set is read for review and for the offer: rows without a key leave their command
@@ -214,8 +215,13 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
         dialog(keymap, profiles, &builtins, &options).ok(ui, state);
     }
     let mut tabs = [menus_tab(&rows, menus)];
-    let output = dialog(keymap, profiles, &builtins, &options).tabs(&mut tabs).show(ui, state);
+    let was_legacy = app.session.prefs().use_legacy_undo_shortcuts;
+    let mut legacy = was_legacy;
+    let output = dialog(keymap, profiles, &builtins, &options).tabs(&mut tabs).under_sets(|ui| legacy_undo_row(ui, &mut legacy)).show(ui, state);
     drop(tabs);
+    if legacy != was_legacy {
+        set_legacy_undo(app, legacy);
+    }
     match output.outcome {
         Some(Outcome::Ok) => {
             if let Err(e) = save_keys(app, keymap, profiles).and_then(|_| save_menus(app, menus)) {
@@ -237,6 +243,31 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     }
     if state.is_open() {
         app.prefs_rt.shortcuts = Some(session);
+    }
+}
+
+/// The alert ticking Use Legacy Undo Shortcuts shows.
+pub(crate) const LEGACY_UNDO_NOTE: &str = "This change will take effect the next time you start PhotoCraft.";
+
+/// Use Legacy Undo Shortcuts (#14319), under the Set row. The keys of this run were chosen when it started, so the
+/// list and the set don't change.
+fn legacy_undo_row(ui: &mut egui::Ui, on: &mut bool) {
+    let shown = Checkbox::new(Bind::given(*on)).label(tl!("Use Legacy Undo Shortcuts").to_string()).show(ui);
+    if let Some(&value) = shown.events.value() {
+        *on = value;
+    }
+}
+
+/// Stores Use Legacy Undo Shortcuts at once, outside the dialog's OK and Cancel: it is read at the next launch.
+/// Ticking it says so in an alert with OK; unticking says nothing.
+fn set_legacy_undo(app: &mut PhotocraftApp, on: bool) {
+    if let Err(e) = app.run("prefs.set", json!({"path": "useLegacyUndoShortcuts", "value": on})) {
+        app.ui.status = e.to_string();
+        app.ui.status_error = true;
+        return;
+    }
+    if on {
+        crate::dialogs::alerts::alert(app, tl!(LEGACY_UNDO_NOTE));
     }
 }
 

@@ -32,6 +32,9 @@ pub fn load(app: &mut PhotocraftApp) {
     }
     app.prefs_rt.loaded = true;
     let reset = adopt_stored(app);
+    // This is the launch: the settings read only then take effect for the run (the undo keys, #14319).
+    // A later merge from another instance goes through `set_saved_prefs` and leaves them alone.
+    app.session.prefs.launch();
     #[cfg(target_arch = "wasm32")]
     {
         app.prefs_rt.saved_colors = Some(app.session.prefs().tool_colors.0.clone());

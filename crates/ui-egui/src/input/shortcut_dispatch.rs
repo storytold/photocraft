@@ -422,6 +422,18 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
             overrides.insert(CommandRef::from(crate::panels::tool_commands::command_of(tool)).key(), keys);
         }
     }
+    // A run started with Use Legacy Undo Shortcuts binds the undo keys it chose then (#14319); a user's own key wins.
+    if prefs.legacy_undo_keys {
+        for &(id, _) in photocraft_engine::prefs::LEGACY_UNDO_SHORTCUTS {
+            if is_bridged(id) || prefs.shortcuts.contains_key(id) {
+                continue;
+            }
+            let main = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref());
+            let mut keys: Vec<String> = main.iter().cloned().collect();
+            keys.extend(prefs.alternates(id, main.as_deref()));
+            overrides.insert(id, keys);
+        }
+    }
     let taken: Vec<Chord> = prefs
         .shortcuts
         .iter()
@@ -453,6 +465,21 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         }
     }
     overrides
+}
+
+/// With `legacy` (a run started with Use Legacy Undo Shortcuts, #14319), the undo rows take that run's keys as their
+/// defaults: the legacy main key, then the command's default further keys.
+pub(crate) fn legacy_undo_defaults(rows: &mut [CommandDef], legacy: bool) {
+    if !legacy {
+        return;
+    }
+    for row in rows {
+        let Some(&(id, key)) = photocraft_engine::prefs::LEGACY_UNDO_SHORTCUTS.iter().find(|(id, _)| *id == row.command.id.as_str()) else { continue };
+        let parse = |text: &str| photocraft_engine::prefs::normalize_shortcut(text).and_then(|text| binding(&text));
+        let main = key.and_then(parse);
+        let further = photocraft_engine::prefs::default_alternates(id).filter(|alt| Some(*alt) != key).filter_map(parse);
+        row.defaults = main.into_iter().chain(further).collect();
+    }
 }
 
 /// Whether `key` is one of the chords the actions hold.
