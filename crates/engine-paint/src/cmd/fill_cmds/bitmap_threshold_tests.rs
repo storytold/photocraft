@@ -95,3 +95,16 @@ fn other_colour_modes_still_blend_greys() {
     let g = grey(&s, BLACK_SIDE);
     assert!(g > 0.0 && g < 1.0, "a grey between black and white: {g}");
 }
+
+#[test]
+fn an_alpha_channel_kept_through_the_conversion_still_blends_greys() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 20, "height": 20, "mode": "grayscale", "depth": 8, "background": "white"})).unwrap();
+    s.execute("channel.new", json!({"fill": "black"})).unwrap();
+    s.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+    s.execute(CMD, json!({"contents": "white", "opacity": 30, "target": {"channel": 0}})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.mode, ColorMode::Bitmap);
+    let g = doc.channels[0].surface.read_region(Rect::new(10, 10, 11, 11))[0];
+    assert!(g > 0.0 && g < 1.0, "the channel keeps a grey: {g}");
+}

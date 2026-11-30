@@ -80,8 +80,9 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     check_mode_available(CMD, &st.doc, mode)?;
     // A Bitmap document holds black or white only: opacity is an on/off threshold at 50 % (Dissolve keeps its odds),
-    // and the filled pixels snap to black or white below (#17475).
-    let bitmap = st.doc.mode == ColorMode::Bitmap;
+    // and the filled pixels snap to black or white below (#17475). Alpha channels kept through the conversion and
+    // the Quick Mask stay greyscale.
+    let bitmap = st.doc.mode == ColorMode::Bitmap && !channel && !crate::commands::is_mask_target(p);
     let opacity = if bitmap && mode != BlendMode::Dissolve { if opacity >= 0.5 { 1.0 } else { 0.0 } } else { opacity };
     let doc_bounds = st.doc.bounds();
     let sel = st.doc.selection.clone();
