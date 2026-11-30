@@ -252,6 +252,7 @@ fn transform_preview_stays_visible_while_panning() {
     fn shows(shape: &egui::epaint::Shape, texture: egui::TextureId) -> bool {
         match shape {
             egui::epaint::Shape::Vec(list) => list.iter().any(|shape| shows(shape, texture)),
+            egui::epaint::Shape::PaintChunk(list) => list.iter().map(|clipped| &clipped.shape).any(|shape| shows(shape, texture)),
             egui::epaint::Shape::Mesh(mesh) => mesh.texture_id == texture,
             _ => false,
         }

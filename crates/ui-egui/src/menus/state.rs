@@ -1,8 +1,20 @@
+use craft::behavior::{canvas::ZoomScheme, kurbo::Size};
 use craft::menu::{LANGUAGE_COMMAND, THEME_COMMAND};
 use photocraft_engine::color_cmds::ColorExt;
 
 use super::invoke::{panel_alias, proof_preset, workspace_id};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
+
+/// Whether View › Zoom Out has stopped at a document-specific minimum.
+pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
+    let Some(document) = app.session.active() else { return false };
+    let size = document.doc.size;
+    let scheme = ZoomScheme::PHOTOSHOP;
+    let minimum = scheme.min(Size::new(f64::from(size.width), f64::from(size.height)));
+    // The lowest ladder stop stays available. Compare other minima in the view's precision:
+    // 20% stored in the view is slightly above 20% stored in the scheme.
+    minimum > scheme.rungs[0] && app.current_zoom() <= minimum as f32
+}
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     // Shortcut-only: the tool host owns presses during a gesture.
@@ -23,6 +35,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     // put a finished Pen path back beside its own edited draft. Step Backward/Forward alike.
     if let Some(on) = crate::vector_ui::pen_history_enabled(app, id) {
         return on;
+    }
+    // Waiting Remove strokes can be taken back even when the document has no History entries (#12544).
+    if id == "edit.undo" && app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty() {
+        return true;
     }
     if id == "edit.undo" && crate::actions::library::edit_undo_label(app).is_some() {
         return true;
@@ -106,6 +122,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "select.transformSelection" => app.ui.transform.is_none() && app.session.is_enabled("select.transformSelection"),
         // ⇧[ / ⇧] only step the hardness of a tool that paints with the brush tip, as in Photoshop.
         "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => app.ui.tool.is_brushlike(),
+        "view.zoomOut" => app.session.active().is_some() && !zoom_out_at_minimum(app),
         i if (i.starts_with("view.zoom") || (i.starts_with("view.") && crate::shortcut_dispatch::is_bridged(i))) || i == "window.newWindowForDocument" => {
             app.session.active().is_some()
         }
@@ -240,5 +257,24 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     {
         return crate::i18n::fmt(crate::i18n::tr(lang, "New Window for {name}"), &[("name", name)]);
     }
+    if id == "edit.fade" {
+        return translated_fade_label(lang, label);
+    }
     crate::i18n::tr_id(lang, id, label).to_string()
+}
+
+/// Edit › Fade's `label` translated: `Fade Invert…` is the translated "Fade…" around the step's own
+/// history name (#13803), plain `Fade…` just the translation.
+pub(super) fn translated_fade_label(lang: crate::i18n::Lang, label: &str) -> String {
+    match label.strip_prefix("Fade ").and_then(|l| l.strip_suffix('…')) {
+        Some(step) => crate::i18n::tr_id(lang, "edit.fade", "Fade…").replace('…', &format!(" {step}…")),
+        None => crate::i18n::tr_id(lang, "edit.fade", label).to_string(),
+    }
+}
+
+/// Edit › Fade's label as the menus show it, translated (#13803): `Fade Invert…` while Fade can
+/// run, `Fade…` when it can't. The selection right-click menu shows the same. Read from the engine,
+/// not from the menu rows, so hiding Fade in Edit › Menus does not change the right-click menu.
+pub fn fade_label(app: &crate::PhotocraftApp) -> String {
+    translated_fade_label(crate::i18n::current(), &photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session))
 }

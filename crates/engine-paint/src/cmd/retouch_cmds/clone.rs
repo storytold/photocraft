@@ -399,7 +399,11 @@ impl LiveRetouch {
                     cmd: if cmd == "paint.healingBrush" { "paint.healingBrush" } else { "paint.cloneStamp" },
                 }
             }
-            "paint.historyBrush" => LivePaint::History(HistoryPaint { src: history_source(s, id, p, cmd)?, converted: None, covered: Rect::EMPTY }),
+            "paint.historyBrush" => LivePaint::History(HistoryPaint {
+                src: history_source(s, id, &crate::channel_cmds::inject_target(s, cmd, p.clone()), cmd)?,
+                converted: None,
+                covered: Rect::EMPTY,
+            }),
             other => return Err(bad(other, "live retouching strokes are the Clone Stamp, Healing Brush, History Brush and Pattern Stamp")),
         };
         Self::with_paint(s, cmd, p, stroke, id, paint, mode)
