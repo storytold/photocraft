@@ -26,6 +26,8 @@ pub mod actions_cmds;
 pub mod actions_edit_cmds;
 pub mod adjust_cmds;
 mod adjust_params;
+#[cfg(test)]
+mod adjustment_modify_history_tests;
 pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
@@ -66,6 +68,8 @@ pub mod fx_visibility_cmds;
 pub mod gallery_cmds;
 pub mod gradient_fill_cmds;
 pub mod group_view_cmds;
+#[cfg(test)]
+mod history_brush_default_source_tests;
 pub mod history_cmds;
 pub mod history_menu_cmds;
 pub mod history_options_cmds;
