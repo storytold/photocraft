@@ -735,8 +735,31 @@ pub struct Spiral {
 /// Most tile positions worked out once per fill; a layout with more works each one out where a pixel needs it.
 const MAX_TABLE: usize = 1 << 20;
 
-/// Most tiles tried for one pixel: bounds the work of layouts packed far tighter than a tile.
-const MAX_CANDIDATES: usize = 4096;
+/// Most tiles tried for one pixel, covering it or not: bounds the work of layouts packed far tighter than a tile. Each
+/// turn offers only the tiles within reach of the pixel, so a covering tile is found long before this in any layout
+/// the controls allow for patterns up to a few thousand pixels.
+const MAX_TRIES: usize = 1 << 16;
+
+/// The angle either side of the pixel's direction within which the curve at a radius in `near..=far` can lie within
+/// `reach` of a pixel at radius `r`; `None` when no point of that band is in reach. By the law of cosines a point at
+/// radius ρ and angle δ from the pixel is in reach when cos δ ≥ (r² + ρ² − reach²) / (2 r ρ); this takes the least
+/// bound over the band (at its ends or at ρ = √(r² − reach²), where it is smallest).
+fn turn_window(r: f64, reach: f64, near: f64, far: f64) -> Option<f64> {
+    let near = near.max(1e-9);
+    if r <= 0.0 || far < near {
+        return Some(PI);
+    }
+    let bound = |rho: f64| (r * r + rho * rho - reach * reach) / (2.0 * r * rho);
+    let low = (r * r - reach * reach).max(0.0).sqrt().clamp(near, far);
+    let least = bound(near).min(bound(far)).min(bound(low));
+    if least.is_nan() || least <= -1.0 {
+        Some(PI)
+    } else if least > 1.0 {
+        None
+    } else {
+        Some(least.acos())
+    }
+}
 
 /// The spiral r = `b` θ, θ from 0 at the centre.
 #[derive(Clone, Copy)]
@@ -809,7 +832,36 @@ impl Spiral {
             let (hx, hy) = (-tw / 2.0, -th / 2.0);
             Placement::anchored((x + hx * c + hy * s, y - hx * s + hy * c), true, (0.0, 0.0), scale as f32, angle as f32)
         };
-        let mut spans: Vec<(i64, i64)> = Vec::new();
+        // A tile whose centre lies within half its shorter side of a pixel covers it, however it is turned: the topmost
+        // such tile, searched like the others but with that smaller reach, which finds it after a few tries.
+        let inner = tw.min(th) / 2.0;
+        let sure_cover = |px: f64, py: f64, r: f64, phi: f64| -> Option<i64> {
+            let (lo, hi) = (((r - inner) / curve.b).max(0.0), (r + inner) / curve.b);
+            let first = ((lo - PI - phi) / TAU).ceil() as i64;
+            let turns = ((hi + PI - phi) / TAU).floor() as i64;
+            let mut tried = 0;
+            for k in (first..=turns).rev() {
+                let t = phi + TAU * k as f64;
+                let Some(half) = turn_window(r, inner, curve.b * (t - PI), curve.b * (t + PI)) else { continue };
+                let (a, b) = ((t - half).max(lo), (t + half).min(hi));
+                if a > b {
+                    continue;
+                }
+                let (n0, n1) = ((curve.arc(a) / pitch).floor().max(0.0) as i64, (curve.arc(b) / pitch).ceil() as i64);
+                for n in (n0..=n1).rev() {
+                    tried += 1;
+                    if tried > MAX_TRIES {
+                        return None;
+                    }
+                    let t = angle_of(n);
+                    let (sin, cos) = t.sin_cos();
+                    if (cx + curve.b * t * cos - px).hypot(cy - curve.b * t * sin - py) <= inner {
+                        return Some(n);
+                    }
+                }
+            }
+            None
+        };
         let mut i = 0;
         for y in rect.y0..rect.y1 {
             let py = f64::from(y) + 0.5;
@@ -818,38 +870,27 @@ impl Spiral {
                 let (dx, dy) = (px - cx, cy - py);
                 let r = dx.hypot(dy);
                 let phi = dy.atan2(dx).rem_euclid(TAU);
-                // The curve within reach lies between these angles, and on each turn only within `half` of the pixel's
-                // own direction: a point at angle δ from it is at least 2 √(r ρ) sin(δ/2) away.
+                // The curve within reach lies between these angles. Each turn, the outermost (topmost) first, offers the
+                // tiles within reach of the pixel's own direction; a turn's tiles all lie after the next turn in.
                 let (lo, hi) = (((r - reach) / curve.b).max(0.0), (r + reach) / curve.b);
-                let q = reach / (2.0 * (r * (r - reach).max(0.0)).sqrt());
-                let half = if q.is_finite() && q < 1.0 { 2.0 * q.asin() } else { PI };
-                // The tiles near the pixel on each turn, the outermost (topmost) turn first, until enough to try.
-                spans.clear();
-                let first = ((lo - half - phi) / TAU).ceil() as i64;
-                let turns = ((hi + half - phi) / TAU).floor() as i64;
-                let mut count = 0;
-                for k in (first..=turns).rev() {
+                let first = ((lo - PI - phi) / TAU).ceil() as i64;
+                let turns = ((hi + PI - phi) / TAU).floor() as i64;
+                let mut acc = [0.0f32; 4];
+                let (mut layers, mut visits, mut tried) = (0, 0, 0);
+                let mut below = i64::MAX;
+                'tiles: for k in (first..=turns).rev() {
                     let t = phi + TAU * k as f64;
+                    let Some(half) = turn_window(r, reach, curve.b * (t - PI), curve.b * (t + PI)) else { continue };
                     let (a, b) = ((t - half).max(lo), (t + half).min(hi));
                     if a > b {
                         continue;
                     }
-                    let (n0, n1) = ((curve.arc(a) / pitch).floor().max(0.0) as i64, (curve.arc(b) / pitch).ceil() as i64);
-                    match spans.last_mut() {
-                        Some(last) if n1 + 1 >= last.0 => last.0 = last.0.min(n0),
-                        _ => spans.push((n0, n1)),
-                    }
-                    count += n1 - n0 + 1;
-                    if count > MAX_CANDIDATES as i64 {
-                        break;
-                    }
-                }
-                let mut acc = [0.0f32; 4];
-                let (mut layers, mut visits, mut tried) = (0, 0, 0);
-                'tiles: for &(n0, n1) in &spans {
+                    let n0 = (curve.arc(a) / pitch).floor().max(0.0) as i64;
+                    let n1 = ((curve.arc(b) / pitch).ceil() as i64).min(below.saturating_sub(1));
+                    below = below.min(n0);
                     for n in (n0..=n1).rev() {
                         tried += 1;
-                        if layers >= MAX_LAYERS || visits >= MAX_VISITS || tried > MAX_CANDIDATES || acc[3] >= 1.0 {
+                        if layers >= MAX_LAYERS || visits >= MAX_VISITS || tried > MAX_TRIES || acc[3] >= 1.0 {
                             break 'tiles;
                         }
                         let place = placement(n);
@@ -863,6 +904,17 @@ impl Spiral {
                             continue;
                         }
                         layers += 1;
+                        blend_behind(&mut acc, q, self.jitter.offsets(n, 0));
+                    }
+                }
+                // Past the try limit the tiles that show may not have been reached: the topmost sure cover stands in for them.
+                if tried > MAX_TRIES
+                    && acc[3] < 1.0
+                    && let Some(n) = sure_cover(px, py, r, phi)
+                {
+                    let place = placement(n);
+                    let q = tile.sample_area(&place, px, py);
+                    if q[3] > 0.0 {
                         blend_behind(&mut acc, q, self.jitter.offsets(n, 0));
                     }
                 }
