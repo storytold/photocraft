@@ -666,8 +666,8 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
     }
     // Contents commands re-check the resolved source in the engine before any disk read.
     // Photoshop's embedded linked-layer blocks count as in-memory sources too.
-    // Rasterize, Reset Transform, New Smart Object via Copy, Warp and Stack Mode take no path and
-    // write no file; their re-renders of a linked source pass the session's gate (#18044).
+    // Rasterize, Reset Transform, New Smart Object via Copy, the warps and Stack Mode take no path
+    // and write no file; their re-renders of a linked source pass the session's gate (#18044).
     let in_memory_smart_command = matches!(
         id,
         "layer.smartObjects.convertToSmartObject"
@@ -680,6 +680,8 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             | "layer.smartObjects.resetTransform"
             | "layer.smartObjects.newSmartObjectViaCopy"
             | "layer.smartObjects.warp"
+            | "layer.smartObjects.puppetWarp"
+            | "layer.smartObjects.perspectiveWarp"
     ) || id.starts_with("layer.smartObjects.stackMode.");
     if (id.starts_with("layer.smartObjects.") && !in_memory_smart_command)
         || matches!(

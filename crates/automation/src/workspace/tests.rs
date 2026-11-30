@@ -985,6 +985,8 @@ fn path_free_smart_object_commands_run_in_a_confined_session() {
         "layer.smartObjects.resetTransform",
         "layer.smartObjects.newSmartObjectViaCopy",
         "layer.smartObjects.warp",
+        "layer.smartObjects.puppetWarp",
+        "layer.smartObjects.perspectiveWarp",
         "layer.smartObjects.stackMode.median",
         "layer.smartObjects.stackMode.none",
     ];
@@ -996,6 +998,9 @@ fn path_free_smart_object_commands_run_in_a_confined_session() {
     let reset = headless.command_run("layer.smartObjects.resetTransform", serde_json::json!({"layer": layer})).unwrap();
     assert_eq!(reset["transform"][0], 1.0, "{reset}");
     headless.command_run("layer.smartObjects.warp", serde_json::json!({"layer": layer, "style": "arc", "bend": 30})).unwrap();
+    headless.command_run("layer.smartObjects.puppetWarp", serde_json::json!({"pins": [{"src": [8, 8], "dst": [9, 8]}], "mode": "rigid"})).unwrap();
+    let plane = serde_json::json!([{"src": [[4, 4], [12, 4], [12, 12], [4, 12]], "dst": [[4, 5], [12, 4], [12, 12], [5, 12]]}]);
+    headless.command_run("layer.smartObjects.perspectiveWarp", serde_json::json!({"planes": plane})).unwrap();
     headless.command_run("layer.smartObjects.stackMode.median", serde_json::json!({"layer": layer})).unwrap();
     headless.command_run("layer.smartObjects.stackMode.none", serde_json::json!({"layer": layer})).unwrap();
     let copy = headless.command_run("layer.smartObjects.newSmartObjectViaCopy", serde_json::json!({"layer": layer})).unwrap();
