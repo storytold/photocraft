@@ -5,6 +5,7 @@
 
 mod cache_units;
 mod cargo_env;
+mod changed_test_candidates;
 mod corpus;
 mod corpus_pins;
 #[cfg(feature = "framework-checks")]
@@ -14,6 +15,7 @@ mod layers;
 mod panel_commands;
 mod perf;
 mod pinned;
+mod pr_test_priority;
 mod scorecard;
 mod shards;
 mod stats;
@@ -525,10 +527,20 @@ fn step_tests(o: &CiOptions, panic_hunt: bool) -> Result<(), String> {
     } else {
         let gpu = if o.selection == Selection::All { None } else { Some(read_gpu_filter()?) };
         let shard = match (&o.from, o.shard) {
-            (Some(from), Some(k)) => read_shard_filter(from, k, o.selection)?,
+            (Some(from), Some(k)) => Some(read_shard(from, k, o.selection)?),
             _ => None,
         };
-        c.args(nextest_args(o, panic_hunt, gpu.as_deref(), shard.as_deref()));
+        let filter = shard.as_ref().and_then(shards::Shard::filter);
+        let mut args = nextest_args(o, panic_hunt, gpu.as_deref(), filter.as_deref());
+        if cfg!(target_os = "linux")
+            && !panic_hunt
+            && o.selection == Selection::NoGpu
+            && let (Some(from), Some(shard)) = (&o.from, &shard)
+            && let Some(config) = pr_test_priority::write_config(from, shard)
+        {
+            drop(args.splice(1..1, ["--tool-config-file".into(), config]));
+        }
+        c.args(args);
     }
     let what = shown(&c);
     run(c, &what)
@@ -611,7 +623,27 @@ fn build_shard_archives(o: &CiOptions, dir: &Path, name: &str, shards: usize, gp
     };
     let listing = nextest_list(o, &["--run-ignored", "all", "-E", &filter], false)?;
     let (binaries, target) = shards::parse_listing(&listing, gpu_shard)?;
-    let plan = shards::plan(&binaries, &times, shards, gpu_shard)?;
+    let mut plan = shards::plan(&binaries, &times, shards, gpu_shard)?;
+    if cfg!(target_os = "linux") && gpu_shard {
+        match pr_test_priority::select(&root(), &binaries, &listing) {
+            Ok(tests) => {
+                let mut count = 0;
+                for test in tests {
+                    let mut owners = plan.shards[1..].iter_mut().filter(|shard| shard.contains_test(&test));
+                    if let Some(owner) = owners.next()
+                        && owners.next().is_none()
+                    {
+                        owner.prioritized.push(test);
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    eprintln!("PR test priority: {count} exact changed tests in their existing shards");
+                }
+            }
+            Err(message) => eprintln!("note: PR test priority unavailable ({message}); using ordinary order"),
+        }
+    }
     eprint!("{}", plan.summary());
     let plan_path = target.join(shards::PLAN_FILE);
     let json = serde_json::to_string_pretty(&plan).map_err(|e| format!("shard plan: {e}"))?;
@@ -633,7 +665,7 @@ fn build_shard_archives(o: &CiOptions, dir: &Path, name: &str, shards: usize, gp
 
 /// Shard `k`'s filterset from the plan its archive carries, extracted to `from`, once the plan is
 /// checked against the archive and the selection.
-fn read_shard_filter(from: &Path, k: usize, selection: Selection) -> Result<Option<String>, String> {
+fn read_shard(from: &Path, k: usize, selection: Selection) -> Result<shards::Shard, String> {
     let read = |path: PathBuf| -> Result<String, String> { std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display())) };
     let plan_path = from.join("target").join(shards::PLAN_FILE);
     let plan: shards::Plan = serde_json::from_str(&read(plan_path.clone())?).map_err(|e| format!("{}: {e}", plan_path.display()))?;
@@ -650,7 +682,7 @@ fn read_shard_filter(from: &Path, k: usize, selection: Selection) -> Result<Opti
         shard.binaries.len(),
         if shard.parts.is_empty() { String::new() } else { format!(", part of {}", shard.parts.keys().cloned().collect::<Vec<_>>().join(", ")) }
     );
-    Ok(shard.filter())
+    Ok(shard.clone())
 }
 
 /// nextest does not run doctests.
