@@ -130,7 +130,7 @@ impl PaintResize {
 
     /// Asks for the diameter and level readout beside the pointer while a resize runs. `hud`, not `readout`: Show
     /// Transformation Values never hides it. The request lasts one pass, so the tool repeats it every pass.
-    /// The Background Eraser gets a third row, Opacity (#18053).
+    /// The Background Eraser and Art History Brush get a third row, Opacity (#18053, #18512).
     pub(crate) fn hud(&self, app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
         if !self.resize.active() {
             return;
@@ -140,9 +140,15 @@ impl PaintResize {
         let mut rows = self.resize.readout_rows(&cx.units(), &words);
         // The reference's third row is there beside a Hardness row; with "Vary Round Brush Hardness on HUD" off the
         // level row is already Opacity, and a second one would repeat it.
-        if app.ui.tool == Tool::BackgroundEraser && varies_hardness(app) {
-            let opacity = cx.units().percent(BACKGROUND_ERASER_READOUT_OPACITY);
-            rows.push((words.opacity.clone(), opacity));
+        if varies_hardness(app) {
+            let opacity = match app.ui.tool {
+                Tool::BackgroundEraser => Some(BACKGROUND_ERASER_READOUT_OPACITY),
+                Tool::ArtHistoryBrush => Some((f64::from(app.session.tools.brush.opacity) * 100.0).round()),
+                _ => None,
+            };
+            if let Some(opacity) = opacity {
+                rows.push((words.opacity.clone(), cx.units().percent(opacity)));
+            }
         }
         cx.hud(rows);
     }
@@ -189,6 +195,10 @@ mod tests;
 #[cfg(test)]
 #[path = "brush_resize_background_eraser_opacity_row_tests.rs"]
 mod background_eraser_opacity_row_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_art_history_opacity_row_tests.rs"]
+mod art_history_opacity_row_tests;
 
 #[cfg(test)]
 #[path = "../brush_resize_hardness_rate_tests.rs"]
