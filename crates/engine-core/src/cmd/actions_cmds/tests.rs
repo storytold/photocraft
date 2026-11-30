@@ -229,6 +229,67 @@ fn delete_action_drops_its_function_key_but_deleting_a_step_keeps_it() {
     assert!(!s.prefs().shortcuts.contains_key(&key), "a new action with the same name starts unbound");
 }
 
+#[test]
+fn deleting_an_action_keeps_surviving_indexed_calls_on_the_same_target() {
+    let mut s = crate::session();
+    let embedded = json!({
+        "action": "Removed",
+        "steps": [["actions.play", {"action": 0}]],
+        "calledActions": [Action::new("Embedded", Vec::new())],
+    });
+    let caller = Action::new(
+        "Caller",
+        vec![
+            ActionStep::new("file.automate.batch", json!({"action": 1})),
+            ActionStep::new("actions.play", json!({"action": 0})),
+            ActionStep::new("file.automate.createDroplet", json!({"action": 1})),
+            ActionStep::new(
+                "file.automate.batch",
+                json!({"steps": [
+                    ["actions.play", {"action": 1}],
+                    {"command": "file.automate.batch", "params": {"action": 0}},
+                ]}),
+            ),
+            ActionStep::new("file.automate.batch", embedded.clone()),
+            ActionStep::new("actions.play", json!({"action": 3})),
+        ],
+    );
+    s.actions_mut().list = list_of(vec![Action::new("Removed", Vec::new()), Action::new("Survivor", Vec::new()), caller]);
+    s.execute("actions.delete", json!({"action": "Removed"})).unwrap();
+    let actions = s.actions().list.actions();
+    let steps = &actions[1].steps;
+    assert_eq!(actions[crate::file_cmds::batch_action(actions, &steps[0].params).unwrap()].name, "Survivor");
+    assert_eq!(steps[1].params["action"], -1, "a deleted target is still invalid after the rows shift");
+    assert_eq!(steps[2].params["action"], 0);
+    assert_eq!(steps[3].params["steps"][0][1]["action"], 0);
+    assert_eq!(steps[3].params["steps"][1]["params"]["action"], -1);
+    assert_eq!(steps[4].params, embedded);
+    assert_eq!(steps[5].params["action"], 3, "an already out-of-range selector stays unchanged");
+}
+
+#[test]
+fn deleting_an_action_does_not_rebind_named_calls_to_a_later_action() {
+    let mut s = crate::session();
+    let removed = Action { set: Some("Original".into()), ..Action::new("Target", Vec::new()) };
+    let caller = Action::new(
+        "Caller",
+        vec![
+            ActionStep::new("file.automate.batch", json!({"action": "Target", "set": "Original", "calledActions": []})),
+            ActionStep::new("file.automate.batch", json!({"action": "Target", "set": "Other"})),
+            ActionStep::new("actions.conditional", json!({"if": "always", "then": "Target", "else": "Other"})),
+        ],
+    );
+    s.actions_mut().list = list_of(vec![removed.clone(), caller]);
+    s.execute("actions.delete", json!({"action": "Target"})).unwrap();
+    s.actions_mut().list.push(removed).unwrap();
+    let actions = s.actions().list.actions();
+    let steps = &actions[0].steps;
+    assert_eq!(steps[0].params["action"], Value::Null);
+    assert!(crate::file_cmds::batch_action(actions, &steps[0].params).is_err());
+    assert_eq!(steps[1].params["action"], "Target", "the removed action was outside this selector's set");
+    assert_eq!(steps[2].params, json!({"if": "always", "then": null, "else": "Other"}));
+}
+
 fn translated_square(s: &mut Session, depth: u32) {
     s.execute("file.new", json!({"width": 20, "height": 8, "depth": depth, "background": "transparent"})).unwrap();
     s.edit("red square", |doc, _| {

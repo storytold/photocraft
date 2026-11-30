@@ -917,10 +917,66 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     if s.recording.target.is_some() {
         return Err(bad("actions.delete", "stop recording before deleting an action"));
     }
-    let name = s.actions_mut().list.delete_action(idx).map_err(|e| list_error("actions.delete", e))?.name;
-    // Its function keys go with it, or the next action given the same name would inherit them.
-    remove_shortcuts(s, std::iter::once(name.as_str()));
-    Ok(json!({"deleted": name}))
+    let list = &mut s.actions_mut().list;
+    let deleted = list.delete_action(idx).map_err(|e| list_error("actions.delete", e))?;
+    let name_survives = list.actions().iter().any(|action| action.name == deleted.name);
+    let scoped_name_survives = list.actions().iter().any(|action| action.name == deleted.name && action.set == deleted.set);
+    update_calls_after_delete(list, idx, &deleted, name_survives, scoped_name_survives);
+    // A function key belongs to the name; only remove it when the last match disappears.
+    if !name_survives {
+        remove_shortcuts(s, std::iter::once(deleted.name.as_str()));
+    }
+    Ok(json!({"deleted": deleted.name}))
+}
+
+/// Update remaining selectors after a Classic Actions deletion. The shared call walker skips
+/// steps inside Batch's embedded action scope, but the named Batch's own selector uses the caller.
+fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, deleted: &Action, name_survives: bool, scoped_name_survives: bool) {
+    let old_len = list.len() + 1;
+    for row in 0..list.len() {
+        for step in 0..list.step_count(row) {
+            let original = &list.actions()[row].steps[step];
+            if !matches!(original.command.as_str(), "actions.play" | "actions.conditional" | "file.automate.batch" | "file.automate.createDroplet") {
+                continue;
+            }
+            let mut edited = original.clone();
+            let mut changed = false;
+            visit_calls(step_calls(std::slice::from_mut(&mut edited)), &mut |id, params, _| {
+                let keys: &[&str] = match id {
+                    "actions.play" | "file.automate.batch" => &["action"],
+                    "file.automate.createDroplet" if params.get("steps").is_none() => &["action"],
+                    "actions.conditional" => &["then", "else"],
+                    _ => return,
+                };
+                let set = matches!(id, "file.automate.batch" | "file.automate.createDroplet").then(|| params.get("set").filter(|set| !set.is_null())).flatten();
+                let deleted_name_in_scope = match set {
+                    None => !name_survives,
+                    Some(set) => !scoped_name_survives && set.as_str().is_some_and(|set| Some(set) == deleted.set.as_deref()),
+                };
+                for &key in keys {
+                    let Some(target) = params.get(key) else { continue };
+                    let replacement = if key == "action"
+                        && set.is_none()
+                        && let Some(index) = num(target).and_then(|index| usize::try_from(index).ok())
+                        && (deleted_index..old_len).contains(&index)
+                    {
+                        Some(if index == deleted_index { json!(-1) } else { json!(index - 1) })
+                    } else if deleted_name_in_scope && target.as_str() == Some(deleted.name.as_str()) {
+                        Some(Value::Null)
+                    } else {
+                        None
+                    };
+                    if let Some(replacement) = replacement {
+                        params[key] = replacement;
+                        changed = true;
+                    }
+                }
+            });
+            if changed {
+                let _ = list.replace_step(row, step, edited);
+            }
+        }
+    }
 }
 
 /// The Actions panel check marks. With `step`, switch one step on or off; without it, switch
