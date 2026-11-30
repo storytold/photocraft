@@ -800,10 +800,16 @@ fn paste_lorem(s: &mut Session, p: &Value) -> Result<Value> {
     // else the active layer when it is a type layer.
     let new = p.get("new").and_then(Value::as_bool) == Some(true);
     if !new && (explicit_layer(s, p)?.is_some() || has_text(s).is_ok()) {
-        let caret = with_text(s, p, "Paste Lorem Ipsum", |t, _| {
+        let range_end = p.get("end").and_then(Value::as_u64);
+        // The editor sends a range and its typing session's coalesce key. A new layer keeps its
+        // existing creation step; the first edit of an existing layer gets the type-edit label.
+        let label = if range_end.is_some() && p.get("coalesce").and_then(Value::as_str).is_some() { "Edit Type Layer" } else { "Paste Lorem Ipsum" };
+        let caret = with_text(s, p, label, |t, _| {
             let at = p.get("at").and_then(Value::as_u64).map_or(t.text.len(), |c| byte_index(&t.text, c as usize));
-            replace_text(t, at, at, LOREM_IPSUM);
-            Ok(char_index(&t.text, at + LOREM_IPSUM.len()))
+            let end = range_end.map_or(at, |c| byte_index(&t.text, usize::try_from(c).unwrap_or(usize::MAX)));
+            let start = at.min(end);
+            replace_text(t, start, at.max(end), LOREM_IPSUM);
+            Ok(char_index(&t.text, start + LOREM_IPSUM.len()))
         })?;
         return Ok(json!({"caret": caret}));
     }
@@ -1116,7 +1122,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.pasteLoremIpsum",
             "Paste Lorem Ipsum",
             &["Type"],
-            r##"{"layer":id?,"at":char? (default end),"new":bool=false (new paragraph text layer)}"##,
+            r##"{"layer":id?,"at":char? (default end),"end":char? (replace the range between at and end; omit to insert),"new":bool=false (new paragraph text layer)}"##,
             has_doc,
             paste_lorem
         ),
@@ -1141,3 +1147,7 @@ mod tests;
 #[cfg(test)]
 #[path = "type_anti_alias_history_tests.rs"]
 mod anti_alias_history_tests;
+
+#[cfg(test)]
+#[path = "type_paste_lorem_selection_tests.rs"]
+mod type_paste_lorem_selection_tests;
