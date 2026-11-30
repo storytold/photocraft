@@ -1684,7 +1684,7 @@ dependencies = [
 [[package]]
 name = "craft-doc"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=6ffc396957f7b12ec8fae8bf9084f077384ad2b4#6ffc396957f7b12ec8fae8bf9084f077384ad2b4"
+source = "git+https://github.com/storytold/craft-libs?rev=4ed3d95b0f244b2b10d5f167183658f38f73594d#4ed3d95b0f244b2b10d5f167183658f38f73594d"
 dependencies = [
  "craft-ecproj-format",
  "craft-pcraft-format",
@@ -1725,7 +1725,7 @@ dependencies = [
 [[package]]
 name = "craft-ecproj-format"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=6ffc396957f7b12ec8fae8bf9084f077384ad2b4#6ffc396957f7b12ec8fae8bf9084f077384ad2b4"
+source = "git+https://github.com/storytold/craft-libs?rev=4ed3d95b0f244b2b10d5f167183658f38f73594d#4ed3d95b0f244b2b10d5f167183658f38f73594d"
 dependencies = [
  "serde",
  "serde_json",
@@ -2606,7 +2606,7 @@ dependencies = [
 [[package]]
 name = "craft-vectorcraft-format"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=6ffc396957f7b12ec8fae8bf9084f077384ad2b4#6ffc396957f7b12ec8fae8bf9084f077384ad2b4"
+source = "git+https://github.com/storytold/craft-libs?rev=4ed3d95b0f244b2b10d5f167183658f38f73594d#4ed3d95b0f244b2b10d5f167183658f38f73594d"
 dependencies = [
  "flate2",
  "serde",
