@@ -91,3 +91,16 @@ fn mouse_strokes_keep_full_size_and_opacity() {
     let d: Vec<f32> = dabs(&Stroke { brush: b, points: points.to_vec() }).iter().map(|d| 2.0 * d.radius).collect();
     assert!(d.iter().all(|d| (*d - 41.0).abs() < 0.01), "a mouse stroke keeps the full 41 px: {:?}", &d[..d.len().min(6)]);
 }
+
+#[test]
+fn opacity_jitter_still_varies_the_overridden_opacity() {
+    // A Minimum of 100 % would pin every dab at full opacity; with the toggle on it is ignored,
+    // so the preset's Opacity Jitter still varies the dabs below the pen's pressure.
+    let mut b = pencil();
+    b.transfer = Transfer { enabled: true, opacity: Dynamic { jitter: 1.0, ..controlled(Control::PenPressure, 1.0) }, ..Default::default() };
+    b.pressure_opacity = true;
+    let points = [StrokePoint::new(50.0, 100.0, 0.5), StrokePoint::new(450.0, 100.0, 0.5)];
+    let opacities: Vec<f32> = dabs(&Stroke { brush: b, points: points.to_vec() }).iter().map(|d| d.opacity).collect();
+    assert!(opacities.iter().all(|o| *o <= 0.5 + 1e-6), "never above the pressure: {:?}", &opacities[..opacities.len().min(8)]);
+    assert!(opacities.iter().any(|o| *o < 0.45), "the jitter varies them: {:?}", &opacities[..opacities.len().min(8)]);
+}
