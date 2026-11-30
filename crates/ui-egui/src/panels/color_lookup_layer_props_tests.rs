@@ -134,10 +134,7 @@ fn reset_clears_the_lut_and_restores_dither_and_tetrahedral() {
 fn a_1d_cube_shows_no_orders() {
     let mut h = harness();
     let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
-    let curve = "LUT_1D_SIZE 2
-0 0 0
-1 1 1
-";
+    let curve = "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n";
     h.state_mut().run("layer.setAdjustment", json!({"layer": layer, "data": curve, "fileName": "curve.cube"})).unwrap();
     frames(&mut h, 3);
     assert!(look(&h).0, "the 1D table is loaded");

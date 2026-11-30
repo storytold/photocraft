@@ -59,8 +59,8 @@ fn an_order_without_a_cube_changes_nothing() {
     assert_eq!(held(&s, layer), before, "a built-in look is no .cube file");
 }
 
-/// The panel asks whether the kept file is a 3D `.cube` on every draw, so the answer comes from its header: plain and
-/// BOM-marked text, UTF-16 either way round, and a 1D file are told apart without reading the table.
+/// The panel asks whether the kept file is a 3D `.cube` on every draw: plain and BOM-marked text, UTF-16 either way
+/// round, a 1D file and a size named after the rows are told apart as the parser tells them.
 #[test]
 fn a_3d_cube_is_told_from_its_header() {
     let utf16 = |text: &str, le: bool| {
@@ -74,5 +74,7 @@ fn a_3d_cube_is_told_from_its_header() {
     assert!(is_3d_cube(&utf16(&cube, true)) && is_3d_cube(&utf16(&cube, false)));
     assert!(is_3d_cube(b"# a comment\r\nTITLE \"x\"\r\nLUT_3D_SIZE 2 # trailing\r\n0 0 0\r\n"));
     assert!(!is_3d_cube(b"LUT_1D_SIZE 2\n0 0 0\n1 1 1\n"));
-    assert!(!is_3d_cube(b"0 0 0\nLUT_3D_SIZE 2\n"), "a size after the first row is no header");
+    let late = "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\nLUT_3D_SIZE 2\n";
+    assert!(craft_cms::lutfile::parse("late.cube", late.as_bytes()).is_ok_and(|f| f.size == 2), "the parser reads a size after the rows");
+    assert!(is_3d_cube(late.as_bytes()), "and so does the check");
 }

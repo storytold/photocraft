@@ -222,9 +222,9 @@ type Utf16Unit = fn([u8; 2]) -> u16;
 /// Whether a `.cube` file's text declares a 3D table (`LUT_3D_SIZE`, which wins over `LUT_1D_SIZE` as in the
 /// parser). Data Order and Table Order were measured on 3D tables only; a 1D `.cube` keeps its result.
 ///
-/// Only the lines before the first table row are read, decoded as they go: the Properties panel asks on every draw,
-/// and a large table must not be copied for it. A file whose size keyword came after its rows would not parse to a
-/// table of that size, so a layer never holds one.
+/// The text is decoded as it is read and nothing of it is copied: the Properties panel asks on every draw. The scan
+/// stops at the `LUT_3D_SIZE` line, which a file normally names before its rows; like the parser, it still finds one
+/// that comes after them.
 pub fn is_3d_cube(bytes: &[u8]) -> bool {
     let (body, wide): (&[u8], Option<Utf16Unit>) = match bytes {
         [0xFF, 0xFE, rest @ ..] => (rest, Some(u16::from_le_bytes)),
@@ -245,10 +245,6 @@ pub fn is_3d_cube(bytes: &[u8]) -> bool {
         let first = line.split('#').next().unwrap_or("").split_whitespace().next().unwrap_or("");
         if first == "LUT_3D_SIZE" {
             return true;
-        }
-        // The first table row ends the header: the keywords come before the data.
-        if first.parse::<f32>().is_ok() {
-            return false;
         }
         line.clear();
     }
