@@ -178,9 +178,19 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                     "Fill with History needs a source of the document's colour mode and bit depth: set a matching source in the History panel".into(),
                 ));
             }
-            let src = crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p)
-                .map_err(|_| EngineError::Other("the target did not exist (as pixels, a mask or a channel) in that history state".into()))?;
-            Source::Pixels(area, read_rgba(src, area, "reading Fill's history source")?)
+            match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
+                Ok(src) => Source::Pixels(area, read_rgba(src, area, "reading Fill's history source")?),
+                // A pixel layer the source state lacks (a new, duplicated or flattened layer) counts as transparent
+                // there, as in the reference application; the Background (after Flatten Image) takes white, not the
+                // background colour (#17465). Masks and channels the source lacks stay an error.
+                Err(_)
+                    if let Some(lid) =
+                        id.filter(|&l| crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && source_doc.layer(l).is_none()) =>
+                {
+                    Source::Color(if st.doc.is_background(lid) { [1.0; 4] } else { [0.0; 4] })
+                }
+                Err(_) => return Err(EngineError::Other("the target did not exist (as pixels, a mask or a channel) in that history state".into())),
+            }
         }
         "contentAware" => {
             let sel = sel.as_ref().ok_or_else(|| EngineError::Other("Content-Aware fill needs a selection".into()))?;
@@ -399,3 +409,7 @@ mod fill_dissolve_opacity_rounding_tests;
 
 #[cfg(test)]
 mod multichannel_fill_tests;
+
+#[cfg(test)]
+#[path = "../fill_history_missing_layer_tests.rs"]
+mod fill_history_missing_layer_tests;
