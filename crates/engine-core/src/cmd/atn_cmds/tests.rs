@@ -6699,6 +6699,55 @@ fn whole_library_conditional_scopes_roundtrip() {
     assert_eq!((params["then"].as_str(), params["else"].as_str()), (Some("Target"), Some("Target")), "{params}");
 }
 
+#[test]
+fn single_atn_load_and_play_keep_each_conditional_branch_in_its_set() {
+    let mut s = crate::session();
+    let mut foreign = Action::new("Target", vec![]);
+    foreign.set = Some("Foreign".into());
+    s.actions_mut().list.push(foreign).unwrap();
+    let mut target = Action::new("Target", vec![]);
+    target.set = Some("Original".into());
+    let mut caller = Action::new(
+        "Caller",
+        vec![ActionStep::new("actions.conditional", json!({"if": "always", "then": "Target", "thenSet": "Original", "else": "Target", "elseSet": "Foreign"}))],
+    );
+    caller.set = Some("Original".into());
+    let (bytes, _) = export("Original", &[&caller, &target], &[], false).unwrap();
+    s.execute("actions.load", json!({"data": b64(&bytes), "set": "Renamed"})).unwrap();
+    let mut branches = s.execute("actions.get", json!({"action": "Caller"})).unwrap()["steps"][0][1].clone();
+    assert_eq!(branches, json!({"if": "always", "then": "Target 2", "thenSet": "Renamed", "else": "Target", "elseSet": "Foreign"}));
+    assert_eq!(s.execute("actions.conditional", branches.clone()).unwrap()["played"], "Target 2");
+
+    branches["if"] = json!("never");
+    assert_eq!(s.execute("actions.conditional", branches.clone()).unwrap()["played"], "Target");
+    branches["elseSet"] = json!("Missing");
+    let error = s.execute("actions.conditional", branches.clone()).unwrap_err();
+    assert!(error.to_string().contains("Missing"), "{error}");
+    let mut steps = vec![("actions.conditional".into(), branches)];
+    let captured = crate::actions_cmds::called_actions(s.actions().list.actions(), &mut steps);
+    assert_eq!(captured.iter().map(|action| action.name.as_str()).collect::<Vec<_>>(), ["Target 2"]);
+
+    s.execute("actions.rename", json!({"action": "Target", "name": "Foreign Target"})).unwrap();
+    let branches = s.execute("actions.get", json!({"action": "Caller"})).unwrap()["steps"][0][1].clone();
+    assert_eq!(branches["then"], "Target 2");
+    assert_eq!(branches["else"], "Foreign Target");
+}
+
+#[test]
+fn an_indexed_conditional_set_stays_explicit_in_an_atn_round_trip() {
+    let mut caller = Action::new("Caller", vec![ActionStep::new("actions.conditional", json!({"if": "always", "then": "Child", "thenSet": 2}))]);
+    caller.set = Some("Example".into());
+    let mut child = Action::new("Child", vec![]);
+    child.set = Some("Example".into());
+    let (bytes, _) = export("Example", &[&caller, &child], &[], false).unwrap();
+    let imported = super::convert::import(&bytes).unwrap();
+    assert_eq!(imported.actions[0].steps[0].params["thenSet"], 2);
+    let mut s = crate::session();
+    s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Caller"})).unwrap();
+    assert!(played["failed"]["error"].as_str().is_some_and(|error| error.contains("set name")), "{played}");
+}
+
 /// Every engine command id, one per line: the app's registry order, which the top crate's order
 /// test keeps equal to the ids every engine crate installs.
 const ENGINE_COMMAND_IDS: &str = include_str!("../../../../engine/src/install/command_ids.txt");

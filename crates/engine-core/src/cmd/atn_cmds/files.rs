@@ -59,6 +59,21 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
     // the actions just loaded, each target looked up once by the name the file gave it.
     let merged = s.actions_mut().list.merge_file(file, replace, |step, renames| {
         let (id, params) = (step.command.as_str(), &mut step.params);
+        if id == "actions.conditional" {
+            for (branch, field) in [("then", "thenSet"), ("else", "elseSet")] {
+                let scope = crate::actions_edit_cmds::conditional_scope(params, branch);
+                if scope.is_some() {
+                    if scope.and_then(Value::as_str) != Some(original_set.as_str()) {
+                        continue;
+                    }
+                    params[field] = json!(imp.set);
+                }
+                if let Some(to) = params.get(branch).and_then(Value::as_str).and_then(|name| renamed_to(renames, name)) {
+                    params[branch] = json!(to);
+                }
+            }
+            return;
+        }
         // A qualified Batch or Create Droplet reference belongs to the file's original set, not
         // to a foreign set which happens to have the destination override's name.
         let by_set = matches!(id, "file.automate.batch" | "file.automate.createDroplet");
@@ -69,7 +84,6 @@ pub(super) fn load(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let keys: &[&str] = match id {
             "actions.play" => &["action"],
-            "actions.conditional" => &["then", "else"],
             "file.automate.batch" | "file.automate.createDroplet" => &["action"],
             _ => &[],
         };
