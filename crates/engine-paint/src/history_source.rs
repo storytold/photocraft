@@ -51,6 +51,14 @@ pub fn checked_source(st: &DocState, p: &Value, cmd: &str) -> Result<std::result
     Ok(Ok(doc))
 }
 
+/// Whether Fill › History has a source to paint from: the History panel's source, set, of this canvas size and of
+/// the document's colour mode and bit depth. The Fill dialog greys History in Contents when not (#17464); asking the
+/// checks `edit.fill` runs ([`checked_source`], [`same_mode_and_depth`]) keeps the dropdown and the command from
+/// disagreeing.
+pub fn fill_source_usable(st: &DocState) -> bool {
+    matches!(checked_source(st, &Value::Null, "edit.fill"), Ok(Ok(source)) if same_mode_and_depth(st, &source))
+}
+
 /// Fill › History's rule beyond the canvas size: the source must have the document's colour mode
 /// and bit depth, whatever happened in between (8 to 16 to 8 bit fills again). Document modes are
 /// compared, so an Indexed document refuses its RGB source. Unlike [`refuse_other_format`], every
