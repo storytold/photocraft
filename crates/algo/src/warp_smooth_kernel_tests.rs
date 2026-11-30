@@ -11,15 +11,20 @@ const SMOOTH: [&str; 5] = ["bicubic", "bicubicSharper", "bicubicSmoother", "bicu
 
 /// The item's test layer: 200 × 150 px at (100, 75), grey 128 with a 1 px black line every 10 px.
 fn grid(depth: SampleType) -> (Surface, Rect) {
+    grid_in(ColorMode::Rgb, depth)
+}
+
+fn grid_in(mode: ColorMode, depth: SampleType) -> (Surface, Rect) {
     let r = Rect::new(100, 75, 300, 225);
-    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, depth, true));
-    let grey = 128.0 / 255.0;
-    s.fill_rect(r, &[grey, grey, grey, 1.0]);
+    let mut s = Surface::new(PixelFormat::new(mode, depth, true));
+    let n = mode.color_channels();
+    let px = |v: f32| (0..=n).map(|c| if c == n { 1.0 } else { v }).collect::<Vec<f32>>();
+    s.fill_rect(r, &px(128.0 / 255.0));
     for i in 0..20 {
-        s.fill_rect(Rect::new(r.x0 + i * 10, r.y0, r.x0 + i * 10 + 1, r.y1), &[0.0, 0.0, 0.0, 1.0]);
+        s.fill_rect(Rect::new(r.x0 + i * 10, r.y0, r.x0 + i * 10 + 1, r.y1), &px(0.0));
     }
     for i in 0..15 {
-        s.fill_rect(Rect::new(r.x0, r.y0 + i * 10, r.x1, r.y0 + i * 10 + 1), &[0.0, 0.0, 0.0, 1.0]);
+        s.fill_rect(Rect::new(r.x0, r.y0 + i * 10, r.x1, r.y0 + i * 10 + 1), &px(0.0));
     }
     (s, r)
 }
@@ -29,7 +34,7 @@ fn arc(r: Rect) -> Warp {
 }
 
 fn warp(src: &Surface, r: Rect, w: &Warp, choice: &str) -> Surface {
-    warp_mesh_surface_with(src, r, &|x, y| w.map(x, y), Fold::IN_PLACE, warp_interp(Interp::parse(choice)), &Interrupt::NONE).unwrap()
+    warp_mesh_surface_with(src, r, &|x, y| w.map(x, y), Fold::IN_PLACE, warp_interp(Interp::parse(choice), src.format()), &Interrupt::NONE).unwrap()
 }
 
 /// The brightest colour channel of the opaque pixels, in 8-bit levels.
@@ -39,8 +44,9 @@ fn interior_max(s: &Surface) -> f32 {
     for y in b.y0..b.y1 {
         for x in b.x0..b.x1 {
             let p = s.pixel(x, y);
-            if p[3] >= 1.0 {
-                max = max.max(p[0]).max(p[1]).max(p[2]);
+            let (alpha, colour) = p.split_last().unwrap_or((&0.0, &[]));
+            if *alpha >= 1.0 {
+                max = colour.iter().fold(max, |m, &c| m.max(c));
             }
         }
     }
@@ -109,4 +115,18 @@ fn a_smart_object_warp_does_not_ring_under_any_placement() {
     .unwrap();
     let max = interior_max(&place_source_projective(&src, r, &h, Some(&w)).unwrap());
     assert!(max <= 128.5, "distorted placement: interior max {max}");
+}
+
+#[test]
+fn modes_and_depths_not_measured_keep_their_bicubic() {
+    for (mode, depth) in [(ColorMode::Grayscale, SampleType::U8), (ColorMode::Rgb, SampleType::F32), (ColorMode::Cmyk, SampleType::U16)] {
+        let (src, r) = grid_in(mode, depth);
+        let w = arc(r);
+        let bicubic = warp(&src, r, &w, "bicubic");
+        let max = interior_max(&bicubic);
+        assert!(max > 129.0, "{mode:?} {depth:?}: Bicubic still overshoots, interior max {max}");
+        let smart = place_source(&src, r, &Affine { m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }, Some(&w)).unwrap();
+        let max = interior_max(&smart);
+        assert!(max > 129.0, "{mode:?} {depth:?}: a smart-object warp keeps today's bicubic, interior max {max}");
+    }
 }
