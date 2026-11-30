@@ -53,7 +53,7 @@ impl Default for Show {
             pixel_grid: true,
             smart_guides: true,
             brush_preview: true,
-            slices: true,
+            slices: false,
             notes: true,
             mesh: false,
             edit_pins: true,
@@ -218,3 +218,7 @@ mod save_a_copy_name_tests;
 #[cfg(test)]
 #[path = "view_cmds/file_info_title_labels_tests.rs"]
 mod file_info_title_labels_tests;
+
+#[cfg(test)]
+#[path = "view_show_slices_default_tests.rs"]
+mod view_show_slices_default_tests;
