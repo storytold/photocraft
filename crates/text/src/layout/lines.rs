@@ -455,6 +455,12 @@ impl Para<'_> {
         f.slot.map(|s| s.width).or(self.avail)
     }
 
+    /// The length a justified line `f` fills: its available width, less the first-line indent on
+    /// a paragraph's first line, which starts that far in.
+    fn justify_avail(&self, f: &LineFrame) -> f32 {
+        self.line_avail(f).unwrap_or(0.0) - if f.index == 0 { self.first_indent } else { 0.0 }
+    }
+
     /// Where line `index` of `nlines` goes, advancing `flow` past it; `None` if a box clips it.
     pub(super) fn frame_line(&self, line: &Line<'_>, index: usize, nlines: usize, slot: Option<Slot>, flow: &mut Flow) -> Option<LineFrame> {
         let env = self.env;
@@ -510,14 +516,14 @@ impl Para<'_> {
             state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..]);
         }
         if env.wraps && f.last && self.ps.align == TextAlign::JustifyAll {
-            let slack = self.line_avail(f).unwrap_or(0.0) - (adv + state.extra);
+            let slack = self.justify_avail(f) - (adv + state.extra);
             state.extra += justify_line(out, (c0, g0, d0), &state.owners, env.vertical, slack);
         }
         // A line a forced line break (Shift+Return) ends is justified like the paragraph's other
         // lines, as in Photoshop; parley leaves a line ending in a newline unjustified.
         let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll);
         if env.wraps && justified && !f.last && self.text_of(line.text_range()).ends_with('\n') {
-            let slack = self.line_avail(f).unwrap_or(0.0) - (adv + state.extra);
+            let slack = self.justify_avail(f) - (adv + state.extra);
             state.extra += justify_spaces(out, (c0, g0, d0), &state.owners, env.vertical, slack, env.text);
         }
         if env.vertical {

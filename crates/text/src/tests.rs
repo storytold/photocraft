@@ -451,6 +451,22 @@ fn justified_lines_end_at_the_edge_and_carry_their_decorations() {
 }
 
 #[test]
+fn justified_first_lines_end_at_the_edge_past_a_first_line_indent() {
+    // The first line starts after its first-line indent (20 pt at 72 dpi: 20 px), so justifying
+    // it fills the box from there: the forced-break line, and a one-line Justify All paragraph.
+    let mut e = TextEngine::new();
+    for (text, align) in [("aaa bbb\u{3}ccc", TextAlign::JustifyLeft), ("aaa bbb", TextAlign::JustifyAll)] {
+        for indent in [20.0, -10.0] {
+            let mut t = point(text, 12.0);
+            t.shape = TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 200.0 };
+            let l = e.layout(&with_para(t, ParagraphStyle { align, first_line_indent_pt: indent, start_indent_pt: 15.0, ..Default::default() }), 72.0);
+            let ln = &l.lines[0];
+            assert!((ln.x0 - 15.0 - indent).abs() < 0.5 && (ln.x1 - 300.0).abs() < 0.5, "{align:?} {text:?} indent {indent}: {ln:?}");
+        }
+    }
+}
+
+#[test]
 fn justification_moves_each_glyph_and_underline_with_its_own_character() {
     // Kerning of -1000 after the space pulls "b" left of "a", so the clusters' starts are out of
     // order; each glyph and the underline's ends still move with the character they belong to.
