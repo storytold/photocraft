@@ -372,7 +372,7 @@ impl Compositor {
 
     /// How far beyond a page cell the effect maps of `f` must be computed to be exact in it.
     pub(crate) fn fx_apron(doc: &Document, f: &plan::FxLayer<'_>) -> i32 {
-        let stroke_shape = fx::StrokeShape::of(f.layer);
+        let stroke_shape = fx::StrokeShape::of(f.layer.as_ref());
         let progs: Vec<fx::MapProgram> = f
             .layer
             .effects
