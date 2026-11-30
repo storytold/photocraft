@@ -142,6 +142,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
+    let source = quick_mask_gray(&st.doc, p, source);
     if area.is_empty() {
         return Ok(out);
     }
@@ -156,6 +157,30 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         })
     })?;
     Ok(out)
+}
+
+/// A colour filled into the Quick Mask of an RGB 8- or 16-bit document becomes the grey
+/// round(0.30 R + 0.59 G + 0.11 B), as the reference application writes it: pure red gives 77, where
+/// the channel's own Rec.601 conversion gives 76 (#17485). Other targets, modes and depths are unchanged.
+fn quick_mask_gray(doc: &photocraft_doc::Document, p: &Value, source: Source) -> Source {
+    use photocraft_color::{ColorMode, SampleType};
+    let rgba = match &source {
+        Source::Color(c) => *c,
+        Source::Cmyk { rgba, .. } => *rgba,
+        Source::Pixels(..) => return source,
+    };
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::QuickMask || doc.mode != ColorMode::Rgb {
+        return source;
+    }
+    let g = match doc.depth {
+        SampleType::U8 => {
+            let lv = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u32;
+            ((30 * lv(rgba[0]) + 59 * lv(rgba[1]) + 11 * lv(rgba[2]) + 50) / 100) as f32 / 255.0
+        }
+        SampleType::U16 => (0.30 * rgba[0].clamp(0.0, 1.0) + 0.59 * rgba[1].clamp(0.0, 1.0) + 0.11 * rgba[2].clamp(0.0, 1.0)).min(1.0),
+        _ => return source,
+    };
+    Source::Color([g, g, g, rgba[3]])
 }
 
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.
@@ -175,3 +200,7 @@ mod mode_by_document_tests;
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
 mod fill_dissolve_opacity_rounding_tests;
+
+#[cfg(test)]
+#[path = "../fill_quick_mask_gray_weights_tests.rs"]
+mod fill_quick_mask_gray_weights_tests;
