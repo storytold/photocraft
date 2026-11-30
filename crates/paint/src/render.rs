@@ -274,6 +274,8 @@ impl BrushContext {
             (60.0, 0.0) => false,
             _ => return None,
         };
+        // Like the stroke smoother, treat zero strength as off even when the toggle is on.
+        let smoothing_active = b.smoothing.enabled && b.smoothing.amount > 0.0;
         (matches!(&*b.tip, TipShape::Round)
             && !b.aliased
             && b.roundness == 1.0
@@ -293,7 +295,7 @@ impl BrushContext {
             && !b.pose.enabled
             && !b.noise
             && !b.build_up
-            && !b.smoothing.enabled)
+            && !smoothing_active)
             .then_some(hard_tip)
     }
 

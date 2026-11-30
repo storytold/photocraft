@@ -116,6 +116,7 @@ fn unmeasured_round_tip_settings_keep_the_legacy_wet_profile() {
         BrushSettings { size: 30.0, hardness: 0.0, ..measured.clone() },
         BrushSettings { hardness: 0.5, ..measured.clone() },
         BrushSettings { flow: 0.5, ..measured.clone() },
+        BrushSettings { smoothing: crate::brush::Smoothing { enabled: true, amount: 0.5, ..Default::default() }, ..measured.clone() },
         BrushSettings { roundness: 0.6, ..measured },
     ] {
         let dabs = crate::dabs(&crate::Stroke { brush: brush.clone(), points: points.to_vec() });
