@@ -1,7 +1,7 @@
 //! #14642: Fill opens (and Alt+Reset returns) on the fill-from-surroundings entry, as the
-//! reference application does. Where it can't fill (no selection, #17461; a mask, which the engine
-//! refuses) the dialog falls back to Foreground Color for that open, so a plain OK still fills.
-//! Remembered choices after OK still win.
+//! reference application does. Where it can't fill (no selection, #17461, covered in
+//! `no_selection_fallback_tests`; a mask, which the engine refuses) the dialog falls back to
+//! Foreground Color for that open, so a plain OK still fills. Remembered choices after OK still win.
 
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use serde_json::json;
@@ -42,7 +42,7 @@ fn layer_px(app: &PhotocraftApp, x: i32, y: i32) -> [f32; 4] {
 
 #[test]
 fn reset_returns_to_content_aware_with_the_measured_options() {
-    let f = defaults([1.0, 0.0, 0.0], None, None, None, true);
+    let f = defaults([1.0, 0.0, 0.0], None, None, None);
     assert_eq!(f.text("contents"), Some("contentAware"), "Alt+Reset sets the fill-from-surroundings entry");
     assert_eq!(f.bool("colorAdaptation"), Some(true));
     assert_eq!(f.text("mode"), Some("normal"));
@@ -51,13 +51,8 @@ fn reset_returns_to_content_aware_with_the_measured_options() {
 }
 
 #[test]
-fn reset_stays_on_foreground_where_content_aware_cannot_fill() {
-    assert_eq!(defaults([1.0, 0.0, 0.0], None, None, None, false).text("contents"), Some("foreground"));
-}
-
-#[test]
 fn a_forced_preserve_transparency_keeps_its_state_on_reset() {
-    let f = defaults([1.0, 0.0, 0.0], None, None, Some(true), true);
+    let f = defaults([1.0, 0.0, 0.0], None, None, Some(true));
     assert_eq!(f.bool("preserveTransparency"), Some(true));
 }
 
@@ -104,24 +99,6 @@ fn on_a_layer_mask_the_default_is_foreground_and_content_aware_greyed() {
     assert_eq!(history(&app), before + 1, "plain OK fills the mask");
     assert!(mask(&app) < 1.0, "the selected mask pixels took the foreground");
     assert_eq!(layer_px(&app, 17, 14), pixels, "the layer's own pixels are untouched");
-}
-
-#[test]
-fn a_remembered_content_aware_falls_back_only_while_it_cannot_fill() {
-    let mut app = app(true);
-    let id = open(&mut app);
-    set(&mut app, id, "contents", json!("contentAware"));
-    confirm(&mut app, id);
-
-    app.run("select.deselect", json!({})).unwrap();
-    let id = open(&mut app);
-    assert_eq!(contents(&app, id), "foreground", "no selection: this open falls back");
-    cancel(&mut app, id);
-
-    app.run("select.rect", json!({"x": 12, "y": 10, "width": 12, "height": 10})).unwrap();
-    let id = open(&mut app);
-    assert_eq!(contents(&app, id), "contentAware", "the fallback was not remembered");
-    cancel(&mut app, id);
 }
 
 #[test]
