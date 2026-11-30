@@ -49,9 +49,10 @@ fn toggling_grid_draws_it_without_restoring_hidden_extras() {
     let draw = |app: &mut PhotocraftApp| {
         let input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
         let view = app.ui.views[0].clone();
-        let output = ctx.run_ui(input, |ui| {
+        let mut output = ctx.run_ui(input, |ui| {
             crate::canvas::canvas_view(app, ui, CanvasHost::main(0), rect, view.clone(), true);
         });
+        output.textures_delta.clear();
         let has_color = |color| output.shapes.iter().any(|clipped| shows_color(&clipped.shape, color));
         (has_color(Color32::from_rgb(0x39, 0xaf, 0x42)), has_color(Color32::from_rgb(0xbc, 0x25, 0x4d)))
     };
