@@ -213,3 +213,20 @@ fn remove_warp_split_waits_for_an_inner_anchor() {
     assert!(columns(&h) < before, "the picked split line is gone");
     assert!(!enabled(h.state(), REMOVE), "greyed again: the pick went with the line");
 }
+
+/// The drawn menu reads the cached model, rebuilt only when its facts change: a pick changes no
+/// session revision, so the pick itself must refresh the row.
+#[test]
+fn the_cached_menu_model_follows_the_pick() {
+    let mut h = split_warp_harness();
+    let shown = |h: &mut Harness| {
+        let ctx = h.ctx.clone();
+        let model = crate::menus::items::model(h.state_mut(), &ctx);
+        crate::menus::items::row(model.rows(), REMOVE).expect("Remove Warp Split is in the menu").enabled
+    };
+    assert!(!shown(&mut h), "greyed with no point picked");
+    pick(&mut h, 1, 1);
+    assert!(shown(&mut h), "the inner anchor's pick enables the drawn row");
+    pick(&mut h, 0, 0);
+    assert!(!shown(&mut h), "a corner's pick greys it again");
+}
