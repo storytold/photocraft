@@ -5,16 +5,17 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::analysis_cmds;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::sources;
 use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-fn open_dialog() -> H {
+fn open_dialog(data_points: Value) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("image.analysis.selectDataPoints", data_points).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).with_context(app.ctx().clone()).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
             if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
@@ -49,7 +50,7 @@ fn rect(r: egui::accesskit::Rect) -> egui::Rect {
 
 #[test]
 fn every_check_box_draws_its_data_point_name_and_each_column_its_title_above() {
-    let h = open_dialog();
+    let h = open_dialog(json!({}));
     let mut boxes: Vec<Shown> = h
         .query_all_by_role(Role::CheckBox)
         .map(|b| {
@@ -94,4 +95,26 @@ fn every_check_box_draws_its_data_point_name_and_each_column_its_title_above() {
         assert!(title.bottom() <= first.top() + 0.5, "{source}: the title {title:?} is above the first box {first:?}");
         assert!(heading.bottom() <= title.top() + 0.5, "{source}: \"Data Points:\" {heading:?} is above the title {title:?}");
     }
+}
+
+#[test]
+fn select_data_points_disables_ok_and_enter_until_a_point_is_checked() {
+    let mut h = open_dialog(json!({"selection": [], "ruler": ["length"], "count": []}));
+    assert!(!h.get_by_role_and_label(Role::Button, "OK").accesskit_node().is_disabled());
+
+    h.get_by_role_and_label(Role::CheckBox, "Length").click();
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::Button, "OK").accesskit_node().is_disabled(), "no points are checked");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Length").is_some(), "Enter leaves the dialog open");
+    assert_eq!(h.state().session.analysis.data_points.ruler, ["length"]);
+
+    h.get_by_role_and_label(Role::CheckBox, "Angle").click();
+    h.run_steps(4);
+    assert!(!h.get_by_role_and_label(Role::Button, "OK").accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Angle").is_none(), "OK closes the dialog");
+    assert_eq!(h.state().session.analysis.data_points.ruler, ["angle"]);
 }

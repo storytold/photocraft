@@ -170,16 +170,28 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
 /// Arranging layers and clipping masks.
 fn order_and_clipping() -> Vec<CommandSpec> {
     vec![
-        cmd!("layer.arrange.bringForward", "Bring Forward", ["Layer", "Arrange"], Some("Cmd+]"), r##"{"layer":id?}"##, has_layer, |s, p| arrange(s, p, 1)),
-        cmd!("layer.arrange.sendBackward", "Send Backward", ["Layer", "Arrange"], Some("Cmd+["), r##"{"layer":id?}"##, has_layer, |s, p| arrange(s, p, -1)),
+        cmd!("layer.arrange.bringForward", "Bring Forward", ["Layer", "Arrange"], Some("Cmd+]"), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
+            s,
+            p,
+            "Bring Forward",
+            1
+        )),
+        cmd!("layer.arrange.sendBackward", "Send Backward", ["Layer", "Arrange"], Some("Cmd+["), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
+            s,
+            p,
+            "Send Backward",
+            -1
+        )),
         cmd!("layer.arrange.bringToFront", "Bring to Front", ["Layer", "Arrange"], Some("Cmd+Shift+]"), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
             s,
             p,
+            "Bring to Front",
             i32::MAX
         )),
         cmd!("layer.arrange.sendToBack", "Send to Back", ["Layer", "Arrange"], Some("Cmd+Shift+["), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
             s,
             p,
+            "Send to Back",
             i32::MIN
         )),
         cmd!(
@@ -319,7 +331,8 @@ fn solid_color_fill() -> Vec<CommandSpec> {
             // of what its sRGB stand-in converts back to through the document profile (#8568).
             let inks = match cmyk_param("layer.newFillLayer.solidColor", p, "cmyk")? {
                 Some(k) => Some(k),
-                None => s.tools.picked_cmyk([c[0], c[1], c[2]]),
+                None if p.get("color").is_none_or(Value::is_null) => s.tools.picked_role_cmyk(0),
+                None => s.tools.matching_cmyk([c[0], c[1], c[2]]),
             };
             let default_mask = layer_panel_option(s, "useDefaultMasksOnFillLayers", true);
             let id = s.edit("New Color Fill Layer", |doc, active| {

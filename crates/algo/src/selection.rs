@@ -355,7 +355,25 @@ pub fn wand_region_by(
     within: Option<&[f32]>,
     distance: ColorDistance,
 ) -> Option<Region> {
-    region_by_rule(img, area, seed, tolerance, contiguous, anti_alias, within, distance, MatchRule::Wand)
+    region_by_rule(img, area, seed, None, tolerance, contiguous, anti_alias, within, distance, MatchRule::Wand)
+}
+
+/// [`wand_region_within`] comparing every pixel against `reference` instead of the clicked pixel's
+/// own colour: the Magic Wand's Sample Size average (#11777). The image stays as it is, so in a
+/// global match (`contiguous` off) the clicked pixel is taken only when it is within Tolerance of
+/// `reference` too; a contiguous fill finds nothing when the clicked pixel is not.
+#[allow(clippy::too_many_arguments)]
+pub fn wand_region_with_reference(
+    img: &[[u8; 4]],
+    area: Rect,
+    seed: (i32, i32),
+    reference: [u8; 4],
+    tolerance: f32,
+    contiguous: bool,
+    anti_alias: bool,
+    within: Option<&[f32]>,
+) -> Option<Region> {
+    region_by_rule(img, area, seed, Some(reference), tolerance, contiguous, anti_alias, within, ColorDistance::LargestChannel, MatchRule::Wand)
 }
 
 /// Which pixels count as "similar" to the clicked one.
@@ -385,7 +403,7 @@ enum MatchRule {
 /// Only that one semi-transparent case was measured; unmeasured cases keep the previous
 /// behaviour. [`wand_region`] and [`wand_region_within`] are unchanged.
 pub(crate) fn wand_region_bucket(img: &[[u8; 4]], area: Rect, seed: (i32, i32), tolerance: f32, contiguous: bool, anti_alias: bool) -> Option<Region> {
-    region_by_rule(img, area, seed, tolerance, contiguous, anti_alias, None, ColorDistance::LargestChannel, MatchRule::Bucket)
+    region_by_rule(img, area, seed, None, tolerance, contiguous, anti_alias, None, ColorDistance::LargestChannel, MatchRule::Bucket)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -393,6 +411,7 @@ fn region_by_rule(
     img: &[[u8; 4]],
     area: Rect,
     seed: (i32, i32),
+    reference: Option<[u8; 4]>,
     tolerance: f32,
     contiguous: bool,
     anti_alias: bool,
@@ -412,7 +431,8 @@ fn region_by_rule(
     if !inside((seed.1 - area.y0) as usize * w + (seed.0 - area.x0) as usize) {
         return None;
     }
-    let target = img[(seed.1 - area.y0) as usize * w + (seed.0 - area.x0) as usize];
+    let seed_px = img[(seed.1 - area.y0) as usize * w + (seed.0 - area.x0) as usize];
+    let target = reference.unwrap_or(seed_px);
     let tol = (tolerance + 1e-3).floor().max(0.0) as i32;
     // Copying a selection can leave RGB under zero alpha. Those invisible colours must not
     // split a transparent region into pieces, as if the copied source were still visible.
@@ -424,6 +444,11 @@ fn region_by_rule(
             _ => p[3] != 0 && distance.rgb(p, target) <= tol && (p[..3] == target[..3] || (p[3] as i32 - target[3] as i32).abs() <= tol),
         },
     };
+    // A clicked pixel that is not similar to the reference starts no region. Without a separate
+    // reference it is the reference, so this holds for every rule.
+    if !similar(seed_px) {
+        return None;
+    }
     let mut marks = vec![0u8; w * h];
     let (mut bx0, mut by0, mut bx1, mut by1) = (usize::MAX, usize::MAX, 0usize, 0usize);
     if contiguous {
