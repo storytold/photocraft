@@ -28,6 +28,24 @@ const CMD: &str = "edit.fill";
 /// Every `contents` value, in the dialog's order.
 pub const CONTENTS: [&str; 9] = ["foreground", "background", "color", "contentAware", "pattern", "history", "black", "gray", "white"];
 
+/// What Fill does when the selected pattern cannot fill an Indexed Color document: it was not made from one (#17476).
+pub const PATTERN_MODE_REFUSAL: &str = "Fill can't use this pattern: it was made in another color mode than this image.";
+
+/// The Contents entries the reference application greys for a document of `mode` (#17476): fill from surroundings and
+/// History in Indexed Color and Bitmap, 50% Gray too in Bitmap. Other modes grey none.
+pub fn greyed_contents(mode: ColorMode) -> &'static [&'static str] {
+    match mode {
+        ColorMode::Indexed => &["contentAware", "history"],
+        ColorMode::Bitmap => &["contentAware", "history", "gray"],
+        _ => &[],
+    }
+}
+
+/// Whether a document of `mode` lists Normal as Threshold: its pixels are snapped to its colours, not blended (#17476).
+pub fn normal_is_threshold(mode: ColorMode) -> bool {
+    matches!(mode, ColorMode::Indexed | ColorMode::Bitmap)
+}
+
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
 }
@@ -43,9 +61,11 @@ fn contents(p: &Value) -> Result<&str> {
     }
 }
 
-fn mode(p: &Value) -> Result<BlendMode> {
+/// The `mode` param. `threshold` names Normal in a document whose list shows it so ([`normal_is_threshold`]).
+fn mode(p: &Value, doc: Option<ColorMode>) -> Result<BlendMode> {
     match p.get("mode") {
         None | Some(Value::Null) => Ok(BlendMode::Normal),
+        Some(Value::String(m)) if m.eq_ignore_ascii_case("threshold") && doc.is_some_and(normal_is_threshold) => Ok(BlendMode::Normal),
         Some(Value::String(m)) => parse_blend(m).filter(|m| *m != BlendMode::PassThrough).ok_or_else(|| bad(format!("unknown blend mode `{m}`"))),
         Some(v) => Err(bad(format!("`mode` must be a blend mode name, not {v}"))),
     }
@@ -89,7 +109,7 @@ pub fn enabled(s: &Session) -> std::result::Result<(), String> {
 /// Edit › Fill.
 pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let contents = contents(p)?;
-    let mode = mode(p)?;
+    let mode = mode(p, s.active().map(|st| st.doc.mode))?;
     let opacity = opacity(p, mode)?;
     let preserve = flag(p, "preserveTransparency", false)?;
     let channel = crate::channel_cmds::is_channel_target(p);
@@ -109,6 +129,15 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let id = if channel || inks { None } else { Some(layer_param(s, p)?) };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     check_mode_available(CMD, &st.doc, mode)?;
+    if greyed_contents(st.doc.mode).contains(&contents) {
+        let label = match contents {
+            "contentAware" => "Content-Aware",
+            "history" => "History",
+            _ => "50% Gray",
+        };
+        let model = if st.doc.mode == ColorMode::Indexed { "Indexed Color" } else { "Bitmap" };
+        return Err(bad(format!("{label} is not available in {model} documents")));
+    }
     // A Bitmap document holds black or white only: opacity is an on/off threshold at 50 % (Dissolve keeps its odds),
     // and the filled pixels snap to black or white below (#17475). Alpha channels kept through the conversion and
     // the Quick Mask stay greyscale.
@@ -152,6 +181,10 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         "white" => Source::Color([1.0; 4]),
         "pattern" => {
             let pat = crate::pattern_cmds::resolve_param(s, CMD, p)?;
+            // A pattern from an Indexed document keeps filling one (not measured, today's behaviour).
+            if st.doc.mode == ColorMode::Indexed && pat.source_mode != Some(ColorMode::Indexed) {
+                return Err(EngineError::Other(PATTERN_MODE_REFUSAL.into()));
+            }
             // Fill has no pattern phase: one a script or a recorded step carries is ignored,
             // malformed or not, and the tiles start at the canvas origin (#17468).
             let mut no_phase = p.clone();
@@ -452,6 +485,9 @@ mod tests;
 
 #[cfg(test)]
 mod mode_by_document_tests;
+
+#[cfg(test)]
+mod threshold_mode_tests;
 
 #[cfg(test)]
 mod pattern_phase_tests;

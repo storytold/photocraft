@@ -24,9 +24,19 @@ pub(crate) fn blend_param(key: &str, label: impl Into<Label>, group: bool, curre
 /// A Mode row `"mode"`, labelled `label`, opening on Normal, with the modes the active document can't use greyed
 /// (listed, never chosen). A remembered mode that is greyed opens as Normal: the framework drops a saved value that
 /// names a disabled option.
+/// In Indexed Color and Bitmap documents the first entry, Normal, reads Threshold (#17476); its key stays `normal`.
 pub(crate) fn document_mode_param(app: &PhotocraftApp, label: impl Into<Label>) -> Param {
-    let greyed = app.session.active().map_or(&[][..], |st| photocraft_engine::fill_cmds::greyed_modes(st.doc.mode, st.doc.depth));
-    blend_param("mode", label, false, BlendMode::Normal).disabled_options(greyed.iter().map(|m| m.key().to_string()))
+    let doc = app.session.active().map(|st| &st.doc);
+    let greyed = doc.map_or(&[][..], |doc| photocraft_engine::fill_cmds::greyed_modes(doc.mode, doc.depth));
+    let threshold = doc.is_some_and(|doc| photocraft_engine::fill_cmds::normal_is_threshold(doc.mode));
+    let modes = crate::panels::blend_options(false, BlendMode::Normal)
+        .into_iter()
+        .map(|(m, name)| {
+            let name = if threshold && m == BlendMode::Normal { Label::from(tl!("Threshold")) } else { Label::from(name) };
+            (crate::panels::blend_entry(m.key().to_string(), m), name)
+        })
+        .collect();
+    Param::new("mode", label, ParamKind::blend(modes, Some(BlendMode::Normal.key().to_string()))).disabled_options(greyed.iter().map(|m| m.key().to_string()))
 }
 
 /// The mode a blend row `key` holds; Normal when the field is missing or unreadable.

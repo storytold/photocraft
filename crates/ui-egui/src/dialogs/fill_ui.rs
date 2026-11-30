@@ -85,12 +85,21 @@ fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>
     let mut contents = Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(app).into())));
     // Content-Aware fills a selection from around it: without one it is listed greyed, as in the reference (#17462).
     // History is greyed whenever `edit.fill` would refuse its source, by the engine's own check (#17464). On the Quick
-    // Mask channel the fill from surroundings and History are greyed too (#17488).
-    let greyed = [
-        ("contentAware", quick_mask || !has_selection(app)),
-        ("history", quick_mask || app.session.active().is_none_or(|st| !photocraft_engine::history_source::fill_source_usable(st))),
-    ];
-    contents = contents.disabled_options(greyed.into_iter().filter(|(_, off)| *off).map(|(key, _)| key));
+    // Mask channel the fill from surroundings and History are greyed too (#17488). Indexed Color and Bitmap documents
+    // also grey the entries `edit.fill` refuses there (#17476).
+    let st = app.session.active();
+    let mut greyed = st.map_or(&[][..], |st| photocraft_engine::fill_cmds::greyed_contents(st.doc.mode)).to_vec();
+    if quick_mask || !has_selection(app) {
+        greyed.push("contentAware");
+    }
+    if quick_mask || st.is_none_or(|st| !photocraft_engine::history_source::fill_source_usable(st)) {
+        greyed.push("history");
+    }
+    greyed.sort_unstable();
+    greyed.dedup();
+    if !greyed.is_empty() {
+        contents = contents.disabled_options(greyed);
+    }
     let mut rows = vec![
         contents,
         Param::new("color", tl!("Color:"), ParamKind::color(Some(foreground))).visible_when("contents", "color"),
@@ -247,6 +256,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
             }
             set_saved_value(ctx, &SaveKey::named(REMEMBER_INKS), Some(inks));
         }
+        // A pattern Indexed Color can't take is an alert with OK, as in the reference (#17476).
+        Err(e) if e == photocraft_engine::fill_cmds::PATTERN_MODE_REFUSAL => {
+            let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::fill_cmds::PATTERN_MODE_REFUSAL));
+        }
         Err(e) => crate::notices::error(app, e),
     }
 }
@@ -284,6 +297,8 @@ mod fill_history_greyed_tests;
 #[cfg(test)]
 #[path = "fill_quick_mask_greyed_tests.rs"]
 mod fill_quick_mask_greyed_tests;
+#[cfg(test)]
+mod fill_threshold_mode_tests;
 #[cfg(test)]
 mod no_selection_fallback_tests;
 #[cfg(test)]
