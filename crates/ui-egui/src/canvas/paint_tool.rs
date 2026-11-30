@@ -82,6 +82,8 @@ impl PaintStroke {
 pub(crate) struct PaintState {
     /// The stroke being drawn, from the press to the release.
     pub(crate) stroke: Option<PaintStroke>,
+    /// Where the Paint Bucket was pressed: it fills there on the release (#17744).
+    pub(crate) bucket: Option<[f64; 2]>,
 }
 
 /// The paint tool for one pass.
@@ -192,7 +194,8 @@ fn with_resize<R>(app: &mut PhotocraftApp, f: impl FnOnce(&mut crate::brush_resi
 
 /// A press the paint tool takes: the resize chord, the HUD Color Picker, a Mixer Brush load (a click
 /// that is done at once), or a stroke.
-/// A Paint Bucket or Magic Eraser press: the fill or the erase runs at the clicked pixel. Returns false for any other tool.
+/// A Paint Bucket click (run on its release, #17744) or a Magic Eraser press: the fill or the erase runs at the clicked
+/// pixel. Returns false for any other tool.
 fn click_tool(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2]) -> bool {
     match tool {
         Tool::PaintBucket => {
@@ -297,7 +300,13 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
         }
         return ToolAction::Done;
     }
-    // The Paint Bucket and the Magic Eraser act on the click: no stroke, no drag.
+    // The Paint Bucket fills on the release, at the press point (#17744): nothing changes while
+    // the button is held, and the drag is ignored.
+    if button == PointerButton::Primary && tool == Tool::PaintBucket {
+        state.bucket = Some(at);
+        return ToolAction::Claimed;
+    }
+    // The Magic Eraser acts on the press: no stroke, no drag.
     if button == PointerButton::Primary && click_tool(app, tool, at) {
         return ToolAction::Done;
     }
@@ -364,7 +373,7 @@ impl CanvasTool for PaintTool<'_> {
         scope.with_app(|app| {
             crate::brush_cursor::sync_tip(app);
             // The readout request lasts one pass: a pass without pointer input repeats it.
-            app.brush_resize.hud(cx);
+            app.brush_resize.hud(app, cx);
             let Some(stroke) = state.stroke.as_ref() else { return };
             let stale_mixer =
                 stroke.tool == Tool::MixerBrush && app.live_stroke.is_some() && app.session.active_index().is_none_or(|idx| live_stroke(app, idx).is_none());
@@ -433,6 +442,10 @@ impl CanvasTool for PaintTool<'_> {
             }) {
                 return;
             }
+            if let Some(at) = state.bucket.take() {
+                click_tool(app, Tool::PaintBucket, at);
+                return;
+            }
             let Some(mut stroke) = state.stroke.take() else {
                 // The HUD Color Picker gesture: a control-channel one closes here.
                 crate::color_hud::release(&mut app.ui);
@@ -464,6 +477,7 @@ impl CanvasTool for PaintTool<'_> {
         let Self { scope, state } = self;
         scope.with_app(|app| {
             drop_stroke(app, state);
+            state.bucket = None;
             with_resize(app, |r, app| r.cancel(app, cx));
             // A cancelled right-press (Escape) ends the HUD whoever opened it; the held button's release is then no gesture.
             crate::color_hud::close(&mut app.ui);
@@ -553,3 +567,7 @@ impl CanvasTool for PaintTool<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "paint_bucket_release_tests.rs"]
+mod paint_bucket_release_tests;
