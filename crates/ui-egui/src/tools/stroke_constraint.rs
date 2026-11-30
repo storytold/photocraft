@@ -3,10 +3,10 @@
 //! - ⇧ while dragging a painting stroke keeps it on a straight line at 0°, 45° or 90° from where
 //!   the constraint began (the stroke's start, or the point where ⇧ went down mid-stroke). The
 //!   direction locks once the pointer has moved a few screen points.
-//! - ⇧ while dragging with the **Brush** only ever goes horizontal or vertical (#11889): the axis
-//!   that dominates the movement is chosen, and a drag that stays exactly on the 45° diagonal
-//!   paints nothing but its start dab. The other painting tools and the Freeform Pen keep the
-//!   45° snap above.
+//! - ⇧ while dragging with the **Brush** (#11889) or the **Eraser** in any mode (#17668) only ever
+//!   goes horizontal or vertical: the axis that dominates the movement is chosen, and a drag that
+//!   stays exactly on the 45° diagonal paints nothing but its start dab. The other painting tools
+//!   keep the 45° snap above.
 //! - ⇧-click after a stroke paints a straight line from the end of the previous stroke to the
 //!   click. The line is part of the new stroke, so it is one `paint.stroke` and one undo step.
 //!   The endpoint remembers pen pressure so size and opacity interpolate between the strokes.
@@ -59,11 +59,12 @@ pub enum Snap {
     Axis,
 }
 
-/// The ⇧ drag lock `tool` uses. The Brush takes the reference application's horizontal/vertical
-/// lock (#11889). The Freeform Pen keeps its 45° snap (#7304); the other painting tools keep
-/// #178's behaviour, which has not been measured against the reference.
+/// The ⇧ drag lock `tool` uses. The Brush (#11889) and the Eraser in all its modes (#17668) take
+/// the reference application's horizontal/vertical lock. The Freeform Pen keeps its 45° snap
+/// (#7304); the other painting tools keep #178's behaviour, which has not been measured against
+/// the reference.
 pub fn snap_mode(tool: Tool) -> Snap {
-    if tool == Tool::Brush { Snap::Axis } else { Snap::Degrees45 }
+    if matches!(tool, Tool::Brush | Tool::Eraser) { Snap::Axis } else { Snap::Degrees45 }
 }
 
 /// The unit direction from `origin` towards `p`, snapped to the nearest multiple of `step`
@@ -118,8 +119,8 @@ pub fn snap45(origin: [f64; 2], p: [f64; 2]) -> [f64; 2] {
 /// Constrain the pointer at `p` for a drag of `tool` that started at `start` and has reached
 /// `last`. `axis` carries the stroke's lock between events; `zoom` converts the lock distance
 /// to document pixels. The lock follows the tool's [`snap_mode`]: horizontal/vertical for the
-/// Brush, a multiple of 45° for the other ⇧-constrained drags. Without ⇧ the point passes
-/// through and the lock is dropped.
+/// Brush and the Eraser, a multiple of 45° for the other ⇧-constrained drags. Without ⇧ the
+/// point passes through and the lock is dropped.
 pub fn constrain(tool: Tool, axis: &mut Option<Axis>, start: [f64; 2], last: [f64; 2], p: [f64; 2], shift: bool, zoom: f32) -> [f64; 2] {
     if !shift || !applies(tool) {
         *axis = None;
@@ -209,7 +210,7 @@ mod tests {
         let mut axis = None;
         assert!(close(p([40.0, 43.0], &mut axis), [10.0, 43.0]), "the Brush's near-diagonal goes vertical");
         // Every other ⇧-constrained drag keeps the 45° lock (#178).
-        for tool in [Tool::Pencil, Tool::Eraser] {
+        for tool in [Tool::Pencil, Tool::BackgroundEraser] {
             let mut axis = None;
             let q = constrain(tool, &mut axis, o, o, [40.0, 43.0], true, 1.0);
             assert!((q[0] - 10.0 - (q[1] - 10.0)).abs() < 1e-9, "{tool:?} should lock to 45°: {q:?}");
@@ -462,3 +463,7 @@ mod tests {
         assert_eq!(line_preview_start(&app, Tool::Brush, true), None);
     }
 }
+
+#[cfg(test)]
+#[path = "eraser_shift_drag_axis_tests.rs"]
+mod eraser_shift_drag_axis_tests;

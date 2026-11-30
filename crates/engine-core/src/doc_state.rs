@@ -34,6 +34,10 @@ pub struct DocState {
     /// The channel views undo brings back, by the step they belong to: the ids of the history
     /// states New Channel or Calculations started from and made (#14683). View state, not history.
     pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView)>,
+    /// The painting symmetry undo brings back, by the step it belongs to: the ids of the history
+    /// states Delete Path started from and made, when the path deleted was its source (#17384).
+    /// Tool state, not history.
+    pub(crate) undo_symmetry: Vec<(u64, u64, symmetry_cmds::PaintingSymmetry)>,
     /// Select › Isolate Layers: the Layers panel lists only these layers (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
@@ -64,8 +68,18 @@ pub struct DocState {
     /// When Saving), so saving an unchanged document again doesn't add a duplicate row.
     pub(crate) save_snapshot: Option<u64>,
     /// The snapshot set as the History Brush's source (`history.setSource {snapshot}`); `None`:
-    /// the source is a state, kept by the history ([`photocraft_ops::History::brush_source`]).
+    /// the source is a state ([`DocState::source_state_id`]) or the default
+    /// ([`crate::history_source_cmds::source`]).
     pub(crate) source_snapshot: Option<u64>,
+    /// The state id chosen as the History Brush's source (`history.setSource {state}`, or the state
+    /// `image.duplicate` starts its copy on, which is not the document as opened); `None`: no state
+    /// was set, so the default applies (#12845). The history keeps the state it names past its
+    /// own time; Edit › Purge › Histories clears it along with the states it removed.
+    pub(crate) source_state_id: Option<u64>,
+    /// The snapshot holding the document as opened (`DocState::new`), `None` when History Options ›
+    /// Automatically Create First Snapshot was off when the document was admitted. It is the
+    /// History Brush's default source (#12845); deleting that snapshot leaves the default empty.
+    pub(crate) open_snapshot: Option<u64>,
     /// Names the user gave layers (Rename Layer, Duplicate Layer's Name, `type.edit`'s name): a
     /// type layer keeps such a name although it looks like a copy's ("Title copy 2"), while a
     /// name Duplicate Layer made still follows the text (#9023). Kept for the session only.
@@ -130,7 +144,8 @@ impl DocState {
         };
         let doc = Arc::new(doc);
         // Photoshop's first snapshot: the document as opened, named after it, so the History
-        // panel's top row can always bring it back (#2966).
+        // panel's top row can always bring it back (#2966). It is also the History Brush's default
+        // source (#12845).
         let first = history_cmds::Snapshot { id: 0, name: doc.name.clone(), doc: doc.clone(), layers: target };
         Self {
             inputs: DocStateInputs { doc, active_layer, selected_layers: active_layer.into_iter().collect() },
@@ -148,6 +163,7 @@ impl DocState {
             coalesce: None,
             channel_view,
             undo_channel_views: Vec::new(),
+            undo_symmetry: Vec::new(),
             isolated_layers: Vec::new(),
             symmetry: None,
             fx_collapsed: Vec::new(),
@@ -159,6 +175,10 @@ impl DocState {
             next_snapshot: 1,
             save_snapshot: None,
             source_snapshot: None,
+            source_state_id: None,
+            // The id `DocState::new` gives the document-as-opened snapshot above; session's
+            // `add_document` clears it when Automatically Create First Snapshot is off.
+            open_snapshot: Some(0),
             typed_names: Default::default(),
             pixel_revision: 0,
         }
