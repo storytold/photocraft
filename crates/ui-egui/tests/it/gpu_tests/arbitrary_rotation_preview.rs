@@ -39,22 +39,29 @@ fn harness() -> Option<Harness> {
     }
 }
 
-fn control(h: &mut Harness, method: &str, params: Value) -> Value {
+fn request(h: &mut Harness, method: &str, params: Value) -> Value {
     let ctx = h.ctx.clone();
     let (req, _rx) = ControlRequest::new(method, params);
     let Reply::Done(value) = handle(h.state_mut(), &ctx, &req) else { panic!("{method} did not finish") };
     assert_eq!(value["ok"], true, "{method}: {value}");
-    h.run_steps(4);
     value["result"].clone()
 }
 
+fn control(h: &mut Harness, method: &str, params: Value) -> Value {
+    let result = request(h, method, params);
+    h.run_steps(4);
+    result
+}
+
 fn setup(h: &mut Harness, width: u32, height: u32, zoom: f32, center: [f32; 2]) {
+    // Settle once after the document is filled and positioned. The fixture does not
+    // need a canvas frame for the old tab, the empty editor or the temporary white fill.
     while h.state().session.active().is_some() {
-        control(h, "engine.execute", json!({"command":"file.close","params":{"discard":true}}));
+        request(h, "engine.execute", json!({"command":"file.close","params":{"discard":true}}));
     }
-    control(h, "engine.execute", json!({"command":"prefs.set","params":{"path":"interface.language","value":"en"}}));
-    control(h, "engine.execute", json!({"command":"file.new","params":{"width":width,"height":height,"background":"white"}}));
-    control(h, "engine.execute", json!({"command":"edit.fill","params":{"color":"#2266dd"}}));
+    request(h, "engine.execute", json!({"command":"prefs.set","params":{"path":"interface.language","value":"en"}}));
+    request(h, "engine.execute", json!({"command":"file.new","params":{"width":width,"height":height,"background":"white"}}));
+    request(h, "engine.execute", json!({"command":"edit.fill","params":{"color":"#2266dd"}}));
     control(h, "ui.set", json!({"zoom":zoom,"center":center}));
     assert!(h.state().perf.gpu, "the fixture must use the GPU canvas");
 }
