@@ -137,7 +137,17 @@ pub fn aa_name(a: AntiAlias) -> &'static str {
 }
 
 fn set_aa(s: &mut Session, p: &Value, aa: AntiAlias) -> Result<Value> {
-    with_text_targets(s, p, "Anti-Alias", |t, _| {
+    // The History state is named after the method, as in the reference application (#17959).
+    let label = match aa {
+        AntiAlias::None => "Anti Alias None",
+        AntiAlias::Sharp => "Anti Alias Sharp",
+        AntiAlias::Crisp => "Anti Alias Crisp",
+        AntiAlias::Strong => "Anti Alias Strong",
+        AntiAlias::Smooth => "Anti Alias Smooth",
+        AntiAlias::WindowsLcd => "Anti Alias Windows LCD",
+        AntiAlias::Windows => "Anti Alias Windows",
+    };
+    with_text_targets(s, p, label, |t, _| {
         t.antialias = aa;
         Ok(())
     })?;
@@ -1127,3 +1137,7 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "type_anti_alias_history_tests.rs"]
+mod anti_alias_history_tests;

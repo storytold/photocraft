@@ -1,6 +1,6 @@
 //! #17464: the Fill dialog greys History in Contents whenever `edit.fill` would refuse the History source (another
-//! canvas size after Image Size, Canvas Size, Crop or Rotate 90°), by the engine's own check; with a matching source it
-//! stays enabled. The other entries keep their order and state.
+//! canvas size after Image Size, Canvas Size, Crop or Rotate 90°; another colour mode or bit depth, #17463), by the
+//! engine's own check; with a matching source it stays enabled. The other entries keep their order and state.
 
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use photocraft_engine::history_source::fill_source_usable;
@@ -34,6 +34,11 @@ fn resizes() -> Vec<(&'static str, Value)> {
         ("image.crop", json!({"x": 0, "y": 0, "width": 30, "height": 20})),
         ("image.imageRotation.90cw", json!({})),
     ]
+}
+
+/// The conversions that leave the source in another colour mode or bit depth.
+fn conversions() -> Vec<(&'static str, Value)> {
+    vec![("image.mode.bits16", json!({})), ("image.mode.grayscale", json!({}))]
 }
 
 /// [`app`] after `cmd`, with a selection again (Image Size drops it), so Content-Aware's own rule stays out.
@@ -82,8 +87,8 @@ fn history_is_enabled_on_the_unchanged_document() {
 }
 
 #[test]
-fn a_source_of_another_canvas_size_greys_history_and_it_cannot_be_chosen() {
-    for (cmd, p) in resizes() {
+fn a_source_that_does_not_match_greys_history_and_it_cannot_be_chosen() {
+    for (cmd, p) in resizes().into_iter().chain(conversions()) {
         let mut app = resized(cmd, p);
         let row = contents_row(&app);
         assert!(!row.option_enabled("history"), "{cmd}: History greyed");
@@ -103,7 +108,7 @@ fn a_source_of_another_canvas_size_greys_history_and_it_cannot_be_chosen() {
 
 #[test]
 fn a_matching_source_keeps_history_enabled() {
-    for (cmd, p) in resizes() {
+    for (cmd, p) in resizes().into_iter().chain(conversions()) {
         let mut app = resized(cmd, p);
         // The current state, which has the new size, becomes the source.
         source_current(&mut app);
@@ -114,7 +119,7 @@ fn a_matching_source_keeps_history_enabled() {
 #[test]
 fn the_dropdown_and_the_command_agree() {
     let mut cases = vec![app()];
-    for (cmd, p) in resizes() {
+    for (cmd, p) in resizes().into_iter().chain(conversions()) {
         cases.push(resized(cmd, p));
     }
     for mut app in cases {
