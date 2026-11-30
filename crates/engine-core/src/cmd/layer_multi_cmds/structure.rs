@@ -230,6 +230,13 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
             let base = crate::clip_group::base_of(doc, top_id);
             merged.clipped = base.is_some() && solo.layers.iter().all(|l| l.clipped && crate::clip_group::base_of(doc, l.id) == base);
             *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers_uncropped(&solo, fmt);
+            // The result keeps the top layer's identity, as the reference does, so the History
+            // Brush and Fill › History match it to the top layer in older states (#17802). Merges
+            // with a hidden, clipped or group layer were not measured and keep a fresh id.
+            let plain = ids.iter().filter_map(|id| doc.layer(*id)).all(|l| l.visible && !l.clipped && !matches!(l.content, LayerContent::Group(_)));
+            if plain {
+                merged.id = top_id;
+            }
             let mid = merged.id;
             // Hidden selected layers are discarded, as in Photoshop.
             for id in &ids[..ids.len() - 1] {

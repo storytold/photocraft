@@ -755,6 +755,8 @@ mod dodge_bar_angle_pressure_tests;
 #[cfg(test)]
 mod eyedropper_context_menu_tests;
 #[cfg(test)]
+mod global_light_refusal_translation_tests;
+#[cfg(test)]
 mod menu_automate_groups_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
@@ -883,6 +885,8 @@ mod layers_panel_nodes;
 mod live_retouch_tests;
 #[cfg(test)]
 mod lock_layers_shortcut_tests;
+#[cfg(test)]
+mod pencil_field_range_alerts_tests;
 #[cfg(test)]
 mod pencil_tests;
 #[cfg(test)]
@@ -1136,6 +1140,9 @@ mod red_eye_context_menu_tests;
 
 #[cfg(test)]
 mod clone_stamp_indexed_bar_tests;
+
+#[cfg(test)]
+mod edit_presets_submenu_tests;
 
 #[cfg(test)]
 mod place_visible_centre_tests;
