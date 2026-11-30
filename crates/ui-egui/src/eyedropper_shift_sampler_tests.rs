@@ -150,3 +150,70 @@ fn a_release_taken_by_another_tool_ends_the_shift_press() {
     click(&mut app, 200.0, 100.0, Modifiers::NONE);
     assert_eq!(foreground(&app), [255, 255, 255], "the press samples: the ⇧ press is over");
 }
+
+fn drag(app: &mut PhotocraftApp, from: [f64; 2], via: &[([f64; 2], Modifiers)], to: [f64; 2], press: Modifiers) {
+    crate::canvas::tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, press);
+    for (at, m) in via {
+        crate::canvas::tool_event(app, ToolEvent::Move { x: at[0], y: at[1], pressure: 1.0 }, *m);
+    }
+    crate::canvas::tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, press);
+}
+
+/// davidmann4's measurement on #11748: a Shift-started drag places one sampler that follows the
+/// pointer and lands on the centre of the release pixel; the foreground never changes, and
+/// letting go of Shift during the drag changes nothing.
+#[test]
+fn a_shift_drag_lands_the_new_sampler_on_the_release_pixel() {
+    let mut app = app();
+    let fg = foreground(&app);
+    drag(&mut app, [50.3, 50.3], &[([120.2, 90.2], SHIFT), ([300.4, 200.4], Modifiers::NONE)], [300.4, 200.4], SHIFT);
+    assert_eq!(samplers(&app), vec![[300.5, 200.5]], "one sampler, on the release pixel's centre");
+    assert_eq!(foreground(&app), fg, "the foreground doesn't change");
+}
+
+/// The sampler follows the pointer during the drag, not only at its end.
+#[test]
+fn the_sampler_follows_the_pointer_during_a_shift_drag() {
+    let mut app = app();
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 50.3, y: 50.3, pressure: 1.0 }, SHIFT);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 120.2, y: 90.2, pressure: 1.0 }, SHIFT);
+    assert_eq!(samplers(&app), vec![[120.5, 90.5]]);
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 120.2, y: 90.2 }, SHIFT);
+}
+
+/// A Shift press on a sampler grabs it: the drag moves that one, and no second one appears.
+#[test]
+fn a_shift_press_on_a_sampler_moves_it_and_adds_no_second_one() {
+    let mut app = app();
+    click(&mut app, 50.3, 50.3, SHIFT);
+    assert_eq!(samplers(&app), vec![[50.5, 50.5]]);
+    drag(&mut app, [50.5, 50.5], &[([200.2, 120.2], SHIFT)], [300.4, 200.4], SHIFT);
+    assert_eq!(samplers(&app), vec![[300.5, 200.5]], "the same sampler, moved to the release pixel");
+}
+
+/// Shift+click (no move) on a sampler leaves it where it is and adds nothing.
+#[test]
+fn a_shift_click_on_a_sampler_adds_no_duplicate() {
+    let mut app = app();
+    click(&mut app, 50.3, 50.3, SHIFT);
+    click(&mut app, 50.3, 50.3, SHIFT);
+    assert_eq!(samplers(&app), vec![[50.5, 50.5]]);
+}
+
+/// Without Shift at the press, a drag from a sampler samples as before and leaves the sampler.
+#[test]
+fn a_plain_drag_from_a_sampler_samples_and_leaves_it() {
+    let mut app = app();
+    click(&mut app, 650.3, 400.3, SHIFT);
+    drag(&mut app, [650.5, 400.5], &[([100.0, 100.0], Modifiers::NONE)], [100.0, 100.0], Modifiers::NONE);
+    assert_eq!(samplers(&app), vec![[650.5, 400.5]], "the sampler stays put");
+    assert_eq!(foreground(&app), [255, 255, 255], "the drag sampled where it went");
+}
+
+/// A drag that leaves the canvas keeps the sampler on the last pixel inside.
+#[test]
+fn a_shift_drag_off_the_canvas_keeps_the_sampler_inside() {
+    let mut app = app();
+    drag(&mut app, [50.3, 50.3], &[([120.2, 90.2], SHIFT), ([-30.0, 90.2], SHIFT)], [-30.0, 90.2], SHIFT);
+    assert_eq!(samplers(&app), vec![[120.5, 90.5]]);
+}
