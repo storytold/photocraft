@@ -40,12 +40,11 @@ pub fn changed_test_names<'a>(source: &'a str, changed_lines: &[RangeInclusive<u
         }
 
         if old_depth == module_depths.len() {
-            if let Some(start) = test_attribute.take() {
-                if depth == old_depth + 1
-                    && let Some(name) = test_name(line.trim())
-                {
-                    test = Some((name, start, old_depth));
-                }
+            if let Some(start) = test_attribute.take()
+                && depth == old_depth + 1
+                && let Some(name) = test_name(line.trim())
+            {
+                test = Some((name, start, old_depth));
             }
             if code == "#[test]" && line.trim() == code {
                 test_attribute = Some(number);
@@ -145,20 +144,20 @@ mod tests {
     fn selects_new_or_body_changed_tests_without_helper_changes() {
         let source = "use vendor::fixture;\nfn make_fixture() {}\n\n#[test]\nfn added_case() {\n    check(1);\n}\n\nmod tests {\n    #[test]\n    fn body_changed() {\n        check(2);\n    }\n}\n";
         assert_eq!(changed_test_names(source, &[2..=2, 4..=7, 12..=12]), BTreeSet::from(["added_case", "body_changed"]));
-        assert!(changed_test_names(source, &[2..=2]).is_empty());
+        assert!(changed_test_names(source, std::slice::from_ref(&(2..=2))).is_empty());
     }
 
     #[test]
     fn comments_strings_and_nested_non_modules_do_not_create_tests() {
         let source = "/*\n#[test]\nfn fake() {\n}\n*/\nmacro_rules! m {\n    () => {\n        #[test]\n        fn in_macro() {\n        }\n    }\n}\n#[test]\nfn actual() {\n    check(\"} /* not comment\", '}'); // {\n}\n";
-        assert_eq!(changed_test_names(source, &[1..=16]), BTreeSet::from(["actual"]));
+        assert_eq!(changed_test_names(source, std::slice::from_ref(&(1..=16))), BTreeSet::from(["actual"]));
     }
 
     #[test]
     fn ambiguous_syntax_keeps_ordinary_order() {
         let source = "#[test]\nfn raw() {\n    check(r#\"}\"#);\n}\n";
-        assert!(changed_test_names(source, &[1..=4]).is_empty());
+        assert!(changed_test_names(source, std::slice::from_ref(&(1..=4))).is_empty());
         let invalid_header = "#[test]\nfn complex() -> Result<(), Error> {\n    Ok(())\n}\n";
-        assert!(changed_test_names(invalid_header, &[1..=4]).is_empty());
+        assert!(changed_test_names(invalid_header, std::slice::from_ref(&(1..=4))).is_empty());
     }
 }
