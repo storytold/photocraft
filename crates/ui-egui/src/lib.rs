@@ -886,6 +886,8 @@ mod live_retouch_tests;
 #[cfg(test)]
 mod lock_layers_shortcut_tests;
 #[cfg(test)]
+mod pencil_field_range_alerts_tests;
+#[cfg(test)]
 mod pencil_tests;
 #[cfg(test)]
 mod smart_objects_menu_tests;
@@ -1138,6 +1140,9 @@ mod red_eye_context_menu_tests;
 
 #[cfg(test)]
 mod clone_stamp_indexed_bar_tests;
+
+#[cfg(test)]
+mod edit_presets_submenu_tests;
 
 #[cfg(test)]
 mod place_visible_centre_tests;

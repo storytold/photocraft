@@ -78,8 +78,8 @@ fn a_source_of_another_bit_depth_is_refused() {
 }
 
 /// Not measured, so these keep today's behaviour: RGB to CMYK or Lab, and a change of both the
-/// colour mode and the bit depth, convert the source; Indexed Color flattens the document, so the
-/// source lacks the new layer, as before.
+/// colour mode and the bit depth, convert the source. (Indexed Color is refused with the colour
+/// mode text since #17841.)
 #[test]
 fn unmeasured_mode_pairs_keep_converting() {
     for mode in ["image.mode.cmyk", "image.mode.lab"] {
@@ -87,9 +87,6 @@ fn unmeasured_mode_pairs_keep_converting() {
         s.execute(mode, json!({})).unwrap();
         paints(&mut s, json!({}), mode);
     }
-    let mut s = session("rgb", 8);
-    s.execute("image.mode.indexedColor", json!({})).unwrap();
-    assert!(refused(&mut s, json!({}), "indexed").starts_with("the target did not exist"));
     let mut s = session("rgb", 8);
     s.execute("image.mode.bits16", json!({})).unwrap();
     s.execute("image.mode.grayscale", json!({})).unwrap();
