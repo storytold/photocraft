@@ -1,5 +1,6 @@
 //! #11817: a Size or Hardness typed past its range in the Brush Preset picker takes the closest value and opens the
-//! range alert; the picker stays open under it and after OK. A value in range and a slider press open none.
+//! range alert; the picker stays open under it and after OK. A value in range (a typed fraction cut off) and a slider
+//! press open none.
 
 use crate::app::framework::BuildApp as _;
 use egui::{Event, Modifiers, vec2};
@@ -74,6 +75,8 @@ fn size_and_hardness_typed_out_of_range_alert_and_the_picker_stays_open() {
 #[test]
 fn a_value_in_range_and_a_slider_press_open_no_alert() {
     let mut h = harness();
+    type_into(&mut h, 0, "2.5");
+    assert_eq!(size_and_hardness(&h).0, 2.0, "a typed fraction is cut off, not rounded");
     type_into(&mut h, 0, "40");
     assert_eq!(size_and_hardness(&h).0, 40.0);
     let slider = h
