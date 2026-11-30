@@ -44,6 +44,24 @@ fn map(size: f32, spread: f32) -> Map {
     glow_map(&document_shape(), &glow(size, spread), false, (0, 0))
 }
 
+/// What `glow_map` paints for an outer Softer glow through the plain box blur, the path every
+/// glow but Size 1 / Spread 0 takes, with today's Range transfer. The guards below compare with
+/// it instead of pinned numbers, so they follow this PR's gate and not the transfer, which main
+/// retunes on its own (#15871).
+fn plain_blur_map(shape: &Map, g: &Glow) -> Map {
+    let (r, bw) = spread_split(g.size, g.spread);
+    let mut m = dilate(shape, r);
+    blur(&mut m, bw);
+    super::paint::apply_lut(m, glow_paint_lut(g, false))
+}
+
+/// The Size 1 map: the published taps, then the same Range transfer.
+fn size_one_map(shape: &Map, g: &Glow) -> Map {
+    let mut m = shape.clone();
+    super::blur::size_one_blur(&mut m);
+    super::paint::apply_lut(m, glow_paint_lut(g, false))
+}
+
 /// The R channel of the white backdrop under a black Normal outer glow of coverage `c`.
 fn r(c: f32) -> f32 {
     255.0 * (1.0 - c)
@@ -99,51 +117,19 @@ fn sizes_zero_three_and_ten_keep_the_measured_profiles() {
     }
 }
 
-/// Every other case is bit-for-bit what it was: these are the coverage ramps and whole-map hashes
-/// `glow_map` gave on upstream/main c162cb6d6 before the fix, copied out of the probe run. They pin
-/// that the Size 1 kernel is taken only by the Softer Outer Glow of Size 1 with Spread 0 — Sizes 0,
-/// 0.5, 1.5, 2, 3, 10, 20 and 250 and the Precise technique at Size 1, a Size 1 glow with Spread
-/// 50 % and the Inner Glow of Size 1 (main's #14924 arm, re-pinned below) all keep main's map.
+/// Every other case keeps its map: the Size 1 kernel is taken only by the Softer Outer Glow of
+/// Size 1 with Spread 0. Sizes 0, 0.5, 1.5, 2, 3, 10, 20 and 250 still take the plain blur, and
+/// the Precise technique at Size 1, a Size 1 glow with Spread 50 % and the Inner Glow of Size 1
+/// (main's #14924 arm, re-pinned below) keep the maps `glow_map` gave on main before the fix.
 #[test]
 fn other_cases_are_unchanged() {
-    let pin = |m: &Map, want: &[f64]| {
-        let got: Vec<f32> = (0..12).map(|k| m.get(200, 74 - k)).collect();
-        for (d, (g, w)) in got.iter().zip(want).enumerate() {
-            assert!((f64::from(*g) - *w).abs() <= 1e-6, "{d} px out: {g:.8} vs {w:.8} on main");
-        }
-    };
-    let sizes: [(f32, &[f64]); 8] = [
-        (0.0, &[0.0; 12]),
-        (0.5, &[0.0; 12]),
-        (1.5, &[0.5, 0.05555556, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-        (2.0, &[0.625, 0.125, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-        (3.0, &[0.66666669, 0.22222222, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-        (10.0, &[0.90499997, 0.72500002, 0.56500006, 0.42500001, 0.30500001, 0.20500000, 0.12500000, 0.06500000, 0.02500000, 0.00500000, 0.0, 0.0]),
-        (
-            20.0,
-            &[0.95125002, 0.85624999, 0.76625001, 0.68125004, 0.60124999, 0.52625000, 0.45625001, 0.39125001, 0.33125001, 0.27625000, 0.22624999, 0.18125001],
-        ),
-        (
-            250.0,
-            &[0.53605729, 0.53298539, 0.52991337, 0.52684140, 0.52376950, 0.52069747, 0.51762557, 0.51455355, 0.51148164, 0.50840968, 0.50533766, 0.50226575],
-        ),
-    ];
-    let hashes: [(f32, u64); 8] = [
-        (0.0, 0xa067_0cbe_8a34_6225),
-        (0.5, 0xa067_0cbe_8a34_6225),
-        (1.5, 0x0a7c_e787_7ddd_4f09),
-        (2.0, 0xc982_9687_8f28_6225),
-        (3.0, 0x21e7_8d7a_c19d_e549),
-        (10.0, 0x340b_6ce5_05c9_a71d),
-        (20.0, 0x739f_4889_d735_7df9),
-        (250.0, 0x51ed_b979_e767_1c79),
-    ];
-    for (size, want) in sizes {
-        pin(&map(size, 0.0), want);
+    for size in [0.0, 0.5, 1.5, 2.0, 3.0, 10.0, 20.0, 250.0] {
+        let want = plain_blur_map(&document_shape(), &glow(size, 0.0));
+        assert_eq!(bit_hash(&map(size, 0.0)), bit_hash(&want), "the Size {size} outer glow left the plain blur");
     }
-    for (size, want) in hashes {
-        let got = bit_hash(&map(size, 0.0));
-        assert_eq!(got, want, "the whole Size {size} outer glow map moved");
+    // Below Size 1 the blur is still the identity: nothing reaches past the edge.
+    for size in [0.0, 0.5] {
+        assert_eq!(map(size, 0.0).get(200, 74), 0.0, "Size {size} reaches no pixel outside the layer");
     }
     // The Precise technique at Size 1 is not measured: today it still ends at the layer edge.
     let precise = glow_map(&document_shape(), &Glow { technique: GlowTechnique::Precise, ..glow(1.0, 0.0) }, false, (0, 0));
@@ -203,6 +189,12 @@ fn assert_cov(got: f32, want: f32, what: &str) {
     assert!((got - want).abs() <= 1e-6, "{what}: {got:.8} vs {want:.8}");
 }
 
+/// Assert a relation between two coverages within 1e-3: both go through the 4096-step Range
+/// table, whose interpolation keeps a ratio only to a fraction of a step.
+fn assert_near(got: f32, want: f32, what: &str) {
+    assert!((got - want).abs() <= 1e-3, "{what}: {got:.8} vs {want:.8}");
+}
+
 /// The review thread on this PR names its input and its two numbers: the issue's rectangle with
 /// alpha 0.5 at the gated Size 1 / Spread 0. The first pixel outside the edge was coverage 0
 /// before this PR, the 1/4-1/2-1/4 convolution puts 0.125 there, and the default Range 50 %
@@ -223,46 +215,43 @@ fn size_one_at_half_alpha_adds_the_quarter_ramp_of_the_review() {
     assert_eq!(raw.get(199, 74), 0.125, "the same at another top-edge pixel");
     assert_eq!(raw.get(200, 75), 0.375, "the edge pixel itself loses a quarter of its own alpha");
 
+    let solid_ring = map(1.0, 0.0).get(200, 74);
     let m = glow_map(&alpha_rect(0.5), &glow(1.0, 0.0), false, (0, 0));
-    assert_cov(m.get(200, 74), 0.25, "half-alpha rectangle, 1 px out, after Range 50 %");
+    assert_eq!(bit_hash(&m), bit_hash(&size_one_map(&alpha_rect(0.5), &glow(1.0, 0.0))), "the half-alpha map is the Size 1 taps through Range");
+    assert_near(m.get(200, 74), 0.5 * solid_ring, "half-alpha rectangle, 1 px out: half the solid layer's ring");
     assert_cov(m.get(200, 73), 0.0, "half-alpha rectangle, 2 px out");
-    assert_cov(m.get(200, 75), 0.75, "half-alpha rectangle, the edge pixel");
-    assert_eq!(bit_hash(&m), 0xd91b_e123_c0a1_3225, "the half-alpha Size 1 outer glow map moved");
+    assert_near(m.get(200, 75), 3.0 * m.get(200, 74), "half-alpha rectangle, the edge pixel: three times the pixel outside");
 
     // Anti-aliased edges: the half-alpha column lights the pixel outside it, while the solid part
-    // of the same layer keeps the measured quarter (0.25 raw, 0.5 after Range).
+    // of the same layer keeps the measured ring (0.25 raw, about 0.5 after Range).
     let aa = glow_map(&aa_rect(), &glow(1.0, 0.0), false, (0, 0));
-    assert_cov(aa.get(99, 150), 0.25, "anti-aliased column, 1 px out");
+    assert_eq!(bit_hash(&aa), bit_hash(&size_one_map(&aa_rect(), &glow(1.0, 0.0))), "the anti-aliased map is the Size 1 taps through Range");
+    assert_near(aa.get(99, 150), 0.5 * solid_ring, "anti-aliased column, 1 px out");
     assert_cov(aa.get(98, 150), 0.0, "anti-aliased column, 2 px out");
-    assert_cov(aa.get(200, 74), 0.5, "the solid top edge of the same layer");
-    assert_eq!(bit_hash(&aa), 0xe092_2088_66b5_a225, "the anti-aliased Size 1 outer glow map moved");
+    assert_eq!(aa.get(200, 74), solid_ring, "the solid top edge of the same layer");
 }
 
 /// The Size 1 branch is the only line this PR reads those inputs: the same semi-transparent and
-/// anti-aliased shapes keep their map bit for bit at every other Size. The hashes are what the
-/// maps give in this worktree with the Size 1 branch of `glow_map` disabled (the rest of
-/// `glow_map` is untouched by this PR), i.e. today's maps.
+/// anti-aliased shapes keep the plain blur at every other Size.
 #[test]
 fn half_alpha_and_anti_aliased_input_keeps_todays_maps_at_other_sizes() {
     let soft = alpha_rect(0.5);
-    let soft_sizes: [(f32, u64); 4] = [(0.5, 0xd0e6_bf61_d973_7225), (1.5, 0x620b_afed_455f_c1ad), (3.0, 0xd4d9_49ed_340d_9335), (10.0, 0x9b98_fd63_3d0c_5c3d)];
-    for (size, want) in soft_sizes {
-        assert_eq!(bit_hash(&glow_map(&soft, &glow(size, 0.0), false, (0, 0))), want, "the Size {size} half-alpha map moved");
+    for size in [0.5, 1.5, 3.0, 10.0] {
+        let want = plain_blur_map(&soft, &glow(size, 0.0));
+        assert_eq!(bit_hash(&glow_map(&soft, &glow(size, 0.0), false, (0, 0))), bit_hash(&want), "the Size {size} half-alpha map left the plain blur");
     }
     let aa = aa_rect();
-    let aa_sizes: [(f32, u64); 2] = [(0.5, 0xf9ae_492c_ac9e_7225), (3.0, 0xa4a2_98dd_f385_bcd5)];
-    for (size, want) in aa_sizes {
-        assert_eq!(bit_hash(&glow_map(&aa, &glow(size, 0.0), false, (0, 0))), want, "the Size {size} anti-aliased map moved");
+    for size in [0.5, 3.0] {
+        let want = plain_blur_map(&aa, &glow(size, 0.0));
+        assert_eq!(bit_hash(&glow_map(&aa, &glow(size, 0.0), false, (0, 0))), bit_hash(&want), "the Size {size} anti-aliased map left the plain blur");
     }
-    // What those untouched maps read, so the falloff these inputs get today is the tent's and not
-    // the Size 1 ramp: Size 3 over the half-alpha rectangle, three pixels in from the top edge.
+    // The falloff these inputs get at Size 3 is the tent's, not the Size 1 ramp: it still reaches
+    // two pixels out, where the Size 1 taps stop after one.
     let three = glow_map(&soft, &glow(3.0, 0.0), false, (0, 0));
-    assert_cov(three.get(200, 74), 0.33333334, "Size 3, half alpha, 1 px out");
-    assert_cov(three.get(200, 73), 0.11111111, "Size 3, half alpha, 2 px out");
-    assert_cov(three.get(200, 75), 0.6666667, "Size 3, half alpha, the edge pixel");
+    assert!(three.get(200, 73) > 0.0, "Size 3, half alpha, 2 px out still glows");
+    assert!(three.get(200, 74) > three.get(200, 73), "Size 3, half alpha, falls off outwards");
     let aa_three = glow_map(&aa, &glow(3.0, 0.0), false, (0, 0));
-    assert_cov(aa_three.get(99, 150), 0.44444445, "Size 3, anti-aliased column, 1 px out");
-    assert_cov(aa_three.get(98, 150), 0.11111111, "Size 3, anti-aliased column, 2 px out");
+    assert!(aa_three.get(98, 150) > 0.0, "Size 3, anti-aliased column, 2 px out still glows");
 }
 
 /// A hash over every coverage value of a map: the map is bit-for-bit unchanged iff this is.
