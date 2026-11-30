@@ -1,7 +1,7 @@
 //! #12866: the Object Selection tool's canvas menu lists the reference application's rows: with a
 //! selection, no Distort or Perspective and Delete and Fill Selection after the fills; with none,
 //! the layer menu, its rows greyed as measured over the Background, a type and a shape layer. The
-//! marquees', lassos' and Magic Wand's menus are unchanged.
+//! marquees' and lassos' menus are unchanged.
 
 use egui::Modifiers;
 use egui_kittest::Harness;
