@@ -125,10 +125,9 @@ fn remembered_color(app: &PhotocraftApp, fields: &mut DialogFields) {
         set_saved_value(app.ctx(), &key, Some(saved));
     }
     fields.set("color", FieldValue::Color(color));
+    // Always replaced: inks an earlier fill of the same RGB left behind must not ride along with an RGB-only fill.
     let inks: Option<[f32; 4]> = entry.get("colorCmyk").and_then(|v| serde_json::from_value(v.clone()).ok());
-    if inks.is_some() {
-        fields.set(crate::color_picker_ui::ink_field("color"), crate::color_picker_ui::ink_value(craft::theme::Srgba::from_rgb_array(color), inks));
-    }
+    fields.set(crate::color_picker_ui::ink_field("color"), crate::color_picker_ui::ink_value(craft::theme::Srgba::from_rgb_array(color), inks));
 }
 
 /// The `edit.fill` params of the dialog's fields: only the options of the chosen contents, and the captured target.

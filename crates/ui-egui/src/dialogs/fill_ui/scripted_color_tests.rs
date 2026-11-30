@@ -131,3 +131,27 @@ fn the_scripted_color_and_its_inks_outlive_a_restart() {
     assert!(close(color, BLUE), "{color:?}");
     assert_eq!(crate::color_picker_ui::request_inks(&fields, "color", Srgba::from_rgb_array(color)), Some(inks));
 }
+
+#[test]
+fn an_rgb_only_scripted_fill_drops_the_inks_an_earlier_fill_of_that_rgb_kept() {
+    use craft::theme::Srgba;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 4, "height": 4, "mode": "cmyk"})).unwrap();
+    let inks = [0.5, 0.5, 0.5, 1.0];
+    app.run("tools.setColors", json!({"foreground": "#000000", "foregroundCmyk": inks})).unwrap();
+    // A dialog fill of black with the foreground's inks keeps them for the next open.
+    let id = open(&mut app);
+    set(&mut app, id, "contents", json!("color"));
+    confirm(&mut app, id);
+    app.run("tools.setColors", json!({"foreground": "#ffffff"})).unwrap();
+    let ink_request = |app: &mut PhotocraftApp| {
+        let id = open(app);
+        let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+        cancel(app, id);
+        crate::color_picker_ui::request_inks(&fields, "color", Srgba::rgb(0.0, 0.0, 0.0))
+    };
+    assert_eq!(ink_request(&mut app), Some(inks), "the dialog fill's inks are remembered");
+    // The latest fill of the same RGB gave no inks: the dialog sends none.
+    app.run("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+    assert_eq!(ink_request(&mut app), None);
+}
