@@ -253,4 +253,6 @@ impl FillSource for PcFillSource {
 #[cfg(test)]
 mod custom_alert_tests;
 #[cfg(test)]
+mod fill_settings_reset_tests;
+#[cfg(test)]
 mod tests;

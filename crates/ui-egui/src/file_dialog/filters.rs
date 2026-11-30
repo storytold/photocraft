@@ -23,7 +23,8 @@ const SVG_EXTS: &[&str] = &["svg", "svgz"];
 /// [`OPEN_EXTS`]. An explicit SVG filter also keeps vector artwork discoverable when a native
 /// picker defaults to another filter.
 pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
-    ("Photoshop", &["psd", "psb", "psdt"]),
+    ("Photoshop", &["psd", "psdt"]),
+    ("Large Document Format", &["psb"]),
     ("PhotoCraft", &["pcraft"]),
     ("Affinity", &["af", "afdesign", "afphoto", "afpub"]),
     ("Amiga IFF", &["iff", "lbm", "ilbm"]),
