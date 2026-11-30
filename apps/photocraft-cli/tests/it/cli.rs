@@ -185,6 +185,33 @@ fn server_modes_reject_ignored_or_conflicting_options() {
     }
 }
 
+/// `serve` takes caps on the smart-object caches in MB, and answers with both at 0 (a render
+/// server keeping nothing between requests).
+#[test]
+fn serve_takes_caps_on_the_smart_object_caches() {
+    for flag in ["--smart-source-cache-mb", "--smart-stage-cache-mb"] {
+        server_usage_error(&["serve", flag, "lots"], &format!("invalid value 'lots' for '{flag} <MB>'"));
+        server_usage_error(&["mcp", flag, "0"], &format!("unexpected argument '{flag}'"));
+    }
+    let mut child = bin()
+        .args(["serve", "--smart-source-cache-mb", "0", "--smart-stage-cache-mb", "0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    writeln!(stdin, "{}", json!({"id": 1, "method": "doc.new", "params": {"width": 16, "height": 16}})).unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    assert!(stdout.read_line(&mut line).unwrap() > 0, "server closed");
+    let v: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!((v["id"].clone(), v["ok"].clone()), (json!(1), json!(true)), "{v}");
+    drop(stdin);
+    let _ = child.wait();
+}
+
 /// Each launch line would, before validation, have started a TCP server and written the token file.
 #[test]
 fn server_validation_does_not_consume_stdio_or_create_files() {
