@@ -14,8 +14,10 @@
 use crate::presets::PresetsExt;
 use photocraft_color::Color;
 use photocraft_compose::gradient_fill as gf;
+use photocraft_doc::effects::GradientInterpolation;
 use photocraft_doc::{Document, Fill, GradientStyle, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
+use photocraft_io::gradient_bake;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, check_pixels_unlocked, layer_param, parse_blend};
@@ -332,11 +334,24 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
         interpolation: None,
     }
     .in_mode(doc.mode);
+    // Baking gives RGB stops; the fill's colours stay in the document's mode.
+    let fill = with_default_method(fill).in_mode(doc.mode);
     let mut l = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
     l.opacity = opacity;
     l.blend = blend;
     l.mask = crate::commands::selection_mask(doc)?;
     Ok(l)
+}
+
+/// `f` interpolated with the Smooth method, which a new Gradient Fill layer stores (#12006), and
+/// baked. Smoothness stays 0: Smooth's colour curve doesn't depend on it, and the opacity ramp
+/// keeps its straight interpolation (Smooth transparency was measured only for the Classic drag).
+fn with_default_method(f: Fill) -> Fill {
+    let mut edited = f.clone();
+    if let Fill::Gradient { stops, interpolation, .. } = &mut edited {
+        *interpolation = Some(Box::new(GradientInterpolation::new(gradient_bake::Method::Smooth.name(), 0.0, stops.clone())));
+    }
+    source::rebake(edited, &f, &f)
 }
 
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
@@ -646,3 +661,7 @@ mod tests;
 #[cfg(test)]
 #[path = "gradient_fill_selection_tests.rs"]
 mod gradient_fill_selection_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_method_tests.rs"]
+mod gradient_fill_method_tests;
