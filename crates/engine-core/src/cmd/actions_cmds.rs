@@ -268,11 +268,15 @@ pub(crate) fn pair_calls(steps: &mut [(String, Value)]) -> impl Iterator<Item = 
 
 /// Visit calls in the current namespace, leaving embedded inline Batch scopes untouched.
 fn visit_calls<'a>(steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>, f: &mut impl FnMut(&str, &mut Value, bool)) {
+    visit_calls_with_droplets(steps, false, f);
+}
+
+fn visit_calls_with_droplets<'a>(steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>, inline_droplets: bool, f: &mut impl FnMut(&str, &mut Value, bool)) {
     let mut pending: Vec<_> = steps.into_iter().map(|(id, params)| (id.to_owned(), params)).collect();
     pending.reverse();
     while let Some((id, params)) = pending.pop() {
         let scoped = id == "file.automate.batch" && params.get("calledActions").is_some_and(|v| !v.is_null());
-        if id == "file.automate.batch" {
+        if id == "file.automate.batch" || (inline_droplets && id == "file.automate.createDroplet") {
             let inline = if params.get("steps").is_some() { Some("steps") } else { params.get("action").is_some_and(Value::is_array).then_some("action") };
             if let Some(key) = inline {
                 if scoped {
@@ -305,11 +309,11 @@ fn visit_calls<'a>(steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>, f:
 }
 
 /// Shift the numeric selectors of one step of the session list after `count` actions were
-/// inserted at `at`, including calls in unscoped inline Batch steps. It is the `shift` hook of
+/// inserted at `at`, including inline Batch and Create Droplet calls in the caller's list. It is the `shift` hook of
 /// [`ActionList::duplicate_action`] and [`ActionList::duplicate_set`].
 pub(crate) fn shift_action_calls(step: &mut ActionStep, at: usize, count: usize) {
-    visit_calls(step_calls(std::slice::from_mut(step)), &mut |id, params, _| {
-        if !matches!(id, "actions.play" | "file.automate.batch") {
+    visit_calls_with_droplets(step_calls(std::slice::from_mut(step)), true, &mut |id, params, _| {
+        if !matches!(id, "actions.play" | "file.automate.batch" | "file.automate.createDroplet") {
             return;
         }
         let Some(value) = params.get("action") else { return };
@@ -942,10 +946,9 @@ fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, delete
             }
             let mut edited = original.clone();
             let mut changed = false;
-            visit_calls(step_calls(std::slice::from_mut(&mut edited)), &mut |id, params, _| {
+            visit_calls_with_droplets(step_calls(std::slice::from_mut(&mut edited)), true, &mut |id, params, _| {
                 let keys: &[&str] = match id {
-                    "actions.play" | "file.automate.batch" => &["action"],
-                    "file.automate.createDroplet" if params.get("steps").is_none() => &["action"],
+                    "actions.play" | "file.automate.batch" | "file.automate.createDroplet" => &["action"],
                     "actions.conditional" => &["then", "else"],
                     _ => return,
                 };

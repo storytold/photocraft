@@ -252,6 +252,8 @@ fn deleting_an_action_keeps_surviving_indexed_calls_on_the_same_target() {
             ),
             ActionStep::new("file.automate.batch", embedded.clone()),
             ActionStep::new("actions.play", json!({"action": 3})),
+            ActionStep::new("file.automate.createDroplet", json!({"steps": [["actions.play", {"action": 1}]]})),
+            ActionStep::new("file.automate.createDroplet", json!({"action": [{"id": "actions.play", "params": {"action": 0}}]})),
         ],
     );
     s.actions_mut().list = list_of(vec![Action::new("Removed", Vec::new()), Action::new("Survivor", Vec::new()), caller]);
@@ -265,6 +267,18 @@ fn deleting_an_action_keeps_surviving_indexed_calls_on_the_same_target() {
     assert_eq!(steps[3].params["steps"][1]["params"]["action"], -1);
     assert_eq!(steps[4].params, embedded);
     assert_eq!(steps[5].params["action"], 3, "an already out-of-range selector stays unchanged");
+    assert_eq!(steps[6].params["steps"][0][1]["action"], 0, "explicit droplet steps still capture the survivor");
+    assert_eq!(steps[7].params["action"][0]["params"]["action"], -1, "legacy inline droplets lose the deleted target");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("survivor.pcdroplet");
+    let mut params = steps[6].params.clone();
+    params["path"] = json!(path);
+    params["shim"] = json!(false);
+    s.execute("file.automate.createDroplet", params).unwrap();
+    let droplet: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(droplet["calledActions"][0]["name"], "Survivor");
+    assert_eq!(droplet["action"]["steps"][0][1]["action"], "Survivor");
 }
 
 #[test]
