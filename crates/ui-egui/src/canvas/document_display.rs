@@ -172,9 +172,11 @@ pub(crate) fn checkerboard(app: &PhotocraftApp) -> Option<Checker> {
 pub(crate) fn view_target(app: &PhotocraftApp, idx: usize) -> ViewTarget {
     let doc = &app.session.documents()[idx].doc;
     let pages = super::artboard_ui::pages(app, idx);
+    let screen_ppi = app.session.prefs().units_and_rulers.screen_resolution;
+    // Print Size uses whole screen ppi. Keep sub-1 values from older settings usable.
     let mut target = ViewTarget::new(Size::new(f64::from(doc.size.width), f64::from(doc.size.height)))
         .ppi(f64::from(doc.resolution_dpi))
-        .screen_ppi(app.session.prefs().units_and_rulers.screen_resolution);
+        .screen_ppi(if screen_ppi >= 1.0 { screen_ppi.floor() } else { screen_ppi });
     if let Some(page) = pages.iter().find(|p| p.active == Some(true)).or_else(|| pages.last()) {
         target = target.artboard(page.rect);
     }
@@ -325,6 +327,21 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let mut overlay_context = None;
     let shown = canvas.show_at(ui, rect, |ui, body| {
         let Some(space) = canvas_space(&body.env) else { return };
+        if !measuring && app.session.active_index() == Some(idx) {
+            let hovered = ui
+                .input(|i| i.pointer.hover_pos())
+                .filter(|pos| space.view.rect.contains(*pos) && ui.ctx().layer_id_at(*pos).is_none_or(|layer| layer == ui.layer_id()))
+                .map(|pos| {
+                    let at = space.view.to_doc(pos);
+                    [at.x, at.y]
+                });
+            let next = if primary { hovered } else { hovered.or(app.hover_doc) };
+            if app.hover_doc != next {
+                app.hover_doc = next;
+                // The Info panel may have already drawn earlier in this frame.
+                ctx.request_repaint();
+            }
+        }
         pasteboards(app, ui, body.rect, idx, border, label.clone());
         guides = super::rulers::show(app, ui, host, ruler_guide(&body.env));
         selection_controls(app, ui, body.rect, idx, &label);
@@ -579,6 +596,7 @@ fn canvas_controls(
         crate::crop_task_bar::show(app, ui, bar_area);
         if primary {
             crate::transform_task_bar::show(app, ui, bar_area);
+            crate::shape_task_bar::show(app, ui, bar_area);
         }
         crate::frame_tool::task_bar::show(ui, app, bar_area);
     }

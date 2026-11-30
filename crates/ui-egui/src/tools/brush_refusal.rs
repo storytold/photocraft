@@ -14,6 +14,10 @@ use crate::state::Tool;
 pub const HIDDEN: &str = "Could not use the {tool} because the target layer is hidden.";
 pub const LOCKED: &str = "Could not use the {tool} because the layer is locked.";
 pub const GROUP: &str = "Could not use the {tool} because the pixels in a group cannot be edited without merging the group.";
+/// The Clone Stamp's group alert, measured with Sample: Current Layer (#12608): the group is its source.
+pub const CLONE_STAMP_GROUP: &str = "Could not use the {tool} because the source is a group.";
+/// The Brush's alert when an adjustment layer's own content, not its mask, is targeted (#17640).
+pub const CONTENT: &str = "Could not use the {tool} because the content of the layer is not directly editable.";
 /// The Remove tool's one measured alert, Lock All (#12552): it doesn't name the tool.
 pub const REMOVE_LOCKED: &str = "Can't use the tool because the layer is locked.";
 
@@ -39,7 +43,7 @@ fn mode_tool_name(tool: Tool) -> Option<&'static str> {
 
 /// The tool's name in the alerts, for the tools whose wording was measured: the Brush, the
 /// Sharpen tool (#12952), the Sponge (#13030), the Smudge tool (#12965), the Burn tool (#12672), the Healing Brush (#12111), the Art History Brush
-/// (#12638), the Paint Bucket (#12537) and the Classic gradient (the live Gradient makes a fill layer and isn't measured, #12017).
+/// (#12638), the Clone Stamp (#12608), the Paint Bucket (#12537) and the Classic gradient (the live Gradient makes a fill layer and isn't measured, #12017).
 pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     match tool {
         Tool::Brush => Some(tl!("brush tool")),
@@ -53,6 +57,7 @@ pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         Tool::Burn => Some(tl!("burn tool")),
         Tool::Healing => Some(tl!("healing brush")),
         Tool::ArtHistoryBrush => Some(tl!("art history brush")),
+        Tool::CloneStamp => Some(tl!("clone stamp tool")),
         // The Paint Bucket's click (#12537).
         Tool::PaintBucket => Some(tl!("paint bucket")),
         Tool::Gradient if app.ui.tool_options.gradient_classic => Some(tl!("gradient tool")),
@@ -103,6 +108,20 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     if tool == Tool::Healing && app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(photocraft_doc::Layer::is_group) {
         return None;
     }
+    // The Clone Stamp's group alert was measured with Sample: Current Layer and a shown group only (#12608): a hidden
+    // group, or Current & Below / All Layers, keep today's messages (the status bar, `refuse_group`'s alert).
+    if tool == Tool::CloneStamp && app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(photocraft_doc::Layer::is_group) {
+        if hidden || app.ui.tool_options.clone_sample != "current" {
+            return None;
+        }
+        return (layer_refusal(app, tool)? == GROUP).then(|| crate::i18n::fmt(tl!(CLONE_STAMP_GROUP), &[("tool", name)]));
+    }
+    // An adjustment layer's content targeted (its thumbnail, or ⌘2 / `channel.target composite`):
+    // the Brush alerts instead of painting the mask that `paint_target` falls back to (#17640).
+    // Measured for the Brush only; the other tools keep painting the mask.
+    if !hidden && tool == Tool::Brush && adjustment_content_targeted(app) {
+        return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
+    }
     let template = if hidden { HIDDEN } else { layer_refusal(app, tool)? };
     Some(crate::i18n::fmt(tl!(template), &[("tool", name)]))
 }
@@ -117,6 +136,21 @@ pub(crate) fn pixels_target(target: &serde_json::Value) -> bool {
         Value::Object(o) => o.get("channel").and_then(Value::as_u64).is_none(),
         _ => true,
     }
+}
+
+/// Whether the active layer is an adjustment layer whose content, not its mask, is the target:
+/// nothing names the mask (the Layers panel's mask thumbnail, ⌘\, mask view), and no alpha
+/// channel, Quick Mask or filter mask takes the paint instead.
+fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    let Some(st) = app.session.active() else { return false };
+    if !crate::adjustment_layer_active(st) || app.ui.mask_target || st.channel_view.target == ChannelTarget::LayerMask {
+        return false;
+    }
+    if photocraft_engine::mask_view_cmds::current(st).is_some() {
+        return false;
+    }
+    matches!(crate::canvas::paint_target(app).as_str(), Some("mask" | "pixels"))
 }
 
 /// [`GROUP`] or [`LOCKED`] when `tool` can't paint the active layer's pixels.
@@ -164,6 +198,10 @@ mod magic_eraser_refusal_alerts_tests;
 pub(super) mod brush_refusal_alert_tests;
 
 #[cfg(test)]
+#[path = "../brush_adjustment_content_tests.rs"]
+mod brush_adjustment_content_tests;
+
+#[cfg(test)]
 #[path = "../spot_healing_refusal_alert_tests.rs"]
 mod spot_healing_refusal_alert_tests;
 
@@ -190,6 +228,10 @@ mod burn_refusal_alert_tests;
 #[cfg(test)]
 #[path = "../healing_refusal_alert_tests.rs"]
 mod healing_refusal_alert_tests;
+
+#[cfg(test)]
+#[path = "../clone_stamp_refusal_alert_tests.rs"]
+mod clone_stamp_refusal_alert_tests;
 
 #[cfg(test)]
 #[path = "../paint_bucket_refusal_alerts_tests.rs"]

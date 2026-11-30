@@ -34,6 +34,23 @@ pub const CONTENTS: [(&str, &str); 9] = [
     ("white", "White"),
 ];
 
+/// The Contents Fill opens on and Alt+Reset restores.
+const DEFAULT_CONTENTS: &str = "foreground";
+/// The Contents that stands in for Content-Aware without a selection.
+const NO_SELECTION_CONTENTS: &str = "foreground";
+
+/// Whether the active document has a selection, which Content-Aware fills from around.
+fn has_selection(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.selection.is_some())
+}
+
+/// The Contents the dialog opens on when nothing is remembered, which Alt+Reset also restores: without a selection
+/// Foreground Color, whatever the default is (#17461). A remembered Content-Aware is dropped there too, as the entry is
+/// greyed; neither is saved, so the next open with a selection shows the remembered or default Contents again.
+fn opening_contents(app: &PhotocraftApp) -> &'static str {
+    if has_selection(app) { DEFAULT_CONTENTS } else { NO_SELECTION_CONTENTS }
+}
+
 /// `#rrggbb` of an sRGB colour: the form the engine's colour params take.
 pub(crate) fn hex(c: [f32; 3]) -> String {
     let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -43,8 +60,13 @@ pub(crate) fn hex(c: [f32; 3]) -> String {
 /// The dialog's rows, with the Preserve Transparency the target forces.
 fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>, preserve: Option<bool>) -> Vec<Param> {
     let contents = CONTENTS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
+    let mut contents = Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(app).into())));
+    // Content-Aware fills a selection from around it: without one it is listed greyed, as in the reference (#17462).
+    if !has_selection(app) {
+        contents = contents.disabled_options(["contentAware"]);
+    }
     let mut rows = vec![
-        Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some("foreground".into()))),
+        contents,
         Param::new("color", tl!("Color:"), ParamKind::color(Some(foreground))).visible_when("contents", "color"),
         Param::new("pattern", tl!("Custom Pattern:"), ParamKind::pattern(first_pattern)).visible_when("contents", "pattern"),
         Param::new("colorAdaptation", tl!("Color Adaptation"), ParamKind::bool(true)).visible_when("contents", "contentAware"),
@@ -57,7 +79,7 @@ fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>
 /// keeps its state.
 fn defaults(foreground: [f32; 3], first_pattern: Option<String>, inks: Option<[f32; 4]>, preserve: Option<bool>) -> DialogFields {
     let mut f = DialogFields::new();
-    f.set("contents", "foreground");
+    f.set("contents", DEFAULT_CONTENTS);
     f.set("color", FieldValue::Color(foreground));
     f.set(crate::color_picker_ui::ink_field("color"), crate::color_picker_ui::ink_value(craft::theme::Srgba::from_rgb_array(foreground), inks));
     if let Some(id) = first_pattern {
@@ -89,7 +111,8 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let patterns = crate::panels::preset_browser::pattern_swatches(app);
     let rows = rows(app, [r, g, b], first.clone(), preserve);
     let inks = crate::color_picker_ui::ink_value(craft::theme::Srgba::rgb(r, g, b), app.session.tools.picked_role_cmyk(0));
-    let reset = defaults([r, g, b], first, app.session.tools.picked_role_cmyk(0), preserve);
+    let mut reset = defaults([r, g, b], first, app.session.tools.picked_role_cmyk(0), preserve);
+    reset.set("contents", opening_contents(app));
     let mut fields = opening_fields(app.ctx(), COMMAND);
     let remembered: Option<DialogFields> = MemoryStage::peek_saved(app.ctx(), &SaveKey::named(REMEMBER_INKS));
     let remembered_inks = remembered.as_ref().and_then(|saved| saved.get(&crate::color_picker_ui::ink_field("color"))).cloned();
@@ -168,6 +191,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     }
 }
 
+#[cfg(test)]
+mod content_aware_greyed_tests;
+#[cfg(test)]
+mod no_selection_fallback_tests;
 #[cfg(test)]
 mod opacity_alert_tests;
 #[cfg(test)]

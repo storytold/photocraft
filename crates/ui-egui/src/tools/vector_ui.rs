@@ -188,6 +188,8 @@ mod path_selection_tests;
 
 #[cfg(test)]
 mod pen_draw_tests;
+#[cfg(test)]
+mod pen_path_align_arrange_tests;
 
 #[cfg(test)]
 mod pen_path_ops_tests;

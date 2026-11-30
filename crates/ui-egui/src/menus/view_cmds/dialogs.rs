@@ -19,10 +19,9 @@ pub(crate) use artboard_name_options::strip as strip_artboard_name_options;
 
 /// The command ids whose dialog is a hosted parameter form built by [`params_for`] (Open EXR Parts included).
 /// The dialogs area's `PARAM_FAMILIES` row owns exactly these.
-const FORM_COMMANDS: [&str; 21] = [
+const FORM_COMMANDS: [&str; 20] = [
     "file.openExrParts",
     "layer.videoLayers.interpretFootage",
-    "file.fileInfo",
     "file.automate.fitImage",
     "file.automate.conditionalModeChange",
     "file.export.layersToFiles",
@@ -290,7 +289,6 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let fps = st.doc.layer(layer).and_then(|l| l.video.as_ref()).map_or(30.0, |v| f64::from(v.fps));
             plain(vec![Param::new("fps", tl!("Frame Rate"), ParamKind::number(Some(0.01), Some(1000.0), fps, 1.0, 2))])
         }
-        "file.fileInfo" => file_info_form(app),
         "file.automate.fitImage" => {
             let (w, h, _) = doc?;
             // The values Fit Image last ran with, else the document's size (#13853). A stored value that isn't a
@@ -517,51 +515,6 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         "select.saveSelection" | "select.loadSelection" | "image.applyImage" | "image.calculations" => channel_form(app, id),
         _ => None,
     }
-}
-
-/// File › File Info…: the document's metadata in Photoshop's order and labels, then its read-only Camera Data.
-pub(super) fn file_info_form(app: &mut PhotocraftApp) -> Option<(Vec<Param>, DialogFields)> {
-    let info = app.session.execute("file.fileInfo", json!({})).ok()?;
-    let text = |key: &str| info[key].as_str().unwrap_or_default().to_owned();
-    let keywords = info["keywords"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")).unwrap_or_default();
-    let mut rows = vec![
-        Param::new("title", tl!("Document Title"), ParamKind::text("")),
-        Param::new("author", tl!("Author"), ParamKind::text("")),
-        Param::new("authorTitle", tl!("Author Title"), ParamKind::text("")),
-        Param::new("description", tl!("Description"), ParamKind::text("")).multiline(3),
-        Param::new("keywords", tl!("Keywords"), ParamKind::text("")).multiline(3),
-        choice(
-            "copyrightStatus",
-            tl!("Copyright Status"),
-            opts(&[("unknown", tl!("Unknown")), ("copyrighted", tl!("Copyrighted")), ("publicDomain", tl!("Public Domain"))]),
-            "unknown",
-        ),
-        Param::new("copyright", tl!("Copyright Notice"), ParamKind::text("")).multiline(3),
-        Param::new("copyrightUrl", tl!("Copyright Info URL"), ParamKind::text("")),
-    ];
-    let camera: Vec<(&'static str, String)> = photocraft_engine::file_cmds::CAMERA_FIELDS
-        .iter()
-        .filter_map(|(key, label)| info["camera"].get(*key).and_then(Value::as_str).map(|v| (*label, v.to_owned())))
-        .collect();
-    if !camera.is_empty() {
-        rows.push(Param::section(tl!("Camera Data")));
-        let lang = crate::i18n::current();
-        for (label, value) in camera {
-            rows.push(Param::read_only_text(format!("camera/{label}"), crate::i18n::tr_ctx(lang, "cameraData", label), value));
-        }
-    }
-    let status = info["copyrightStatus"].as_str().unwrap_or("unknown").to_owned();
-    let fields = DialogFields::from_pairs([
-        ("title", text("title")),
-        ("author", text("author")),
-        ("authorTitle", text("authorTitle")),
-        ("description", text("description")),
-        ("keywords", keywords),
-        ("copyrightStatus", status),
-        ("copyright", text("copyright")),
-        ("copyrightUrl", text("copyrightUrl")),
-    ]);
-    Some((rows, fields))
 }
 
 /// File › Automate › Batch…: the selected action and its set, and where the files come from and go.
@@ -926,25 +879,30 @@ fn apply_image_layers(doc: &photocraft_doc::Document) -> (Vec<(String, Label)>, 
 
 /// The mask Channel list of a source document and its default (#14489): its composite, read as luminosity and so named
 /// Gray, the colour channels of a colour document, then its alpha channels (and Selection while it has one). A colour
-/// document starts at its first colour channel, a one-channel document at Gray. The reference draws a rule before the
-/// alpha channels; the hosted choice row takes no separators.
-fn apply_image_mask_channels(doc: &photocraft_doc::Document) -> (Vec<(String, Label)>, String) {
+/// document starts at its first colour channel and separates the alpha channels with a rule. A one-channel document
+/// starts at Gray.
+fn apply_image_mask_channel_row(key: &str, doc: &photocraft_doc::Document) -> Param {
     let mode = doc.pixel_format().mode;
+    let colour = mode.color_channels() > 1;
     let composite = photocraft_engine::channel_cmds::composite_name(mode).to_string();
     let mut list = vec![(composite.clone(), Label::from(tl!("Gray")))];
     let mut default = composite;
-    if mode.color_channels() > 1 {
+    if colour {
         let colors = photocraft_engine::channel_cmds::color_names(mode);
         if let Some(first) = colors.first() {
             default = (*first).to_string();
         }
         list.extend(colors.iter().map(|n| (n.to_string(), Label::from(n.to_string()))));
     }
-    list.extend(apply_image_alpha_options(doc));
+    let alpha_start = list.len();
+    let alphas = apply_image_alpha_options(doc);
+    let separate_alpha = colour && !alphas.is_empty();
+    list.extend(alphas);
     if doc.selection.is_some() {
         list.extend(channels(&["selection".to_string()]));
     }
-    (list, default)
+    let row = choice(key, tl!("Channel"), list, &default);
+    if separate_alpha { row.separated_at(alpha_start) } else { row }
 }
 
 /// Apply Image's Mask... checkbox and the group it opens (#14489): Source (the documents of [`apply_image_documents`],
@@ -957,9 +915,8 @@ fn apply_image_mask_rows(app: &PhotocraftApp) -> Vec<Param> {
     let mut rows = vec![Param::new(MASK_ON, tl!("Mask…"), ParamKind::bool(false)), shown(choice(MASK_SOURCE, tl!("Source"), names, &first))];
     for (i, doc) in documents {
         let (layers, layer) = apply_image_layers(doc);
-        let (list, channel) = apply_image_mask_channels(doc);
-        rows.push(choice(&mask_layer_key(i), tl!("Layer"), layers, &layer).visible_when(mask_shown_key(i), true));
-        rows.push(choice(&mask_channel_key(i), tl!("Channel"), list, &channel).visible_when(mask_shown_key(i), true));
+        rows.push(choice(&mask_layer_key(i), tl!("Layer"), layers, &layer).separated_at(1).visible_when(mask_shown_key(i), true));
+        rows.push(apply_image_mask_channel_row(&mask_channel_key(i), doc).visible_when(mask_shown_key(i), true));
     }
     rows.push(shown(Param::new(MASK_INVERT, tl!("Invert"), ParamKind::bool(false))));
     rows
@@ -1129,7 +1086,8 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
     }
     let label = photocraft_engine::commands::find(id).map_or(id, |c| c.label);
     match id {
-        "file.openAs" => Some(app.open_dialog_file()),
+        "file.fileInfo" => Some(crate::file_info_ui::open(app).map(opened)),
+        "file.openAs" => Some(app.open_as_dialog_file()),
         "file.openAsSmartObject" => Some(app.open_dialog_as_smart_object()),
         "file.saveACopy" => Some(save_a_copy(app)),
         "file.placeEmbedded" | "file.placeLinked" => {

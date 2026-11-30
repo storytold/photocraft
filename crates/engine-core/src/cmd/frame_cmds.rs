@@ -161,13 +161,29 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         .filter(|b| !b.is_empty())
         .unwrap_or(st.doc.bounds());
     let f = geometry(&json!({"x":bounds.x0,"y":bounds.y0,"width":bounds.width(),"height":bounds.height()}))?;
+    // The frame is the next "Frame N", as an empty frame is, unless the caller names it (#17329).
+    // A blank name is no name, as it is to the grouping; one that is not text is left for it to refuse.
+    let mut grouping = p.clone();
+    if p.get("name").is_none_or(|n| n.is_null() || n.as_str().is_some_and(|n| n.trim().is_empty())) {
+        grouping["name"] = json!(st.doc.next_layer_name("Frame"));
+    }
     let journal = s.journal.len();
-    let grouped = s.execute("layer.new.groupFromLayers", p.clone())?;
+    let grouped = s.execute("layer.new.groupFromLayers", grouping)?;
     let id = LayerId(grouped.get("layer").and_then(Value::as_u64).ok_or_else(|| bad("grouping returned no layer"))?);
-    let r = s.edit("Frame from Layers", |doc, _| {
+    let r = s.edit("Add Frame to Layers", |doc, _| {
         let group = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        let children = group.children().ok_or_else(|| bad("not a group"))?.to_vec();
-        let image = crate::smart_cmds::layers_to_smart(doc, &group.name, children)?;
+        let mut children = group.children().ok_or_else(|| bad("not a group"))?.to_vec();
+        // A frame shows what it frames: when every layer it takes in is hidden, show them so the
+        // smart object renders, as the reference does (#17330). A selection that also holds a
+        // visible layer keeps its hidden layers hidden, as Convert to Smart Object does.
+        if children.iter().all(|child| !child.visible) {
+            for child in &mut children {
+                child.visible = true;
+            }
+        }
+        // The image keeps the name of the upper layer it holds, not the frame's (#17329).
+        let name = children.last().map_or_else(|| group.name.clone(), |upper| upper.name.clone());
+        let image = crate::smart_cmds::layers_to_smart(doc, &name, children)?;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if let Some(children) = l.children_mut() {
             *children = vec![image];
@@ -246,7 +262,10 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
                     Some(v) => v.as_f64().filter(|v| v.is_finite() && (1.0..=300_000.0).contains(v)).ok_or_else(|| bad(format!("{k} must be 1..=300000"))),
                 }
             };
-            f.transform.m = [n("width", a)?, b, c, n("height", d)?, x, y];
+            // The frame keeps the layer's centre, as in the reference (#17325): a new width or height moves the
+            // origin by half the change. `normalized` gives an axis-aligned transform, so `b` and `c` are 0.
+            let (w, h) = (n("width", a)?, n("height", d)?);
+            f.transform.m = [w, b, c, h, x + (a - w) / 2.0, y + (d - h) / 2.0];
         }
         if !f.valid() {
             return Err(bad("invalid converted frame"));
@@ -406,6 +425,12 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 #[cfg(test)]
 mod content_name_tests;
+#[cfg(test)]
+mod convert_resize_tests;
+#[cfg(test)]
+mod from_layers_hidden_tests;
+#[cfg(test)]
+mod from_layers_names_tests;
 #[cfg(test)]
 mod mode_tests;
 #[cfg(test)]

@@ -2749,7 +2749,7 @@ fn layers_to_files_reports_skipped_layers_without_changing_files() {
     for depth in [8, 16, 32] {
         let dir = tmp(&format!("skipped-layers-{depth}"));
         let mut s = session(4, 4, depth);
-        let adjustment = s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap()["layer"].clone();
+        s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
         s.execute("layer.setProps", json!({"name": "Levels/α"})).unwrap();
         let hidden = s.execute("layer.new.layer", json!({"name": "Levels/α"})).unwrap()["layer"].clone();
         s.execute("layer.setProps", json!({"visible": false})).unwrap();
@@ -2758,27 +2758,21 @@ fn layers_to_files_reports_skipped_layers_without_changing_files() {
         assert_eq!(
             result["skipped"],
             json!([
-                {"layer": hidden, "name": "Levels/α", "reason": "hidden by visibleOnly"},
-                {"layer": adjustment, "name": "Levels/α", "reason": "adjustment layer has no pixels of its own"}
+                {"layer": hidden, "name": "Levels/α", "reason": "hidden by visibleOnly"}
             ])
         );
-        assert_eq!(result["files"], json!([join(&dir, "doc_0002_Background.png")]));
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(result["files"], json!([join(&dir, "doc_0001_Levels_α.png"), join(&dir, "doc_0002_Background.png")]));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         assert_eq!(s.active().unwrap().doc.layers.len(), before.layers.len());
         assert!(!s.active().unwrap().doc.layer(LayerId(hidden.as_u64().unwrap())).unwrap().visible);
         let all = s.execute("file.export.layersToFiles", json!({"dir": dir, "prefix": "all", "visibleOnly": false})).unwrap();
-        assert_eq!(
-            all["skipped"],
-            json!([
-                {"layer": adjustment, "name": "Levels/α", "reason": "adjustment layer has no pixels of its own"}
-            ])
-        );
-        assert_eq!(all["files"], json!([join(&dir, "all_0000_Levels_α.png"), join(&dir, "all_0002_Background.png")]));
+        assert_eq!(all["skipped"], json!([]));
+        assert_eq!(all["files"], json!([join(&dir, "all_0000_Levels_α.png"), join(&dir, "all_0001_Levels_α.png"), join(&dir, "all_0002_Background.png")]));
     }
 }
 
 #[test]
-fn layers_to_files_reports_groups_as_exports_and_failures_as_errors() {
+fn layers_to_files_walks_groups_and_reports_failures_as_errors() {
     let mut s = session(4, 4, 8);
     s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
     s.execute("layer.new.groupFromLayers", json!({"name": "Pack"})).unwrap();
@@ -2790,9 +2784,10 @@ fn layers_to_files_reports_groups_as_exports_and_failures_as_errors() {
         Ok(())
     })
     .unwrap();
-    assert_eq!(names, vec!["doc_0000_Pack.png", "doc_0001_Background.png"]);
+    // Groups are walked (#13957): Pack gets no file, and its adjustment layer is skipped.
+    assert_eq!(names, vec!["doc_0000_Background.png"]);
     assert_eq!(report.files, names);
-    assert!(report.skipped.is_empty(), "a group's adjustment is not an omitted top-level layer");
+    assert_eq!(report.skipped.iter().map(|l| l.reason).collect::<Vec<_>>(), ["adjustment layer has no pixels of its own"]);
     assert_eq!(export_layers_with(&s, &params, |_, _| Ok(())).unwrap(), names, "legacy Rust helper remains compatible");
     assert!(export_layers_report_with(&s, &params, |_, _| Err(EngineError::Other("disk full".into()))).unwrap_err().to_string().contains("disk full"));
     assert!(export_layers_report_with(&s, &json!({"format": "not-a-format"}), |_, _| panic!("must not write")).is_err());

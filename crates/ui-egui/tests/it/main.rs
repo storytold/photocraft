@@ -1,5 +1,8 @@
 //! The crate's integration tests, linked into one test binary.
 
+#[path = "../../src/paint_test_support.rs"]
+mod paint_test_support;
+
 mod actions_duplicate;
 mod actions_panel_menu;
 mod apply_data_set_dialog;
@@ -9,6 +12,7 @@ mod brush_reset_defaults;
 mod camera_raw_histogram;
 mod camera_raw_scope;
 mod clipboard_svg;
+mod color_replacement_reset_tip;
 mod crop_ctrl_straighten;
 mod crop_defaults;
 mod crop_options_bar_chrome;
