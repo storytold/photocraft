@@ -145,7 +145,7 @@ fn plain_copy(e: &egui::Event, mods: Modifiers) -> bool {
 
 /// egui-winit turns ⌘C / ⌘X / ⌘V into `Event::Copy` / `Cut` / `Paste` and drops the key press, and
 /// drops ⌘V entirely when the clipboard holds no text (an image). Outside text fields, give the
-/// pixel commands their key presses back: Copy/Cut/Paste become ⌘C/⌘X/⌘V presses (with ⇧/⌥ as
+/// pixel commands their key presses back: Copy/Cut/Paste become ⌘C/⌘X/⌘V taps, a press and its release (with ⇧/⌥ as
 /// held, so ⇧⌘C is Copy Merged), and a ⌘V release without a ⌘V press (a paste event, or the Mac
 /// menu's key equivalent) becomes a ⌘V press.
 ///
@@ -238,7 +238,11 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
                 });
             }
             if unpaired.take_if(|k| *k == key).is_none() {
+                // The press and its release: no key-up of this press is coming. egui-winit sends none for a key whose
+                // down it turned into the clipboard event, or never saw (the Mac menu took it), so without one the
+                // key stays held and the next ⌘C / ⌘V is read as a repeat, which runs nothing (#17855).
                 out.push(press(key, held));
+                out.push(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: held });
             }
             continue;
         }
@@ -421,3 +425,7 @@ mod tool_key_default_tests;
 #[cfg(test)]
 #[path = "brush_escape_keeps_selection_tests.rs"]
 mod brush_escape_keeps_selection_tests;
+
+#[cfg(test)]
+#[path = "repeat_clipboard_keys_tests.rs"]
+mod repeat_clipboard_keys_tests;

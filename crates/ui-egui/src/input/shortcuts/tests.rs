@@ -137,12 +137,13 @@ fn clipboard_events_become_pixel_shortcuts_outside_text() {
     let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
     let mut r = raw(vec![egui::Event::Copy, egui::Event::Cut], cmd_shift);
     clipboard_keys(&ctx, false, &mut r);
-    assert_eq!(keys(&r), vec![(Key::C, true, true), (Key::X, true, true)]);
-    // A text paste becomes ⌘V; its key release then adds nothing.
+    // Each with its release: no key-up of these presses follows (#17855).
+    assert_eq!(keys(&r), vec![(Key::C, true, true), (Key::C, false, true), (Key::X, true, true), (Key::X, false, true)]);
+    // A text paste becomes ⌘V and its release; the key's own release then adds no paste.
     let up = egui::Event::Key { key: Key::V, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::COMMAND };
     let mut r = raw(vec![egui::Event::Paste("x".into()), up.clone()], Modifiers::COMMAND);
     clipboard_keys(&ctx, false, &mut r);
-    assert_eq!(keys(&r), vec![(Key::V, true, false), (Key::V, false, false)]);
+    assert_eq!(keys(&r), vec![(Key::V, true, false), (Key::V, false, false), (Key::V, false, false)]);
     // An image on the clipboard: egui-winit sends only the release. It still pastes.
     let mut r = raw(vec![up.clone()], Modifiers::COMMAND);
     clipboard_keys(&ctx, false, &mut r);
