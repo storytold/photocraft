@@ -957,10 +957,11 @@ fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, delete
                     None => !name_survives,
                     Some(set) => !scoped_name_survives && set.as_str().is_some_and(|set| Some(set) == deleted.set.as_deref()),
                 };
+                let unqualified = set.is_none();
                 for &key in keys {
                     let Some(target) = params.get(key) else { continue };
                     let replacement = if key == "action"
-                        && set.is_none()
+                        && unqualified
                         && let Some(index) = num(target).and_then(|index| usize::try_from(index).ok())
                         && (deleted_index..old_len).contains(&index)
                     {
