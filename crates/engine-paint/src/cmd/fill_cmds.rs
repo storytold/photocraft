@@ -22,6 +22,11 @@ use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
 
+/// The `Preferences::dialogs` entry holding the colour of the last successful `color` fill, from any caller (the
+/// dialog, the control channel, the CLI, action playback): `{"color": "#rrggbb"}`, plus `"colorCmyk"` when the fill
+/// painted given inks. The Fill dialog's Color starts on it, as in the reference application (#17471).
+pub const REMEMBERED_COLOR: &str = "edit.fill.color";
+
 /// Every `contents` value, in the dialog's order.
 pub const CONTENTS: [&str; 9] = ["foreground", "background", "color", "contentAware", "pattern", "history", "black", "gray", "white"];
 
@@ -142,20 +147,41 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
-    if area.is_empty() {
-        return Ok(out);
+    if !area.is_empty() {
+        // The document's own CMYK profile converts the fill colour, like the compositor and brush.
+        let cmyk = crate::brush_cmds::doc_cmyk_space(s);
+        photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+            s.edit("Fill", |doc, _| {
+                let sel = doc.selection.clone();
+                let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
+                blend_into(surf, area, &source, sel.as_ref(), Blend { mode, opacity, keep_alpha: preserve || lock, restore })?;
+                Ok(())
+            })
+        })?;
     }
-    // The document's own CMYK profile converts the fill colour, like the compositor and brush.
-    let cmyk = crate::brush_cmds::doc_cmyk_space(s);
-    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
-        s.edit("Fill", |doc, _| {
-            let sel = doc.selection.clone();
-            let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
-            blend_into(surf, area, &source, sel.as_ref(), Blend { mode, opacity, keep_alpha: preserve || lock, restore })?;
-            Ok(())
-        })
-    })?;
+    if contents == "color" {
+        remember_color(s, p, &source);
+    }
     Ok(out)
+}
+
+/// Keeps the colour a successful `color` fill painted in [`REMEMBERED_COLOR`], with the inks the caller gave. A fill
+/// without a `color` param is the old foreground form and leaves it alone, as the other contents do.
+fn remember_color(s: &mut Session, p: &Value, source: &Source) {
+    let (Source::Color(rgba) | Source::Cmyk { rgba, .. }) = source else { return };
+    if p.get("color").is_none_or(Value::is_null) {
+        return;
+    }
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let mut entry = json!({ "color": format!("#{:02x}{:02x}{:02x}", byte(rgba[0]), byte(rgba[1]), byte(rgba[2])) });
+    if let Source::Cmyk { cmyk, .. } = source
+        && p.get("colorCmyk").is_some_and(|v| !v.is_null())
+    {
+        entry["colorCmyk"] = json!(cmyk);
+    }
+    if s.prefs().dialogs.get(REMEMBERED_COLOR) != Some(&entry) {
+        s.prefs.edit(|prefs| prefs.dialogs.insert(REMEMBERED_COLOR.into(), entry));
+    }
 }
 
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.

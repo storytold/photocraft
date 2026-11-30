@@ -10,6 +10,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDi
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{MemoryStage, SaveKey, set_saved_value};
 use photocraft_color::BlendMode;
+use photocraft_engine::fill_cmds::REMEMBERED_COLOR;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -99,6 +100,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let remembered: Option<DialogFields> = MemoryStage::peek_saved(app.ctx(), &SaveKey::named(REMEMBER_INKS));
     let remembered_inks = remembered.as_ref().and_then(|saved| saved.get(&crate::color_picker_ui::ink_field("color"))).cloned();
     fields.set(crate::color_picker_ui::ink_field("color"), remembered_inks.unwrap_or(inks));
+    remembered_color(app, &mut fields);
     let title = Label::from(tl!("Fill"));
     open_param(app, COMMAND, fields, held, move |fields| {
         ParamDialog::new(COMMAND, title.clone(), rows.clone())
@@ -107,6 +109,26 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
             .reset_to(reset.clone())
             .patterns(crate::panels::preset_browser::pattern_source(patterns.clone()))
     })
+}
+
+/// The colour of the last successful Color fill, from the dialog or a script ([`REMEMBERED_COLOR`]): Color starts on it,
+/// with its inks when the fill gave some (#17471). The dialog opens with its remembered values over `fields`, so the
+/// colour goes into them; Contents and the other choices stay as remembered.
+fn remembered_color(app: &PhotocraftApp, fields: &mut DialogFields) {
+    let Some(entry) = app.session.prefs().dialogs.get(REMEMBERED_COLOR) else { return };
+    let Some(color) = entry.get("color").and_then(Value::as_str).and_then(crate::color_picker_ui::parse_hex) else { return };
+    // The opener's key, which replaces REMEMBER: the one the dialog reads and OK writes.
+    let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
+    let mut saved = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &key).unwrap_or_default();
+    if saved.color("color") != Some(color) {
+        saved.set("color", FieldValue::Color(color));
+        set_saved_value(app.ctx(), &key, Some(saved));
+    }
+    fields.set("color", FieldValue::Color(color));
+    let inks: Option<[f32; 4]> = entry.get("colorCmyk").and_then(|v| serde_json::from_value(v.clone()).ok());
+    if inks.is_some() {
+        fields.set(crate::color_picker_ui::ink_field("color"), crate::color_picker_ui::ink_value(craft::theme::Srgba::from_rgb_array(color), inks));
+    }
 }
 
 /// The `edit.fill` params of the dialog's fields: only the options of the chosen contents, and the captured target.
@@ -179,5 +201,7 @@ mod content_aware_greyed_tests;
 mod opacity_alert_tests;
 #[cfg(test)]
 mod preserve_transparency_state_tests;
+#[cfg(test)]
+mod scripted_color_tests;
 #[cfg(test)]
 mod tests;
