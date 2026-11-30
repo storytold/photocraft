@@ -65,6 +65,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::analysis::handles(id) {
         return true;
     }
+    // The view command wrapper otherwise uses the engine's document-level availability.
+    if id == "type.pasteLoremIpsum" {
+        return app.ui.text_edit.is_some() && app.session.is_enabled(id);
+    }
     if let Some(e) = crate::view_cmds::is_enabled(app, id) {
         return e;
     }
@@ -118,7 +122,6 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "edit.paste" | "file.newFromClipboard" => app.session.is_enabled(id) || app.services.clipboard_get_image.is_some(),
         "edit.pasteSpecial.pasteInPlace" => app.session.is_enabled(id) || (app.services.clipboard_get_image.is_some() && app.session.active().is_some()),
         "select.selectAndMask" => app.session.is_enabled("select.refineEdge"),
-        "type.pasteLoremIpsum" => app.ui.text_edit.is_some(),
         "type.editText" => app
             .session
             .active()
