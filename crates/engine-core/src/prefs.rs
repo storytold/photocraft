@@ -567,6 +567,8 @@ mod cmds;
 mod customize;
 mod files;
 #[cfg(test)]
+mod menus_color_list_tests;
+#[cfg(test)]
 mod menus_hideable_tests;
 mod saved;
 mod shortcuts;
@@ -574,6 +576,7 @@ mod store;
 mod validate;
 
 pub use cmds::specs;
+pub use customize::MENU_COLORS;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
 pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs, parse_prefs_json, reset_value};
