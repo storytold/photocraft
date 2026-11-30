@@ -73,7 +73,7 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad("layer.renameLayer", "missing `name`"))?.to_string();
     let id = crate::commands::layer_param(s, p)?;
-    s.edit("Rename Layer", |doc, _| {
+    s.edit("Name Change", |doc, _| {
         doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.name.clone_from(&name);
         Ok(())
     })?;
@@ -111,6 +111,32 @@ pub(crate) fn check_group_depth(doc: &Document, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// Group from Layers is greyed while the Background is among the selected layers, as in the
+/// menus (#14709).
+pub(super) fn can_group_from_layers(s: &Session) -> std::result::Result<(), String> {
+    super::has_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().iter().any(|id| d.doc.is_background(*id)) {
+        return Err("the Background layer can't go into a group".into());
+    }
+    Ok(())
+}
+
+/// Group from Layers: [`group_layers`], refused with the Background among the layers it would
+/// move, also when the `layer` param names it (#14709). Group Layers (⌘G) is not measured and
+/// keeps grouping it.
+pub(super) fn group_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = match crate::commands::explicit_layer(s, p)? {
+        Some(id) => vec![id],
+        None => selected(s),
+    };
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if ids.iter().any(|id| doc.is_background(*id)) {
+        return Err(EngineError::Other("the Background layer can't go into a group".into()));
+    }
+    group_layers(s, p)
+}
+
 /// Group Layers (⌘G) / Group from Layers: the explicit layer, or every selected layer, moves
 /// into a new, collapsed group placed where the top-most of them was. Bottom-to-top order is
 /// preserved. The New Group dialog's colour, mode and opacity are set in the same history step.
@@ -124,7 +150,20 @@ pub fn group_layers(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
     let gid = s.edit("Group Layers", |doc, active| {
+        // A base takes the layers clipped to it into the group, still clipped, whether they were
+        // selected or not; a clipped layer that goes in without its base is released, as in the
+        // reference application (#14713).
+        let mut ids = top_level(doc, &ids);
+        let bases: Vec<LayerId> = ids.clone();
+        for id in bases {
+            ids.extend(crate::clip_group::clipped_to(doc, id));
+        }
         let ids = top_level(doc, &ids);
+        let release: Vec<LayerId> = ids
+            .iter()
+            .copied()
+            .filter(|&id| doc.layer(id).is_some_and(|l| l.clipped) && crate::clip_group::base_of(doc, id).is_none_or(|base| !ids.contains(&base)))
+            .collect();
         // Artboards stay at the top level: inside a group they would stop being boards.
         if ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.artboard().is_some())) {
             return Err(EngineError::Other("artboards can't go into a group".into()));
@@ -140,6 +179,9 @@ pub fn group_layers(s: &mut Session, p: &Value) -> Result<Value> {
         let mut children = Vec::with_capacity(ids.len());
         for id in &ids {
             children.push(doc.remove(*id).ok_or(EngineError::NoLayer(*id))?);
+        }
+        for child in children.iter_mut().filter(|l| release.contains(&l.id)) {
+            child.clipped = false;
         }
         let group = doc.layer_mut(gid).ok_or(EngineError::NoLayer(gid))?;
         *group.children_mut().ok_or(EngineError::NoLayer(gid))? = children;
@@ -204,6 +246,13 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
             let base = crate::clip_group::base_of(doc, top_id);
             merged.clipped = base.is_some() && solo.layers.iter().all(|l| l.clipped && crate::clip_group::base_of(doc, l.id) == base);
             *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers_uncropped(&solo, fmt);
+            // The result keeps the top layer's identity, as the reference does, so the History
+            // Brush and Fill › History match it to the top layer in older states (#17802). Merges
+            // with a hidden, clipped or group layer were not measured and keep a fresh id.
+            let plain = ids.iter().filter_map(|id| doc.layer(*id)).all(|l| l.visible && !l.clipped && !matches!(l.content, LayerContent::Group(_)));
+            if plain {
+                merged.id = top_id;
+            }
             let mid = merged.id;
             // Hidden selected layers are discarded, as in Photoshop.
             for id in &ids[..ids.len() - 1] {
@@ -220,7 +269,7 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
 
 /// Next visible layer row below the deleted target, then rows above in reverse order.
 /// Group headers precede their children in the UI, unlike Document::walk's storage order.
-pub(crate) fn deletion_neighbours(doc: &Document, target: LayerId) -> Vec<LayerId> {
+pub fn deletion_neighbours(doc: &Document, target: LayerId) -> Vec<LayerId> {
     let rows = |expand_all: bool| {
         let mut stack: Vec<&Layer> = doc.layers.iter().collect();
         let mut order = Vec::new();
@@ -264,11 +313,10 @@ pub fn delete_selected(s: &mut Session) -> Result<Value> {
     Ok(json!({"deleted": sel.len()}))
 }
 
-/// Duplicate Layer with several layers selected: the copies of sibling layers form one block above
-/// the topmost selected original, in the originals' order, as Photoshop does (#11915); a selection
-/// spanning groups keeps each copy directly above its original, so no copy leaves its group, and a
-/// clipped layer copied without its base keeps its copy above the original so the copy keeps that
-/// base. The copies become the selection. Artboard copies go beside their boards unless `in_place`
+/// Duplicate Layer with several layers selected: the copies form one block above the topmost
+/// selected original, in the originals' order, as the reference application does (#11915), also
+/// for a selection spanning groups and for a clipped layer copied without its base (#14631). The
+/// copies become the selection. Artboard copies go beside their boards unless `in_place`
 /// ([`crate::artboard_cmds::place_copy`]). `label` names the history step (Layer via Copy reuses
 /// this path, #2777).
 pub fn duplicate_selected(s: &mut Session, in_place: bool, label: &str) -> Result<Value> {
@@ -278,14 +326,13 @@ pub fn duplicate_selected(s: &mut Session, in_place: bool, label: &str) -> Resul
     let mut shift = (0i32, 0i32);
     let (copies, active) = s.edit(label, |doc, active| {
         let ids = top_level(doc, &sel);
-        // Copies of sibling layers go above the topmost selected original as one block, keeping
-        // their originals' order, as Photoshop does (#11915). Layers from different groups keep a
-        // copy directly above each original, so no copy leaves its group; artboard copies are
-        // placed beside their boards one by one (below). So does a clipped copy whose own base is
-        // not copied with it: the block would give it a different base and change its pixels.
-        let block = same_siblings(doc, &ids)
-            && !ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.artboard().is_some()))
-            && ids.iter().all(|id| doc.layer(*id).is_none_or(|l| !l.clipped || crate::clip_group::base_of(doc, *id).is_some_and(|base| ids.contains(&base))));
+        // The copies go above the topmost selected original as one block, keeping their
+        // originals' order, as the reference application does (#11915, measured in #14631). That
+        // holds across groups too: the copy of a layer from another group leaves it and joins the
+        // block in the topmost original's parent. A clipped copy whose base is not copied keeps
+        // its clipping flag and clips to what the block puts below it. Only artboard copies are
+        // placed beside their boards one by one (below).
+        let block = !ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.artboard().is_some()));
         let mut above = ids.last().copied();
         let mut copies = Vec::new();
         let mut new_active = None;
@@ -308,6 +355,8 @@ pub fn duplicate_selected(s: &mut Session, in_place: bool, label: &str) -> Resul
             copies.push(nid);
         }
         relink_copies(doc, &copies)?;
+        // The block can put a group's copy deeper than the group itself.
+        check_group_depth(doc, label)?;
         let a = new_active.or(copies.last().copied());
         *active = a;
         Ok((copies, a))
@@ -316,20 +365,6 @@ pub fn duplicate_selected(s: &mut Session, in_place: bool, label: &str) -> Resul
     let out = copies.iter().map(|l| l.0).collect::<Vec<_>>();
     reselect(s, copies, active);
     Ok(json!({"layers": out, "layer": active.map(|l| l.0)}))
-}
-
-/// True when two or more layers in `ids` all share one parent (they are siblings), so copies of
-/// them can be inserted as one block above the topmost of them (#11915). Fewer than two ids, or an
-/// id that is not in `doc`, means false.
-fn same_siblings(doc: &Document, ids: &[LayerId]) -> bool {
-    let [first, rest @ ..] = ids else { return false };
-    let Some(mut parent) = doc.path_of(*first) else { return false };
-    parent.pop();
-    rest.iter().all(|id| {
-        let Some(mut path) = doc.path_of(*id) else { return false };
-        path.pop();
-        path == parent
-    })
 }
 
 /// Link groups of fresh copies, as the reference application does (measured, #11217): a copy of

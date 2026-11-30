@@ -9,7 +9,7 @@ use super::{
 // Document paths
 // ---------------------------------------------------------------------------
 
-pub(crate) fn is_work(name: Option<&str>) -> bool {
+pub fn is_work(name: Option<&str>) -> bool {
     name.is_none_or(|n| n.is_empty() || n.eq_ignore_ascii_case("work") || n == "Work Path")
 }
 
@@ -37,7 +37,7 @@ pub(super) fn resolve_path(s: &Session, name: Option<&str>) -> Result<Path> {
 
 /// The path an edit targets, except a shape layer's (edit those with [`with_shape`], which
 /// re-renders them): `layer`'s vector mask when given, else the work path or a saved path.
-pub(crate) fn path_mut<'a>(doc: &'a mut Document, name: &str, layer: Option<LayerId>) -> Result<&'a mut Path> {
+pub fn path_mut<'a>(doc: &'a mut Document, name: &str, layer: Option<LayerId>) -> Result<&'a mut Path> {
     if let Some(id) = layer {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         return l.vector_mask.as_mut().map(|vm| &mut vm.path).ok_or_else(|| EngineError::Other("active layer has no shape path or vector mask".into()));
@@ -77,14 +77,22 @@ pub(super) fn paths_list(s: &Session) -> Result<Value> {
 /// Freeform Pen (#12829), Line (#13244), Triangle (#13354), and Ellipse (#13223).
 const TOOL_HISTORY_NAMES: [&str; 4] = ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool"];
 
+/// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
+/// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
+/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label.
+pub const PEN_STEP_NAMES: [&str; 6] = ["New Work Path", "New Anchor Point", "Close Path", "New Path Component", "Pick-up Path", "Drag Anchor Point"];
+
 /// Validate before editing so malformed automation input cannot change the document.
 pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Result<&'a str> {
     match p.get("historyName") {
         None | Some(Value::Null) => Ok(default),
-        Some(v) => TOOL_HISTORY_NAMES
-            .into_iter()
-            .find(|&n| v.as_str() == Some(n))
-            .ok_or_else(|| bad(cmd, "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\" or \"Ellipse Tool\"")),
+        Some(v) => TOOL_HISTORY_NAMES.into_iter().chain(PEN_STEP_NAMES).find(|&n| v.as_str() == Some(n)).ok_or_else(|| {
+            bad(
+                cmd,
+                "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\" or a Pen step name: \
+                     \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\"",
+            )
+        }),
     }
 }
 
@@ -133,6 +141,11 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
+    // Deleting the path that painting symmetry mirrors across leaves symmetry off (#17384). The
+    // work path answers to "work", "" and "Work Path", while symmetry stores it as "work".
+    let deleted = name.as_deref().unwrap_or("work");
+    let source = if is_work(Some(deleted)) { "work" } else { deleted };
+    let symmetry = crate::symmetry_cmds::symmetry_before_path_delete(s, source);
     s.edit("Delete Path", |doc, _| {
         if is_work(name.as_deref()) {
             return doc.work_path.take().map(|_| ()).ok_or_else(|| EngineError::Other("no work path".into()));
@@ -148,6 +161,7 @@ pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
+    crate::symmetry_cmds::path_deleted(s, symmetry);
     Ok(Value::Null)
 }
 
@@ -625,7 +639,7 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("path.stroke", format!("unknown tool `{o}` ({})", tools.join("|"))));
         }
     }
-    crate::brush_cmds::validate_brush(&brush, "path.stroke")?;
+    crate::brush_defs::validate_brush(&brush, "path.stroke")?;
     let lines = vector::flatten_path(&path, 0.1);
     let id = layer_id(s, p)?;
     let bg = s.tools.background;
