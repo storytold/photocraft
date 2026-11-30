@@ -163,7 +163,7 @@ fn an_unknown_script_is_an_error_and_the_unbuilt_ones_are_unsupported() {
     let before = undo_label(&s);
     let err = s.execute("edit.fill", brick(json!({"script": "noSuchScript"}))).unwrap_err().to_string();
     assert!(err.contains("unknown script"), "{err}");
-    for script in ["placeAlongPath", "randomFill", "spiral", "symmetryFill"] {
+    for script in ["placeAlongPath", "spiral", "symmetryFill"] {
         let err = s.execute("edit.fill", brick(json!({"script": script}))).unwrap_err().to_string();
         assert!(err.contains("not supported"), "{script}: {err}");
     }

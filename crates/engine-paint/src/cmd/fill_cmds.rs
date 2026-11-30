@@ -168,7 +168,8 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             // With a script the pattern is laid out tile by tile instead of repeated.
             if let Some(script) = script(p)? {
                 out["script"] = json!(script);
-                Source::Pixels(area, scripted(p, script, &tile, &pat, area)?)
+                let lines = if photocraft_compose::scripted_pattern::uses_path(script) { script_path(s, p)? } else { None };
+                Source::Pixels(area, scripted(p, script, &tile, &pat, area, lines.as_deref())?)
             } else {
                 // Photoshop's Fill uses the canvas origin.
                 let place = photocraft_compose::pattern::Placement::new(Rect::EMPTY, false, (0.0, 0.0), scale, angle);
@@ -344,15 +345,25 @@ fn script(p: &Value) -> Result<Option<&'static str>> {
 }
 
 /// The scripted pattern `script` laid out over `area`, with its values from `p` (each clamped to its range, the factory
-/// value when missing) and an optional whole-number `seed` for the per-tile randomness.
-fn scripted(p: &Value, script: &str, tile: &photocraft_compose::pattern::Tile, pat: &photocraft_doc::pattern::Pattern, area: Rect) -> Result<Vec<[f32; 4]>> {
+/// value when missing), an optional whole-number `seed` for the randomness and, for a script that keeps to a path, the
+/// selected path's `lines`.
+fn scripted(
+    p: &Value,
+    script: &str,
+    tile: &photocraft_compose::pattern::Tile,
+    pat: &photocraft_doc::pattern::Pattern,
+    area: Rect,
+    lines: Option<&[photocraft_compose::scripted_pattern::Polyline]>,
+) -> Result<Vec<[f32; 4]>> {
     use photocraft_compose::scripted_pattern::{SUPPORTED, controls, render};
-    let unsupported = || bad(format!("the `{script}` script is not supported yet; only {} paint today", SUPPORTED.join(" and ")));
+    let unsupported = || bad(format!("the `{script}` script is not supported yet; only {} paint today", SUPPORTED.join(", ")));
     let controls = controls(script, pat.width, pat.height).ok_or_else(unsupported)?;
     let mut values = std::collections::HashMap::new();
     for c in &controls {
         let v = match p.get(c.key) {
             None | Some(Value::Null) => c.default,
+            Some(Value::Bool(on)) if c.toggle => f64::from(u8::from(*on)),
+            Some(v) if c.toggle => return Err(bad(format!("`{}` must be true or false, not {v}", c.key))),
             Some(v) => v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad(format!("`{}` must be a number {}..{}, not {v}", c.key, c.min, c.max)))?,
         };
         values.insert(c.key, c.clamp(v));
@@ -362,7 +373,20 @@ fn scripted(p: &Value, script: &str, tile: &photocraft_compose::pattern::Tile, p
         Some(v) => v.as_u64().ok_or_else(|| bad(format!("`seed` must be a whole number, not {v}")))?,
     };
     let get = |k: &str| values.get(k).copied().unwrap_or_default();
-    render(script, get, seed, tile, pat.width, pat.height, area).ok_or_else(unsupported)
+    render(script, &get, seed, tile, (pat.width, pat.height), area, lines).ok_or_else(unsupported)
+}
+
+/// The `path` param of a script that keeps to the selected path: the Paths panel's selection by name (`work`, `layer`
+/// or a saved path's name), flattened; none without one.
+fn script_path(s: &Session, p: &Value) -> Result<Option<Vec<photocraft_compose::scripted_pattern::Polyline>>> {
+    match p.get("path") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) => {
+            let path = photocraft_engine_core::actions_edit_cmds::selected_recording_path(s, name).map_err(|_| bad(format!("no path named `{name}`")))?;
+            Ok(Some(photocraft_compose::scripted_pattern::path_lines(path)))
+        }
+        Some(v) => Err(bad(format!("`path` must be a path name, not {v}"))),
+    }
 }
 
 /// The reference application refuses Fill on the Quick Mask with a colour-only blend mode, Preserve Transparency or
