@@ -183,6 +183,8 @@ mod contents;
 mod filters;
 mod placing;
 mod rendering;
+#[cfg(test)]
+mod reset_transform_noop_tests;
 mod source;
 
 pub(crate) use contents::on_close;
