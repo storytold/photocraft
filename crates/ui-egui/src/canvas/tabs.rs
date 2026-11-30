@@ -223,20 +223,33 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, has_path
 }
 
 /// Photoshop's tab title: "name @ 50% (Layer 1, RGB/8)" at `zoom` percent, with "(Layer 1, Layer Mask/8)" when the
-/// mask is targeted and "(Quick Mask/8)" in Quick Mask mode; the Background layer's name is omitted. The tab's
-/// modified mark shows unsaved changes, so the text carries none.
+/// mask is targeted, "(Layer 1, Quick Mask/8)" in Quick Mask mode and "(Layer 1, Red/8)" or "(Layer 1, Alpha 1/8)"
+/// when a single colour or alpha channel is; the Background layer's name is omitted. The tab's modified mark shows
+/// unsaved changes, so the text carries none.
 pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
-    use photocraft_engine::channel_cmds::ChannelTarget;
+    use photocraft_engine::channel_cmds::{self, ChannelTarget};
     let Some(st) = app.session.documents().get(i) else { return String::new() };
     // Quick Mask mode targets the mask, not the layer (see `paint_target`): painting and Free
-    // Transform change the red overlay, so the tab says so, as Photoshop's does.
+    // Transform change the red overlay, so the tab names it after the layer, as Photoshop's does.
     let quick_mask = st.doc.quick_mask.is_some() && st.channel_view.target == ChannelTarget::Composite;
-    let active_layer = st.active_layer.and_then(|id| st.doc.layer(id)).filter(|l| !quick_mask && !st.doc.is_background(l.id));
+    let active_layer = st.active_layer.and_then(|id| st.doc.layer(id)).filter(|l| !st.doc.is_background(l.id));
     let mask = app.session.active_index() == Some(i) && app.ui.mask_target && active_layer.is_some_and(|l| l.mask.is_some());
+    // A single channel target names that channel, as Photoshop does (#17711): the Channels panel's
+    // colour names ("Red", "Cyan", "Lightness") or the alpha channel's own name. Two colour
+    // channels together, and the Background active, are not measured: they keep the mode's name.
+    let alone = |k: usize| st.channel_view.selected_colors.iter().all(|&c| c == k);
+    let channel = match st.channel_view.target {
+        _ if active_layer.is_none() => None,
+        ChannelTarget::Alpha(k) => st.doc.channels.get(k).map(|c| c.name.clone()),
+        ChannelTarget::Color(k) if alone(k) => channel_cmds::color_names(st.doc.mode).get(k).map(|name| (*name).to_string()),
+        _ => None,
+    };
     let model = if quick_mask {
         tl!("Quick Mask").to_string()
     } else if mask {
         tl!("Layer Mask").to_string()
+    } else if let Some(name) = &channel {
+        name.clone()
     } else {
         mode_label(&st.doc).to_string()
     };
@@ -293,3 +306,7 @@ mod file_info_copyright_title_tests;
 #[cfg(test)]
 #[path = "tab_indexed_bitmap_label_tests.rs"]
 mod tab_indexed_bitmap_label_tests;
+
+#[cfg(test)]
+#[path = "../tab_title_channel_target_tests.rs"]
+mod tab_title_channel_target_tests;

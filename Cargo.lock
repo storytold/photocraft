@@ -1998,6 +1998,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-nightly"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=4311149eab3340e2c03236e2bafd47ed35a9fae1#4311149eab3340e2c03236e2bafd47ed35a9fae1"
+dependencies = [
+ "uds_windows",
+ "winsafe",
+]
+
+[[package]]
 name = "craft-ora"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=4311149eab3340e2c03236e2bafd47ed35a9fae1#4311149eab3340e2c03236e2bafd47ed35a9fae1"
@@ -6528,6 +6537,7 @@ dependencies = [
  "craft",
  "craft-cms",
  "craft-image-codecs",
+ "craft-nightly",
  "craft-svg",
  "craft-update",
  "craft-xml",
