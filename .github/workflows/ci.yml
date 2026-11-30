@@ -103,6 +103,7 @@ jobs:
       windows_gpu: ${{ steps.pick.outputs.windows_gpu }}
       windows_skip: ${{ steps.pick.outputs.windows_skip }}
       linux_skip: ${{ steps.pick.outputs.linux_skip }}
+      without_heif: ${{ steps.pick.outputs.without_heif }}
       web: ${{ steps.pick.outputs.web }}
     steps:
       - name: Harden runner
@@ -111,7 +112,7 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
       - id: pick
         env:
@@ -125,15 +126,19 @@ jobs:
               echo "windows_gpu=true"
               echo "windows_skip="
               echo "linux_skip="
+              echo "without_heif=true"
               echo "web=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # The browser build (a fat-LTO wasm build) runs only when something it compiles or
-          # packages changed: the web app and its packaging, crate sources and manifests (the web
-          # build compiles nearly every crate), the workspace manifests, the craft-i18n pin and this
-          # workflow.
-          if git diff --name-only "$BASE" HEAD | grep -Eq '^(apps/photocraft-web(-boot)?/|packaging/web/|packaging/env\.sh$|crates/[^/]+/(src/|Cargo\.toml$|build\.rs$)|Cargo\.(toml|lock)$|craft-i18n\.rev$|rust-toolchain(\.toml)?$|\.github/workflows/ci\.yml$)'; then
+          if git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            BASE="HEAD^1"
+          fi
+          # The browser release build (wasm-release + wasm-opt + 24 MiB size gate) runs on PRs when
+          # web app, packaging, crate manifests, build scripts, or workspace pins change; `gate / lint`
+          # already checks `wasm32-unknown-unknown` for all `crates/*/src/` edits, and `main` /
+          # `full-ci` always run the full size gate.
+          if git diff --name-only "$BASE" HEAD | grep -Eq '^(apps/photocraft-web(-boot)?/|packaging/web/|packaging/env\.sh$|crates/[^/]+/(Cargo\.toml$|build\.rs$)|Cargo\.(toml|lock)$|craft-i18n\.rev$|rust-toolchain(\.toml)?$|\.github/workflows/ci\.yml$)'; then
             echo "web=true" >> "$GITHUB_OUTPUT"
           else
             echo "web=false" >> "$GITHUB_OUTPUT"
@@ -152,6 +157,12 @@ jobs:
           echo "linux_skip=$linux_skip" >> "$GITHUB_OUTPUT"
           if [ -n "$linux_skip" ]; then
             echo "::notice::Tests of packages the pull request does not reach are skipped on Linux (main runs them all): $linux_skip"
+          fi
+          if [[ " $linux_skip " == *" photocraft-io "* ]]; then
+            echo "without_heif=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::test (without heif) is skipped: this pull request changes nothing photocraft-io depends on (main runs it)."
+          else
+            echo "without_heif=true" >> "$GITHUB_OUTPUT"
           fi
           skip=$(python3 scripts/ci-windows-gpu-tests.py --skip-neutral "$BASE")
           echo "windows_skip=$skip" >> "$GITHUB_OUTPUT"
@@ -336,7 +347,8 @@ jobs:
   # tight (#2688). Its sources keep their checkout mtimes, so the workspace crates it builds are
   # rebuilt.
   test-without-heif:
-    if: github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
+    needs: platforms
+    if: needs.platforms.outputs.without_heif == 'true'
     timeout-minutes: 60
     name: test (without heif)
     # The gate's runner: its cache entry is keyed on the OS.
