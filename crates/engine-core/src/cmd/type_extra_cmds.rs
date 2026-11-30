@@ -703,12 +703,12 @@ impl NumeralsStyle {
 }
 
 /// Is the OpenType toggle `tag` on for a character style? (`liga`/`dlig` have dedicated fields.)
-/// A feature is on at 1; a higher value is one character's later alternate, not the toggle.
+/// The toggle is the style's first entry for the tag, on at 1; a character's own alternate follows it.
 pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
     match tag {
         "liga" => st.ligatures,
         "dlig" => st.discretionary_ligatures,
-        _ => st.features.iter().any(|f| f.tag == tag && f.value == 1),
+        _ => st.features.iter().find(|f| f.tag == tag).is_some_and(|f| f.value == 1),
     }
 }
 

@@ -69,11 +69,16 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
             add_txt2_features(style, txt2_style);
         }
     });
-    // After the runs' flags: a character's own alternate wins over its run's feature.
+    // A character's own alternate goes after its run's flag for that feature (0 when the run has it
+    // off): shaping applies the later setting, so the character's pick wins, while the flag stays
+    // the first entry, which is what saving writes back (`build::flag_feature`), so an unedited
+    // save keeps the file's flag whatever the alternate's number.
     if let Some(alternates) = alternates {
         let picks: Vec<(f64, Option<(String, u16)>)> = alternates.iter().map(|a| (a.get("1").and_then(E::as_f64).unwrap_or(0.0), txt2_alternate(a))).collect();
         runs = split_at_txt2_runs(runs, text, &picks, |style, (tag, n)| {
-            style.features.retain(|f| f.tag != *tag);
+            if !style.features.iter().any(|f| f.tag == *tag) {
+                style.features.push(photocraft_doc::text::FontFeature { tag: tag.clone(), value: 0 });
+            }
             style.features.push(photocraft_doc::text::FontFeature { tag: tag.clone(), value: *n });
         });
     }
