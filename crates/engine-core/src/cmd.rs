@@ -27,6 +27,8 @@ pub mod actions_edit_cmds;
 pub mod adjust_cmds;
 mod adjust_params;
 pub mod analysis_cmds;
+#[cfg(test)]
+mod arrange_history_names_tests;
 pub mod artboard_cmds;
 pub mod atn_cmds;
 pub mod automate_cmds;

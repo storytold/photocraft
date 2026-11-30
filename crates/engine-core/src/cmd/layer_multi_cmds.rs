@@ -186,3 +186,6 @@ mod tile_damage_tests;
 
 #[cfg(test)]
 mod group_from_layers_background_tests;
+
+#[cfg(test)]
+mod merge_layers_history_match_tests;
