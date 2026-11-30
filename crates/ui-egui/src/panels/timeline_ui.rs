@@ -57,9 +57,11 @@ pub(crate) fn stop(app: &mut PhotocraftApp) {
 /// Next Frame and Previous Frame by their keys wherever keyboard focus is: the runtime leaves Page Up and Page Down to
 /// a focused control, so after a click on the timeline (or any other control) the frame keys did nothing. Runs from
 /// `raw_input_hook`, before any widget sees the keys; a key is taken only while it is the command's effective shortcut
-/// (a user's rebinding is kept), a timeline exists, and no text is being typed and no dialog or popup is open.
+/// (a user's rebinding is kept), a timeline exists, no transform is under way, and no text is being typed and no
+/// dialog or popup is open.
 pub(crate) fn frame_step_raw_keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
     if app.session.active().is_none_or(|st| st.doc.timeline.is_none())
+        || app.ui.transform.is_some()
         || ctx.text_edit_focused()
         || app.ui.text_edit.is_some()
         || app.dialog_open()
@@ -67,9 +69,9 @@ pub(crate) fn frame_step_raw_keys(app: &mut PhotocraftApp, ctx: &egui::Context, 
     {
         return;
     }
-    let bound = |app: &PhotocraftApp, id: &str, key: &str| {
-        crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref()).as_deref() == Some(key)
-    };
+    // Page Down / Page Up are no keymap shortcut: one would take the key from every tool that pages (the Warp
+    // points) even with no timeline. A key the user gave the command instead takes it over through the keymap.
+    let bound = |app: &PhotocraftApp, id: &str, key: &str| crate::shortcuts::effective_shortcut(app, id, Some(key)).as_deref() == Some(key);
     let next = bound(app, "timeline.nextFrame", "PageDown");
     let previous = bound(app, "timeline.previousFrame", "PageUp");
     raw.events.retain(|event| {

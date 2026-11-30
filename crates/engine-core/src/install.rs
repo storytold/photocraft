@@ -173,7 +173,7 @@ pub fn register(install: &mut Install) {
     hooks.redirect.push(crate::filters::repeat_last_filter);
     hooks.check_params.push(|_, id, p| crate::filters::validate_params(id, p));
     hooks.run_params.push(crate::filters_ext::journal_shape_path);
-    hooks.after_command.push(crate::edit_menu_cmds::after_command);
+    hooks.after_edit.push(crate::edit_menu_cmds::after_command);
     hooks.prefs_applied.push(|s| crate::plugin_cmds::sync_prefs(s));
     hooks.document_closing.push(|s, index| {
         if let Some(id) = s.docs.get(index).map(|d| d.doc.id) {
@@ -189,6 +189,7 @@ pub fn register(install: &mut Install) {
 
     // files
     hooks.request_params.push(crate::file_cmds::batch_open_params);
+    hooks.check_params.push(crate::color_cmds::check_export_working_profile);
     hooks.after_command.push(|s, id, _| crate::automate_cmds::after_command(s, id));
     hooks.step_recorded.push(crate::actions_cmds::note_step_origin);
     hooks.flush_recording.push(crate::actions_cmds::flush_recording);

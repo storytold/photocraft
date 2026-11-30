@@ -1,4 +1,4 @@
-//! File › Open's Image Sequence option and Frame Rate dialog (#14057).
+//! File › Open Image Sequence… and its Frame Rate dialog (#14057).
 
 use super::*;
 use craft::ui::dialog::DialogId;
@@ -15,22 +15,6 @@ fn sequence_folder() -> tempfile::TempDir {
         std::fs::write(d.join(file), &png).unwrap();
     }
     dir
-}
-
-/// File › Open answered with `files` of `folder`, Image Sequence ticked or not.
-fn opened(folder: &Path, files: &[&str], ticked: bool) -> Box<PhotocraftApp> {
-    let (mut app, dialogs, _) = app();
-    let ctx = egui::Context::default();
-    menus::invoke(&mut app, &ctx, "file.open", json!({})).unwrap();
-    let picked = Picked::Paths(files.iter().map(|f| folder.join(f)).collect());
-    if ticked {
-        dialogs.answer_checked(picked).expect("a dialog is open");
-    } else {
-        answer(&dialogs, picked);
-    }
-    app.poll_file_dialog();
-    crate::dialogs::testing::show(&mut app);
-    app
 }
 
 /// The open Frame Rate dialog.
@@ -51,25 +35,12 @@ fn documents(app: &PhotocraftApp) -> Vec<String> {
     app.session.documents().iter().map(|d| d.doc.name.clone()).collect()
 }
 
-/// File › Open's picker offers Image Sequence; the other open pickers (Open as Smart Object, Place) don't.
-#[test]
-fn only_file_open_offers_image_sequence() {
-    let (mut app, files, _) = app();
-    let ctx = egui::Context::default();
-    for (command, offered) in [("file.open", Some("Image Sequence")), ("file.openAsSmartObject", None), ("file.placeEmbedded", None)] {
-        menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
-        assert_eq!(last_request(&files).check_box.as_deref(), offered, "{command}");
-        cancel(&files);
-        app.poll_file_dialog();
-    }
-}
-
-/// Image Sequence ticked with one file: nothing opens before the Frame Rate dialog is answered,
+/// One frame picked: nothing opens before the Frame Rate dialog is answered,
 /// which starts at 30 fps; Cancel opens nothing.
 #[test]
 fn the_frame_rate_dialog_comes_first_and_cancel_opens_nothing() {
     let d = sequence_folder();
-    let mut app = opened(d.path(), &["frame001.png"], true);
+    let mut app = opened_from_menu(d.path(), "frame001.png");
     let id = frame_rate_dialog(&app).expect("the Frame Rate dialog is open");
     let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
     assert_eq!((fields.text("rate"), frame_rate(&fields)), (Some("30"), Some(30.0)));
@@ -85,7 +56,7 @@ fn the_frame_rate_dialog_comes_first_and_cancel_opens_nothing() {
 #[test]
 fn ok_opens_the_sequence_at_the_rate_picked() {
     let d = sequence_folder();
-    let mut app = opened(d.path(), &["frame002.png"], true);
+    let mut app = opened_from_menu(d.path(), "frame002.png");
     set(&mut app, "rate", json!("23.976"));
     crate::dialogs::testing::confirm(&mut app, dialog_id(FRAME_RATE_KEY)).unwrap();
     assert_eq!(documents(&app), ["Untitled", "Untitled-1"]);
@@ -103,7 +74,7 @@ fn ok_opens_the_sequence_at_the_rate_picked() {
 #[test]
 fn custom_takes_the_typed_rate() {
     let d = sequence_folder();
-    let mut app = opened(d.path(), &["frame001.png"], true);
+    let mut app = opened_from_menu(d.path(), "frame001.png");
     set(&mut app, "rate", json!("custom"));
     set(&mut app, "fps", json!(17.5));
     crate::dialogs::testing::confirm(&mut app, dialog_id(FRAME_RATE_KEY)).unwrap();
@@ -112,23 +83,11 @@ fn custom_takes_the_typed_rate() {
     assert_eq!(video.fps, 17.5);
 }
 
-/// Unticked, or ticked with several files picked, no Frame Rate dialog shows: the files open on
-/// their own, as File › Open does without the option.
-#[test]
-fn without_the_tick_or_with_several_files_no_frame_rate_dialog_shows() {
-    let d = sequence_folder();
-    for (files, ticked) in [(&["frame001.png"][..], false), (&["frame001.png", "flat.png"][..], true)] {
-        let app = opened(d.path(), files, ticked);
-        assert!(frame_rate_dialog(&app).is_none(), "{files:?} ticked {ticked}");
-        assert!(!app.file_dialog_open());
-    }
-}
-
 /// OK with a file whose name has no number gives Photoshop's alert and opens nothing.
 #[test]
 fn an_unnumbered_file_gives_the_alert() {
     let d = sequence_folder();
-    let mut app = opened(d.path(), &["flat.png"], true);
+    let mut app = opened_from_menu(d.path(), "flat.png");
     crate::dialogs::testing::confirm(&mut app, dialog_id(FRAME_RATE_KEY)).unwrap();
     let alert = "Could not complete the Open command because the file is not part of a numeric sequence.";
     assert_eq!(app.ui.status, alert);
@@ -157,36 +116,22 @@ fn the_frame_rate_list_and_custom() {
     assert_eq!(rate("31", 17.5), None, "not a listed rate");
 }
 
-/// While the Frame Rate dialog waits, File › Open (from a shortcut behind it) is refused and the
-/// sequence picked stays.
-#[test]
-fn file_open_waits_for_the_frame_rate_dialog() {
-    let d = sequence_folder();
-    let mut app = opened(d.path(), &["frame002.png"], true);
-    let ctx = egui::Context::default();
-    assert_eq!(menus::invoke(&mut app, &ctx, "file.open", json!({})), Err(FRAME_RATE_OPEN.to_string()));
-    assert!(!app.file_dialog_open());
-    assert_eq!(crate::dialogs::params::captured(&app, FRAME_RATE_KEY), json!(d.path().join("frame002.png").to_str().unwrap()));
-}
-
 /// File › Open Image Sequence… answered with `file` of `folder`.
 fn opened_from_menu(folder: &Path, file: &str) -> Box<PhotocraftApp> {
     let (mut app, dialogs, _) = app();
     let ctx = egui::Context::default();
     menus::invoke(&mut app, &ctx, "file.openImageSequence", json!({})).unwrap();
-    let request = last_request(&dialogs);
-    assert_eq!((request.kind, request.check_box), (PickKind::Open, None), "one file, no check box to tick");
+    assert_eq!(last_request(&dialogs).kind, PickKind::Open);
     answer(&dialogs, Picked::Paths(vec![folder.join(file)]));
     app.poll_file_dialog();
     crate::dialogs::testing::show(&mut app);
     app
 }
 
-/// File › Open Image Sequence… reaches the sequence without File › Open's check box, which
-/// Windows' system dialog can't show: one frame picked, the Frame Rate dialog, then the run opens
-/// as the video layer File › Open's Image Sequence gives.
+/// File › Open Image Sequence…: one frame picked, the Frame Rate dialog, then the run opens as a
+/// video layer.
 #[test]
-fn open_image_sequence_menu_opens_the_run_without_the_check_box() {
+fn open_image_sequence_menu_opens_the_run() {
     let d = sequence_folder();
     let mut app = opened_from_menu(d.path(), "frame003.png");
     assert_eq!(documents(&app), ["Untitled"], "nothing opened before the Frame Rate dialog");
@@ -199,7 +144,7 @@ fn open_image_sequence_menu_opens_the_run_without_the_check_box() {
     assert!(crate::panel_docking::is_shown(&app, "timeline"));
 }
 
-/// While the Frame Rate dialog waits, the menu item is refused, as File › Open is.
+/// While the Frame Rate dialog waits, the menu item is refused.
 #[test]
 fn open_image_sequence_menu_waits_for_the_frame_rate_dialog() {
     let d = sequence_folder();

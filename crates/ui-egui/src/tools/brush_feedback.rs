@@ -32,7 +32,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect,
     show_smoothing_string(ui, app, rect);
     crate::object_finder::show(ui, app, at);
     if let Some(at) = at {
-        let shift = craft::ui::runtime::pointer::frame(ui.ctx()).mods.shift;
+        let shift = craft::ui::runtime::pointer::mods(ui.ctx()).shift;
         let tool = app.ui.tool;
         crate::stroke_constraint::show_line_preview(ui, app, at, tool, shift);
     }
@@ -55,7 +55,7 @@ fn show_clone_overlay(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: Option<Poi
     if !matches!(app.ui.tool, Tool::CloneStamp | Tool::Healing) {
         return;
     }
-    let mods = craft::ui::runtime::pointer::frame(ui.ctx()).mods;
+    let mods = craft::ui::runtime::pointer::mods(ui.ctx());
     // The keyboard's own state too: on Windows the window can lose them after a ⇧⌥ < / > press while both are held.
     let held = (mods.alt && mods.shift) || crate::preset_panels::shift_alt_down();
     if app.brush_resize.active() || (mods.alt && !held) {

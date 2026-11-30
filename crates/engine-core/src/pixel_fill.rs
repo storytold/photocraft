@@ -1,11 +1,42 @@
 //! Filling and blending pixels into a surface: Edit › Fill's compositing, which Edit › Clear,
 //! Edit › Stroke, pastes into masks and channels, a floating selection and the painting tools share.
 
-use photocraft_color::BlendMode;
+use photocraft_color::{BlendMode, ColorMode, SampleType};
+use photocraft_doc::Document;
 use photocraft_geom::{Rect, TILE_SIZE};
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 
 use crate::{EngineError, Result};
+
+/// The blend modes the reference application greys in its Fill, Stroke and Fade Mode lists for a document of `mode`
+/// at `depth` (#13806, #14647, #17477); Duotone and Multichannel 8-bit grey the same as Grayscale 8-bit. Combinations
+/// it wasn't measured in (Grayscale 16/32, Lab 16, CMYK 16, Duotone and Multichannel 16…) grey none.
+pub fn greyed_modes(mode: ColorMode, depth: SampleType) -> &'static [BlendMode] {
+    use BlendMode::*;
+    match (mode, depth) {
+        (ColorMode::Grayscale | ColorMode::Duotone | ColorMode::Multichannel, SampleType::U8) => {
+            &[DarkerColor, LighterColor, Hue, Saturation, Color, Luminosity]
+        }
+        (ColorMode::Lab, SampleType::U8) => &[Darken, ColorBurn, Lighten, ColorDodge, Difference, Exclusion, Subtract, Divide],
+        (ColorMode::Rgb, SampleType::F32) => {
+            &[ColorBurn, LinearBurn, Screen, ColorDodge, Overlay, SoftLight, HardLight, VividLight, LinearLight, PinLight, HardMix, Exclusion]
+        }
+        _ => &[],
+    }
+}
+
+/// An error for `cmd` when `blend` is one of [`greyed_modes`] for `doc`: the dialogs never offer it there.
+pub fn check_mode_available(cmd: &str, doc: &Document, blend: BlendMode) -> Result<()> {
+    if !greyed_modes(doc.mode, doc.depth).contains(&blend) {
+        return Ok(());
+    }
+    let model = match doc.mode {
+        ColorMode::Rgb => "RGB".to_string(),
+        ColorMode::Cmyk => "CMYK".to_string(),
+        other => format!("{other:?}"),
+    };
+    Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available in {model} {}-bit documents", blend.label(), doc.depth.bits()) })
+}
 
 /// What a pixel of the filled area gets before blending.
 pub enum Source {
@@ -169,6 +200,69 @@ pub fn blend_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&
     Ok(())
 }
 
+/// Snap every pixel of `area` that `sel` covers (all of them without one) to black below 50 % grey and to white from
+/// it, on the first sample: a Bitmap document's 1-bit pixels after a fill (#17475). Alpha is left as it is.
+pub fn snap_black_white(surf: &mut Surface, area: Rect, sel: Option<&Surface>) -> Result<()> {
+    let fmt = surf.format();
+    let n = fmt.channels();
+    let bpp = fmt.bytes_per_pixel();
+    let snapped = |pb: &[u8]| {
+        let v = photocraft_color::read_sample(pb, fmt.sample, 0);
+        if v >= 0.5 { 1.0 } else { 0.0 }
+    };
+    let selected = |mask: Option<&Mask>, x: i32, y: i32| mask.is_none_or(|m| m.at(x, y) > 0.0);
+    let tiles = surf
+        .try_take_tiles(area)
+        .map_err(|e| EngineError::Other(format!("not enough memory while preparing pixel tiles ({e}); the document was not changed")))?;
+    let mut done = crate::allocation::capacity(tiles.len(), "snapping pixels to black or white")?;
+    for (tc, tile) in tiles {
+        let tr = tc.rect().intersect(&area);
+        let mask = sel.map(|m| Mask::of(m, tc));
+        let at = |x: i32, y: i32| ((y - tc.rect().y0) as usize * TILE_SIZE as usize + (x - tc.rect().x0) as usize) * bpp;
+        // Tiles already black and white (a solid black or white fill, untouched pixels) stay shared.
+        let grey = {
+            let bytes = tile.bytes();
+            (tr.y0..tr.y1).any(|y| {
+                (tr.x0..tr.x1).any(|x| {
+                    selected(mask.as_ref(), x, y)
+                        && bytes.get(at(x, y)..at(x, y) + bpp).is_some_and(|pb| photocraft_color::read_sample(pb, fmt.sample, 0) != snapped(pb))
+                })
+            })
+        };
+        if !grey {
+            done.push((tc, tile));
+            continue;
+        }
+        let mut tile = match std::sync::Arc::try_unwrap(tile) {
+            Ok(tile) => tile,
+            Err(tile) => tile
+                .try_clone()
+                .map_err(|e| EngineError::Other(format!("not enough memory while snapping a pixel tile ({e}); the document was not changed")))?,
+        };
+        {
+            let mut bytes = tile.bytes_mut();
+            let mut px = [0.0f32; 8];
+            for y in tr.y0..tr.y1 {
+                for x in tr.x0..tr.x1 {
+                    if !selected(mask.as_ref(), x, y) {
+                        continue;
+                    }
+                    let i = at(x, y);
+                    let Some(pb) = bytes.get_mut(i..i + bpp) else { continue };
+                    for (c, v) in px.iter_mut().enumerate().take(n) {
+                        *v = photocraft_color::read_sample(pb, fmt.sample, c);
+                    }
+                    px[0] = snapped(pb);
+                    photocraft_raster::encode_pixel(&fmt, &px[..n.min(8)], pb);
+                }
+            }
+        }
+        done.push((tc, std::sync::Arc::new(tile)));
+    }
+    surf.put_tiles(done);
+    Ok(())
+}
+
 /// The selection's coverage over one tile (its channel 0).
 pub struct Mask<'a> {
     bytes: Option<photocraft_raster::TileBytes<'a>>,
@@ -238,6 +332,30 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
             }
             for (c, v) in px.iter_mut().enumerate().take(n) {
                 *v = photocraft_color::read_sample(pb, fmt.sample, c);
+            }
+            // Normal CMYK fills blend the chosen separation directly. Converting
+            // through the display RGB would discard it at partial opacity/coverage.
+            if fmt.mode == photocraft_color::ColorMode::Cmyk
+                && mode == BlendMode::Normal
+                && let Source::Cmyk { cmyk, .. } = source
+            {
+                let alpha = if fmt.alpha { px[4] } else { 1.0 };
+                let out_alpha = k + alpha * (1.0 - k);
+                let weight = if keep_alpha || !fmt.alpha {
+                    k
+                } else if out_alpha > 0.0 {
+                    k / out_alpha
+                } else {
+                    0.0
+                };
+                for (channel, ink) in cmyk.iter().enumerate() {
+                    enc[channel] = px[channel] * (1.0 - weight) + ink * weight;
+                }
+                if fmt.alpha {
+                    enc[4] = if keep_alpha { alpha } else { out_alpha };
+                }
+                photocraft_raster::encode_pixel(fmt, &enc[..n.min(8)], pb);
+                continue;
             }
             let d = to_rgba(fmt, &px[..n.min(8)]);
             let mut c = source.at(x, y);

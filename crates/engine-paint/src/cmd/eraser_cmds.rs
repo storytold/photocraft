@@ -113,7 +113,7 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (x, y) = (coord("x")?.floor() as i32, coord("y")?.floor() as i32);
     let tolerance = number(p, CMD, "tolerance", 32.0, 0.0..=255.0)? as f32;
-    let opacity = number(p, CMD, "opacity", 100.0, 1.0..=100.0)? as f32 / 100.0;
+    let percent = number(p, CMD, "opacity", 100.0, 1.0..=100.0)? as f32;
     let (anti_alias, contiguous, sample_all) = (flag(p, "antiAlias", true), flag(p, "contiguous", true), flag(p, "sampleAllLayers", false));
     // #12032: an Indexed Color or a Bitmap document gets the reference's alert before anything is
     // sampled or edited, so the click changes nothing: no pixels, no selection, no History step,
@@ -161,6 +161,11 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
         let fmt = surf.format();
         // Locked transparency: paint the background colour instead (Photoshop).
         let lock_color = lock.then(|| photocraft_raster::from_rgba(&fmt, [bg[0], bg[1], bg[2], 1.0]));
+        // #18069: the percent becomes the strength the layer's mode and depth give it (255 steps in 8-bit RGB).
+        // Painting toward the background colour with Sample All Layers, or from a fully transparent seed, is not
+        // measured and keeps Opacity / 100.
+        let unmeasured = lock && (sample_all || surf.rgba(x, y)[3] <= 0.0);
+        let opacity = if unmeasured { percent / 100.0 } else { photocraft_algo::erase::opacity_strength(percent, fmt.mode, fmt.sample) };
         Ok(photocraft_algo::erase::magic_erase(surf, &region, opacity, selection.as_ref(), lock_color.as_deref()))
     })?;
     Ok(damage(s, dmg, true))
@@ -179,7 +184,7 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
     }
     let brush = crate::brush_cmds::resolve_brush(s, p, CMD)?;
     // The inks a colour was picked as, for a CMYK document (#12352).
-    let picked = |c: [f32; 4]| s.tools.picked_cmyk([c[0], c[1], c[2]]).map(|k| ([c[0], c[1], c[2]], k));
+    let picked = |role: usize, c: [f32; 4]| s.tools.picked_role_cmyk(role).map(|k| ([c[0], c[1], c[2]], k));
     let bs = BgEraseSettings {
         sampling: enum_param(p, CMD, "sampling", Sampling::Continuous, "continuous|once|backgroundSwatch")?,
         limits: enum_param(p, CMD, "limits", Limits::Contiguous, "discontiguous|contiguous|findEdges")?,
@@ -187,8 +192,8 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
         protect_foreground: flag(p, "protectForegroundColor", false),
         foreground: s.tools.foreground,
         background: s.tools.background,
-        foreground_cmyk: picked(s.tools.foreground),
-        background_cmyk: picked(s.tools.background),
+        foreground_cmyk: picked(0, s.tools.foreground),
+        background_cmyk: picked(1, s.tools.background),
     };
     let id = active_pixel_layer(s, p, CMD)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -199,8 +204,9 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
         return Err(e);
     }
     let colors = crate::color_channels::target(s, p)?;
-    // Measured: one colour channel of an RGB document. Other partial sets keep erasing those channels.
-    if d.doc.mode == ColorMode::Rgb && colors.is_some_and(|c| c.len() == 1) {
+    // Measured: any colour-channel set of an RGB document short of all three, one channel as much
+    // as two (#12488, #18096). CMYK inks and Lab components were not measured and keep erasing.
+    if d.doc.mode == ColorMode::Rgb && colors.is_some_and(|c| c.len() < d.doc.mode.color_channels()) {
         return Err(EngineError::Other(CHANNEL_TARGET_REFUSED.into()));
     }
     Ok((Stroke { brush, points: pts }, bs, id, colors))
@@ -344,3 +350,7 @@ mod transparency_lock_tests;
 #[cfg(test)]
 #[path = "background_eraser_channel_target_tests.rs"]
 mod channel_target_tests;
+
+#[cfg(test)]
+#[path = "background_eraser_two_channel_target_tests.rs"]
+mod two_channel_target_tests;

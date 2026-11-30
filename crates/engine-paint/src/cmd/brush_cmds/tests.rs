@@ -758,6 +758,44 @@ fn eraser_on_background_layer_paints_the_background_colour() {
 }
 
 #[test]
+fn replacing_a_stroke_with_background_replaces_its_native_inks() {
+    for depth in [8, 16, 32] {
+        for auto_erase in [false, true] {
+            for native_background in [false, true] {
+                let fg_inks = [0.6, 0.4, 0.4, 1.0];
+                let bg_inks = [0.0, 0.0, 0.0, 1.0];
+                let rgb = photocraft_color::convert::cmyk_to_rgb(fg_inks).map(|v| v.clamp(0.0, 1.0));
+                let mut s = crate::session();
+                s.execute("file.new", json!({"width": 20, "height": 20, "mode": "cmyk", "depth": depth, "background": "white"})).unwrap();
+                let mut colors = json!({"foreground": rgb, "foregroundCmyk": fg_inks, "background": rgb});
+                if native_background {
+                    colors["backgroundCmyk"] = json!(bg_inks);
+                }
+                s.execute("tools.setColors", colors).unwrap();
+                if auto_erase {
+                    s.execute("paint.pencil", json!({"points": [[10, 10]], "size": 8})).unwrap();
+                }
+                let cmd = if auto_erase { "paint.pencil" } else { "paint.stroke" };
+                let p = json!({"points": [[10, 10]], "size": 8, "erase": !auto_erase, "autoErase": auto_erase, "smoothing": 0.0});
+                let expected = if native_background { bg_inks } else { photocraft_color::convert::rgb_to_cmyk(rgb) };
+                let live = LiveStroke::begin_with(&s, cmd, &p).unwrap();
+                let check = |surf: &Surface| {
+                    let got = surf.read_region(Rect::new(10, 10, 11, 11));
+                    let tolerance = if depth == 8 { 0.005 } else { 0.0001 };
+                    assert!(
+                        got.iter().take(4).zip(expected).all(|(a, b)| (a - b).abs() < tolerance),
+                        "depth {depth}, auto {auto_erase}, native {native_background}: {got:?}"
+                    );
+                };
+                check(live.doc.layers[0].surface().unwrap());
+                s.execute(cmd, p).unwrap();
+                check(&surface(&s));
+            }
+        }
+    }
+}
+
+#[test]
 fn live_stroke_matches_the_committed_stroke() {
     // The canvas previews strokes with `LiveStroke`; it must show what `paint.stroke` commits
     // (soft edge, scatter seed), not a stand-in.
@@ -1648,4 +1686,72 @@ fn picking_a_preset_whose_tip_file_is_broken_keeps_the_current_brush() {
     let err = t.execute("tools.setBrush", json!({"preset": "Lost"})).unwrap_err().to_string();
     assert!(err.contains(&key), "{err}");
     assert_eq!(*t.tools.brush, before, "a failed pick leaves the brush alone");
+}
+
+#[test]
+fn pose_pressure_uses_missing_command_pressure_but_preserves_explicit_one() {
+    let render = |points, override_pressure| {
+        let mut s = session(160, 80);
+        s.execute(
+            "paint.stroke",
+            json!({
+                "points": points, "size": 30, "color": "#000000", "seed": 17,
+                "brush": {"hardness": 1, "spacing": 1.5, "pressureSize": false,
+                    "smoothing": {"enabled": false},
+                    "shapeDynamics": {"enabled": true, "size": {"control": "penPressure"}},
+                    "pose": {"enabled": true, "pressure": 0.5, "overridePressure": override_pressure}}
+            }),
+        )
+        .unwrap();
+        surface(&s)
+    };
+    let missing = render(json!([[30, 40], [120, 40]]), false);
+    let objects = render(json!([{"x": 30, "y": 40}, {"x": 120, "y": 40}]), false);
+    let half = render(json!([[30, 40, 0.5], [120, 40, 0.5]]), false);
+    let full = render(json!([[30, 40, 1], [120, 40, 1]]), false);
+    let overridden = render(json!([[30, 40, 1], [120, 40, 1]]), true);
+    let region = Rect::new(0, 0, 160, 80);
+    assert!(same_pixels(&missing, &objects, region));
+    assert!(same_pixels(&missing, &half, region));
+    assert!(same_pixels(&missing, &overridden, region));
+    assert!(!same_pixels(&missing, &full, region));
+    assert!(missing.rgba(30, 40)[3] > 0.99, "the comparison contains painted pixels");
+    // Mixer journals serialize point objects; their provenance must survive command replay too.
+    let points = super::parse_points(&json!({"points": [[20, 30, 0.5, 0, 0, 0, 0, 1, 0], [100, 30, 0.5, 0, 0, 0, 0, 1, 0]]}), "paint.stroke").unwrap();
+    let wire = serde_json::to_value(&points).unwrap();
+    let replay = super::parse_points(&json!({"points": wire}), "paint.stroke").unwrap();
+    assert_eq!(replay, points, "numeric absent-pressure samples survive the real command parser");
+}
+
+#[test]
+fn explicit_null_pressure_is_rejected_even_beside_valid_command_points() {
+    for invalid in [json!([20, 20, null]), json!({"x": 20, "y": 20, "pressure": null})] {
+        let mut s = session(80, 40);
+        assert!(s.execute("paint.stroke", json!({"points": [[10, 20], invalid]})).is_err());
+        assert_eq!(rgba(&s, 10, 20)[3], 0.0, "an invalid pressure must not partially paint");
+    }
+}
+
+#[test]
+fn invalid_object_pressure_presence_rejects_the_whole_stroke_without_document_changes() {
+    for cmd in ["paint.stroke", "paint.pencil", "paint.mixerBrush"] {
+        let mut s = session(80, 40);
+        s.execute("paint.stroke", json!({"points": [[5, 5], [70, 5]], "size": 4, "color": "#0000ff"})).unwrap();
+        assert!(rgba(&s, 20, 5)[3] > 0.0, "the document already contains paint");
+        let st = s.active().unwrap();
+        let (doc, revision, history, layer) = (st.doc.clone(), st.revision, st.history.past_len(), st.active_layer);
+        let journal = s.journal.len();
+        for marker in [json!("false"), json!(0), json!(null), json!([]), json!({})] {
+            let points = json!([
+                {"x": 10, "y": 20, "pressure": 0.5, "pressurePresent": true},
+                {"x": 40, "y": 20, "pressure": 0.5, "pressurePresent": marker},
+                {"x": 70, "y": 20, "pressurePresent": false}
+            ]);
+            assert!(s.execute(cmd, json!({"points": points, "size": 8})).is_err(), "{cmd}: {marker}");
+            let st = s.active().unwrap();
+            assert!(std::sync::Arc::ptr_eq(&doc, &st.doc), "{cmd}: no part of the document may change");
+            assert_eq!((st.revision, st.history.past_len(), st.active_layer), (revision, history, layer));
+            assert_eq!(s.journal.len(), journal, "rejected metadata must not enter replay");
+        }
+    }
 }
