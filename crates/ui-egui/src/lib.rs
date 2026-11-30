@@ -889,6 +889,8 @@ mod lock_layers_shortcut_tests;
 mod pencil_field_range_alerts_tests;
 #[cfg(test)]
 mod pencil_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod quick_mask_exit_target_tests;
 #[cfg(test)]
 mod smart_objects_menu_tests;
 #[cfg(test)]
