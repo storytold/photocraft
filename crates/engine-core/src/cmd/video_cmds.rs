@@ -697,18 +697,24 @@ pub fn render_video_with(
         // Each frame is staged as f32 RGBA and every encoded frame is kept until the file is written;
         // reject over-budget sizes before an infallible allocation can abort the process.
         check_gif_budget(w as u64, h as u64, frames as u64).map_err(EngineError::Other)?;
-        let delay = (100.0 / fps).round().clamp(1.0, 65535.0) as u16;
+        // GIF delays are whole hundredths of a second. Output frame i starts at hundredth
+        // round(i·100/fps), so the rounding doesn't add up over the animation, and a frame that
+        // would show for no time at all (rates over 100 fps) is left out, unless it is the only one.
+        let start_cs = |i: usize| (i as f64 * 100.0 / f64::from(fps)).round();
         let mut gframes = Vec::with_capacity(frames);
         for (i, &f) in plan.frames.iter().enumerate() {
-            let mut doc = base.clone();
-            if let Some(t) = &mut doc.timeline {
-                t.current = f;
+            let delay = start_cs(i + 1) - start_cs(i);
+            if delay >= 1.0 || (i + 1 == frames && gframes.is_empty()) {
+                let mut doc = base.clone();
+                if let Some(t) = &mut doc.timeline {
+                    t.current = f;
+                }
+                sync(&mut doc);
+                let surf = plan.scaled(crate::file_cmds::flattened(&doc, fmt), bounds);
+                let mut px = vec![[0.0f32; 4]; w * h];
+                surf.read_rgba_into(out, &mut px);
+                gframes.push(gif_frame(px, w, delay.clamp(1.0, 65535.0) as u16)?);
             }
-            sync(&mut doc);
-            let surf = plan.scaled(crate::file_cmds::flattened(&doc, fmt), bounds);
-            let mut px = vec![[0.0f32; 4]; w * h];
-            surf.read_rgba_into(out, &mut px);
-            gframes.push(gif_frame(px, w, delay)?);
             // The final report follows encoding/writing, so total means the output exists.
             if !progress((i + 1).min(frames.saturating_sub(1)), frames) {
                 return Err(cancelled());
@@ -721,7 +727,7 @@ pub fn render_video_with(
             return Err(cancelled());
         }
         let path = format!("{dir}/{name}");
-        return Ok(json!({"frames": frames, "file": path}));
+        return Ok(json!({"frames": gframes.len(), "file": path}));
     }
 
     // A movie: one file, every frame encoded in turn.
@@ -890,6 +896,9 @@ impl RenderPlan {
     fn scaled_document(&self, doc: &Document, fmt: photocraft_color::PixelFormat, bounds: Rect) -> Document {
         let mut out = Document::new(doc.name.clone(), photocraft_doc::Size::new(self.size.0, self.size.1), doc.mode, doc.depth);
         out.icc_profile = doc.icc_profile.clone();
+        // What a Duotone or Indexed export draws its colours from.
+        out.duotone = doc.duotone.clone();
+        out.color_table = doc.color_table.clone();
         out.resolution_dpi = doc.resolution_dpi;
         let mut layer = Layer::raster("Layer 1", fmt);
         layer.content = LayerContent::Raster(self.scaled(crate::file_cmds::flattened(doc, fmt), bounds));
@@ -921,6 +930,9 @@ fn render_plan(p: &Value, range: std::ops::RangeInclusive<usize>, timeline_fps: 
             .filter(|f| f.is_finite() && (1.0..=MAX_RENDER_FPS).contains(f))
             .ok_or_else(|| bad(format!("`fps`: A number between 1.000 and {MAX_RENDER_FPS:.3} is required.")))?,
     };
+    // The plan's rate is an f32, as the timeline's is: compare and sample at that precision, so
+    // asking for the timeline's own fractional rate (29.97) keeps its frames.
+    let fps = f64::from(fps as f32);
     let (start, len) = (*range.start(), range.end() - range.start() + 1);
     let source = f64::from(timeline_fps);
     let frames = if (fps - source).abs() <= f64::EPSILON * source.max(1.0) {

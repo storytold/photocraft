@@ -107,3 +107,37 @@ fn a_half_rate_render_shows_every_other_frame() {
         assert!((grey_of_png(bytes) - want).abs() < 1.5 / 255.0, "{name} is timeline frame {}", 10 + 2 * k);
     }
 }
+
+/// Asking for the timeline's own fractional rate keeps its frames: the request (an f64) and the
+/// timeline's rate (an f32) are compared at the same precision.
+#[test]
+fn the_timelines_own_fractional_rate_keeps_every_frame() {
+    let plan = render_plan(&json!({"fps": 29.97}), 0..=9, 29.97, (8, 6)).unwrap();
+    assert_eq!(plan.frames, (0..=9).collect::<Vec<_>>());
+}
+
+/// The delays (in milliseconds) of a rendered GIF's frames.
+fn gif_delays(s: &Session, params: Value) -> Vec<u32> {
+    let gif = render(s, params).unwrap();
+    let mut delays = Vec::new();
+    photocraft_io::import_gif_frames("rv.gif", &gif[0].1, &mut |_, ms| {
+        delays.push(ms);
+        Ok(())
+    })
+    .unwrap();
+    delays
+}
+
+/// GIF delays are whole hundredths of a second: a GIF lasts as long as its frames at any rate,
+/// not one hundredth a frame at rates over 100 fps, nor 3/100 s a frame at 30 fps.
+#[test]
+fn a_gif_lasts_as_long_as_its_frames() {
+    let s = session(30);
+    for fps in [30.0, 50.0, 1000.0] {
+        let delays = gif_delays(&s, json!({"format": "gif", "fps": fps}));
+        let total: u32 = delays.iter().sum();
+        assert_eq!(total, 1000, "30 frames at 30 fps last one second at {fps} fps: {delays:?}");
+        assert!(delays.len() <= 100, "no frame shows for less than a hundredth at {fps} fps");
+    }
+    assert!(gif_delays(&s, json!({"format": "gif", "fps": 50})).iter().all(|&ms| ms == 20), "50 fps is 2/100 s a frame");
+}
