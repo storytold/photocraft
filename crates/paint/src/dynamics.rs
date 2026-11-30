@@ -740,7 +740,7 @@ impl DabBuilder {
                 // (#17766); the Opacity Jitter still applies. With the control Off the preset is
                 // read as before.
                 opacity = if b.pressure_opacity && tr.opacity.control != Control::Off {
-                    scalar(&Dynamic { control: Control::Off, minimum: 0.0, ..tr.opacity.clone() }, s, r(stream::OPACITY))
+                    scalar(&Dynamic { control: Control::Off, minimum: 0.0, ..tr.opacity }, s, r(stream::OPACITY))
                 } else {
                     scalar(&tr.opacity, s, r(stream::OPACITY))
                 };
