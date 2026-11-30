@@ -237,6 +237,46 @@ fn justify_line(out: &mut TextLayout, c0: usize, g0: usize, slack: f32) -> f32 {
     slack
 }
 
+/// Distributes `slack` over the word spaces of the line from `c0` (and its glyphs from `g0`)
+/// between its first and last ink, as Photoshop justifies (its letter spacing range is 0, so only
+/// word spaces grow); returns what was added to the line's length: nothing when the line has no
+/// such space. `text` is the layer text the clusters' ranges index.
+fn justify_spaces(out: &mut TextLayout, c0: usize, g0: usize, slack: f32, text: &str) -> f32 {
+    if slack <= 0.0 || !slack.is_finite() {
+        return 0.0;
+    }
+    let blank = |c: &ClusterInfo| text.get(c.range.clone()).is_none_or(|t| t.chars().all(|ch| ch.is_whitespace() || ch.is_control()));
+    let clusters = &out.clusters[c0..];
+    let (Some(first), Some(last)) = (clusters.iter().position(|c| !blank(c)), clusters.iter().rposition(|c| !blank(c))) else { return 0.0 };
+    let space: Vec<bool> = clusters.iter().enumerate().map(|(i, c)| i > first && i < last && text.get(c.range.clone()) == Some(" ")).collect();
+    let n = space.iter().filter(|s| **s).count();
+    if n == 0 {
+        return 0.0;
+    }
+    let step = slack / n as f32;
+    // Each cluster moves by the growth of the spaces before it.
+    let mut shift = Vec::with_capacity(space.len());
+    let mut grown = 0.0;
+    for &s in &space {
+        shift.push(grown);
+        if s {
+            grown += step;
+        }
+    }
+    let starts: Vec<f32> = clusters.iter().map(|c| c.x).collect();
+    for ((c, &dx), &s) in out.clusters[c0..].iter_mut().zip(&shift).zip(&space) {
+        c.x += dx;
+        if s {
+            c.advance += step;
+        }
+    }
+    for g in &mut out.glyphs[g0..] {
+        let i = starts.iter().rposition(|&s| s <= g.x + 1e-3).unwrap_or(0);
+        g.x += shift.get(i).copied().unwrap_or(0.0);
+    }
+    slack
+}
+
 /// Line space → text space (90° clockwise); upright glyphs centred on the column.
 fn rotate_to_text_space(glyphs: &mut [PlacedGlyph], vinfo: &[VGlyph], baseline: f32) {
     for (g, v) in glyphs.iter_mut().zip(vinfo) {
@@ -432,6 +472,13 @@ impl Para<'_> {
         if env.wraps && f.last && self.ps.align == TextAlign::JustifyAll {
             let slack = self.line_avail(f).unwrap_or(0.0) - (adv + state.extra);
             state.extra += justify_line(out, c0, g0, slack);
+        }
+        // A line a forced line break (Shift+Return) ends is justified like the paragraph's other
+        // lines, as in Photoshop; parley leaves a line ending in a newline unjustified.
+        let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll);
+        if env.wraps && justified && !f.last && self.text_of(line.text_range()).ends_with('\n') {
+            let slack = self.line_avail(f).unwrap_or(0.0) - (adv + state.extra);
+            state.extra += justify_spaces(out, c0, g0, slack, env.text);
         }
         if env.vertical {
             rotate_to_text_space(&mut out.glyphs[g0..], &state.vinfo, f.baseline);

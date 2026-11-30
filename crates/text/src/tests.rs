@@ -358,6 +358,37 @@ fn horizontal_scale_breaks_paragraph_lines_at_the_scaled_width() {
     }
 }
 
+/// Photoshop justifies a line that a forced line break (Shift+Return, U+0003) ends, like the
+/// paragraph's other lines, by widening its word spaces: in a justified paragraph of
+/// `instructions.psd` the line "…ΜΙΚΑ ΕΠΕ Δη-" before its forced break reaches the box's right
+/// edge. We left it ragged, as the paragraph's last line. The last line still is.
+#[test]
+fn a_forced_line_break_line_is_justified() {
+    let mut e = TextEngine::new();
+    let text = "aaa bbb ccc\u{3}ddd eee";
+    for align in [TextAlign::JustifyLeft, TextAlign::JustifyCenter, TextAlign::JustifyAll] {
+        let mut t = point(text, 12.0);
+        t.shape = TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 200.0 };
+        let l = e.layout(&with_para(t, ParagraphStyle { align, ..Default::default() }), 72.0);
+        assert_eq!(l.lines.len(), 2, "{align:?}");
+        let first = &l.lines[0];
+        assert!(first.x0.abs() < 0.5 && (first.x1 - 300.0).abs() < 0.5, "{align:?}: the forced-break line spans the box: {first:?}");
+        // Only the word spaces grew: the letters of a word keep their spacing.
+        let xs: Vec<f32> = l.clusters.iter().filter(|c| c.line == 0).map(|c| c.x).collect();
+        for (w, word) in [(0usize, "aaa"), (8, "ccc")] {
+            let plain = e.layout(&point(word, 12.0), 72.0);
+            let px: Vec<f32> = plain.clusters.iter().map(|c| c.x).collect();
+            for i in 1..3 {
+                let (got, want) = (xs[w + i] - xs[w], px[i] - px[0]);
+                assert!((got - want).abs() < 0.01, "{align:?}: letter {i} of the word at {w} moved: {got} vs {want}");
+            }
+        }
+        if align != TextAlign::JustifyAll {
+            assert!(l.lines[1].x1 < 200.0, "{align:?}: the paragraph's last line stays unjustified: {:?}", l.lines[1]);
+        }
+    }
+}
+
 #[test]
 fn alignment_point_and_box() {
     let mut e = TextEngine::new();
