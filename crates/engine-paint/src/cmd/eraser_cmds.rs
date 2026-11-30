@@ -199,8 +199,9 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
         return Err(e);
     }
     let colors = crate::color_channels::target(s, p)?;
-    // Measured: one colour channel of an RGB document. Other partial sets keep erasing those channels.
-    if d.doc.mode == ColorMode::Rgb && colors.is_some_and(|c| c.len() == 1) {
+    // Measured: any colour-channel set of an RGB document short of all three, one channel as much
+    // as two (#12488, #18096). CMYK inks and Lab components were not measured and keep erasing.
+    if d.doc.mode == ColorMode::Rgb && colors.is_some_and(|c| c.len() < d.doc.mode.color_channels()) {
         return Err(EngineError::Other(CHANNEL_TARGET_REFUSED.into()));
     }
     Ok((Stroke { brush, points: pts }, bs, id, colors))
@@ -344,3 +345,7 @@ mod transparency_lock_tests;
 #[cfg(test)]
 #[path = "background_eraser_channel_target_tests.rs"]
 mod channel_target_tests;
+
+#[cfg(test)]
+#[path = "background_eraser_two_channel_target_tests.rs"]
+mod two_channel_target_tests;
