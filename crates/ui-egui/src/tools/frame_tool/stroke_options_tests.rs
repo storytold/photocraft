@@ -111,3 +111,17 @@ fn the_next_frame_takes_the_options_bar_stroke() {
     let s = last_frame_stroke(&app).expect("a stroke");
     assert_eq!((s.width, s.align, s.paint), (2.5, photocraft_doc::StrokeAlign::Outside, red));
 }
+
+/// CodeRabbit on #15155: the field clamps what it shows to 0–288 px, but only an edit changes the width. A
+/// retained width past it (500 px) is not rewritten by drawing the bar.
+#[test]
+fn a_stored_width_past_the_range_is_kept_unless_the_field_is_edited() {
+    let mut app = app();
+    app.ui.frame_tool.stroke_style.width = 500.0;
+    let mut h = bar(app);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.frame_tool.stroke_style.width, 500.0, "drawing the bar leaves the retained width");
+    // Typing a width is an edit, and clamps as before.
+    type_width(&mut h, "400");
+    assert_eq!(h.state().ui.frame_tool.stroke_style.width, 288.0);
+}

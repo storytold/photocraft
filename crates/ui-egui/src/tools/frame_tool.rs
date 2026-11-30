@@ -158,11 +158,18 @@ impl FrameMove {
 }
 
 /// `delta` moved further so an empty frame's bounds `snaps` land on what the canvas snaps them to (View > Snap To).
-fn snapped(snaps: Option<KRect>, delta: craft::behavior::kurbo::Vec2, cx: &mut ToolContext<'_>) -> craft::behavior::kurbo::Vec2 {
-    match snaps {
-        Some(b) => delta + cx.snap_rect(b + delta),
-        None => delta,
-    }
+/// The frame snaps by its edges: its centre near another layer's edge is no alignment (#15155). With Shift the move
+/// keeps the one direction it was held to, so it snaps only along that direction, and a diagonal move not at all.
+fn snapped(snaps: Option<KRect>, delta: craft::behavior::kurbo::Vec2, mods: Mods, cx: &mut ToolContext<'_>) -> craft::behavior::kurbo::Vec2 {
+    use craft::behavior::Axis;
+    let Some(b) = snaps else { return delta };
+    let along: &[Axis] = match (mods.shift, delta.x == 0.0, delta.y == 0.0) {
+        (false, ..) => &[Axis::Y, Axis::X],
+        (true, _, true) => &[Axis::Y],
+        (true, true, false) => &[Axis::X],
+        (true, false, false) => &[],
+    };
+    delta + cx.snap_rect_edges(b + delta, along)
 }
 
 /// A press inside a frame that holds an image (#13878): a drag moves the image alone, one "Move" step on release,
@@ -780,7 +787,7 @@ impl CanvasTool for FramePass<'_> {
             }
         } else if let Some(m) = self.state.moving.as_mut() {
             if let Some(value) = m.gesture.follow(at, pointer.mods, view.zoom) {
-                let delta = snapped(m.snaps, value.delta, cx);
+                let delta = snapped(m.snaps, value.delta, pointer.mods, cx);
                 let (layer, proposed) = (m.layer, m.proposed(delta));
                 scope.with_app(|app| update_preview(app, layer, proposed));
             }
@@ -801,7 +808,7 @@ impl CanvasTool for FramePass<'_> {
             let FrameMove { layer, original, gesture, snaps } = m;
             let value = gesture.release(at, pointer.mods, view.zoom);
             // A click with no drag stays a click; a drag snaps as it did while moving.
-            let delta = if value.delta == craft::behavior::kurbo::Vec2::ZERO { value.delta } else { snapped(snaps, value.delta, cx) };
+            let delta = if value.delta == craft::behavior::kurbo::Vec2::ZERO { value.delta } else { snapped(snaps, value.delta, pointer.mods, cx) };
             let transform = Affine::translate(delta.x.round(), delta.y.round()).mul(&original);
             scope.with_app(|app| {
                 app.frame_preview = None;
