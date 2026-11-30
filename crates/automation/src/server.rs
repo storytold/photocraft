@@ -3,6 +3,7 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
@@ -22,6 +23,8 @@ use crate::live::{Live, LiveConfig, Target};
 use crate::security::MAX_BATCH_STEPS;
 use crate::{AuthorizedWorkspace, AutomationError, files};
 
+const HEADLESS_FILE_TOOL_ERROR: &str = "This tool is only available in headless mode. Start MCP with --headless to use it.";
+
 /// Where tools are executed.
 pub enum Backend {
     /// In-process engine session.
@@ -37,6 +40,7 @@ pub enum Backend {
 pub struct PhotocraftMcp {
     backend: Arc<Backend>,
     tool_router: ToolRouter<Self>,
+    last_headless_catalog: Arc<AtomicBool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -642,7 +646,7 @@ impl PhotocraftMcp {
             strict_schema(&mut schema);
             route.attr.input_schema = Arc::new(schema);
         }
-        PhotocraftMcp { backend: Arc::new(backend), tool_router }
+        PhotocraftMcp { backend: Arc::new(backend), tool_router, last_headless_catalog: Arc::default() }
     }
 
     /// Serve MCP over stdin/stdout until the client disconnects.
@@ -830,16 +834,8 @@ impl PhotocraftMcp {
     )]
     async fn doc_place(&self, Parameters(p): Parameters<PlaceParams>) -> Result<CallToolResult, McpError> {
         let opts = place_options(&p);
-        // Bridge mode runs the app on this machine, which reads the path itself like any command.
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("path".into(), Value::String(p.path.clone()));
-        }
         let (path, index) = (p.path, p.index);
-        if let Some(r) = self.headless_op(move |h| h.place(index, &path, &opts)).await {
-            return to_result(r);
-        }
-        self.run_command("file.placeEmbedded".into(), bridge_params, true).await
+        self.headless_op(move |h| h.place(index, &path, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(
@@ -851,25 +847,12 @@ impl PhotocraftMcp {
             opts.insert("layer".into(), v);
         }
         let opts = Value::Object(opts);
-        // Bridge mode runs the app on this machine, which reads the path itself like any command.
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("path".into(), Value::String(p.path.clone()));
-        }
         let (path, index) = (p.path, p.index);
-        if let Some(r) = self.headless_op(move |h| h.replace_smart_object(index, &path, &opts)).await {
-            return to_result(r);
-        }
-        // The app's command runs on its active document: an `index` it cannot honour is refused
-        // rather than dropped, or another document's contents would be replaced.
-        if index.is_some() {
-            return Ok(fail("`index` is only supported in headless mode; in bridge mode select the document in the app first"));
-        }
-        self.run_command("layer.smartObjects.replaceContents".into(), bridge_params, true).await
+        self.headless_op(move |h| h.replace_smart_object(index, &path, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(
-        description = "Export each layer as a file; groups are walked (a group gets no file, each layer in it does, named <prefix>_<group index>s_<index>_<name>). Returns files and skipped: [{layer, name, reason}] for hidden layers (visible_only, including the layers of a hidden group) and adjustments with no pixels of their own. Workspace exports resolve beneath the write root, also return count of written files, and reject existing files instead of overwriting them. Trusted-local/bridge exports use the engine command's file access policy."
+        description = "Export each layer as a file; groups are walked (a group gets no file, each layer in it does, named <prefix>_<group index>s_<index>_<name>). Returns files and skipped: [{layer, name, reason}] for hidden layers (visible_only, including the layers of a hidden group) and adjustments with no pixels of their own. Workspace exports resolve beneath the write root, also return count of written files, and reject existing files instead of overwriting them. Trusted-local exports use the engine command's file access policy."
     )]
     async fn doc_export_layers(&self, Parameters(p): Parameters<ExportLayersParams>) -> Result<CallToolResult, McpError> {
         let mut opts = serde_json::Map::new();
@@ -889,16 +872,8 @@ impl PhotocraftMcp {
             opts.insert("maximizeCompatibility".into(), json!(v));
         }
         let opts = Value::Object(opts);
-        // Bridge mode runs the app on this machine, which writes its own paths like any command.
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("dir".into(), Value::String(p.dir.clone()));
-        }
         let (dir, index) = (p.dir, p.index);
-        if let Some(r) = self.headless_op(move |h| h.export_layers(index, &dir, &opts)).await {
-            return to_result(r);
-        }
-        self.run_command("file.export.layersToFiles".into(), bridge_params, true).await
+        self.headless_op(move |h| h.export_layers(index, &dir, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(
@@ -916,15 +891,8 @@ impl PhotocraftMcp {
             opts.insert("naming".into(), json!(v));
         }
         let opts = Value::Object(opts);
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("dir".into(), Value::String(p.dir.clone()));
-        }
         let (dir, index) = (p.dir, p.index);
-        if let Some(r) = self.headless_op(move |h| h.export_data_sets(index, &dir, &opts)).await {
-            return to_result(r);
-        }
-        self.run_command("file.export.dataSetsAsFiles".into(), bridge_params, true).await
+        self.headless_op(move |h| h.export_data_sets(index, &dir, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(description = "Import a data set CSV from the read root into the document (the capability-scoped Import Variable Data Sets).")]
@@ -934,15 +902,8 @@ impl PhotocraftMcp {
             opts.insert("delimiter".into(), json!(v));
         }
         let opts = Value::Object(opts);
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("path".into(), Value::String(p.path.clone()));
-        }
         let (path, index) = (p.path, p.index);
-        if let Some(r) = self.headless_op(move |h| h.import_data_sets(index, &path, &opts)).await {
-            return to_result(r);
-        }
-        self.run_command("file.import.variableDataSets".into(), bridge_params, true).await
+        self.headless_op(move |h| h.import_data_sets(index, &path, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(description = "Create a new document (defaults: 1920x1080 RGB 8-bit white).")]
