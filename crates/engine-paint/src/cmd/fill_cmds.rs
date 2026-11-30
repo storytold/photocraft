@@ -139,9 +139,10 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             // With a script the pattern is laid out tile by tile instead of repeated.
             if let Some(script) = script(p)? {
                 out["script"] = json!(script);
-                // A symmetry turns about the selection's centre, the canvas centre without one.
-                let centre = if sel.is_some() { area } else { doc_bounds };
-                let centre = (f64::from(centre.x0 + centre.x1) / 2.0, f64::from(centre.y0 + centre.y1) / 2.0);
+                // A symmetry turns about the selection's own centre, also where it reaches past the canvas, and the
+                // canvas centre without one.
+                let centre = sel.as_ref().map_or(doc_bounds, |m| m.content_bounds());
+                let centre = ((f64::from(centre.x0) + f64::from(centre.x1)) / 2.0, (f64::from(centre.y0) + f64::from(centre.y1)) / 2.0);
                 let place = photocraft_compose::scripted_pattern::Area { rect: area, centre };
                 Source::Pixels(area, scripted(p, script, &tile, &pat, place)?)
             } else {
