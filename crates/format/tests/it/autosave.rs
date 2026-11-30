@@ -349,23 +349,28 @@ fn a_listing_during_an_autosave_sees_the_entry_exactly_once() {
         entry.info.revision
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5 * 60);
-    for revision in 2..=17 {
+    // Each replacement is another opportunity to observe a transient missing sidecar.
+    for revision in 2..=200 {
         saver.request_checked(doc.clone(), revision, None, SaveOptions::default()).unwrap();
         loop {
-            // List on this thread while the autosave worker writes. The preceding sidecar or
-            // its replacement must supply the revision. A sidecar-less fallback reports zero.
-            let listed = listed_revision();
-            assert!((revision - 1..=revision).contains(&listed), "listed revision {listed} while writing {revision}");
             let completed = saver.take_completed();
-            if !completed.is_empty() {
-                let [(written, result)] = completed.as_slice() else { panic!("expected one completed write: {completed:?}") };
-                assert_eq!(*written, revision);
-                result.as_ref().unwrap();
-                break;
+            // List on this thread while the autosave worker writes. The preceding sidecar or
+            // its replacement supplies the revision. A sidecar-less fallback reports zero.
+            let listed = listed_revision();
+            match completed.as_slice() {
+                [] => {
+                    assert!((revision - 1..=revision).contains(&listed), "listed revision {listed} while writing {revision}");
+                    assert!(std::time::Instant::now() < deadline, "autosave did not complete revision {revision}");
+                }
+                [(written, result)] => {
+                    assert_eq!(*written, revision);
+                    result.as_ref().unwrap();
+                    assert_eq!(listed, revision, "the completed replacement is visible");
+                    break;
+                }
+                _ => panic!("expected one completed write: {completed:?}"),
             }
-            assert!(std::time::Instant::now() < deadline, "autosave did not complete revision {revision}");
         }
-        assert_eq!(listed_revision(), revision, "the completed replacement is visible");
     }
     assert!(saver.flush().is_some_and(|r| r.is_ok()));
     std::fs::remove_dir_all(dir).unwrap();
