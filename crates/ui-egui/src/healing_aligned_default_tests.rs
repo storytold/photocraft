@@ -41,7 +41,8 @@ fn healing_and_clone_checkboxes_feed_only_their_own_stroke_setting() {
     session.execute("cloneSource.set", json!({"source": [2, 2]})).unwrap();
     let mut app = PhotocraftApp::new(session, Services::default());
     pick_tool(&mut app, Tool::Healing);
-    let mut h = Harness::builder().with_size(egui::vec2(800.0, 100.0)).build_app(
+    // Leave room for Clone Stamp's extra fields and the fixed controls at the end of the bar.
+    let mut h = Harness::builder().with_size(egui::vec2(1800.0, 300.0)).with_step_dt(1.0 / 60.0).build_app(
         |ui, app| {
             crate::paint_mouse::sync_tool_brush(app);
             crate::panels::options_bar(app, ui);
@@ -55,7 +56,13 @@ fn healing_and_clone_checkboxes_feed_only_their_own_stroke_setting() {
     {
         h.state_mut().ui.tool = tool;
         h.run_steps(3);
-        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Aligned").click();
+        let pos = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Aligned").rect().center();
+        h.hover_at(pos);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
         h.run_steps(3);
         assert_eq!(h.state().ui.tool_options.healing_aligned, healing);
         assert_eq!(h.state().ui.tool_options.clone_aligned, clone);
