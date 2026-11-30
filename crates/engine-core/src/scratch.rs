@@ -207,21 +207,24 @@ mod linux {
     /// How long the folder lookups may take: the wait the scratch disk gives a slow folder.
     pub(super) const LOOKUP_WAIT: Duration = Duration::from_secs(2);
 
-    /// [`disk_backed_temp`] on this system's mount table and folders.
+    /// [`disk_backed_temp`] on this system's mount table and folders. Without a working
+    /// directory to place a relative `temp` in, the system's temporary folder stays.
     pub(super) fn disk_backed_system_temp(temp: &Path) -> Option<PathBuf> {
         let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+        let cwd = std::env::current_dir().ok()?;
         let writable = |dir: &Path| tempfile::Builder::new().prefix(".photocraft-").tempfile_in(dir).is_ok();
-        let cache_scratch = || cache_home().map(|cache| real(&cache.join("photocraft").join("scratch")));
-        disk_backed_temp(&real(temp), || real(Path::new("/var/tmp")), &mountinfo, writable, cache_scratch)
+        let cache_scratch = || cache_home().map(|cache| real(&cwd, &cache.join("photocraft").join("scratch")));
+        disk_backed_temp(&real(&cwd, temp), || real(&cwd, Path::new("/var/tmp")), &mountinfo, writable, cache_scratch)
     }
 
-    /// `path` resolved one component at a time the way creating it will resolve it: each existing
-    /// folder made canonical, through any symlink, and each `..` stepping out of the folder
-    /// resolved so far, which is a real folder once created. So a folder not created yet is
-    /// placed on the mount that will hold it, even with a `..` after a folder that is missing.
-    fn real(path: &Path) -> PathBuf {
+    /// `path` resolved one component at a time the way creating it will resolve it: a relative
+    /// one (a relative `TMPDIR`) from the working directory `cwd`, each existing folder made
+    /// canonical, through any symlink, and each `..` stepping out of the folder resolved so far,
+    /// which is a real folder once created. So a folder not created yet is placed on the mount
+    /// that will hold it, even with a `..` after a folder that is missing.
+    fn real(cwd: &Path, path: &Path) -> PathBuf {
         let mut resolved = PathBuf::new();
-        for component in path.components() {
+        for component in cwd.join(path).components() {
             match component {
                 Component::CurDir => {}
                 Component::ParentDir => {
@@ -327,8 +330,8 @@ mod linux {
             let real_root = std::fs::canonicalize(root.path()).unwrap();
             std::fs::create_dir(real_root.join("target")).unwrap();
             std::os::unix::fs::symlink(real_root.join("target"), real_root.join("link")).unwrap();
-            assert_eq!(real(&real_root.join("link/photocraft/scratch")), real_root.join("target/photocraft/scratch"));
-            assert_eq!(real(&real_root.join("link")), real_root.join("target"), "an existing folder");
+            assert_eq!(real(Path::new("/"), &real_root.join("link/photocraft/scratch")), real_root.join("target/photocraft/scratch"));
+            assert_eq!(real(Path::new("/"), &real_root.join("link")), real_root.join("target"), "an existing folder");
         }
 
         /// A `..` after a folder not created yet steps back to where creating the path will go, so
@@ -339,24 +342,53 @@ mod linux {
             let real_root = std::fs::canonicalize(root.path()).unwrap();
             std::fs::create_dir_all(real_root.join("deep/target")).unwrap();
             std::os::unix::fs::symlink(real_root.join("deep/target"), real_root.join("link")).unwrap();
-            assert_eq!(real(&real_root.join("missing/./../link/scratch")), real_root.join("deep/target/scratch"), "through the symlink after `..`");
             assert_eq!(
-                real(&real_root.join("link/../missing/scratch")),
+                real(Path::new("/"), &real_root.join("missing/./../link/scratch")),
+                real_root.join("deep/target/scratch"),
+                "through the symlink after `..`"
+            );
+            assert_eq!(
+                real(Path::new("/"), &real_root.join("link/../missing/scratch")),
                 real_root.join("deep/missing/scratch"),
                 "`..` leaves a symlink's target, not the link's folder"
             );
-            assert_eq!(real(&real_root.join("missing/../target-scratch")), real_root.join("target-scratch"), "nothing left over of the missing folder");
+            assert_eq!(
+                real(Path::new("/"), &real_root.join("missing/../target-scratch")),
+                real_root.join("target-scratch"),
+                "nothing left over of the missing folder"
+            );
 
             // Stand-ins for the memory-backed temporary folders, so the mount holding `root` (often
             // `/tmp`) stays on disk and only the cache mount can make the cache memory-backed.
             let cache = real_root.join("deep/target");
             let mountinfo = table(&[("/memory/tmp", "tmpfs"), ("/memory/var-tmp", "tmpfs"), (cache.to_str().unwrap(), "tmpfs")]);
-            let cache_scratch = || Some(real(&real_root.join("missing/../link/photocraft/scratch")));
+            let cache_scratch = || Some(real(Path::new("/"), &real_root.join("missing/../link/photocraft/scratch")));
             assert_eq!(
                 disk_backed_temp(Path::new("/memory/tmp"), || PathBuf::from("/memory/var-tmp"), &mountinfo, |_| true, cache_scratch),
                 None,
                 "a cache spelt through a missing folder is still seen in memory"
             );
+        }
+
+        /// A relative `TMPDIR` names a folder from the working directory, so a leading `..` leaves
+        /// it: the mount check sees the sibling folder that spilling uses, not one under `cwd`.
+        #[test]
+        fn a_relative_temp_resolves_from_the_working_directory() {
+            let root = tempfile::tempdir().unwrap();
+            let real_root = std::fs::canonicalize(root.path()).unwrap();
+            let (work, scratch) = (real_root.join("work"), real_root.join("scratch"));
+            std::fs::create_dir(&work).unwrap();
+            std::fs::create_dir(&scratch).unwrap();
+            assert_eq!(real(&work, Path::new("../scratch")), scratch, "the sibling of the working directory");
+            assert_eq!(real(&work, Path::new("../missing/./scratch")), real_root.join("missing/scratch"), "a sibling not created yet");
+            assert_eq!(real(&work, Path::new("/var/tmp")), real(Path::new("/"), Path::new("/var/tmp")), "an absolute path ignores it");
+
+            let temp = real(&work, Path::new("../scratch"));
+            let var_tmp = || PathBuf::from("/var/tmp");
+            let sibling_in_memory = table(&[(scratch.to_str().unwrap(), "tmpfs")]);
+            assert_eq!(disk_backed_temp(&temp, var_tmp, &sibling_in_memory, |_| true, || None), Some(var_tmp()), "the sibling's own mount counts");
+            let work_in_memory = table(&[(work.to_str().unwrap(), "tmpfs")]);
+            assert_eq!(disk_backed_temp(&temp, var_tmp, &work_in_memory, |_| true, || None), None, "the working directory's mount doesn't");
         }
 
         #[test]
