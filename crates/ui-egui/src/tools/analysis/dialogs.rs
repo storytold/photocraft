@@ -67,7 +67,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind) -> Result<DialogId, Stri
         Kind::Scale => {
             let doc = app.session.active().ok_or_else(no_document)?.doc.clone();
             let sc = &doc.measurement.scale;
-            fields.set("preset", if sc.is_default() { "default" } else { "custom" });
+            fields.set("preset", "custom");
             fields.set("pixelLength", sc.pixel_length);
             fields.set("logicalLength", sc.logical_length);
             fields.set("units", sc.units.clone());
@@ -103,11 +103,7 @@ pub(crate) fn command(kind: Kind, f: &DialogFields) -> Option<(&'static str, Val
     let id = kind.command();
     Some(match kind {
         Kind::Scale => {
-            if f.text("preset") == Some("default") {
-                (id, json!({"preset": "default"}))
-            } else {
-                (id, json!({"preset": "custom", "pixelLength": f.number("pixelLength"), "logicalLength": f.number("logicalLength"), "units": f.text("units")}))
-            }
+            (id, json!({"preset": "custom", "pixelLength": f.number("pixelLength"), "logicalLength": f.number("logicalLength"), "units": f.text("units")}))
         }
         Kind::DataPoints => {
             let chosen = |source: &str| -> Vec<&'static str> {
@@ -158,17 +154,12 @@ fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
     let key = kind.command();
     let dialog = match kind {
         Kind::Scale => {
-            let custom = |p: Param| p.not_remembered().enabled_when("preset", "custom");
             let rows = vec![
-                Param::new(
-                    "preset",
-                    tl!("Presets:"),
-                    ParamKind::choice(options(&[("custom", tl!("Custom")), ("default", tl!("Default"))]), Some("custom".into())),
-                )
-                .not_remembered(),
-                custom(Param::new("pixelLength", tl!("Pixel Length:"), ParamKind::number(Some(0.001), Some(1e7), 1.0, 1.0, 4))),
-                custom(Param::new("logicalLength", tl!("Logical Length:"), ParamKind::number(Some(0.0001), Some(1e7), 1.0, 1.0, 4))),
-                custom(Param::new("units", tl!("Logical Units:"), ParamKind::text("pixels"))),
+                Param::new("preset", tl!("Presets:"), ParamKind::choice(options(&[("custom", tl!("Custom"))]), Some("custom".into()))).not_remembered(),
+                // The dialog opens on its first text-entry field and selects its value.
+                Param::new("pixelLength", tl!("Pixel Length:"), ParamKind::number(Some(0.001), Some(1e7), 1.0, 1.0, 4)).not_remembered(),
+                Param::new("logicalLength", tl!("Logical Length:"), ParamKind::number(Some(0.0001), Some(1e7), 1.0, 1.0, 4)).not_remembered(),
+                Param::new("units", tl!("Logical Units:"), ParamKind::text("pixels")).not_remembered(),
             ];
             ParamDialog::command(key, tl!("Measurement Scale"), rows).below(|ui, f| {
                 // One line: units too long for it are cut with "…", so the dialog keeps its width (#17414). The decimal
@@ -239,3 +230,7 @@ mod data_points_labels_tests;
 #[cfg(test)]
 #[path = "scale_readout_tests.rs"]
 mod scale_readout_tests;
+
+#[cfg(test)]
+#[path = "scale_dialog_open_tests.rs"]
+mod scale_dialog_open_tests;

@@ -76,7 +76,9 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some(v) => LayerId(v.as_u64().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "`layer` must be a layer id".into() })?),
     };
-    let bg = s.tools.background;
+    // The background colour in the document's mode, as Edit › Fill uses it: a Grayscale
+    // document converts it to its grey rather than taking the composite's luma (#17308).
+    let bg = crate::color_cmds::swatch_in_doc(s, s.tools.background);
     // The reference names the state "Convert to Background" however the command runs (#17305).
     s.edit("Convert to Background", |doc, active| {
         if background_id(doc).is_some() {
