@@ -1,7 +1,8 @@
 //! #12638: when the Art History Brush can't paint, a stroke opens the reference application's
 //! alert with OK and paints nothing: at the press for a hidden target layer, Lock All, Lock Image
 //! Pixels or a group's pixels; at the release for the source refusals (another canvas size, no
-//! source, a target layer the source state lacks). The History Brush keeps today's status bar.
+//! source, a target layer the source state lacks). The History Brush keeps the status bar for
+//! these (its colour-mode and bit-depth refusals are alerts, #18026).
 
 use serde_json::json;
 
@@ -76,7 +77,7 @@ fn a_stroke_from_a_valid_source_paints() {
     assert_eq!(steps(&app), before + 1);
 }
 
-/// The History Brush keeps its status-bar texts.
+/// The History Brush keeps its status-bar text for another canvas size.
 #[test]
 fn the_history_brush_keeps_the_status_bar() {
     let mut app = app(Tool::HistoryBrush);

@@ -236,3 +236,7 @@ mod clone_stamp_refusal_alert_tests;
 #[cfg(test)]
 #[path = "../paint_bucket_refusal_alerts_tests.rs"]
 mod paint_bucket_refusal_alerts_tests;
+
+#[cfg(test)]
+#[path = "history_brush_format_alert_tests.rs"]
+mod history_brush_format_alert_tests;
