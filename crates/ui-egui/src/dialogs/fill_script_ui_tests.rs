@@ -1,6 +1,7 @@
 //! #17428: Fill › Pattern has a Script check box and list (greyed until ticked); OK with Script on opens the script's own
 //! dialog and only that dialog's OK fills. Preset › Default sets the factory values, a changed value turns Preset to
-//! Custom, Reset puts back the opening values, and the values are remembered per script.
+//! Custom, Reset puts back the opening values, and the values are remembered per script. Cross Weave
+//! (#17429) opens its own four values.
 
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use egui::accesskit::Role;
@@ -254,4 +255,53 @@ fn place_along_path_follows_the_selected_path_and_greys_what_a_check_box_overrid
     assert_eq!(past(&app), before + 1, "one history state");
     assert!(alpha(&app, 15, 45) > 0.99, "a tile on the path");
     assert_eq!(alpha(&app, 15, 5), 0.0, "nothing away from it");
+}
+
+#[test]
+fn cross_weave_opens_its_dialog_with_its_four_values() {
+    let mut app = app();
+    let before = past(&app);
+    fill_with_script(&mut app, "crossWeave");
+    assert_eq!(top_key(&app).as_deref(), Some("edit.fill.script.crossWeave"));
+    for (key, default) in [("patternScale", 1.0), ("spacing", 0.0), ("colorRandomness", 0.05), ("brightnessRandomness", 0.1)] {
+        assert_eq!(field(&app, key), Some(default), "{key}");
+    }
+    let h = harness(app);
+    assert!(h.query_all_by_role(Role::Dialog).any(|n| n.accesskit_node().label().as_deref() == Some("Cross Weave")), "titled with the script's name");
+    // Each value's field and its range, top to bottom; Brick Fill's row offset and angle are not there.
+    let fields: Vec<(String, Option<f64>, Option<f64>)> = h
+        .query_all_by_role(Role::SpinButton)
+        .filter_map(|n| {
+            let node = n.accesskit_node();
+            Some((node.label()?.to_string(), node.min_numeric_value(), node.max_numeric_value()))
+        })
+        .collect();
+    let labels: Vec<&str> = fields.iter().map(|(l, _, _)| l.as_str()).collect();
+    let order = ["Pattern Scale", "Spacing", "Color randomness", "Brightness randomness"];
+    let at: Vec<Option<usize>> = order.iter().map(|o| labels.iter().position(|l| l.starts_with(o))).collect();
+    assert!(at.iter().all(Option::is_some) && at.windows(2).all(|w| w[0] < w[1]), "{labels:?}");
+    assert!(!labels.iter().any(|l| l.starts_with("Offset between rows") || l.starts_with("Pattern rotate angle")), "{labels:?}");
+    let range = |name: &str| fields.iter().find(|(l, _, _)| l.starts_with(name)).map(|(_, lo, hi)| (*lo, *hi));
+    assert_eq!(range("Pattern Scale"), Some((Some(0.1), Some(1.25))));
+    assert_eq!(range("Color randomness"), Some((Some(0.0), Some(1.0))));
+    assert_eq!(range("Brightness randomness"), Some((Some(0.0), Some(1.0))));
+    let spacing = range("Spacing").unwrap();
+    assert!(spacing.0.is_some_and(|lo| lo < 0.0) && spacing.1.is_some_and(|hi| hi > 0.0), "tiles may overlap or stand apart: {spacing:?}");
+    // OK fills once, as "Fill".
+    let mut app = h.into_state();
+    let top = newest(&app);
+    confirm(&mut app, top);
+    assert_eq!(past(&app), before + 1);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Fill"));
+}
+
+#[test]
+fn cancel_in_cross_weave_fills_nothing() {
+    let mut app = app();
+    let before = past(&app);
+    fill_with_script(&mut app, "crossWeave");
+    let top = newest(&app);
+    cancel(&mut app, top);
+    assert_eq!(open_count(&app), 0);
+    assert_eq!(past(&app), before);
 }

@@ -11,7 +11,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{MemoryStage, SaveKey};
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::value_drag::SliderScale;
-use photocraft_compose::scripted_pattern::{BrickFill, Control, Jitter, PlaceAlongPath, SCRIPTS, controls, greyed_by};
+use photocraft_compose::scripted_pattern::{Control, SCRIPTS, controls, greyed_by, render, render_along_path};
 use photocraft_vector::flatten::Polyline;
 use serde_json::{Map, Value, json};
 
@@ -284,8 +284,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The preview of the values `f`: the script laid out over a sample area with pattern `p`, on white. The texture is
-/// kept per dialog and drawn again only when the values or the pattern change.
+/// The preview of the values `f`: `script` laid out over a sample area with pattern `p`, on white. The texture is kept
+/// per dialog and drawn again only when the values or the pattern change.
 fn preview(
     ctx: &egui::Context,
     id: DialogId,
@@ -304,27 +304,13 @@ fn preview(
     }
     let tile = photocraft_compose::pattern::Tile::new(p)?;
     let get = |k: &str| controls.iter().zip(&values).find(|(c, _)| c.key == k).map_or(0.0, |(_, v)| *v);
-    let jitter = Jitter { color: get("colorRandomness") as f32, brightness: get("brightnessRandomness") as f32, seed: 1 };
     let area = photocraft_geom::Rect::new(0, 0, PREVIEW as i32, PREVIEW as i32);
+    // Place Along Path follows a sample curve of its own, not the document's path, as the reference application
+    // previews it.
     let px = if script == "placeAlongPath" {
-        // A sample curve of its own, not the document's path, as the reference application previews it.
-        let on = |k: &str| get(k) >= 0.5;
-        let layout = PlaceAlongPath {
-            scale: get("patternScale"),
-            spacing: get("spacing"),
-            fit: on("adjustSpacingToFit"),
-            angle: get("angleFromPath"),
-            distance: get("distanceFromPath"),
-            alternate: on("alternatePatterns"),
-            progression: get("scaleProgression"),
-            upright: on("skipSymbolRotation"),
-            jitter,
-        };
-        layout.render(&tile, p.width, p.height, &[sample_curve()], area)
+        render_along_path(get, 1, &tile, p.width, p.height, &[sample_curve()], area)
     } else {
-        let brick =
-            BrickFill { scale: get("patternScale"), spacing: get("spacing"), offset: get("offsetBetweenRows"), angle: get("patternRotateAngle"), jitter };
-        brick.render(&tile, p.width, p.height, area)
+        render(script, get, 1, &tile, p.width, p.height, area)?
     };
     let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let rgba: Vec<u8> = px.iter().flat_map(|q| [0, 1, 2].map(|c| level(q[c] * q[3] + (1.0 - q[3]))).into_iter().chain([255])).collect();
