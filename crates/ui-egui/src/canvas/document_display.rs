@@ -520,8 +520,17 @@ fn layer_edge_shapes(view: &CanvasView, ppp: f32, edges: &craft::behavior::kurbo
         .filter_map(|(points, _)| {
             let mut outer: [Pos2; 4] = points.try_into().ok()?;
             if view.rotation == 0.0 {
-                for corner in &mut outer {
-                    *corner = egui::pos2((corner.x * ppp).round() * pixel, (corner.y * ppp).round() * pixel);
+                let snapped = outer.map(|corner| egui::pos2((corner.x * ppp).round() * pixel, (corner.y * ppp).round() * pixel));
+                // At low zoom a nonempty layer can span less than one device pixel.
+                let snap_x = snapped[0].x != snapped[1].x;
+                let snap_y = snapped[0].y != snapped[3].y;
+                for (corner, snapped) in outer.iter_mut().zip(snapped) {
+                    if snap_x {
+                        corner.x = snapped.x;
+                    }
+                    if snap_y {
+                        corner.y = snapped.y;
+                    }
                 }
             }
             let [a, b, c, d] = outer;
