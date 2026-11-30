@@ -11,7 +11,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{MemoryStage, SaveKey};
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::value_drag::SliderScale;
-use photocraft_compose::scripted_pattern::{Control, SCRIPTS, controls, render, sample_curve, uses_path};
+use photocraft_compose::scripted_pattern::{Area, Control, SCRIPTS, controls, render, sample_curve, uses_path};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -55,6 +55,9 @@ fn label(key: &str) -> Label {
         "maximumScaleFactor" => tl!("Maximum scale factor"),
         "maxDistanceFromPath" => tl!("Max distance from path"),
         "rotatePattern" => tl!("Rotate pattern"),
+        "ringSpacing" => tl!("Ring spacing"),
+        "patternSpacing" => tl!("Pattern spacing"),
+        "keepUpright" => tl!("Keep pattern upright"),
         _ => tl!("Value"),
     })
 }
@@ -62,7 +65,7 @@ fn label(key: &str) -> Label {
 /// The unit shown after a value's field, if any.
 fn unit(key: &str) -> Option<Label> {
     match key {
-        "spacing" | "density" | "maxDistanceFromPath" => Some(Label::from(tl!("px"))),
+        "spacing" | "density" | "maxDistanceFromPath" | "ringSpacing" | "patternSpacing" => Some(Label::from(tl!("px"))),
         "offsetBetweenRows" => Some(Label::from(tl!("%"))),
         "patternRotateAngle" => Some(Label::from(tl!("°"))),
         _ => None,
@@ -283,9 +286,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The preview of the values `f`: `script` laid out over a sample area with pattern `p`, on white; a script that keeps
-/// to a path shows a built-in sample curve when the document has a selected path (`on_path`), not the path itself. The
-/// texture is kept per dialog and drawn again only when the values or the pattern change.
+/// The preview of the values `f`: `script` laid out over a sample area with pattern `p` (a spiral around its centre), on
+/// white; a script that keeps to a path shows a built-in sample curve when the document has a selected path
+/// (`on_path`), not the path itself. The texture is kept per dialog and drawn again only when the values or the pattern
+/// change.
 fn preview(
     ctx: &egui::Context,
     id: DialogId,
@@ -306,7 +310,7 @@ fn preview(
     let get = |k: &str| controls.iter().zip(&values).find(|(c, _)| c.key == k).map_or(0.0, |(_, v)| *v);
     let curve = (on_path && uses_path(script)).then(|| sample_curve(PREVIEW));
     let area = photocraft_geom::Rect::new(0, 0, PREVIEW as i32, PREVIEW as i32);
-    let px = render(script, &get, 1, &tile, (p.width, p.height), area, curve.as_deref())?;
+    let px = render(script, &get, 1, &tile, (p.width, p.height), Area { rect: area, canvas: area, path: curve.as_deref() })?;
     let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let rgba: Vec<u8> = px.iter().flat_map(|q| [0, 1, 2].map(|c| level(q[c] * q[3] + (1.0 - q[3]))).into_iter().chain([255])).collect();
     let image = egui::ColorImage::from_rgba_unmultiplied([PREVIEW as usize, PREVIEW as usize], &rgba);

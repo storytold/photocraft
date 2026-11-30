@@ -1,10 +1,11 @@
 //! Scripted patterns: Edit › Fill › Pattern with Script on lays the chosen pattern out as separate tiles instead of a
-//! plain repeat. Brick Fill, Cross Weave and Random Fill paint today; the others extend [`SCRIPTS`], [`controls`] and
-//! [`render`] with
-//! their own layout.
+//! plain repeat. Brick Fill, Cross Weave, Random Fill and Spiral paint today; the others extend [`SCRIPTS`], [`controls`]
+//! and [`render`] with their own layout.
 //!
 //! Every script shares the per-tile Color and Brightness randomness ([`Jitter`]): at 0 a tile keeps the pattern's
 //! exact colours, above 0 each placed tile drifts by its own random amount. Areas no tile covers stay transparent.
+
+use std::f64::consts::{PI, TAU};
 
 use photocraft_doc::Path;
 use photocraft_geom::Rect;
@@ -24,7 +25,7 @@ pub const SCRIPTS: [(&str, &str); 6] = [
 ];
 
 /// The scripts that paint today; the rest are listed but answer "not supported yet".
-pub const SUPPORTED: [&str; 3] = ["brickFill", "crossWeave", "randomFill"];
+pub const SUPPORTED: [&str; 4] = ["brickFill", "crossWeave", "randomFill", "spiral"];
 
 /// Whether `script` keeps its tiles near the selected path when there is one.
 pub fn uses_path(script: &str) -> bool {
@@ -71,6 +72,12 @@ pub fn spacing_range(width: u32, height: u32) -> (f64, f64) {
     (min, 3.0 * f64::from(width))
 }
 
+/// The Ring spacing and Pattern spacing range of Spiral for a `width` x `height` tile, in pixels: the same overlap as
+/// [`spacing_range`], and up to two and a half tile widths apart (the measured -28 to 100 for a 40 x 30 tile).
+pub fn spiral_spacing_range(width: u32, height: u32) -> (f64, f64) {
+    (spacing_range(width, height).0, 2.5 * f64::from(width))
+}
+
 /// The values of `script` in its dialog's order, for a `width` x `height` pattern; `None` for an unknown script or one
 /// that does not paint yet.
 pub fn controls(script: &str, width: u32, height: u32) -> Option<Vec<Control>> {
@@ -104,6 +111,17 @@ pub fn controls(script: &str, width: u32, height: u32) -> Option<Vec<Control>> {
             Control::new("colorRandomness", 0.05, 0.0, 1.0, 2),
             Control::new("brightnessRandomness", 0.1, 0.0, 1.0, 2),
         ]),
+        "spiral" => {
+            let (lo, hi) = spiral_spacing_range(width, height);
+            Some(vec![
+                Control::new("patternScale", 1.0, 0.1, 1.25, 2),
+                Control::new("ringSpacing", 0.0, lo, hi, 0),
+                Control::new("patternSpacing", 0.0, lo, hi, 0),
+                Control::check("keepUpright", false),
+                Control::new("colorRandomness", 0.05, 0.0, 1.0, 2),
+                Control::new("brightnessRandomness", 0.1, 0.0, 1.0, 2),
+            ])
+        }
         _ => None,
     }
 }
@@ -378,18 +396,20 @@ impl CrossWeave {
     }
 }
 
-/// The tiles of `script` laid out over `rect` for the `size` (width, height) pattern `tile`: the script's values come
-/// from `value` (by [`Control`] key), the per-tile randomness from `seed`, and a script that [`uses_path`] keeps to
-/// `path` when there is one. `None` for a script that does not paint yet.
-pub fn render(
-    script: &str,
-    value: &dyn Fn(&str) -> f64,
-    seed: u64,
-    tile: &Tile,
-    size: (u32, u32),
-    rect: Rect,
-    path: Option<&[Polyline]>,
-) -> Option<Vec<[f32; 4]>> {
+/// Where a scripted pattern goes: the `rect` it paints, the document `canvas` (its bounds) and, for a script that
+/// [`uses_path`], the selected `path` when there is one.
+#[derive(Clone, Copy, Debug)]
+pub struct Area<'a> {
+    pub rect: Rect,
+    pub canvas: Rect,
+    pub path: Option<&'a [Polyline]>,
+}
+
+/// The tiles of `script` laid out over `area` for the `size` (width, height) pattern `tile`: the script's values come
+/// from `value` (by [`Control`] key) and the per-tile randomness from `seed`. `None` for a script that does not paint
+/// yet.
+pub fn render(script: &str, value: &dyn Fn(&str) -> f64, seed: u64, tile: &Tile, size: (u32, u32), area: Area) -> Option<Vec<[f32; 4]>> {
+    let Area { rect, canvas, path } = area;
     let jitter = Jitter { color: value("colorRandomness") as f32, brightness: value("brightnessRandomness") as f32, seed };
     let (width, height) = size;
     match script {
@@ -414,6 +434,17 @@ pub fn render(
                 jitter,
             };
             Some(random.render(tile, size, rect, path))
+        }
+        "spiral" => {
+            let spiral = Spiral {
+                scale: value("patternScale"),
+                ring_spacing: value("ringSpacing"),
+                pattern_spacing: value("patternSpacing"),
+                upright: value("keepUpright") >= 0.5,
+                centre: ((f64::from(canvas.x0) + f64::from(canvas.x1)) / 2.0, (f64::from(canvas.y0) + f64::from(canvas.y1)) / 2.0),
+                jitter,
+            };
+            Some(spiral.render(tile, width, height, rect))
         }
         _ => None,
     }
@@ -612,5 +643,166 @@ impl RandomFill {
                 }
             }
         }
+    }
+}
+
+/// Spiral: tiles one after another along a spiral that starts at `centre` and winds outwards counter-clockwise, its rings
+/// one tile height plus the Ring spacing apart and its tiles one tile width plus the Pattern spacing apart along the
+/// curve. Each tile turns with the curve (its top towards the centre) unless kept upright. Later, outer tiles lie over
+/// earlier ones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spiral {
+    /// Tile size as a fraction (0.1..1.25).
+    pub scale: f64,
+    /// Pixels between neighbouring rings; negative overlaps them.
+    pub ring_spacing: f64,
+    /// Pixels between neighbouring tiles along the curve; negative overlaps them.
+    pub pattern_spacing: f64,
+    /// Keep every tile upright instead of turning it with the curve.
+    pub upright: bool,
+    /// Where the spiral starts, in document pixels.
+    pub centre: (f64, f64),
+    pub jitter: Jitter,
+}
+
+/// Most tile positions worked out once per fill; a layout with more works each one out where a pixel needs it.
+const MAX_TABLE: usize = 1 << 20;
+
+/// Most tiles tried for one pixel: bounds the work of layouts packed far tighter than a tile.
+const MAX_CANDIDATES: usize = 4096;
+
+/// The spiral r = `b` θ, θ from 0 at the centre.
+#[derive(Clone, Copy)]
+struct Curve {
+    b: f64,
+}
+
+impl Curve {
+    /// The length of the curve from the centre to angle `t`.
+    fn arc(self, t: f64) -> f64 {
+        0.5 * self.b * (t * (1.0 + t * t).sqrt() + t.asinh())
+    }
+
+    /// The angle at curve length `s`. Starts above the answer (the length grows at least as fast as `b` t and as `b` t²/2),
+    /// from where Newton's steps on the convex length fall towards it without passing it.
+    fn angle_at(self, s: f64) -> f64 {
+        if s.is_nan() || s <= 0.0 {
+            return 0.0;
+        }
+        let mut t = (s / self.b).min((2.0 * s / self.b).sqrt());
+        for _ in 0..64 {
+            let next = (t - (self.arc(t) - s) / (self.b * (1.0 + t * t).sqrt())).max(0.0);
+            let done = (t - next).abs() <= 1e-12 * (1.0 + t);
+            t = next;
+            if done {
+                break;
+            }
+        }
+        t
+    }
+}
+
+impl Spiral {
+    /// The tiles of a `width` x `height` pattern laid along the spiral over `rect` (row-major straight RGBA, transparent
+    /// where no tile lies).
+    pub fn render(&self, tile: &Tile, width: u32, height: u32, rect: Rect) -> Vec<[f32; 4]> {
+        let len = rect.width() as usize * rect.height() as usize;
+        let mut out = vec![[0.0f32; 4]; len];
+        // At the f32 precision the placement maps with, so the tile bounds here are the ones it samples.
+        let scale = if self.scale.is_finite() && self.scale > 0.0 { f64::from(self.scale as f32) } else { 1.0 };
+        let (tw, th) = (f64::from(width) * scale, f64::from(height) * scale);
+        let (cx, cy) = self.centre;
+        if len == 0 || tw <= 0.0 || th <= 0.0 || !cx.is_finite() || !cy.is_finite() {
+            return out;
+        }
+        let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+        // At least a pixel between rings and between tiles, so every layout ends.
+        let ring = (th + finite(self.ring_spacing)).max(1.0);
+        let pitch = (tw + finite(self.pattern_spacing)).max(1.0);
+        let curve = Curve { b: ring / TAU };
+        // A tile can cover a pixel only when its centre lies within half its diagonal.
+        let reach = tw.hypot(th) / 2.0;
+        let far = [(rect.x0, rect.y0), (rect.x1, rect.y0), (rect.x0, rect.y1), (rect.x1, rect.y1)]
+            .iter()
+            .map(|&(x, y)| (f64::from(x) - cx).hypot(f64::from(y) - cy))
+            .fold(0.0, f64::max);
+        let last = (curve.arc((far + reach) / curve.b) / pitch).ceil();
+        // Each tile's angle on the curve, worked out once when the layout is small enough.
+        let table: Vec<f64> = if last < MAX_TABLE as f64 { (0..=last as usize).map(|n| curve.angle_at(n as f64 * pitch)).collect() } else { Vec::new() };
+        let angle_of = |n: i64| table.get(n as usize).copied().unwrap_or_else(|| curve.angle_at(n as f64 * pitch));
+        let placement = |n: i64| {
+            let t = angle_of(n);
+            let r = curve.b * t;
+            let (sin, cos) = t.sin_cos();
+            // The centre on the curve (y down) and the direction the curve runs there, counter-clockwise.
+            let (x, y) = (cx + r * cos, cy - r * sin);
+            let angle = if self.upright { 0.0 } else { (curve.b * sin + r * cos).atan2(curve.b * cos - r * sin).to_degrees() };
+            let (c, s) = (angle.to_radians().cos(), angle.to_radians().sin());
+            // The corner the tile's (0, 0) lands on once it is turned about its centre (y down, counter-clockwise).
+            let (hx, hy) = (-tw / 2.0, -th / 2.0);
+            Placement::anchored((x + hx * c + hy * s, y - hx * s + hy * c), true, (0.0, 0.0), scale as f32, angle as f32)
+        };
+        let mut spans: Vec<(i64, i64)> = Vec::new();
+        let mut i = 0;
+        for y in rect.y0..rect.y1 {
+            let py = f64::from(y) + 0.5;
+            for x in rect.x0..rect.x1 {
+                let px = f64::from(x) + 0.5;
+                let (dx, dy) = (px - cx, cy - py);
+                let r = dx.hypot(dy);
+                let phi = dy.atan2(dx).rem_euclid(TAU);
+                // The curve within reach lies between these angles, and on each turn only within `half` of the pixel's
+                // own direction: a point at angle δ from it is at least 2 √(r ρ) sin(δ/2) away.
+                let (lo, hi) = (((r - reach) / curve.b).max(0.0), (r + reach) / curve.b);
+                let q = reach / (2.0 * (r * (r - reach).max(0.0)).sqrt());
+                let half = if q.is_finite() && q < 1.0 { 2.0 * q.asin() } else { PI };
+                // The tiles near the pixel on each turn, the outermost (topmost) turn first, until enough to try.
+                spans.clear();
+                let first = ((lo - half - phi) / TAU).ceil() as i64;
+                let turns = ((hi + half - phi) / TAU).floor() as i64;
+                let mut count = 0;
+                for k in (first..=turns).rev() {
+                    let t = phi + TAU * k as f64;
+                    let (a, b) = ((t - half).max(lo), (t + half).min(hi));
+                    if a > b {
+                        continue;
+                    }
+                    let (n0, n1) = ((curve.arc(a) / pitch).floor().max(0.0) as i64, (curve.arc(b) / pitch).ceil() as i64);
+                    match spans.last_mut() {
+                        Some(last) if n1 + 1 >= last.0 => last.0 = last.0.min(n0),
+                        _ => spans.push((n0, n1)),
+                    }
+                    count += n1 - n0 + 1;
+                    if count > MAX_CANDIDATES as i64 {
+                        break;
+                    }
+                }
+                let mut acc = [0.0f32; 4];
+                let (mut layers, mut visits, mut tried) = (0, 0, 0);
+                'tiles: for &(n0, n1) in &spans {
+                    for n in (n0..=n1).rev() {
+                        tried += 1;
+                        if layers >= MAX_LAYERS || visits >= MAX_VISITS || tried > MAX_CANDIDATES || acc[3] >= 1.0 {
+                            break 'tiles;
+                        }
+                        let place = placement(n);
+                        let (u, v) = place.map(px, py);
+                        if !(0.0..f64::from(width)).contains(&u) || !(0.0..f64::from(height)).contains(&v) {
+                            continue;
+                        }
+                        visits += 1;
+                        let q = tile.sample_area(&place, px, py);
+                        if q[3] <= 0.0 {
+                            continue;
+                        }
+                        layers += 1;
+                        blend_behind(&mut acc, q, self.jitter.offsets(n, 0));
+                    }
+                }
+                out[i] = finish(acc);
+                i += 1;
+            }
+        }
+        out
     }
 }

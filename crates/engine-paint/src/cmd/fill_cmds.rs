@@ -206,8 +206,9 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             // With a script the pattern is laid out tile by tile instead of repeated.
             if let Some(script) = script(p)? {
                 out["script"] = json!(script);
-                let lines = if photocraft_compose::scripted_pattern::uses_path(script) { script_path(s, p)? } else { None };
-                Source::Pixels(area, scripted(p, script, &tile, &pat, area, lines.as_deref())?)
+                let path = if photocraft_compose::scripted_pattern::uses_path(script) { script_path(s, p)? } else { None };
+                let place = photocraft_compose::scripted_pattern::Area { rect: area, canvas: doc_bounds, path: path.as_deref() };
+                Source::Pixels(area, scripted(p, script, &tile, &pat, place)?)
             } else {
                 // Photoshop's Fill uses the canvas origin.
                 let place = photocraft_compose::pattern::Placement::new(Rect::EMPTY, false, (0.0, 0.0), scale, angle);
@@ -406,15 +407,13 @@ fn script(p: &Value) -> Result<Option<&'static str>> {
 }
 
 /// The scripted pattern `script` laid out over `area`, with its values from `p` (each clamped to its range, the factory
-/// value when missing), an optional whole-number `seed` for the randomness and, for a script that keeps to a path, the
-/// selected path's `lines`.
+/// value when missing; a check box takes true or false) and an optional whole-number `seed` for the per-tile randomness.
 fn scripted(
     p: &Value,
     script: &str,
     tile: &photocraft_compose::pattern::Tile,
     pat: &photocraft_doc::pattern::Pattern,
-    area: Rect,
-    lines: Option<&[photocraft_compose::scripted_pattern::Polyline]>,
+    area: photocraft_compose::scripted_pattern::Area,
 ) -> Result<Vec<[f32; 4]>> {
     use photocraft_compose::scripted_pattern::{SUPPORTED, controls, render};
     let unsupported = || bad(format!("the `{script}` script is not supported yet; only {} paint today", SUPPORTED.join(", ")));
@@ -434,7 +433,7 @@ fn scripted(
         Some(v) => v.as_u64().ok_or_else(|| bad(format!("`seed` must be a whole number, not {v}")))?,
     };
     let get = |k: &str| values.get(k).copied().unwrap_or_default();
-    render(script, &get, seed, tile, (pat.width, pat.height), area, lines).ok_or_else(unsupported)
+    render(script, &get, seed, tile, (pat.width, pat.height), area).ok_or_else(unsupported)
 }
 
 /// The `path` param of a script that keeps to the selected path: the Paths panel's selection by name (`work`, `layer`
