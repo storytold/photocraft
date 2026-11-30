@@ -132,6 +132,13 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     let Some(st) = app.session.active() else { return false };
     let active = st.active_layer.and_then(|a| st.doc.layer(a));
+    // Both convert commands remake the layer's text shape, which an open editing session holds the
+    // caret and the selected range in: Photoshop greys them while the Type tool is editing and
+    // enables them again by layer kind once the edit is committed or cancelled (#18339). The other
+    // Type menu entries stay enabled while editing, as they do there.
+    if matches!(id, "type.convertToParagraphText" | "type.convertToPointText") && app.ui.text_edit.is_some() {
+        return true;
+    }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
     // object with a stored warp, as the reference greys them there (#12494, #12942).
     if matches!(
