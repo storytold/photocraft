@@ -197,5 +197,6 @@ impl PhotocraftApp {
         }
         let mask = self.layer_mask_targeted() || self.filter_mask_targeted();
         self.session.tools.target_mask(mask);
+        self.session.sync_tools_quick_mask();
     }
 }
