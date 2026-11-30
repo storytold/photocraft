@@ -385,3 +385,26 @@ fn an_existing_empty_layer_keeps_its_font_when_committed() {
         assert_eq!(families(&saved(&h, id)), [FONTS[1]]);
     }
 }
+
+/// A font chosen at the caret survives a Digits change there before typing (#10996): the typed digit takes the
+/// chosen font and the picked digit style.
+#[test]
+fn a_digits_change_at_the_caret_keeps_the_chosen_typing_font() {
+    let (mut h, id) = fixture(0, "abcdef");
+    select(&mut h, [3, 3]);
+    h.run();
+    choose(&mut h, FONTS[1], "enter");
+    assert!(super::insertion_style::pending(h.state()).is_some(), "a pending font at the caret");
+    super::apply(h.state_mut(), json!({"digits": "devanagari"}), None);
+    assert!(super::insertion_style::pending(h.state()).is_some(), "the Digits change keeps the pending font");
+    super::host::type_text(h.state_mut(), "5");
+    h.run();
+    assert_eq!(families(&saved(&h, id))[3], FONTS[1], "the typed digit takes the chosen font");
+    let t = layer(&h.state().session.active().unwrap().doc, id);
+    let mut offset = 0;
+    let digits = t.char_runs().into_iter().find_map(|r| {
+        offset += r.len;
+        (offset > 3).then_some(r.style.digits)
+    });
+    assert_eq!(digits, Some(photocraft_doc::text::Digits::Devanagari), "the typed digit takes the picked digit style");
+}
