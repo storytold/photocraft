@@ -48,6 +48,11 @@ pub(crate) fn clone_params(app: &PhotocraftApp) -> Option<Value> {
     // View › Pattern Preview: both tools carry a stroke on across the canvas edges (#8883).
     let sample = if clone_stamp_indexed(app) { "current" } else { o.clone_sample.as_str() };
     let mut p = json!({"aligned": o.clone_aligned, "sampleLayer": sample, "mode": mode.label(), "wrap": app.ui.view.pattern_preview});
+    // The Healing Brush's Replace row (#12101): the stroke copies the source; the word rides the
+    // params in place of the brush's blend mode. The Clone Stamp never sends it.
+    if app.ui.tool == Tool::Healing && o.healing_replace {
+        p["mode"] = json!("replace");
+    }
     if app.ui.tool == Tool::CloneStamp {
         p["opacity"] = json!(app.session.tools.brush.opacity * 100.0);
         p["flow"] = json!(app.session.tools.brush.flow * 100.0);
@@ -436,6 +441,30 @@ pub fn remove_pending_cancel(app: &mut PhotocraftApp) -> bool {
     true
 }
 
+/// Undo while strokes wait takes back the last one, as the Pen takes back its last point (#12544): the document and
+/// its history stay as they are, and the tint is redrawn from the strokes left. The last one taken back leaves nothing
+/// waiting. False when none wait, so Undo goes on to the document.
+pub fn remove_pending_undo_last(app: &mut PhotocraftApp) -> bool {
+    if !remove_pending_live(app) {
+        return false;
+    }
+    if app.remove_pending.len() == 1 {
+        return remove_pending_cancel(app);
+    }
+    app.remove_pending.pop();
+    if let Some(st) = app.session.active() {
+        let mut trail = crate::stroke_trail::Trail::new(&mut app.texture_serials, [st.doc.size.width, st.doc.size.height]);
+        for entry in &app.remove_pending {
+            let points: Vec<[f64; 3]> = serde_json::from_value(entry["points"].clone()).unwrap_or_default();
+            trail.feed_stroke_reach(&points, || photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, entry));
+        }
+        app.remove_trail = Some(trail);
+    }
+    app.ui.status = crate::i18n::fmt(tl!("Strokes to remove: {n} (Enter applies, Esc cancels)"), &[("n", &app.remove_pending.len().to_string())]);
+    app.ui.status_error = false;
+    true
+}
+
 /// Whether Remove strokes are still waiting: they are dropped when the tool or the document
 /// changed under them (checked every frame).
 pub fn remove_pending_live(app: &mut PhotocraftApp) -> bool {
@@ -804,5 +833,13 @@ mod clone_stamp_no_source_alert_tests;
 mod remove_options_bar_labels_tests;
 
 #[cfg(test)]
+#[path = "remove_pending_undo_tests.rs"]
+mod remove_pending_undo_tests;
+
+#[cfg(test)]
 #[path = "../smudge_bar_angle_tests.rs"]
 mod smudge_bar_angle_tests;
+
+#[cfg(test)]
+#[path = "../smudge_bar_pressure_size_tests.rs"]
+mod smudge_bar_pressure_size_tests;

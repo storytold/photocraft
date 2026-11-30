@@ -141,6 +141,11 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
+    // Deleting the path that painting symmetry mirrors across leaves symmetry off (#17384). The
+    // work path answers to "work", "" and "Work Path", while symmetry stores it as "work".
+    let deleted = name.as_deref().unwrap_or("work");
+    let source = if is_work(Some(deleted)) { "work" } else { deleted };
+    let symmetry = crate::symmetry_cmds::symmetry_before_path_delete(s, source);
     s.edit("Delete Path", |doc, _| {
         if is_work(name.as_deref()) {
             return doc.work_path.take().map(|_| ()).ok_or_else(|| EngineError::Other("no work path".into()));
@@ -156,6 +161,7 @@ pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
+    crate::symmetry_cmds::path_deleted(s, symmetry);
     Ok(Value::Null)
 }
 

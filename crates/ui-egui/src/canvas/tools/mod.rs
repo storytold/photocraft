@@ -367,6 +367,11 @@ impl CanvasTool for Preflight<'_, '_> {
                 return ToolAction::Done;
             }
             let at = [doc.x, doc.y];
+            // Paint Bucket ⇧-click on the pasteboard sets the pasteboard colour (#12534): a
+            // preference, so it runs before the painting refusals, as quick pick does.
+            if tool == Tool::PaintBucket && self.scope.with_app(|app| super::paint_tool::bucket_pasteboard_click(app, at, pointer.mods)) {
+                return ToolAction::Done;
+            }
             // Let the Eyedropper take an Alt press that samples the shape tool's Fill.
             if self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::shape_alt_samples(app, pointer.mods, at[0], at[1])) {
                 return ToolAction::Ignored;
@@ -509,10 +514,12 @@ fn with_rig<R>(
 ) -> R {
     let tool = app.ui.tool;
     let fam = family(tool);
-    // Tools that own state the app lends nobody are built before the scope takes the app.
-    let crop_run = (fam == Family::Crop).then(|| crate::crop_ui::CropRun::of(app)).flatten();
-    let mut crop_tool = crop_run.as_ref().map(|_| std::mem::take(&mut tools.crop.tool));
     let in_gesture = ToolHost::in_gesture(ctx, host.canvas_id());
+    // Tools that own state the app lends nobody are built before the scope takes the app. The Crop tool edits the active
+    // document's frame, so only that document's canvas runs it (#18368); a gesture keeps it to its cancel.
+    let crops_here = app.session.active_index() == Some(host.idx) || in_gesture;
+    let crop_run = (fam == Family::Crop && crops_here).then(|| crate::crop_ui::CropRun::of(app)).flatten();
+    let mut crop_tool = crop_run.as_ref().map(|_| std::mem::take(&mut tools.crop.tool));
     if in_gesture && tools.gesture_pick == GesturePick::Dialog {
         dialog::end_if_disarmed(app, &mut tools.dialog, host);
     }
@@ -717,7 +724,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
                 response.view = Some(view);
             }
         }
-        ctx.request_repaint();
+        craft::ui::runtime::frame::request_repaint(&ctx);
     }
     match response.gesture {
         Some(GesturePhase::Begin) => tools.gesture_on = app.session.documents().get(host.idx).map(|state| (state.doc.id.0, host)),
