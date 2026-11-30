@@ -546,10 +546,10 @@ impl<'a> EffectPass<'a> {
         let Some(vs) = self.vstroke else {
             return;
         };
-        let fill = self.layer.fill_opacity;
+        let opacity = if crate::split_layer_fill(self.layer) { 1.0 } else { self.layer.fill_opacity };
         for (i, ((p, s), a)) in lay.px.iter_mut().zip(&vs.stroke.px).zip(&shape.v).enumerate() {
             if s[3] > 0.0 && inside(*a) {
-                *p = psblend::composite(BlendMode::Normal, *p, [s[0], s[1], s[2], fill * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
+                *p = psblend::composite(BlendMode::Normal, *p, [s[0], s[1], s[2], opacity * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
             }
         }
     }

@@ -137,6 +137,66 @@ fn outside_stroke_fills_the_rest_of_a_shapes_edge_pixel() {
 }
 
 #[test]
+fn zero_layer_fill_leaves_the_shapes_vector_stroke_visible() {
+    let mut d = doc(40, 40);
+    let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::BLACK), ..ShapeStroke::default() };
+    let mut layer = shape(10.0, 30.0, Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), Some(stroke));
+    layer.fill_opacity = 0.0;
+    d.layers.push(layer);
+
+    assert!(close4(px(&d, 20, 20), [1.0; 4]), "the fill should reveal the white backdrop");
+    let edge = px(&d, 12, 20);
+    assert!(close4(edge, [0.0, 0.0, 0.0, 1.0]), "the vector stroke should still be black: {edge:?}");
+}
+
+#[test]
+fn layer_fill_scales_the_interior_while_opacity_and_mask_scale_the_vector_stroke() {
+    let mut d = doc(40, 40);
+    let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::BLACK), ..ShapeStroke::default() };
+    let mut layer = shape(10.0, 30.0, Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), Some(stroke));
+    layer.fill_opacity = 0.5;
+    layer.opacity = 0.5;
+    let mut mask = LayerMask::reveal_all();
+    mask.surface = photocraft_raster::Surface::with_default(PixelFormat::GRAY8, &[0.5]);
+    layer.mask = Some(mask);
+    d.layers.push(layer);
+
+    assert!(close4(px(&d, 20, 20), [1.0, 0.875, 0.875, 1.0]));
+    let edge = px(&d, 12, 20);
+    assert!(close4(edge, [0.75, 0.75, 0.75, 1.0]), "the stroke should take the mask and layer opacity once: {edge:?}");
+}
+
+#[test]
+fn zero_layer_fill_preserves_the_vector_stroke_on_a_clipped_shape() {
+    let mut d = doc(40, 40);
+    d.layers.push(shape(0.0, 24.0, Fill::Solid(Color::WHITE), None));
+    let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::BLACK), ..ShapeStroke::default() };
+    let mut layer = shape(10.0, 30.0, Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), Some(stroke));
+    layer.fill_opacity = 0.0;
+    layer.clipped = true;
+    d.layers.push(layer);
+
+    assert!(close4(px(&d, 20, 20), [1.0; 4]));
+    assert!(close4(px(&d, 28, 20), [1.0; 4]), "the stroke should stay inside the clipping base");
+    let edge = px(&d, 12, 20);
+    assert!(close4(edge, [0.0, 0.0, 0.0, 1.0]), "the clipped stroke should still be black: {edge:?}");
+}
+
+#[test]
+fn zero_layer_fill_keeps_the_vector_stroke_above_an_interior_effect() {
+    let mut d = doc(40, 40);
+    let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::BLACK), ..ShapeStroke::default() };
+    let mut layer = shape(10.0, 30.0, Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), Some(stroke));
+    layer.fill_opacity = 0.0;
+    layer.effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(0.0, 0.0, 1.0) }];
+    d.layers.push(layer);
+
+    assert!(close4(px(&d, 20, 20), [0.0, 0.0, 1.0, 1.0]), "the overlay should remain visible");
+    let edge = px(&d, 12, 20);
+    assert!(close4(edge, [0.0, 0.0, 0.0, 1.0]), "the stroke should stay above the overlay: {edge:?}");
+}
+
+#[test]
 fn vector_stroke_stays_above_interior_effects_and_below_the_stroke_effect() {
     let mut d = doc(40, 40);
     let vs = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.0, 1.0, 0.0)), ..ShapeStroke::default() };
