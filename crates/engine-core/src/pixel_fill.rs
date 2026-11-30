@@ -200,6 +200,69 @@ pub fn blend_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&
     Ok(())
 }
 
+/// Snap every pixel of `area` that `sel` covers (all of them without one) to black below 50 % grey and to white from
+/// it, on the first sample: a Bitmap document's 1-bit pixels after a fill (#17475). Alpha is left as it is.
+pub fn snap_black_white(surf: &mut Surface, area: Rect, sel: Option<&Surface>) -> Result<()> {
+    let fmt = surf.format();
+    let n = fmt.channels();
+    let bpp = fmt.bytes_per_pixel();
+    let snapped = |pb: &[u8]| {
+        let v = photocraft_color::read_sample(pb, fmt.sample, 0);
+        if v >= 0.5 { 1.0 } else { 0.0 }
+    };
+    let selected = |mask: Option<&Mask>, x: i32, y: i32| mask.is_none_or(|m| m.at(x, y) > 0.0);
+    let tiles = surf
+        .try_take_tiles(area)
+        .map_err(|e| EngineError::Other(format!("not enough memory while preparing pixel tiles ({e}); the document was not changed")))?;
+    let mut done = crate::allocation::capacity(tiles.len(), "snapping pixels to black or white")?;
+    for (tc, tile) in tiles {
+        let tr = tc.rect().intersect(&area);
+        let mask = sel.map(|m| Mask::of(m, tc));
+        let at = |x: i32, y: i32| ((y - tc.rect().y0) as usize * TILE_SIZE as usize + (x - tc.rect().x0) as usize) * bpp;
+        // Tiles already black and white (a solid black or white fill, untouched pixels) stay shared.
+        let grey = {
+            let bytes = tile.bytes();
+            (tr.y0..tr.y1).any(|y| {
+                (tr.x0..tr.x1).any(|x| {
+                    selected(mask.as_ref(), x, y)
+                        && bytes.get(at(x, y)..at(x, y) + bpp).is_some_and(|pb| photocraft_color::read_sample(pb, fmt.sample, 0) != snapped(pb))
+                })
+            })
+        };
+        if !grey {
+            done.push((tc, tile));
+            continue;
+        }
+        let mut tile = match std::sync::Arc::try_unwrap(tile) {
+            Ok(tile) => tile,
+            Err(tile) => tile
+                .try_clone()
+                .map_err(|e| EngineError::Other(format!("not enough memory while snapping a pixel tile ({e}); the document was not changed")))?,
+        };
+        {
+            let mut bytes = tile.bytes_mut();
+            let mut px = [0.0f32; 8];
+            for y in tr.y0..tr.y1 {
+                for x in tr.x0..tr.x1 {
+                    if !selected(mask.as_ref(), x, y) {
+                        continue;
+                    }
+                    let i = at(x, y);
+                    let Some(pb) = bytes.get_mut(i..i + bpp) else { continue };
+                    for (c, v) in px.iter_mut().enumerate().take(n) {
+                        *v = photocraft_color::read_sample(pb, fmt.sample, c);
+                    }
+                    px[0] = snapped(pb);
+                    photocraft_raster::encode_pixel(&fmt, &px[..n.min(8)], pb);
+                }
+            }
+        }
+        done.push((tc, std::sync::Arc::new(tile)));
+    }
+    surf.put_tiles(done);
+    Ok(())
+}
+
 /// The selection's coverage over one tile (its channel 0).
 pub struct Mask<'a> {
     bytes: Option<photocraft_raster::TileBytes<'a>>,
