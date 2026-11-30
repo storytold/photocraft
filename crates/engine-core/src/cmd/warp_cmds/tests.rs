@@ -71,6 +71,28 @@ fn warp_style_on_type_is_warp_text() {
     assert!(s.execute("edit.transform.warp", json!({"warp": Warp::custom(mesh, [0.0, 0.0, 10.0, 10.0])})).is_err());
 }
 
+/// A style at Bend, H and V 0 takes a stored Warp Text off (#12499): over type the bar offers no
+/// None, so this is how the warp is removed. On unwarped type it changes nothing.
+#[test]
+fn an_unbent_style_on_type_removes_its_warp_text() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 60, "text": "Hi"})).unwrap();
+    let warp = |s: &crate::Session| {
+        let st = s.active().unwrap();
+        let LayerContent::Text(t) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("type") };
+        t.warp.clone()
+    };
+    let r = s.execute("edit.transform.warp", json!({"style": "arc", "bend": 0})).unwrap();
+    assert_eq!(r["changed"], false, "unwarped type stays as it is");
+    s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30})).unwrap();
+    assert!(warp(&s).is_some());
+    let n = s.active().unwrap().history.past_len();
+    s.execute("edit.transform.warp", json!({"style": "flag", "bend": 0})).unwrap();
+    assert!(warp(&s).is_none(), "the Warp Text is off");
+    assert_eq!(s.active().unwrap().history.past_len(), n + 1, "in one step");
+}
+
 /// The seven values of a cylinder over the session's painted box (x 10..60, y 10..40).
 const CYL: [f64; 7] = [10.0, 40.0, 60.0, 10.0, 0.3, 0.3, 0.5];
 
