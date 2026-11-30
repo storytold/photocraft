@@ -27,7 +27,7 @@ fn blocks_after(tolerance: f32, end_x: f64) -> Vec<[f32; 3]> {
         color: [0.0, 0.0, 1.0, 1.0],
         ..Default::default()
     };
-    apply_color_replacement(&mut s, &stroke, &rs, None, false);
+    apply_color_replacement(&mut s, &stroke, &rs, None, false).expect("the stroke fits");
     (0..8).map(|i| s.rgba(100 * i + 50, 450)).map(|c| [c[0] * 255.0, c[1] * 255.0, c[2] * 255.0]).collect()
 }
 
@@ -107,7 +107,7 @@ fn a_border_click_partly_replaces_the_neighbouring_colour() {
         color: [0.0, 0.0, 1.0, 1.0],
         ..Default::default()
     };
-    apply_color_replacement(&mut s, &stroke, &rs, None, false);
+    apply_color_replacement(&mut s, &stroke, &rs, None, false).expect("the stroke fits");
     let (red, below) = (s.rgba(100, 440).map(|v| v * 255.0), s.rgba(100, 455).map(|v| v * 255.0));
     assert!(red[0] < 75.0 && red[2] > 250.0, "red replaced fully: {red:?}");
     assert!(below[0] > 120.0 && below[0] < 199.0 && below[2] > 41.0, "block 1 partly replaced: {below:?}");
