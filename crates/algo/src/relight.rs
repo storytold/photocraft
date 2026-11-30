@@ -524,17 +524,25 @@ mod tests {
     #[test]
     fn tiles_match_a_full_apply_past_the_old_halo() {
         // Default softness on a 1600 px short side: σ = 32, reach 129 px. The previous
-        // 97 px halo left a gap, so 128 px tiles seamed. Tile 128 vs one full-frame tile.
+        // 97 px halo left a gap, so 128 px tiles seamed.
         let size = 1600;
+        let tile = 128;
         let bounds = Rect::new(0, 0, size, size);
         let s = shaded_sphere(SampleType::F32, size);
         let p = relight_p(180.0, 40.0, 60.0, 40.0, 0.0, 25.0);
         assert!(read_radius(sigma(25.0, bounds)) > 97);
-        let area = output_area(&p, s.content_bounds(), bounds, None);
-        let full = apply_tiled(&s, &p, area, bounds, None, 4096, None);
-        let tiled = apply_tiled(&s, &p, area, bounds, None, 128, None);
-        let inner = Rect::new(0, 0, size, size);
-        let d = max_diff(&full.read_region(inner), &tiled.read_region(inner));
+        let layer = output_area(&p, s.content_bounds(), bounds, None);
+        // Keep the full-layer grid at the sphere's upper edge. The window includes a seam
+        // in each direction, partial tiles, and the top edge of the document.
+        let (x, y) = (layer.x0 + 6 * tile, layer.y0 + tile);
+        let side = tile + tile / 2;
+        let area = Rect::new(x, y, x + side, y + side);
+        let full = apply_tiled(&s, &p, area, bounds, None, side, None);
+        let tiled = apply_tiled(&s, &p, area, bounds, None, tile, None);
+        let inside = area.intersect(&bounds);
+        let expected = full.read_region(inside);
+        assert!(max_diff(&expected, &s.read_region(inside)) > 1e-4, "the window must be relit");
+        let d = max_diff(&expected, &tiled.read_region(inside));
         assert!(d <= 1e-4, "tile seam {d}");
     }
 
