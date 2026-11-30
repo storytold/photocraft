@@ -355,6 +355,70 @@ pub fn wand_region_by(
     within: Option<&[f32]>,
     distance: ColorDistance,
 ) -> Option<Region> {
+    region_by_rule(img, area, seed, None, tolerance, contiguous, anti_alias, within, distance, MatchRule::Wand)
+}
+
+/// [`wand_region_within`] comparing every pixel against `reference` instead of the clicked pixel's
+/// own colour: the Magic Wand's Sample Size average (#11777). The image stays as it is, so in a
+/// global match (`contiguous` off) the clicked pixel is taken only when it is within Tolerance of
+/// `reference` too; a contiguous fill finds nothing when the clicked pixel is not.
+#[allow(clippy::too_many_arguments)]
+pub fn wand_region_with_reference(
+    img: &[[u8; 4]],
+    area: Rect,
+    seed: (i32, i32),
+    reference: [u8; 4],
+    tolerance: f32,
+    contiguous: bool,
+    anti_alias: bool,
+    within: Option<&[f32]>,
+) -> Option<Region> {
+    region_by_rule(img, area, seed, Some(reference), tolerance, contiguous, anti_alias, within, ColorDistance::LargestChannel, MatchRule::Wand)
+}
+
+/// Which pixels count as "similar" to the clicked one.
+#[derive(Clone, Copy)]
+enum MatchRule {
+    /// The Magic Wand / Magic Eraser rule: colour and alpha each within Tolerance, except that
+    /// two fully transparent pixels always match.
+    Wand,
+    /// The Paint Bucket rule, see [`wand_region_bucket`].
+    Bucket,
+}
+
+/// [`wand_region`] with the Paint Bucket's match rule (measured on the reference, #12529).
+///
+/// It differs from the wand rule only when the clicked pixel is not opaque. The wand lets any
+/// pixel whose alpha is within Tolerance of the seed's match, so a bucket click on transparent
+/// pixels leaked into the anti-aliased edge of a shape and, at Tolerance 255, filled the whole
+/// layer (#6183). The bucket rule is:
+/// - seed alpha 0: only pixels with alpha 0 match; Tolerance plays no role;
+/// - seed alpha 255: unchanged (colour and alpha each within Tolerance);
+/// - seed alpha in between: a pixel of the seed's own colour matches when its alpha is
+///   above 0 — there is no alpha band for that case (alpha 40, 197 and 253 of one colour
+///   were measured to fill together). A pixel of any other colour must also sit within
+///   Tolerance of the seed's alpha, as before: that case was not measured, and unmeasured
+///   cases keep today's behaviour. Alpha-0 pixels are never taken.
+///
+/// Only that one semi-transparent case was measured; unmeasured cases keep the previous
+/// behaviour. [`wand_region`] and [`wand_region_within`] are unchanged.
+pub(crate) fn wand_region_bucket(img: &[[u8; 4]], area: Rect, seed: (i32, i32), tolerance: f32, contiguous: bool, anti_alias: bool) -> Option<Region> {
+    region_by_rule(img, area, seed, None, tolerance, contiguous, anti_alias, None, ColorDistance::LargestChannel, MatchRule::Bucket)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn region_by_rule(
+    img: &[[u8; 4]],
+    area: Rect,
+    seed: (i32, i32),
+    reference: Option<[u8; 4]>,
+    tolerance: f32,
+    contiguous: bool,
+    anti_alias: bool,
+    within: Option<&[f32]>,
+    distance: ColorDistance,
+    rule: MatchRule,
+) -> Option<Region> {
     if !area.contains(seed.0, seed.1) {
         return None;
     }
@@ -367,11 +431,24 @@ pub fn wand_region_by(
     if !inside((seed.1 - area.y0) as usize * w + (seed.0 - area.x0) as usize) {
         return None;
     }
-    let target = img[(seed.1 - area.y0) as usize * w + (seed.0 - area.x0) as usize];
+    let seed_px = img[(seed.1 - area.y0) as usize * w + (seed.0 - area.x0) as usize];
+    let target = reference.unwrap_or(seed_px);
     let tol = (tolerance + 1e-3).floor().max(0.0) as i32;
     // Copying a selection can leave RGB under zero alpha. Those invisible colours must not
     // split a transparent region into pieces, as if the copied source were still visible.
-    let similar = |p: [u8; 4]| (target[3] == 0 && p[3] == 0) || (distance.rgb(p, target) <= tol && (p[3] as i32 - target[3] as i32).abs() <= tol);
+    let similar = |p: [u8; 4]| match rule {
+        MatchRule::Wand => (target[3] == 0 && p[3] == 0) || (distance.rgb(p, target) <= tol && (p[3] as i32 - target[3] as i32).abs() <= tol),
+        MatchRule::Bucket => match target[3] {
+            0 => p[3] == 0,
+            255 => distance.rgb(p, target) <= tol && (p[3] as i32 - 255).abs() <= tol,
+            _ => p[3] != 0 && distance.rgb(p, target) <= tol && (p[..3] == target[..3] || (p[3] as i32 - target[3] as i32).abs() <= tol),
+        },
+    };
+    // A clicked pixel that is not similar to the reference starts no region. Without a separate
+    // reference it is the reference, so this holds for every rule.
+    if !similar(seed_px) {
+        return None;
+    }
     let mut marks = vec![0u8; w * h];
     let (mut bx0, mut by0, mut bx1, mut by1) = (usize::MAX, usize::MAX, 0usize, 0usize);
     if contiguous {
