@@ -71,6 +71,9 @@ pub fn commit(app: &mut PhotocraftApp) {
                 let at = m.apply(Point::new(x, y));
                 [at.x, at.y]
             });
+            if mapped.iter().flatten().any(|v| !v.is_finite()) {
+                return keep_open(app, t, preview, DEGENERATE_BOX.into());
+            }
             ([b.x0, b.y0, b.x1, b.y1], mapped)
         }
         (Some(_), None) if warp.is_none() => return keep_open(app, t, preview, DEGENERATE_BOX.into()),
