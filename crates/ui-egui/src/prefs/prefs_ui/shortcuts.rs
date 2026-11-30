@@ -12,10 +12,10 @@ use photocraft_engine::actions_cmds::ActionsExt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use craft::keymap::import::kys;
-use craft::keymap::{Builtins, CommandRef, ImportOptions, Keymap, NoneDefined, Overrides, Profiles, Scopes, reserved};
+use craft::keymap::{Binding, Builtins, CommandRef, ImportOptions, Keymap, NoneDefined, Overrides, Profiles, Scopes, reserved};
 use craft::menu::Row;
 use craft::menu::shortcuts::{
-    Area, ConflictMode, DialogState, DialogTab, Format, Options, Outcome, ShortcutWords, ShortcutsDialog, UndoButtons, kys_error_text,
+    Area, CellEdit, ConflictMode, DialogState, DialogTab, Format, Options, Outcome, ShortcutWords, ShortcutsDialog, UndoButtons, kys_error_text,
 };
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
@@ -175,7 +175,9 @@ pub(crate) fn queue_import(app: &mut PhotocraftApp, text: String) {
 }
 
 /// The dialog's options: Photoshop's Shortcuts For areas, the conflict bar, `.kys` files in and
-/// out, the summary, and one Undo button that steps the last change and turns into Redo (#14314).
+/// out, the summary, one Undo button that steps the last change and turns into Redo (#14314), and
+/// a pressed key that waits in its cell for Accept, with the instructions under the list while no
+/// cell is being edited (#14310).
 fn options() -> Options {
     let kys = Format::new(KYS_FORMAT, "Photoshop Keyboard Shortcuts (.kys)", &["kys", "psp"]);
     Options::default().with(|o| {
@@ -186,7 +188,21 @@ fn options() -> Options {
         o.export_formats = vec![kys];
         o.summary = true;
         o.undo = UndoButtons::Toggle;
+        o.cell_edit = CellEdit::Pending;
+        o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
+        o.instructions = Some(
+            tl!("To change a shortcut: choose the set to change, or make a copy with New Set. Click the command's shortcut, press the keys, then press Accept or Enter. OK saves the set.")
+                .to_string(),
+        );
     })
+}
+
+/// The warning on a free function key with modifiers waiting in a shortcut cell: an action can be
+/// given the same key, and the action's key then wins over the command's (#14310).
+fn action_key_note(binding: &Binding) -> Option<String> {
+    let chord = binding.trigger.chord;
+    (chord.is_function_key() && !chord.mods.is_none() && !binding.trigger.is_hold())
+        .then(|| tl!("This key is free, but an action can be given it too, and then the action runs instead of this command.").to_string())
 }
 
 /// The dialog over the session's parts for one pass.
