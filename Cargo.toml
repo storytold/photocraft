@@ -77,7 +77,7 @@ craft-develop-model = { git = "https://github.com/storytold/craft-libs", rev = "
 # the commit in `craft-i18n.rev`). Already in the tree through craft.
 craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "f5bc2e1a9c1913fff1352dc6c613e74f3f7b31cd" }
 # craft-update: app-specific pretend versions apply to startup and manual checks.
-craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "0040c55040d4852340b19b871f2b1d15b6746016", features = ["ui"] }
+craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "f5bc2e1a9c1913fff1352dc6c613e74f3f7b31cd", features = ["ui"] }
 # Self-contained nightly profile isolation, launch protocol, and security fence.
 craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "f5bc2e1a9c1913fff1352dc6c613e74f3f7b31cd" }
 thiserror = "2"
