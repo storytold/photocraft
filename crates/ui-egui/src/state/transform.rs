@@ -156,6 +156,11 @@ pub struct FreeTransform {
     /// A smart object's box over its own bounds ([`Placed`]); `None` for the document-space box every
     /// other layer gets.
     pub placed: Option<Placed>,
+
+    /// Warp mode was entered with the warp toggle of an untouched Free Transform box, not with
+    /// Edit › Transform › Warp: on a pixel layer the commit is one "Free Transform" History step,
+    /// as in the reference (#17579).
+    pub free_transform_warp: bool,
 }
 
 impl FreeTransform {

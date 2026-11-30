@@ -24,7 +24,7 @@ fn type_allow(typed: bool) -> BoxAllow {
 }
 
 /// The session over the source frame `rect`: the stored settings, the interpolation default and the nudge pause.
-/// `warp_ok` is false where the content cannot warp (a lone mask or channel, several layers, Content-Aware Scale).
+/// `warp_ok` is false where the content cannot warp (a lone mask or channel, several layers, a group, Content-Aware Scale).
 fn open_session(app: &PhotocraftApp, rect: [f64; 4], allow: BoxAllow, warp_ok: bool) -> TransformSession<SessionWarp> {
     configured(app, TransformSession::new(frame_of(rect)), allow, warp_ok)
 }
@@ -151,6 +151,8 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     let opacity = layer.opacity * layer.fill_opacity;
     let whole = lifted.is_none();
     let allow = type_allow(matches!(layer.content, LayerContent::Text(_)));
+    // A group doesn't warp, as several layers don't (#16731).
+    let warp_ok = !frame_only && !matches!(layer.content, LayerContent::Group(_));
     // Reading the moving pixels and compositing the layers over them is the heavy part: hundreds
     // of megapixels on a large canvas. Done on the UI thread, the window stopped answering for
     // long enough that a Wayland compositor dropped it, so a large layer prepares as a job
@@ -184,7 +186,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
         app.ui.transform = Some(FreeTransform {
             session: match &placed {
                 Some((source, quad, _)) => placed_session(app, *source, *quad, allow),
-                None => open_session(app, rect, allow, !frame_only),
+                None => open_session(app, rect, allow, warp_ok),
             },
             id: session,
             layer: id.0,
@@ -195,6 +197,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
             made: None,
             content_aware: None,
             placed: placed.map(|(_, _, p)| p),
+            free_transform_warp: false,
         });
         Ok(())
     };
@@ -364,6 +367,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         made: None,
         content_aware: None,
         placed: None,
+        free_transform_warp: false,
     });
     Ok(())
 }
@@ -399,8 +403,37 @@ pub(super) fn moves_kind(app: &PhotocraftApp, t: &FreeTransform, kind: fn(&Layer
     app.session.active().is_some_and(|st| moving_layers(t).iter().any(|id| st.doc.layer(*id).is_some_and(|l| kind(&l.content))))
 }
 
+/// Does the box move a group as one layer (not its mask, a path or a selection outline)?
+pub(super) fn moves_group(app: &PhotocraftApp, t: &FreeTransform) -> bool {
+    t.layers.is_empty() && !t.selection && t.target.is_none() && t.path.is_none() && moves_kind(app, t, |c| matches!(c, LayerContent::Group(_)))
+}
+
 /// Why Warp refuses with several layers selected.
 pub const WARP_ONE_LAYER: &str = "Warp works on one layer at a time: select a single layer";
+
+/// Why Warp refuses on a group (#16731).
+pub const WARP_GROUP: &str = "Warp doesn't work on a group";
+
+/// Why the open box can't warp: several layers (#6501) or a group (#16731).
+fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
+    let t = app.ui.transform.as_ref()?;
+    if !t.layers.is_empty() { Some(WARP_ONE_LAYER) } else { moves_group(app, t).then_some(WARP_GROUP) }
+}
+
+/// Would [`begin`] box the active group as one layer? Asked before it runs: a large layer's box
+/// opens only when its preparing job lands, too late for [`warp_refusal`].
+fn opens_group_box(app: &PhotocraftApp) -> bool {
+    if crate::vector_ui::free_transform_path(app).is_some() {
+        return false;
+    }
+    let target = crate::canvas::paint_target(app);
+    let Some(st) = app.session.active() else { return false };
+    let Some(id) = st.active_layer else { return false };
+    let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st));
+    targets == [id]
+        && photocraft_engine::transform_cmds::lone_target(&st.doc, Some(id), &json!({ "target": target })).is_ok_and(|t| t.is_none())
+        && st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Group(_)))
+}
 
 /// Free Transform on a copy (⌥⌘T, no menu item): duplicates the active layer (with a selection,
 /// its selected pixels, as Layer via Copy) and transforms the copy (#352).
@@ -504,6 +537,7 @@ pub(crate) fn begin_content_aware(
         made: None,
         content_aware: Some(Default::default()),
         placed: None,
+        free_transform_warp: false,
     });
     Ok(())
 }
@@ -606,6 +640,7 @@ fn begin_lone(
         made: None,
         content_aware: None,
         placed: None,
+        free_transform_warp: false,
     });
     Ok(())
 }
@@ -638,6 +673,7 @@ fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocra
         made: None,
         content_aware: None,
         placed: None,
+        free_transform_warp: false,
     });
     Ok(())
 }
@@ -699,6 +735,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
         made: None,
         content_aware: None,
         placed: None,
+        free_transform_warp: false,
     });
     Ok(())
 }
@@ -718,17 +755,24 @@ pub fn begin_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     if app.ui.transform.as_ref().is_some_and(|t| t.content_aware.is_some()) {
         return Err(CAS_ONLY_SCALES.into());
     }
-    if app.ui.transform.as_ref().is_some_and(|t| !t.layers.is_empty()) {
-        return Err(WARP_ONE_LAYER.into());
+    if let Some(why) = warp_refusal(app) {
+        return Err(why.into());
     }
     if app.ui.transform.is_none() {
+        if opens_group_box(app) {
+            return Err(WARP_GROUP.into());
+        }
         begin(app, ctx)?;
-        if app.ui.transform.as_ref().is_some_and(|t| !t.layers.is_empty()) {
+        if let Some(why) = warp_refusal(app) {
             cancel(app);
-            return Err(WARP_ONE_LAYER.into());
+            return Err(why.into());
         }
     }
     enter_warp(app, ctx);
+    // Edit › Transform › Warp commits as "Warp", also when it switches an open box into Warp mode.
+    if let Some(t) = app.ui.transform.as_mut() {
+        t.free_transform_warp = false;
+    }
     Ok(())
 }
 
@@ -793,6 +837,11 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         [x, y]
     });
     report_warp(app, Warp::custom(mesh, rect), false, over_source);
+    // The warp toggle of an untouched Free Transform box: the commit is a Free Transform step
+    // (#17579). Edit › Transform › Warp clears it again ([`begin_warp`]).
+    if let Some(t) = app.ui.transform.as_mut() {
+        t.free_transform_warp = untouched;
+    }
 }
 
 /// Whether the active layer is warped: a Warp box is open on it, or it is a smart object with a
