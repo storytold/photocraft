@@ -29,7 +29,7 @@ fn assert_clean_refresh(session: &mut Session, visited: usize) {
 
 #[test]
 fn update_all_is_available_without_text_and_keeps_healthy_layers_clean() {
-    let mut session = Session::new();
+    let mut session = crate::session();
     assert!(!session.is_enabled(UPDATE));
     session.execute("file.new", json!({"width": 256, "height": 128, "background": "white"})).unwrap();
     assert!(session.is_enabled(UPDATE));
@@ -46,7 +46,7 @@ fn update_all_is_available_without_text_and_keeps_healthy_layers_clean() {
 
 #[test]
 fn update_all_repairs_stale_text_in_one_undo_step() {
-    let mut session = Session::new();
+    let mut session = crate::session();
     session.execute("file.new", json!({"width": 256, "height": 128, "background": "white"})).unwrap();
     let a = create_text(&mut session, "Existing text", 24);
     let b = create_text(&mut session, "Text needing layout", 54);
