@@ -16,27 +16,39 @@ use craft::behavior::{
     geometry::{BoxAllow, BoxPart, BoxRules, BoxState, ConstrainStyle, Directions, MoveGesture, ScaleRule, drag as box_drag},
     kurbo::{Point as KPoint, Rect as KRect},
 };
+use craft::color_ui::ui::{Paint, PaintChip};
 use craft::draw::ui::{
     ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind,
     transform::{TransformBox, TransformEdit},
 };
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
-use craft::ui::choice::Segmented;
+use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
+use craft::ui::pickers::Select;
 use craft::ui::primitives::Draw;
 use craft::ui::text::NumberField;
 use egui::{Pos2, Stroke, StrokeKind};
+use photocraft_doc::StrokeAlign;
 use photocraft_doc::{Frame, Layer, LayerContent, LayerId};
+use photocraft_engine::presets::PresetsExt;
 use photocraft_geom::{Affine, Point, Rect};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[cfg(test)]
+mod options_stroke_target_tests;
 mod properties;
+#[cfg(test)]
+mod snap_tests;
+#[cfg(test)]
+mod star_radius_bar_tests;
 mod stroke;
+#[cfg(test)]
+mod stroke_options_tests;
 pub(crate) mod task_bar;
 pub(crate) use properties::properties;
 
@@ -63,8 +75,18 @@ pub struct FrameToolUi {
     pub shape: String,
     /// The polygon's sides.
     pub sides: u32,
-    /// The stroke new frames take.
+    /// The corner radius of Rectangle, Triangle and Polygon frames, in pixels (#13875).
+    pub radius: f32,
+    /// A Polygon frame's star ratio in whole percents, 100 for a plain polygon (#13876).
+    pub star_ratio: f32,
+    /// Smooth Star Indents (#13876). Shown and kept; it doesn't change the outline yet (not
+    /// measured for frames).
+    pub smooth_indents: bool,
+    /// The stroke new frames take: the options bar's, not the selected frame's (#13874).
     pub stroke: Option<photocraft_doc::ShapeStroke>,
+    /// The options bar's stroke width, alignment and colour, kept while the stroke is off (No
+    /// Color) for the next time a colour turns it on (#13873).
+    pub stroke_style: photocraft_doc::ShapeStroke,
     /// The part of the selected frame the tool edits.
     pub target: Target,
     /// The selected frame's layer.
@@ -72,12 +94,43 @@ pub struct FrameToolUi {
     /// Set while a frame press runs Free Transform and commits it on release.
     #[serde(skip)]
     pub auto_transform: bool,
+    /// The empty frame a body drag moves, kept out of the snap targets while it runs (#13871).
+    #[serde(skip)]
+    pub moving: Option<u64>,
 }
 impl Default for FrameToolUi {
     fn default() -> Self {
-        Self { ellipse: false, shape: "rectangle".into(), sides: 5, stroke: None, target: Target::Frame, selected: None, auto_transform: false }
+        Self {
+            ellipse: false,
+            shape: "rectangle".into(),
+            sides: 5,
+            radius: 0.0,
+            star_ratio: 100.0,
+            smooth_indents: false,
+            stroke: None,
+            stroke_style: default_stroke_style(),
+            target: Target::Frame,
+            selected: None,
+            auto_transform: false,
+            moving: None,
+        }
     }
 }
+
+/// A new frame's stroke as the reference application starts it (#13873): 1 px, Center, solid
+/// black; off until a colour is picked.
+pub fn default_stroke_style() -> photocraft_doc::ShapeStroke {
+    photocraft_doc::ShapeStroke { width: 1.0, ..photocraft_doc::ShapeStroke::default() }
+}
+
+/// The options bar's stroke width range (#13873).
+pub const STROKE_WIDTH: std::ops::RangeInclusive<f64> = 0.0..=288.0;
+
+/// The corner radius range (#13875), as `layer.new.frame` takes it.
+pub const RADIUS: std::ops::RangeInclusive<f64> = 0.0..=photocraft_engine::frame_cmds::MAX_FRAME_RADIUS;
+
+/// The star ratio range in whole percents (#13876).
+pub const STAR_RATIO: std::ops::RangeInclusive<f64> = 1.0..=100.0;
 
 pub(crate) struct Preview {
     doc: Arc<photocraft_doc::Document>,
@@ -90,12 +143,23 @@ struct FrameMove {
     layer: LayerId,
     original: Affine,
     gesture: MoveGesture,
+    /// An empty frame's bounds, which snap as the frame moves (#13871); `None` for a frame with an image (not
+    /// measured, so it doesn't snap).
+    snaps: Option<KRect>,
 }
 impl FrameMove {
     /// The frame transform after moving by `delta`, rounded to whole document pixels.
     fn proposed(&self, delta: craft::behavior::kurbo::Vec2) -> Affine {
         // The original transform carries the frame's own shape; the move only adds a whole-pixel translation.
         Affine::translate(delta.x.round(), delta.y.round()).mul(&self.original)
+    }
+}
+
+/// `delta` moved further so an empty frame's bounds `snaps` land on what the canvas snaps them to (View > Snap To).
+fn snapped(snaps: Option<KRect>, delta: craft::behavior::kurbo::Vec2, cx: &mut ToolContext<'_>) -> craft::behavior::kurbo::Vec2 {
+    match snaps {
+        Some(b) => delta + cx.snap_rect(b + delta),
+        None => delta,
     }
 }
 
@@ -215,6 +279,12 @@ fn shape_params(app: &PhotocraftApp, r: [i64; 4]) -> Value {
     let [x, y, x1, y1] = r;
     let shape = current_shape(&app.ui.frame_tool);
     let mut p = json!({"x":x,"y":y,"width":x1.saturating_sub(x),"height":y1.saturating_sub(y),"shape":shape,"sides":app.ui.frame_tool.sides.clamp(3,100)});
+    if rounds(shape) && app.ui.frame_tool.radius > 0.0 {
+        p["radius"] = json!(f64::from(app.ui.frame_tool.radius).min(*RADIUS.end()));
+    }
+    if let Some(percent) = star_percent(&app.ui.frame_tool) {
+        p["starRatio"] = json!(percent);
+    }
     if shape == "custom" {
         let name = app.ui.presets_ui.shape();
         if let Some(sh) = photocraft_engine::presets::shapes::all_groups(&app.session).iter().flat_map(|g| &g.items).find(|s| s.name == name) {
@@ -225,6 +295,15 @@ fn shape_params(app: &PhotocraftApp, r: [i64; 4]) -> Value {
         p["stroke"] = stroke::json(s);
     }
     p
+}
+/// The frame shapes with corners to round (#13875): Rectangle, Triangle and Polygon.
+fn rounds(shape: &str) -> bool {
+    matches!(shape, "rectangle" | "triangle" | "polygon")
+}
+/// A Polygon frame's star ratio in whole percents when it draws a star (below 100 %, #13876).
+fn star_percent(f: &FrameToolUi) -> Option<f64> {
+    let percent = f64::from(f.star_ratio.round()).clamp(*STAR_RATIO.start(), *STAR_RATIO.end());
+    (current_shape(f) == "polygon" && percent < 100.0).then_some(percent)
 }
 fn on_border(f: &Frame, p: [f64; 2], zoom: f64) -> bool {
     let path = f.outline();
@@ -421,7 +500,14 @@ fn press_rule(app: &mut PhotocraftApp, at: KPoint, clicks: u32, reach: f64, styl
             }
         };
     }
-    Pressed::Move(FrameMove { layer: id, original: frame.transform, gesture: MoveGesture::press(style, at, mods, Directions::Eight) })
+    // An empty frame snaps its edges as it moves, not to itself (#13871).
+    let empty = app.session.active().and_then(|st| st.doc.layer(id)).is_some_and(|l| l.children().is_none_or(<[Layer]>::is_empty));
+    let snaps = empty.then(|| {
+        let b = frame.bounds();
+        KRect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1))
+    });
+    app.ui.frame_tool.moving = snaps.map(|_| id.0);
+    Pressed::Move(FrameMove { layer: id, original: frame.transform, gesture: MoveGesture::press(style, at, mods, Directions::Eight), snaps })
 }
 
 /// The part of the image's box under `at`, as the Free Transform box takes presses: the reference point is a part only
@@ -544,9 +630,22 @@ struct FramePass<'a> {
 
 /// The Frame family's tool for one pass.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut FrameTool, _host: CanvasHost) -> FamilyTool<'a> {
-    let (shape, sides) = scope.with_app(|app| (current_shape(&app.ui.frame_tool).to_string(), app.ui.frame_tool.sides.clamp(3, 100)));
-    state.draw.options(ShapeDragOptions::new(kind_of(&shape)).sides(sides));
+    let options = scope.with_app(|app| drag_options(&app.ui.frame_tool));
+    state.draw.options(options);
     Box::new(FramePass { scope, state })
+}
+
+/// The shape drag's options: the shape, its sides, and the preview of a star (#13876) or rounded corners (#13875).
+fn drag_options(f: &FrameToolUi) -> ShapeDragOptions {
+    let shape = current_shape(f);
+    let sides = f.sides.clamp(3, 100);
+    if let Some(percent) = star_percent(f) {
+        // The engine's star puts the inner points at the percent of the polygon's apothem, not of its radius.
+        let inner = percent / 100.0 * (std::f64::consts::PI / f64::from(sides)).cos();
+        return ShapeDragOptions::new(ShapeKind::Star).sides(sides).star_ratio(inner).corner_radius(f64::from(f.radius));
+    }
+    let radius = if rounds(shape) { f64::from(f.radius) } else { 0.0 };
+    ShapeDragOptions::new(kind_of(shape)).sides(sides).corner_radius(radius)
 }
 
 /// Makes the frames the shape drag committed this pass.
@@ -620,7 +719,8 @@ impl CanvasTool for FramePass<'_> {
             scope.with_app(|app| drag_content(app, c, at, pointer.mods, time));
         } else if let Some(m) = self.state.moving.as_mut() {
             if let Some(value) = m.gesture.follow(at, pointer.mods, view.zoom) {
-                let (layer, proposed) = (m.layer, m.proposed(value.delta));
+                let delta = snapped(m.snaps, value.delta, cx);
+                let (layer, proposed) = (m.layer, m.proposed(delta));
                 scope.with_app(|app| update_preview(app, layer, proposed));
             }
         } else {
@@ -635,11 +735,14 @@ impl CanvasTool for FramePass<'_> {
         if let Some(c) = self.state.content.take() {
             scope.with_app(|app| release_content(app, &c, at, pointer.mods));
         } else if let Some(m) = self.state.moving.take() {
-            let FrameMove { layer, original, gesture } = m;
+            let FrameMove { layer, original, gesture, snaps } = m;
             let value = gesture.release(at, pointer.mods, view.zoom);
-            let transform = Affine::translate(value.delta.x.round(), value.delta.y.round()).mul(&original);
+            // A click with no drag stays a click; a drag snaps as it did while moving.
+            let delta = if value.delta == craft::behavior::kurbo::Vec2::ZERO { value.delta } else { snapped(snaps, value.delta, cx) };
+            let transform = Affine::translate(delta.x.round(), delta.y.round()).mul(&original);
             scope.with_app(|app| {
                 app.frame_preview = None;
+                app.ui.frame_tool.moving = None;
                 // A click with no drag leaves the transform as it was.
                 if transform != original {
                     let mut p = json!({"layer":layer.0,"transform":transform.m});
@@ -666,6 +769,7 @@ impl CanvasTool for FramePass<'_> {
         let drawn = (reason == CancelReason::Escape).then(|| self.state.draw.shape().map(|shape| shape.bounds())).flatten();
         scope.with_app(|app| {
             app.frame_preview = None;
+            app.ui.frame_tool.moving = None;
             if let Some(c) = &content {
                 cancel_content(app, c, reason, time);
             }
@@ -843,19 +947,96 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
             app.ui.frame_tool.sides = (n.round() as u32).clamp(3, 100);
         }
     }
+    // One corner radius for the three shapes that round (#13875), 0 to 150000 px with decimals.
+    if rounds(current_shape(&app.ui.frame_tool)) {
+        let mut radius = app.ui.frame_tool.radius;
+        let out =
+            crate::option_cells::number(tl!("Radius"), Bind::bound(&mut radius), RADIUS).unit("px").tooltip(tl!("Set radius of rounded corners")).show(ui);
+        app.ui.frame_tool.radius = radius;
+        if let Some(alert) = out.out_of_range {
+            crate::option_cells::range_alert(app, ui, &alert);
+        }
+    }
+    if app.ui.frame_tool.shape == "polygon" {
+        // The star ratio in whole percents, 1 to 100, and Smooth Star Indents (#13876).
+        let mut ratio = app.ui.frame_tool.star_ratio;
+        let out = crate::option_cells::number(tl!("Star Ratio"), Bind::bound(&mut ratio), STAR_RATIO).unit("%").whole().show(ui);
+        app.ui.frame_tool.star_ratio = ratio;
+        if let Some(alert) = out.out_of_range {
+            crate::option_cells::range_alert(app, ui, &alert);
+        }
+        let mut smooth = app.ui.frame_tool.smooth_indents;
+        Checkbox::new(Bind::bound(&mut smooth)).label(tl!("Smooth Star Indents")).show(ui);
+        app.ui.frame_tool.smooth_indents = smooth;
+    }
     if app.ui.frame_tool.shape == "custom" {
         crate::preset_panels::shape_picker(app, ui);
     }
     Divider::vertical().show(ui);
-    let mut value = selected(app).and_then(|l| l.frame.as_ref()).map_or_else(|| app.ui.frame_tool.stroke.clone(), |f| f.stroke.clone());
-    if let Some(change) = stroke::cells(ui, &mut value, "frame-bar") {
-        app.ui.frame_tool.stroke = value.clone();
-        if let Some(id) = selected(app).map(|l| l.id) {
-            let r = app.run("layer.frame.set", json!({"layer":id.0,"stroke":stroke::param(&value),"coalesce":change.coalesce}));
-            report(app, r);
-        }
+    // The tool's own stroke, the one the next frame gets (#13874): a selected frame keeps its own, which the
+    // Properties panel's frame section edits.
+    if let Some(stroke) = options_stroke(app, ui) {
+        app.ui.frame_tool.stroke = stroke;
     }
     true
+}
+
+/// The stroke after the options bar's swatch picked `paint` (#13873): a colour turns it on with that colour and
+/// `style`'s width and alignment, No Color turns it off. Other paints aren't a frame stroke (not measured): no change.
+pub(crate) fn stroke_after_swatch(style: &photocraft_doc::ShapeStroke, paint: &Paint) -> Option<Option<photocraft_doc::ShapeStroke>> {
+    match paint {
+        Paint::None => Some(None),
+        Paint::Solid(c) => {
+            let [r, g, b, a] = crate::shape_paint_ui::rgba(*c);
+            Some(Some(photocraft_doc::ShapeStroke { paint: photocraft_doc::Fill::Solid(photocraft_doc::Color::rgba(r, g, b, a)), ..style.clone() }))
+        }
+        _ => None,
+    }
+}
+
+/// The Frame tool's options-bar stroke (#13873): the stroke swatch (No Color by default) with the recent colours and
+/// the swatches, the width (0 to 288 px, decimals kept) and the alignment, always shown. The tool's stroke is the one
+/// shown; its width, alignment and colour are kept in `stroke_style` while it is off. Returns the new stroke when it
+/// changed.
+fn options_stroke(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<Option<photocraft_doc::ShapeStroke>> {
+    let stroke = app.ui.frame_tool.stroke.clone();
+    let mut style = stroke.clone().unwrap_or_else(|| app.ui.frame_tool.stroke_style.clone());
+    let mut changed: Option<Option<photocraft_doc::ShapeStroke>> = None;
+    let bg = app.session.tools.background;
+    let recent: Vec<craft::theme::Srgba> =
+        crate::paint_picker::recent_colors(&app.session).into_iter().map(|c| crate::shape_paint_ui::srgba([c[0], c[1], c[2], 1.0])).collect();
+    let shown = crate::shape_paint_ui::paint_of(stroke.as_ref().map(|s| &s.paint));
+    let picked = PaintChip::new(tl!("Stroke Color"), Bind::given(shown), crate::shape_paint_ui::srgba(bg))
+        .tooltip(tl!("Set Frame stroke type"))
+        .recent(&recent)
+        .swatches(&app.session.presets().swatches, Bind::bound(&mut app.ui.paint_folders))
+        .show(ui)
+        .edit
+        .events;
+    if let Some((paint, _)) = stroke::land("frame-bar-paint", &picked) {
+        changed = stroke_after_swatch(&style, &paint);
+    }
+    let before = style.clone();
+    let mut width = style.width;
+    let out = crate::option_cells::number(tl!("Set Frame stroke width"), Bind::bound(&mut width), STROKE_WIDTH).unit("px").show(ui);
+    if let Some(alert) = out.out_of_range {
+        crate::option_cells::range_alert(app, ui, &alert);
+    }
+    style.width = width;
+    let aligns =
+        [Entry::new(StrokeAlign::Inside, tl!("Inside")), Entry::new(StrokeAlign::Center, tl!("Center")), Entry::new(StrokeAlign::Outside, tl!("Outside"))];
+    let align = Select::new(tl!("Set align type for stroke"), Bind::given(style.align), &aligns).show(ui).events;
+    if let Some((a, _)) = stroke::land("frame-bar-align", &align) {
+        style.align = a;
+    }
+    if changed.is_none() && style != before {
+        // Width and alignment change the stroke when it is on, and are only kept for later (below) when it is off.
+        changed = stroke.as_ref().map(|_| Some(style.clone()));
+    }
+    // Whatever the stroke is now, its width, alignment and colour are the next ones to use.
+    let kept = changed.clone().flatten().unwrap_or_else(|| style.clone());
+    app.ui.frame_tool.stroke_style = photocraft_doc::ShapeStroke { width: style.width, align: style.align, ..kept };
+    changed
 }
 
 #[cfg(test)]
