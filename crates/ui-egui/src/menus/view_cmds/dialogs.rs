@@ -598,6 +598,8 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         list.extend([("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
         opts(&list)
     };
+    // The Calculations channel options, for dropping a remembered channel the document no longer lists.
+    let mut calculations_ids: Vec<String> = Vec::new();
     let rows = match id {
         "select.saveSelection" => vec![
             choice("channel", tl!("Channel"), channels(&alphas), "new"),
@@ -645,26 +647,57 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             let alpha_names: Vec<String> = d.channels.iter().map(|c| c.name.clone()).collect();
             let (list, default) =
                 calculations_channels(mode, None, d.background().is_some(), &alpha_names).unwrap_or_else(|| (channels(&load), chans[0].clone()));
+            calculations_ids = list.iter().map(|(id, _)| id.clone()).collect();
+            // Blending is remembered for every document; the other rows come back only on the document the last OK
+            // ran on (#14531, `calculations_opened`).
             vec![
-                choice("source1Channel", tl!("Source 1 Channel"), list.clone(), &default),
-                Param::new("source1Invert", tl!("Invert Source 1"), ParamKind::bool(false)),
-                choice("source2Channel", tl!("Source 2 Channel"), list, &default),
-                Param::new("source2Invert", tl!("Invert Source 2"), ParamKind::bool(false)),
+                choice("source1Channel", tl!("Source 1 Channel"), list.clone(), &default).not_remembered(),
+                Param::new("source1Invert", tl!("Invert Source 1"), ParamKind::bool(false)).not_remembered(),
+                choice("source2Channel", tl!("Source 2 Channel"), list, &default).not_remembered(),
+                Param::new("source2Invert", tl!("Invert Source 2"), ParamKind::bool(false)).not_remembered(),
                 choice("blending", tl!("Blending"), blend_modes(), "multiply"),
-                Param::new("opacity", tl!("Opacity"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)),
+                Param::new("opacity", tl!("Opacity"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)).not_remembered(),
                 choice(
                     "result",
                     tl!("Result"),
                     opts(&[("newChannel", tl!("New Channel")), ("newDocument", tl!("New Document")), ("selection", tl!("Selection"))]),
                     "newChannel",
-                ),
+                )
+                .not_remembered(),
             ]
         }
         // `params_for` routes only the four ids above here, so this asks for a new arm instead of
         // letting a fifth channel command quietly take the Calculations rows.
         _ => return None,
     };
-    Some((rows, DialogFields::new()))
+    let fields = if id == "image.calculations" { calculations_opened(app, d.id, &calculations_ids) } else { DialogFields::new() };
+    Some((rows, fields))
+}
+
+/// Where the confirmed Calculations values of a document are kept for this session (#14531).
+fn calculations_memory(doc: photocraft_doc::DocId) -> egui::Id {
+    egui::Id::unique("photocraft.image.calculations").with(doc.0)
+}
+
+/// The values Calculations opens with on `doc`: those of the last OK on it, Blending aside (the dialog's own memory
+/// keeps that for every document); a channel no longer in `channels` falls back to the default.
+fn calculations_opened(app: &PhotocraftApp, doc: photocraft_doc::DocId, channels: &[String]) -> DialogFields {
+    let mut fields: DialogFields = app.ctx().data(|d| d.get_temp(calculations_memory(doc))).unwrap_or_default();
+    for key in ["source1Channel", "source2Channel"] {
+        if fields.text(key).is_some_and(|name| !channels.iter().any(|c| c == name)) {
+            fields.remove(key);
+        }
+    }
+    fields
+}
+
+/// After a successful OK in Calculations opened on `doc`: keeps its values for the next opening on that document.
+pub(crate) fn calculations_confirmed(app: &PhotocraftApp, doc: photocraft_doc::DocId, fields: &DialogFields) {
+    let mut kept = fields.clone();
+    // Blending is the dialog's own memory, and the Preview box (#14530) is not a value of the run.
+    kept.remove("blending");
+    kept.remove("preview");
+    app.ctx().data_mut(|d| d.insert_temp(calculations_memory(doc), kept));
 }
 
 /// Apply Image's Source (#14480): the index of one of [`apply_image_documents`], the target by default.
