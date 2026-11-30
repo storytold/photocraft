@@ -8,7 +8,7 @@
 //! Every parameter is validated: a bad one is an error, never a panic.
 
 use photocraft_algo::content_aware::FillOptions;
-use photocraft_color::{BlendMode, ColorMode};
+use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_geom::Rect;
 #[cfg(test)]
 use photocraft_geom::TILE_SIZE;
@@ -159,9 +159,19 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                     "Fill with History needs a source of the document's colour mode and bit depth: set a matching source in the History panel".into(),
                 ));
             }
-            let src = crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p)
-                .map_err(|_| EngineError::Other("the target did not exist (as pixels, a mask or a channel) in that history state".into()))?;
-            Source::Pixels(area, read_rgba(src, area, "reading Fill's history source")?)
+            match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
+                Ok(src) => Source::Pixels(area, read_rgba(src, area, "reading Fill's history source")?),
+                // A pixel layer the source state lacks (a new, duplicated or flattened layer) counts as transparent
+                // there, as in the reference application; the Background (after Flatten Image) takes white, not the
+                // background colour (#17465). Masks and channels the source lacks stay an error.
+                Err(_)
+                    if let Some(lid) =
+                        id.filter(|&l| crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && source_doc.layer(l).is_none()) =>
+                {
+                    Source::Color(if st.doc.is_background(lid) { [1.0; 4] } else { [0.0; 4] })
+                }
+                Err(_) => return Err(EngineError::Other("the target did not exist (as pixels, a mask or a channel) in that history state".into())),
+            }
         }
         "contentAware" => {
             let sel = sel.as_ref().ok_or_else(|| EngineError::Other("Content-Aware fill needs a selection".into()))?;
@@ -181,6 +191,15 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             content_aware(surf, sel, doc_bounds, &options)?
         }
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
+    };
+    // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
+    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487).
+    let source = match source {
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => match quick_mask_gray(s, p, c) {
+            Some(g) => Source::Color(g),
+            None => source,
+        },
+        source => source,
     };
     // One colour fills as its nearest table entry, uniform over the area, with no dither.
     let source = match (&table, source) {
@@ -280,6 +299,21 @@ fn check_quick_mask(contents: &str, mode: BlendMode, preserve: bool) -> Result<(
     Ok(())
 }
 
+/// The grey a colour takes in the Quick Mask of an 8- or 16-bit Grayscale, CMYK or Lab document (the Grayscale
+/// document's own swatch grey). None elsewhere: RGB documents keep the RGB weights, and 32-bit documents and the
+/// other modes, which were not measured, keep them too.
+fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
+    let doc = &s.active()?.doc;
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::QuickMask || doc.depth == SampleType::F32 {
+        return None;
+    }
+    match doc.mode {
+        ColorMode::Grayscale => Some(crate::color_cmds::swatch_in_doc(s, c)),
+        ColorMode::Cmyk | ColorMode::Lab => crate::color_cmds::swatch_sgray(s, c),
+        _ => None,
+    }
+}
+
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.
 fn color_source(s: &Session, c: [f32; 4], role: usize) -> Source {
     match s.tools.picked_role_cmyk(role) {
@@ -313,8 +347,16 @@ mod grayscale_color_tests;
 mod duotone_grey_value_tests;
 
 #[cfg(test)]
+#[path = "../fill_quick_mask_mode_gray_tests.rs"]
+mod fill_quick_mask_mode_gray_tests;
+
+#[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
 mod fill_dissolve_opacity_rounding_tests;
 
 #[cfg(test)]
 mod indexed_palette_tests;
+
+#[cfg(test)]
+#[path = "../fill_history_missing_layer_tests.rs"]
+mod fill_history_missing_layer_tests;

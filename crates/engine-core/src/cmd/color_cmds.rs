@@ -850,19 +850,30 @@ pub fn swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
     if s.color().settings.working_gray != default_gray.id() || document_profile(&st.doc).content_hash() != default_gray.profile().content_hash() {
         return c;
     }
-    let opts = craft_cms::TransformOptions { intent: Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let Ok(t) = craft_cms::cached(&working_profile(ColorMode::Rgb), &Arc::new(target.profile().clone()), opts) else { return c };
-    let mut out = [0.0f32; 16];
-    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() {
-        return c;
+    swatch_to_gray(target, c).unwrap_or(c)
+}
+
+/// A swatch colour's gray with the sRGB tone curve (sGray), the conversion [`swatch_in_doc`] makes in a Grayscale
+/// document, as equal R, G and B. None outside the default Working Gray (Dot Gain 20 %) or when the conversion fails.
+pub fn swatch_sgray(s: &Session, c: [f32; 4]) -> Option<[f32; 4]> {
+    if s.color().settings.working_gray != Builtin::DotGain20Compat.id() {
+        return None;
     }
+    swatch_to_gray(Builtin::SGray, c)
+}
+
+/// A swatch colour converted to the gray profile `target` (relative colorimetric with black point compensation), as
+/// equal R, G and B; None when the conversion fails.
+fn swatch_to_gray(target: Builtin, c: [f32; 4]) -> Option<[f32; 4]> {
+    let opts = craft_cms::TransformOptions { intent: Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let t = craft_cms::cached(&working_profile(ColorMode::Rgb), &Arc::new(target.profile().clone()), opts).ok()?;
+    let mut out = [0.0f32; 16];
+    t.eval(&[c[0], c[1], c[2]], &mut out).ok()?;
     let g = out[0];
-    if g.is_finite() {
+    g.is_finite().then(|| {
         let g = g.clamp(0.0, 1.0);
         [g, g, g, c[3]]
-    } else {
-        c
-    }
+    })
 }
 
 /// The gray [`swatch_in_doc`] converts swatches to: sGray in Grayscale, gamma 2.2 in 8-bit Monotone.
