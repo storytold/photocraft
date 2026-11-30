@@ -294,6 +294,8 @@ fn base_root() -> RootEnv {
     // The title bar keeps the arrow, also over the menu titles on it, as an OS title bar does: the default open hand
     // shows as Windows' four-way Move cursor (#16993).
     root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
+    // File > New's preset cards: line-art sheets on flat cards, a clipboard on the Clipboard card (#18413).
+    root.values.set(craft::ui::patterns::form_dialogs::PresetCardLook::Glyph);
     root
 }
 
