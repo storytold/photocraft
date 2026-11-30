@@ -30,7 +30,7 @@ fn harness_with(gpu: bool) -> Option<Harness> {
 fn harness_with_scale(gpu: bool, ppp: f32) -> Option<Harness> {
     // At 2× the same document pixels take half as many points. Keep the samples
     // inside the viewport without reading back a 2800 × 1600 frame.
-    let size = if ppp > 1.0 { egui::vec2(960.0, 600.0) } else { egui::vec2(1400.0, 800.0) };
+    let size = if ppp > 1.0 { egui::vec2(820.0, 570.0) } else { egui::vec2(900.0, 640.0) };
     let built = std::panic::catch_unwind(|| {
         egui_kittest::Harness::builder().with_size(size).with_pixels_per_point(ppp).with_max_steps(64).wgpu().build_eframe(|cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -123,7 +123,8 @@ fn render_on(h: &mut Harness, gpu: bool, zoom: f32, doc: u32, black: bool) -> (S
         return (img, origin.x.round() as u32, origin.y.round() as u32, (doc as f32 * zoom).round() as u32);
     }
     let r = h.state().last_canvas_rect;
-    let (cx, cy) = (r.center().x as u32, r.center().y as u32);
+    let center = r.center() * h.ctx.pixels_per_point();
+    let (cx, cy) = (center.x as u32, center.y as u32);
     let (x0, w) = longest_run((0..width).map(|x| is_checker_grey(img.at(x, cy))));
     let (y0, hgt) = longest_run((0..height).map(|y| is_checker_grey(img.at(cx, y))));
     let doc_px = (doc as f32 * zoom).round() as i64;
@@ -136,9 +137,22 @@ fn checker_cells_are_8_screen_pixels_at_every_zoom() {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut h) = harness() else { return };
     h.run_steps(4);
-    // The 8 px cell never changes with the zoom.
+    // The checker draws in physical pixels, independent of the document zoom.
+    // Sample reduced, 1:1, fractional and magnified views, including 2× displays.
+    let zooms_1x: &[(f32, u32)] = if photocraft_testkit::full_sweep() {
+        &[(0.5, 64), (1.0, 64), (1.1, 64), (2.0, 32), (3.3, 32), (5.5, 32), (8.0, 32), (13.0, 32), (32.0, 12)]
+    } else {
+        &[(0.5, 64), (1.0, 64), (1.1, 64)]
+    };
+    let zooms_2x = [(8.0, 32), (32.0, 12)];
+    let cases = zooms_1x.iter().map(|&(zoom, doc)| (1.0, zoom, doc)).chain(zooms_2x.into_iter().map(|(zoom, doc)| (2.0, zoom, doc)));
     let mut current_size = 0;
-    for (zoom, doc) in [(0.5, 64), (1.0, 64), (1.1, 64), (2.0, 32), (3.3, 32), (5.5, 32), (8.0, 32), (13.0, 32), (32.0, 12)] {
+    for (ppp, zoom, doc) in cases {
+        if h.ctx.pixels_per_point() != ppp {
+            h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT).expect("root viewport").native_pixels_per_point = Some(ppp);
+            h.run_steps(4);
+        }
+        assert_eq!(h.ctx.pixels_per_point(), ppp);
         if current_size != doc {
             open_document(&mut h, doc, false, false);
             current_size = doc;
@@ -176,11 +190,11 @@ fn pixel_grid_shows_above_500_percent_and_lightens_a_dark_pixel_by_about_a_quart
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut h) = harness() else { return };
     h.run_steps(4);
-    open_document(&mut h, 48, true, true);
-    let (flat, x0, y0, _) = render_on(&mut h, true, 5.0, 48, true);
+    open_document(&mut h, 24, true, true);
+    let (flat, x0, y0, _) = render_on(&mut h, true, 5.0, 24, true);
     assert!(lit_columns(&flat, x0, y0 + 20, 100).is_empty(), "no grid at 500%");
     for zoom in [6.0f32, 8.0, 12.0] {
-        let (img, x0, y0, _) = render_on(&mut h, true, zoom, 48, true);
+        let (img, x0, y0, _) = render_on(&mut h, true, zoom, 24, true);
         let lit = lit_columns(&img, x0, y0 + (zoom * 3.5) as u32, (zoom * 10.0) as u32);
         assert_eq!(lit.len(), 10, "zoom {zoom}: grid columns {lit:?}");
         assert!(lit.windows(2).all(|p| p[1] - p[0] == zoom as u32), "zoom {zoom}: spacing of {lit:?}");
@@ -212,11 +226,11 @@ fn cpu_pixel_grid_shows_above_500_percent_over_content() {
     for ppp in [1.0, 2.0] {
         let Some(mut h) = harness_with_scale(false, ppp) else { return };
         h.run_steps(4);
-        open_document(&mut h, 48, true, true);
-        let (flat, x0, y0, _) = render_on(&mut h, false, 5.0, 48, true);
+        open_document(&mut h, 24, true, true);
+        let (flat, x0, y0, _) = render_on(&mut h, false, 5.0, 24, true);
         assert!(lit_columns(&flat, x0, y0 + 20, 100).is_empty(), "no grid at 500%");
         for zoom in [6.0f32, 8.0, 12.0] {
-            let (img, x0, y0, _) = render_on(&mut h, false, zoom, 48, true);
+            let (img, x0, y0, _) = render_on(&mut h, false, zoom, 24, true);
             let y = y0 + (zoom * 3.5) as u32;
             let lit = lit_columns(&img, x0, y, (zoom * 10.0) as u32);
             assert_eq!(lit.len(), 10, "scale {ppp}, zoom {zoom}: one physical pixel per line, columns {lit:?}");
@@ -324,9 +338,16 @@ fn pixel_grid_is_solid_and_visible_at_scale(gpu: bool, ppp: f32) {
         app.session.add_document(doc, None);
         app.sync_views();
         app.ui.view.show.pixel_grid = true;
-        // The 8-bit case also covers the threshold on both canvases at both display scales.
-        let zooms: &[f32] = if depth == SampleType::U8 { &[5.0, 7.119, 8.0, 22.825] } else { &[7.119, 8.0, 22.825] };
-        for &zoom in zooms {
+        // Keep the 500% cutoff at each scale. Across the two scales, sample both
+        // fractional and integer grid alignment, including the largest zoom.
+        let visible_zooms: &[f32] = if photocraft_testkit::full_sweep() {
+            &[7.119, 8.0, 22.825]
+        } else if ppp == 1.0 {
+            &[7.119]
+        } else {
+            &[8.0, 22.825]
+        };
+        for zoom in (depth == SampleType::U8).then_some(5.0).into_iter().chain(visible_zooms.iter().copied()) {
             set_view(&mut h, zoom, [16.0, 8.0]);
             assert_eq!(h.state().perf.gpu, gpu);
             assert_eq!(h.ctx.pixels_per_point(), ppp);

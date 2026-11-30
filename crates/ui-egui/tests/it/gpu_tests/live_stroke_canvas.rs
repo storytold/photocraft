@@ -155,7 +155,9 @@ fn frames(h: &mut Harness, c: Case) -> (Pixels, Pixels, Pixels, bool) {
     let before = canvas(h);
     let pressure = |t: f64| if c.pressure { 0.3 + 0.7 * t } else { 1.0 };
     control(h, "ui.pointer", json!({"events": [{"kind": "down", "x": 100, "y": 100, "pressure": pressure(0.0)}]}));
-    let n = 14;
+    // Keep the whole curved path and both ends of the pressure ramp. The full
+    // sweep also exercises the original denser sequence of pointer events.
+    let n = if photocraft_testkit::full_sweep() { 14 } else { 8 };
     let mut last = (100.0, 100.0);
     for i in 1..=n {
         let t = f64::from(i) / f64::from(n);
