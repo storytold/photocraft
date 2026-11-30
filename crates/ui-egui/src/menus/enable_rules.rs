@@ -1,11 +1,60 @@
 //! Photoshop menu enablement the engine's per-command checks don't express: the Background layer
 //! (no styles, masks, clipping, arranging, grouping, transforms without a selection), layer-kind
-//! specific items (Rasterize ›, Combine Shapes ›), and single-layer documents (Merge Visible,
-//! Flatten Image, Load Selection without a saved selection).
+//! specific items (Rasterize ›, Combine Shapes ›), single-layer documents (Merge Visible,
+//! Flatten Image, Load Selection without a saved selection), and filters on a locked layer.
 //! Applied on top of `menus::is_enabled`, so menus, shortcuts and the Layers context menu grey the
 //! same items Photoshop greys.
 
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+
+/// Filter items Photoshop greys while the layer's pixels are locked (measured in Photoshop
+/// 28.0.0). Lock All and Lock Image Pixels grey every filter but Render's Flame, Picture Frame and
+/// Tree, which keep their state; Lock Image Pixels also keeps Convert for Smart Filters. On a smart
+/// object (which has no pixel lock) Lock All greys them all. Last Filter, Lighting Effects, a lock
+/// held by a group, a targeted mask, channel or Quick Mask, and type, shape or fill layers were not
+/// measured, so they keep their state; the engine still refuses an edit of locked pixels.
+pub(crate) fn locked_layer_blocks(id: &str, l: &Layer, target: &serde_json::Value) -> bool {
+    if !id.starts_with("filter.") || matches!(id, "filter.lastFilter" | "filter.render.lightingEffects") || !edits_pixels(target) {
+        return false;
+    }
+    let drawing = locked_drawing_alert(id).is_some();
+    match l.content {
+        LayerContent::Raster(_) if l.locks.all => !drawing,
+        LayerContent::Raster(_) if l.locks.pixels => !drawing && id != "filter.convertForSmartFilters",
+        LayerContent::Smart(_) => l.locks.all,
+        _ => false,
+    }
+}
+
+/// The paint target is the layer's own pixels (or a set of its colour channels), not a mask,
+/// alpha channel or Quick Mask.
+fn edits_pixels(target: &serde_json::Value) -> bool {
+    target == "pixels" || target.as_object().is_some_and(|o| !o.contains_key("channel"))
+}
+
+const FLAME_LOCKED: &str = "Could not complete the Flame command because the layer is locked.";
+const PICTURE_FRAME_LOCKED: &str = "Could not complete the Picture Frame command because the layer is locked.";
+const TREE_LOCKED: &str = "Could not complete the Tree command because the layer is locked.";
+
+/// Render's Flame, Picture Frame and Tree stay live on a locked pixel layer, but Photoshop answers
+/// them with this alert before their dialog opens.
+fn locked_drawing_alert(id: &str) -> Option<&'static str> {
+    match id {
+        "filter.render.flame" => Some(FLAME_LOCKED),
+        "filter.render.pictureFrame" => Some(PICTURE_FRAME_LOCKED),
+        "filter.render.tree" => Some(TREE_LOCKED),
+        _ => None,
+    }
+}
+
+/// The alert `id` answers with instead of opening its dialog on the active layer: Flame, Picture
+/// Frame or Tree on a pixel layer with Lock All or Lock Image Pixels.
+pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Option<&'static str> {
+    let message = locked_drawing_alert(id)?;
+    let st = app.session.active()?;
+    let l = st.active_layer.and_then(|a| st.doc.layer(a))?;
+    (matches!(l.content, LayerContent::Raster(_)) && (l.locks.all || l.locks.pixels) && edits_pixels(&crate::canvas::paint_target(app))).then_some(message)
+}
 
 /// Commands Photoshop greys while the Background layer is the active layer.
 fn background_blocks(id: &str, has_selection: bool) -> bool {
@@ -132,6 +181,10 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     let Some(st) = app.session.active() else { return false };
     let active = st.active_layer.and_then(|a| st.doc.layer(a));
+    // A filter on locked pixels would open and then refuse its OK, so it is greyed instead.
+    if id.starts_with("filter.") && active.is_some_and(|l| locked_layer_blocks(id, l, &crate::canvas::paint_target(app))) {
+        return true;
+    }
     // The split warps edit the open Warp box's grid, or a smart object's stored warp: without
     // either there is no grid to split (#12494).
     if matches!(
@@ -516,3 +569,7 @@ mod tests {
 #[cfg(test)]
 #[path = "warp_split_enable_tests.rs"]
 mod warp_split_enable_tests;
+
+#[cfg(test)]
+#[path = "locked_layer_filter_enable_tests.rs"]
+mod locked_layer_filter_enable_tests;
