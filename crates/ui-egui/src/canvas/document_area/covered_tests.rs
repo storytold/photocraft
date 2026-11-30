@@ -4,10 +4,17 @@ use super::MAIN_PASSES;
 use crate::PhotocraftApp;
 use serde_json::json;
 
+fn count() -> usize {
+    MAIN_PASSES.with(std::cell::Cell::get)
+}
+
+/// How many of the next few frames drew the main document area. An idle frame may skip the UI pass, so a few run.
 fn passes(app: &mut PhotocraftApp) -> usize {
-    let before = MAIN_PASSES.with(std::cell::Cell::get);
-    crate::canvas::testing::frame(app);
-    MAIN_PASSES.with(std::cell::Cell::get) - before
+    let before = count();
+    for _ in 0..4 {
+        crate::canvas::testing::frame(app);
+    }
+    count() - before
 }
 
 /// The main canvas is drawn without a workspace, not while Liquify, Select and Mask or Filter Gallery is open, and
@@ -27,9 +34,11 @@ fn a_full_window_workspace_skips_the_main_canvas() {
         crate::canvas::testing::frame(&mut app);
         assert_eq!(crate::distort_ui::modal_workspace(&app), Some(key), "{key} is open");
         assert_eq!(passes(&mut app), 0, "nothing drawn under {key}");
+        // The frames that close the workspace draw the canvas again; later idle frames may skip the pass.
+        let before = count();
         crate::control::dialogs::workspace_ui(&mut app, &ctx, key, &json!({"cancel": true})).unwrap();
         crate::canvas::testing::frame(&mut app);
         assert_eq!(crate::distort_ui::modal_workspace(&app), None, "{key} closed");
-        assert!(passes(&mut app) > 0, "the canvas is drawn again after {key}");
+        assert!(count() > before, "the canvas is drawn again after {key}");
     }
 }
