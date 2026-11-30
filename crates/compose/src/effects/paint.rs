@@ -355,6 +355,19 @@ pub fn aa_shift(on: bool, c: &Contour, size: f32, spread: f32) -> f32 {
     if on && anti_aliased_contour(c) && anti_aliased_geometry(size, spread) { -1.0 / 3.0 } else { 0.0 }
 }
 
+/// The sub-pixel offset an Anti-aliased Satin builds both of its shifted copies from (#14984):
+/// the same third of a pixel towards the top-left as `aa_shift`, which moves the whole satin
+/// pattern while keeping its Distance. The reference application was measured with the Gaussian
+/// and the Ring contour (both bands move up: the top band lighter at its inner end, the bottom band
+/// darker) and with Linear (no change at all, which `satin_lut`'s identity makes a non-event
+/// anyway, so it keeps today's map bit-for-bit); every other contour, and a Size whose blur is the
+/// identity (`anti_aliased_geometry` with no spread: Size 0, and Size 1, which has its own measured
+/// kernel, #14983), keeps today's map. Public because the GPU satin builder asks the same rule.
+pub fn satin_aa_shift(on: bool, c: &Contour, size: f32) -> f32 {
+    let measured = matches!(c, Contour::Custom { name, .. } if name.eq_ignore_ascii_case("Gaussian") || name.eq_ignore_ascii_case("Ring"));
+    if on && measured && anti_aliased_geometry(size, 0.0) { -1.0 / 3.0 } else { 0.0 }
+}
+
 /// The lengths a 100 % gradient at `angle` spans in a `w` × `h` frame: the chord (Linear and
 /// Reflected) and the ellipse-norm length (Radial, Angle, Diamond; its half is the radius).
 pub fn gradient_units(angle: f32, w: f32, h: f32) -> (f32, f32) {
@@ -502,10 +515,10 @@ pub fn spread_split(size: f32, spread: f32) -> (f32, f32) {
 pub(super) fn shadow_map(shape: &Map, s: &Shadow, light: &GlobalLight, inner: bool, origin: (i32, i32)) -> Map {
     let angle = if s.use_global_light { light.angle } else { s.angle };
     let (dx, dy) = offset(angle, s.distance);
-    // #14934: an Anti-aliased Inner Shadow builds its map from the shape off-centre (`aa_shift`).
-    // Only the inner branch was measured, so a Drop Shadow keeps today's map (#14881 is its own),
-    // and `aa_shift` leaves every Choke that dilates and every Size whose blur is the identity.
-    let aa = aa_shift(inner && s.anti_alias, &s.contour, s.size, s.spread);
+    // #14934 (Inner Shadow) and #14881 (Drop Shadow): an Anti-aliased shadow builds its map from
+    // the shape off-centre (`aa_shift`); both measured the same third of a pixel. `aa_shift`
+    // leaves every Choke / Spread that dilates and every Size whose blur is the identity.
+    let aa = aa_shift(s.anti_alias, &s.contour, s.size, s.spread);
     let src = if inner { shape.clone().map(|a| 1.0 - a) } else { shape.clone() };
     let mut m = src.shifted(dx + aa, dy + aa, if inner { 1.0 } else { 0.0 });
     let (r, bw) = spread_split(s.size, s.spread);

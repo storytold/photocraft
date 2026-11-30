@@ -70,6 +70,42 @@ pub(crate) fn click_tool_cursor(tool: Tool, precise: bool) -> Option<Cursor> {
     }
 }
 
+/// Object Selection's pointer (#12865): a crosshair centred on the hotspot with a small dotted
+/// rectangle at its lower right, the same with ⇧, ⌥ or ⇧⌥ held (the keys still add, subtract and
+/// intersect, but draw no + / − / ×). The options bar's own mode (`bar_badge`, #12853) keeps the
+/// badged crosshair, with Precise Other Cursors or Caps Lock too, as before. Otherwise Precise
+/// Other Cursors (or Caps Lock, `precise`) keep the plain crosshair, as before: the reference was
+/// not measured in either case.
+pub(crate) fn object_selection_cursor(bar_badge: Option<CursorBadge>, precise: bool) -> Cursor {
+    match bar_badge {
+        Some(badge) => PaintedCursor::badged(craft::behavior::CursorIcon::Crosshair, badge).into(),
+        None if precise => Cursor::Painted(PaintedCursor::Crosshair),
+        None => Cursor::Painted(PaintedCursor::outline(object_selection_rings())),
+    }
+}
+
+/// [`object_selection_cursor`]'s strokes around the hotspot: the four crosshair arms, then the
+/// dotted rectangle (x 4–12, y 4–10) as dashes 2 points long with 1 point gaps.
+pub(crate) fn object_selection_rings() -> Vec<Vec<egui::Pos2>> {
+    use egui::pos2;
+    let mut rings = vec![vec![pos2(-8.0, 0.0), pos2(8.0, 0.0)], vec![pos2(0.0, -8.0), pos2(0.0, 8.0)]];
+    let (x0, y0, x1, y1) = (4.0f32, 4.0f32, 12.0f32, 10.0f32);
+    let mut dashes = |a: egui::Pos2, b: egui::Pos2| {
+        let len = (b - a).length();
+        let dir = (b - a) / len;
+        let mut t = 0.0;
+        while t < len {
+            rings.push(vec![a + dir * t, a + dir * (t + 2.0).min(len)]);
+            t += 3.0;
+        }
+    };
+    dashes(pos2(x0, y0), pos2(x1, y0));
+    dashes(pos2(x1, y0), pos2(x1, y1));
+    dashes(pos2(x1, y1), pos2(x0, y1));
+    dashes(pos2(x0, y1), pos2(x0, y0));
+    rings
+}
+
 /// The Magic Eraser icon's point that sits on the pointer, in its 24-unit box: the middle of the eraser's end, which
 /// lies at the lower left of the `eraser_magic` glyph (#12001).
 pub(crate) const MAGIC_ERASER_HOTSPOT: egui::Vec2 = egui::vec2(4.6, 18.4);
@@ -102,15 +138,16 @@ pub(crate) fn alt_eyedropper(tool: Tool) -> bool {
 
 /// Shape tools whose Alt Eyedropper also updates the tool's Fill.
 pub(super) fn shape_alt_sets_fill(tool: Tool) -> bool {
-    matches!(tool, Tool::Triangle | Tool::CustomShape | Tool::Rectangle | Tool::EllipseShape | Tool::Polygon)
+    matches!(tool, Tool::Triangle | Tool::CustomShape | Tool::Rectangle | Tool::EllipseShape | Tool::Polygon | Tool::Star)
 }
 
-/// Whether an Alt or Shift+Alt press samples the foreground and Fill for the Triangle, Custom Shape,
-/// Rectangle, Ellipse and Polygon tools (#13364, #15856, #13333, #13224, #13317). Sampling requires Shape mode, no active shape layer, and a sampleable pixel.
-/// Control+Alt is excluded here, as in [`alt_samples`].
+/// Whether an Alt press samples the foreground and Fill for a shape tool. Sampling requires Shape
+/// mode, no active shape layer, and a sampleable pixel. The Star keeps Shift+Alt for drawing a
+/// constrained shape from the centre. Control+Alt is excluded, as in [`alt_samples`].
 pub(crate) fn shape_alt_samples(app: &mut PhotocraftApp, mods: Mods, x: f64, y: f64) -> bool {
     mods.alt
         && !mods.ctrl
+        && (!mods.shift || app.ui.tool != Tool::Star)
         && shape_alt_sets_fill(app.ui.tool)
         && app.ui.tool_options.shape_mode == craft::draw::ui::VectorMode::Shape
         && crate::vector_ui::active_shape_path(app).is_none()
@@ -122,9 +159,27 @@ pub(crate) fn alt_loads_mixer(tool: Tool, mods: craft::keymap::Mods) -> bool {
     mods.alt && !mods.ctrl && tool == Tool::MixerBrush
 }
 
-/// Whether the Mixer Brush's target layer has Lock All on, so its cursor shows the not-allowed mark.
-pub(crate) fn mixer_target_locked(app: &PhotocraftApp) -> bool {
-    app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))).is_some_and(|layer| layer.locks.all)
+/// Whether the painting tool shows the not-allowed cursor for its current target.
+pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
+    use photocraft_doc::LayerContent;
+
+    let tool = app.ui.tool;
+    if !matches!(tool, Tool::Brush | Tool::Eraser | Tool::PaintBucket | Tool::MixerBrush) {
+        return false;
+    }
+    let Some(state) = app.session.active() else { return false };
+    let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id)) else { return false };
+    let Some(layer) = state.doc.layer_at(path) else { return false };
+    if tool == Tool::MixerBrush {
+        // #11957 checks the active layer's own Lock All for the Mixer Brush.
+        return layer.locks.all;
+    }
+    let blocked = match &layer.content {
+        LayerContent::Raster(_) => state.doc.locks_at(path).all,
+        LayerContent::Text(_) => matches!(tool, Tool::Brush | Tool::PaintBucket),
+        _ => false,
+    };
+    blocked && state.doc.shown_at(path) && crate::brush_refusal::pixels_target(&super::paint_target(app))
 }
 
 #[cfg(test)]
@@ -172,6 +227,10 @@ mod paint_bucket_cursor_tests;
 mod quick_selection_cursor_tests;
 
 #[cfg(test)]
+#[path = "object_selection_cursor_tests.rs"]
+mod object_selection_cursor_tests;
+
+#[cfg(test)]
 #[path = "rectangle_alt_eyedropper_tests.rs"]
 mod rectangle_alt_eyedropper_tests;
 
@@ -194,3 +253,7 @@ mod custom_shape_alt_eyedropper_tests;
 #[cfg(test)]
 #[path = "magic_eraser_cursor_tests.rs"]
 mod magic_eraser_cursor_tests;
+
+#[cfg(test)]
+#[path = "locked_layer_cursor_tests.rs"]
+mod locked_layer_cursor_tests;
