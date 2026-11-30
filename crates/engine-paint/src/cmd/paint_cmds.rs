@@ -200,6 +200,10 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let reverse = b(p, "reverse", false);
     let opacity = opacity(p, "paint.gradient")?;
     let mode = fill_mode(p, "paint.gradient", false)?;
+    // Masks and channels have no transparency to paint behind: Behind would change nothing there.
+    if mode == FillMode::Behind && crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Err(EngineError::BadParams { cmd: "paint.gradient".into(), msg: "mode `behind` paints only a layer's pixels, not a mask or channel".into() });
+    }
     let dither = b(p, "dither", true); // Photoshop dithers gradients by default (reduces banding).
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {

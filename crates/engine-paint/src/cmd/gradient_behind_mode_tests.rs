@@ -66,3 +66,17 @@ fn an_unknown_mode_is_an_error_naming_it_and_paints_nothing() {
         assert_eq!(rgba_at(&s, 550)[3], 0.0, "{mode}: nothing is painted");
     }
 }
+
+#[test]
+fn behind_on_a_mask_or_channel_is_an_error_and_records_nothing() {
+    let mut s = red_half();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.new", json!({})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let steps = s.active().unwrap().history.entries().len();
+    for target in [json!("mask"), json!("quickMask"), json!({"channel": 0})] {
+        let err = drag(&mut s, json!({"mode": "behind", "target": target})).expect_err("behind on a mask or channel");
+        assert!(err.to_string().contains("behind"), "{target}: {err}");
+        assert_eq!(s.active().unwrap().history.entries().len(), steps, "{target}: no History step");
+    }
+}
