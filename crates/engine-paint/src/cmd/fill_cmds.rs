@@ -143,6 +143,11 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         "history" => {
             // A History panel row `state` or a `snapshot`, else the History Brush's source.
             let source_doc = crate::history_source::paint_source(st, p, CMD)?;
+            if !crate::history_source::same_mode_and_depth(st, &source_doc) {
+                return Err(EngineError::Other(
+                    "Fill with History needs a source of the document's colour mode and bit depth: set a matching source in the History panel".into(),
+                ));
+            }
             let src = crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p)
                 .map_err(|_| EngineError::Other("the target did not exist (as pixels, a mask or a channel) in that history state".into()))?;
             Source::Pixels(area, read_rgba(src, area, "reading Fill's history source")?)
