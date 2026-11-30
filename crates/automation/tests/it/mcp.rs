@@ -1379,10 +1379,7 @@ async fn invalid_edit_parameters_do_not_modify_the_document() {
         ("image.adjustments.desaturate", json!({"amount": 50}), "unknown parameter"),
         ("image.adjustments.desaturate", json!([]), "object"),
         ("document.pixel", json!({"x": 0}), "y must be a number"),
-        ("document.pixel", json!({"x": 8, "y": 0}), "outside"),
         ("image.crop", json!({"deleteCroppedPixels": "false"}), "must be true or false"),
-        ("image.crop", json!({"x": 0, "y": 0, "width": 9, "height": 8}), "outside"),
-        ("image.crop", json!({"x": 0, "y": 0, "width": 8, "height": 8, "angle": 45}), "outside"),
     ] {
         let step = json!({"id": id, "params": params});
         let reply = call(&client, "command_run", step.clone()).await;
@@ -1396,6 +1393,32 @@ async fn invalid_edit_parameters_do_not_modify_the_document() {
     assert_eq!(after["history"], before["history"]);
     assert_eq!(after["width"], 8);
     assert_eq!(after["height"], 8);
+    client.cancel().await.unwrap();
+}
+
+/// The headless session's gate is no reason to refuse a crop frame past the canvas: the Crop tool
+/// extends the canvas that way, and Reveal All always crops to a frame larger than the canvas.
+#[tokio::test(flavor = "multi_thread")]
+async fn gated_sessions_still_crop_past_the_canvas() {
+    let client = connect(PhotocraftMcp::headless()).await;
+    json_of(&call(&client, "doc_new", json!({"width": 8, "height": 8})).await);
+    let size = |doc: &Value| (doc["width"].as_u64().unwrap(), doc["height"].as_u64().unwrap());
+    let run = |id: &'static str, params: Value| {
+        let client = &client;
+        async move {
+            let reply = call(client, "command_run", json!({"id": id, "params": params})).await;
+            assert_ne!(reply.is_error, Some(true), "{id}: {}", text(&reply));
+        }
+    };
+    run("image.crop", json!({"x": -2, "y": 0, "width": 10, "height": 8})).await;
+    let extended = size(&json_of(&call(&client, "doc_inspect", json!({})).await));
+    assert!(extended.0 > 8, "an extending crop widens the canvas: {extended:?}");
+    run("image.crop", json!({"x": 2, "y": 0, "width": 4, "height": 8, "deleteCroppedPixels": false})).await;
+    let cropped = size(&json_of(&call(&client, "doc_inspect", json!({})).await));
+    assert!(cropped.0 < extended.0, "{cropped:?}");
+    run("image.revealAll", json!({})).await;
+    let revealed = size(&json_of(&call(&client, "doc_inspect", json!({})).await));
+    assert!(revealed.0 > cropped.0, "Reveal All brings the hidden pixels back: {revealed:?}");
     client.cancel().await.unwrap();
 }
 

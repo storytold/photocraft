@@ -858,31 +858,12 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         }
         _ => None,
     };
-    let angle = crop_angle(p)?;
-    if s.authorize.is_some()
-        && let Some(rect) = explicit
-    {
-        let bounds = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
-        let (sin, cos) = angle.unwrap_or(0.0).to_radians().sin_cos();
-        let (half_w, half_h) = (f64::from(rect.width()) / 2.0, f64::from(rect.height()) / 2.0);
-        let (cx, cy) = (f64::from(rect.x0) + half_w, f64::from(rect.y0) + half_h);
-        let extent_x = cos.abs() * half_w + sin.abs() * half_h;
-        let extent_y = sin.abs() * half_w + cos.abs() * half_h;
-        let epsilon = 1e-8;
-        if cx - extent_x < f64::from(bounds.x0) - epsilon
-            || cx + extent_x > f64::from(bounds.x1) + epsilon
-            || cy - extent_y < f64::from(bounds.y0) - epsilon
-            || cy + extent_y > f64::from(bounds.y1) + epsilon
-        {
-            return Err(bad("image.crop", format!("crop frame is outside the {}×{} canvas", bounds.width(), bounds.height())));
-        }
-    }
     let target = crop_target(p)?;
     if let Some((tw, th)) = target.size {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         check_resample_budget("image.crop", &d.doc, tw, th, "")?;
     }
-    if let Some(a) = angle {
+    if let Some(a) = crop_angle(p)? {
         let rect = explicit.ok_or_else(|| bad("image.crop", "an `angle` needs an explicit `x`, `y`, `width` and `height`"))?;
         return rotated_crop(s, rect, a, delete, content_aware, unlock, &target);
     }

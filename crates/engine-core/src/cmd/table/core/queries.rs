@@ -115,10 +115,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 };
                 let (x, y) = (coord("x")?, coord("y")?);
                 let d = s.active().ok_or(EngineError::NoDocument)?;
-                let bounds = d.doc.bounds();
-                if s.authorize.is_some() && !bounds.contains(x, y) {
-                    return Err(bad("document.pixel", format!("pixel ({x}, {y}) is outside the {}×{} canvas", bounds.width(), bounds.height())));
-                }
+                // At i32::MAX the 1x1 rect saturates to empty: a pixel that far out is transparent.
                 let px = photocraft_compose::render(&d.doc, Rect::from_xywh(x, y, 1, 1)).px.first().copied().unwrap_or_default();
                 Ok(json!(px))
             },
