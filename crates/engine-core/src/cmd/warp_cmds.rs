@@ -501,7 +501,7 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     if p.get("mesh").is_none() && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| is_stored_cylinder(l, &w)) {
         return Ok(json!({"layer": id.0, "changed": false}));
     }
-    let interp = Interp::parse(p.get("interpolation").and_then(Value::as_str).unwrap_or("bicubic"));
+    let interp = photocraft_algo::warp::warp_interp(Interp::parse(p.get("interpolation").and_then(Value::as_str).unwrap_or("bicubic")));
     let content_knots = p.get("mesh").is_some() && p.get("warp").is_none();
     // A background job when started with `Session::start` (as Free Transform, #4218): the warp of
     // a large layer runs on a worker with progress, and can be cancelled.
