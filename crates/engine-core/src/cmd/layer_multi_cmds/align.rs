@@ -53,7 +53,16 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let sel = selected(s);
     let to = p.get("to").and_then(Value::as_str).unwrap_or("auto").to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    let moved = s.edit("Align", |doc, _| {
+    // The History state is named after the entry (#18283).
+    let name = match edge {
+        Edge::Top => "Align Top Edges",
+        Edge::VCenter => "Align Vertical Centers",
+        Edge::Bottom => "Align Bottom Edges",
+        Edge::Left => "Align Left Edges",
+        Edge::HCenter => "Align Horizontal Centers",
+        Edge::Right => "Align Right Edges",
+    };
+    let moved = s.edit(name, |doc, _| {
         let items = bounded_selection(doc, &sel);
         if items.is_empty() {
             return Err(EngineError::Other("the selected layers have no content to align".into()));
@@ -160,3 +169,7 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     })?;
     Ok(json!({"moved": moved}))
 }
+
+#[cfg(test)]
+#[path = "align_history_names_tests.rs"]
+mod align_history_names_tests;

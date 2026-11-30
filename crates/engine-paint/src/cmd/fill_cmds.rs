@@ -6,7 +6,7 @@
 //! Every parameter is validated: a bad one is an error, never a panic.
 
 use photocraft_algo::content_aware::FillOptions;
-use photocraft_color::{BlendMode, ColorMode};
+use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_geom::Rect;
 #[cfg(test)]
 use photocraft_geom::TILE_SIZE;
@@ -177,7 +177,15 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
-    let source = quick_mask_gray(&st.doc, p, source);
+    // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
+    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11 (#17485).
+    let source = match source {
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => match quick_mask_gray(s, p, c) {
+            Some(g) => Source::Color(g),
+            None => source,
+        },
+        source => source,
+    };
     if area.is_empty() {
         return Ok(out);
     }
@@ -195,30 +203,6 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         })
     })?;
     Ok(out)
-}
-
-/// A colour filled into the Quick Mask of an RGB 8- or 16-bit document becomes the grey
-/// round(0.30 R + 0.59 G + 0.11 B), as the reference application writes it: pure red gives 77, where
-/// the channel's own Rec.601 conversion gives 76 (#17485). Other targets, modes and depths are unchanged.
-fn quick_mask_gray(doc: &photocraft_doc::Document, p: &Value, source: Source) -> Source {
-    use photocraft_color::{ColorMode, SampleType};
-    let rgba = match &source {
-        Source::Color(c) => *c,
-        Source::Cmyk { rgba, .. } => *rgba,
-        Source::Pixels(..) => return source,
-    };
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::QuickMask || doc.mode != ColorMode::Rgb {
-        return source;
-    }
-    let g = match doc.depth {
-        SampleType::U8 => {
-            let lv = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u32;
-            ((30 * lv(rgba[0]) + 59 * lv(rgba[1]) + 11 * lv(rgba[2]) + 50) / 100) as f32 / 255.0
-        }
-        SampleType::U16 => (0.30 * rgba[0].clamp(0.0, 1.0) + 0.59 * rgba[1].clamp(0.0, 1.0) + 0.11 * rgba[2].clamp(0.0, 1.0)).min(1.0),
-        _ => return source,
-    };
-    Source::Color([g, g, g, rgba[3]])
 }
 
 /// The `script` param of a pattern fill: a [`SCRIPTS`](photocraft_compose::scripted_pattern::SCRIPTS) key, or none.
@@ -274,6 +258,37 @@ fn check_quick_mask(contents: &str, mode: BlendMode, preserve: bool) -> Result<(
     Ok(())
 }
 
+/// The grey a colour takes in the Quick Mask of an 8- or 16-bit Grayscale, CMYK or Lab document (the Grayscale
+/// document's own swatch grey), or of an 8- or 16-bit RGB document (round(0.30 R + 0.59 G + 0.11 B), #17485). None
+/// elsewhere: 32-bit documents and the other modes, which were not measured, keep the channel's own conversion.
+fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
+    let doc = &s.active()?.doc;
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::QuickMask || doc.depth == SampleType::F32 {
+        return None;
+    }
+    match doc.mode {
+        ColorMode::Grayscale => Some(crate::color_cmds::swatch_in_doc(s, c)),
+        ColorMode::Cmyk | ColorMode::Lab => crate::color_cmds::swatch_sgray(s, c),
+        ColorMode::Rgb => rgb_quick_mask_gray(doc.depth, c),
+        _ => None,
+    }
+}
+
+/// An RGB colour's grey in the Quick Mask as the reference application writes it: round(0.30 R + 0.59 G + 0.11 B), so
+/// pure red gives 77 where the channel's own Rec.601 conversion gives 76 (#17485). 8 bit works in whole levels, so
+/// the .5 cases round up.
+fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
+    let g = match depth {
+        SampleType::U8 => {
+            let lv = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+            ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 255.0
+        }
+        SampleType::U16 => (0.30 * c[0].clamp(0.0, 1.0) + 0.59 * c[1].clamp(0.0, 1.0) + 0.11 * c[2].clamp(0.0, 1.0)).min(1.0),
+        _ => return None,
+    };
+    Some([g, g, g, c[3]])
+}
+
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.
 fn color_source(s: &Session, c: [f32; 4], role: usize) -> Source {
     match s.tools.picked_role_cmyk(role) {
@@ -305,6 +320,10 @@ mod grayscale_color_tests;
 
 #[cfg(test)]
 mod duotone_grey_value_tests;
+
+#[cfg(test)]
+#[path = "../fill_quick_mask_mode_gray_tests.rs"]
+mod fill_quick_mask_mode_gray_tests;
 
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
