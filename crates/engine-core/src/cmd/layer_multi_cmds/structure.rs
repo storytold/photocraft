@@ -122,9 +122,7 @@ pub(super) fn can_group_from_layers(s: &Session) -> std::result::Result<(), Stri
     Ok(())
 }
 
-/// Group from Layers: [`group_layers`], refused with the Background among the layers it would
-/// move, also when the `layer` param names it (#14709). Group Layers (⌘G) is not measured and
-/// keeps grouping it.
+/// Group from Layers opens a group made from one target and refuses to group the Background (#14709).
 pub(super) fn group_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = match crate::commands::explicit_layer(s, p)? {
         Some(id) => vec![id],
@@ -134,38 +132,57 @@ pub(super) fn group_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.iter().any(|id| doc.is_background(*id)) {
         return Err(EngineError::Other("the Background layer can't go into a group".into()));
     }
-    group_layers(s, p)
+    group_layers_with(s, p, &ids, ids.len() == 1)
 }
 
-/// Group Layers (⌘G) / Group from Layers: the explicit layer, or every selected layer, moves
-/// into a new, collapsed group placed where the top-most of them was. Bottom-to-top order is
-/// preserved. The New Group dialog's colour, mode and opacity are set in the same history step.
+/// Group Layers (⌘G) moves the explicit layer or the selection into a new, collapsed group.
 pub fn group_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = match crate::commands::explicit_layer(s, p)? {
         Some(id) => vec![id],
         None => selected(s),
     };
+    group_layers_with(s, p, &ids, false)
+}
+
+/// Creates the group at the topmost target, preserving layer order and applying the dialog's
+/// options in the same history step.
+fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], expanded: bool) -> Result<Value> {
     if ids.is_empty() {
         return Err(EngineError::Other("no layer selected".into()));
     }
     let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
     let gid = s.edit("Group Layers", |doc, active| {
+        // A base takes the layers clipped to it into the group, still clipped, whether they were
+        // selected or not; a clipped layer that goes in without its base is released, as in the
+        // reference application (#14713).
+        let mut ids = top_level(doc, ids);
+        let bases: Vec<LayerId> = ids.clone();
+        for id in bases {
+            ids.extend(crate::clip_group::clipped_to(doc, id));
+        }
         let ids = top_level(doc, &ids);
+        let release: Vec<LayerId> = ids
+            .iter()
+            .copied()
+            .filter(|&id| doc.layer(id).is_some_and(|l| l.clipped) && crate::clip_group::base_of(doc, id).is_none_or(|base| !ids.contains(&base)))
+            .collect();
         // Artboards stay at the top level: inside a group they would stop being boards.
         if ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.artboard().is_some())) {
             return Err(EngineError::Other("artboards can't go into a group".into()));
         }
         let top = *ids.last().ok_or(EngineError::NoLayer(LayerId(0)))?;
         let name = opts.name.clone().unwrap_or_else(|| doc.next_layer_name("Group"));
-        // Photoshop creates the group collapsed, so the panel shows one row in place of the layers.
         let mut group = Layer::group(name, vec![]);
         if let LayerContent::Group(g) = &mut group.content {
-            g.expanded = false;
+            g.expanded = expanded;
         }
         let gid = doc.insert_above(Some(top), group);
         let mut children = Vec::with_capacity(ids.len());
         for id in &ids {
             children.push(doc.remove(*id).ok_or(EngineError::NoLayer(*id))?);
+        }
+        for child in children.iter_mut().filter(|l| release.contains(&l.id)) {
+            child.clipped = false;
         }
         let group = doc.layer_mut(gid).ok_or(EngineError::NoLayer(gid))?;
         *group.children_mut().ok_or(EngineError::NoLayer(gid))? = children;
