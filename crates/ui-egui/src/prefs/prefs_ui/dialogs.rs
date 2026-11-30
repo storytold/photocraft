@@ -147,18 +147,19 @@ impl PrefsDialog {
     /// follows them; `Err` from the rebase keeps the document as it was) and the labels' language.
     fn feed(&mut self, custom: PrefsCustom, saved: Option<(u64, PrefPages)>, host: &Host) {
         self.custom = custom;
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(mut doc) = self.doc.take() else { return };
         if let Some((rev, pages)) = saved {
             let _ = doc.rebase(pages);
             self.saved_rev = rev;
         }
         // The draft's language previews inside the window; the main window keeps the committed one.
-        let wanted = draft_language(doc).map_or_else(|| host.lang(), |code| language_of(host, &code));
+        let wanted = draft_language(&doc).map_or_else(|| host.lang(), |code| language_of(host, &code));
         if wanted != self.labels {
-            doc.relabel(&host.with_lang(wanted));
+            doc = relabel_preferences(doc, &host.with_lang(wanted));
             self.labels = wanted;
             self.words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), wanted));
         }
+        self.doc = Some(doc);
     }
 }
 
@@ -245,20 +246,38 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
             return;
         }
     };
-    let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();
-    let doc = doc.pages(pages).rules(rules(app.ctx()));
+    let doc = doc.rules(rules(app.ctx()));
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
     let doc = doc.custom_page(super::custom_rows::AGENTS_PAGE);
-    let mut doc = doc;
     let host = Arc::clone(app.framework.host());
-    doc.relabel(&host);
+    let doc = relabel_preferences(doc, &host);
     let mut state = PreferencesState::default();
     state.selected = section.to_string();
     let custom = PrefsCustom::new(app, false);
     let saved_rev = app.session.prefs.rev();
     let words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), host.lang()));
     app.framework.dialogs.open(PrefsDialog { doc: Some(doc), state, saved_rev, labels: host.lang(), words, custom, pick: None, edits: Vec::new() });
+}
+
+pub(crate) fn preference_pages(lang: crate::i18n::Lang) -> Vec<PageInfo> {
+    let mut pages: Vec<_> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();
+    pages.sort_by_key(|page| SECTIONS.iter().position(|(id, _)| *id == page.id).unwrap_or(SECTIONS.len()));
+    for page in &mut pages {
+        if page.id == "integrations" {
+            // Translate the exact menu source before removing the dialog-opening ellipsis.
+            page.title = crate::i18n::tr_id(lang, "edit.preferences.integrations", "AI Integrations…").trim_end_matches('…').to_owned();
+        }
+    }
+    pages
+}
+
+fn relabel_preferences(doc: Doc, host: &Host) -> Doc {
+    let code = crate::i18n::framework_i18n().code(host.lang());
+    let lang = crate::i18n::Lang::from_code(code).unwrap_or(crate::i18n::Lang::EN);
+    let mut doc = doc.pages(preference_pages(lang));
+    doc.relabel(host);
+    doc
 }
 
 /// The language the draft's `interface.language` names, as the code stored in the draft.
