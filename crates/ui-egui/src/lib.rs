@@ -389,6 +389,8 @@ pub struct PhotocraftApp {
     pub(crate) patch_preview: Option<patch_preview::PatchPreview>,
     /// Content-Aware Move drag or box shown with its result (`cam_preview`).
     pub(crate) cam_preview: Option<cam_preview::CamPreview>,
+    /// Content-Aware Move drag: the document with a copy of the selected pixels at the pointer (`cam_preview`).
+    pub(crate) cam_drag: Option<cam_preview::CamDrag>,
     /// Image › Apply Data Set…'s Preview: the set shown in the document (`apply_data_set_ui`).
     pub(crate) data_set_preview: panels::apply_data_set_ui::PreviewState,
     /// The Brush or Pencil erase key is held this frame (`hold_keys::erase_held`, #3439).
@@ -744,6 +746,8 @@ mod artboard_add_mode_tests;
 mod artboards_to_files_background_tests;
 #[cfg(test)]
 mod background_eraser_tolerance_field_tests;
+#[cfg(test)]
+mod brush_mode_greyed_tests;
 #[cfg(test)]
 mod brush_picker_escape_tests;
 #[cfg(test)]

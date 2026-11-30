@@ -672,6 +672,67 @@ pub const NO_SELECTION_MENU: &[Row] = &[
     Some(("Load Selection…", "select.loadSelection")),
 ];
 
+/// The Magic Wand's rows that set the options bar's selection mode (#11783).
+pub const WAND_ADD: &str = "canvasMenu.wand.addToSelection";
+pub const WAND_SUBTRACT: &str = "canvasMenu.wand.subtractFromSelection";
+pub const WAND_INTERSECT: &str = "canvasMenu.wand.intersectSelection";
+
+/// The Magic Wand's menus: its Sample Sizes (the current one checked) head both (#11783).
+macro_rules! wand_menu {
+    ($($row:expr),* $(,)?) => {
+        &[
+            Some(("Point Sample", "canvasMenu.wand.size.1")),
+            Some(("3 by 3 Average", "canvasMenu.wand.size.3")),
+            Some(("5 by 5 Average", "canvasMenu.wand.size.5")),
+            Some(("11 by 11 Average", "canvasMenu.wand.size.11")),
+            Some(("31 by 31 Average", "canvasMenu.wand.size.31")),
+            Some(("51 by 51 Average", "canvasMenu.wand.size.51")),
+            Some(("101 by 101 Average", "canvasMenu.wand.size.101")),
+            None,
+            $($row),*
+        ]
+    };
+}
+
+/// The Magic Wand's context menu with a selection, in the reference application's order (#11783).
+pub const WAND_SELECTION_MENU: &[Row] = wand_menu![
+    Some(("Add To Selection", WAND_ADD)),
+    Some(("Subtract From Selection", WAND_SUBTRACT)),
+    Some(("Intersect Selection", WAND_INTERSECT)),
+    None,
+    Some(("Grow", "select.grow")),
+    Some(("Similar", "select.similar")),
+    None,
+    Some(("Deselect", "select.deselect")),
+    Some(("Select Inverse", "select.inverse")),
+    Some(("Feather…", "select.modify.feather")),
+    Some(("Select and Mask…", "select.selectAndMask")),
+    None,
+    Some(("Save Selection…", "select.saveSelection")),
+    Some(("Make Work Path…", "select.toWorkPath")),
+    None,
+    Some(("Layer Via Copy", "layer.new.layerViaCopy")),
+    Some(("Layer Via Cut", "layer.new.layerViaCut")),
+    None,
+    Some(("Last Filter", "filter.lastFilter")),
+    None,
+    Some(("Fade…", "edit.fade")),
+];
+
+/// The Magic Wand's context menu with nothing selected (#11783).
+pub const WAND_NO_SELECTION_MENU: &[Row] =
+    wand_menu![Some(("Select All", "select.all")), None, Some(("Color Range…", "select.colorRange")), Some(("Load Selection…", "select.loadSelection"))];
+
+/// The Sample Size a Magic Wand menu row sets, in pixels.
+fn wand_size(command: &str) -> Option<u32> {
+    command.strip_prefix("canvasMenu.wand.size.")?.parse().ok().filter(|n| photocraft_engine::sample_cmds::SAMPLE_SIZES.contains(n))
+}
+
+/// Is `menu` the Magic Wand's own menu (not the pasteboard or guide menu it can also open)?
+fn is_wand(menu: &CanvasToolMenu) -> bool {
+    menu.tool == Tool::MagicWand && menu.kind == MenuKind::Tool
+}
+
 /// Photoshop's generic layer menu, in its order for a pixel layer without a selection: the Count
 /// tool's canvas menu on a marker or off one (#11772), the Red Eye and Object Selection (#12866)
 /// tools' without a selection, and the Horizontal Type tool's away from text (#12042). Each row is
@@ -1271,6 +1332,8 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
                 if menu.has_path { SHAPE_MENU } else { SHAPE_MENU_NO_PATH }
             } else if sampler_menu(menu) {
                 SAMPLER_MENU
+            } else if menu.tool == Tool::MagicWand {
+                if menu.has_selection { WAND_SELECTION_MENU } else { WAND_NO_SELECTION_MENU }
             } else if menu.tool == Tool::Count {
                 COUNT_MENU
             } else if menu.tool == Tool::VerticalTypeMask {
@@ -1318,6 +1381,7 @@ pub(crate) fn mode_checked(app: &PhotocraftApp, menu: &CanvasToolMenu, command: 
         MenuKind::Pasteboard => pasteboard_choice(command) == Some(app.session.prefs().interface.canvas_color),
         MenuKind::TypeEdit { .. } | MenuKind::TypeLayer { .. } => type_checked(app, command),
         _ if is_eyedropper(menu) => eyedropper_size(command).is_some_and(|n| app.ui.tool_options.eyedropper.size.pixels() == n),
+        _ if is_wand(menu) => wand_size(command).is_some_and(|n| app.ui.tool_options.magic_wand_sample_size == n),
         _ => false,
     }
 }
@@ -1561,6 +1625,10 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     // Off a sampler every row is greyed. The readout rows wait for per-sampler readout modes.
     if sampler_menu(menu) {
         return command == SAMPLER_DELETE && menu.sampler.is_some() && sampler_current(app, menu);
+    }
+    // The Magic Wand's size and selection-mode rows set the options bar: always enabled (#11783).
+    if is_wand(menu) && (wand_size(command).is_some() || matches!(command, WAND_ADD | WAND_SUBTRACT | WAND_INTERSECT)) {
+        return true;
     }
     // The Patch mode rows set the options bar's mode; Use Pattern waits for a pattern patch (#12122).
     if menu.tool == Tool::Patch && (patch_mode(command).is_some() || command == PATCH_USE_PATTERN) {
@@ -1846,6 +1914,7 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
                 app.run(&id, params).map(|_| ())
             }
             MenuKind::Tool if is_eyedropper(&menu) => choose_eyedropper(app, ctx, &menu, command),
+            MenuKind::Tool if is_wand(&menu) && is_wand_row(command) => choose_wand(app, command),
             // A Patch mode row sets the options bar's Source / Destination choice (#12122).
             MenuKind::Tool if patch_mode(command).is_some() => {
                 app.ui.tool_options.patch_mode = patch_mode(command).unwrap_or("source").into();
@@ -1863,6 +1932,32 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
         app.ui.status = e;
         app.ui.status_error = true;
     }
+}
+
+/// The Magic Wand's own rows (#11783): the sizes, the selection-mode rows and Grow / Similar.
+fn is_wand_row(command: &str) -> bool {
+    wand_size(command).is_some() || matches!(command, WAND_ADD | WAND_SUBTRACT | WAND_INTERSECT | "select.grow" | "select.similar")
+}
+
+/// A Magic Wand row of [`is_wand_row`]: a size sets the Sample Size and a selection-mode row the
+/// mode, both shared with the options bar; Grow / Similar run with the wand's Tolerance and Sample
+/// All Layers.
+fn choose_wand(app: &mut PhotocraftApp, command: &str) -> Result<(), String> {
+    if let Some(size) = wand_size(command) {
+        app.ui.tool_options.magic_wand_sample_size = size;
+        return Ok(());
+    }
+    app.ui.selection_mode = match command {
+        WAND_ADD => 1,
+        WAND_SUBTRACT => 2,
+        WAND_INTERSECT => 3,
+        _ => {
+            let o = &app.ui.tool_options;
+            let p = json!({"tolerance": o.tolerance, "sampleAllLayers": o.sample_all.magic_wand});
+            return app.run(command, p).map(|_| ());
+        }
+    };
+    Ok(())
 }
 
 /// An Eyedropper row (#11747): a size sets the Sample Size (shared with the options bar); a Copy
@@ -2184,6 +2279,9 @@ mod rectangle_menu_tests;
 
 #[cfg(test)]
 mod triangle_menu_tests;
+
+#[cfg(test)]
+mod wand_menu_tests;
 
 #[cfg(test)]
 mod line_menu_tests;
