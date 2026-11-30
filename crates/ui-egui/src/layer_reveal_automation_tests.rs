@@ -1,7 +1,7 @@
 use egui_kittest::Harness;
 use photocraft_doc::LayerContent;
 use photocraft_engine::Session;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::control::{ControlRequest, Reply};
 use crate::layers_panel_nodes::{layer_id, row_drawn};
@@ -36,15 +36,15 @@ fn automation_reveals_the_new_active_layer_in_a_closed_group() {
         let doc = &app.session.active().unwrap().doc;
         matches!(&doc.layer(group).unwrap().content, LayerContent::Group(group) if group.expanded)
     };
-    let select = |app: &mut PhotocraftApp, name: &str| {
-        let (req, _rx) = ControlRequest::new("engine.execute", json!({"command": "layer.select", "params": {"name": name}}));
+    let execute = |app: &mut PhotocraftApp, command: &str, params: Value| {
+        let (req, _rx) = ControlRequest::new("engine.execute", json!({"command": command, "params": params}));
         assert!(matches!(crate::control::handle(app, &ctx, &req), Reply::Done(reply) if reply["ok"] == true));
     };
 
     assert!(!group_open(harness.state()));
     assert!(!row_drawn(&harness, "Child"));
     let child = layer_id(harness.state(), "Child");
-    select(harness.state_mut(), "Child");
+    execute(harness.state_mut(), "layer.select", json!({"name": "Child"}));
     assert_eq!(harness.state().session.active().unwrap().active_layer, Some(child));
     harness.run_steps(8);
     assert!(group_open(harness.state()), "automation opens the group even when canvas picks keep it closed");
@@ -53,8 +53,17 @@ fn automation_reveals_the_new_active_layer_in_a_closed_group() {
     harness.state_mut().session.execute("layer.setExpanded", json!({"layer": group.0, "expanded": false})).unwrap();
     harness.run_steps(3);
     assert!(!row_drawn(&harness, "Child"));
-    select(harness.state_mut(), "Child");
+    execute(harness.state_mut(), "layer.select", json!({"name": "Child"}));
     harness.run_steps(8);
     assert!(!group_open(harness.state()), "selecting the already-active layer leaves its closed group alone");
     assert!(!row_drawn(&harness, "Child"));
+
+    execute(harness.state_mut(), "layer.new.layer", json!({"name": "New sibling"}));
+    let sibling = layer_id(harness.state(), "New sibling");
+    let state = harness.state().session.active().unwrap();
+    assert_eq!(state.active_layer, Some(sibling));
+    assert!(state.doc.layer(group).unwrap().children().unwrap().iter().any(|layer| layer.id == sibling));
+    harness.run_steps(8);
+    assert!(!group_open(harness.state()), "creating a layer through automation keeps the group closed");
+    assert!(!row_drawn(&harness, "New sibling"));
 }
