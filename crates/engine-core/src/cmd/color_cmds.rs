@@ -840,24 +840,33 @@ pub fn document_profile(doc: &Document) -> Arc<Profile> {
 /// so pixel conversions such as Image › Mode › Grayscale keep using the document's profile. Other
 /// modes, and a failed conversion, keep the colour. So do Grayscale documents outside the default
 /// gray working space, which #11940 did not measure: a Working Gray other than Dot Gain 20 %, or a
-/// document tagged with a gray profile other than that one.
+/// document tagged with a gray profile other than that one. An 8-bit Monotone document (one ink)
+/// takes the colour's gray with a gamma 2.2 curve instead, which fits the reference's values there
+/// (RGB 200,30,30 / 30,30,200 / 140,140,140 become 104 / 64 / 139; sGray gives 104 / 61 / 140),
+/// not its luma 81 (#17478). Duotones with more inks and 16-bit Duotones were not measured.
 pub fn swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
-    let Some(st) = s.active().filter(|st| st.doc.mode == ColorMode::Grayscale) else { return c };
-    if document_profile(&st.doc).content_hash() != Builtin::DotGain20Compat.profile().content_hash() {
+    let Some((st, target)) = s.active().and_then(|st| swatch_gray(&st.doc).map(|t| (st, t))) else { return c };
+    let default_gray = Builtin::DotGain20Compat;
+    if s.color().settings.working_gray != default_gray.id() || document_profile(&st.doc).content_hash() != default_gray.profile().content_hash() {
         return c;
     }
-    swatch_gray(s, c).unwrap_or(c)
+    swatch_to_gray(target, c).unwrap_or(c)
 }
 
 /// A swatch colour's gray with the sRGB tone curve (sGray), the conversion [`swatch_in_doc`] makes in a Grayscale
 /// document, as equal R, G and B. None outside the default Working Gray (Dot Gain 20 %) or when the conversion fails.
-pub fn swatch_gray(s: &Session, c: [f32; 4]) -> Option<[f32; 4]> {
+pub fn swatch_sgray(s: &Session, c: [f32; 4]) -> Option<[f32; 4]> {
     if s.color().settings.working_gray != Builtin::DotGain20Compat.id() {
         return None;
     }
+    swatch_to_gray(Builtin::SGray, c)
+}
+
+/// A swatch colour converted to the gray profile `target` (relative colorimetric with black point compensation), as
+/// equal R, G and B; None when the conversion fails.
+fn swatch_to_gray(target: Builtin, c: [f32; 4]) -> Option<[f32; 4]> {
     let opts = craft_cms::TransformOptions { intent: Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let sgray = Arc::new(Builtin::SGray.profile().clone());
-    let t = craft_cms::cached(&working_profile(ColorMode::Rgb), &sgray, opts).ok()?;
+    let t = craft_cms::cached(&working_profile(ColorMode::Rgb), &Arc::new(target.profile().clone()), opts).ok()?;
     let mut out = [0.0f32; 16];
     t.eval(&[c[0], c[1], c[2]], &mut out).ok()?;
     let g = out[0];
@@ -865,6 +874,15 @@ pub fn swatch_gray(s: &Session, c: [f32; 4]) -> Option<[f32; 4]> {
         let g = g.clamp(0.0, 1.0);
         [g, g, g, c[3]]
     })
+}
+
+/// The gray [`swatch_in_doc`] converts swatches to: sGray in Grayscale, gamma 2.2 in 8-bit Monotone.
+fn swatch_gray(doc: &Document) -> Option<Builtin> {
+    match doc.mode {
+        ColorMode::Grayscale => Some(Builtin::SGray),
+        ColorMode::Duotone if doc.depth == SampleType::U8 && doc.duotone.as_ref().is_some_and(|d| d.inks.len() == 1) => Some(Builtin::GrayGamma22),
+        _ => None,
+    }
 }
 
 /// Profile describing the compositor's RGB output for this document (see the module docs).

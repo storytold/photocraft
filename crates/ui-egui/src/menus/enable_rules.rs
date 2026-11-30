@@ -132,23 +132,18 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     let Some(st) = app.session.active() else { return false };
     let active = st.active_layer.and_then(|a| st.doc.layer(a));
-    // The split warps edit the open Warp box's grid, or a smart object's stored warp: without
-    // either there is no grid to split (#12494).
+    // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
+    // object with a stored warp, as the reference greys them there (#12494, #12942).
     if matches!(
         id,
         "edit.transform.splitWarpCrosswise" | "edit.transform.splitWarpHorizontally" | "edit.transform.splitWarpVertically" | "edit.transform.removeWarpSplit"
-    ) && !crate::transform_tool::warps_active_layer(app)
+    ) && !app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some())
     {
         return true;
     }
-    // Remove Warp Split takes out a split line of the open grid; with none (a single patch, as
-    // the engine's `Split::Remove` sees it) there is nothing to remove.
-    if id == "edit.transform.removeWarpSplit"
-        && app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| &w.warp).is_some_and(|w| {
-            let m = w.to_mesh(1, 1);
-            m.us.len() <= 2 && m.vs.len() <= 2
-        })
-    {
+    // Remove Warp Split takes out the split lines through the picked point: greyed until an inner
+    // anchor is picked (#12942).
+    if id == "edit.transform.removeWarpSplit" && !crate::transform_tool::picked_inner_anchor(app) {
         return true;
     }
     // Free Transform Path works on the Background too: it moves the path, not the pixels.
