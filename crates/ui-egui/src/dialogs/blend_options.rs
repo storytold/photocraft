@@ -55,8 +55,9 @@ pub(crate) fn blending_rows(app: &PhotocraftApp, forced: Option<bool>) -> Vec<Pa
     vec![
         Param::section(tl!("Blending")),
         document_mode_param(app, tl!("Mode:")),
-        // Whole percents from 1 (New Layer's row starts at 0): a typed 0 is clamped to 1 with the range alert (#14649).
-        Param::new("opacity", tl!("Opacity:"), ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0)).unit(UnitKind::Percent),
+        // Whole percents from 1 (New Layer's row starts at 0): a typed 0 is clamped to 1 with the range alert (#14649),
+        // and a typed fraction is rounded half up with the same alert, its Enter leaving the dialog open (#17483).
+        Param::new("opacity", tl!("Opacity:"), ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0)).unit(UnitKind::Percent).whole_only(),
         preserve,
     ]
 }
