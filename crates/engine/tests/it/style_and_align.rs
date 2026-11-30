@@ -115,49 +115,53 @@ fn a_groups_pass_through_pastes_onto_a_pixel_layer_as_normal() {
 }
 
 #[test]
-fn paste_layer_style_copies_opacity() {
+fn paste_layer_style_copies_opacity_in_one_undo_step() {
     let mut s = Session::new();
-    let (a, b) = new_doc(&mut s, "rgb");
-    s.execute("layer.setProps", json!({"layer": a, "opacity": 0.95})).unwrap();
-    s.execute("layer.layerStyle.copyLayerStyle", json!({"layer": a})).unwrap();
-    s.execute("layer.layerStyle.pasteLayerStyle", json!({"layer": b})).unwrap();
-    assert_eq!(layer(&s, b).opacity, layer(&s, a).opacity, "the target takes the source's Opacity");
-    assert!((layer(&s, b).opacity - 0.95).abs() < 1e-6);
-    // One Undo gives the target its old Opacity back.
+    let (source, target) = new_doc(&mut s, "rgb");
+    s.execute("layer.setProps", json!({"layer": source, "opacity": 0.95})).unwrap();
+    let before = layer(&s, target).opacity;
+    s.execute("layer.layerStyle.copyLayerStyle", json!({"layer": source})).unwrap();
+    let history = s.active().unwrap().history.past_len();
+    s.execute("layer.layerStyle.pasteLayerStyle", json!({"layer": target})).unwrap();
+    assert_ne!(before, layer(&s, source).opacity);
+    assert_eq!(layer(&s, target).opacity, layer(&s, source).opacity);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Paste Layer Style"));
     s.execute("edit.undo", json!({})).unwrap();
-    assert!((layer(&s, b).opacity - 1.0).abs() < 1e-6, "undo restores the old Opacity");
+    assert_eq!(layer(&s, target).opacity, before);
 }
 
 #[test]
 fn paste_layer_style_onto_several_layers_sets_each_opacity() {
     let mut s = Session::new();
-    let (a, b) = new_doc(&mut s, "rgb");
-    let c = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
-    s.execute("layer.setProps", json!({"layer": a, "opacity": 0.4})).unwrap();
-    s.execute("layer.layerStyle.copyLayerStyle", json!({"layer": a})).unwrap();
-    s.execute("layer.select", json!({"layer": b})).unwrap();
-    s.execute("layer.select", json!({"layer": c, "mode": "add"})).unwrap();
+    let (source, first) = new_doc(&mut s, "rgb");
+    let second = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.setProps", json!({"layer": source, "opacity": 0.4})).unwrap();
+    s.execute("layer.layerStyle.copyLayerStyle", json!({"layer": source})).unwrap();
+    s.execute("layer.select", json!({"layer": first})).unwrap();
+    s.execute("layer.select", json!({"layer": second, "mode": "add"})).unwrap();
     s.execute("layer.layerStyle.pasteLayerStyle", json!({})).unwrap();
-    for id in [b, c] {
-        assert!((layer(&s, id).opacity - 0.4).abs() < 1e-6, "layer {id}");
+    for target in [first, second] {
+        assert_eq!(layer(&s, target).opacity, layer(&s, source).opacity, "layer {target}");
     }
 }
 
-/// An API client can put any value in the public style clipboard; Paste refuses an opacity or
-/// fill outside 0..1 (or NaN) and changes nothing.
 #[test]
-fn paste_layer_style_refuses_an_invalid_copied_opacity() {
+fn paste_layer_style_refuses_invalid_clipboard_opacities_before_editing() {
     let mut s = Session::new();
-    let (a, b) = new_doc(&mut s, "rgb");
-    s.execute("layer.layerStyle.copyLayerStyle", json!({"layer": a})).unwrap();
-    let good = s.style_clipboard.clone().unwrap();
+    let (source, target) = new_doc(&mut s, "rgb");
+    s.execute("layer.layerStyle.dropShadow", json!({"layer": source})).unwrap();
+    s.execute("layer.layerStyle.copyLayerStyle", json!({"layer": source})).unwrap();
+    let good = s.style_clipboard.as_ref().unwrap().clone();
+    let before = layer(&s, target);
+    let history = s.active().unwrap().history.past_len();
     for (opacity, fill) in [(f32::NAN, 1.0), (1.5, 1.0), (-0.1, 1.0), (1.0, f32::NAN), (1.0, 2.0), (f32::INFINITY, 1.0)] {
         let mut bad = good.clone();
         bad.opacity = opacity;
         bad.fill = fill;
-        s.style_clipboard = Some(bad);
-        assert!(s.execute("layer.layerStyle.pasteLayerStyle", json!({"layer": b})).is_err(), "{opacity} / {fill}");
-        assert_eq!(layer(&s, b).opacity, 1.0);
-        assert_eq!(layer(&s, b).fill_opacity, 1.0);
+        *s.style_clipboard = Some(bad);
+        assert!(s.execute("layer.layerStyle.pasteLayerStyle", json!({"layer": target})).is_err(), "{opacity} / {fill}");
+        assert_eq!(layer(&s, target), before);
+        assert_eq!(s.active().unwrap().history.past_len(), history);
     }
 }
