@@ -132,13 +132,14 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
-    // Drawn elsewhere or not at all: the theme keys follow the Appearance row, View › Rulers sets showRulers, and the
+    // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers, and the
     // GPU row draws the adapter, backend and GPU switch together.
     for path in [
         "interface.theme",
         "interface.lightTheme",
         "interface.darkTheme",
         "interface.favoriteThemes",
+        "interface.density",
         "unitsAndRulers.showRulers",
         "performance.useGpu",
         "performance.gpuBackend",
@@ -164,19 +165,12 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     }
 
     // Rows the app draws itself (`PrefsCustom`).
-    for path in [
-        "performance.memoryUsagePercent",
-        "performance.gpuAdapter",
-        "tools.pressureCurve",
-        "scratchDisks.disks",
-        "fileHandling.recentFiles",
-        "type.favoriteFonts",
-    ] {
+    for path in ["performance.gpuAdapter", "tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
-    // themes), Rendering Mode's select and the Memory Usage block.
-    for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb"] {
+    // themes), Rendering Mode's select, the Memory Usage block and its labelled percent checkbox.
+    for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb", "performance.memoryUsagePercent"] {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
     // The favourite fonts are the user's library, not a Type setting.
@@ -199,7 +193,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
 /// `prefs::Interface` lists its fields in this order.
 fn interface_group(key: &str) -> &'static str {
     match key {
-        "appearanceMode" | "darkTheme" | "lightTheme" | "favoriteThemes" | "canvasColor" | "canvasCustomColor" | "canvasBorder" => "Appearance",
+        "appearanceMode" | "darkTheme" | "lightTheme" | "favoriteThemes" | "density" | "canvasColor" | "canvasCustomColor" | "canvasBorder" => "Appearance",
         "language" | "uiFontSize" | "uiScale" => "Presentation",
         _ => "Options",
     }

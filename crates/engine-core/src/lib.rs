@@ -327,9 +327,13 @@ pub struct Session {
 }
 
 #[cfg(test)]
+mod bitmap_new_channel_tests;
+#[cfg(test)]
 mod embed_all_linked_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;
+#[cfg(test)]
+mod new_layer_name_counter_tests;
 
 #[cfg(test)]
 mod second_keys_zoom_actions_tests;
