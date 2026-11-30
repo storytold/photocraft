@@ -843,24 +843,28 @@ pub fn document_profile(doc: &Document) -> Arc<Profile> {
 /// document tagged with a gray profile other than that one.
 pub fn swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
     let Some(st) = s.active().filter(|st| st.doc.mode == ColorMode::Grayscale) else { return c };
-    let default_gray = Builtin::DotGain20Compat;
-    if s.color().settings.working_gray != default_gray.id() || document_profile(&st.doc).content_hash() != default_gray.profile().content_hash() {
+    if document_profile(&st.doc).content_hash() != Builtin::DotGain20Compat.profile().content_hash() {
         return c;
+    }
+    swatch_gray(s, c).unwrap_or(c)
+}
+
+/// A swatch colour's gray with the sRGB tone curve (sGray), the conversion [`swatch_in_doc`] makes in a Grayscale
+/// document, as equal R, G and B. None outside the default Working Gray (Dot Gain 20 %) or when the conversion fails.
+pub fn swatch_gray(s: &Session, c: [f32; 4]) -> Option<[f32; 4]> {
+    if s.color().settings.working_gray != Builtin::DotGain20Compat.id() {
+        return None;
     }
     let opts = craft_cms::TransformOptions { intent: Intent::RelativeColorimetric, bpc: true, ..Default::default() };
     let sgray = Arc::new(Builtin::SGray.profile().clone());
-    let Ok(t) = craft_cms::cached(&working_profile(ColorMode::Rgb), &sgray, opts) else { return c };
+    let t = craft_cms::cached(&working_profile(ColorMode::Rgb), &sgray, opts).ok()?;
     let mut out = [0.0f32; 16];
-    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() {
-        return c;
-    }
+    t.eval(&[c[0], c[1], c[2]], &mut out).ok()?;
     let g = out[0];
-    if g.is_finite() {
+    g.is_finite().then(|| {
         let g = g.clamp(0.0, 1.0);
         [g, g, g, c[3]]
-    } else {
-        c
-    }
+    })
 }
 
 /// Profile describing the compositor's RGB output for this document (see the module docs).
