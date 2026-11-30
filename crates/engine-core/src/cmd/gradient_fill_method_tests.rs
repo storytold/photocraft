@@ -73,20 +73,24 @@ fn pcraft_keeps_the_method() {
     assert_eq!(red(&back, 250).round(), red(doc, 250).round());
 }
 
-/// Verifies that a PSD round trip keeps the Smooth method and gives the same pixels.
+/// Verifies that a PSD round trip keeps the Smooth method and gives the same pixels, also in
+/// Grayscale and CMYK documents, whose fills hold their baked stops in the document's mode.
 #[test]
 fn psd_keeps_the_method_and_the_pixels() {
-    let (s, id) = dragged();
-    let doc = &s.active().unwrap().doc;
-    let out = photocraft_io::export(doc, "x.psd", &photocraft_io::ExportOptions::default()).unwrap();
-    let back = photocraft_io::import("x.psd", &out.bytes).unwrap().document;
-    let layer = back.layers.iter().find(|l| matches!(l.content, LayerContent::Fill(Fill::Gradient { .. }))).expect("the fill layer comes back");
-    let Fill::Gradient { interpolation, .. } = fill(&back, layer.id) else { unreachable!() };
-    assert_eq!(interpolation.as_ref().map(|i| i.method.as_str()), Some("smooth"));
-    let Fill::Gradient { interpolation: kept, .. } = fill(doc, id) else { unreachable!() };
-    assert!(kept.is_some());
-    for x in [250, 400, 550] {
-        assert!((red(&back, x) - red(doc, x)).abs() <= 1.0, "x {x}: {} after the round trip, {} before", red(&back, x), red(doc, x));
+    for mode in ["rgb", "gray", "cmyk"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 800, "height": 600, "depth": 8, "mode": mode, "background": "white"})).unwrap();
+        s.execute(CREATE, json!({"from": [100, 300], "to": [700, 300], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let out = photocraft_io::export(doc, "x.psd", &photocraft_io::ExportOptions::default()).unwrap();
+        let back = photocraft_io::import("x.psd", &out.bytes).unwrap().document;
+        let layer = back.layers.iter().find(|l| matches!(l.content, LayerContent::Fill(Fill::Gradient { .. }))).expect("the fill layer comes back");
+        let Fill::Gradient { interpolation, stops, .. } = fill(&back, layer.id) else { unreachable!() };
+        assert_eq!(interpolation.as_ref().map(|i| i.method.as_str()), Some("smooth"), "{mode}");
+        assert!(stops.len() > 2, "{mode}: the Smooth curve is baked again on open");
+        for x in [250, 400, 550] {
+            assert!((red(&back, x) - red(doc, x)).abs() <= 1.0, "{mode} x {x}: {} after the round trip, {} before", red(&back, x), red(doc, x));
+        }
     }
 }
 
