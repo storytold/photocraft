@@ -1,5 +1,6 @@
 //! Scripted patterns: Edit › Fill › Pattern with Script on lays the chosen pattern out as separate tiles instead of a
-//! plain repeat. Brick Fill is the first script; the others extend [`SCRIPTS`] and [`controls`] with their own layout.
+//! plain repeat. Brick Fill and Symmetry Fill ([`symmetry`]) paint today; the others extend [`SCRIPTS`], [`controls`]
+//! and [`render`] with their own layout.
 //!
 //! Every script shares the per-tile Color and Brightness randomness ([`Jitter`]): at 0 a tile keeps the pattern's
 //! exact colours, above 0 each placed tile drifts by its own random amount. Areas no tile covers stay transparent.
@@ -7,6 +8,10 @@
 use photocraft_geom::Rect;
 
 use crate::pattern::{Placement, Tile};
+
+pub mod symmetry;
+
+pub use symmetry::{SYMMETRY_TYPES, SymmetryFill};
 
 /// The scripts in the Script list's order: (parameter value, name). The name is also the script dialog's title.
 pub const SCRIPTS: [(&str, &str); 6] = [
@@ -19,7 +24,7 @@ pub const SCRIPTS: [(&str, &str); 6] = [
 ];
 
 /// The scripts that paint today; the rest are listed but answer "not supported yet".
-pub const SUPPORTED: [&str; 1] = ["brickFill"];
+pub const SUPPORTED: [&str; 2] = ["brickFill", "symmetryFill"];
 
 /// The parameter value of a script name, matched without regard to case.
 pub fn script_key(name: &str) -> Option<&'static str> {
@@ -69,6 +74,50 @@ pub fn controls(script: &str, width: u32, height: u32) -> Option<Vec<Control>> {
                 Control::new("brightnessRandomness", 0.1, 0.0, 1.0, 2),
                 Control::new("patternRotateAngle", 0.0, -180.0, 180.0, 0),
             ])
+        }
+        "symmetryFill" => Some(vec![
+            Control::new("symmetryType", symmetry::DEFAULT_TYPE as f64, 1.0, SYMMETRY_TYPES.len() as f64, 0),
+            Control::new("patternScale", 1.0, 0.25, 1.25, 2),
+            Control::new("translationAlongWidth", 75.0, -100.0, 100.0, 0),
+            Control::new("translationAlongHeight", 75.0, -100.0, 100.0, 0),
+            Control::new("colorRandomness", 0.05, 0.0, 1.0, 2),
+            Control::new("brightnessRandomness", 0.1, 0.0, 1.0, 2),
+        ]),
+        _ => None,
+    }
+}
+
+/// Where a scripted pattern goes: the area it paints and the centre the symmetry turns about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub rect: Rect,
+    pub centre: (f64, f64),
+}
+
+/// `script` laid out over `area` with a `width` x `height` pattern: its values from `value` (by [`Control`] key, each in
+/// its range) and `seed` for the per-tile randomness. `None` for a script that does not paint yet.
+pub fn render(script: &str, value: impl Fn(&str) -> f64, seed: u64, tile: &Tile, (width, height): (u32, u32), area: Area) -> Option<Vec<[f32; 4]>> {
+    let jitter = Jitter { color: value("colorRandomness") as f32, brightness: value("brightnessRandomness") as f32, seed };
+    match script {
+        "brickFill" => {
+            let brick = BrickFill {
+                scale: value("patternScale"),
+                spacing: value("spacing"),
+                offset: value("offsetBetweenRows"),
+                angle: value("patternRotateAngle"),
+                jitter,
+            };
+            Some(brick.render(tile, width, height, area.rect))
+        }
+        "symmetryFill" => {
+            let fill = SymmetryFill {
+                kind: value("symmetryType"),
+                scale: value("patternScale"),
+                shift: (value("translationAlongWidth"), value("translationAlongHeight")),
+                centre: area.centre,
+                jitter,
+            };
+            Some(fill.render(tile, width, height, area.rect))
         }
         _ => None,
     }

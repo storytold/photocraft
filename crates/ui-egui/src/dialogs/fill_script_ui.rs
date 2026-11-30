@@ -11,7 +11,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{MemoryStage, SaveKey};
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::value_drag::SliderScale;
-use photocraft_compose::scripted_pattern::{BrickFill, Control, Jitter, SCRIPTS, controls};
+use photocraft_compose::scripted_pattern::{Area, Control, SCRIPTS, SYMMETRY_TYPES, controls};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -50,6 +50,9 @@ fn label(key: &str) -> Label {
         "colorRandomness" => tl!("Color randomness"),
         "brightnessRandomness" => tl!("Brightness randomness"),
         "patternRotateAngle" => tl!("Pattern rotate angle"),
+        "symmetryType" => tl!("Symmetry type"),
+        "translationAlongWidth" => tl!("Pattern translation along width"),
+        "translationAlongHeight" => tl!("Pattern translation along height"),
         _ => tl!("Value"),
     })
 }
@@ -60,6 +63,8 @@ fn unit(key: &str) -> Option<Label> {
         "spacing" => Some(Label::from(tl!("px"))),
         "offsetBetweenRows" => Some(Label::from(tl!("%"))),
         "patternRotateAngle" => Some(Label::from(tl!("°"))),
+        "translationAlongWidth" => Some(Label::from(tl!("% of width"))),
+        "translationAlongHeight" => Some(Label::from(tl!("% of height"))),
         _ => None,
     }
 }
@@ -82,6 +87,30 @@ pub(crate) fn script_options() -> Vec<(String, Label)> {
     SCRIPTS.iter().map(|(k, _)| (k.to_string(), title(k))).collect()
 }
 
+/// The values picked from a list instead of typed: Symmetry Fill's type, held as the entry's number ("1".."33").
+fn is_choice(key: &str) -> bool {
+    key == "symmetryType"
+}
+
+/// The value of `key` in `f`: a typed number, or the number of a picked list entry.
+fn number(f: &DialogFields, key: &str) -> Option<f64> {
+    f.number(key).or_else(|| f.text(key)?.parse().ok())
+}
+
+/// Sets `c`'s value `v` in `f`, as a list entry for a picked value.
+fn set_value(f: &mut DialogFields, c: &Control, v: f64) {
+    if is_choice(c.key) {
+        f.set(c.key, format!("{}", c.clamp(v).round() as i64));
+    } else {
+        f.set(c.key, v);
+    }
+}
+
+/// The Symmetry type list: the 33 types by number, in the reference order.
+fn symmetry_types() -> Vec<(String, Label)> {
+    SYMMETRY_TYPES.iter().enumerate().map(|(i, name)| ((i + 1).to_string(), Label::from(tl!(name)))).collect()
+}
+
 fn rows(controls: &[Control]) -> Vec<Param> {
     let presets = PRESETS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
     let mut rows = vec![
@@ -91,6 +120,11 @@ fn rows(controls: &[Control]) -> Vec<Param> {
             .separated_at(4),
     ];
     for c in controls {
+        if is_choice(c.key) {
+            let default = format!("{}", c.default as i64);
+            rows.push(Param::new(c.key, label(c.key), ParamKind::choice(symmetry_types(), Some(default))));
+            continue;
+        }
         let mut row = Param::new(c.key, label(c.key), ParamKind::range(c.min, c.max, c.default, SliderScale::Linear)).decimals(c.decimals);
         if let Some(unit) = unit(c.key) {
             row = row.unit_label(unit);
@@ -105,14 +139,14 @@ fn factory(controls: &[Control]) -> DialogFields {
     let mut f = DialogFields::new();
     f.set("preset", "default");
     for c in controls {
-        f.set(c.key, c.default);
+        set_value(&mut f, c, c.default);
     }
     f
 }
 
 /// Whether the values of `f` are the factory values.
 fn is_factory(f: &DialogFields, controls: &[Control]) -> bool {
-    controls.iter().all(|c| f.number(c.key).is_some_and(|v| (v - c.default).abs() < 1e-9))
+    controls.iter().all(|c| number(f, c.key).is_some_and(|v| (v - c.default).abs() < 1e-9))
 }
 
 /// The values a script dialog opens with: the ones confirmed last time (each kept in its range), else the factory values.
@@ -124,8 +158,8 @@ fn opening(ctx: &egui::Context, key: &str, controls: &[Control]) -> DialogFields
             f.set("preset", preset);
         }
         for c in controls {
-            if let Some(v) = saved.number(c.key) {
-                f.set(c.key, c.clamp(v));
+            if let Some(v) = number(&saved, c.key) {
+                set_value(&mut f, c, c.clamp(v));
             }
         }
     }
@@ -165,7 +199,7 @@ pub fn params(script: &str, f: &DialogFields, fill: &Value) -> Value {
     p.insert("contents".into(), json!("pattern"));
     p.insert("script".into(), json!(script));
     for c in controls(script, 1, 1).unwrap_or_default() {
-        if let Some(v) = f.number(c.key) {
+        if let Some(v) = number(f, c.key) {
             p.insert(c.key.into(), json!(v));
         }
     }
@@ -236,7 +270,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         if let Some(held) = app.framework.captured.get_mut(&key) {
             held["lastPreset"] = json!(now);
         }
-        let picture = pattern.and_then(|p| preview(ctx, id, &p, &shown, &controls));
+        let picture = pattern.and_then(|p| preview(ctx, id, script_of(&key), &p, &shown, &controls));
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             dialog.set_preview(Some(match picture {
                 Some(texture) => PreviewState::Ready(egui::load::SizedTexture::from_handle(&texture)),
@@ -246,11 +280,18 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The preview of the values `f`: the script laid out over a sample area with pattern `p`, on white. The texture is
+/// The preview of the values `f`: `script` laid out over a sample area with pattern `p`, on white. The texture is
 /// kept per dialog and drawn again only when the values or the pattern change.
-fn preview(ctx: &egui::Context, id: DialogId, p: &photocraft_doc::Pattern, f: &DialogFields, controls: &[Control]) -> Option<egui::TextureHandle> {
-    let values: Vec<f64> = controls.iter().map(|c| c.clamp(f.number(c.key).unwrap_or(c.default))).collect();
-    let stamp = format!("{}:{values:?}", p.id);
+fn preview(
+    ctx: &egui::Context,
+    id: DialogId,
+    script: &str,
+    p: &photocraft_doc::Pattern,
+    f: &DialogFields,
+    controls: &[Control],
+) -> Option<egui::TextureHandle> {
+    let values: Vec<f64> = controls.iter().map(|c| c.clamp(number(f, c.key).unwrap_or(c.default))).collect();
+    let stamp = format!("{script}:{}:{values:?}", p.id);
     let cache = egui::Id::unique(("fill-script-preview", id.value()));
     if let Some((seen, texture)) = ctx.data(|d| d.get_temp::<(String, egui::TextureHandle)>(cache))
         && seen == stamp
@@ -259,9 +300,9 @@ fn preview(ctx: &egui::Context, id: DialogId, p: &photocraft_doc::Pattern, f: &D
     }
     let tile = photocraft_compose::pattern::Tile::new(p)?;
     let get = |k: &str| controls.iter().zip(&values).find(|(c, _)| c.key == k).map_or(0.0, |(_, v)| *v);
-    let jitter = Jitter { color: get("colorRandomness") as f32, brightness: get("brightnessRandomness") as f32, seed: 1 };
-    let brick = BrickFill { scale: get("patternScale"), spacing: get("spacing"), offset: get("offsetBetweenRows"), angle: get("patternRotateAngle"), jitter };
-    let px = brick.render(&tile, p.width, p.height, photocraft_geom::Rect::new(0, 0, PREVIEW as i32, PREVIEW as i32));
+    let side = PREVIEW as f64 / 2.0;
+    let area = Area { rect: photocraft_geom::Rect::new(0, 0, PREVIEW as i32, PREVIEW as i32), centre: (side, side) };
+    let px = photocraft_compose::scripted_pattern::render(script, get, 1, &tile, (p.width, p.height), area)?;
     let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let rgba: Vec<u8> = px.iter().flat_map(|q| [0, 1, 2].map(|c| level(q[c] * q[3] + (1.0 - q[3]))).into_iter().chain([255])).collect();
     let image = egui::ColorImage::from_rgba_unmultiplied([PREVIEW as usize, PREVIEW as usize], &rgba);
@@ -273,3 +314,7 @@ fn preview(ctx: &egui::Context, id: DialogId, p: &photocraft_doc::Pattern, f: &D
 #[cfg(test)]
 #[path = "fill_script_ui_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "fill_script_symmetry_ui_tests.rs"]
+mod symmetry_tests;

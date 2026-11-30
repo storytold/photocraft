@@ -1,6 +1,6 @@
 //! #17428: Edit › Fill › Pattern with Script on lays the pattern out tile by tile. `edit.fill` takes `script` and the
 //! script's values; Brick Fill paints rows of whole tiles from the canvas origin with every second row shifted left by
-//! the row offset (50 % of the tile width by default). An unknown script is an error, not a plain fill; the five
+//! the row offset (50 % of the tile width by default). An unknown script is an error, not a plain fill; the four
 //! listed scripts without a layout yet answer "not supported".
 
 use serde_json::{Value, json};
@@ -163,7 +163,7 @@ fn an_unknown_script_is_an_error_and_the_unbuilt_ones_are_unsupported() {
     let before = undo_label(&s);
     let err = s.execute("edit.fill", brick(json!({"script": "noSuchScript"}))).unwrap_err().to_string();
     assert!(err.contains("unknown script"), "{err}");
-    for script in ["crossWeave", "placeAlongPath", "randomFill", "spiral", "symmetryFill"] {
+    for script in ["crossWeave", "placeAlongPath", "randomFill", "spiral"] {
         let err = s.execute("edit.fill", brick(json!({"script": script}))).unwrap_err().to_string();
         assert!(err.contains("not supported"), "{script}: {err}");
     }
