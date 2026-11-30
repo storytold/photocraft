@@ -1941,7 +1941,8 @@ fn warp_on_type_takes_a_style_and_keeps_the_type_editable() {
     assert!(!app.dialog_open(), "no prompt");
     let w0 = session_warp(&app).warp.clone();
     assert!(session_warp(&app).on_type, "type takes only the styles");
-    assert_eq!(w0.style, WarpStyle::None);
+    // Unwarped type opens as Arc at Bend 0 (#12499).
+    assert_eq!((w0.style, w0.bend), (WarpStyle::Arc, 0.0));
     // No grid to cut on type.
     assert!(split(&mut app, "edit.transform.splitWarpCrosswise", None).is_err());
     assert_eq!(session_warp(&app).warp, w0, "the refused split changed nothing");
@@ -2222,3 +2223,7 @@ mod warp_remove_split_tests;
 
 #[path = "group_warp_greyed_tests.rs"]
 mod group_warp_greyed_tests;
+
+#[cfg(test)]
+#[path = "warp_type_defaults_tests.rs"]
+mod warp_type_defaults_tests;
