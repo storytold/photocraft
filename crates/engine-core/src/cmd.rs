@@ -26,6 +26,8 @@ pub mod actions_cmds;
 pub mod actions_edit_cmds;
 pub mod adjust_cmds;
 mod adjust_params;
+#[cfg(test)]
+mod adjustment_modify_history_tests;
 pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
