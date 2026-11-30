@@ -40,8 +40,9 @@ pub(crate) struct TypeState {
     /// The press of this pass ended an open session (the editor commits on a background press): it starts no new
     /// text, as in Photoshop. Set by the canvas controls before the tool runs, taken by the press, cleared by `drain`.
     pub(super) began_with_session: bool,
-    /// The press that ended a session held ⇧ with the Type tool: it starts new point text at its release, in the same
-    /// click (#17917). A drag from it (not measured) still makes nothing. Set with `press`, taken by its release.
+    /// The press that ended a session held ⇧ with the Type tool: it starts new text at its release, in the same click
+    /// (#17917), as a plain click there would (point text, or area text inside a closed work path; the path case is
+    /// not measured). A drag from it (not measured) still makes nothing. Set with `press`, taken by its release.
     pub(super) shift_after_commit: bool,
     /// Where a secondary press on the text editor was released and the modifiers held then, taken once by the canvas
     /// body for the canvas menu (the editor's part takes the press, so the host never reports it).
@@ -361,7 +362,7 @@ impl CanvasTool for TypeTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         // The press that ended a session (the editor's commit on a background press) only commits, unless ⇧ is held
-        // with the Type tool: then it also starts new point text at the click, as in the reference (#17917). The
+        // with the Type tool: then it also starts new text at the click, as in the reference (#17917). The
         // vertical and mask tools are not measured and keep committing only.
         let ended = std::mem::take(&mut self.state.began_with_session);
         let shift_new = ended && pointer.mods.shift && self.scope.with_app(|app| app.ui.tool == crate::state::Tool::Type && app.ui.text_edit.is_none());
