@@ -51,6 +51,8 @@ pub(crate) struct ShortcutsSession {
     pub(crate) pending_import: Option<String>,
     /// The user's answers to earlier import questions, for the next import of this session.
     pub(crate) remembered: ImportAnswers,
+    /// Use Legacy Channel Shortcuts as ticked in the dialog (#14325): stored on OK, dropped by Cancel.
+    pub(crate) legacy_channel: bool,
 }
 
 /// The user's answers to an import's questions: the command of each foreign entry and the chord text of each key or
@@ -131,6 +133,7 @@ pub fn open(app: &mut PhotocraftApp, tab: u64) {
         menus: MenusDraft::of(&prefs.menus),
         pending_import: None,
         remembered: ImportAnswers::default(),
+        legacy_channel: prefs.use_legacy_channel_shortcuts,
     };
     app.prefs_rt.shortcuts = Some(session);
 }
@@ -223,7 +226,7 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let rows = crate::menus::base_rows(app);
     let options = options();
     let builtins = builtins();
-    let ShortcutsSession { state, profiles, keymap, menus, pending_import, remembered } = &mut session;
+    let ShortcutsSession { state, profiles, keymap, menus, pending_import, remembered, legacy_channel } = &mut session;
     if let Some(text) = pending_import.take() {
         review(ui, state, dialog(keymap, profiles, &builtins, &options), &text, remembered);
     }
@@ -233,14 +236,20 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let mut tabs = [menus_tab(&rows, menus)];
     let was_legacy = app.session.prefs().use_legacy_undo_shortcuts;
     let mut legacy = was_legacy;
-    let output = dialog(keymap, profiles, &builtins, &options).tabs(&mut tabs).under_sets(|ui| legacy_undo_row(ui, &mut legacy)).show(ui, state);
+    let output = dialog(keymap, profiles, &builtins, &options)
+        .tabs(&mut tabs)
+        .under_sets(|ui| {
+            legacy_undo_row(ui, &mut legacy);
+            legacy_channel_row(ui, legacy_channel);
+        })
+        .show(ui, state);
     drop(tabs);
     if legacy != was_legacy {
         set_legacy_undo(app, legacy);
     }
     match output.outcome {
         Some(Outcome::Ok) => {
-            if let Err(e) = save_keys(app, keymap, profiles).and_then(|_| save_menus(app, menus)) {
+            if let Err(e) = save_keys(app, keymap, profiles).and_then(|_| save_menus(app, menus)).and_then(|_| save_legacy_channel(app, *legacy_channel)) {
                 app.ui.status = crate::i18n::fmt(tl!("The keyboard shortcuts were not saved: {error}"), &[("error", &e)]);
                 app.ui.status_error = true;
             }
@@ -272,6 +281,23 @@ fn legacy_undo_row(ui: &mut egui::Ui, on: &mut bool) {
     if let Some(&value) = shown.events.value() {
         *on = value;
     }
+}
+
+/// Use Legacy Channel Shortcuts (#14325), below Use Legacy Undo Shortcuts. No message; the list and the set don't
+/// change (100% still shows ⌘1): only the key dispatch follows it ([`crate::shortcut_dispatch::overrides`]).
+fn legacy_channel_row(ui: &mut egui::Ui, on: &mut bool) {
+    let shown = Checkbox::new(Bind::given(*on)).label(tl!("Use Legacy Channel Shortcuts").to_string()).show(ui);
+    if let Some(&value) = shown.events.value() {
+        *on = value;
+    }
+}
+
+/// OK stores the dialog's Use Legacy Channel Shortcuts; it takes effect at once.
+fn save_legacy_channel(app: &mut PhotocraftApp, on: bool) -> Result<Value, String> {
+    if app.session.prefs().use_legacy_channel_shortcuts == on {
+        return Ok(Value::Null);
+    }
+    app.run("prefs.set", json!({"path": "useLegacyChannelShortcuts", "value": on})).map_err(|e| e.to_string())
 }
 
 /// Stores Use Legacy Undo Shortcuts at once, outside the dialog's OK and Cancel: it is read at the next launch.

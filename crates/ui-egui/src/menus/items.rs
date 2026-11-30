@@ -138,6 +138,10 @@ fn find<'a>(rows: &'a mut [Row], id: &str) -> Option<&'a mut Row> {
 /// A live row shows the chord the runtime's keymap runs its command for (`commands::chord`: overrides included, a
 /// key another command wins left out); a catalogue row shows its text.
 fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option<Chord> {
+    // The legacy channel keys change only what the keys run: 100% still shows ⌘1, as in the reference application.
+    if crate::shortcut_dispatch::legacy_channel_keys_on(app) && photocraft_engine::prefs::replaced_by_legacy_channel_keys(id) {
+        return crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref()).and_then(|text| Chord::parse(&text).ok());
+    }
     if is_live(id) {
         return craft::ui::runtime::commands::chord(app.ctx(), &crate::shortcut_dispatch::keymap_command(id));
     }
