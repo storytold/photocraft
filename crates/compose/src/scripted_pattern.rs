@@ -1,10 +1,14 @@
 //! Scripted patterns: Edit › Fill › Pattern with Script on lays the chosen pattern out as separate tiles instead of a
-//! plain repeat. Brick Fill is the first script; the others extend [`SCRIPTS`] and [`controls`] with their own layout.
+//! plain repeat. Brick Fill and Random Fill paint today; the others extend [`SCRIPTS`], [`controls`] and [`render`] with
+//! their own layout.
 //!
 //! Every script shares the per-tile Color and Brightness randomness ([`Jitter`]): at 0 a tile keeps the pattern's
 //! exact colours, above 0 each placed tile drifts by its own random amount. Areas no tile covers stay transparent.
 
+use photocraft_doc::Path;
 use photocraft_geom::Rect;
+pub use photocraft_vector::flatten::Polyline;
+use photocraft_vector::flatten::flatten_path;
 
 use crate::pattern::{Placement, Tile};
 
@@ -19,7 +23,12 @@ pub const SCRIPTS: [(&str, &str); 6] = [
 ];
 
 /// The scripts that paint today; the rest are listed but answer "not supported yet".
-pub const SUPPORTED: [&str; 1] = ["brickFill"];
+pub const SUPPORTED: [&str; 2] = ["brickFill", "randomFill"];
+
+/// Whether `script` keeps its tiles near the selected path when there is one.
+pub fn uses_path(script: &str) -> bool {
+    script == "randomFill"
+}
 
 /// The parameter value of a script name, matched without regard to case.
 pub fn script_key(name: &str) -> Option<&'static str> {
@@ -35,11 +44,17 @@ pub struct Control {
     pub max: f64,
     /// The most digits shown after the decimal mark.
     pub decimals: u32,
+    /// A check box: on is 1, off 0.
+    pub toggle: bool,
 }
 
 impl Control {
     const fn new(key: &'static str, default: f64, min: f64, max: f64, decimals: u32) -> Control {
-        Control { key, default, min, max, decimals }
+        Control { key, default, min, max, decimals, toggle: false }
+    }
+
+    const fn check(key: &'static str, on: bool) -> Control {
+        Control { key, default: if on { 1.0 } else { 0.0 }, min: 0.0, max: 1.0, decimals: 0, toggle: true }
     }
 
     /// `v` inside the range; a non-finite value takes the factory value.
@@ -70,6 +85,15 @@ pub fn controls(script: &str, width: u32, height: u32) -> Option<Vec<Control>> {
                 Control::new("patternRotateAngle", 0.0, -180.0, 180.0, 0),
             ])
         }
+        "randomFill" => Some(vec![
+            Control::new("density", 2.0, 0.1, 10.0, 1),
+            Control::new("minimumScaleFactor", 0.5, 0.1, 3.0, 2),
+            Control::new("maximumScaleFactor", 1.0, 0.1, 3.0, 2),
+            Control::new("maxDistanceFromPath", 20.0, 0.0, 250.0, 0),
+            Control::check("rotatePattern", true),
+            Control::new("colorRandomness", 0.05, 0.0, 1.0, 2),
+            Control::new("brightnessRandomness", 0.1, 0.0, 1.0, 2),
+        ]),
         _ => None,
     }
 }
@@ -226,5 +250,238 @@ impl BrickFill {
             }
         }
         out
+    }
+}
+
+/// The tiles of `script` laid out over `rect` for the `size` (width, height) pattern `tile`: the script's values come
+/// from `value` (by [`Control`] key), the per-tile randomness from `seed`, and a script that [`uses_path`] keeps to
+/// `path` when there is one. `None` for a script that does not paint yet.
+pub fn render(
+    script: &str,
+    value: &dyn Fn(&str) -> f64,
+    seed: u64,
+    tile: &Tile,
+    size: (u32, u32),
+    rect: Rect,
+    path: Option<&[Polyline]>,
+) -> Option<Vec<[f32; 4]>> {
+    let jitter = Jitter { color: value("colorRandomness") as f32, brightness: value("brightnessRandomness") as f32, seed };
+    let (width, height) = size;
+    match script {
+        "brickFill" => {
+            let brick = BrickFill {
+                scale: value("patternScale"),
+                spacing: value("spacing"),
+                offset: value("offsetBetweenRows"),
+                angle: value("patternRotateAngle"),
+                jitter,
+            };
+            Some(brick.render(tile, width, height, rect))
+        }
+        "randomFill" => {
+            let random = RandomFill {
+                density: value("density"),
+                min_scale: value("minimumScaleFactor"),
+                max_scale: value("maximumScaleFactor"),
+                max_distance: value("maxDistanceFromPath"),
+                rotate: value("rotatePattern") >= 0.5,
+                jitter,
+            };
+            Some(random.render(tile, size, rect, path))
+        }
+        _ => None,
+    }
+}
+
+/// The polylines of `path` that a script lays its tiles along.
+pub fn path_lines(path: &Path) -> Vec<Polyline> {
+    flatten_path(path, 0.25)
+}
+
+/// The built-in curve the dialog previews a path script on: one wave across a `side` x `side` sample area.
+pub fn sample_curve(side: u32) -> Vec<Polyline> {
+    let side = f64::from(side);
+    let pts: Vec<(f64, f64)> =
+        (0..=32).map(|i| f64::from(i) / 32.0).map(|t| (side * (0.1 + 0.8 * t), side * (0.5 - 0.25 * (t * std::f64::consts::TAU).sin()))).collect();
+    let knot = vec![false; pts.len()];
+    vec![Polyline { pts, knot, closed: false }]
+}
+
+/// The share of the area the tiles add up to per unit of Density. With their overlaps, the factory Density of 2 leaves
+/// about a quarter uncovered (the measured 73 % coverage).
+const RANDOM_COVER: f64 = 0.655;
+
+/// Most tiles one Random Fill places, so the work stays bounded for a tiny pattern on a large area.
+const MAX_RANDOM_TILES: f64 = 200_000.0;
+
+/// A small repeatable random source (splitmix64).
+struct Rng(u64);
+
+impl Rng {
+    /// The next value in 0..1.
+    fn unit(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        (z >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// Random Fill: tiles at random places, each with its own scale between the two scale factors and, with Rotate pattern
+/// on, its own angle. Without a path they spread over the whole area; with one, their centres lie within Max distance
+/// from path of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RandomFill {
+    /// How thickly the tiles lie (0.1..10).
+    pub density: f64,
+    /// The two ends of the scale range, taken in either order.
+    pub min_scale: f64,
+    pub max_scale: f64,
+    /// Pixels a tile centre may lie from the path.
+    pub max_distance: f64,
+    /// Each tile turned by a random angle; off keeps them upright.
+    pub rotate: bool,
+    pub jitter: Jitter,
+}
+
+/// One placed tile: its centre, scale and angle (degrees counter-clockwise).
+struct Placed {
+    centre: (f64, f64),
+    scale: f64,
+    angle: f64,
+}
+
+/// The straight pieces of `lines` with their lengths, closed lines closing back to their start.
+fn segments(lines: &[Polyline]) -> Vec<((f64, f64), (f64, f64), f64)> {
+    let mut out = Vec::new();
+    for line in lines {
+        let closing = if line.closed { line.pts.last().zip(line.pts.first()).map(|(a, b)| (*a, *b)) } else { None };
+        for (p, q) in line.pts.windows(2).map(|w| (w[0], w[1])).chain(closing) {
+            let len = (q.0 - p.0).hypot(q.1 - p.1);
+            if len.is_finite() && len > 0.0 {
+                out.push((p, q, len));
+            }
+        }
+    }
+    out
+}
+
+impl RandomFill {
+    /// The tiles of the `size` (width, height) pattern `tile` scattered over `rect` (row-major straight RGBA,
+    /// transparent where no tile lies), or near `path` when there is one (none for a path without length). Later tiles
+    /// lie over earlier ones.
+    pub fn render(&self, tile: &Tile, size: (u32, u32), rect: Rect, path: Option<&[Polyline]>) -> Vec<[f32; 4]> {
+        let len = rect.width() as usize * rect.height() as usize;
+        let mut out = vec![[0.0f32; 4]; len];
+        if len == 0 || size.0 == 0 || size.1 == 0 {
+            return out;
+        }
+        for (i, t) in self.layout(size, rect, path).iter().enumerate() {
+            self.paint(tile, size, rect, (i, t), &mut out);
+        }
+        out
+    }
+
+    /// Where the tiles go, in drawing order.
+    fn layout(&self, size: (u32, u32), rect: Rect, path: Option<&[Polyline]>) -> Vec<Placed> {
+        let finite = |v: f64, d: f64| if v.is_finite() { v } else { d };
+        // At the f32 precision the placement maps with; anything below the 0.1 limit takes the limit.
+        let scale = |v: f64, d: f64| f64::from(finite(v, d).max(0.1) as f32);
+        let (a, b) = (scale(self.min_scale, 0.5), scale(self.max_scale, 1.0));
+        let (lo, hi) = (a.min(b), a.max(b));
+        let density = finite(self.density, 2.0).max(0.0);
+        let distance = finite(self.max_distance, 20.0).max(0.0);
+        let (w, h) = (f64::from(size.0), f64::from(size.1));
+        // The mean tile area over the scale range.
+        let mean_sq = if hi - lo > 1e-12 { (hi.powi(3) - lo.powi(3)) / (3.0 * (hi - lo)) } else { lo * lo };
+        let mean_area = w * h * mean_sq;
+        let mut rng = Rng(self.jitter.seed ^ 0xA076_1D64_78BD_642F);
+        let pieces = segments(path.unwrap_or_default());
+        let length: f64 = pieces.iter().map(|s| s.2).sum();
+        let on_path = path.is_some();
+        // The region the centres spread over: a band along the path (none for a path without length), or the area with
+        // a margin of half the largest tile's diagonal, so tiles reach its edges as thickly as its middle.
+        let margin = 0.5 * w.hypot(h) * hi;
+        let (rw, rh) = (f64::from(rect.width()) + 2.0 * margin, f64::from(rect.height()) + 2.0 * margin);
+        let region = if on_path { length * (2.0 * distance + mean_area.sqrt()) } else { rw * rh };
+        let region = if pieces.is_empty() && on_path { 0.0 } else { region };
+        let wanted = RANDOM_COVER * density * region / mean_area;
+        let wanted = if wanted.is_finite() { wanted.clamp(0.0, MAX_RANDOM_TILES) } else { 0.0 };
+        // The fraction rounds by chance, so a small area still gets a tile now and then.
+        let count = (wanted.floor() + if rng.unit() < wanted.fract() { 1.0 } else { 0.0 }) as usize;
+        let mut ends = Vec::with_capacity(pieces.len());
+        let mut sum = 0.0;
+        for s in &pieces {
+            sum += s.2;
+            ends.push(sum);
+        }
+        (0..count)
+            .map(|_| {
+                let centre = if on_path {
+                    let at = rng.unit() * length;
+                    let i = ends.partition_point(|e| *e < at).min(pieces.len() - 1);
+                    let (p, q, l) = pieces[i];
+                    let t = ((at - (ends[i] - l)) / l).clamp(0.0, 1.0);
+                    // Uniform over the disc of Max distance around the point on the path.
+                    let (r, phi) = (distance * rng.unit().sqrt(), rng.unit() * std::f64::consts::TAU);
+                    (p.0 + (q.0 - p.0) * t + r * phi.cos(), p.1 + (q.1 - p.1) * t + r * phi.sin())
+                } else {
+                    (f64::from(rect.x0) - margin + rng.unit() * rw, f64::from(rect.y0) - margin + rng.unit() * rh)
+                };
+                let scale = f64::from((lo + rng.unit() * (hi - lo)) as f32);
+                let angle = if self.rotate { f64::from((rng.unit() * 360.0 - 180.0) as f32) } else { 0.0 };
+                Placed { centre, scale, angle }
+            })
+            .collect()
+    }
+
+    /// Composites tile number `index`, placed as `t`, over `out`.
+    fn paint(&self, tile: &Tile, size: (u32, u32), rect: Rect, (index, t): (usize, &Placed), out: &mut [[f32; 4]]) {
+        let (w, h) = (f64::from(size.0), f64::from(size.1));
+        let (tw, th) = (w * t.scale, h * t.scale);
+        let (c, s) = (t.angle.to_radians().cos(), t.angle.to_radians().sin());
+        let (cx, cy) = t.centre;
+        // The turned tile's corners around its centre (y down, counter-clockwise), as Brick Fill turns its tiles.
+        let turn = |(hx, hy): (f64, f64)| (hx * c + hy * s, -hx * s + hy * c);
+        let corners = [(tw, th), (tw, -th), (-tw, -th), (-tw, th)].map(|(x, y)| turn((x / 2.0, y / 2.0)));
+        let (ox, oy) = turn((-tw / 2.0, -th / 2.0));
+        let place = Placement::anchored((cx + ox, cy + oy), true, (0.0, 0.0), t.scale as f32, t.angle as f32);
+        let reach_y = s.abs() * tw / 2.0 + c.abs() * th / 2.0;
+        let y0 = ((cy - reach_y - 0.5).floor() as i64).max(i64::from(rect.y0));
+        let y1 = ((cy + reach_y + 0.5).ceil() as i64).min(i64::from(rect.y1));
+        let d = self.jitter.offsets(index as i64, 0);
+        let row_len = rect.width() as usize;
+        for y in y0..y1 {
+            let py = y as f64 + 0.5;
+            let Some((lo, hi)) = span(&corners, py - cy) else { continue };
+            let x0 = ((cx + lo - 0.5).floor() as i64).max(i64::from(rect.x0));
+            let x1 = ((cx + hi + 0.5).ceil() as i64).min(i64::from(rect.x1));
+            let row = (y - i64::from(rect.y0)) as usize * row_len;
+            for x in x0..x1 {
+                let px = x as f64 + 0.5;
+                let (u, v) = place.map(px, py);
+                if !(0.0..w).contains(&u) || !(0.0..h).contains(&v) {
+                    continue;
+                }
+                let mut q = tile.sample_area(&place, px, py);
+                for ch in 0..3 {
+                    if d[ch] != 0.0 {
+                        q[ch] = (q[ch] + d[ch]).clamp(0.0, 1.0);
+                    }
+                }
+                let Some(o) = out.get_mut(row + (x - i64::from(rect.x0)) as usize) else { continue };
+                // This tile over what the earlier ones left.
+                let back = o[3] * (1.0 - q[3]);
+                let alpha = q[3] + back;
+                if alpha > 0.0 {
+                    for ch in 0..3 {
+                        o[ch] = (q[ch] * q[3] + o[ch] * back) / alpha;
+                    }
+                    o[3] = alpha.min(1.0);
+                }
+            }
+        }
     }
 }

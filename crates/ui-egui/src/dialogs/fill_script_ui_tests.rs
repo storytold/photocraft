@@ -207,3 +207,58 @@ fn a_typed_value_past_the_range_is_clamped_with_the_range_alert() {
     let script = dialogs.iter().find(|d| d.key.as_deref() == Some("edit.fill.script.brickFill")).map(|d| d.id).unwrap();
     assert_eq!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(script).unwrap().fields().number("patternScale"), Some(1.25));
 }
+
+/// Whether the Max distance from path field of the open script dialog is greyed.
+fn distance_greyed(app: Box<PhotocraftApp>) -> (bool, Box<PhotocraftApp>) {
+    let h = harness(app);
+    let field = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Max distance from path")));
+    let greyed = field.expect("the Max distance from path field").accesskit_node().is_disabled();
+    (greyed, h.into_state())
+}
+
+/// Whether any pixel of row `y` of the active layer is painted.
+fn row_painted(app: &PhotocraftApp, y: i32) -> bool {
+    (0..120).any(|x| alpha(app, x, y) > 0.0)
+}
+
+#[test]
+fn random_fill_greys_max_distance_without_a_selected_path_and_keeps_to_the_selected_one() {
+    // #17431: no selected path: the field is greyed and the tiles spread over the whole layer.
+    let mut app = app();
+    app.run("path.set", json!({"name": "Line", "path": {"subpaths": [{"closed": false, "knots": [[10, 45], [110, 45]]}]}})).unwrap();
+    app.ui.selected_path = None;
+    fill_with_script(&mut app, "randomFill");
+    assert_eq!(top_key(&app).as_deref(), Some("edit.fill.script.randomFill"));
+    assert_eq!(field(&app, "density"), Some(2.0));
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(newest(&app)).unwrap().fields().clone();
+    assert_eq!(fields.bool("rotatePattern"), Some(true), "Rotate pattern is a ticked check box");
+    let (greyed, mut app) = distance_greyed(app);
+    assert!(greyed, "greyed without a selected path");
+    let id = newest(&app);
+    set(&mut app, id, "density", json!(10));
+    confirm(&mut app, id);
+    assert!(row_painted(&app, 3) && row_painted(&app, 87), "over the whole layer");
+    // The selected path enables the field and keeps the tiles near it.
+    let mut app = self::app();
+    app.run("path.set", json!({"name": "Line", "path": {"subpaths": [{"closed": false, "knots": [[10, 45], [110, 45]]}]}})).unwrap();
+    app.ui.selected_path = Some("Line".into());
+    fill_with_script(&mut app, "randomFill");
+    let (greyed, mut app) = distance_greyed(app);
+    assert!(!greyed, "enabled with a selected path");
+    let id = newest(&app);
+    set(&mut app, id, "maxDistanceFromPath", json!(0));
+    confirm(&mut app, id);
+    assert!(row_painted(&app, 45), "on the path");
+    assert!(!row_painted(&app, 3) && !row_painted(&app, 87), "nothing far from the path");
+}
+
+#[test]
+fn cancel_in_random_fill_leaves_no_history_state() {
+    let mut app = app();
+    let before = past(&app);
+    fill_with_script(&mut app, "randomFill");
+    let top = newest(&app);
+    cancel(&mut app, top);
+    assert_eq!(open_count(&app), 0);
+    assert_eq!(past(&app), before);
+}
