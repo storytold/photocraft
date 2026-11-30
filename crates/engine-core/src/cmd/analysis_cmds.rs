@@ -1058,6 +1058,27 @@ fn feature_values(m: &mut Map<String, Value>, f: &Feature, count: usize, factor:
     m.insert("histogram".into(), json!(f.histogram));
 }
 
+/// The start of Record Measurements' error when no data point is enabled for the source it records; the source's
+/// name and a full stop follow (#17407).
+pub const NO_DATA_POINTS: &str = "There are no measurement data points currently enabled for the ";
+
+/// The second line of that alert.
+pub const NO_DATA_POINTS_DETAIL: &str = "Data points must be set before measurements can be recorded.";
+
+/// The name the alert gives source `source` (`selection`, `ruler` or `count`).
+pub fn data_points_source_name(source: &str) -> &'static str {
+    match source {
+        "ruler" => "Ruler Tool",
+        "count" => "Count Tool",
+        _ => "Selection",
+    }
+}
+
+/// Record Measurements' error for `source` with no data point enabled: the alert's two lines.
+fn no_data_points(source: &str) -> String {
+    format!("{NO_DATA_POINTS}{}.\n{NO_DATA_POINTS_DETAIL}", data_points_source_name(source))
+}
+
 fn record(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.analysis.recordMeasurements";
     let d = doc(s)?;
@@ -1116,6 +1137,11 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
             m.insert("count".into(), json!(d.measurement.count_total()));
             rows.push(m);
         }
+    }
+    // No data point enabled for the source: the reference application's alert, and nothing is recorded (no
+    // empty row, no label number used up, #17407).
+    if s.analysis.data_points.of(source).is_empty() {
+        return Err(EngineError::Other(no_data_points(source)));
     }
     s.analysis.next_measurement += 1;
     let keep = s.analysis.data_points.of(source).to_vec();
@@ -1413,5 +1439,7 @@ mod analysis_straighten_enabled_tests;
 mod analysis_straighten_selection_tests;
 #[cfg(test)]
 mod data_points_empty_set_tests;
+#[cfg(test)]
+mod record_no_data_points_tests;
 #[cfg(test)]
 mod tests;

@@ -4,10 +4,10 @@
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::DialogId;
-use craft::ui::display::Text;
+use craft::ui::display::{Elide, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
-use craft::ui::runtime::env::{Label, UnitKind};
+use craft::ui::runtime::env::{Env, Label, UnitKind};
 use photocraft_doc::Document;
 use photocraft_engine::analysis_cmds;
 use serde_json::{Value, json};
@@ -134,6 +134,21 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     }
 }
 
+/// The most characters of the scale readout that set its width: about the width of the dialog's fields.
+const READOUT_CHARS: usize = 46;
+
+/// The Measurement Scale readout: `<px> pixel(s) = <length, 4 decimals> <units>`, with `decimal` as the decimal mark,
+/// as the reference shows it while the values are typed (#17414). The Default preset reads 1 pixel(s) = 1 pixels.
+pub(crate) fn scale_readout(f: &DialogFields, decimal: char) -> String {
+    let (pixels, length, units) = if f.text("preset") == Some("default") {
+        (1.0, 1.0, "pixels")
+    } else {
+        (f.number("pixelLength").unwrap_or(1.0), f.number("logicalLength").unwrap_or(1.0), f.text("units").unwrap_or("pixels"))
+    };
+    let mark = |n: String| if decimal == '.' { n } else { n.replace('.', &decimal.to_string()) };
+    format!("{} pixel(s) = {} {units}", mark(pixels.to_string()), mark(format!("{length:.4}")))
+}
+
 fn options(pairs: &[(&str, &str)]) -> Vec<(String, Label)> {
     pairs.iter().map(|(key, name)| ((*key).to_owned(), Label::from((*name).to_owned()))).collect()
 }
@@ -156,17 +171,13 @@ fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
                 custom(Param::new("units", tl!("Logical Units:"), ParamKind::text("pixels"))),
             ];
             ParamDialog::command(key, tl!("Measurement Scale"), rows).below(|ui, f| {
-                let text = if f.text("preset") == Some("default") {
-                    "1 pixels = 1.0000 pixels".to_owned()
-                } else {
-                    format!(
-                        "{} pixels = {:.4} {}",
-                        f.number("pixelLength").unwrap_or(1.0),
-                        f.number("logicalLength").unwrap_or(1.0),
-                        f.text("units").unwrap_or("pixels")
-                    )
-                };
-                Text::new(Label::from(text)).show(ui);
+                // One line: units too long for it are cut with "…", so the dialog keeps its width (#17414). The decimal
+                // mark is the one the fields above write: the system's (any mark, not only `.` or `,`) or the host's.
+                let text = scale_readout(f, Env::of(ui).format().separators().0);
+                // The readout asks for the width of its text up to READOUT_CHARS characters, so a short one shows whole
+                // and long units are cut with "…" instead of widening the dialog.
+                let sample: String = text.chars().take(READOUT_CHARS).collect();
+                Text::new(Label::from(text)).elide(Elide::End).sample(Label::from(sample)).show(ui);
             })
         }
         Kind::DataPoints => {
@@ -224,3 +235,7 @@ fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
 #[cfg(test)]
 #[path = "data_points_labels_tests.rs"]
 mod data_points_labels_tests;
+
+#[cfg(test)]
+#[path = "scale_readout_tests.rs"]
+mod scale_readout_tests;

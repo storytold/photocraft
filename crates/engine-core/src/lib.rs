@@ -327,6 +327,8 @@ pub struct Session {
 }
 
 #[cfg(test)]
+mod bitmap_new_channel_tests;
+#[cfg(test)]
 mod embed_all_linked_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;

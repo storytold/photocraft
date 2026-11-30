@@ -37,6 +37,12 @@ pub(crate) fn letter(key: Key) -> char {
     key.name().chars().next().filter(|_| key.is_letter()).unwrap_or('\0')
 }
 
+/// Whether `key` is a tool letter: one some tool has by default, so Shift+letter steps its group (`tools.nextInGroup`).
+pub(crate) fn is_tool_letter(key: Key) -> bool {
+    let letter = letter(key);
+    letter != '\0' && Tool::ALL.iter().any(|t| t.key() == letter)
+}
+
 /// The tools that share the plain key `key`, in the toolbar layout's order across slots (Edit › Toolbar).
 pub(crate) fn group(app: &PhotocraftApp, key: Key) -> Vec<Tool> {
     let mut group: Vec<Tool> = Tool::ALL.iter().copied().filter(|t| plain_key(app, *t) == Some(key)).collect();

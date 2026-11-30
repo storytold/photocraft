@@ -1748,10 +1748,15 @@ impl Preferences {
         Ok(())
     }
 
-    /// Reset one section (or one dotted path), or everything with `None`.
+    /// Reset one section (or one dotted path), or all preferences while retaining saved workspaces with `None`.
     pub fn reset(&mut self, path: Option<&str>) -> std::result::Result<(), String> {
         let Some(path) = path.filter(|p| !p.is_empty()) else {
-            *self = Preferences::default();
+            *self = Self {
+                workspaces: std::mem::take(&mut self.workspaces),
+                workspace_set: std::mem::take(&mut self.workspace_set),
+                workspace_extras: std::mem::take(&mut self.workspace_extras),
+                ..Self::default()
+            };
             return Ok(());
         };
         // These maps have no stored defaults; removing an override restores the fallback.
@@ -1920,6 +1925,10 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "prefs/reset_keeps_workspaces_tests.rs"]
+mod reset_keeps_workspaces_tests;
 
 #[cfg(test)]
 #[path = "prefs/tests.rs"]
