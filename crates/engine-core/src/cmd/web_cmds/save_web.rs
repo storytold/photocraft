@@ -301,8 +301,10 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
         WebFormat::Gif => photocraft_codecs::Format::Gif.max_dimensions(),
         WebFormat::Jpeg => photocraft_codecs::Format::Jpeg.max_dimensions(),
         WebFormat::Webp if st.lossless => photocraft_codecs::Format::WebP.max_dimensions(),
-        // VP8 stores each dimension in 14 bits. Lossless WebP permits one more pixel.
-        WebFormat::Webp => Some((16_383, 16_383)),
+        WebFormat::Webp => {
+            let max = craft::webp::MAX_VP8_DIMENSION;
+            Some((max, max))
+        }
         _ => None,
     };
     // Reject a known codec failure before an earlier slice reaches the writer.
