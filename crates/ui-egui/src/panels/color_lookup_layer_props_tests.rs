@@ -1,5 +1,6 @@
-//! #18364: a Color Lookup layer's Properties show the LUT picker in its "3D LUT File" row and a Dither checkbox, with no
-//! interpolation choice, and their Reset returns the layer to a new layer's state.
+//! #18364: a Color Lookup layer's Properties lay out as the reference application's: 3DLUT File, Abstract and Device
+//! Link radio rows with their dropdowns, the Dither checkbox, Data Order and Table Order for a `.cube`, and no
+//! interpolation choice; their Reset returns the layer to a new layer's state.
 
 use egui::vec2;
 use egui_kittest::Harness;
@@ -44,21 +45,75 @@ fn look(h: &Harness<'_, Box<PhotocraftApp>>) -> (bool, bool, bool) {
     }
 }
 
-/// The row's label is drawn beside the picker (the field names the picker after it rather than adding a node), so the
-/// picker starts right of the panel's content edge, where Dither's switch starts.
+/// The rows as the reference application lists them: 3DLUT File, Abstract and Device Link radios, each beside its
+/// dropdown, then the Dither checkbox, and no interpolation choice.
 #[test]
-fn the_picker_sits_in_a_labelled_row_with_dither_and_no_interpolation_choice() {
+fn the_rows_are_three_radios_with_dropdowns_then_a_dither_checkbox() {
     let h = harness();
-    let picker = h.get_by_role(egui::accesskit::Role::ComboBox);
-    assert_eq!(picker.accesskit_node().label().as_deref(), Some("3D LUT File"));
-    let dither = h.get_by_label("Dither");
-    assert_eq!(dither.accesskit_node().role(), egui::accesskit::Role::CheckBox, "Dither is a checkbox, as in the reference application");
-    let dither = dither.rect();
-    assert!(picker.rect().min.x > dither.min.x + 20.0, "room for the row's label: picker {:?}, Dither {dither:?}", picker.rect());
-    assert!(picker.rect().max.y <= dither.min.y, "Dither comes after the picker");
-    for gone in ["Trilinear", "Tetrahedral", "Interpolation"] {
-        assert!(h.query_by_label(gone).is_none(), "{gone} is no choice of the layer's Properties");
+    let role = |label: &str| h.get_by_label(label).accesskit_node().role();
+    for radio in ["3DLUT File", "Abstract", "Device Link"] {
+        assert_eq!(role(radio), egui::accesskit::Role::RadioButton, "{radio}");
     }
+    assert_eq!(role("Dither"), egui::accesskit::Role::CheckBox, "Dither is a checkbox, not a switch");
+    let pickers: Vec<_> = h.query_all_by_role(egui::accesskit::Role::ComboBox).map(|n| n.rect()).collect();
+    assert_eq!(pickers.len(), 3, "a dropdown beside each radio");
+    let lut = h.get_by_label("3DLUT File").rect();
+    assert!(pickers[0].min.x > lut.max.x && pickers[0].top() < lut.bottom(), "the LUT dropdown sits beside its radio");
+    assert!(pickers.iter().all(|p| p.max.y <= h.get_by_label("Dither").rect().min.y), "Dither comes after the rows");
+    for gone in ["Trilinear", "Tetrahedral", "Interpolation", "Data Order"] {
+        assert!(h.query_by_label(gone).is_none(), "{gone} does not show for a new layer");
+    }
+}
+
+/// The Abstract radio asks for a profile, as the reference application opens its Load dialog; the layer keeps its
+/// LUT and the 3DLUT File radio, since no profile is applied yet.
+#[test]
+fn the_abstract_radio_asks_for_a_profile_and_keeps_the_lut() {
+    let mut h = harness();
+    let before = look(&h);
+    h.get_by_label("Abstract").click();
+    frames(&mut h, 3);
+    assert!(h.state().file_dialog_open(), "the Load dialog opens");
+    assert_eq!(look(&h), before, "nothing is applied");
+}
+
+/// `swap2.cube`: a 2³ table whose output is (b, g, r).
+fn swap2() -> String {
+    let mut cube = String::from("LUT_3D_SIZE 2\n");
+    for b in 0..2 {
+        for g in 0..2 {
+            for r in 0..2 {
+                cube.push_str(&format!("{b} {g} {r}\n"));
+            }
+        }
+    }
+    cube
+}
+
+/// The orders of the layer's kept file.
+fn orders(h: &Harness<'_, Box<PhotocraftApp>>) -> Option<(bool, bool)> {
+    let s = h.state().session.active().unwrap();
+    match &s.doc.layer(s.active_layer.unwrap()).unwrap().content {
+        LayerContent::Adjustment(Adjustment::ColorLookup { source, .. }) => source.as_ref().map(|s| (s.data_order_bgr, s.table_order_rgb)),
+        other => panic!("not a Color Lookup layer: {}", other.kind_name()),
+    }
+}
+
+/// With a `.cube` loaded, Data Order and Table Order show as RGB / BGR radio pairs at their defaults, and a click reads
+/// the file again in the new order.
+#[test]
+fn a_cube_shows_its_orders_and_a_click_changes_them() {
+    let mut h = harness();
+    let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
+    h.state_mut().run("layer.setAdjustment", json!({"layer": layer, "data": swap2(), "fileName": "swap2.cube"})).unwrap();
+    frames(&mut h, 3);
+    assert!(h.query_by_label("Data Order").is_some() && h.query_by_label("Table Order").is_some());
+    assert_eq!(orders(&h), Some((false, false)));
+    let data_bgr = h.query_all_by_label("BGR").next().expect("Data Order's BGR").rect().center();
+    h.event(egui::Event::PointerMoved(data_bgr));
+    h.get_all_by_label("BGR").next().unwrap().click();
+    frames(&mut h, 3);
+    assert_eq!(orders(&h), Some((true, false)), "Data Order BGR, Table Order kept");
 }
 
 #[test]
