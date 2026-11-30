@@ -80,6 +80,8 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit"], "Undo", None, "edit.undo"),
     (&["Edit"], "Redo", None, "edit.redo"),
     (&["Edit"], "Toggle Last State", Some("Cmd+Alt+Z"), "edit.toggleLastState"),
+    // Fade sits in its own group, between separators (#13803).
+    (&["Edit"], "---", None, "---"),
     (&["Edit"], "Fade…", Some("Cmd+Shift+F"), "edit.fade"),
     (&["Edit"], "---", None, "---"),
     (&["Edit"], "Cut", None, "edit.cut"),
@@ -138,10 +140,10 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit", "Purge"], "---", None, "---"),
     (&["Edit", "Purge"], "All", None, "edit.purge.all"),
     (&["Edit"], "---", None, "---"),
+    // Edit › Presets as in the reference application (#14625): two rows, no separator. Exporting
+    // and importing presets is the engine's `edit.presets.exportImportPresets`, for automation.
     (&["Edit", "Presets"], "Preset Manager…", None, "edit.presets.presetManager"),
-    (&["Edit", "Presets"], "---", None, "---"),
     (&["Edit", "Presets"], "Migrate Presets", None, "edit.presets.migratePresets"),
-    (&["Edit", "Presets"], "Export/Import Presets…", None, "edit.presets.exportImportPresets"),
     (&["Edit"], "---", None, "---"),
     (&["Edit"], "Color Settings…", Some("Cmd+Shift+K"), "edit.colorSettings"),
     (&["Edit"], "Assign Profile…", None, "edit.assignProfile"),
@@ -809,4 +811,20 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Window"], "Options", None, "window.panel.options"),
     (&["Window"], "Tools", None, "window.panel.tools"),
     (&["Window"], "Contextual Task Bar", None, "window.panel.contextualTaskBar"),
+];
+
+/// The layout icons of the first ten Window › Arrange entries, by command id: each draws the panes its entry lays out
+/// (columns, rows, the n-up splits, one tabbed window). Original artwork in `assets/icons/arrange-*.svg`. The other
+/// Arrange entries have none, as in the reference application (#16889).
+pub const ARRANGE_ICONS: &[(&str, &str)] = &[
+    ("window.arrange.tileAllVertically", "arrange-tile-all-vertically"),
+    ("window.arrange.tileAllHorizontally", "arrange-tile-all-horizontally"),
+    ("window.arrange.twoUpHorizontal", "arrange-two-up-horizontal"),
+    ("window.arrange.twoUpVertical", "arrange-two-up-vertical"),
+    ("window.arrange.threeUpHorizontal", "arrange-three-up-horizontal"),
+    ("window.arrange.threeUpVertical", "arrange-three-up-vertical"),
+    ("window.arrange.threeUpStacked", "arrange-three-up-stacked"),
+    ("window.arrange.fourUp", "arrange-four-up"),
+    ("window.arrange.sixUp", "arrange-six-up"),
+    ("window.arrange.consolidateAllToTabs", "arrange-consolidate-all-to-tabs"),
 ];

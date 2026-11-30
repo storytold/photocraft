@@ -40,11 +40,30 @@ pub(crate) fn hex(c: [f32; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
 }
 
-/// The dialog's rows, with the Preserve Transparency the target forces.
-fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>, preserve: Option<bool>) -> Vec<Param> {
+/// Whether Content-Aware can fill `target`: it fills a selection from around it, and only on layer pixels (the engine
+/// refuses masks, alpha channels and Quick Mask).
+fn surroundings_available(app: &PhotocraftApp, target: &Value) -> bool {
+    let pixels = !matches!(target.as_str(), Some("mask" | "filterMask" | "vectorMask" | "quickMask")) && target.get("channel").is_none();
+    pixels && app.session.active().is_some_and(|st| st.doc.selection.is_some())
+}
+
+/// The Contents a fresh open and Alt+Reset start on: Content-Aware (#14642), or Foreground Color where it can't fill,
+/// as the reference falls back without a selection (#17461). A remembered Content-Aware falls back the same way for
+/// that open, since the framework drops a remembered value its row has greyed.
+fn default_contents(surroundings: bool) -> &'static str {
+    if surroundings { "contentAware" } else { "foreground" }
+}
+
+/// The dialog's rows, with the Preserve Transparency the target forces; Content-Aware is listed greyed where it can't
+/// fill, as in the reference without a selection (#17462).
+fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>, preserve: Option<bool>, surroundings: bool) -> Vec<Param> {
     let contents = CONTENTS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
+    let mut contents = Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(default_contents(surroundings).into())));
+    if !surroundings {
+        contents = contents.disabled_options(["contentAware"]);
+    }
     let mut rows = vec![
-        Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some("contentAware".into()))),
+        contents,
         Param::new("color", tl!("Color:"), ParamKind::color(Some(foreground))).visible_when("contents", "color"),
         Param::new("pattern", tl!("Custom Pattern:"), ParamKind::pattern(first_pattern)).visible_when("contents", "pattern"),
         Param::new("colorAdaptation", tl!("Color Adaptation"), ParamKind::bool(true)).visible_when("contents", "contentAware"),
@@ -54,10 +73,10 @@ fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>
 }
 
 /// Photoshop's Fill defaults, which Alt+Reset restores instead of the last-used values; a forced Preserve Transparency
-/// keeps its state. Contents opens on Content-Aware, as the reference does (#14642).
-fn defaults(foreground: [f32; 3], first_pattern: Option<String>, inks: Option<[f32; 4]>, preserve: Option<bool>) -> DialogFields {
+/// keeps its state. Contents is [`default_contents`].
+fn defaults(foreground: [f32; 3], first_pattern: Option<String>, inks: Option<[f32; 4]>, preserve: Option<bool>, surroundings: bool) -> DialogFields {
     let mut f = DialogFields::new();
-    f.set("contents", "contentAware");
+    f.set("contents", default_contents(surroundings));
     f.set("color", FieldValue::Color(foreground));
     f.set(crate::color_picker_ui::ink_field("color"), crate::color_picker_ui::ink_value(craft::theme::Srgba::from_rgb_array(foreground), inks));
     if let Some(id) = first_pattern {
@@ -77,6 +96,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     // Alpha and Quick Mask belong to the document, independently of its active layer.
     let layer_bound = target.as_str() != Some("quickMask") && target.get("channel").is_none();
     let preserve = forced_preserve_transparency(app, &target);
+    let surroundings = surroundings_available(app, &target);
     let mut held = json!({ "target": target });
     if let Some(st) = app.session.active() {
         held["document"] = json!(st.doc.id.0);
@@ -87,9 +107,9 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let [r, g, b, _] = app.session.tools.foreground;
     let first = app.session.patterns.items.first().map(|p| p.id.clone());
     let patterns = crate::panels::preset_browser::pattern_swatches(app);
-    let rows = rows(app, [r, g, b], first.clone(), preserve);
+    let rows = rows(app, [r, g, b], first.clone(), preserve, surroundings);
     let inks = crate::color_picker_ui::ink_value(craft::theme::Srgba::rgb(r, g, b), app.session.tools.picked_role_cmyk(0));
-    let reset = defaults([r, g, b], first, app.session.tools.picked_role_cmyk(0), preserve);
+    let reset = defaults([r, g, b], first, app.session.tools.picked_role_cmyk(0), preserve, surroundings);
     let mut fields = opening_fields(app.ctx(), COMMAND);
     let remembered: Option<DialogFields> = MemoryStage::peek_saved(app.ctx(), &SaveKey::named(REMEMBER_INKS));
     let remembered_inks = remembered.as_ref().and_then(|saved| saved.get(&crate::color_picker_ui::ink_field("color"))).cloned();
@@ -168,6 +188,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     }
 }
 
+#[cfg(test)]
+mod content_aware_greyed_tests;
 #[cfg(test)]
 mod opacity_alert_tests;
 #[cfg(test)]
