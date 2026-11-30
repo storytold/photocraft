@@ -113,7 +113,9 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (x, y) = (coord("x")?.floor() as i32, coord("y")?.floor() as i32);
     let tolerance = number(p, CMD, "tolerance", 32.0, 0.0..=255.0)? as f32;
-    let opacity = number(p, CMD, "opacity", 100.0, 1.0..=100.0)? as f32 / 100.0;
+    let opacity = number(p, CMD, "opacity", 100.0, 1.0..=100.0)? as f32;
+    // #18069: the percent becomes the strength the document's mode and depth give it (255 steps in 8-bit RGB).
+    let opacity = s.active().map_or(opacity / 100.0, |d| photocraft_algo::erase::opacity_strength(opacity, d.doc.mode, d.doc.depth));
     let (anti_alias, contiguous, sample_all) = (flag(p, "antiAlias", true), flag(p, "contiguous", true), flag(p, "sampleAllLayers", false));
     // #12032: an Indexed Color or a Bitmap document gets the reference's alert before anything is
     // sampled or edited, so the click changes nothing: no pixels, no selection, no History step,
