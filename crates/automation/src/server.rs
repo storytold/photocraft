@@ -639,6 +639,14 @@ impl PhotocraftMcp {
         let mut tool_router = Self::tool_router();
         for route in tool_router.map.values_mut() {
             let mut schema = (*route.attr.input_schema).clone();
+            if route.attr.name == "doc_export" {
+                // The handler requires a path, but shares the optional-path save parameters.
+                schema["properties"]["path"] = json!({
+                    "type": "string",
+                    "description": "Export destination beneath the configured automation write root: relative (forward slashes) or absolute within that root. The extension selects the format by default."
+                });
+                schema.insert("required".into(), json!(["path"]));
+            }
             strict_schema(&mut schema);
             route.attr.input_schema = Arc::new(schema);
         }
