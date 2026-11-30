@@ -136,10 +136,10 @@ pub(crate) fn ants_shown(app: &PhotocraftApp, idx: usize) -> Option<(i32, i32)> 
     Some(if active { super::tools::selection::shown_offset(app).unwrap_or((0, 0)) } else { (0, 0) })
 }
 
-/// Whether PhotoCraft's tool moves the view with the pointer this pass: the Crop tool in its default mode slides the
-/// view under a fixed frame. The canvas then shows the view unaligned.
-pub(crate) fn view_follows_pointer(app: &PhotocraftApp) -> bool {
-    crate::crop_ui::moves_view(app)
+/// Whether PhotoCraft's tool moves the view of document `idx` with the pointer this pass: the Crop tool in its default
+/// mode slides the active document's view under a fixed frame. The canvas then shows the view unaligned.
+pub(crate) fn view_follows_pointer(app: &PhotocraftApp, idx: usize) -> bool {
+    crate::crop_ui::moves_view(app) && app.session.active_index() == Some(idx)
 }
 
 /// The user's navigation choices from Preferences (General, Tools, Enhanced Controls).
@@ -285,7 +285,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     }
     let label = super::tabs::tab_title_at(app, idx, view.zoom * 100.0);
     let navigation = navigation(app);
-    let follows_pointer = view_follows_pointer(app);
+    let follows_pointer = view_follows_pointer(app, idx);
     let checker = checkerboard(app);
     let snap = super::snap_ui::snap(app, idx);
     let target = view_target(app, idx);
@@ -412,9 +412,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             .flatten();
         let overlay = OverlayPrep::new(app, ctx, idx, output, live.as_ref());
         // The canvas edge isn't outlined while the pixels past it show (Photoshop's crop preview), nor while the Crop
-        // tool hides everything outside its box (Show Cropped Area off).
-        let edge = border == PageBorder::Line && !crate::crop_ui::shows_beyond_canvas(app) && !crate::crop_ui::hides_canvas_edge(app);
-        let region = crate::crop_ui::shows_beyond_canvas(app).then(|| crate::crop_ui::frame(app)).flatten().map(|frame| {
+        // tool hides everything outside its box (Show Cropped Area off). Both belong to the active document's frame.
+        let cropped = app.session.active_index() == Some(idx);
+        let beyond = cropped && crate::crop_ui::shows_beyond_canvas(app);
+        let edge = border == PageBorder::Line && !beyond && !(cropped && crate::crop_ui::hides_canvas_edge(app));
+        let region = beyond.then(|| crate::crop_ui::frame(app)).flatten().map(|frame| {
             let r = frame.turned_bounds();
             PixelRect::new(r.x0.floor() as i32, r.y0.floor() as i32, r.x1.ceil() as i32, r.y1.ceil() as i32)
         });
@@ -564,7 +566,8 @@ fn canvas_controls(
     crate::symmetry_ui::canvas_controls(ui, app, rect);
     crate::perspective_crop_ui::body(app, ui, rect);
     crate::analysis::canvas::body(app, ui, rect);
-    if primary {
+    // The frame is the active document's: another document on screen shows none (#18368).
+    if primary && app.session.active_index() == Some(host.idx) {
         reported.crop = super::tools::crop::show_frame(app, ui, rect);
     }
     // The scroll bars (Standard Screen Mode only) and the rotation compass change the view they are bound to. They are
