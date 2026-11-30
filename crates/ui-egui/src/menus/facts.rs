@@ -4,6 +4,9 @@
 //! Nothing here grows with the documents, presets, recent files or layers, so an idle frame keys the same few bytes
 //! whatever the model's size.
 
+use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::color_cmds::ColorExt;
+use photocraft_engine::presets::PresetsExt;
 use std::sync::Arc;
 
 use craft::ui::contract::{MemoProps, Revision, Tracked};
@@ -119,6 +122,7 @@ struct UiRuleFacts<'a> {
     /// a brush resize.
     modal: (usize, bool, Option<&'static str>, bool, bool),
     selected_guide: bool,
+    zoom_out_at_minimum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
     /// The locked workspace greys the panel commands that move, float or close panels.
@@ -209,7 +213,7 @@ impl<'a> RuleFacts<'a> {
                 jobs: (s.has_jobs(), s.active_job().map(|job| job.id.0)),
                 smart_child: active.is_some_and(|d| s.smart_links.iter().any(|link| link.child == d.doc.id)),
                 fade: s.edit_state.fade.as_ref().map(|fade| (fade.doc, fade.revision)),
-                proofs: s.color.proofs_revision(),
+                proofs: s.color().proofs_revision(),
                 image_assets: &s.file_menu.image_assets,
                 slices_locked: s.file_menu.slices_locked,
             },
@@ -217,12 +221,12 @@ impl<'a> RuleFacts<'a> {
                 clipboard: s.clipboard.revision(),
                 style_clipboard: s.style_clipboard.revision(),
                 path_clipboards: (s.path_fill_clipboard.is_some(), s.path_stroke_clipboard.is_some()),
-                presets: s.presets.revision(),
+                presets: s.presets().revision(),
                 no_patterns: s.patterns.items.is_empty(),
                 type_defaults: s.type_defaults.is_some(),
                 measurement_log: s.analysis.log.is_empty(),
                 mask_targeted: s.tools.mask_targeted,
-                actions: (s.actions.list.revision(), s.actions.recording, s.actions.playing),
+                actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),
                 undo_label: crate::actions::library::edit_undo_label(app),
                 plugins: photocraft_plugins::registry::revision(),
             },
@@ -245,6 +249,7 @@ impl<'a> RuleFacts<'a> {
                     app.brush_resize.active(),
                 ),
                 selected_guide: crate::guide_select::selected(app).is_some(),
+                zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len()),

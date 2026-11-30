@@ -6,6 +6,7 @@ use craft::draw::ui::transform::{TransformChoice, TransformEdit, TransformMenuWo
 use craft::i18n::WordSet;
 use craft::imaging::trace::{MaskSource, outline};
 use craft::imaging::ui::warp::{CylinderValues, WarpMesh, WarpSplit};
+use photocraft_engine::color_cmds::ColorExt;
 
 use super::preview::AbovePlan;
 use super::warp::{cylinder_edit, cylinder_values, grid_edit};
@@ -1634,9 +1635,9 @@ fn transform_preview_preserves_displayed_profile_colors() {
                 Ok(())
             })
             .unwrap();
-        app.session.color.settings.monitor_profile = monitor.into();
+        app.session.color_mut().settings.monitor_profile = monitor.into();
         let st = app.session.active().unwrap();
-        let display = app.session.color.canvas_display(&st.doc).unwrap();
+        let display = app.session.color().canvas_display(&st.doc).unwrap();
         assert_eq!(!display.is_identity(), wide_gamut || monitor != "srgb");
         let composite = photocraft_compose::render(&st.doc, bounds);
         let expected = crate::canvas::display_image(Some(&display), &composite);
@@ -1683,7 +1684,7 @@ fn preview_applies_the_linked_mask() {
 #[test]
 fn transform_selection_tint_is_not_document_color() {
     let mut app = app_with_square(8, photocraft_geom::Rect::new(0, 0, 8, 8));
-    app.session.color.settings.monitor_profile = "display-p3".into();
+    app.session.color_mut().settings.monitor_profile = "display-p3".into();
     app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
     let ctx = gpu_ctx();
     begin_selection(&mut app, &ctx).unwrap();
@@ -1708,9 +1709,9 @@ fn transform_covering_layer_uses_the_same_monitor_profile() {
             Ok(())
         })
         .unwrap();
-    app.session.color.settings.monitor_profile = "display-p3".into();
+    app.session.color_mut().settings.monitor_profile = "display-p3".into();
     let doc = app.session.active().unwrap().doc.clone();
-    let display = app.session.color.canvas_display(&doc).unwrap();
+    let display = app.session.color().canvas_display(&doc).unwrap();
     let expected = [lower, upper].map(|id| {
         let mut solo = (*doc).clone();
         for layer in &mut solo.layers {
@@ -1998,9 +1999,9 @@ fn warp_mode_drags_a_cylinders_handles_and_commits_it_as_a_cylinder() {
     settle(&mut app);
     // The wrap handle, dragged 3 px right: a quarter of the 12 px half axis further along.
     let mut wrapped = cylinder_of(&app);
-    wrapped[6] = 0.6;
+    wrapped[6] = v0[6] - 0.25;
     drag_cylinder(&mut app, 2, wrapped);
-    assert!((cylinder_of(&app)[6] - 0.6).abs() < 1e-9, "{:?}", cylinder_of(&app));
+    assert!((cylinder_of(&app)[6] - wrapped[6]).abs() < 1e-9, "{:?}", cylinder_of(&app));
     settle(&mut app);
     // A drag on the surface moves the whole cylinder.
     let before = cylinder_of(&app);
@@ -2015,9 +2016,9 @@ fn warp_mode_drags_a_cylinders_handles_and_commits_it_as_a_cylinder() {
     let _ = intercept(&mut app, "edit.undo");
     assert_eq!(cylinder_of(&app), before, "undo takes back the move");
     let _ = intercept(&mut app, "edit.undo");
-    assert!((cylinder_of(&app)[6] - 0.85).abs() < 1e-9, "undo takes back the wrap: {:?}", cylinder_of(&app));
+    assert!((cylinder_of(&app)[6] - v0[6]).abs() < 1e-9, "undo takes back the wrap: {:?}", cylinder_of(&app));
     let _ = intercept(&mut app, "edit.redo");
-    assert!((cylinder_of(&app)[6] - 0.6).abs() < 1e-9, "redo: {:?}", cylinder_of(&app));
+    assert!((cylinder_of(&app)[6] - wrapped[6]).abs() < 1e-9, "redo: {:?}", cylinder_of(&app));
     let v = cylinder_of(&app);
     let steps = app.session.active().unwrap().history.past_len();
     commit(&mut app);
@@ -2202,3 +2203,22 @@ fn ending_the_transform_brings_back_the_tools_options_bar() {
         assert!(h.query_by_label("Reverse").is_some(), "after {key:?} the Gradient members are back");
     }
 }
+
+/// #15548: Free Transform on an unturned, unskewed box shows the horizontal skew as "0", not "-0". The field's value
+/// reads the unit it draws after the number.
+#[test]
+fn an_unskewed_box_shows_its_horizontal_skew_as_zero() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = harness(app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24)), egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label("Horizontal skew").value().as_deref(), Some("0 °"));
+}
+
+#[path = "warp_remove_split_tests.rs"]
+mod warp_remove_split_tests;
+
+#[path = "group_warp_greyed_tests.rs"]
+mod group_warp_greyed_tests;
