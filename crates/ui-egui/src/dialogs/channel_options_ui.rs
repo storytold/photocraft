@@ -172,10 +172,13 @@ pub fn open(app: &mut PhotocraftApp, channel: &Value) -> Option<DialogId> {
     Some(open_with(app, COMMAND, f, channel.clone()))
 }
 
-/// Opens New Channel, or `None` without a document.
-pub fn open_new_channel(app: &mut PhotocraftApp) -> Option<DialogId> {
-    let f = new_channel_fields(app)?;
-    Some(open_with(app, NEW_CHANNEL, f, Value::Null))
+/// Opens New Channel when the engine can create a channel in the active document.
+pub fn open_new_channel(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    if let Some(why) = app.session.disabled_reason(NEW_CHANNEL) {
+        return Err(why);
+    }
+    let f = new_channel_fields(app).ok_or("no document open")?;
+    Ok(open_with(app, NEW_CHANNEL, f, Value::Null))
 }
 
 /// Opens New Spot Channel, or `None` without a document.

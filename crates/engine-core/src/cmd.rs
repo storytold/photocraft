@@ -27,6 +27,8 @@ pub mod actions_edit_cmds;
 pub mod adjust_cmds;
 mod adjust_params;
 pub mod analysis_cmds;
+#[cfg(test)]
+mod arrange_history_names_tests;
 pub mod artboard_cmds;
 pub mod atn_cmds;
 pub mod automate_cmds;
@@ -64,6 +66,8 @@ pub mod fx_visibility_cmds;
 pub mod gallery_cmds;
 pub mod gradient_fill_cmds;
 pub mod group_view_cmds;
+#[cfg(test)]
+mod history_brush_default_source_tests;
 pub mod history_cmds;
 pub mod history_menu_cmds;
 pub mod history_options_cmds;
@@ -100,6 +104,8 @@ pub mod pattern_fill_cmds;
 pub mod perspective_crop_cmds;
 #[cfg(test)]
 mod perspective_crop_refuse_tests;
+#[cfg(test)]
+mod perspective_crop_vector_layers_tests;
 pub mod photo_cmds;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;
@@ -121,6 +127,8 @@ pub mod solid_fill_cmds;
 pub mod style_asl_cmds;
 pub mod swatch_cmds;
 pub mod symmetry_cmds;
+#[cfg(test)]
+mod symmetry_path_delete_tests;
 pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;

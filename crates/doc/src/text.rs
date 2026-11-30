@@ -24,6 +24,29 @@ pub enum Kerning {
     Off,
 }
 
+/// Which digits the text's 0–9 are drawn with. The stored text keeps the digits as typed, so a
+/// search, a copy and a PSD keep them; only the drawn glyphs change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum Digits {
+    /// As typed.
+    #[default]
+    AsTyped,
+    /// Western digits (0–9), also for digits typed in an Indic script.
+    Western,
+    /// The digits of the Indic script of the last letter before them in the paragraph; Western
+    /// after a letter of any other script, or with none before.
+    Contextual,
+    Devanagari,
+    Bengali,
+    Gurmukhi,
+    Gujarati,
+    Odia,
+    Tamil,
+    Telugu,
+    Kannada,
+    Malayalam,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum Caps {
     #[default]
@@ -101,6 +124,8 @@ pub struct CharStyle {
     pub variations: Vec<FontVariation>,
     /// BCP-47 language tag (affects shaping and line breaking).
     pub language: Option<String>,
+    /// Digit style: which script's digits 0–9 are drawn with.
+    pub digits: Digits,
     /// Vertical type: roman text (Latin, digits) runs rotated 90° clockwise along the column
     /// (PSD `BaselineDirection` 2) instead of standing upright one character per em
     /// (`BaselineDirection` 1, what Photoshop's Vertical Type tool sets, #9470). CJK text stands
@@ -140,6 +165,7 @@ impl Default for CharStyle {
             features: Vec::new(),
             variations: Vec::new(),
             language: None,
+            digits: Digits::AsTyped,
             rotate_roman: false,
             style_sheet: None,
         }

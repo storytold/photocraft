@@ -382,7 +382,54 @@ fn apply_auto_erase(brush: &mut BrushSettings, surf: &Surface, start: Option<&St
 /// The Pencil's brush: the session brush made aliased (every pixel fully painted or untouched,
 /// dabs on the pixel grid), hard and at full flow, with the options-bar mode.
 fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
-    pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)
+    let mut brush = pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)?;
+    // A mask, an alpha channel or a single colour channel takes the colour as before.
+    let layer_pixels = !is_mask_target(p) && !crate::channel_cmds::is_channel_target(p) && crate::color_channels::target(s, p)?.is_none();
+    if layer_pixels {
+        brush.color = pencil_gray_in_doc(s, brush.color);
+    }
+    Ok(brush)
+}
+
+/// The Pencil's colour (straight RGB in the RGB working space) as a Grayscale document takes it
+/// (#17559): converted through `craft-cms` (relative colorimetric, black point compensation) into
+/// the document's gray, not the Rec. 601 luma sum. In 8 and 16 bit that is the document's own
+/// gray profile (RGB 30,120,200 becomes 63.5 % ink, as the reference paints it); in 32 bit the
+/// linear version of it, as the 32-bit document stores linear light (82.7 % ink). It is returned
+/// as equal R, G and B, so the pixel conversion keeps it. Other modes, a failed conversion, and
+/// Grayscale documents outside the default gray working space (not measured) keep the colour.
+fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
+    use crate::color_cmds::ColorExt;
+    use photocraft_color::{ColorMode, SampleType};
+    let Some(st) = s.active().filter(|st| st.doc.mode == ColorMode::Grayscale) else { return c };
+    let default_gray = craft_cms::Builtin::DotGain20Compat;
+    let doc_profile = crate::color_cmds::document_profile(&st.doc);
+    if s.color().settings.working_gray != default_gray.id() || doc_profile.content_hash() != default_gray.profile().content_hash() {
+        return c;
+    }
+    let dst = if st.doc.depth == SampleType::F32 { std::sync::Arc::new(craft_cms::builtin::linear_gray().clone()) } else { doc_profile };
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let Ok(t) = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts) else { return c };
+    let mut out = [0.0f32; 16];
+    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
+        return c;
+    }
+    let g = out[0].clamp(0.0, 1.0);
+    [g, g, g, c[3]]
+}
+
+/// The Brush's colour on a layer mask of an 8- or 16-bit Grayscale document (#17644): the
+/// foreground's grey in the document's grey space ([`pencil_gray_in_doc`]), as the reference
+/// paints it (RGB 0,200,0 writes 153 with the default Dot Gain 20 % profile), not its luma. The
+/// Eraser (it paints the background colour), other targets, 32-bit documents and other modes
+/// (not measured) keep the colour.
+fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSettings {
+    let on_mask = p.get("target").and_then(Value::as_str) == Some("mask");
+    let depth_measured = s.active().is_some_and(|st| st.doc.depth != photocraft_color::SampleType::F32);
+    if on_mask && !brush.erase && depth_measured {
+        brush.color = pencil_gray_in_doc(s, brush.color);
+    }
+    brush
 }
 
 /// `brush` with the Pencil's hard, aliased tip, or the Eraser's Block (`"block": true`).
@@ -495,7 +542,7 @@ fn spacing_warning(brush: &BrushSettings, pts: &[StrokePoint]) -> Option<(f64, S
 
 fn stroke_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     let cmd = "paint.stroke";
-    let mut brush = with_blend_mode(resolve_brush(s, p, cmd)?, p);
+    let mut brush = mask_gray_in_doc(s, p, with_blend_mode(resolve_brush(s, p, cmd)?, p));
     if let Some(boundary) = p.get("tipBoundary") {
         let max = photocraft_paint::MAX_TIP_BOUNDARY;
         let fraction = boundary.as_f64().filter(|v| *v <= f64::from(max)).map(|v| v as f32).filter(|v| *v > 0.0);

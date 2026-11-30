@@ -16,6 +16,8 @@ pub const LOCKED: &str = "Could not use the {tool} because the layer is locked."
 pub const GROUP: &str = "Could not use the {tool} because the pixels in a group cannot be edited without merging the group.";
 /// The Clone Stamp's group alert, measured with Sample: Current Layer (#12608): the group is its source.
 pub const CLONE_STAMP_GROUP: &str = "Could not use the {tool} because the source is a group.";
+/// The Brush's alert when an adjustment layer's own content, not its mask, is targeted (#17640).
+pub const CONTENT: &str = "Could not use the {tool} because the content of the layer is not directly editable.";
 /// The Remove tool's one measured alert, Lock All (#12552): it doesn't name the tool.
 pub const REMOVE_LOCKED: &str = "Can't use the tool because the layer is locked.";
 
@@ -114,6 +116,12 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
         }
         return (layer_refusal(app, tool)? == GROUP).then(|| crate::i18n::fmt(tl!(CLONE_STAMP_GROUP), &[("tool", name)]));
     }
+    // An adjustment layer's content targeted (its thumbnail, or ⌘2 / `channel.target composite`):
+    // the Brush alerts instead of painting the mask that `paint_target` falls back to (#17640).
+    // Measured for the Brush only; the other tools keep painting the mask.
+    if !hidden && tool == Tool::Brush && adjustment_content_targeted(app) {
+        return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
+    }
     let template = if hidden { HIDDEN } else { layer_refusal(app, tool)? };
     Some(crate::i18n::fmt(tl!(template), &[("tool", name)]))
 }
@@ -128,6 +136,21 @@ pub(crate) fn pixels_target(target: &serde_json::Value) -> bool {
         Value::Object(o) => o.get("channel").and_then(Value::as_u64).is_none(),
         _ => true,
     }
+}
+
+/// Whether the active layer is an adjustment layer whose content, not its mask, is the target:
+/// nothing names the mask (the Layers panel's mask thumbnail, ⌘\, mask view), and no alpha
+/// channel, Quick Mask or filter mask takes the paint instead.
+fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    let Some(st) = app.session.active() else { return false };
+    if !crate::adjustment_layer_active(st) || app.ui.mask_target || st.channel_view.target == ChannelTarget::LayerMask {
+        return false;
+    }
+    if photocraft_engine::mask_view_cmds::current(st).is_some() {
+        return false;
+    }
+    matches!(crate::canvas::paint_target(app).as_str(), Some("mask" | "pixels"))
 }
 
 /// [`GROUP`] or [`LOCKED`] when `tool` can't paint the active layer's pixels.
@@ -173,6 +196,10 @@ mod magic_eraser_refusal_alerts_tests;
 #[cfg(test)]
 #[path = "../brush_refusal_alert_tests.rs"]
 pub(super) mod brush_refusal_alert_tests;
+
+#[cfg(test)]
+#[path = "../brush_adjustment_content_tests.rs"]
+mod brush_adjustment_content_tests;
 
 #[cfg(test)]
 #[path = "../spot_healing_refusal_alert_tests.rs"]
