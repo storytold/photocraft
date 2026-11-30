@@ -76,6 +76,9 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let opacity = opacity(p, mode)?;
     let preserve = flag(p, "preserveTransparency", false)?;
     let channel = crate::channel_cmds::is_channel_target(p);
+    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::QuickMask {
+        check_quick_mask(contents, mode, preserve)?;
+    }
     let id = if channel { None } else { Some(layer_param(s, p)?) };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     check_mode_available(CMD, &st.doc, mode)?;
@@ -156,6 +159,22 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         })
     })?;
     Ok(out)
+}
+
+/// The reference application refuses Fill on the Quick Mask with a colour-only blend mode, Preserve Transparency or
+/// History contents, and leaves the channel as it was (#17489).
+fn check_quick_mask(contents: &str, mode: BlendMode, preserve: bool) -> Result<()> {
+    use BlendMode::*;
+    if matches!(mode, Hue | Saturation | Color | Luminosity | DarkerColor | LighterColor) {
+        return Err(bad(format!("{} is not available on the Quick Mask", mode.label())));
+    }
+    if preserve {
+        return Err(bad("Preserve Transparency is not available on the Quick Mask"));
+    }
+    if contents == "history" {
+        return Err(bad("History is not available on the Quick Mask"));
+    }
+    Ok(())
 }
 
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.
