@@ -145,3 +145,23 @@ fn history_and_content_aware_refuse_without_changing_anything() {
         assert_eq!((tones(&s, RED), tones(&s, BLUE), s.active().unwrap().history.past_len()), before, "{contents}");
     }
 }
+
+#[test]
+fn non_normal_modes_blend_over_the_tone_across_tiles() {
+    // Wider than a tile, so the other modes' tile-by-tile tone pass meets a tile border.
+    let w = TILE_SIZE * 2 + 40;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": w, "height": 16, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 0, "width": w - 20, "height": 16})).unwrap();
+    s.execute("edit.fill", json!({"contents": "gray", "mode": "multiply"})).unwrap();
+    let st = s.active().unwrap();
+    for x in [5, 20, TILE_SIZE - 1, TILE_SIZE, w - 15, w - 5] {
+        let inside = (10..w - 10).contains(&x);
+        for c in st.doc.channels.iter().filter(|c| c.spot.is_some()) {
+            let tone = ((1.0 - c.surface.read_region(Rect::new(x, 8, x + 1, 9))[0]) * 255.0).round() as i32;
+            let want = if inside { 128 } else { 255 };
+            assert!((tone - want).abs() <= 1, "x {x}: tone {tone}, want {want}");
+        }
+    }
+}

@@ -228,10 +228,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                 let white = Source::Color([1.0; 4]);
                 for (k, surf) in photocraft_engine_core::multichannel_cmds::inks_mut(doc).enumerate() {
                     let src = if k > 0 && matches!(source, Source::Pixels(..)) { &white } else { &source };
-                    // An ink channel stores density: blend over its tone, then back to density.
-                    invert(surf, area)?;
-                    blend_into(surf, area, src, sel.as_ref(), blend)?;
-                    invert(surf, area)?;
+                    ink_fill(surf, area, src, sel.as_ref(), blend)?;
                 }
                 return Ok(());
             }
@@ -260,6 +257,28 @@ fn multichannel_grey(s: &Session, c: [f32; 4]) -> [f32; 4] {
     }
     let g = out[0].clamp(0.0, 1.0);
     [g, g, g, c[3]]
+}
+
+/// Blends `src` into an ink channel, which stores density, as if over its tone. Normal blends linearly, so the
+/// source is turned into density instead and the channel is filled as it is, solid tiles shared. Other modes turn
+/// the channel into tone and back one tile at a time.
+fn ink_fill(surf: &mut photocraft_raster::Surface, area: Rect, src: &Source, sel: Option<&photocraft_raster::Surface>, blend: Blend) -> Result<()> {
+    let density = |c: [f32; 4]| [1.0 - c[0], 1.0 - c[1], 1.0 - c[2], c[3]];
+    match src {
+        Source::Color(c) if blend.mode == BlendMode::Normal => blend_into(surf, area, &Source::Color(density(*c)), sel, blend),
+        Source::Pixels(r, px) if blend.mode == BlendMode::Normal => {
+            blend_into(surf, area, &Source::Pixels(*r, px.iter().map(|c| density(*c)).collect()), sel, blend)
+        }
+        _ => {
+            for tc in area.tiles() {
+                let r = tc.rect().intersect(&area);
+                invert(surf, r)?;
+                blend_into(surf, r, src, sel, blend)?;
+                invert(surf, r)?;
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Inverts `area` of a channel (density to tone and back).
