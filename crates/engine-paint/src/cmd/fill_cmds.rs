@@ -219,7 +219,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // The reference writes a colour's one grey into every ink channel; it is not split into inks.
     // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
-    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487).
+    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11 (#17485).
     let source = match source {
         Source::Color(c) | Source::Cmyk { rgba: c, .. } if inks && matches!(contents, "foreground" | "background" | "color") => {
             Source::Color(multichannel_grey(s, c))
@@ -406,8 +406,8 @@ fn check_quick_mask(contents: &str, mode: BlendMode, preserve: bool) -> Result<(
 }
 
 /// The grey a colour takes in the Quick Mask of an 8- or 16-bit Grayscale, CMYK or Lab document (the Grayscale
-/// document's own swatch grey). None elsewhere: RGB documents keep the RGB weights, and 32-bit documents and the
-/// other modes, which were not measured, keep them too.
+/// document's own swatch grey), or of an 8- or 16-bit RGB document (round(0.30 R + 0.59 G + 0.11 B), #17485). None
+/// elsewhere: 32-bit documents and the other modes, which were not measured, keep the channel's own conversion.
 fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
     let doc = &s.active()?.doc;
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::QuickMask || doc.depth == SampleType::F32 {
@@ -416,8 +416,27 @@ fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
     match doc.mode {
         ColorMode::Grayscale => Some(crate::color_cmds::swatch_in_doc(s, c)),
         ColorMode::Cmyk | ColorMode::Lab => crate::color_cmds::swatch_sgray(s, c),
+        ColorMode::Rgb => rgb_quick_mask_gray(doc.depth, c),
         _ => None,
     }
+}
+
+/// An RGB colour's grey in the Quick Mask as the reference application writes it: round(0.30 R + 0.59 G + 0.11 B), so
+/// pure red gives 77 where the channel's own Rec.601 conversion gives 76 (#17485). Both depths work in whole levels,
+/// so the .5 cases round up.
+fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
+    let g = match depth {
+        SampleType::U8 => {
+            let lv = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+            ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 255.0
+        }
+        SampleType::U16 => {
+            let lv = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
+            ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 65535.0
+        }
+        _ => return None,
+    };
+    Some([g, g, g, c[3]])
 }
 
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.
@@ -465,6 +484,10 @@ mod indexed_palette_tests;
 
 #[cfg(test)]
 mod multichannel_fill_tests;
+
+#[cfg(test)]
+#[path = "../fill_quick_mask_gray_weights_tests.rs"]
+mod fill_quick_mask_gray_weights_tests;
 
 #[cfg(test)]
 #[path = "../fill_history_missing_layer_tests.rs"]
