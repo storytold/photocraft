@@ -210,12 +210,19 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 /// Fill with the confirmed choices; they are remembered only when the fill succeeded.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let captured = captured(app, &result.key);
+    // The Mode entries the dialog greyed on the Quick Mask channel: the channel's and the document's.
+    let greyed: Vec<String> = if captured.get("target").and_then(Value::as_str) == Some("quickMask") {
+        let document = app.session.active().map_or(&[][..], |st| photocraft_engine::fill_cmds::greyed_modes(st.doc.mode, st.doc.depth));
+        quick_mask_greyed_keys().chain(document.iter().map(|m| m.key().to_string())).collect()
+    } else {
+        Vec::new()
+    };
     match app.run(COMMAND, params(&result.fields, &captured)) {
         Ok(_) => {
-            // A Mode remembered before that the Quick Mask channel greys is kept for the next fill elsewhere (#17488).
-            let kept_mode = (captured.get("target").and_then(Value::as_str) == Some("quickMask")).then(|| remembered_mode(ctx, &result.key)).flatten();
+            // A Mode remembered before that the Quick Mask dialog greyed is kept for the next fill elsewhere (#17488).
+            let kept_mode = (!greyed.is_empty()).then(|| remembered_mode(ctx, &result.key)).flatten();
             remember_blending(ctx, &result);
-            if let Some(mode) = kept_mode.filter(|mode| quick_mask_greyed_keys().any(|k| &k == mode)) {
+            if let Some(mode) = kept_mode.filter(|mode| greyed.contains(mode)) {
                 keep_mode(ctx, &result.key, mode);
             }
             // The framework remembers visible parameter rows only; keep their ink companion in the same saved tier.

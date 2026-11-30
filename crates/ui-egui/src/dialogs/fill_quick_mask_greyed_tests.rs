@@ -90,6 +90,25 @@ fn greyed_remembered_choices_open_enabled_and_stay_remembered() {
 }
 
 #[test]
+fn a_remembered_mode_the_document_greys_in_quick_mask_stays_remembered() {
+    let mut app = app();
+    let id = open(&mut app);
+    set(&mut app, id, "mode", json!("overlay"));
+    confirm(&mut app, id);
+
+    // RGB 32 bit greys Overlay by its depth, not by the channel.
+    app.run("file.new", json!({"width": 40, "height": 30, "background": "white", "depth": 32})).unwrap();
+    app.run("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 15})).unwrap();
+    quick_mask_on(&mut app, true);
+    let id = open(&mut app);
+    assert_eq!(field(&mut app, id, "mode"), json!("normal"), "a greyed remembered Mode opens on Normal");
+    set(&mut app, id, "contents", json!("white"));
+    confirm(&mut app, id);
+    let ctx = app.ctx().clone();
+    assert_eq!(remembered_mode(&ctx, COMMAND).as_deref(), Some("overlay"), "OK in Quick Mask keeps the remembered Mode");
+}
+
+#[test]
 fn out_of_quick_mask_the_dialog_is_unchanged() {
     let app = app();
     let contents = row(&app, "contents");
