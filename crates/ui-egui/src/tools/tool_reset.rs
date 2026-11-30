@@ -91,13 +91,15 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         crate::paint_mouse::sync_tool_brush(app);
         app.ui.tool_brushes.retain(|(t, _)| *t != tool);
         // The Eraser's Reset Tool resets the tip but keeps Pressure for Size and Pressure for
-        // Opacity as they were (#17700).
+        // Opacity as they were (#17700). The Background Eraser's keeps Pressure for Size (#18058).
         let brush = &app.session.tools.brush;
-        let pressure = (tool == Tool::Eraser).then_some((brush.pressure_size, brush.pressure_opacity));
+        let size = matches!(tool, Tool::Eraser | Tool::BackgroundEraser).then_some(brush.pressure_size);
+        let opacity = (tool == Tool::Eraser).then_some(brush.pressure_opacity);
         reset_session_brush(app);
-        if let Some((size, opacity)) = pressure {
-            app.session.tools.brush.pressure_size = size;
-            app.session.tools.brush.pressure_opacity = opacity;
+        if size.is_some() || opacity.is_some() {
+            let brush = &mut app.session.tools.brush;
+            brush.pressure_size = size.unwrap_or(brush.pressure_size);
+            brush.pressure_opacity = opacity.unwrap_or(brush.pressure_opacity);
             app.session.tools.brush_changed();
         }
     }
@@ -221,7 +223,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::SingleRowMarquee | Tool::SingleColumnMarquee => reset!(feather),
         Tool::Lasso | Tool::PolygonLasso => reset!(feather, anti_alias),
         Tool::MagneticLasso => reset!(feather, anti_alias, magnetic),
-        Tool::MagicWand => reset!(tolerance, anti_alias, contiguous),
+        Tool::MagicWand => reset!(tolerance, anti_alias, contiguous, magic_wand_sample_size),
         Tool::QuickSelection => reset!(enhance_edge),
         Tool::ObjectSelection => reset!(enhance_edge, object_finder, object_subtract, object_finder_mode, object_hard_edge),
         Tool::Crop => reset!(crop),
@@ -483,3 +485,7 @@ mod patch_sample_all_default_tests;
 #[cfg(test)]
 #[path = "eraser_reset_keeps_pressure_tests.rs"]
 mod eraser_reset_keeps_pressure_tests;
+
+#[cfg(test)]
+#[path = "bg_eraser_reset_pressure_tests.rs"]
+mod bg_eraser_reset_pressure_tests;
