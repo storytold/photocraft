@@ -21,8 +21,23 @@ use crate::type_cmds::{
 };
 use crate::{EngineError, Result, Session};
 
-/// Photoshop's Paste Lorem Ipsum filler.
-pub const LOREM_IPSUM: &str = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.";
+/// One paragraph of Paste Lorem Ipsum filler.
+pub const LOREM_IPSUM: &str = concat!(
+    "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. ",
+    "Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. ",
+    "Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. ",
+    "Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum. ",
+    "Neque porro quisquam est qui dolorem ipsum quia dolor sit amet, consectetur, adipisci velit. ",
+    "Dum verba in pagina disponuntur, lector ordinem litterarum et spatium inter lineas considerat. ",
+    "Scriptor idem initium retinet et diversas sententias addit, ut forma paginae sine imagine clarius appareat. ",
+    "Alia verba brevia sunt, alia longiora, et finis cuiusque lineae pro latitudine spatii mutatur. ",
+    "Interdum pagina amplior plures litteras recipit, interdum angusta paucis verbis impletur. ",
+    "Utraque forma exemplum praebet, dum verba suo ordine manent.",
+);
+
+#[cfg(test)]
+#[path = "type_paste_lorem_length_tests.rs"]
+mod paste_lorem_length_tests;
 
 // ---------- predicates ----------
 
