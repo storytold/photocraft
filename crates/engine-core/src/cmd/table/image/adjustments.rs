@@ -48,7 +48,11 @@ pub fn specs() -> Vec<CommandSpec> {
         ("invert", "Invert", "{}"),
         ("posterize", "Posterize…", r##"{"levels":2..255=4}"##),
         ("threshold", "Threshold…", r##"{"level":1..255=128}"##),
-        ("gradientMap", "Gradient Map…", r##"{"stops":json,"reverse":bool=false,"dither":bool=false} (stops [[location 0..1, "#rrggbb"], …], 2..64)"##),
+        (
+            "gradientMap",
+            "Gradient Map…",
+            r##"{"stops":json,"source":{"stops":json,"midpoints":json?,"smoothness":0..1=0,"method":"classic|perceptual|linear|smooth"="classic"}?,"reverse":bool=false,"dither":bool=false} (1..64 stops [[location 0..1, "#rrggbb"], …]; one stop maps to a uniform color; unknown source methods use Classic)"##,
+        ),
         (
             "selectiveColor",
             "Selective Color…",
@@ -118,15 +122,20 @@ pub fn specs() -> Vec<CommandSpec> {
                 "colorLookup" => Box::leak(params.replace(LOOKUP_LAYER_DEFAULTS, LOOKUP_IMAGE_DEFAULTS).into_boxed_str()),
                 _ => params,
             },
-            // Brightness/Contrast also refuses a hidden pixel layer (#14359).
+            // Brightness/Contrast also refuses a hidden pixel layer (#14359); Channel Mixer refuses
+            // some modes, a hidden or fill layer and a layer mask (#14406).
             enabled: match kind {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
+                "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
                 if kind == "brightnessContrast" {
                     crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
+                }
+                if kind == "channelMixer" {
+                    crate::adjust_cmds::channel_mixer_refusal(s, p)?;
                 }
                 let filled;
                 let p = if kind == "colorLookup" {

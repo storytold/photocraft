@@ -884,3 +884,35 @@ fn bridge_of_finds_the_row_a_fresh_scan_finds() {
     let unknown = CommandRef::new("photocraft.noSuchCommand");
     assert_eq!(bridge_of(&unknown), None);
 }
+
+/// #14319: a run started with Use Legacy Undo Shortcuts gives ⌘Z to Toggle Last State, ⌥⌘Z to Step Backward and
+/// ⇧⌘Z to Step Forward; ticking the box during the run changes no key.
+#[test]
+fn a_legacy_undo_run_binds_the_legacy_undo_keys() {
+    let keys = [("Cmd+Z", "edit.toggleLastState"), ("Cmd+Alt+Z", "history.stepBackward"), ("Cmd+Shift+Z", "history.stepForward")];
+    let fired = |legacy_at_launch: bool| {
+        let mut session = realistic();
+        session.prefs.edit(|p| p.use_legacy_undo_shortcuts = legacy_at_launch);
+        session.prefs.launch();
+        let mut h = app_harness(PhotocraftApp::new(session, services()));
+        // Ticked during the run: read only at the next launch.
+        h.state_mut().session.prefs.edit(|p| p.use_legacy_undo_shortcuts = true);
+        h.run_steps(2);
+        put_focus(&mut h, Place::Canvas);
+        set_dry_run(&h.ctx, true);
+        keys.iter()
+            .map(|(key, _)| {
+                press(&mut h, key);
+                logged(&h)
+            })
+            .collect::<Vec<_>>()
+    };
+    let legacy = fired(true);
+    for ((key, want), log) in keys.iter().zip(&legacy) {
+        assert_eq!(log, &[want.to_string()], "{key} in a legacy run");
+    }
+    let today = fired(false);
+    for ((key, legacy_command), log) in keys.iter().zip(&today) {
+        assert!(!log.iter().any(|id| id == legacy_command), "{key} keeps today's command in a run started without it: {log:?}");
+    }
+}
