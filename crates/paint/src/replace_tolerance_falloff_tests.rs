@@ -6,8 +6,8 @@ use crate::{BrushSettings, StrokePoint};
 use photocraft_color::PixelFormat;
 
 /// Eight 100 px blocks at y 300..600, block i = (200, 40 + 20 i, 40); a 40 px hard round tip
-/// swept from x 50 to 750 at y 450 in Color mode with blue, Sampling Once, Discontiguous.
-fn blocks_after(tolerance: f32) -> Vec<[f32; 3]> {
+/// swept from x 50 to `end_x` at y 450 in Color mode with blue, Sampling Once, Discontiguous.
+fn blocks_after(tolerance: f32, end_x: f64) -> Vec<[f32; 3]> {
     let fmt = PixelFormat::RGBA8;
     let mut s = Surface::new(fmt);
     for i in 0..8 {
@@ -16,7 +16,7 @@ fn blocks_after(tolerance: f32) -> Vec<[f32; 3]> {
     }
     let stroke = Stroke {
         brush: BrushSettings { size: 40.0, hardness: 1.0, spacing: 0.25, pressure_size: false, ..Default::default() },
-        points: vec![StrokePoint::new(50.0, 450.0, 1.0), StrokePoint::new(750.0, 450.0, 1.0)],
+        points: vec![StrokePoint::new(50.0, 450.0, 1.0), StrokePoint::new(end_x, 450.0, 1.0)],
     };
     let rs = ReplaceSettings {
         mode: ReplaceMode::Color,
@@ -37,8 +37,9 @@ fn untouched(i: usize) -> [f32; 3] {
 
 #[test]
 fn the_tolerance_fades_over_its_whole_range() {
-    // The reference's table; None = untouched. Tolerance 100's block 7 sits under the stroke's
-    // last dab, which the reference's stroke reached fewer times than ours, so it isn't compared.
+    // The reference's table for a stroke from x 50 to 750; None = untouched. Block 7's centre is
+    // the stroke's end, where the reference's value depends on where its last dabs land, so
+    // block 7 is checked below with a stroke that runs past it.
     let table: [(f32, [Option<[f32; 3]>; 7]); 4] = [
         (10.0, [Some([71.0, 71.0, 255.0]), Some([122.0, 74.0, 183.0]), None, None, None, None, None]),
         (30.0, [Some([71.0, 71.0, 255.0]), Some([85.0, 85.0, 254.0]), Some([102.0, 95.0, 242.0]), Some([141.0, 106.0, 181.0]), None, None, None]),
@@ -68,7 +69,7 @@ fn the_tolerance_fades_over_its_whole_range() {
         ),
     ];
     for (tol, row) in table {
-        let got = blocks_after(tol);
+        let got = blocks_after(tol, 750.0);
         for (i, want) in row.iter().enumerate() {
             let want = want.unwrap_or_else(|| untouched(i));
             let within = if row[i].is_some() { 6.0 } else { 0.5 };
@@ -77,10 +78,13 @@ fn the_tolerance_fades_over_its_whole_range() {
             }
         }
     }
-    // Block 7 lies outside Tolerance 50 and below, and is still only partly replaced at 100.
-    assert_eq!(blocks_after(50.0)[7].map(f32::round), untouched(7));
-    let b7 = blocks_after(100.0)[7];
-    assert!(b7[0] > 160.0 && b7[2] < 230.0, "tolerance 100, block 7 partly replaced: {b7:?}");
+    // Block 7 lies outside Tolerance 50 and below. At 100 a stroke on to x 790 leaves its centre
+    // only partly replaced: the reference measures 166,165,238 there.
+    assert_eq!(blocks_after(50.0, 750.0)[7].map(f32::round), untouched(7));
+    let b7 = blocks_after(100.0, 790.0)[7];
+    for (k, want) in [166.0, 165.0, 238.0].into_iter().enumerate() {
+        assert!((b7[k] - want).abs() <= 6.0, "tolerance 100, block 7: {b7:?}, expected 166,165,238");
+    }
 }
 
 /// A click on the border between red above and block 1 below samples red: the red is replaced
