@@ -139,7 +139,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             // With a script the pattern is laid out tile by tile instead of repeated.
             if let Some(script) = script(p)? {
                 out["script"] = json!(script);
-                Source::Pixels(area, scripted(p, script, &tile, &pat, area)?)
+                Source::Pixels(area, scripted(s, p, script, &tile, &pat, area)?)
             } else {
                 // Photoshop's Fill uses the canvas origin.
                 let place = photocraft_compose::pattern::Placement::new(Rect::EMPTY, false, (0.0, 0.0), scale, angle);
@@ -210,15 +210,25 @@ fn script(p: &Value) -> Result<Option<&'static str>> {
 }
 
 /// The scripted pattern `script` laid out over `area`, with its values from `p` (each clamped to its range, the factory
-/// value when missing) and an optional whole-number `seed` for the per-tile randomness.
-fn scripted(p: &Value, script: &str, tile: &photocraft_compose::pattern::Tile, pat: &photocraft_doc::pattern::Pattern, area: Rect) -> Result<Vec<[f32; 4]>> {
-    use photocraft_compose::scripted_pattern::{BrickFill, Jitter, controls};
-    let controls =
-        controls(script, pat.width, pat.height).ok_or_else(|| bad(format!("the `{script}` script is not supported yet; only brickFill paints today")))?;
+/// value when missing; a check box takes true or false) and an optional whole-number `seed` for the per-tile randomness.
+/// Place Along Path lays the tiles along the document path `path` names ("work", "layer" or a saved path's name).
+fn scripted(
+    s: &Session,
+    p: &Value,
+    script: &str,
+    tile: &photocraft_compose::pattern::Tile,
+    pat: &photocraft_doc::pattern::Pattern,
+    area: Rect,
+) -> Result<Vec<[f32; 4]>> {
+    use photocraft_compose::scripted_pattern::{BrickFill, Jitter, PlaceAlongPath, controls, path_lines};
+    let controls = controls(script, pat.width, pat.height)
+        .ok_or_else(|| bad(format!("the `{script}` script is not supported yet; only brickFill and placeAlongPath paint today")))?;
     let mut values = std::collections::HashMap::new();
     for c in &controls {
         let v = match p.get(c.key) {
             None | Some(Value::Null) => c.default,
+            Some(Value::Bool(on)) if c.toggle => f64::from(u8::from(*on)),
+            Some(v) if c.toggle => return Err(bad(format!("`{}` must be true or false, not {v}", c.key))),
             Some(v) => v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad(format!("`{}` must be a number {}..{}, not {v}", c.key, c.min, c.max)))?,
         };
         values.insert(c.key, c.clamp(v));
@@ -229,8 +239,46 @@ fn scripted(p: &Value, script: &str, tile: &photocraft_compose::pattern::Tile, p
     };
     let get = |k: &str| values.get(k).copied().unwrap_or_default();
     let jitter = Jitter { color: get("colorRandomness") as f32, brightness: get("brightnessRandomness") as f32, seed };
+    if script == "placeAlongPath" {
+        let lines = path_lines(&selected_path(s, p)?);
+        let on = |k: &str| get(k) >= 0.5;
+        let layout = PlaceAlongPath {
+            scale: get("patternScale"),
+            spacing: get("spacing"),
+            fit: on("adjustSpacingToFit"),
+            angle: get("angleFromPath"),
+            distance: get("distanceFromPath"),
+            alternate: on("alternatePatterns"),
+            progression: get("scaleProgression"),
+            upright: on("skipSymbolRotation"),
+            jitter,
+        };
+        return Ok(layout.render(tile, pat.width, pat.height, &lines, area));
+    }
     let brick = BrickFill { scale: get("patternScale"), spacing: get("spacing"), offset: get("offsetBetweenRows"), angle: get("patternRotateAngle"), jitter };
     Ok(brick.render(tile, pat.width, pat.height, area))
+}
+
+/// The path Place Along Path follows: the one `path` names, as the Paths panel selected it ("work", "layer" for the
+/// active layer's shape path or vector mask, or a saved path's name). Without one nothing is filled.
+fn selected_path(s: &Session, p: &Value) -> Result<photocraft_doc::Path> {
+    const NONE: &str = "No path selected. Please select at least one path";
+    let name = match p.get("path") {
+        // A plain message, as it is the user's to act on: the reference application's alert names no parameter.
+        None | Some(Value::Null) => return Err(EngineError::Other(NONE.into())),
+        Some(Value::String(name)) => name.as_str(),
+        Some(v) => return Err(bad(format!("`path` must be a path name, not {v}"))),
+    };
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let path = match name {
+        "work" => st.doc.work_path.as_ref(),
+        "layer" => st.active_layer.and_then(|id| st.doc.layer(id)).and_then(|l| match &l.content {
+            photocraft_doc::LayerContent::Shape(shape) => Some(&shape.path),
+            _ => l.vector_mask.as_ref().map(|v| &v.path),
+        }),
+        name => st.doc.paths.iter().find(|q| q.name == name).map(|q| &q.path),
+    };
+    path.cloned().ok_or_else(|| EngineError::Other(NONE.into()))
 }
 
 /// The reference application refuses Fill on the Quick Mask with a colour-only blend mode, Preserve Transparency or

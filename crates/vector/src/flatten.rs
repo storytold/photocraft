@@ -14,6 +14,9 @@ pub struct Polyline {
     pub closed: bool,
 }
 
+/// One straight piece of a polyline: its start, its end and its length.
+type Piece = ((f64, f64), (f64, f64), f64);
+
 impl Polyline {
     fn push(&mut self, p: (f64, f64), knot: bool) {
         if let Some(&last) = self.pts.last()
@@ -27,6 +30,51 @@ impl Polyline {
         }
         self.pts.push(p);
         self.knot.push(knot);
+    }
+
+    /// The pieces with a length, in order (a closed polyline's closing piece last): (start, end, length).
+    fn pieces(&self) -> Vec<Piece> {
+        let closing = if self.closed && self.pts.len() > 1 { self.pts.last().zip(self.pts.first()).map(|(a, b)| (*a, *b)) } else { None };
+        self.pts
+            .windows(2)
+            .map(|w| (w[0], w[1]))
+            .chain(closing)
+            .map(|(a, b)| (a, b, (b.0 - a.0).hypot(b.1 - a.1)))
+            .filter(|(_, _, len)| len.is_finite() && *len > 0.0)
+            .collect()
+    }
+
+    /// The length along the polyline, its closing piece included; pieces too long to measure count as 0.
+    pub fn length(&self) -> f64 {
+        self.pieces().iter().map(|(_, _, len)| len).sum()
+    }
+
+    /// The point and unit direction at each arc length of `at` (best in increasing order), measured from the first
+    /// point and clamped to the polyline. A polyline without length points along +x from its first point; an empty one
+    /// has no points.
+    pub fn sample(&self, at: &[f64]) -> Vec<((f64, f64), (f64, f64))> {
+        let Some(&first) = self.pts.first() else { return Vec::new() };
+        let pieces = self.pieces();
+        if pieces.is_empty() {
+            return at.iter().map(|_| (first, (1.0, 0.0))).collect();
+        }
+        let (mut i, mut start) = (0, 0.0);
+        at.iter()
+            .map(|&s| {
+                let s = if s.is_finite() { s.max(0.0) } else { 0.0 };
+                if s < start {
+                    (i, start) = (0, 0.0);
+                }
+                while i + 1 < pieces.len() && s > start + pieces[i].2 {
+                    start += pieces[i].2;
+                    i += 1;
+                }
+                let (a, b, len) = pieces[i];
+                let t = ((s - start) / len).clamp(0.0, 1.0);
+                let dir = ((b.0 - a.0) / len, (b.1 - a.1) / len);
+                ((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t), dir)
+            })
+            .collect()
     }
 }
 
