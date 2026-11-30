@@ -25,11 +25,14 @@ pub struct SystemMemory {
     /// `Some(0)` rather than a measurement. Admission refuses on it; the tile residency budget
     /// falls back to the host figure instead, because a zero budget would stall every operation.
     pub constraint_unreadable: bool,
+    /// `available_ram` is a memory cgroup's headroom, tighter than the host's, so the host's
+    /// installed memory overstates what this process can ever reach.
+    pub limited_by_cgroup: bool,
 }
 
 impl SystemMemory {
     /// Unknown memory measurement.
-    pub const UNKNOWN: Self = Self { available_ram: None, swap_free: None, commit_headroom: None, constraint_unreadable: false };
+    pub const UNKNOWN: Self = Self { available_ram: None, swap_free: None, commit_headroom: None, constraint_unreadable: false, limited_by_cgroup: false };
 }
 
 /// Measures [`SystemMemory`] from the platform provider.
@@ -152,9 +155,22 @@ pub(super) mod linux {
         let (cgroup_ram, cgroup_swap) = match cgroup_limits(proc_root, sys_root) {
             CgroupLimits::NotConstrained => (None, None),
             CgroupLimits::Limited { ram, swap } => (ram, swap),
-            CgroupLimits::Unreadable => return SystemMemory { available_ram: Some(0), swap_free: Some(0), commit_headroom: None, constraint_unreadable: true },
+            CgroupLimits::Unreadable => {
+                return SystemMemory {
+                    available_ram: Some(0),
+                    swap_free: Some(0),
+                    commit_headroom: None,
+                    constraint_unreadable: true,
+                    limited_by_cgroup: false,
+                };
+            }
         };
 
+        let limited_by_cgroup = match (host_ram, cgroup_ram) {
+            (Some(host), Some(cgroup)) => cgroup < host,
+            (None, Some(_)) => true,
+            _ => false,
+        };
         let available_ram = match (host_ram, cgroup_ram) {
             (Some(host), Some(cgroup)) => Some(host.min(cgroup)),
             (Some(host), None) => Some(host),
@@ -167,7 +183,7 @@ pub(super) mod linux {
             (None, Some(cgroup)) => Some(cgroup),
             (None, None) => None,
         };
-        SystemMemory { available_ram, swap_free, commit_headroom: None, constraint_unreadable: false }
+        SystemMemory { available_ram, swap_free, commit_headroom: None, constraint_unreadable: false, limited_by_cgroup }
     }
 
     pub(super) fn available() -> Option<u64> {
@@ -735,6 +751,7 @@ mod windows_mem {
                 swap_free: None,
                 commit_headroom: Some(msx.ullAvailPageFile),
                 constraint_unreadable: false,
+                limited_by_cgroup: false,
             },
             Err(_) => SystemMemory::UNKNOWN,
         }
@@ -797,7 +814,9 @@ mod macos_mem {
             Err(_) => return SystemMemory::UNKNOWN,
         };
         match super::macos_available_ram(system.total_memory(), system.free_memory(), system.available_memory(), system.used_memory()) {
-            Some(ram) => SystemMemory { available_ram: Some(ram), swap_free: None, commit_headroom: None, constraint_unreadable: false },
+            Some(ram) => {
+                SystemMemory { available_ram: Some(ram), swap_free: None, commit_headroom: None, constraint_unreadable: false, limited_by_cgroup: false }
+            }
             None => SystemMemory::UNKNOWN,
         }
     }
@@ -1193,6 +1212,7 @@ mod tests {
         let snap = linux::snapshot_at(&proc, &sys);
         assert_eq!(snap.available_ram, Some(0), "host memory must not be assumed");
         assert_eq!(snap.swap_free, Some(0));
+        assert!(!snap.limited_by_cgroup, "fail-closed zero is not a measured cgroup");
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
 
         let (proc, sys) = fixture("unreadable-v1-limit");
@@ -1302,6 +1322,10 @@ mod tests {
         assert_eq!(snap.swap_free, Some(512 << 20));
         assert_eq!(snap.commit_headroom, None);
         assert_eq!(linux::available_at(&proc, &sys), Some((4 << 30) + (512 << 20)), "legacy helper keeps RAM + swap");
+        assert!(snap.limited_by_cgroup, "the cgroup, not the host, bounds available RAM");
+        // A cgroup roomier than the host's MemAvailable does not bound it.
+        write(&sys.join("app.scope/memory.max"), "34359738368\n");
+        assert!(!linux::snapshot_at(&proc, &sys).limited_by_cgroup);
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
     }
 
