@@ -25,6 +25,11 @@ use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
 
+/// The `Preferences::dialogs` entry holding the colour of the last successful `color` fill, from any caller (the
+/// dialog, the control channel, the CLI, action playback): `{"color": "#rrggbb"}`, plus `"colorCmyk"` when the fill
+/// painted given inks. The Fill dialog's Color starts on it, as in the reference application (#17471).
+pub const REMEMBERED_COLOR: &str = "edit.fill.color";
+
 /// Every `contents` value, in the dialog's order.
 pub const CONTENTS: [&str; 9] = ["foreground", "background", "color", "contentAware", "pattern", "history", "black", "gray", "white"];
 
@@ -251,6 +256,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
     // The reference writes a colour's one grey into every ink channel; it is not split into inks.
+    let remembered = if contents == "color" { remembered_color(s, p, &source) } else { None };
     // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
     // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11 (#17485).
     let source = match source {
@@ -268,37 +274,41 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(t), Source::Color(c) | Source::Cmyk { rgba: c, .. }) => Source::Color(table_color(t, c)),
         (_, source) => source,
     };
-    if area.is_empty() {
-        return Ok(out);
-    }
-    // The document's own CMYK profile converts the fill colour, like the compositor and brush.
-    let cmyk = crate::brush_cmds::doc_cmyk_space(s);
-    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
-        s.edit("Fill", |doc, _| {
-            let sel = doc.selection.clone();
-            if inks {
-                let blend = Blend { mode, opacity, keep_alpha: false, restore, threshold: false };
-                // A pattern reaches the first ink only; the others come out white, as the reference fills them.
-                let white = Source::Color([1.0; 4]);
-                for (k, surf) in photocraft_engine_core::multichannel_cmds::inks_mut(doc).enumerate() {
-                    let src = if k > 0 && matches!(source, Source::Pixels(..)) { &white } else { &source };
-                    ink_fill(surf, area, src, sel.as_ref(), blend)?;
+    if !area.is_empty() {
+        // The document's own CMYK profile converts the fill colour, like the compositor and brush.
+        let cmyk = crate::brush_cmds::doc_cmyk_space(s);
+        photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+            s.edit("Fill", |doc, _| {
+                let sel = doc.selection.clone();
+                if inks {
+                    let blend = Blend { mode, opacity, keep_alpha: false, restore, threshold: false };
+                    // A pattern reaches the first ink only; the others come out white, as the reference fills them.
+                    let white = Source::Color([1.0; 4]);
+                    for (k, surf) in photocraft_engine_core::multichannel_cmds::inks_mut(doc).enumerate() {
+                        let src = if k > 0 && matches!(source, Source::Pixels(..)) { &white } else { &source };
+                        ink_fill(surf, area, src, sel.as_ref(), blend)?;
+                    }
+                    return Ok(());
                 }
-                return Ok(());
-            }
-            let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
-            let pre = table.as_ref().map(|_| surf.clone());
-            blend_into(surf, area, &source, sel.as_ref(), Blend { mode, opacity, keep_alpha: preserve || lock, restore, threshold })?;
-            if bitmap {
-                snap_black_white(surf, area, sel.as_ref())?;
-            }
-            // Patterns, history, Content-Aware and the other blend modes snap per pixel.
-            if let (Some(t), Some(pre)) = (&table, &pre) {
-                keep_in_color_table(t, pre, surf, area, preserve || lock);
-            }
-            Ok(())
-        })
-    })?;
+                let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
+                let pre = table.as_ref().map(|_| surf.clone());
+                blend_into(surf, area, &source, sel.as_ref(), Blend { mode, opacity, keep_alpha: preserve || lock, restore, threshold })?;
+                if bitmap {
+                    snap_black_white(surf, area, sel.as_ref())?;
+                }
+                // Patterns, history, Content-Aware and the other blend modes snap per pixel.
+                if let (Some(t), Some(pre)) = (&table, &pre) {
+                    keep_in_color_table(t, pre, surf, area, preserve || lock);
+                }
+                Ok(())
+            })
+        })?;
+    }
+    if let Some(entry) = remembered
+        && s.prefs().dialogs.get(REMEMBERED_COLOR) != Some(&entry)
+    {
+        s.prefs.edit(|prefs| prefs.dialogs.insert(REMEMBERED_COLOR.into(), entry));
+    }
     Ok(out)
 }
 
@@ -362,6 +372,24 @@ fn invert(surf: &mut photocraft_raster::Surface, area: Rect) -> Result<()> {
     v.iter_mut().for_each(|x| *x = 1.0 - *x);
     surf.try_write_region(area, &v)?;
     Ok(())
+}
+
+/// The [`REMEMBERED_COLOR`] entry of a `color` fill: the colour as the caller picked it (not the grey a Grayscale
+/// document or a Quick Mask writes), with the inks the caller gave; stored only once the fill succeeded. A fill without
+/// a `color` param is the old foreground form and leaves it alone, as the other contents do.
+fn remembered_color(s: &Session, p: &Value, source: &Source) -> Option<Value> {
+    if p.get("color").is_none_or(Value::is_null) {
+        return None;
+    }
+    let picked = color_param(CMD, p, "color", s.tools.foreground).ok()?;
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let mut entry = json!({ "color": format!("#{:02x}{:02x}{:02x}", byte(picked[0]), byte(picked[1]), byte(picked[2])) });
+    if let Source::Cmyk { cmyk, .. } = source
+        && p.get("colorCmyk").is_some_and(|v| !v.is_null())
+    {
+        entry["colorCmyk"] = json!(cmyk);
+    }
+    Some(entry)
 }
 
 /// The `script` param of a pattern fill: a [`SCRIPTS`](photocraft_compose::scripted_pattern::SCRIPTS) key, or none.

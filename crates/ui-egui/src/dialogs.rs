@@ -676,8 +676,9 @@ pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) 
 }
 
 /// Preference entries the engine reads itself, by key: the engine has no settings store, so they cannot move.
-/// Contact Sheet II keeps its folder and font there (#13695).
-const ENGINE_READ: &[&str] = &["ui.layersPanelOptions", "file.print", "file.export.saveForWebLegacy", contact_sheet_ui::COMMAND];
+/// Contact Sheet II keeps its folder and font there (#13695); every Color fill keeps the Fill dialog's colour (#17471).
+const ENGINE_READ: &[&str] =
+    &["ui.layersPanelOptions", "file.print", "file.export.saveForWebLegacy", contact_sheet_ui::COMMAND, photocraft_engine::fill_cmds::REMEMBERED_COLOR];
 
 /// Preference entries the engine reads that a workspace also remembers in the framework's store: they stay, and are
 /// copied there only while it holds none. An empty recorded Content-Aware Fill step plays with the engine's copy (#14254).
