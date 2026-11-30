@@ -235,42 +235,13 @@ jobs:
   windows:
     needs: platforms
     if: needs.platforms.outputs.windows == 'true'
-    # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    uses: ./.github/workflows/windows-xwin-gate.yml
     with:
-      os: '["windows-latest"]'
-      lint-cache: false
-      # The all-language UI tests shape real Japanese, Chinese, Korean and Devanagari labels with
-      # kittest's strict `MissingGlyphPolicy::Panic`, and a hosted Windows image has no guaranteed
-      # Japanese or Simplified Chinese system font. Same pinned central fonts as Linux and release.
-      craft-fonts-ref: cc9269cd8d8258785dac603fba3122e5d2556795
-      # No wasm32 check on Windows: the Linux lint leg runs it.
-      targets: ""
-      # No debuginfo on Windows: writing PDBs for ~200 test binaries cost 2.2 of ~21 build minutes.
-      # A panic still names its file and line; only backtrace frames lose theirs (Linux keeps
-      # line-tables-only, so a backtrace with lines is one OS away).
-      dev-debug: "0"
-      cache-version: v2
-      # CARGO_TARGET_DIR: the Windows compiler command line carries one -L path per built
-      # dependency; a short target path keeps it within CreateProcess's limit. rust-lld (shipped
-      # with the toolchain) links the test binaries instead of link.exe, and the test links skip
-      # identical-code folding and PDBs; the link arguments in build.rs (/DELAYLOAD, delayimp.lib)
-      # are lld-link options too.
-      env: |
-        PHOTOCRAFT_FULL_SWEEP=${{ (inputs.full_sweep || github.event_name == 'schedule') && '1' || '0' }}
-        PHOTOCRAFT_NO_PRINT=1
-        LPDEST=photocraft-no-such-printer
-        CARGO_TARGET_DIR=D:\t
-        CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld
-        CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE
-        PHOTOCRAFT_CI_EXCLUDE=photocraft-web photocraft-web-boot ${{ needs.platforms.outputs.windows_gpu == 'false' && 'photocraft-gpu' || '' }} ${{ needs.platforms.outputs.windows_skip }}
-      timeout-minutes: 100
-      lint-command: cargo xtask-gate clippy
-      archive-command: cargo xtask-gate archive
-      after-archive-command: cargo xtask-gate doctest
-      test-shards: 6
-      shard-archives: true
-      shard-command: bash scripts/ci-test-shard.sh
+      exclude: photocraft-web photocraft-web-boot ${{ needs.platforms.outputs.windows_gpu == 'false' && 'photocraft-gpu' || '' }} ${{ needs.platforms.outputs.windows_skip }}
+      full_sweep: ${{ (inputs.full_sweep || github.event_name == 'schedule') && '1' || '0' }}
+      craft_fonts_ref: cc9269cd8d8258785dac603fba3122e5d2556795
+      use_k8s: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      use_sccache: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
 
   # Keeps one Actions cache entry per family on main, so the repository stays within its 10 GB
   # budget and GitHub never evicts an entry a run still needs (an evicted Windows entry makes the
