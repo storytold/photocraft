@@ -396,11 +396,13 @@ pub struct ToolState {
     pub quick_mask_on: bool,
     /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
     /// Mask, the pixel (or layer mask) pair inside it (#17490).
-    pub quick_mask_aside: ([[f32; 4]; 2], [Option<([f32; 3], [f32; 4])>; 2]),
+    pub quick_mask_aside: ([[f32; 4]; 2], CmykPair),
 }
 
 /// Native CMYK inks associated with each color role.
-pub type CmykRoles = [[Option<([f32; 3], [f32; 4])>; 2]; 2];
+pub type CmykRoles = [CmykPair; 2];
+/// Native CMYK inks of one foreground/background pair.
+pub type CmykPair = [Option<([f32; 3], [f32; 4])>; 2];
 impl ToolState {
     /// How many CMYK picks are remembered.
     pub const CMYK_PICKS: usize = 8;
@@ -520,7 +522,7 @@ impl ToolState {
 
     /// The current pair and its CMYK roles as they are outside Quick Mask: the pair Quick Mask
     /// put aside while it is on, for what stores the swatches.
-    pub fn outer_pair(&self) -> ([[f32; 4]; 2], [Option<([f32; 3], [f32; 4])>; 2]) {
+    pub fn outer_pair(&self) -> ([[f32; 4]; 2], CmykPair) {
         if self.quick_mask_on { self.quick_mask_aside } else { ([self.foreground, self.background], self.cmyk_roles[0]) }
     }
 }
