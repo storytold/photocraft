@@ -217,7 +217,9 @@ fn estimates_every_format_at_every_depth() {
         let mut s = session(depth);
         let mut sizes = Vec::new();
         for f in ["gif", "png8", "png24", "jpeg", "wbmp", "webp"] {
-            let r = s.execute("file.export.saveForWebLegacy", json!({"format": f, "colors": 16})).unwrap();
+            let params = json!({"format": f, "colors": 16});
+            // Keep testing the encoder at float depth, where the command is unavailable.
+            let r = if depth == 32 { save_for_web(&mut s, &params) } else { s.execute("file.export.saveForWebLegacy", params) }.unwrap();
             assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(64), Some(48)), "{f}");
             assert!(r["bytes"].as_u64().unwrap() > 20, "{f}");
             if f == "gif" || f == "png8" {
