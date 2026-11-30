@@ -53,7 +53,7 @@ fn set_label(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .collect();
     if changed {
-        s.edit("Layer Color", |doc, _| {
+        s.edit("Color Change", |doc, _| {
             for (path, id) in &targets {
                 doc.layer_at_mut(path).ok_or(EngineError::NoLayer(*id))?.label = color;
             }

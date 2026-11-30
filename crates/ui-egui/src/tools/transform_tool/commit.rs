@@ -13,6 +13,11 @@ const STILL_APPLYING: &str = "Free Transform is still being applied";
 
 const STILL_WARPING: &str = "Warp is still being applied";
 
+/// Whether `layer` is a type layer with no Warp Text stored.
+fn unwarped_type(app: &PhotocraftApp, layer: u64) -> bool {
+    app.session.active().and_then(|st| st.doc.layer(LayerId(layer))).is_some_and(|l| matches!(&l.content, LayerContent::Text(text) if text.warp.is_none()))
+}
+
 pub fn commit(app: &mut PhotocraftApp) {
     if committing(app).is_some() {
         return;
@@ -29,6 +34,9 @@ pub fn commit(app: &mut PhotocraftApp) {
         TransformRequest::Apply(result) => Some(result),
         _ => None,
     };
+    // Type without a Warp Text opens at Arc 0 (#12499): left so, Enter adds no step and stores
+    // no Warp Text. Type with one still goes to the engine, so it can be warped back to None.
+    let result = result.filter(|r| !r.warp.as_ref().is_some_and(|w| w.on_type && w.warp.is_identity() && unwarped_type(app, t.layer)));
     if crate::frame_tool::frame_transform(&t) {
         app.frame_preview = None;
         if result.is_some() {
@@ -81,7 +89,13 @@ pub fn commit(app: &mut PhotocraftApp) {
     let made = t.made;
     let r = if let Some(w) = &warp {
         // The warp's bounds are the frame it was built over (a stored smart warp's, or Warp Text's).
-        app.run("edit.transform.warp", json!({"layer": t.layer, "rect": w.bounds, "warp": w, "interpolation": interpolation}))
+        let mut p = json!({"layer": t.layer, "rect": w.bounds, "warp": w, "interpolation": interpolation});
+        // Free Transform's warp toggle on a pixel layer is a Free Transform step (#17579).
+        let pixels = app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer))).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
+        if t.free_transform_warp && pixels {
+            p["stepName"] = json!("Free Transform");
+        }
+        app.run("edit.transform.warp", p)
     } else {
         let mut p = json!({"rect": rect, "quad": quad, "interpolation": interpolation});
         if t.layers.is_empty() {
@@ -493,3 +507,7 @@ fn step(app: &mut PhotocraftApp, redo: bool) -> serde_json::Value {
     }
     json!({"transform": app.ui.transform})
 }
+
+#[cfg(test)]
+#[path = "warp_history_name_tests.rs"]
+mod warp_history_name_tests;
