@@ -46,8 +46,9 @@ fn quick_mask_16_bit_ties_round_up() {
 #[test]
 fn quick_mask_foreground_fill_takes_the_same_grey() {
     let mut s = session(8);
-    s.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    // Quick Mask keeps its own swatch pair (#17490): the colour is picked in it.
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.tools.foreground = [1.0, 0.0, 0.0, 1.0];
     s.execute("edit.fill", json!({"contents": "foreground"})).unwrap();
     let got = quick_mask_level(&s, 10, 10).round();
     assert_eq!(got, 77.0, "foreground red into the Quick Mask");
