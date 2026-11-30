@@ -211,15 +211,18 @@ fn platform_writer_failure_stops_export_and_preserves_saved_settings() {
     assert_eq!(s.file_menu.last_web.as_ref(), Some(&saved));
 }
 
+// Float-depth regression tests still exercise the encoder below the command's availability rule.
+fn save_for_web_at_any_depth(s: &mut Session, params: Value) -> Result<Value> {
+    if s.active().unwrap().doc.depth == SampleType::F32 { save_for_web(s, &params) } else { s.execute("file.export.saveForWebLegacy", params) }
+}
+
 #[test]
 fn estimates_every_format_at_every_depth() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);
         let mut sizes = Vec::new();
         for f in ["gif", "png8", "png24", "jpeg", "wbmp", "webp"] {
-            let params = json!({"format": f, "colors": 16});
-            // Keep testing the encoder at float depth, where the command is unavailable.
-            let r = if depth == 32 { save_for_web(&mut s, &params) } else { s.execute("file.export.saveForWebLegacy", params) }.unwrap();
+            let r = save_for_web_at_any_depth(&mut s, json!({"format": f, "colors": 16})).unwrap();
             assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(64), Some(48)), "{f}");
             assert!(r["bytes"].as_u64().unwrap() > 20, "{f}");
             if f == "gif" || f == "png8" {
