@@ -536,6 +536,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     // Color Settings' Settings menu follows each pick and edit, a script's `ui.dialog.set` included (#14229).
     crate::filter_dialog::reconcile_color_settings(app, ctx);
+    // Edit › Fade's Opacity typed past its range (#13811).
+    fade_opacity::show_alert(app, ctx);
 }
 
 /// One pass of the dialogs: the guide edit follows its dialog, the palette shows, the filter preview and the Preferences window are fed, the
@@ -834,6 +836,7 @@ pub mod duplicate_layer_ui;
 pub mod equalize_ui;
 pub mod export_dialog;
 pub(crate) mod fade_modes;
+pub(crate) mod fade_opacity;
 pub mod file_forms;
 pub mod file_ui;
 pub mod fill_script_ui;

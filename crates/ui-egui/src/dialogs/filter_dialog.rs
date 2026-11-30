@@ -306,6 +306,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == super::fade_modes::COMMAND && p.key == "mode" {
                 return super::fade_modes::param(app, p.label);
             }
+            // Edit › Fade's Opacity takes whole percents, read as the reference application reads them (#13811).
+            if command == super::fade_modes::COMMAND && p.key == "opacity" {
+                return super::fade_opacity::param(p.label);
+            }
             if documents.contains(&p.key) {
                 let mut options = vec![("-1".to_owned(), Label::from(tl!("None").to_string()))];
                 options.extend(names.iter().enumerate().map(|(i, name)| (i.to_string(), Label::from(name.clone()))));
