@@ -1041,6 +1041,9 @@ mod options_bar_lead_centred_tests;
 mod options_bar_mode_wheel_tests;
 
 #[cfg(test)]
+mod gradient_behind_mode_bar_tests;
+
+#[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;
 
 #[cfg(test)]

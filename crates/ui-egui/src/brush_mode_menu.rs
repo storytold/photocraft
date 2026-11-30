@@ -179,6 +179,8 @@ pub(crate) fn current(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
                 Item::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
             }
         }
+        // This menu has no Behind row for the Gradient, so no row is checked rather than Normal (#12011).
+        Tool::Gradient if o.gradient_behind => Item::Behind,
         Tool::Gradient => Item::Blend(o.gradient_blend_mode),
         Tool::PaintBucket if o.bucket_clear => Item::Clear,
         // This menu has no Behind row for the bucket yet, so no row is checked rather than Normal.
