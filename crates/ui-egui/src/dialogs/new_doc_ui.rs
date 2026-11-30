@@ -12,7 +12,9 @@ use craft::ui::patterns::form_dialogs::{
 use craft::ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
 use craft::ui::runtime::env::UnitKind;
 use photocraft_color::ColorMode;
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::document_preset_cmds::DocumentSettings;
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -22,6 +24,9 @@ pub(crate) const LAST_CREATED: SaveKey = SaveKey::new("photocraft.file.new");
 
 /// The SAVED-tier key of the dialog's place and size.
 const WINDOW: SaveKey = SaveKey::new("photocraft.file.new.window");
+
+/// The Color Profile entry Don't Color Manage (#14032): the `profile` that makes `file.new` create an untagged document.
+const UNMANAGED: &str = "none";
 
 /// The colour modes the dialog offers, with the engine's mode of each.
 const MODES: [(ColorMode, DialogMode); 5] = [
@@ -49,6 +54,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
         let mut dialog = NewDocumentDialog::new(Bind::bound(options))
             .background_color(background)
             .profiles(profiles.clone())
+            .unmanaged_profile(UNMANAGED)
             .custom_pixel_aspects(custom.clone())
             .app_name("PhotoCraft")
             .remember(WINDOW);
@@ -64,7 +70,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
         dialog
     })
     .saved(saved_library(app))
-    .recent(app.session.presets.recent_documents.iter().map(to_options).collect());
+    .recent(app.session.presets().recent_documents.iter().map(to_options).collect());
     app.framework.dialogs.open(dialog)
 }
 
@@ -153,7 +159,7 @@ fn listed_pixel_aspect(app: &PhotocraftApp, id: &str) -> String {
 /// The engine's saved document presets as the dialog's library, in the engine's order.
 fn saved_library(app: &PhotocraftApp) -> PresetLibrary<DocumentOptions> {
     let mut library = PresetLibrary::new();
-    for preset in &app.session.presets.documents {
+    for preset in &app.session.presets().documents {
         let mut options = to_options(&preset.settings);
         options.name.clone_from(&preset.name);
         if library.add(&GroupPath::root(), &preset.name, options).is_err() {
@@ -174,7 +180,7 @@ pub(crate) fn profiles(app: &PhotocraftApp) -> Vec<ColorProfiles> {
             let space = photocraft_engine::color_cmds::mode_space(*mode);
             let mut others: Vec<String> = craft::cms::Builtin::ALL.iter().filter(|b| b.profile().color_space == space).map(|b| b.id().to_string()).collect();
             others.extend(installed.iter().filter(|i| i.is_destination() && i.color_space == space).map(|i| i.path.clone()));
-            ColorProfiles::new(*dialog_mode, app.session.color.working(*mode).description.clone(), others)
+            ColorProfiles::new(*dialog_mode, app.session.color().working(*mode).description.clone(), others)
         })
         .collect()
 }
