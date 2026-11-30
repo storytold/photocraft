@@ -166,9 +166,8 @@ fn cancelling_shows_no_moved_pixels(gpu_canvas: bool) {
     h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
     h.step();
     assert!(h.state().ui.transform.is_none(), "Escape ended Free Transform");
-    let [moved, back] = rgb_at(&mut h, [[230.5, 130.5], [150.5, 150.5]]);
+    let [moved, back] = rgb_at(&mut h, [[230.5, 130.5], [150.5, 130.5]]);
     assert!(is_white(moved), "the cancelling frame shows no moved pixels: {moved:?}");
-    let back = rgb_at(&mut h, 150.5, 130.5);
     assert!(is_red(back), "the square is back in its place: {back:?}");
 }
 
