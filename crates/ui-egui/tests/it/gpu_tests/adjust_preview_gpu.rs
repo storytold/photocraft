@@ -162,15 +162,22 @@ fn pm(p: &[f32; 4]) -> [f32; 4] {
     [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]
 }
 
-fn diffs(a: &[[f32; 4]], b: &[[f32; 4]]) -> Vec<f32> {
-    a.iter().zip(b).map(|(x, y)| (0..4).map(|c| (pm(x)[c] - pm(y)[c]).abs()).fold(0.0, f32::max)).collect()
-}
-
 /// Largest difference, ignoring up to `skip` outliers.
 fn max_diff(a: &[[f32; 4]], b: &[[f32; 4]], skip: usize) -> f32 {
-    let mut d = diffs(a, b);
-    d.sort_by(|x, y| y.total_cmp(x));
-    d.get(skip).copied().unwrap_or(0.0)
+    assert_eq!(a.len(), b.len());
+    let diffs = a.iter().zip(b).map(|(x, y)| {
+        let (x, y) = (pm(x), pm(y));
+        x.into_iter().zip(y).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+    });
+    if skip == 0 {
+        diffs.fold(0.0, f32::max)
+    } else {
+        let mut diffs = diffs.collect::<Vec<_>>();
+        if skip >= diffs.len() {
+            return 0.0;
+        }
+        *diffs.select_nth_unstable_by(skip, |x, y| y.total_cmp(x)).1
+    }
 }
 
 #[test]

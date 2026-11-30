@@ -14,37 +14,48 @@ fn read_mips(gpu: &GpuCanvas, key: u64) -> Vec<Vec<[f32; 4]>> {
     let tile = &doc.tiles[0];
     let (device, queue) = (&gpu.rs.device, &gpu.rs.queue);
     let bpp = texel_bytes(doc.format) as usize;
-    (0..tile.levels.len())
+    // Each level starts after a whole number of padded rows, so each copy offset has
+    // room for its own texels and meets the copy alignment for both canvas formats.
+    let mut size = 0;
+    let levels: Vec<_> = (0..tile.levels.len())
         .map(|level| {
             let (w, h) = ((doc.size[0] >> level).max(1), (doc.size[1] >> level).max(1));
             let row = (w as usize * bpp).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("mip_test_readback"),
-                size: (row * h as usize) as u64,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            let mut encoder = device.create_command_encoder(&Default::default());
-            encoder.copy_texture_to_buffer(
-                wgpu::TexelCopyTextureInfo { texture: &tile.texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row as u32), rows_per_image: Some(h) },
-                },
-                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            );
-            queue.submit([encoder.finish()]);
-            buffer.slice(..).map_async(wgpu::MapMode::Read, |result| result.unwrap());
-            assert!(gpu.health.wait(device, None));
-            let data = buffer.slice(..).get_mapped_range().unwrap();
-            let mut pixels = Vec::new();
-            for y in 0..h as usize {
-                for x in 0..w as usize {
-                    let offset = y * row + x * bpp;
-                    pixels.push(texel_to_f32(doc.format, &data[offset..offset + bpp]));
-                }
-            }
-            pixels
+            let offset = size;
+            size += row * h as usize;
+            (w, h, row, offset)
+        })
+        .collect();
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("mip_test_readback"),
+        size: size as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    for (level, &(w, h, row, offset)) in levels.iter().enumerate() {
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &tile.texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: offset as u64, bytes_per_row: Some(row as u32), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+    }
+    let submission = queue.submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |result| result.expect("map mip readback"));
+    assert!(gpu.health.wait_idle(device, Some(submission)));
+    let data = slice.get_mapped_range().expect("read mip snapshot");
+    levels
+        .into_iter()
+        .map(|(w, h, row, offset)| {
+            data[offset..offset + row * h as usize]
+                .chunks_exact(row)
+                .flat_map(|line| line[..w as usize * bpp].chunks_exact(bpp))
+                .map(|texel| texel_to_f32(doc.format, texel))
+                .collect()
         })
         .collect()
 }
@@ -232,8 +243,9 @@ fn background_compositor_switch_preserves_pixels(gpu: &GpuCanvas) {
     }
     let second = gpu.refresh(key, &doc, Some(damage), None);
     assert_eq!(second.kind, "gpu-rect", "{:?}", second.fallback);
-    let actual = read_mips(gpu, key).remove(0);
+    let (_, _, actual) = gpu.read_texels(key).expect("read updated canvas");
     let expected = photocraft_compose::render(&doc, doc.bounds());
+    assert_eq!(actual.len(), expected.px.len());
     for (got, want) in actual.iter().zip(expected.px.iter()) {
         for (g, w) in got.iter().zip(want.iter()) {
             assert!((g - w).abs() < 0.02, "{got:?} != {want:?}");

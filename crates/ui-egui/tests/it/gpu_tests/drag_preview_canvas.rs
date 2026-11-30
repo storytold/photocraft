@@ -246,8 +246,8 @@ fn marquee_previews_show_while_dragging_on_white_and_black_at_1x_and_2x() {
             }
             // Each move's frame shows the outline where the pointer is now (no stale frame).
             pointer_move(&mut h, 340.0, 250.0);
-            let img = render(&mut h);
             if tool == "rectMarquee" {
+                let img = render(&mut h);
                 let [top, right, ..] = edges(&h, a, [340.0, 250.0]);
                 for (ink, test) in inks() {
                     assert!(coverage(&img, ppp, top.0, top.1, test) > 0.3, "{tool} @{ppp}x: top edge follows the pointer ({ink})");
