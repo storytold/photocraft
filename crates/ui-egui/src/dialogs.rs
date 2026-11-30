@@ -689,7 +689,7 @@ const ENGINE_READ_SHARED: &[&str] = &[photocraft_engine::atn_cmds::CAF_WORKSPACE
 
 /// The "Don't show again" entries (`{"skip": true}`), by key, as their prompt modules read them. Told apart by key, not
 /// by the shape of the value.
-fn dont_show_again_keys() -> [&'static str; 6] {
+fn dont_show_again_keys() -> [&'static str; 7] {
     [
         delete_layer_prompt::PREF,
         live_shape_prompt::PREF,
@@ -697,6 +697,7 @@ fn dont_show_again_keys() -> [&'static str; 6] {
         crate::analysis::note_alerts::DELETE_NOTE_PREF,
         crate::retouch_ui::CAM_NO_PIXELS_PREF,
         replace_layer_mask_prompt::PREF,
+        crate::retouch_ui::SPOT_HEALING_ALT_PREF,
     ]
 }
 

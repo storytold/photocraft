@@ -127,21 +127,14 @@ fn smudge_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert
     alert
 }
 
-/// Smudge's pressure-for-size switch edits the active tool's own brush through
-/// the same command and gesture path as the current Background Eraser controls.
-fn smudge_pressure_size(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+/// The pressure-for-size switch of Smudge and Blur (#12648) edits the active tool's own brush through
+/// the same toggle, command and gesture path as the Background Eraser's.
+fn pressure_size(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     let before = (*app.session.tools.brush).clone();
-    let mut brush = before.clone();
-    let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))
-        .icon(IconId::new("target"))
-        .icon_only()
-        .tooltip(tl!("Always use Pressure for Size. When off, Brush Preset controls pressure").to_owned())
-        .show(ui);
-    if let Some(on) = pressure.value().copied() {
-        brush.pressure_size = on;
+    if let (Some(on), key) = crate::eraser_ui::pressure_size_toggle(ui, before.pressure_size) {
+        let brush = photocraft_paint::BrushSettings { pressure_size: on, ..before.clone() };
+        crate::brush_panel::commit_keyed(app, &before, &brush, key);
     }
-    let key = pressure.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
-    crate::brush_panel::commit_keyed(app, &before, &brush, key);
 }
 
 /// The options of Blur, Sharpen and Smudge.
@@ -167,7 +160,11 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
     }
     if tool == Tool::Smudge {
         check(ui, tl!("Finger Painting"), bind_tracked!(app.ui.tool_options => finger_painting), true, None);
-        smudge_pressure_size(ui, app);
+        pressure_size(ui, app);
+    }
+    // Blur ends with Pressure for Size on its own brush, off by default, as the reference's bar does (#12648).
+    if tool == Tool::Blur {
+        pressure_size(ui, app);
     }
     strength.or(angle)
 }

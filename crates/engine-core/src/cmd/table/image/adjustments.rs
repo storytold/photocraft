@@ -122,15 +122,20 @@ pub fn specs() -> Vec<CommandSpec> {
                 "colorLookup" => Box::leak(params.replace(LOOKUP_LAYER_DEFAULTS, LOOKUP_IMAGE_DEFAULTS).into_boxed_str()),
                 _ => params,
             },
-            // Brightness/Contrast also refuses a hidden pixel layer (#14359).
+            // Brightness/Contrast also refuses a hidden pixel layer (#14359); Channel Mixer refuses
+            // some modes, a hidden or fill layer and a layer mask (#14406).
             enabled: match kind {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
+                "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
                 if kind == "brightnessContrast" {
                     crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
+                }
+                if kind == "channelMixer" {
+                    crate::adjust_cmds::channel_mixer_refusal(s, p)?;
                 }
                 let filled;
                 let p = if kind == "colorLookup" {
