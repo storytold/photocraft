@@ -314,9 +314,9 @@ fn a_background_fill_remembers_its_settings_only_when_its_job_is_applied() {
     assert_eq!(saved(&app), Some(remembered), "nothing is remembered while the fill runs");
     assert_eq!(app.jobs.caf_settings.len(), 1, "the fill runs as a background job");
     let ctx = ctx(&app);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    // No deadline of its own: a loaded runner can take over a minute for the fill, and the test runner's
+    // timeout catches a job that never ends.
     while app.session.has_jobs() {
-        assert!(std::time::Instant::now() < deadline, "the fill job did not end");
         crate::jobs_ui::tick(&mut app, &ctx);
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
