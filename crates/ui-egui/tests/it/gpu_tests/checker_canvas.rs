@@ -1,4 +1,4 @@
-//! The transparency checker is made of 8 screen pixel cells (the Medium preference) at every zoom,
+//! The transparency checker is made of 8 screen point cells (the Medium preference) at every zoom,
 //! anchored to the document's top-left corner so the pattern moves with the image. The pixel grid shows above 500% zoom,
 //! over pixels with content only, never over empty checker.
 //!
@@ -137,7 +137,7 @@ fn checker_cells_are_8_screen_pixels_at_every_zoom() {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut h) = harness() else { return };
     h.run_steps(4);
-    // The checker draws in physical pixels, independent of the document zoom.
+    // The checker draws in screen points, independent of the document zoom.
     // Sample reduced, 1:1, fractional and magnified views, including 2× displays.
     let zooms_1x: &[(f32, u32)] = if photocraft_testkit::full_sweep() {
         &[(0.5, 64), (1.0, 64), (1.1, 64), (2.0, 32), (3.3, 32), (5.5, 32), (8.0, 32), (13.0, 32), (32.0, 12)]
@@ -158,11 +158,12 @@ fn checker_cells_are_8_screen_pixels_at_every_zoom() {
             current_size = doc;
         }
         let (img, x0, y0, _) = render_on(&mut h, true, zoom, doc, false);
-        let n = ((doc as f32 * zoom) / 8.0) as u32;
+        let cell = (8.0 * ppp) as u32;
+        let n = (doc as f32 * zoom) as u32 / cell;
         assert!(n >= 2, "zoom {zoom}: test needs at least two cells");
         for row in 0..n.min(4) {
             for col in 0..n.min(6) {
-                let (sx, sy) = (x0 + col * 8 + 4, y0 + row * 8 + 4);
+                let (sx, sy) = (x0 + col * cell + cell / 2, y0 + row * cell + cell / 2);
                 let got = img.at(sx, sy);
                 let want = if (col + row) % 2 == 0 { LIGHT } else { DARK };
                 assert!(
@@ -172,8 +173,8 @@ fn checker_cells_are_8_screen_pixels_at_every_zoom() {
             }
         }
         // Crisp: every pixel of the row is exactly one of the two greys, no blended edges.
-        let y = y0 + 4;
-        for x in x0..x0 + (n * 8).min(48) {
+        let y = y0 + cell / 2;
+        for x in x0..x0 + n.min(6) * cell {
             let v = img.at(x, y)[0];
             assert!(v == LIGHT || v == DARK, "zoom {zoom}: blended pixel {v} at ({x}, {y})");
         }
