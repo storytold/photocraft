@@ -137,7 +137,25 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
         }
 
         let name = file_name(l, &number);
-        let save = include_icc(&mut one, &format, icc, save);
+        let mut save = include_icc(&mut one, &format, icc, save);
+        // TIFF, BMP and Targa files are flattened on white, as the reference writes them (#13967):
+        // a white fill under the layer, and a TIFF without a transparency channel. PNG and PSD
+        // keep transparency; other modes and 32-bit documents keep today's output (not measured), and
+        // so do 16-bit BMP and Targa files (a 16-bit TIFF is measured).
+        let depth = one.depth;
+        let flattens = match format.as_str() {
+            // ZIP- (and JPEG-) compressed TIFF files are not measured and keep today's output.
+            "tif" | "tiff" => {
+                depth != photocraft_color::SampleType::F32
+                    && matches!(save.tiff_compression, None | Some(photocraft_codecs::TiffCompression::None | photocraft_codecs::TiffCompression::Lzw))
+            }
+            "bmp" | "tga" | "targa" => depth == photocraft_color::SampleType::U8,
+            _ => false,
+        };
+        if flattens && one.mode == ColorMode::Rgb {
+            one.layers.insert(0, Layer::new("Background", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::WHITE))));
+            save.tiff_transparency = Some(false);
+        }
         let (bytes, _warnings) = encode(&one, &name, save)?;
         write(&name, &bytes)?;
         report.files.push(name);
@@ -568,3 +586,7 @@ mod export_clut_stack_tests;
 #[cfg(test)]
 #[path = "layers_to_files_groups_tests.rs"]
 mod layers_to_files_groups_tests;
+
+#[cfg(test)]
+#[path = "layers_to_files_flatten_tests.rs"]
+mod layers_to_files_flatten_tests;

@@ -103,7 +103,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     let task_bar_rect = app
         .ui
         .task_bar_shown
-        .filter(|_| crate::crop_task_bar::eligible(app))
+        .filter(|_| crate::crop_task_bar::eligible(app) || crate::tools::type_tool::task_bar::eligible(app))
         .or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()))
         .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()));
     // The one open canvas context menu, told apart by its kind.
