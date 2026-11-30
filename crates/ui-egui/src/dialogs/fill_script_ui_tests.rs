@@ -169,10 +169,10 @@ fn the_fill_dialog_remembers_the_last_script() {
     let id = super::super::fill_ui::open(&mut app);
     set(&mut app, id, "contents", json!("pattern"));
     set(&mut app, id, "script", json!(true));
-    set(&mut app, id, "scriptName", json!("spiral"));
+    set(&mut app, id, "scriptName", json!("symmetryFill"));
     confirm(&mut app, id);
     pass(&mut app);
-    // Spiral has no layout yet: the fill is refused as not supported instead of filling.
+    // Symmetry Fill has no layout yet: the fill is refused as not supported instead of filling.
     assert_eq!(alpha(&app, 3, 3), 0.0);
     while open_count(&app) > 0 {
         let top = newest(&app);
@@ -180,7 +180,7 @@ fn the_fill_dialog_remembers_the_last_script() {
     }
     let id = super::super::fill_ui::open(&mut app);
     let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
-    assert_eq!(fields.text("scriptName"), Some("spiral"));
+    assert_eq!(fields.text("scriptName"), Some("symmetryFill"));
 }
 
 #[test]
@@ -206,4 +206,32 @@ fn a_typed_value_past_the_range_is_clamped_with_the_range_alert() {
     assert!(message.as_deref().is_some_and(|m| m.contains("Closest value inserted")), "{message:?}");
     let script = dialogs.iter().find(|d| d.key.as_deref() == Some("edit.fill.script.brickFill")).map(|d| d.id).unwrap();
     assert_eq!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(script).unwrap().fields().number("patternScale"), Some(1.25));
+}
+
+#[test]
+fn spiral_has_the_keep_upright_check_box_and_its_ok_fills_with_it() {
+    let mut app = app();
+    let before = past(&app);
+    fill_with_script(&mut app, "spiral");
+    assert_eq!(top_key(&app).as_deref(), Some("edit.fill.script.spiral"));
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(newest(&app)).unwrap().fields().clone();
+    assert_eq!(fields.bool("keepUpright"), Some(false), "off by default");
+    assert_eq!((field(&app, "ringSpacing"), field(&app, "patternSpacing")), (Some(0.0), Some(0.0)));
+    let mut h = harness(app);
+    assert!(h.query_all_by_role(Role::Dialog).any(|n| n.accesskit_node().label().as_deref() == Some("Spiral")));
+    let at = h.get_by_role_and_label(Role::CheckBox, "Keep pattern upright").rect().center();
+    click(&mut h, at);
+    h.run_steps(3);
+    let mut app = h.into_state();
+    assert_eq!(text(&app, "preset").as_deref(), Some("custom"), "ticking it leaves the factory values");
+    let id = newest(&app);
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().clone();
+    assert_eq!(super::params("spiral", &fields, &json!({}))["keepUpright"], json!(true), "the fill gets the ticked box");
+    confirm(&mut app, id);
+    assert_eq!(past(&app), before + 1, "one history state");
+    assert!(alpha(&app, 60, 45) > 0.99, "the centre tile is painted");
+    // The next Spiral opens with the box still ticked.
+    fill_with_script(&mut app, "spiral");
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(newest(&app)).unwrap().fields().clone();
+    assert_eq!(fields.bool("keepUpright"), Some(true));
 }

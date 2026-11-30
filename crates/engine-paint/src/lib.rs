@@ -48,6 +48,8 @@ mod fill_quick_mask_refusals_tests;
 #[cfg(test)]
 mod fill_script_brick_tests;
 #[cfg(test)]
+mod fill_script_spiral_tests;
+#[cfg(test)]
 mod mixer_indexed_bitmap_tests;
 #[cfg(test)]
 mod mixer_toggle_commands_tests;
