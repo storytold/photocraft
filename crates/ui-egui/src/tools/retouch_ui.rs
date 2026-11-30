@@ -230,7 +230,9 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         Tool::SpotHealing => ("paint.spotHealing", json!({"type": o.spot_type, "sampleAllLayers": o.sample_all.spot_healing})),
         Tool::Remove => {
             if !o.remove_after_each_stroke {
-                remove_pending_add(app, points);
+                // The bar's Subtract from brushed area, or Alt held during the drag (#12543), takes
+                // the stroke's footprint out of the pending area instead of adding to it.
+                remove_pending_stroke(app, points, o.remove_subtract || mods.alt);
                 return true;
             }
             ("paint.remove", remove_params(&o, crate::canvas::paint_target(app).as_str() == Some("pixels"), remove_edits))
@@ -377,9 +379,19 @@ fn remove_target(app: &PhotocraftApp) -> Option<RemoveTarget> {
     Some(RemoveTarget { doc: st.doc.id, layer: st.active_layer, channel: st.channel_view.target, paint: crate::canvas::paint_target(app) })
 }
 
+/// [`remove_pending_stroke`] with the stroke adding its footprint: the bar's Add to brushed area.
+pub fn remove_pending_add(app: &mut PhotocraftApp, points: &[[f64; 3]]) {
+    remove_pending_stroke(app, points, false);
+}
+
 /// Remove after each stroke off: a finished stroke waits with the others, tinted on the canvas,
 /// until ↩ or the options bar's ✓ applies them all as one removal (Esc or ⊘ drops them).
-pub fn remove_pending_add(app: &mut PhotocraftApp, points: &[[f64; 3]]) {
+///
+/// `subtract` is the bar's Subtract from brushed area, or an Alt held through the drag (#12543):
+/// the stroke waits as a `paint.remove` subtract entry, so ↩ leaves its pixels as they were. Its
+/// own footprint is no part of what the tint shows; with nothing waiting the stroke changes nothing
+/// and adds no History state.
+pub fn remove_pending_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], subtract: bool) {
     let Some(target) = remove_target(app) else { return };
     let Some(st) = app.session.active() else { return };
     let size = [st.doc.size.width, st.doc.size.height];
@@ -388,15 +400,67 @@ pub fn remove_pending_add(app: &mut PhotocraftApp, points: &[[f64; 3]]) {
         app.remove_trail = None;
         app.remove_pending_target = Some(target);
     }
+    if subtract && app.remove_pending.is_empty() {
+        // Nothing waiting to take a footprint out of: the stroke is dropped as the no-op the issue
+        // pins, and no subtract-only removal ever reaches the command.
+        return;
+    }
     // The brush it was drawn with goes with it: the tint shows it, the removal uses it, however
     // the brush changes before ↩.
     let b = &app.session.tools.brush;
-    let entry = json!({"points": points, "size": b.size, "hardness": b.hardness * 100.0, "spacing": b.spacing * 100.0});
-    let brush = || photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, &entry);
-    app.remove_trail.get_or_insert_with(|| crate::stroke_trail::Trail::new(&mut app.texture_serials, size)).feed_stroke_reach(points, brush);
-    app.remove_pending.push(entry);
+    let mut entry = json!({"points": points, "size": b.size, "hardness": b.hardness * 100.0, "spacing": b.spacing * 100.0});
+    if subtract {
+        entry["subtract"] = json!(true);
+    }
+    // While every waiting stroke adds, the new one is stamped into the tint as it stands; the first
+    // Subtract stroke, and every stroke after it, rebuilds the tint from the whole set.
+    let adds_only = !subtract && !app.remove_pending.iter().any(pending_subtracts);
+    if adds_only && let Some(trail) = app.remove_trail.as_mut() {
+        let brush = photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, &entry);
+        trail.feed_stroke_reach(points, || brush);
+        app.remove_pending.push(entry);
+    } else {
+        app.remove_pending.push(entry);
+        retint_remove_pending(app, size);
+    }
     app.ui.status = crate::i18n::fmt(tl!("Strokes to remove: {n} (Enter applies, Esc cancels)"), &[("n", &app.remove_pending.len().to_string())]);
     app.ui.status_error = false;
+}
+
+/// Rebuild the tint from every waiting stroke. What the canvas tints is what Enter removes, so the
+/// tint is rebuilt from everything that waits instead of only growing. A coverage mask cannot forget
+/// what an Add stroke stamped into it, so an Add stroke's tint would otherwise still stand where a
+/// Subtract stroke has taken the pixels out of the removal, and an Add drawn after a Subtract would
+/// show as if it removed again (#16613 review). Each waiting stroke brings the brush it was drawn
+/// with, as the removal uses them.
+fn retint_remove_pending(app: &mut PhotocraftApp, size: [u32; 2]) {
+    let waiting: Vec<_> = app
+        .remove_pending
+        .iter()
+        .map(|e| (pending_points(e), photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, e), pending_subtracts(e)))
+        .collect();
+    let mut trail = crate::stroke_trail::Trail::new(&mut app.texture_serials, size);
+    trail.restamp_waiting(&waiting);
+    app.remove_trail = Some(trail);
+}
+
+/// Whether a waiting stroke takes its footprint out of the removal (#12543).
+fn pending_subtracts(entry: &Value) -> bool {
+    entry["subtract"].as_bool().unwrap_or(false)
+}
+
+/// The points a waiting stroke was drawn with, as its footprint needs them.
+fn pending_points(entry: &Value) -> Vec<[f64; 3]> {
+    entry["points"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|p| {
+                    p.as_array().filter(|v| v.len() == 3).map(|v| [v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0), v[2].as_f64().unwrap_or(1.0)])
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Apply the waiting strokes as one removal (one job, one undo step). False when none wait.
@@ -453,12 +517,8 @@ pub fn remove_pending_undo_last(app: &mut PhotocraftApp) -> bool {
     }
     app.remove_pending.pop();
     if let Some(st) = app.session.active() {
-        let mut trail = crate::stroke_trail::Trail::new(&mut app.texture_serials, [st.doc.size.width, st.doc.size.height]);
-        for entry in &app.remove_pending {
-            let points: Vec<[f64; 3]> = serde_json::from_value(entry["points"].clone()).unwrap_or_default();
-            trail.feed_stroke_reach(&points, || photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, entry));
-        }
-        app.remove_trail = Some(trail);
+        let size = [st.doc.size.width, st.doc.size.height];
+        retint_remove_pending(app, size);
     }
     app.ui.status = crate::i18n::fmt(tl!("Strokes to remove: {n} (Enter applies, Esc cancels)"), &[("n", &app.remove_pending.len().to_string())]);
     app.ui.status_error = false;
@@ -861,6 +921,10 @@ mod smudge_bar_angle_tests;
 #[cfg(test)]
 #[path = "../smudge_bar_pressure_size_tests.rs"]
 mod smudge_bar_pressure_size_tests;
+
+#[cfg(test)]
+#[path = "remove_subtract_mode_tests.rs"]
+mod remove_subtract_mode_tests;
 
 #[cfg(test)]
 #[path = "../spot_healing_alt_click_tests.rs"]
