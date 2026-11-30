@@ -230,13 +230,21 @@ pub fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, su
         let w = px.len();
         quantize(&mut px, w, &table.colors, Dither::None, 0.0, table.transparent.map(usize::from));
         let mut mapped = changed.into_iter().zip(px).peekable();
+        let mut moved = false;
         for (i, q) in data.chunks_exact_mut(n).enumerate() {
             if let Some((_, c)) = mapped.next_if(|(j, _)| *j == i) {
                 let m = from_rgba_into(&fmt, c, &mut enc);
-                q.iter_mut().zip(enc.iter().take(m)).for_each(|(d, v)| *d = *v);
+                for (d, v) in q.iter_mut().zip(enc.iter().take(m)) {
+                    moved |= (*d - *v).abs() > 1e-6;
+                    *d = *v;
+                }
             }
         }
-        surf.write_region(t, &data);
+        // Already table colours (a snapped fill colour's shared solid tiles): writing them back
+        // would copy every shared tile for nothing.
+        if moved {
+            surf.write_region(t, &data);
+        }
     }
 }
 
