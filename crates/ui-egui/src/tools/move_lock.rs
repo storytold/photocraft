@@ -51,14 +51,15 @@ pub fn blocked(app: &PhotocraftApp, standing_in: bool) -> bool {
 fn linked_layers_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let selected = st.selected_layers();
-    let targets = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, selected);
-    let (own, linked): (Vec<_>, Vec<_>) = targets.into_iter().partition(|id| selected.contains(id));
-    let own_locked = own.iter().any(|id| {
+    // Every selected layer counts, also one the move leaves to its selected group.
+    let own_locked = selected.iter().any(|id| {
         let locks = st.doc.effective_locks(*id);
         locks.position || locks.all
     });
     let pixels_refused = st.doc.selection.is_some() && pixels_locked(app);
-    !own_locked && !pixels_refused && linked.iter().any(|id| st.doc.effective_locks(*id).all)
+    let targets = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, selected);
+    let mut linked = targets.into_iter().filter(|id| !selected.contains(id));
+    !own_locked && !pixels_refused && linked.any(|id| st.doc.effective_locks(id).all)
 }
 
 /// Opens the message as an alert: [`LINKED_MESSAGE`] when only a linked layer's lock refuses the move, [`MESSAGE`]

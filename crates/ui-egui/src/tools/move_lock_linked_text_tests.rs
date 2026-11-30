@@ -3,7 +3,7 @@
 //! with only Lock position keep the "layer is locked" alert.
 
 use egui::Modifiers;
-use photocraft_doc::LayerId;
+use photocraft_doc::{Group, Layer, LayerContent, LayerId};
 use serde_json::json;
 
 use super::{LINKED_MESSAGE, MESSAGE};
@@ -94,6 +94,28 @@ fn a_locked_layer_of_the_selection_keeps_the_layer_is_locked_alert() {
     lock(&mut app, partner, false);
     let background = app.session.active().unwrap().doc.background().unwrap().id;
     app.run("layer.select", json!({"layer": background, "mode": "add"})).unwrap();
+    assert_eq!(drag_alerts(&mut app), [MESSAGE]);
+}
+
+/// The move takes the group and not the layer inside it, but the layer is still a locked layer of the selection.
+#[test]
+fn a_locked_layer_selected_together_with_its_group_keeps_the_layer_is_locked_alert() {
+    let (mut app, selected, partner) = linked_pair();
+    app.session
+        .edit("group", |doc, _| {
+            let mut inside = doc.remove(selected).unwrap();
+            inside.link_group = None;
+            let mut group = Layer::new("group", LayerContent::Group(Group { children: vec![inside], expanded: true, artboard: None, frame_stroke: None }));
+            group.link_group = Some(1);
+            doc.layers.push(group);
+            Ok(())
+        })
+        .unwrap();
+    let group = app.session.active().unwrap().doc.layers.last().unwrap().id;
+    lock(&mut app, partner, false);
+    lock(&mut app, selected, true);
+    app.run("layer.select", json!({"layer": group})).unwrap();
+    app.run("layer.select", json!({"layer": selected, "mode": "add"})).unwrap();
     assert_eq!(drag_alerts(&mut app), [MESSAGE]);
 }
 
