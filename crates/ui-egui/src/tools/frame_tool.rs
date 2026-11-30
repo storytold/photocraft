@@ -1,7 +1,7 @@
 //! Frame Tool: persistent placeholders and independently selectable frame/image geometry.
 //!
 //! The canvas runs `tool`/`drain` for `Family::Frame`. The Frame-target box is a framework `TransformBox`
-//! shown by `show`; a Content or Both press opens Free Transform and drives its box.
+//! shown by `show`; a Content press opens Free Transform and drives its box, a Both press moves the image alone.
 use crate::{
     PhotocraftApp,
     canvas::{
@@ -39,6 +39,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[cfg(test)]
+mod content_drag_tests;
 #[cfg(test)]
 mod options_stroke_target_tests;
 mod properties;
@@ -163,7 +165,24 @@ fn snapped(snaps: Option<KRect>, delta: craft::behavior::kurbo::Vec2, cx: &mut T
     }
 }
 
-/// A press that opened Free Transform for a Content or Both target; its drag edits the open session's box.
+/// A press inside a frame that holds an image (#13878): a drag moves the image alone, one "Move" step on release,
+/// and leaves it the active layer; a click keeps frame and image selected.
+struct ImageMove {
+    frame: LayerId,
+    image: LayerId,
+    gesture: MoveGesture,
+    /// The host called `drag` in this press: the pointer went past the click distance.
+    dragged: bool,
+}
+impl ImageMove {
+    /// The whole-pixel move of the image by `delta`.
+    fn offset(delta: craft::behavior::kurbo::Vec2) -> (i32, i32) {
+        let d = |v: f64| v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+        (d(delta.x), d(delta.y))
+    }
+}
+
+/// A press that opened Free Transform for a Content target; its drag edits the open session's box.
 struct ContentPress {
     id: GestureId,
     start: KPoint,
@@ -177,19 +196,20 @@ struct ContentPress {
 pub(crate) struct FrameTool {
     draw: ShapeDragTool,
     moving: Option<FrameMove>,
+    image: Option<ImageMove>,
     content: Option<ContentPress>,
     next_gesture: GestureId,
 }
 impl Default for FrameTool {
     fn default() -> Self {
-        Self { draw: ShapeDragTool::new(), moving: None, content: None, next_gesture: GestureId::new(1) }
+        Self { draw: ShapeDragTool::new(), moving: None, image: None, content: None, next_gesture: GestureId::new(1) }
     }
 }
 impl FrameTool {
     #[cfg(test)]
     /// Whether a gesture of the tool runs.
     pub(crate) fn busy(&self) -> bool {
-        self.moving.is_some() || self.content.is_some() || self.draw.shape().is_some()
+        self.moving.is_some() || self.image.is_some() || self.content.is_some() || self.draw.shape().is_some()
     }
     fn next_id(&mut self) -> GestureId {
         let id = self.next_gesture;
@@ -433,6 +453,7 @@ enum Pressed {
     /// Handled whole.
     Done,
     Move(FrameMove),
+    Image(ImageMove),
     Content(ContentPress),
 }
 
@@ -462,7 +483,7 @@ fn press_rule(app: &mut PhotocraftApp, at: KPoint, clicks: u32, reach: f64, styl
             && child_box(app, id).is_some_and(|b| matches!(content_part(&b, at, reach, reference_point), BoxPart::Corner(_) | BoxPart::Edge(_)))
     });
     let Some(id) = content_control.then(|| active.map(|(id, _)| id)).flatten().or_else(|| frame_at(app, p)) else { return Pressed::Draw };
-    let (frame, t) = {
+    let (frame, t, image) = {
         let Some(st) = app.session.active() else { return Pressed::Done };
         let Some(l) = st.doc.layer(id) else { return Pressed::Done };
         let Some(f) = l.frame.clone() else { return Pressed::Done };
@@ -481,9 +502,15 @@ fn press_rule(app: &mut PhotocraftApp, at: KPoint, clicks: u32, reach: f64, styl
         } else {
             Target::Both
         };
-        (f, t)
+        (f, t, l.children().and_then(|c| c.first()).map(|c| c.id))
     };
     select(app, id, t);
+    // Inside a frame with an image: a drag moves the image alone and a click keeps both selected (#13878).
+    if t == Target::Both
+        && let Some(image) = image
+    {
+        return Pressed::Image(ImageMove { frame: id, image, gesture: MoveGesture::press(style, at, mods, Directions::Eight), dragged: false });
+    }
     if t != Target::Frame {
         let ctx = app.ctx().clone();
         return match crate::transform_tool::begin_from_frame(app, &ctx) {
@@ -588,6 +615,30 @@ fn release_content(app: &mut PhotocraftApp, c: &ContentPress, to: KPoint, mods: 
     let after = box_drag(&c.origin, &c.last, c.part, c.start, to, mods, &BoxRules::default());
     let edits = [TransformEdit::Box(EditEvent::commit(c.id, Mixed::Same(c.origin), after))];
     crate::transform_tool::auto_commit(app, &edits);
+}
+
+/// The live view of the image moved by `delta`, as the Move tool's drag shows it (#13878).
+fn preview_image(app: &mut PhotocraftApp, image: LayerId, delta: craft::behavior::kurbo::Vec2) {
+    let (dx, dy) = ImageMove::offset(delta);
+    let shown = app.session.active().and_then(|st| photocraft_engine::layer_multi_cmds::moved(&st.doc, &[image], dx, dy).ok().map(|doc| (doc, st.revision)));
+    app.frame_preview = shown.map(|(doc, revision)| {
+        let key = app.frame_preview.as_ref().map_or(1, |p| p.key.wrapping_add(1));
+        Preview { doc: Arc::new(doc), revision, key }
+    });
+}
+
+/// The release of an image press: a drag past the click distance moves the image with `layer.translate`, the "Move"
+/// step, and leaves it the active layer; a click moves nothing.
+fn release_image(app: &mut PhotocraftApp, m: ImageMove, at: KPoint, mods: Mods, zoom: f64) {
+    app.frame_preview = None;
+    let ImageMove { frame, image, gesture, dragged } = m;
+    let (dx, dy) = ImageMove::offset(gesture.release(at, mods, zoom).delta);
+    if !dragged || (dx, dy) == (0, 0) {
+        return;
+    }
+    select(app, frame, Target::Content);
+    let r = app.run("layer.translate", json!({"layer":image.0,"dx":dx,"dy":dy}));
+    report(app, r);
 }
 
 fn cancel_content(app: &mut PhotocraftApp, c: &ContentPress, reason: CancelReason, time: f64) {
@@ -703,6 +754,10 @@ impl CanvasTool for FramePass<'_> {
                 self.state.moving = Some(m);
                 ToolAction::Claimed
             }
+            Pressed::Image(m) => {
+                self.state.image = Some(m);
+                ToolAction::Claimed
+            }
             Pressed::Content(mut c) => {
                 c.id = self.state.next_id();
                 self.state.content = Some(c);
@@ -717,6 +772,12 @@ impl CanvasTool for FramePass<'_> {
         let at = view.to_doc(pointer.pos);
         if let Some(c) = self.state.content.as_mut() {
             scope.with_app(|app| drag_content(app, c, at, pointer.mods, time));
+        } else if let Some(m) = self.state.image.as_mut() {
+            m.dragged = true;
+            if let Some(value) = m.gesture.follow(at, pointer.mods, view.zoom) {
+                let image = m.image;
+                scope.with_app(|app| preview_image(app, image, value.delta));
+            }
         } else if let Some(m) = self.state.moving.as_mut() {
             if let Some(value) = m.gesture.follow(at, pointer.mods, view.zoom) {
                 let delta = snapped(m.snaps, value.delta, cx);
@@ -734,6 +795,8 @@ impl CanvasTool for FramePass<'_> {
         let at = view.to_doc(pointer.pos);
         if let Some(c) = self.state.content.take() {
             scope.with_app(|app| release_content(app, &c, at, pointer.mods));
+        } else if let Some(m) = self.state.image.take() {
+            scope.with_app(|app| release_image(app, m, at, pointer.mods, view.zoom));
         } else if let Some(m) = self.state.moving.take() {
             let FrameMove { layer, original, gesture, snaps } = m;
             let value = gesture.release(at, pointer.mods, view.zoom);
@@ -764,6 +827,7 @@ impl CanvasTool for FramePass<'_> {
         let (scope, time) = (self.scope, cx.time);
         let content = self.state.content.take();
         self.state.moving = None;
+        self.state.image = None;
         // Escape while a frame is drawn makes it as drawn, as the reference application does (#13866); a drag still
         // inside the click distance has no shape and makes nothing.
         let drawn = (reason == CancelReason::Escape).then(|| self.state.draw.shape().map(|shape| shape.bounds())).flatten();
