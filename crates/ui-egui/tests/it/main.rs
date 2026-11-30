@@ -1,5 +1,8 @@
 //! The crate's integration tests, linked into one test binary.
 
+#[path = "../../src/paint_test_support.rs"]
+mod paint_test_support;
+
 mod actions_duplicate;
 mod actions_panel_menu;
 mod apply_data_set_dialog;

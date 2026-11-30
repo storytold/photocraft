@@ -33,6 +33,7 @@ pub mod dialogs;
 pub mod dock;
 pub(crate) mod edit_session;
 pub mod file_dialog;
+mod file_info_ui;
 pub mod file_open;
 pub mod frame_stages;
 pub mod gpu_memo;
@@ -81,6 +82,9 @@ pub use craft::window::{
 pub use file_dialog::{FileDialogAnswer, FileDialogFn, FileDialogReply, FileDialogRequest};
 pub use file_open::OsEvent;
 pub use state::{Tool, UiState};
+
+#[cfg(test)]
+mod paint_test_support;
 
 mod app;
 mod input;
@@ -751,6 +755,8 @@ mod dodge_bar_angle_pressure_tests;
 #[cfg(test)]
 mod eyedropper_context_menu_tests;
 #[cfg(test)]
+mod global_light_refusal_translation_tests;
+#[cfg(test)]
 mod menu_automate_groups_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
@@ -870,6 +876,8 @@ mod color_replacement_digit_keys_tests;
 #[cfg(test)]
 mod color_replacement_tests;
 #[cfg(test)]
+mod eyedropper_shift_sampler_tests;
+#[cfg(test)]
 mod home_recent_gate_tests;
 #[cfg(test)]
 mod layers_panel_nodes;
@@ -877,6 +885,8 @@ mod layers_panel_nodes;
 mod live_retouch_tests;
 #[cfg(test)]
 mod lock_layers_shortcut_tests;
+#[cfg(test)]
+mod pencil_field_range_alerts_tests;
 #[cfg(test)]
 mod pencil_tests;
 #[cfg(test)]
@@ -1020,6 +1030,9 @@ mod hidden_layer_tests;
 mod warp_text_dialog_tests;
 
 #[cfg(test)]
+mod options_bar_lead_centred_tests;
+
+#[cfg(test)]
 mod options_bar_mode_wheel_tests;
 
 #[cfg(test)]
@@ -1109,6 +1122,8 @@ mod preferences_submenu_tests;
 #[cfg(test)]
 mod selection_move_step_tests;
 #[cfg(test)]
+mod vertical_type_icon_tests;
+#[cfg(test)]
 mod view_guides_submenu_tests;
 
 #[cfg(test)]
@@ -1127,4 +1142,10 @@ mod red_eye_context_menu_tests;
 mod clone_stamp_indexed_bar_tests;
 
 #[cfg(test)]
+mod edit_presets_submenu_tests;
+
+#[cfg(test)]
 mod place_visible_centre_tests;
+
+#[cfg(test)]
+mod file_info_categories_tests;
