@@ -4,13 +4,17 @@ use std::sync::Arc;
 
 use craft::keymap::CommandRef;
 use craft::menu::{Gate, ModalRules, PendingRule};
-use craft::ui::runtime::commands::CommandGate; // PLAN: assumed re-export path of `CommandGate`
+use craft::ui::contract::MemoProps;
+use craft::ui::runtime::commands::CommandGate;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
 mod bar;
 pub mod enable_rules;
+pub(crate) mod facts;
+#[cfg(test)]
+mod fade_label_tests;
 mod invoke;
 mod items;
 pub mod native_menu;
@@ -25,10 +29,12 @@ pub use bar::menu_bar;
 pub use invoke::invoke;
 pub(crate) use invoke::{invoke_unguarded, panel_alias};
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
-pub use state::is_enabled;
+#[cfg(test)]
+pub(crate) use items::{fresh_bar, model_id};
 pub(crate) use state::reveal_label;
 #[cfg(test)]
 use state::translated_menu_label;
+pub use state::{fade_label, is_enabled};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
 /// rules (a full-window workspace, a pending crop). Both bars, the runtime's command gate and
@@ -50,8 +56,17 @@ pub(crate) fn menu_gate(app: &PhotocraftApp) -> (Gate, ModalRules) {
 /// ([`refused`]) apply to them: their keys and menu items are one command.
 pub(crate) fn command_gate(app: &PhotocraftApp) -> CommandGate {
     let (gate, rules) = menu_gate(app);
-    let refused = refused(app);
-    CommandGate::new(move |c| gated(&gate, &rules, &refused, c))
+    // The refusals follow the rows' rules, so they are derived from the facts the menu model is built from.
+    let refused = craft::ui::runtime::derived::derived(app.ctx(), egui::Id::unique("photocraft-refused-commands"), &facts::MenuFacts::of(app), || refused(app));
+    CommandGate::new(GateProps { gate, rules, refused }, |props, command| gated(&props.gate, &props.rules, &props.refused, command))
+}
+
+/// What the runtime's gate reads: the runtime asks it again only when these change.
+#[derive(MemoProps)]
+struct GateProps {
+    gate: Gate,
+    rules: ModalRules,
+    refused: Arc<Vec<CommandRef>>,
 }
 
 /// [`command_gate`]'s test for one command, for callers that hold no gate.
@@ -69,16 +84,21 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], command: &Comm
     !is_live(&command.id) || gate.allows_under(rules, command)
 }
 
+pub(crate) use state::zoom_out_at_minimum;
+
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
 /// grey (no full screen without a document, #9349; none while type is edited), and the canvas colour keys of the
-/// held Hand while type is edited.
+/// held Hand while type is edited, and the document canvas's Zoom Out at its minimum.
 fn refused(app: &PhotocraftApp) -> Vec<CommandRef> {
     let screen_modes = crate::shortcut_dispatch::RUNTIME_COMMANDS
         .iter()
         .filter(|(id, _)| crate::shortcut_dispatch::is_screen_mode(id) && crate::view_cmds::is_enabled(app, id) == Some(false))
         .map(|(_, bridged)| bridged.command());
     let colors = crate::canvas_tool_menu::CanvasColorCommands::ALL.into_iter().filter(|_| app.ui.text_edit.is_some()).map(CommandRef::from);
-    screen_modes.chain(colors).collect()
+    // Full-window workspaces have their own canvas and zoom range.
+    let zoom_out =
+        (zoom_out_at_minimum(app) && crate::distort_ui::modal_workspace(app).is_none()).then(|| CommandRef::from(craft::ui::canvas::ViewCommands::ZoomOut));
+    screen_modes.chain(colors).chain(zoom_out).collect()
 }
 
 /// Top-level menus in Photoshop order.
@@ -97,7 +117,25 @@ pub(crate) const DOCUMENT_ITEM: &str = "window.document.";
 mod tests;
 
 #[cfg(test)]
+mod appearance_menu_trials;
+
+#[cfg(test)]
 mod open_recent_position_tests;
+
+#[cfg(test)]
+mod export_submenu_separator_tests;
+
+#[cfg(test)]
+mod arrange_menu_order_tests;
+
+#[cfg(test)]
+mod arrange_menu_icons_tests;
+
+#[cfg(test)]
+mod bar_cursor_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod zoom_out_at_minimum_tests;
 
 #[cfg(test)]
 mod open_recent_tests {
@@ -110,7 +148,7 @@ mod open_recent_tests {
         app.push_recent("/tmp/a.png");
         app.push_recent("/tmp/b.psd");
         app.push_recent("/tmp/a.png"); // de-dupe → moves to front
-        assert_eq!(app.ui.recent_files, vec!["/tmp/a.png".to_string(), "/tmp/b.psd".to_string()]);
+        assert_eq!(*app.ui.recent_files, vec!["/tmp/a.png".to_string(), "/tmp/b.psd".to_string()]);
         for i in 0..15 {
             app.push_recent(&format!("/tmp/f{i}.png"));
         }
@@ -119,10 +157,10 @@ mod open_recent_tests {
             app.push_recent(&format!("/tmp/f{i}.png"));
         }
         assert_eq!(app.ui.recent_files.len(), 20, "capped at Recent File List Contains (20)");
-        assert_eq!(app.session.prefs().file_handling.recent_files, app.ui.recent_files, "stored in the preferences");
+        assert_eq!(app.session.prefs().file_handling.recent_files, *app.ui.recent_files, "stored in the preferences");
 
         // Menu lists them under File › Open Recent, with basenames, plus Clear Recent Files.
-        app.ui.recent_files = vec!["/tmp/a.png".into(), "/dir/b.psd".into()];
+        *app.ui.recent_files = vec!["/tmp/a.png".into(), "/dir/b.psd".into()];
         let rows = menu_rows(&app);
         let labels: Vec<&str> = rows.iter().filter(|r| r.command.id.starts_with("file.openRecent.")).map(|r| r.label.as_str()).collect();
         assert_eq!(labels, vec!["a.png", "b.psd"]);
@@ -142,8 +180,8 @@ mod open_recent_tests {
             app.push_recent(p);
         }
         invoke(&mut app, &ctx, "file.removeRecent", json!({"path": "/tmp/b.psd"})).unwrap();
-        assert_eq!(app.ui.recent_files, vec!["/tmp/a.png".to_string(), "/tmp/c.tif".to_string()]);
-        assert_eq!(app.session.prefs().file_handling.recent_files, app.ui.recent_files, "removed in the preferences too");
+        assert_eq!(*app.ui.recent_files, vec!["/tmp/a.png".to_string(), "/tmp/c.tif".to_string()]);
+        assert_eq!(app.session.prefs().file_handling.recent_files, *app.ui.recent_files, "removed in the preferences too");
         invoke(&mut app, &ctx, "file.removeRecent", json!({"path": "/tmp/not-listed.png"})).unwrap();
         assert_eq!(app.ui.recent_files.len(), 2, "a path that isn't listed changes nothing");
         assert!(invoke(&mut app, &ctx, "file.removeRecent", json!({})).is_err(), "needs a path");
@@ -227,7 +265,7 @@ mod window_documents_tests {
     use super::*;
     use serde_json::json;
 
-    fn app(docs: usize) -> PhotocraftApp {
+    fn app(docs: usize) -> Box<PhotocraftApp> {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         for _ in 0..docs {
             app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
@@ -288,13 +326,11 @@ mod window_documents_tests {
         if crate::i18n::needs_catalogs() {
             let mut app = app(1);
             let ctx = app.ctx().clone();
-            if let Some(d) = app.session.active_mut() {
-                d.saved_to("/tmp/Layers".into());
-            }
+            app.session.saved_to("/tmp/Layers".into());
             let de = crate::i18n::Lang::from_code("de").unwrap();
             let _lang = crate::i18n::language_scope(de);
             let shown = model(&mut app, &ctx);
-            assert_eq!(row(&shown.rows, "window.document.0").map(|r| r.label.as_str()), Some("Layers"));
+            assert_eq!(row(shown.rows(), "window.document.0").map(|r| r.label.as_str()), Some("Layers"));
         }
     }
 }

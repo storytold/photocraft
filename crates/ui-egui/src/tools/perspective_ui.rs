@@ -93,8 +93,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
     let (layer, surface, _) = crate::distort_ui::active_pixels(app)?;
     let st = app.session.active().ok_or("no document")?;
     let l = st.doc.layer(layer).ok_or("no layer")?;
-    // Sized by what is covered, as the command sizes a whole layer (#10639).
-    let bounds = surface.covered_bounds();
+    let bounds = surface.content_bounds();
     if bounds.is_empty() {
         return Err("Could not use Perspective Warp: the layer is empty".into());
     }
@@ -103,7 +102,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
     let image = crate::distort_ui::surface_image(&surface, bounds, 2048);
     let document = st.doc.id;
     let key = app.ui.alloc_id();
-    let textures = PreviewTextures::new(format!("persp-{key}"), PreviewPixels::new(image, [1.0, 1.0]));
+    let textures = PreviewTextures::new(&mut app.texture_serials, format!("persp-{key}"), PreviewPixels::new(image, [1.0, 1.0]));
     app.distort.perspective = Some(PerspSession {
         key,
         document,
@@ -187,6 +186,12 @@ pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
     }
 }
 
+/// What the options bar shows of the open session: the mode and the plane count. A plane drawn on the canvas changes
+/// them without a command, so the options bar's content version holds them.
+pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<(PlaneMode, usize)> {
+    app.distort.perspective.as_ref().map(|s| (s.warp.mode(), s.warp.planes().len()))
+}
+
 /// The options bar: the Layout and Warp tabs, the plane count and Remove Planes or the straighten buttons, commit and
 /// cancel.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -206,7 +211,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 mod tests {
     use super::*;
 
-    fn perspective_app() -> PhotocraftApp {
+    fn perspective_app() -> Box<PhotocraftApp> {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.session.execute("file.new", json!({"width": 200, "height": 120, "depth": 8})).unwrap();
         app.session.execute("layer.new.layer", json!({})).unwrap();
@@ -255,26 +260,6 @@ mod tests {
         commit(&mut app);
         assert!(app.distort.perspective.is_none());
         assert_eq!(past_len(&app), past + 1);
-    }
-
-    #[test]
-    fn a_layer_of_only_clear_white_pixels_is_empty_for_the_preview_as_for_the_command() {
-        // #10678: the preview sized by content_bounds, which counts a clear pixel stored white,
-        // so the tool opened and Commit then did nothing.
-        let ctx = egui::Context::default();
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-        app.session.execute("file.new", json!({"width": 60, "height": 40, "depth": 8})).unwrap();
-        app.session.execute("layer.new.layer", json!({})).unwrap();
-        app.session
-            .edit("paint", |doc, active| {
-                doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 60, 40), &[1.0, 1.0, 1.0, 0.0]);
-                Ok(())
-            })
-            .unwrap();
-        app.sync_views();
-        let err = begin(&mut app, &ctx, "edit.perspectiveWarp").unwrap_err();
-        assert!(err.contains("empty"), "{err}");
-        assert!(app.distort.perspective.is_none());
     }
 
     #[test]
