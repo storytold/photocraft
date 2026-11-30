@@ -38,6 +38,8 @@ pub use install::{command_tables, install, register, session};
 #[cfg(test)]
 mod brush_clear_background_tests;
 #[cfg(test)]
+mod brush_grayscale_mask_level_tests;
+#[cfg(test)]
 mod brush_pressure_size_default_tests;
 #[cfg(test)]
 mod eraser_gray_background_tests;
