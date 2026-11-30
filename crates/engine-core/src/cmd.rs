@@ -27,6 +27,8 @@ pub mod actions_edit_cmds;
 pub mod adjust_cmds;
 mod adjust_params;
 pub mod analysis_cmds;
+#[cfg(test)]
+mod arrange_history_names_tests;
 pub mod artboard_cmds;
 pub mod atn_cmds;
 pub mod automate_cmds;
@@ -100,6 +102,8 @@ pub mod pattern_fill_cmds;
 pub mod perspective_crop_cmds;
 #[cfg(test)]
 mod perspective_crop_refuse_tests;
+#[cfg(test)]
+mod perspective_crop_vector_layers_tests;
 pub mod photo_cmds;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;

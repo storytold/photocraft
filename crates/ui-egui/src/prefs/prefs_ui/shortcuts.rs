@@ -14,7 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use craft::keymap::import::kys;
 use craft::keymap::{Builtins, CommandRef, ImportOptions, Keymap, NoneDefined, Overrides, Profiles, Scopes, reserved};
 use craft::menu::Row;
-use craft::menu::shortcuts::{Area, ConflictMode, DialogState, DialogTab, Format, Options, Outcome, ShortcutWords, ShortcutsDialog, kys_error_text};
+use craft::menu::shortcuts::{
+    Area, ConflictMode, DialogState, DialogTab, Format, Options, Outcome, ShortcutWords, ShortcutsDialog, UndoButtons, kys_error_text,
+};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
@@ -175,7 +177,7 @@ pub(crate) fn queue_import(app: &mut PhotocraftApp, text: String) {
 }
 
 /// The dialog's options: Photoshop's Shortcuts For areas, the conflict bar, `.kys` files in and
-/// out, and the summary.
+/// out, the summary, and one Undo button that steps the last change and turns into Redo (#14314).
 fn options() -> Options {
     let kys = Format::new(KYS_FORMAT, "Photoshop Keyboard Shortcuts (.kys)", &["kys", "psp"]);
     Options::default().with(|o| {
@@ -185,6 +187,7 @@ fn options() -> Options {
         o.import_formats = vec![kys];
         o.export_formats = vec![kys];
         o.summary = true;
+        o.undo = UndoButtons::Toggle;
     })
 }
 
