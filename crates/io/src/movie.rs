@@ -1,5 +1,6 @@
-//! Movie files (MP4, MOV, MKV, WebM) as footage: the first video track's frames, in presentation
-//! order, read from the file in place and decoded one at a time.
+//! Movie files (MP4, MOV, MKV, WebM) as footage: the first video track's frames (in Matroska, the
+//! first one not flagged as a non-default track), in presentation order, read from the file in
+//! place and decoded one at a time.
 //!
 //! Containers come from `craft-media` (ISO BMFF and Matroska demuxers) and pictures from
 //! `craft-video`'s `TrackDecoder` (H.264, HEVC, AV1, VP9, VP8, ProRes, DNxHD/HR, MPEG-2). Only the
@@ -116,8 +117,10 @@ pub struct Movie {
     /// For each frame in presentation order, its sample index (decode order). Samples that show
     /// no picture (VP8's hidden frames) are decoded but have no frame number.
     order: Vec<usize>,
-    /// For each sample (decode order), its presentation time in the track's units.
-    pts: Vec<i64>,
+    /// For each sample (decode order), its place in presentation order: the time the decoder is
+    /// given for it and hands back with its picture. Unlike the stored time it is unique, so two
+    /// samples a file gives the same time are still told apart.
+    ticket: Vec<i64>,
     /// Samples that are keyframes (decode order), ascending.
     keys: Vec<usize>,
     info: MovieInfo,
@@ -127,9 +130,9 @@ pub struct Movie {
     decoder: Option<TrackDecoder>,
     /// The next sample to send to `decoder`.
     next: usize,
-    /// Decoded pictures not handed out yet, by presentation time.
+    /// Decoded pictures not handed out yet, by ticket.
     ready: BTreeMap<i64, VideoFrame>,
-    /// The presentation time last handed out: a decode in progress has passed everything before it.
+    /// The ticket last handed out: a decode in progress has passed everything before it.
     last: Option<i64>,
     params: craft_media::CodecParams,
 }
@@ -234,13 +237,20 @@ impl Movie {
         let turns = track.turns.unwrap_or(0);
 
         let pts: Vec<i64> = track.samples.iter().map(|s| s.pts).collect();
+        // Presentation order, ties in decode order; each sample's place in it is its ticket.
+        let mut by_time: Vec<usize> = (0..pts.len()).collect();
+        by_time.sort_by_key(|&i| (pts[i], i));
+        let mut ticket = vec![0i64; pts.len()];
+        for (place, &i) in by_time.iter().enumerate() {
+            ticket[i] = i64::try_from(place).unwrap_or(i64::MAX);
+        }
         let keys: Vec<usize> = track.samples.iter().enumerate().filter(|(_, s)| s.key).map(|(i, _)| i).collect();
         let mut movie = Movie {
             src,
             container: track.container,
             track: track.index,
             order: Vec::new(),
-            pts,
+            ticket,
             keys,
             info: MovieInfo { width: w, height: h, frames: 0, fps: 30.0 },
             turns,
@@ -253,23 +263,23 @@ impl Movie {
         };
         let shown: Vec<usize> = if movie.params.codec == CodecId::Vp8 {
             let mut first = [0u8; 1];
-            (0..movie.pts.len())
+            (0..pts.len())
                 .filter(|&i| {
                     // A frame whose first byte can't be read shows (and fails when decoded).
                     movie.read_prefix(i, &mut first).is_err() || vp8_shown(first[0])
                 })
                 .collect()
         } else {
-            (0..movie.pts.len()).collect()
+            (0..pts.len()).collect()
         };
         let mut order = shown;
-        order.sort_by_key(|&i| (movie.pts[i], i));
+        order.sort_by_key(|&i| movie.ticket[i]);
         if order.is_empty() {
             return Err(bad(&name, "the video track shows no frames"));
         }
         // The rate from the container's frame duration, else the most common step between frames.
         let step = track.frame_ticks.unwrap_or_else(|| {
-            let mut steps: Vec<i64> = order.windows(2).map(|p| movie.pts[p[1]] - movie.pts[p[0]]).filter(|d| *d > 0).collect();
+            let mut steps: Vec<i64> = order.windows(2).map(|p| pts[p[1]].saturating_sub(pts[p[0]])).filter(|d| *d > 0).collect();
             steps.sort_unstable();
             steps.get(steps.len() / 2).copied().unwrap_or(1) as f64
         });
@@ -329,7 +339,7 @@ impl Movie {
     /// Frame `n` (presentation order) as decoded.
     pub fn picture(&mut self, n: usize) -> Result<VideoFrame, String> {
         let &sample = self.order.get(n).ok_or_else(|| format!("the movie has no frame {n}"))?;
-        let want = self.pts[sample];
+        let want = self.ticket[sample];
         if let Some(f) = self.take(want) {
             return Ok(f);
         }
@@ -346,11 +356,11 @@ impl Movie {
             self.next = key;
             self.ready.clear();
         }
-        while self.next < self.pts.len() {
+        while self.next < self.ticket.len() {
             let data = self.read(self.next)?;
-            let pts = self.pts[self.next];
+            let ticket = self.ticket[self.next];
             self.next += 1;
-            let decoded = self.decoder.as_mut().map(|d| d.decode(&data, pts)).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+            let decoded = self.decoder.as_mut().map(|d| d.decode(&data, ticket)).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
             self.keep(decoded, want);
             if let Some(f) = self.take(want) {
                 return Ok(f);
@@ -437,16 +447,23 @@ pub fn picture_image(f: &VideoFrame, container: ContainerColor, turns: u8) -> Re
     let tags = container.fill(f.color);
     let rgb_family = matches!(f.family(), ColorFamily::Rgb);
     let full = tags.full_range || rgb_family;
+    // BT.2020 constant luminance (matrix 10) needs its own non-linear conversion; the NCL matrix
+    // would give wrong colours, so it is refused rather than shown wrong.
+    if !rgb_family && f.family() != ColorFamily::Gray && tags.matrix == 10 {
+        return Err("BT.2020 constant-luminance colour (matrix coefficients 10) isn't supported".to_string());
+    }
     let matrix = match tags.matrix {
         1 => craft_color::Matrix::Bt709,
-        9 | 10 => craft_color::Matrix::Bt2020Ncl,
+        9 => craft_color::Matrix::Bt2020Ncl,
         5 | 6 => craft_color::Matrix::Bt601,
         // Unspecified: HD and larger pictures are BT.709, smaller ones BT.601.
         _ if w >= 1280 || h >= 720 => craft_color::Matrix::Bt709,
         _ => craft_color::Matrix::Bt601,
     };
-    let depth_of = |i: usize| planes.get(i).map_or(8, Plane::bit_depth);
-    let (y_levels, c_levels) = (Levels::luma(depth_of(0), full), Levels::chroma(depth_of(1).max(1), full));
+    // Each plane at its own depth: chroma and RGB planes may differ from plane 0.
+    let depth_of = |i: usize| planes.get(i).map_or(8, Plane::bit_depth).max(1);
+    let levels = [0, 1, 2].map(|i| Levels::luma(depth_of(i), full));
+    let (cb_levels, cr_levels) = (Levels::chroma(depth_of(1), full), Levels::chroma(depth_of(2), full));
     let alpha = f.alpha();
     let a_levels = alpha.map(|a| Levels::luma(a.bit_depth(), true));
     let (cw, ch) = f.subsampling().chroma_size(f.width(), f.height());
@@ -465,11 +482,11 @@ pub fn picture_image(f: &VideoFrame, container: ContainerColor, turns: u8) -> Re
     for y in 0..h {
         for x in 0..w {
             let rgb = match f.family() {
-                ColorFamily::Rgb => [0, 1, 2].map(|i| y_levels.of(code(&planes[i], x, y))),
-                ColorFamily::Gray => [y_levels.of(code(&planes[0], x, y)); 3],
+                ColorFamily::Rgb => [0, 1, 2].map(|i| levels[i].of(code(&planes[i], x, y))),
+                ColorFamily::Gray => [levels[0].of(code(&planes[0], x, y)); 3],
                 ColorFamily::YCbCr => {
-                    let luma = y_levels.of(code(&planes[0], x, y));
-                    let (cb, cr) = (c_levels.of(code(&planes[1], x / sx, y / sy)), c_levels.of(code(&planes[2], x / sx, y / sy)));
+                    let luma = levels[0].of(code(&planes[0], x, y));
+                    let (cb, cr) = (cb_levels.of(code(&planes[1], x / sx, y / sy)), cr_levels.of(code(&planes[2], x / sx, y / sy)));
                     craft_color::ycbcr_to_rgb(luma, cb, cr, matrix)
                 }
             };
@@ -484,7 +501,8 @@ pub fn picture_image(f: &VideoFrame, container: ContainerColor, turns: u8) -> Re
         }
     }
     let layout = if alpha.is_some() { codecs::ChannelLayout::Rgba } else { codecs::ChannelLayout::Rgb };
-    let st = if f.bit_depth() > 8 { codecs::SampleType::U16 } else { codecs::SampleType::U8 };
+    // As deep as the deepest plane, alpha included.
+    let st = if planes.iter().chain(alpha).any(|p| p.bit_depth() > 8) { codecs::SampleType::U16 } else { codecs::SampleType::U8 };
     let mut img = codecs::Image::from_normalized(ow as u32, oh as u32, layout, st, &out).map_err(|e| e.to_string())?;
     img.cicp = Some(codecs::Cicp { primaries: u16::from(tags.primaries), transfer: u16::from(tags.transfer), matrix: 0, full_range: true });
     Ok(img)
@@ -625,33 +643,55 @@ pub mod testgen {
         Ok(mp4)
     }
 
-    /// A WebM of three VP8 keyframes in which the middle one is hidden (`show_frame` 0, as an
-    /// alternate reference is): two frames are shown, `w` × `h`, the first black, the last white.
-    pub fn vp8_with_hidden(w: u32, h: u32) -> Result<Vec<u8>, String> {
+    /// One frame of a synthetic VP8 WebM: a flat grey keyframe picture.
+    struct Vp8Frame {
+        grey: u8,
+        /// The frame tag's `show_frame` bit.
+        shown: bool,
+        /// Whether the container lists it as a keyframe.
+        key: bool,
+        /// Its time, in 40 ms steps.
+        at: i64,
+    }
+
+    fn vp8_webm(w: u32, h: u32, frames: &[Vp8Frame]) -> Result<Vec<u8>, String> {
         let err = |x: &dyn std::fmt::Display| x.to_string();
-        let frame = |v: u8| -> Result<Vec<u8>, String> {
-            let rgba = [v, v, v, 255].repeat((w * h) as usize);
-            craft_video::vp8::encode_rgba(&rgba, w, h, &craft_video::vp8::Vp8Params::default()).map(|f| f.data).map_err(|x| err(&x))
-        };
-        let mut hidden = frame(128)?;
-        if let Some(b) = hidden.first_mut() {
-            *b &= !0x10;
-        }
         let mut spec = TrackSpec::new(TrackKind::Video, "V_VP8");
         spec.video_size = Some((w, h));
         let ms = 40_000_000i64;
         let mut mux =
             MkvWriter::new(Cursor::new(Vec::new()), vec![spec], MuxOptions { doc_type: "webm".into(), ..MuxOptions::default() }).map_err(|x| err(&x))?;
-        for (i, data) in [frame(0)?, hidden, frame(255)?].iter().enumerate() {
-            mux.write_frame(0, i as i64 * ms, true, data, Some(ms as u64)).map_err(|x| err(&x))?;
+        for f in frames {
+            let rgba = [f.grey, f.grey, f.grey, 255].repeat((w * h) as usize);
+            let mut data = craft_video::vp8::encode_rgba(&rgba, w, h, &craft_video::vp8::Vp8Params::default()).map(|f| f.data).map_err(|x| err(&x))?;
+            if !f.shown
+                && let Some(b) = data.first_mut()
+            {
+                *b &= !0x10;
+            }
+            mux.write_frame(0, f.at * ms, f.key, &data, Some(ms as u64)).map_err(|x| err(&x))?;
         }
         Ok(mux.finish().map_err(|x| err(&x))?.into_inner())
+    }
+
+    /// A WebM of three VP8 keyframes in which the middle one is hidden (`show_frame` 0, as an
+    /// alternate reference is): two frames are shown, `w` × `h`, the first black, the last white.
+    pub fn vp8_with_hidden(w: u32, h: u32) -> Result<Vec<u8>, String> {
+        let f = |grey, shown, at| Vp8Frame { grey, shown, key: true, at };
+        vp8_webm(w, h, &[f(0, true, 0), f(128, false, 1), f(255, true, 2)])
+    }
+
+    /// A WebM whose first two frames share a time: black, then white (listed as a frame that
+    /// depends on the one before), then grey a step later.
+    pub fn vp8_tied(w: u32, h: u32) -> Result<Vec<u8>, String> {
+        let f = |grey, key, at| Vp8Frame { grey, shown: true, key, at };
+        vp8_webm(w, h, &[f(0, true, 0), f(255, false, 0), f(128, true, 1)])
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::testgen::{Container, Synth, h264, h264_with, level, turned_mp4, vp8_with_hidden};
+    use super::testgen::{Container, Synth, h264, h264_with, level, turned_mp4, vp8_tied, vp8_with_hidden};
     use super::*;
 
     fn temp(name: &str, ext: &str, bytes: &[u8]) -> std::path::PathBuf {
@@ -749,6 +789,25 @@ mod tests {
         let _ = std::fs::remove_file(&p);
     }
 
+    /// Two frames a file gives the same time are two frames: each decodes as itself, whichever is
+    /// asked for first.
+    #[test]
+    fn frames_that_share_a_time_keep_their_own_pictures() {
+        let p = temp("vp8-tied", "webm", &vp8_tied(32, 16).expect("webm"));
+        let mut m = Movie::open(&p).expect("open");
+        assert_eq!(m.info().frames, 3);
+        for n in [1, 0, 2, 1] {
+            let v = pixel(&mut m, n, 8, 8)[0];
+            let ok = match n {
+                0 => v < 0.1,
+                1 => v > 0.9,
+                _ => (0.3..0.7).contains(&v),
+            };
+            assert!(ok, "frame {n} decoded as another frame: {v}");
+        }
+        let _ = std::fs::remove_file(&p);
+    }
+
     /// Colour the bitstream leaves unspecified comes from the container's `Colour` element; colour
     /// the bitstream gives is kept.
     #[test]
@@ -804,5 +863,41 @@ mod tests {
             picture_image(&deep, ContainerColor::default(), 0).expect("10-bit").to_rgba16(),
         );
         assert!(a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 300), "the same grey at 8 and 10 bits: {:?} vs {:?}", &a[..4], &b[..4]);
+    }
+
+    /// Planes of one picture at different depths are each read at their own: neutral chroma in a
+    /// 10-bit Cb and an 8-bit Cr plane is grey, and a mid value in a 10-bit G plane beside 8-bit R
+    /// and B is mid, not clipped to white.
+    #[test]
+    fn planes_of_different_depths_are_each_read_at_their_own() {
+        let p10 = |v: u16, w: u32, h: u32| Plane::packed(w, h, 10, Samples::U16(vec![v; (w * h) as usize])).expect("plane");
+        let p8 = |v: u8, w: u32, h: u32| Plane::packed(w, h, 8, Samples::U8(vec![v; (w * h) as usize])).expect("plane");
+        let tags = ColorTags { primaries: 1, transfer: 1, matrix: 1, full_range: false };
+        let mut ycc =
+            VideoFrame::new(4, 4, ColorFamily::YCbCr, craft_video::frame::Subsampling::S420, vec![p8(126, 4, 4), p10(512, 2, 2), p8(128, 2, 2)], None)
+                .expect("frame");
+        ycc.color = tags;
+        let px = picture_image(&ycc, ContainerColor::default(), 0).expect("image").to_rgba16();
+        let (r, g, b) = (i32::from(px[0]), i32::from(px[1]), i32::from(px[2]));
+        assert!((r - g).abs() < 300 && (g - b).abs() < 300, "neutral chroma stays grey: {r} {g} {b}");
+
+        let mut rgb = VideoFrame::new(2, 2, ColorFamily::Rgb, craft_video::frame::Subsampling::S444, vec![p8(128, 2, 2), p10(512, 2, 2), p8(128, 2, 2)], None)
+            .expect("frame");
+        rgb.color = tags;
+        let px = picture_image(&rgb, ContainerColor::default(), 0).expect("image").to_rgba16();
+        assert!(px[..3].iter().all(|&c| (30_000..36_000).contains(&c)), "every channel is mid grey: {:?}", &px[..3]);
+    }
+
+    /// BT.2020 constant-luminance pictures are refused, not converted with the non-constant matrix.
+    #[test]
+    fn constant_luminance_pictures_are_refused() {
+        let p10 = |v: u16, w: u32, h: u32| Plane::packed(w, h, 10, Samples::U16(vec![v; (w * h) as usize])).expect("plane");
+        let mut f =
+            VideoFrame::new(4, 4, ColorFamily::YCbCr, craft_video::frame::Subsampling::S420, vec![p10(500, 4, 4), p10(600, 2, 2), p10(400, 2, 2)], None)
+                .expect("frame");
+        f.color = ColorTags { primaries: 9, transfer: 14, matrix: 10, full_range: false };
+        assert!(picture_image(&f, ContainerColor::default(), 0).is_err());
+        f.color.matrix = 9;
+        assert!(picture_image(&f, ContainerColor::default(), 0).is_ok(), "the non-constant matrix is read");
     }
 }
