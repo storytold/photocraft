@@ -590,7 +590,7 @@ fn builder(
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
             .reset_to(reset.clone())
-            .layout(ParamLayout::Stacked)
+            .layout(layout_of(&key))
             .previews(preview)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
@@ -606,6 +606,12 @@ fn builder(
         }
         dialog
     }
+}
+
+/// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
+/// Preview box under them, as in the reference application (#13815); every other dialog stacks its rows over the buttons.
+fn layout_of(command: &str) -> ParamLayout {
+    if command == super::fade_modes::COMMAND { ParamLayout::Below } else { ParamLayout::Stacked }
 }
 
 /// Color Settings with the RGB, CMYK and Gray policies all Off: "Ask When Pasting" and "Missing Profiles" are greyed,
@@ -1460,6 +1466,9 @@ pub struct FilterPreviewKey {
 
 #[cfg(test)]
 mod artboard_from_layers_size_range_tests;
+#[cfg(test)]
+#[path = "fade_layout_tests.rs"]
+mod fade_layout_tests;
 #[cfg(test)]
 mod global_light_angle_range_tests;
 #[cfg(test)]
