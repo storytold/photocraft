@@ -41,17 +41,18 @@ fn opacity(p: &Value, cmd: &str) -> Result<f32> {
     Ok(crate::eraser_cmds::number(p, cmd, "opacity", 100.0, 1.0..=100.0)? as f32 / 100.0)
 }
 
-/// The Paint Bucket's `mode`: a blend mode (not Pass Through, a group's) or `clear`.
+/// The Paint Bucket's `mode`: a blend mode (not Pass Through, a group's), `behind` or `clear`.
 fn fill_mode(p: &Value) -> Result<FillMode> {
     let bad = |msg: String| EngineError::BadParams { cmd: "paint.bucket".into(), msg };
     match p.get("mode") {
         None | Some(Value::Null) => Ok(FillMode::Blend(photocraft_color::BlendMode::Normal)),
         Some(Value::String(m)) if m.eq_ignore_ascii_case("clear") => Ok(FillMode::Clear),
+        Some(Value::String(m)) if m.eq_ignore_ascii_case("behind") => Ok(FillMode::Behind),
         Some(Value::String(m)) => parse_blend(m)
             .filter(|m| *m != photocraft_color::BlendMode::PassThrough)
             .map(FillMode::Blend)
             .ok_or_else(|| bad(format!("unknown blend mode `{m}`"))),
-        Some(v) => Err(bad(format!("`mode` must be a blend mode name or `clear`, not {v}"))),
+        Some(v) => Err(bad(format!("`mode` must be a blend mode name, `behind` or `clear`, not {v}"))),
     }
 }
 
@@ -83,7 +84,10 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     let source = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground");
     let pattern = if source == "pattern" {
         let pat = crate::pattern_cmds::resolve_param(s, "paint.bucket", p)?;
-        let tile = photocraft_compose::pattern::Tile::new(&pat)
+        // Through the grey profile where Edit › Fill and a pattern fill layer paint so (#14975).
+        use photocraft_compose::pattern::PatternSpace;
+        let space = s.active().map_or(PatternSpace::Mode(photocraft_color::ColorMode::Rgb), |d| PatternSpace::of_pixels(&d.doc));
+        let tile = photocraft_compose::pattern::Tile::new_in(&pat, space)
             .ok_or_else(|| EngineError::BadParams { cmd: "paint.bucket".into(), msg: "the pattern is empty or too large to paint".into() })?;
         let (scale, angle, _, phase) = crate::pattern_cmds::placement("paint.bucket", p)?;
         Some((tile, scale, angle, phase))
@@ -91,7 +95,14 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         None
     };
     // A foreground picked as CMYK fills a CMYK document with the picked inks (#4196).
-    let inks = s.tools.picked_cmyk([c[0], c[1], c[2]]).filter(|_| c[3] >= 1.0 && pattern.is_none());
+    let inks = if source != "foreground" {
+        None
+    } else if p.get("color").is_none_or(Value::is_null) {
+        s.tools.picked_role_cmyk(0)
+    } else {
+        s.tools.matching_cmyk([c[0], c[1], c[2]])
+    }
+    .filter(|_| c[3] >= 1.0 && pattern.is_none());
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     // A click off the canvas, or on a pixel the selection leaves out, fills nothing and adds no
     // history state (#12535). A partly selected pixel still fills, clipped to the selection.
@@ -189,7 +200,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let blend = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(photocraft_color::BlendMode::Normal);
     let dither = b(p, "dither", true); // Photoshop dithers gradients by default (reduces banding).
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
-    s.edit("Gradient", |doc, _| {
+    s.edit(step_name(p), |doc, _| {
         let sel = doc.selection.clone();
         let area = sel.as_ref().map(|m| m.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds()).intersect(&doc.bounds());
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
@@ -198,6 +209,20 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     Ok(Value::Null)
 }
+
+/// The History step `p` makes: a drag into a layer mask names the mask (#17519); every other
+/// target keeps the command's own name.
+pub(crate) fn step_name(p: &Value) -> &'static str {
+    match crate::channel_cmds::target_of(p) {
+        crate::channel_cmds::Target::Mask => GRADIENT_MASK_STEP,
+        _ => GRADIENT_STEP,
+    }
+}
+
+/// The Gradient tool's step on a layer's own pixels.
+pub(crate) const GRADIENT_STEP: &str = "Gradient";
+/// The Gradient tool's step on a layer mask (#17519).
+pub(crate) const GRADIENT_MASK_STEP: &str = "Draw gradient on mask";
 
 /// Smooth's colour and opacity stops baked apart, then joined. Both bakes sample the same
 /// positions, so the alpha is multiplied in at each one: [`gradients::apply_opacity`] would cut
@@ -265,7 +290,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Paint Bucket",
             menu: &[],
             shortcut: None,
-            params: r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"contents":"foreground|pattern"="foreground","color":"#rrggbb"=foreground,"pattern":id|name (contents=pattern),"scale":%=100,"angle":deg,"opacity":1..100=100,"mode":"normal|multiply|…|clear (erases the filled area)"="normal","target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+            params: r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"contents":"foreground|pattern"="foreground","color":"#rrggbb"=foreground,"pattern":id|name (contents=pattern),"scale":%=100,"angle":deg,"opacity":1..100=100,"mode":"normal|multiply|…|behind (fills only transparency)|clear (erases the filled area)"="normal","target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
             enabled: crate::cmd::has_paintable,
             run: bucket,
             journal: true,
@@ -291,3 +316,6 @@ mod bucket_no_op_history_tests;
 
 #[cfg(test)]
 mod bucket_bitmap_tests;
+
+#[cfg(test)]
+mod bucket_behind_tests;
