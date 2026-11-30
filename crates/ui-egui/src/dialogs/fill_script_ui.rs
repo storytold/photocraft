@@ -281,7 +281,7 @@ fn preview(
     controls: &[Control],
 ) -> Option<egui::TextureHandle> {
     let values: Vec<f64> = controls.iter().map(|c| c.clamp(value(f, c).unwrap_or(c.default))).collect();
-    let stamp = format!("{script}:{}:{values:?}", p.id);
+    let stamp = format!("{}:{values:?}", p.id);
     let cache = egui::Id::unique(("fill-script-preview", id.value()));
     if let Some((seen, texture)) = ctx.data(|d| d.get_temp::<(String, egui::TextureHandle)>(cache))
         && seen == stamp
@@ -291,7 +291,7 @@ fn preview(
     let tile = photocraft_compose::pattern::Tile::new(p)?;
     let get = |k: &str| controls.iter().zip(&values).find(|(c, _)| c.key == k).map_or(0.0, |(_, v)| *v);
     let area = photocraft_geom::Rect::new(0, 0, PREVIEW as i32, PREVIEW as i32);
-    let px = render(script, &get, 1, area, &tile, (p.width, p.height), area)?;
+    let px = render(script, get, 1, area, &tile, (p.width, p.height), area)?;
     let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let rgba: Vec<u8> = px.iter().flat_map(|q| [0, 1, 2].map(|c| level(q[c] * q[3] + (1.0 - q[3]))).into_iter().chain([255])).collect();
     let image = egui::ColorImage::from_rgba_unmultiplied([PREVIEW as usize, PREVIEW as usize], &rgba);
