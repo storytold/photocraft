@@ -681,7 +681,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
         app.live_stroke = None;
         return;
     }
-    let mut end = d.points.last().copied().unwrap_or([d.start[0], d.start[1], 1.0]);
+    let mut end = brush_end(app, &d).or_else(|| d.points.last().copied()).unwrap_or([d.start[0], d.start[1], 1.0]);
     let (sx, sy) = snap_aliased_tip(app, d.tool, end[0], end[1]);
     end[0] = sx;
     end[1] = sy;
@@ -711,6 +711,21 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
     if matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
         commit_brush_stroke(app, &d);
     }
+}
+
+/// Where a Brush, Pencil or Eraser stroke's paint ended: Smoothing without Catch-up on Stroke End
+/// leaves the brush behind the pointer, most after a quick stroke, and the next ⇧-click line
+/// continues from the paint, not from where the pointer came up (#17941). The same smoothing the
+/// commit applies (the session brush's, at the stroke's zoom), run over the same timed points.
+/// `None` for other tools and for a ⇧-click line, which isn't smoothed.
+fn brush_end(app: &PhotocraftApp, d: &PaintStroke) -> Option<[f64; 3]> {
+    if d.line || !matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
+        return None;
+    }
+    let points: Vec<_> = d.points.iter().enumerate().map(|(i, p)| app.stylus.stroke_point(i, p)).collect();
+    let smoothed = photocraft_paint::dynamics::smooth_points(&app.session.tools.brush.smoothing, app.point_zoom(), &points);
+    let last = smoothed.last()?;
+    Some([last.x, last.y, f64::from(last.pressure)])
 }
 
 /// The Mixer Brush's release: its live stroke's pixels are committed when the preview held, else
