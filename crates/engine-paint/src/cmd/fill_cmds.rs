@@ -195,6 +195,9 @@ mod tests;
 mod mode_by_document_tests;
 
 #[cfg(test)]
+mod duotone_multichannel_modes_tests;
+
+#[cfg(test)]
 mod grayscale_color_tests;
 
 #[cfg(test)]

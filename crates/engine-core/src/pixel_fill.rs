@@ -9,12 +9,14 @@ use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use crate::{EngineError, Result};
 
 /// The blend modes the reference application greys in its Fill, Stroke and Fade Mode lists for a document of `mode`
-/// at `depth` (#13806, #14647). Combinations it wasn't measured in (Grayscale 16/32, Lab 16, CMYK 16, Multichannel,
-/// Duotone…) grey none.
+/// at `depth` (#13806, #14647, #17477); Duotone and Multichannel 8-bit grey the same as Grayscale 8-bit. Combinations
+/// it wasn't measured in (Grayscale 16/32, Lab 16, CMYK 16, Duotone and Multichannel 16…) grey none.
 pub fn greyed_modes(mode: ColorMode, depth: SampleType) -> &'static [BlendMode] {
     use BlendMode::*;
     match (mode, depth) {
-        (ColorMode::Grayscale, SampleType::U8) => &[DarkerColor, LighterColor, Hue, Saturation, Color, Luminosity],
+        (ColorMode::Grayscale | ColorMode::Duotone | ColorMode::Multichannel, SampleType::U8) => {
+            &[DarkerColor, LighterColor, Hue, Saturation, Color, Luminosity]
+        }
         (ColorMode::Lab, SampleType::U8) => &[Darken, ColorBurn, Lighten, ColorDodge, Difference, Exclusion, Subtract, Divide],
         (ColorMode::Rgb, SampleType::F32) => {
             &[ColorBurn, LinearBurn, Screen, ColorDodge, Overlay, SoftLight, HardLight, VividLight, LinearLight, PinLight, HardMix, Exclusion]
