@@ -325,6 +325,11 @@ pub struct ToolOptions {
     /// the Info panel.
     #[serde(default)]
     pub eyedropper: EyedropperOptions,
+    /// Magic Wand › Sample Size: 1 = Point Sample, else the side of the averaged square the
+    /// click compares against (`select.magicWand`'s `sampleSize`). The wand's own value, not the
+    /// Eyedropper's.
+    #[serde(default = "one_u32")]
+    pub magic_wand_sample_size: u32,
     /// Art History Brush: dab layout, Area (0–100), Tolerance (0–100).
     #[serde(default = "default_art_history_style")]
     pub art_history_style: String,
@@ -340,6 +345,10 @@ fn default_art_history_style() -> String {
 
 pub(super) fn yes() -> bool {
     true
+}
+
+fn one_u32() -> u32 {
+    1
 }
 
 fn default_move_target() -> String {
@@ -593,6 +602,7 @@ impl Default for ToolOptions {
             red_eye_pupil_size: 50.0,
             red_eye_darken: 50.0,
             eyedropper: EyedropperOptions::default(),
+            magic_wand_sample_size: 1,
             art_history_style: default_art_history_style(),
             art_history_area: 50.0,
             art_history_tolerance: 0.0,
