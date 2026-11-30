@@ -490,6 +490,9 @@ mod mixer_load_supply_tests;
 mod smoothing_catch_up_default_tests;
 
 #[cfg(test)]
+mod brush_texture_depth_fade_tests;
+
+#[cfg(test)]
 mod brush_spacing_elliptic_tip_tests;
 
 #[cfg(test)]
