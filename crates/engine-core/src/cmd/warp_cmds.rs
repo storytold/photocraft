@@ -286,6 +286,11 @@ fn warp_layer(
         }
         _ => {
             if let Some(surf) = l.surface_mut() {
+                // The hard outline is measured on 8 and 16 bit RGB; 32 bit and other modes keep
+                // the antialiased one.
+                let fmt = surf.format();
+                let measured = fmt.mode == photocraft_color::ColorMode::Rgb && fmt.sample != photocraft_color::SampleType::F32;
+                let outline = if measured { outline } else { Outline::Antialiased };
                 *surf = match doc_sel {
                     Some(sel) => {
                         let (lifted, mut rest) = crate::transform_cmds::split_selected(surf, sel)?;
@@ -297,7 +302,6 @@ fn warp_layer(
                     }
                     None => {
                         // Content outside the warp box stays where it is.
-                        let fmt = surf.format();
                         let warped = warp_mesh_surface_outline(surf, rect, &map, Fold::IN_PLACE, interp, outline, ctl).ok_or(EngineError::Cancelled)?;
                         cancelled(ctl)?;
                         // Tiles are shared, so a surface that has alpha already costs nothing to copy.
