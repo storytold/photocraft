@@ -37,7 +37,7 @@ fn frames_selected_layers_into_a_masked_group() {
     assert!(matches!(g.content, LayerContent::Group(_)), "it's a group");
     assert!(g.frame.is_some() && g.vector_mask.is_some(), "the group has a clip mask");
     // Undoable (last step is the frame).
-    assert_eq!(st.history.entries().last().map(|e| e.as_str()), Some("Frame from Layers"));
+    assert_eq!(st.history.entries().last().map(|e| e.as_str()), Some("Add Frame to Layers"));
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn frame_from_layers_is_one_history_step() {
     s.execute("layer.select", json!({"layer": b.0, "mode": "add"})).unwrap();
     let gid = LayerId(s.execute("layer.new.frameFromLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
     let mut framed = entries.clone();
-    framed.push("Frame from Layers".into());
+    framed.push("Add Frame to Layers".into());
     assert_eq!(s.active().unwrap().history.entries(), framed);
     assert!(s.undo());
     assert_eq!(s.active().unwrap().history.entries(), entries);
