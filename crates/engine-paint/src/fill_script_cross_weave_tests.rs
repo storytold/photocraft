@@ -255,3 +255,23 @@ fn cross_weave_runs_in_every_mode_and_depth() {
         assert_eq!(undo_label(&s).as_deref(), Some("Fill"), "{mode}/{depth}");
     }
 }
+
+#[test]
+fn tiles_clear_at_a_pixel_do_not_hide_the_ones_that_show_there() {
+    // A clear 100 x 100 tile with an opaque 10 x 10 middle, at the largest overlap (2 px between tiles): about 1100
+    // tiles in front are clear at (0, 0) before the ones whose middle covers it.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
+    s.execute("select.rect", json!({"x": 45, "y": 45, "width": 10, "height": 10})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    s.execute("edit.definePattern", json!({"name": "dot", "rect": [0, 0, 100, 100]})).unwrap();
+    s.execute("file.new", json!({"width": 40, "height": 40, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    // Brick Fill lays its tiles out the same way and must find them too.
+    for script in ["crossWeave", "brickFill"] {
+        s.execute("edit.fill", weave(json!({"script": script, "pattern": "dot", "spacing": -98}))).unwrap();
+        let px = pixel(&s, 0, 0);
+        assert!(px[3] > 0.99 && rgb8(px) == RED, "{script}: {px:?}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}

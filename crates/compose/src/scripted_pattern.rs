@@ -156,8 +156,13 @@ pub struct BrickFill {
 }
 
 /// Most tiles composited into one pixel, front to back: bounds the work of extreme overlaps. Only a pixel whose
-/// frontmost tiles all let some of it through ever reaches it; an opaque tile ends the pixel at once.
+/// frontmost tiles all let some of it through ever reaches it; an opaque tile ends the pixel at once. A tile that is
+/// transparent at the pixel does not count, so it cannot use up the limit before the tiles that show there.
 const MAX_LAYERS: usize = 1024;
+
+/// Most tiles looked at for one pixel, transparent there or not: the work bound when many overlapping tiles are clear
+/// at that pixel (a mostly transparent pattern at the largest overlap).
+const MAX_VISITS: usize = 16 * MAX_LAYERS;
 
 /// A repeatable value for tile `(row, col)` from `seed`, independent of the colour drift.
 fn tile_bits(seed: u64, row: i64, col: i64) -> u64 {
@@ -246,7 +251,7 @@ impl BrickFill {
             for x in rect.x0..rect.x1 {
                 let px = f64::from(x) + 0.5;
                 let mut acc = [0.0f32; 4];
-                let mut layers = 0;
+                let (mut layers, mut visits) = (0, 0);
                 'rows: for row in (low_row..=top_row).rev() {
                     // Only the tiles of this row whose centre lies in the turned rectangle around the pixel cover it.
                     let Some((lo, hi)) = span(&corners, row as f64 * pitch_y + th / 2.0 - py) else { continue };
@@ -254,7 +259,7 @@ impl BrickFill {
                     let right = ((px + hi + row_shift - tw / 2.0) / pitch_x).floor() as i64;
                     let left = ((px + lo + row_shift - tw / 2.0) / pitch_x).ceil() as i64;
                     for col in (left..=right).rev() {
-                        if layers >= MAX_LAYERS || acc[3] >= 1.0 {
+                        if layers >= MAX_LAYERS || visits >= MAX_VISITS || acc[3] >= 1.0 {
                             break 'rows;
                         }
                         let place = placement(row, col);
@@ -262,8 +267,13 @@ impl BrickFill {
                         if !(0.0..f64::from(width)).contains(&u) || !(0.0..f64::from(height)).contains(&v) {
                             continue;
                         }
+                        visits += 1;
+                        let q = tile.sample_area(&place, px, py);
+                        if q[3] <= 0.0 {
+                            continue;
+                        }
                         layers += 1;
-                        blend_behind(&mut acc, tile.sample_area(&place, px, py), self.jitter.offsets(row, col));
+                        blend_behind(&mut acc, q, self.jitter.offsets(row, col));
                     }
                 }
                 out[i] = finish(acc);
@@ -331,10 +341,10 @@ impl CrossWeave {
                 let right = (px / pitch).floor() as i64;
                 let left = ((px - 2.0 * reach) / pitch).ceil() as i64;
                 let mut acc = [0.0f32; 4];
-                let mut layers = 0;
+                let (mut layers, mut visits) = (0, 0);
                 'rows: for row in (low_row..=top_row).rev() {
                     for col in (left..=right).rev() {
-                        if layers >= MAX_LAYERS || acc[3] >= 1.0 {
+                        if layers >= MAX_LAYERS || visits >= MAX_VISITS || acc[3] >= 1.0 {
                             break 'rows;
                         }
                         // A flat tile reaches half its width across and half its height down; an upright one the other way.
@@ -347,8 +357,13 @@ impl CrossWeave {
                         if !(0.0..f64::from(width)).contains(&u) || !(0.0..f64::from(height)).contains(&v) {
                             continue;
                         }
+                        visits += 1;
+                        let q = tile.sample_area(&place, px, py);
+                        if q[3] <= 0.0 {
+                            continue;
+                        }
                         layers += 1;
-                        blend_behind(&mut acc, tile.sample_area(&place, px, py), self.jitter.offsets(row, col));
+                        blend_behind(&mut acc, q, self.jitter.offsets(row, col));
                     }
                 }
                 out[i] = finish(acc);
