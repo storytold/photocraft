@@ -454,6 +454,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     live_shape_prompt::answer,
     assign_profile_layers_alert::answer,
     preset_group_prompt::answer,
+    crate::panels::preset_browser::answer_tool_preset_delete,
     open_prompt::answer_prompt,
     alerts::answer,
     contact_sheet_ui::answer,
