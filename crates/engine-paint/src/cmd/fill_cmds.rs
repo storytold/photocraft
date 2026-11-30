@@ -135,10 +135,16 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             // Edit › Fill (#14975).
             let space = photocraft_compose::pattern::PatternSpace::of_pixels(&st.doc);
             let tile = photocraft_compose::pattern::Tile::new_in(&pat, space).ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
-            // Photoshop's Fill uses the canvas origin.
-            let place = photocraft_compose::pattern::Placement::new(Rect::EMPTY, false, (0.0, 0.0), scale, angle);
             out["pattern"] = json!(pat.id);
-            Source::Pixels(area, photocraft_compose::pattern::render(&tile, &place, area))
+            // With a script the pattern is laid out tile by tile instead of repeated.
+            if let Some(script) = script(p)? {
+                out["script"] = json!(script);
+                Source::Pixels(area, scripted(p, script, &tile, &pat, area)?)
+            } else {
+                // Photoshop's Fill uses the canvas origin.
+                let place = photocraft_compose::pattern::Placement::new(Rect::EMPTY, false, (0.0, 0.0), scale, angle);
+                Source::Pixels(area, photocraft_compose::pattern::render(&tile, &place, area))
+            }
         }
         "history" => {
             // A History panel row `state` or a `snapshot`, else the History Brush's source.
@@ -213,6 +219,43 @@ fn quick_mask_gray(doc: &photocraft_doc::Document, p: &Value, source: Source) ->
         _ => return source,
     };
     Source::Color([g, g, g, rgba[3]])
+}
+
+/// The `script` param of a pattern fill: a [`SCRIPTS`](photocraft_compose::scripted_pattern::SCRIPTS) key, or none.
+fn script(p: &Value) -> Result<Option<&'static str>> {
+    use photocraft_compose::scripted_pattern::{SCRIPTS, script_key};
+    match p.get("script") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) => {
+            let names = SCRIPTS.iter().map(|(k, _)| *k).collect::<Vec<_>>().join("|");
+            script_key(name).map(Some).ok_or_else(|| bad(format!("unknown script `{name}` ({names})")))
+        }
+        Some(v) => Err(bad(format!("`script` must be a script name, not {v}"))),
+    }
+}
+
+/// The scripted pattern `script` laid out over `area`, with its values from `p` (each clamped to its range, the factory
+/// value when missing) and an optional whole-number `seed` for the per-tile randomness.
+fn scripted(p: &Value, script: &str, tile: &photocraft_compose::pattern::Tile, pat: &photocraft_doc::pattern::Pattern, area: Rect) -> Result<Vec<[f32; 4]>> {
+    use photocraft_compose::scripted_pattern::{BrickFill, Jitter, controls};
+    let controls =
+        controls(script, pat.width, pat.height).ok_or_else(|| bad(format!("the `{script}` script is not supported yet; only brickFill paints today")))?;
+    let mut values = std::collections::HashMap::new();
+    for c in &controls {
+        let v = match p.get(c.key) {
+            None | Some(Value::Null) => c.default,
+            Some(v) => v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad(format!("`{}` must be a number {}..{}, not {v}", c.key, c.min, c.max)))?,
+        };
+        values.insert(c.key, c.clamp(v));
+    }
+    let seed = match p.get("seed") {
+        None | Some(Value::Null) => 1,
+        Some(v) => v.as_u64().ok_or_else(|| bad(format!("`seed` must be a whole number, not {v}")))?,
+    };
+    let get = |k: &str| values.get(k).copied().unwrap_or_default();
+    let jitter = Jitter { color: get("colorRandomness") as f32, brightness: get("brightnessRandomness") as f32, seed };
+    let brick = BrickFill { scale: get("patternScale"), spacing: get("spacing"), offset: get("offsetBetweenRows"), angle: get("patternRotateAngle"), jitter };
+    Ok(brick.render(tile, pat.width, pat.height, area))
 }
 
 /// The reference application refuses Fill on the Quick Mask with a colour-only blend mode, Preserve Transparency or
