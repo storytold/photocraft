@@ -223,3 +223,46 @@ fn create_gives_the_new_document_the_picked_pixel_aspect() {
     create_with(&mut h, |o| o.pixel_aspect = "custom:1.25:Cinema".into());
     assert_eq!(h.state().ui.view.pixel_aspect, SQUARE_PIXELS);
 }
+
+/// #14032: Don't Color Manage, picked under Color Profile, stays picked across a colour mode change, and Create makes
+/// an untagged document of that mode with `file.new`'s `profile: "none"`.
+#[test]
+fn dont_color_manage_survives_a_mode_change_and_creates_an_untagged_document() {
+    let mut h = harness(app());
+    let id = open(&mut h);
+    h.get_by_label("Color Profile").click();
+    h.run_steps(3);
+    h.get_by_label("Don't Color Manage").click();
+    h.run_steps(3);
+    let shown = |h: &crate::new_doc_remember_tests::AppHarness| crate::new_doc_remember_tests::options(h.state(), id);
+    assert_eq!(shown(&h).profile.as_deref(), Some(UNMANAGED));
+    h.get_by_label("Color Mode").click();
+    h.run_steps(3);
+    h.get_by_label("CMYK Color").click();
+    h.run_steps(3);
+    let after = shown(&h);
+    assert_eq!((after.color_mode, after.profile.as_deref()), (DialogMode::Cmyk, Some(UNMANAGED)), "the mode changed and the entry stayed");
+    assert!(press_create(&mut h, id), "Create is enabled");
+    let doc = &h.state().session.active().expect("a document was created").doc;
+    assert_eq!(doc.mode, ColorMode::Cmyk);
+    assert!(doc.icc_profile.is_none(), "Don't Color Manage embeds no profile");
+    let recent = &h.state().session.presets().recent_documents;
+    assert_eq!(recent[0].profile.as_deref(), Some(UNMANAGED), "Create sent `profile: \"none\"`");
+}
+
+/// #14035: Background Contents comes before an Advanced Options disclosure, open by default, that holds Color Profile
+/// and Pixel Aspect Ratio; the depth entries read `8 bit`, `16 bit`, `32 bit`.
+#[test]
+fn advanced_options_follows_background_contents_and_the_float_depth_reads_32_bit() {
+    let mut h = harness(app());
+    let _dialog = open(&mut h);
+    let top = |h: &crate::new_doc_remember_tests::AppHarness, label: &str| h.query_all_by_label(label).map(|n| n.rect().min.y).fold(f32::INFINITY, f32::min);
+    let order = ["Background Contents", "Advanced Options", "Color Profile", "Pixel Aspect Ratio"];
+    let tops: Vec<f32> = order.iter().map(|label| top(&h, label)).collect();
+    assert!(tops.iter().all(|y| y.is_finite()), "every label is shown: {tops:?}");
+    assert!(tops.windows(2).all(|w| w[0] < w[1]), "{order:?} are in this order from the top: {tops:?}");
+    h.get_by_label("Depth").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("32 bit").is_some(), "the float depth reads 32 bit");
+    assert!(h.query_by_label("32 bit (float)").is_none());
+}
