@@ -389,6 +389,67 @@ fn a_forced_line_break_line_is_justified() {
     }
 }
 
+/// A justified line's slack is measured on its extent as its end is: a trailing tab (here before
+/// the forced break, and on a Justify All last line) lies past that end, so the line still reaches
+/// the box edge rather than stopping a tab short. Underlines and strikethroughs follow the
+/// stretched words, in separately styled runs and in vertical type.
+#[test]
+fn justified_lines_end_at_the_edge_and_carry_their_decorations() {
+    let mut e = TextEngine::new();
+    let boxed = |t: TextLayer, align: TextAlign, vertical: bool| {
+        let mut t = t;
+        t.shape = TextShape::Box { x: 0.0, y: 0.0, width: if vertical { 200.0 } else { 300.0 }, height: if vertical { 300.0 } else { 200.0 } };
+        if vertical {
+            t.orientation = Orientation::Vertical;
+        }
+        with_para(t, ParagraphStyle { align, ..Default::default() })
+    };
+    // A trailing tab: the forced-break line, and the last line under Justify All.
+    for (text, align, line) in [("aaa bbb\t\u{3}ccc", TextAlign::JustifyLeft, 0usize), ("aaa bbb\t", TextAlign::JustifyAll, 0)] {
+        let l = e.layout(&boxed(point(text, 12.0), align, false), 72.0);
+        let ln = &l.lines[line];
+        assert!((ln.x1 - 300.0).abs() < 0.5, "{align:?} {text:?}: the line reaches the edge: {ln:?}");
+    }
+    // Decorations: one underlined run, then two runs ("aaa bbb " and "ccc"), across the stretched
+    // forced-break line and the Justify All last line.
+    let u = CharStyle { underline: true, size_pt: 12.0, ..Default::default() };
+    for align in [TextAlign::JustifyLeft, TextAlign::JustifyAll] {
+        let text = if align == TextAlign::JustifyAll { "aaa bbb ccc" } else { "aaa bbb ccc\u{3}ddd" };
+        for runs in [vec![(text.len(), u.clone())], vec![(8, u.clone()), (text.len() - 8, u.clone())]] {
+            let l = e.layout(&boxed(runs_of(text, &runs), align, false), 72.0);
+            let cl: Vec<&crate::layout::ClusterInfo> = l.clusters.iter().filter(|c| c.line == 0).collect();
+            let at = |byte: usize| cl.iter().find(|c| c.range.start == byte).map_or(f32::NAN, |c| c.x);
+            let end = cl.iter().filter(|c| c.range.end <= 11).map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+            let d = &l.decorations;
+            if runs.len() == 1 {
+                assert!(
+                    (d[0].x0 - at(0)).abs() < 0.01 && (d[0].x1 - end).abs() < 0.01,
+                    "{align:?}: the underline spans the stretched line: {:?}, words {} to {end}",
+                    d[0],
+                    at(0)
+                );
+            } else {
+                assert!(
+                    (d[0].x1 - at(8)).abs() < 0.01 && (d[1].x0 - at(8)).abs() < 0.01,
+                    "{align:?}: the runs meet where \"ccc\" starts ({}): {:?} {:?}",
+                    at(8),
+                    d[0],
+                    d[1]
+                );
+                assert!((d[1].x1 - end).abs() < 0.01, "{align:?}: the second run's underline ends with \"ccc\" ({end}): {:?}", d[1]);
+            }
+        }
+    }
+    // Vertical type: the decoration's extent along the column (y) follows the stretched column.
+    let l = e.layout(&boxed(runs_of("aaa bbb ccc\u{3}ddd", &[(15, u.clone())]), TextAlign::JustifyLeft, true), 72.0);
+    let cl: Vec<&crate::layout::ClusterInfo> = l.clusters.iter().filter(|c| c.line == 0).collect();
+    let end = cl.iter().filter(|c| c.range.end <= 11).map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+    assert!((end - 300.0).abs() < 0.5, "the column is justified: {end}");
+    // Vertical runs split per word; the first column's underline pieces sit at its right edge.
+    let reach = l.decorations.iter().filter(|d| d.x1 > 199.0).map(|d| d.y1).fold(f32::MIN, f32::max);
+    assert!((reach - end).abs() < 0.01, "the vertical underline follows the column to {end}: {:?}", l.decorations);
+}
+
 #[test]
 fn alignment_point_and_box() {
     let mut e = TextEngine::new();

@@ -218,30 +218,68 @@ fn glyph_mapping(run: &Run<'_, RunBrush>, base: usize, slots: &[KernSlot]) -> (V
     (g2s, ranges)
 }
 
-/// Distributes `slack` between the clusters of the line from `c0` (and their glyphs from `g0`);
-/// returns what was added to the line's length.
-fn justify_line(out: &mut TextLayout, c0: usize, g0: usize, slack: f32) -> f32 {
+/// Where a line's clusters were before justification moved them, and how: cluster `i` started at
+/// `starts[i]`, `advances[i]` long, moved by `shift[i]` and grew by `grow[i]`.
+struct Stretch {
+    starts: Vec<f32>,
+    advances: Vec<f32>,
+    shift: Vec<f32>,
+    grow: Vec<f32>,
+}
+
+impl Stretch {
+    /// Where the point `x` along the line moves: by its cluster's shift, plus the cluster's growth
+    /// in proportion to how far into the cluster it lies.
+    fn map(&self, x: f32) -> f32 {
+        let Some(i) = self.starts.iter().rposition(|&s| s <= x + 1e-3) else { return x };
+        let (start, advance) = (self.starts[i], self.advances.get(i).copied().unwrap_or(0.0));
+        let into = if advance > 0.0 { ((x - start) / advance).clamp(0.0, 1.0) } else { 0.0 };
+        x + self.shift.get(i).copied().unwrap_or(0.0) + self.grow.get(i).copied().unwrap_or(0.0) * into
+    }
+
+    /// Moves the line's underlines and strikethroughs as its clusters moved. In vertical type they
+    /// are stored in text space already, with the line's direction in y.
+    fn decorations(&self, decorations: &mut [DecorationRect], vertical: bool) {
+        for d in decorations {
+            if vertical {
+                (d.y0, d.y1) = (self.map(d.y0), self.map(d.y1));
+            } else {
+                (d.x0, d.x1) = (self.map(d.x0), self.map(d.x1));
+            }
+        }
+    }
+}
+
+/// Distributes `slack` between the clusters of the line from `c0` (and their glyphs from `g0`, its
+/// decorations from `d0`); returns what was added to the line's length.
+fn justify_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), vertical: bool, slack: f32) -> f32 {
     let n = out.clusters.len() - c0;
-    if n <= 1 || slack <= 0.0 {
+    if n <= 1 || slack <= 0.0 || !slack.is_finite() {
         return 0.0;
     }
     let step = slack / (n - 1) as f32;
-    let starts: Vec<f32> = out.clusters[c0..].iter().map(|c| c.x).collect();
-    for (i, c) in out.clusters[c0..].iter_mut().enumerate() {
-        c.x += step * i as f32;
+    let stretch = Stretch {
+        starts: out.clusters[c0..].iter().map(|c| c.x).collect(),
+        advances: out.clusters[c0..].iter().map(|c| c.advance).collect(),
+        shift: (0..n).map(|i| step * i as f32).collect(),
+        grow: (0..n).map(|i| if i + 1 < n { step } else { 0.0 }).collect(),
+    };
+    for (c, dx) in out.clusters[c0..].iter_mut().zip(&stretch.shift) {
+        c.x += dx;
     }
     for g in &mut out.glyphs[g0..] {
-        let i = starts.iter().rposition(|&s| s <= g.x + 1e-3).unwrap_or(0);
-        g.x += step * i as f32;
+        let i = stretch.starts.iter().rposition(|&s| s <= g.x + 1e-3).unwrap_or(0);
+        g.x += stretch.shift.get(i).copied().unwrap_or(0.0);
     }
+    stretch.decorations(&mut out.decorations[d0..], vertical);
     slack
 }
 
-/// Distributes `slack` over the word spaces of the line from `c0` (and its glyphs from `g0`)
-/// between its first and last ink, as Photoshop justifies (its letter spacing range is 0, so only
-/// word spaces grow); returns what was added to the line's length: nothing when the line has no
-/// such space. `text` is the layer text the clusters' ranges index.
-fn justify_spaces(out: &mut TextLayout, c0: usize, g0: usize, slack: f32, text: &str) -> f32 {
+/// Distributes `slack` over the word spaces of the line from `c0` (and its glyphs from `g0`, its
+/// decorations from `d0`) between its first and last ink, as Photoshop justifies (its letter
+/// spacing range is 0, so only word spaces grow); returns what was added to the line's length:
+/// nothing when the line has no such space. `text` is the layer text the clusters' ranges index.
+fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), vertical: bool, slack: f32, text: &str) -> f32 {
     if slack <= 0.0 || !slack.is_finite() {
         return 0.0;
     }
@@ -263,17 +301,23 @@ fn justify_spaces(out: &mut TextLayout, c0: usize, g0: usize, slack: f32, text: 
             grown += step;
         }
     }
-    let starts: Vec<f32> = clusters.iter().map(|c| c.x).collect();
-    for ((c, &dx), &s) in out.clusters[c0..].iter_mut().zip(&shift).zip(&space) {
+    let stretch = Stretch {
+        starts: clusters.iter().map(|c| c.x).collect(),
+        advances: clusters.iter().map(|c| c.advance).collect(),
+        grow: space.iter().map(|&s| if s { step } else { 0.0 }).collect(),
+        shift,
+    };
+    for ((c, &dx), &s) in out.clusters[c0..].iter_mut().zip(&stretch.shift).zip(&space) {
         c.x += dx;
         if s {
             c.advance += step;
         }
     }
     for g in &mut out.glyphs[g0..] {
-        let i = starts.iter().rposition(|&s| s <= g.x + 1e-3).unwrap_or(0);
-        g.x += shift.get(i).copied().unwrap_or(0.0);
+        let i = stretch.starts.iter().rposition(|&s| s <= g.x + 1e-3).unwrap_or(0);
+        g.x += stretch.shift.get(i).copied().unwrap_or(0.0);
     }
+    stretch.decorations(&mut out.decorations[d0..], vertical);
     slack
 }
 
@@ -459,7 +503,7 @@ impl Para<'_> {
         let growth = if self.env.path_range.is_some() { slots.iter().map(|s| s.growth).sum::<f32>() - trailing_growth } else { 0.0 };
         let dx = self.line_start(f, m.offset, adv, line_kern + growth);
         let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
-        let (g0, c0) = (out.glyphs.len(), out.clusters.len());
+        let (g0, c0, d0) = (out.glyphs.len(), out.clusters.len(), out.decorations.len());
         let mut state = LineState { cursors: kern_cursors(line, &slots), seen_runs: Vec::new(), vinfo: Vec::new(), extra: 0.0 };
         for item in line.items() {
             if let PositionedLayoutItem::GlyphRun(gr) = item {
@@ -471,14 +515,14 @@ impl Para<'_> {
         }
         if env.wraps && f.last && self.ps.align == TextAlign::JustifyAll {
             let slack = self.line_avail(f).unwrap_or(0.0) - (adv + state.extra);
-            state.extra += justify_line(out, c0, g0, slack);
+            state.extra += justify_line(out, (c0, g0, d0), env.vertical, slack);
         }
         // A line a forced line break (Shift+Return) ends is justified like the paragraph's other
         // lines, as in Photoshop; parley leaves a line ending in a newline unjustified.
         let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll);
         if env.wraps && justified && !f.last && self.text_of(line.text_range()).ends_with('\n') {
             let slack = self.line_avail(f).unwrap_or(0.0) - (adv + state.extra);
-            state.extra += justify_spaces(out, c0, g0, slack, env.text);
+            state.extra += justify_spaces(out, (c0, g0, d0), env.vertical, slack, env.text);
         }
         if env.vertical {
             rotate_to_text_space(&mut out.glyphs[g0..], &state.vinfo, f.baseline);
