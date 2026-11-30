@@ -58,6 +58,18 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
             let rows = crate::menus::model(app, ctx).rows().to_vec();
             ok(menu_list(app, &rows))
         }
+        "session.inspect" => ok(photocraft_engine::inspect::session(&app.session)),
+        "document.inspect" => {
+            let Some(params) = req.params.as_object() else { return Some(err("expected an object for params")) };
+            let index = match params.get("index") {
+                None | Some(Value::Null) => None,
+                Some(value) => match serde_json::from_value::<usize>(value.clone()) {
+                    Ok(index) => Some(index),
+                    Err(_) => return Some(err("`index` must be a non-negative integer")),
+                },
+            };
+            Reply::from_result(photocraft_engine::inspect::document_at(&app.session, index))
+        }
         "ui.inspect" => ok(inspect(app, ctx)),
         _ => return None,
     })
