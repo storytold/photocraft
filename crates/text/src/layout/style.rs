@@ -97,7 +97,36 @@ pub(super) fn variation_list(st: &CharStyle) -> Vec<String> {
     vars
 }
 
-pub(super) fn style_props(st: &CharStyle, k: f32, fallback: &[String], idx: u32, small_caps: SmallCapsMode) -> Vec<StyleProperty<'static, RunBrush>> {
+/// What faux bold adds to every character's advance, in ems: Photoshop widens each glyph (space
+/// and paragraph return included) by the same amount, whatever its shape, as tracking would. Its
+/// record of `photoshop/text/faux-bold-italic-runs.psd` (Arial, 20 px) has each glyph of the
+/// faux-bold run exactly 55/2048 em wider than plain, and each glyph of the faux bold and italic
+/// run 59/2048 em; faux italic alone adds nothing. A justified Arial paragraph at 51.67 px and 98%
+/// measures the same 55/2048 em once its horizontal scale is applied, as it is to the advance.
+pub(super) fn faux_bold_spacing_em(st: &CharStyle) -> f32 {
+    match (st.faux_bold, st.faux_italic) {
+        (false, _) => 0.0,
+        (true, false) => 55.0 / 2048.0,
+        (true, true) => 59.0 / 2048.0,
+    }
+}
+
+/// The letter spacing (px, before horizontal scale) after each character of `st` at `px`: its
+/// tracking, plus faux bold's widening in horizontal type. Vertical type keeps tracking alone:
+/// there is no Photoshop reference for faux bold along a column.
+pub(super) fn letter_spacing(st: &CharStyle, px: f32, vertical: bool) -> f32 {
+    let bold = if vertical { 0.0 } else { faux_bold_spacing_em(st) * px };
+    st.tracking / 1000.0 * px + bold
+}
+
+pub(super) fn style_props(
+    st: &CharStyle,
+    k: f32,
+    fallback: &[String],
+    idx: u32,
+    small_caps: SmallCapsMode,
+    vertical: bool,
+) -> Vec<StyleProperty<'static, RunBrush>> {
     let px = (st.size_pt * k).max(0.01);
     let mut fam: Vec<String> = Vec::new();
     if !st.font_family.is_empty() {
@@ -119,7 +148,7 @@ pub(super) fn style_props(st: &CharStyle, k: f32, fallback: &[String], idx: u32,
         StyleProperty::FontStyle(if st.italic { FontStyle::Italic } else { FontStyle::Normal }),
         StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(feats.join(", ")))),
         StyleProperty::FontVariations(FontVariations::Source(Cow::Owned(vars.join(", ")))),
-        StyleProperty::LetterSpacing(st.tracking / 1000.0 * px),
+        StyleProperty::LetterSpacing(letter_spacing(st, px, vertical)),
         StyleProperty::Underline(st.underline),
         StyleProperty::Strikethrough(st.strikethrough),
         StyleProperty::Brush(RunBrush(idx, 0)),

@@ -615,10 +615,12 @@ fn faux_bold_at_display_sizes_grows_the_outline_by_size_over_72() {
         let base = CharStyle { size_pt: px, ..Default::default() };
         let (plain, prect) = ink(&mut e, base.clone());
         let (bold, brect) = ink(&mut e, CharStyle { faux_bold: true, ..base });
-        // The outline grows by the ring on every side, so the ink rectangle grows by twice it.
+        // The outline grows by the ring on every side, so the ink rectangle grows by twice it, and
+        // the "i" sits further right by the H's wider advance (55/2048 em, as in Photoshop).
         let ring = crate::render::faux_bold_radius(px);
         let grew = (brect.width() - prect.width()) as f32;
-        assert!((grew - 2.0 * ring).abs() <= 1.5, "{px} px: width grew {grew}, expected about {}", 2.0 * ring);
+        let expected = 2.0 * ring + 55.0 / 2048.0 * px;
+        assert!((grew - expected).abs() <= 1.5, "{px} px: width grew {grew}, expected about {expected}");
         // Heavier by the perimeter's worth of ink. Pinned per size, because a thicker ring here is
         // exactly the jump a PSD's faux-bold layer shows when a click re-renders it.
         ratios.push(bold / plain);
@@ -633,6 +635,36 @@ fn faux_bold_at_display_sizes_grows_the_outline_by_size_over_72() {
     }
     assert!((1.55..=1.75).contains(&ratios[0]), "12 px: {:.2}x, expected about 1.64x", ratios[0]);
     assert!(ratios[0] > ratios[4], "the pixel floor fades out: {:.2}x at 12 px, {:.2}x at 200 px", ratios[0], ratios[4]);
+}
+
+/// Photoshop's faux bold widens every character's advance by the same amount, as tracking would:
+/// 55/2048 em (59/2048 em with faux italic too), scaled with the glyph by horizontal scale. In its
+/// record of `photoshop/text/faux-bold-italic-runs.psd` each faux-bold Arial glyph at 20 px is
+/// 0.5371 px wider than plain, so a faux-bold paragraph fits fewer words on a line than plain text.
+/// Plain text, and vertical type (no Photoshop reference), lay out as before.
+#[test]
+fn faux_bold_widens_every_advance_like_photoshop() {
+    let mut e = TextEngine::new();
+    let text = "Hi, faux bold";
+    let xs = |e: &mut TextEngine, s: CharStyle, vertical: bool| {
+        let mut t = styled(text, CharStyle { size_pt: 40.0, ..s });
+        if vertical {
+            t.orientation = Orientation::Vertical;
+        }
+        e.layout(&t, 72.0).clusters.iter().map(|c| if vertical { c.x } else { c.x + c.advance }).collect::<Vec<f32>>()
+    };
+    for (italic, units, hs) in [(false, 55.0, 1.0), (true, 59.0, 1.0), (false, 55.0, 0.5)] {
+        let base = CharStyle { faux_italic: italic, horizontal_scale: hs, ..Default::default() };
+        let plain = xs(&mut e, base.clone(), false);
+        let bold = xs(&mut e, CharStyle { faux_bold: true, ..base }, false);
+        let step = units / 2048.0 * 40.0 * hs;
+        for (i, (p, b)) in plain.iter().zip(&bold).enumerate() {
+            let want = p + step * (i + 1) as f32;
+            assert!((b - want).abs() < 0.01, "italic {italic} hs {hs}: character {i} ends at {b}, expected {want} (plain {p})");
+        }
+    }
+    let vertical = xs(&mut e, CharStyle::default(), true);
+    assert_eq!(xs(&mut e, CharStyle { faux_bold: true, ..Default::default() }, true), vertical, "vertical type keeps its advances");
 }
 
 /// #3705: Faux bold dilation must scale with horizontal and vertical glyph scaling.
