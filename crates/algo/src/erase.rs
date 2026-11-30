@@ -10,7 +10,7 @@ use photocraft_raster::Surface;
 
 use crate::selection::Region;
 
-/// The strength (0–1) the Magic Eraser's Opacity `percent` erases with in a document of `mode` at `depth`: the
+/// The strength (0–1) the Magic Eraser's Opacity `percent` erases with on a layer of `mode` at `depth`: the
 /// `amount` of [`magic_erase`].
 ///
 /// In 8-bit RGB the reference application steps it in 255ths, round(percent × 2.55) / 255, so 50 % is 128/255 and
