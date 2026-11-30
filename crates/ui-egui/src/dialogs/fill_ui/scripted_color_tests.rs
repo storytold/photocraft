@@ -155,3 +155,18 @@ fn an_rgb_only_scripted_fill_drops_the_inks_an_earlier_fill_of_that_rgb_kept() {
     app.run("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
     assert_eq!(ink_request(&mut app), None);
 }
+
+#[test]
+fn a_grayscale_color_fill_remembers_the_picked_color_not_its_grey() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 40, "height": 20, "mode": "grayscale", "background": "white"})).unwrap();
+    let red = [200.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0];
+    app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#c81e1e"})).unwrap();
+    let color = shown(&mut app).1;
+    assert!(close(color, red), "layer pixels: {color:?}");
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#1ec81e", "target": "quickMask"})).unwrap();
+    let color = shown(&mut app).1;
+    assert!(close(color, [red[1], red[0], red[2]]), "Quick Mask: {color:?}");
+}

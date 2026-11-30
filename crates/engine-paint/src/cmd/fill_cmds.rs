@@ -6,7 +6,7 @@
 //! Every parameter is validated: a bad one is an error, never a panic.
 
 use photocraft_algo::content_aware::FillOptions;
-use photocraft_color::{BlendMode, ColorMode};
+use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_geom::Rect;
 #[cfg(test)]
 use photocraft_geom::TILE_SIZE;
@@ -182,6 +182,16 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
+    let remembered = if contents == "color" { remembered_color(s, p, &source) } else { None };
+    // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
+    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487).
+    let source = match source {
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => match quick_mask_gray(s, p, c) {
+            Some(g) => Source::Color(g),
+            None => source,
+        },
+        source => source,
+    };
     if !area.is_empty() {
         // The document's own CMYK profile converts the fill colour, like the compositor and brush.
         let cmyk = crate::brush_cmds::doc_cmyk_space(s);
@@ -197,29 +207,30 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             })
         })?;
     }
-    if contents == "color" {
-        remember_color(s, p, &source);
+    if let Some(entry) = remembered
+        && s.prefs().dialogs.get(REMEMBERED_COLOR) != Some(&entry)
+    {
+        s.prefs.edit(|prefs| prefs.dialogs.insert(REMEMBERED_COLOR.into(), entry));
     }
     Ok(out)
 }
 
-/// Keeps the colour a successful `color` fill painted in [`REMEMBERED_COLOR`], with the inks the caller gave. A fill
-/// without a `color` param is the old foreground form and leaves it alone, as the other contents do.
-fn remember_color(s: &mut Session, p: &Value, source: &Source) {
-    let (Source::Color(rgba) | Source::Cmyk { rgba, .. }) = source else { return };
+/// The [`REMEMBERED_COLOR`] entry of a `color` fill: the colour as the caller picked it (not the grey a Grayscale
+/// document or a Quick Mask writes), with the inks the caller gave; stored only once the fill succeeded. A fill without
+/// a `color` param is the old foreground form and leaves it alone, as the other contents do.
+fn remembered_color(s: &Session, p: &Value, source: &Source) -> Option<Value> {
     if p.get("color").is_none_or(Value::is_null) {
-        return;
+        return None;
     }
+    let picked = color_param(CMD, p, "color", s.tools.foreground).ok()?;
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let mut entry = json!({ "color": format!("#{:02x}{:02x}{:02x}", byte(rgba[0]), byte(rgba[1]), byte(rgba[2])) });
+    let mut entry = json!({ "color": format!("#{:02x}{:02x}{:02x}", byte(picked[0]), byte(picked[1]), byte(picked[2])) });
     if let Source::Cmyk { cmyk, .. } = source
         && p.get("colorCmyk").is_some_and(|v| !v.is_null())
     {
         entry["colorCmyk"] = json!(cmyk);
     }
-    if s.prefs().dialogs.get(REMEMBERED_COLOR) != Some(&entry) {
-        s.prefs.edit(|prefs| prefs.dialogs.insert(REMEMBERED_COLOR.into(), entry));
-    }
+    Some(entry)
 }
 
 /// The `script` param of a pattern fill: a [`SCRIPTS`](photocraft_compose::scripted_pattern::SCRIPTS) key, or none.
@@ -275,6 +286,21 @@ fn check_quick_mask(contents: &str, mode: BlendMode, preserve: bool) -> Result<(
     Ok(())
 }
 
+/// The grey a colour takes in the Quick Mask of an 8- or 16-bit Grayscale, CMYK or Lab document (the Grayscale
+/// document's own swatch grey). None elsewhere: RGB documents keep the RGB weights, and 32-bit documents and the
+/// other modes, which were not measured, keep them too.
+fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
+    let doc = &s.active()?.doc;
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::QuickMask || doc.depth == SampleType::F32 {
+        return None;
+    }
+    match doc.mode {
+        ColorMode::Grayscale => Some(crate::color_cmds::swatch_in_doc(s, c)),
+        ColorMode::Cmyk | ColorMode::Lab => crate::color_cmds::swatch_sgray(s, c),
+        _ => None,
+    }
+}
+
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.
 fn color_source(s: &Session, c: [f32; 4], role: usize) -> Source {
     match s.tools.picked_role_cmyk(role) {
@@ -306,6 +332,10 @@ mod grayscale_color_tests;
 
 #[cfg(test)]
 mod duotone_grey_value_tests;
+
+#[cfg(test)]
+#[path = "../fill_quick_mask_mode_gray_tests.rs"]
+mod fill_quick_mask_mode_gray_tests;
 
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
