@@ -40,6 +40,9 @@ pub(crate) struct TypeState {
     /// The press of this pass ended an open session (the editor commits on a background press): it starts no new
     /// text, as in Photoshop. Set by the canvas controls before the tool runs, taken by the press, cleared by `drain`.
     pub(super) began_with_session: bool,
+    /// The press that ended a session held ⇧ with the Type tool: it starts new point text at its release, in the same
+    /// click (#17917). A drag from it (not measured) still makes nothing. Set with `press`, taken by its release.
+    pub(super) shift_after_commit: bool,
     /// Where a secondary press on the text editor was released and the modifiers held then, taken once by the canvas
     /// body for the canvas menu (the editor's part takes the press, so the host never reports it).
     pub(super) context: Option<(egui::Pos2, Mods)>,
@@ -63,6 +66,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut TypeState, _response: &
     if !crate::canvas::tools::in_gesture(app) {
         state.press = None;
         state.press_alt = false;
+        state.shift_after_commit = false;
     }
 }
 
@@ -356,13 +360,18 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], alt_at_p
 impl CanvasTool for TypeTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
-        // The press that ended a session (the editor's commit on a background press) only commits.
-        if std::mem::take(&mut self.state.began_with_session) {
+        // The press that ended a session (the editor's commit on a background press) only commits, unless ⇧ is held
+        // with the Type tool: then it also starts new point text at the click, as in the reference (#17917). The
+        // vertical and mask tools are not measured and keep committing only.
+        let ended = std::mem::take(&mut self.state.began_with_session);
+        let shift_new = ended && pointer.mods.shift && self.scope.with_app(|app| app.ui.tool == crate::state::Tool::Type && app.ui.text_edit.is_none());
+        if ended && !shift_new {
             return ToolAction::Done;
         }
         let at = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
         let action = self.scope.with_app(|app| press_at(app, &ctx, at.x, at.y, pointer.mods));
+        self.state.shift_after_commit = shift_new && action == ToolAction::Claimed;
         self.state.press = (action == ToolAction::Claimed).then_some(at);
         self.state.press_alt = action == ToolAction::Claimed && pointer.mods.alt;
         action
@@ -387,10 +396,15 @@ impl CanvasTool for TypeTool<'_> {
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(start) = self.state.press.take() else { return };
         let alt = std::mem::take(&mut self.state.press_alt);
+        let after_commit = std::mem::take(&mut self.state.shift_after_commit);
         let Some(space) = cx.space() else { return };
         let end = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
         self.scope.with_app(|app| {
+            // A ⇧-drag from the press that committed is not measured: it makes nothing, as before.
+            if after_commit && makes_box(app, [start.x, start.y], [end.x, end.y]) {
+                return;
+            }
             create_text(app, [start.x, start.y], [end.x, end.y], alt);
             // The new session's editor takes the keyboard from the pass it opens, as an edit of existing text does.
             if app.ui.text_edit.is_some() {
@@ -403,6 +417,7 @@ impl CanvasTool for TypeTool<'_> {
         self.state.press = None;
         self.state.press_alt = false;
         self.state.began_with_session = false;
+        self.state.shift_after_commit = false;
     }
 
     /// The box a drag makes, in document axes (#7063): a white line under a black dashed one, so it reads on any
