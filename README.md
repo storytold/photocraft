@@ -262,7 +262,7 @@ The desktop app also offers an authenticated, loopback-only control channel (`ph
 Prerequisites: install Rust with [rustup](https://rustup.rs) (the repo's `rust-toolchain.toml` selects the pinned version automatically), and on Linux the windowing, GL and GTK development packages from [docs/development.md › Prerequisites](docs/development.md#prerequisites) — on Debian/Ubuntu:
 
 ```sh
-sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libgtk-3-dev
+sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libgtk-3-dev
 ```
 
 Then build and run from source:
