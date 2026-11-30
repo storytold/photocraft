@@ -389,6 +389,11 @@ impl<'a> Para<'a> {
         for ri in self.si0..self.si_end {
             self.push_run_piece(&mut b, ri);
         }
+        // The direction mark is ours, not the text's: letter spacing (tracking, faux bold's
+        // widening) would give it an advance and start the paragraph late.
+        if !self.prefix.is_empty() {
+            b.push(StyleProperty::LetterSpacing(0.0), 0..self.prefix.len());
+        }
         for (range, size) in &self.synthetic_small_caps {
             b.push(StyleProperty::FontSize(*size), range.clone());
         }

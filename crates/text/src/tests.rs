@@ -667,6 +667,30 @@ fn faux_bold_widens_every_advance_like_photoshop() {
     assert_eq!(xs(&mut e, CharStyle { faux_bold: true, ..Default::default() }, true), vertical, "vertical type keeps its advances");
 }
 
+/// The direction mark an explicit paragraph direction puts before the text (U+200E/U+200F) is ours,
+/// not Photoshop's: letter spacing (faux bold's widening, tracking) must not give it an advance, or
+/// the paragraph's first glyph starts late and its first line grows. An explicit-LTR paragraph lays
+/// out exactly as an automatic one.
+#[test]
+fn the_direction_mark_gets_no_letter_spacing() {
+    let mut e = TextEngine::new();
+    let glyphs = |e: &mut TextEngine, s: &CharStyle, direction: TextDirection| {
+        let t = with_para(styled("Hi, faux bold", CharStyle { size_pt: 40.0, ..s.clone() }), ParagraphStyle { direction, ..Default::default() });
+        let l = e.layout(&t, 72.0);
+        // The characters' positions (the mark has no cluster of its own).
+        (l.clusters.iter().map(|c| c.x).collect::<Vec<f32>>(), l.lines[0].x1)
+    };
+    for s in [CharStyle { faux_bold: true, ..Default::default() }, CharStyle { tracking: 200.0, ..Default::default() }] {
+        let (auto, auto_x1) = glyphs(&mut e, &s, TextDirection::Auto);
+        let (ltr, ltr_x1) = glyphs(&mut e, &s, TextDirection::Ltr);
+        assert_eq!(auto.len(), ltr.len());
+        for (a, l) in auto.iter().zip(&ltr) {
+            assert!((a - l).abs() < 0.01, "bold {} tracking {}: character at {l}, automatic direction puts it at {a}", s.faux_bold, s.tracking);
+        }
+        assert!((auto_x1 - ltr_x1).abs() < 0.01, "line ends {ltr_x1} vs {auto_x1}");
+    }
+}
+
 /// #3705: Faux bold dilation must scale with horizontal and vertical glyph scaling.
 #[test]
 fn faux_bold_scales_with_glyph_scaling() {
