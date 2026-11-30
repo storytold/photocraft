@@ -45,8 +45,14 @@ fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>
     let contents = CONTENTS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
     let mut contents = Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some("foreground".into())));
     // Content-Aware fills a selection from around it: without one it is listed greyed, as in the reference (#17462).
-    if app.session.active().is_none_or(|st| st.doc.selection.is_none()) {
-        contents = contents.disabled_options(["contentAware"]);
+    // Indexed Color and Bitmap documents grey the entries `edit.fill` refuses there (#17476).
+    let st = app.session.active();
+    let mut greyed = st.map_or(&[][..], |st| photocraft_engine::fill_cmds::greyed_contents(st.doc.mode)).to_vec();
+    if st.is_none_or(|st| st.doc.selection.is_none()) {
+        greyed.push("contentAware");
+    }
+    if !greyed.is_empty() {
+        contents = contents.disabled_options(greyed);
     }
     let mut rows = vec![
         contents,
@@ -169,12 +175,18 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
             }
             set_saved_value(ctx, &SaveKey::named(REMEMBER_INKS), Some(inks));
         }
+        // A pattern Indexed Color can't take is an alert with OK, as in the reference (#17476).
+        Err(e) if e == photocraft_engine::fill_cmds::PATTERN_MODE_REFUSAL => {
+            let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::fill_cmds::PATTERN_MODE_REFUSAL));
+        }
         Err(e) => crate::notices::error(app, e),
     }
 }
 
 #[cfg(test)]
 mod content_aware_greyed_tests;
+#[cfg(test)]
+mod fill_threshold_mode_tests;
 #[cfg(test)]
 mod opacity_alert_tests;
 #[cfg(test)]

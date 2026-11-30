@@ -6,7 +6,7 @@
 //! Every parameter is validated: a bad one is an error, never a panic.
 
 use photocraft_algo::content_aware::FillOptions;
-use photocraft_color::BlendMode;
+use photocraft_color::{BlendMode, ColorMode};
 use photocraft_geom::Rect;
 #[cfg(test)]
 use photocraft_geom::TILE_SIZE;
@@ -25,6 +25,24 @@ const CMD: &str = "edit.fill";
 /// Every `contents` value, in the dialog's order.
 pub const CONTENTS: [&str; 9] = ["foreground", "background", "color", "contentAware", "pattern", "history", "black", "gray", "white"];
 
+/// What Fill does when the selected pattern cannot fill an Indexed Color document: it was not made from one (#17476).
+pub const PATTERN_MODE_REFUSAL: &str = "Fill can't use this pattern: it was made in another color mode than this image.";
+
+/// The Contents entries the reference application greys for a document of `mode` (#17476): fill from surroundings and
+/// History in Indexed Color and Bitmap, 50% Gray too in Bitmap. Other modes grey none.
+pub fn greyed_contents(mode: ColorMode) -> &'static [&'static str] {
+    match mode {
+        ColorMode::Indexed => &["contentAware", "history"],
+        ColorMode::Bitmap => &["contentAware", "history", "gray"],
+        _ => &[],
+    }
+}
+
+/// Whether a document of `mode` lists Normal as Threshold: its pixels are snapped to its colours, not blended (#17476).
+pub fn normal_is_threshold(mode: ColorMode) -> bool {
+    matches!(mode, ColorMode::Indexed | ColorMode::Bitmap)
+}
+
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
 }
@@ -40,9 +58,11 @@ fn contents(p: &Value) -> Result<&str> {
     }
 }
 
-fn mode(p: &Value) -> Result<BlendMode> {
+/// The `mode` param. `threshold` names Normal in a document whose list shows it so ([`normal_is_threshold`]).
+fn mode(p: &Value, doc: Option<ColorMode>) -> Result<BlendMode> {
     match p.get("mode") {
         None | Some(Value::Null) => Ok(BlendMode::Normal),
+        Some(Value::String(m)) if m.eq_ignore_ascii_case("threshold") && doc.is_some_and(normal_is_threshold) => Ok(BlendMode::Normal),
         Some(Value::String(m)) => parse_blend(m).filter(|m| *m != BlendMode::PassThrough).ok_or_else(|| bad(format!("unknown blend mode `{m}`"))),
         Some(v) => Err(bad(format!("`mode` must be a blend mode name, not {v}"))),
     }
@@ -72,13 +92,22 @@ fn flag(p: &Value, k: &str, d: bool) -> Result<bool> {
 /// Edit › Fill.
 pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let contents = contents(p)?;
-    let mode = mode(p)?;
+    let mode = mode(p, s.active().map(|st| st.doc.mode))?;
     let opacity = opacity(p, mode)?;
     let preserve = flag(p, "preserveTransparency", false)?;
     let channel = crate::channel_cmds::is_channel_target(p);
     let id = if channel { None } else { Some(layer_param(s, p)?) };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     check_mode_available(CMD, &st.doc, mode)?;
+    if greyed_contents(st.doc.mode).contains(&contents) {
+        let label = match contents {
+            "contentAware" => "Content-Aware",
+            "history" => "History",
+            _ => "50% Gray",
+        };
+        let model = if st.doc.mode == ColorMode::Indexed { "Indexed Color" } else { "Bitmap" };
+        return Err(bad(format!("{label} is not available in {model} documents")));
+    }
     let doc_bounds = st.doc.bounds();
     let sel = st.doc.selection.clone();
     let area = sel.as_ref().map_or(doc_bounds, |m| m.content_bounds().intersect(&doc_bounds));
@@ -105,6 +134,10 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         "white" => Source::Color([1.0; 4]),
         "pattern" => {
             let pat = crate::pattern_cmds::resolve_param(s, CMD, p)?;
+            // A pattern from an Indexed document keeps filling one (not measured, today's behaviour).
+            if st.doc.mode == ColorMode::Indexed && pat.source_mode != Some(ColorMode::Indexed) {
+                return Err(EngineError::Other(PATTERN_MODE_REFUSAL.into()));
+            }
             let (scale, angle, _, phase) = crate::pattern_cmds::placement(CMD, p)?;
             // Where a pattern fill layer and a Pattern Overlay paint the pattern through the grey
             // profile (an 8- or 16-bit Grayscale document in the default grey space), so does
@@ -171,6 +204,9 @@ mod tests;
 
 #[cfg(test)]
 mod mode_by_document_tests;
+
+#[cfg(test)]
+mod threshold_mode_tests;
 
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
