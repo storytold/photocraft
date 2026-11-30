@@ -115,6 +115,10 @@ pub struct CanvasToolMenu {
     /// Opened with the Content-Aware Move tool inside the active selection (#12194).
     #[serde(default)]
     pub inside_selection: bool,
+    /// The active layer is a pixel layer other than the Background (the case measured for the Quick
+    /// Selection menu without a selection, #12935).
+    #[serde(default)]
+    pub pixel_layer: bool,
     /// Opened with the Delete Anchor Point or Convert Point tool, or the Pen (#12771, #12744,
     /// #12915), over an anchor or a segment of the targeted path: the engine command that entry
     /// runs and its params. It heads the path menu, above a separator. The third part is the
@@ -723,8 +727,9 @@ fn patch_mode(command: &str) -> Option<&'static str> {
 }
 
 /// The selection menu as measured in the reference application with the Red Eye tool (#12577),
-/// the Object Selection tool (#12866) and the Horizontal Type tool away from text (#12042): no
-/// Distort or Perspective, and Delete and Fill Selection after the fills.
+/// the Object Selection tool (#12866), the Quick Selection tool (#12935) and the Horizontal Type
+/// tool away from text (#12042): no Distort or Perspective, and Delete and Fill Selection after
+/// the fills.
 pub const MEASURED_SELECTION_MENU: &[Row] = selection_menu![
     None,
     Some(("Fill…", "edit.fill")),
@@ -1277,6 +1282,11 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
                 if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
             } else if matches!(menu.tool, Tool::RedEye | Tool::ObjectSelection | Tool::Type) {
                 if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
+            } else if menu.tool == Tool::QuickSelection && (menu.has_selection || menu.pixel_layer) {
+                // #12935: the same rows as Object Selection, but without a selection measured over
+                // a pixel layer only; over the Background, type or shape layers it keeps the
+                // selection tools' menu.
+                if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
             } else if menu.tool == Tool::Eyedropper {
                 EYEDROPPER_MENU
             } else if inside_selection(menu) {
@@ -1665,6 +1675,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
         sampler_at: None,
         color: None,
         inside_selection: false,
+        pixel_layer: false,
         point: None,
     };
     match kind {
@@ -1777,6 +1788,9 @@ fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], po
         menu.point = point.filter(|(target, hit)| pen_point_allowed(app, *target, hit)).and_then(|(target, hit)| point_at(app, target, hit));
     }
     menu.inside_selection = splits_at_selection(menu.tool) && selected_at(app, doc);
+    menu.pixel_layer = app.session.active().is_some_and(|st| {
+        st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && !st.doc.is_background(l.id))
+    });
     if menu.tool == Tool::ColorSampler {
         menu.sampler = crate::analysis::sampler_at(app, doc); // PLAN: assumed name `analysis::sampler_at` (tools-w53)
         menu.sampler_at = menu.sampler.and_then(|i| Some((app.session.active_index()?, *app.session.active()?.color_samplers.get(i)?)));
@@ -2173,6 +2187,9 @@ mod triangle_menu_tests;
 
 #[cfg(test)]
 mod line_menu_tests;
+
+#[cfg(test)]
+mod quick_selection_menu_tests;
 
 #[cfg(test)]
 mod document_switch_tests;
