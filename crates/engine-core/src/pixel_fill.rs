@@ -204,8 +204,10 @@ pub fn blend_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&
 }
 
 /// Map the pixels of `r` that differ from `pre` to their nearest entry of `table`, with no dither,
-/// so a fill in an Indexed Color document never leaves the colour table. One tile at a time.
-pub fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: &mut Surface, r: Rect) {
+/// so a fill in an Indexed Color document never leaves the colour table. One tile at a time. With
+/// `keep_alpha` (Preserve Transparency, locked transparency) each pixel keeps its alpha and only its
+/// colour snaps, as if opaque; otherwise the table's transparent entry may take a mostly clear pixel.
+pub fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: &mut Surface, r: Rect, keep_alpha: bool) {
     use photocraft_algo::quantize::{Dither, quantize};
     if table.colors.is_empty() {
         return;
@@ -230,7 +232,11 @@ pub fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, su
             continue;
         }
         let w = px.len();
+        let alphas: Vec<f32> = if keep_alpha { px.iter_mut().map(|c| std::mem::replace(&mut c[3], 1.0)).collect() } else { Vec::new() };
         quantize(&mut px, w, &table.colors, Dither::None, 0.0, table.transparent.map(usize::from));
+        if keep_alpha {
+            px.iter_mut().zip(&alphas).for_each(|(c, a)| c[3] = *a);
+        }
         let mut mapped = changed.into_iter().zip(px).peekable();
         let mut moved = false;
         for (i, q) in data.chunks_exact_mut(n).enumerate() {

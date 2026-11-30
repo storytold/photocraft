@@ -179,20 +179,26 @@ fn other_colour_modes_still_blend_and_keep_the_colour() {
     assert_eq!([0, 1, 2].map(|i| (c[i] * 255.0).round() as u8), [200, 30, 30], "an RGB fill keeps its colour");
 }
 
+/// A blue 200 × 100 Indexed document whose table has a transparent entry (which maps a mostly
+/// transparent colour to transparency) besides red and blue, with the issue's selection.
+fn indexed_with_transparent_entry() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100, "background": "transparent"})).unwrap();
+    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10, "antiAlias": false})).unwrap();
+    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    s.execute("select.rect", json!({"x": 190, "y": 0, "width": 10, "height": 10, "antiAlias": false})).unwrap();
+    s.execute("edit.clear", json!({})).unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": true})).unwrap();
+    assert!(s.active().unwrap().doc.color_table.as_ref().is_some_and(|t| t.transparent.is_some()), "the table has a transparent entry");
+    select(&mut s);
+    s
+}
+
 #[test]
 fn dissolve_takes_a_partly_transparent_colour_alpha_as_its_odds() {
-    // A table with a transparent entry, which maps a mostly transparent colour to transparency.
     let share = |alpha: f64| {
-        let mut s = crate::session();
-        s.execute("file.new", json!({"width": 200, "height": 100, "background": "transparent"})).unwrap();
-        s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
-        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10, "antiAlias": false})).unwrap();
-        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        s.execute("select.rect", json!({"x": 190, "y": 0, "width": 10, "height": 10, "antiAlias": false})).unwrap();
-        s.execute("edit.clear", json!({})).unwrap();
-        s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": true})).unwrap();
-        assert!(s.active().unwrap().doc.color_table.as_ref().is_some_and(|t| t.transparent.is_some()), "the table has a transparent entry");
-        select(&mut s);
+        let mut s = indexed_with_transparent_entry();
         s.execute(CMD, json!({"contents": "color", "color": [1.0, 0.0, 0.0, alpha], "mode": "dissolve"})).unwrap();
         let inside: Vec<[u8; 3]> = pixels(&s).into_iter().filter(|((x, y), _)| SEL.contains(*x, *y)).map(|(_, c)| c).collect();
         assert!(inside.iter().all(|c| *c == RED || *c == BLUE), "alpha {alpha}: every pixel is the snapped fill or untouched");
@@ -221,4 +227,23 @@ fn a_whole_canvas_fill_keeps_its_shared_solid_tiles() {
     let tiles: Vec<_> = surf.tiles().map(|(_, t)| t).collect();
     assert_eq!(tiles.len(), 4);
     assert!(tiles.iter().all(|t| std::sync::Arc::ptr_eq(t, tiles[0])), "the filled tiles share one buffer");
+}
+
+#[test]
+fn preserve_transparency_keeps_a_partly_transparent_pixel_alpha() {
+    let mut s = indexed_with_transparent_entry();
+    // Pixels a quarter and three quarters opaque inside the selection.
+    let id = s.active().unwrap().active_layer.unwrap();
+    for (x, a) in [(60, 0.25), (61, 0.75)] {
+        let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().write_region(Rect::new(x, 50, x + 1, 51), &[0.0, 0.0, 1.0, a]);
+    }
+    s.execute(CMD, json!({"contents": "color", "color": "#ff1010", "preserveTransparency": true})).unwrap();
+    let st = s.active().unwrap();
+    let surf = st.doc.layer(id).unwrap().surface().unwrap();
+    for (x, a) in [(60, 0.25), (61, 0.75)] {
+        let c = surf.rgba(x, 50);
+        assert!((c[3] - a).abs() < 0.01, "({x}, 50) keeps its alpha {a}, got {}", c[3]);
+        assert_eq!([0, 1, 2].map(|i| (c[i] * 255.0).round() as u8), RED, "({x}, 50) takes the table colour");
+    }
 }

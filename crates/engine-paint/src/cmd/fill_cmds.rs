@@ -197,7 +197,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // Patterns, history, Content-Aware and the other blend modes snap per pixel.
             if let (Some(t), Some(pre)) = (&table, &pre) {
-                keep_in_color_table(t, pre, surf, area);
+                keep_in_color_table(t, pre, surf, area, preserve || lock);
             }
             Ok(())
         })
