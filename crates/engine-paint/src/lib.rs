@@ -44,6 +44,10 @@ mod brush_pressure_size_default_tests;
 #[cfg(test)]
 mod eraser_gray_background_tests;
 #[cfg(test)]
+mod fill_quick_mask_refusals_tests;
+#[cfg(test)]
+mod fill_script_brick_tests;
+#[cfg(test)]
 mod mixer_indexed_bitmap_tests;
 #[cfg(test)]
 mod mixer_toggle_commands_tests;

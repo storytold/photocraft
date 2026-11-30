@@ -514,10 +514,12 @@ fn with_rig<R>(
 ) -> R {
     let tool = app.ui.tool;
     let fam = family(tool);
-    // Tools that own state the app lends nobody are built before the scope takes the app.
-    let crop_run = (fam == Family::Crop).then(|| crate::crop_ui::CropRun::of(app)).flatten();
-    let mut crop_tool = crop_run.as_ref().map(|_| std::mem::take(&mut tools.crop.tool));
     let in_gesture = ToolHost::in_gesture(ctx, host.canvas_id());
+    // Tools that own state the app lends nobody are built before the scope takes the app. The Crop tool edits the active
+    // document's frame, so only that document's canvas runs it (#18368); a gesture keeps it to its cancel.
+    let crops_here = app.session.active_index() == Some(host.idx) || in_gesture;
+    let crop_run = (fam == Family::Crop && crops_here).then(|| crate::crop_ui::CropRun::of(app)).flatten();
+    let mut crop_tool = crop_run.as_ref().map(|_| std::mem::take(&mut tools.crop.tool));
     if in_gesture && tools.gesture_pick == GesturePick::Dialog {
         dialog::end_if_disarmed(app, &mut tools.dialog, host);
     }
