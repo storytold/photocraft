@@ -17,7 +17,7 @@ pub(crate) fn locked_layer_blocks(id: &str, l: &Layer, target: &serde_json::Valu
     if !id.starts_with("filter.") || matches!(id, "filter.lastFilter" | "filter.render.lightingEffects") || !edits_pixels(target) {
         return false;
     }
-    let drawing = locked_drawing_alert(id).is_some();
+    let drawing = is_locked_drawing(id);
     match l.content {
         LayerContent::Raster(_) if l.locks.all => !drawing,
         LayerContent::Raster(_) if l.locks.pixels => !drawing && id != "filter.convertForSmartFilters",
@@ -32,28 +32,29 @@ fn edits_pixels(target: &serde_json::Value) -> bool {
     target == "pixels" || target.as_object().is_some_and(|o| !o.contains_key("channel"))
 }
 
-const FLAME_LOCKED: &str = "Could not complete the Flame command because the layer is locked.";
-const PICTURE_FRAME_LOCKED: &str = "Could not complete the Picture Frame command because the layer is locked.";
-const TREE_LOCKED: &str = "Could not complete the Tree command because the layer is locked.";
-
-/// Render's Flame, Picture Frame and Tree stay live on a locked pixel layer, but Photoshop answers
-/// them with this alert before their dialog opens.
-fn locked_drawing_alert(id: &str) -> Option<&'static str> {
-    match id {
-        "filter.render.flame" => Some(FLAME_LOCKED),
-        "filter.render.pictureFrame" => Some(PICTURE_FRAME_LOCKED),
-        "filter.render.tree" => Some(TREE_LOCKED),
-        _ => None,
-    }
+/// Render's Flame, Picture Frame and Tree stay live on a locked pixel layer, but explain the lock
+/// in an alert instead of opening their dialog.
+fn is_locked_drawing(id: &str) -> bool {
+    matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree")
 }
 
 /// The alert `id` answers with instead of opening its dialog on the active layer: Flame, Picture
 /// Frame or Tree on a pixel layer with Lock All or Lock Image Pixels.
-pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Option<&'static str> {
-    let message = locked_drawing_alert(id)?;
+pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Option<String> {
+    if !is_locked_drawing(id) {
+        return None;
+    }
     let st = app.session.active()?;
     let l = st.active_layer.and_then(|a| st.doc.layer(a))?;
-    (matches!(l.content, LayerContent::Raster(_)) && (l.locks.all || l.locks.pixels) && edits_pixels(&crate::canvas::paint_target(app))).then_some(message)
+    if !(matches!(l.content, LayerContent::Raster(_)) && (l.locks.all || l.locks.pixels) && edits_pixels(&crate::canvas::paint_target(app))) {
+        return None;
+    }
+    let message = match id {
+        "filter.render.flame" => tl!("Flame can't draw on this layer because the layer is locked."),
+        "filter.render.pictureFrame" => tl!("Picture Frame can't draw on this layer because the layer is locked."),
+        _ => tl!("Tree can't draw on this layer because the layer is locked."),
+    };
+    Some(message.to_owned())
 }
 
 /// Commands Photoshop greys while the Background layer is the active layer.

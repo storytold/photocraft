@@ -141,8 +141,8 @@ fn messages(app: &PhotocraftApp) -> Vec<String> {
     app.framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned)).collect()
 }
 
-/// Render's Flame, Picture Frame and Tree stay live on a locked layer, but Photoshop answers them with
-/// an alert before the dialog opens rather than refusing at OK.
+/// Render's Flame, Picture Frame and Tree stay live on a locked layer, but answer with an alert that
+/// names the filter and the lock instead of opening a dialog that would refuse at OK.
 #[test]
 fn render_s_drawings_on_a_locked_layer_alert_before_their_dialog() {
     for (id, name) in [("filter.render.flame", "Flame"), ("filter.render.pictureFrame", "Picture Frame"), ("filter.render.tree", "Tree")] {
@@ -151,9 +151,10 @@ fn render_s_drawings_on_a_locked_layer_alert_before_their_dialog() {
             lock(&mut locked, which, true);
             let ctx = locked.ctx().clone();
             let r = crate::menus::invoke(&mut locked, &ctx, id, json!({}));
-            let alert = format!("Could not complete the {name} command because the layer is locked.");
-            assert_eq!(r, Err(alert.clone()), "{id} with the {which} lock");
-            assert_eq!(messages(&locked), [alert], "{id}: the alert is the only dialog open");
+            let shown = messages(&locked);
+            assert_eq!(shown.len(), 1, "{id} with the {which} lock: the alert is the only dialog open");
+            assert!(shown[0].contains(name) && shown[0].contains("locked"), "{id}: the alert names the filter and the lock: {}", shown[0]);
+            assert_eq!(r, Err(shown[0].clone()), "{id} with the {which} lock is refused with the alert's text");
 
             let (mut unlocked, _) = app();
             let ctx = unlocked.ctx().clone();
