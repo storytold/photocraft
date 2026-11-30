@@ -151,8 +151,9 @@ fn render_s_drawings_on_a_locked_layer_alert_before_their_dialog() {
             lock(&mut locked, which, true);
             let ctx = locked.ctx().clone();
             let r = crate::menus::invoke(&mut locked, &ctx, id, json!({}));
+            assert_eq!(locked.framework.dialogs.open_dialogs().len(), 1, "{id} with the {which} lock: one dialog opens, not the filter's");
             let shown = messages(&locked);
-            assert_eq!(shown.len(), 1, "{id} with the {which} lock: the alert is the only dialog open");
+            assert_eq!(shown.len(), 1, "{id} with the {which} lock: the one dialog is the alert");
             assert!(shown[0].contains(name) && shown[0].contains("locked"), "{id}: the alert names the filter and the lock: {}", shown[0]);
             assert_eq!(r, Err(shown[0].clone()), "{id} with the {which} lock is refused with the alert's text");
 
