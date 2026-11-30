@@ -82,3 +82,62 @@ fn with_snap_off_a_moved_frame_goes_where_the_pointer_does() {
     move_frame(&mut app, [160.0, 108.0], [158.0, 106.0]);
     assert_eq!(frames(&app), vec![[138, 91, 178, 121]], "moved by the pointer, -2,-2");
 }
+
+fn click(app: &mut PhotocraftApp, at: [f64; 2]) {
+    let m = egui::Modifiers::NONE;
+    tool_event(app, ToolEvent::Down { x: at[0], y: at[1], pressure: 1.0 }, m);
+    tool_event(app, ToolEvent::Up { x: at[0], y: at[1] }, m);
+}
+
+/// An empty frame at `r`, clear of the layer, drawn with Snap off; Snap is `snap` afterwards.
+fn frame_at_rect(r: [f64; 4], snap: bool) -> Box<PhotocraftApp> {
+    let mut app = app(false);
+    drag(&mut app, [r[0], r[1]], [r[2], r[3]]);
+    assert_eq!(frames(&app), vec![r.map(|v| v as i32)]);
+    app.ui.extras.snap = snap;
+    app
+}
+
+/// CodeRabbit on #15141: a moved frame snaps by its edges. Its centre line near another layer's edge is no
+/// alignment: a 40 px frame whose centre ends 3 px from the layer's right edge (137) has no edge near one.
+#[test]
+fn a_moved_frame_does_not_snap_its_centre_to_an_edge() {
+    let mut app = frame_at_rect([117.0, 100.0, 157.0, 130.0], true);
+    move_frame(&mut app, [135.0, 115.0], [138.0, 115.0]);
+    assert_eq!(frames(&app), vec![[120, 100, 160, 130]], "moved by the pointer, +3 px: its centre did not jump to 137");
+}
+
+/// CodeRabbit on #15160: Shift holds a move to the direction of the raw drag. Moved down with Shift, a frame whose
+/// left edge is 3 px from the layer's edge at x 137 must not be pulled sideways onto it.
+#[test]
+fn a_shift_moved_frame_keeps_its_direction() {
+    let mut app = frame_at_rect([140.0, 100.0, 190.0, 130.0], true);
+    let m = egui::Modifiers { shift: true, ..Default::default() };
+    tool_event(&mut app, ToolEvent::Down { x: 150.0, y: 110.0, pressure: 1.0 }, m);
+    tool_event(&mut app, ToolEvent::Move { x: 150.0, y: 150.0, pressure: 1.0 }, m);
+    tool_event(&mut app, ToolEvent::Move { x: 151.0, y: 120.0, pressure: 1.0 }, m);
+    tool_event(&mut app, ToolEvent::Up { x: 151.0, y: 120.0 }, m);
+    assert_eq!(frames(&app), vec![[140, 110, 190, 140]], "moved down by 10 only");
+}
+
+/// CodeRabbit on #15141: a click on an empty frame does not move it, even with a layer edge in reach of the
+/// frame's own edge.
+#[test]
+fn a_click_on_an_empty_frame_does_not_move_it() {
+    let mut app = frame_at_rect([140.0, 100.0, 190.0, 130.0], true);
+    let before = app.session.active().unwrap().history.entries();
+    click(&mut app, [150.0, 110.0]);
+    assert_eq!(frames(&app), vec![[140, 100, 190, 130]], "still where it was, 3 px from the layer's edge at 137");
+    assert_eq!(app.session.active().unwrap().history.entries(), before, "no Move step");
+}
+
+/// CodeRabbit on #15141: what a press hits is decided at the pointer, not where Snap puts a new frame's corner. A
+/// press just outside an empty frame starts a new frame; it does not edit the frame whose edge is in snap reach.
+#[test]
+fn a_press_just_outside_a_frame_draws_a_new_frame() {
+    let mut app = frame_at_rect([137.0, 200.0, 217.0, 260.0], true);
+    drag(&mut app, [130.0, 220.0], [150.0, 240.0]);
+    let all = frames(&app);
+    assert_eq!(all.len(), 2, "a second frame, not an edit of the first: {all:?}");
+    assert!(all.contains(&[137, 200, 217, 260]), "the first frame is where it was: {all:?}");
+}
