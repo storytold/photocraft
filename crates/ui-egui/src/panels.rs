@@ -135,6 +135,9 @@ mod fx_drag_tests;
 mod unsupported_marker_tests;
 
 #[cfg(test)]
+mod adjustment_row_glyph_tests;
+
+#[cfg(test)]
 mod swatch_type_tests {
     use super::*;
     use egui_kittest::Harness;
