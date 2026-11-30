@@ -230,19 +230,27 @@ fn glyph_mapping(run: &Run<'_, RunBrush>, base: usize, slots: &[KernSlot]) -> (V
     (g2s, ranges)
 }
 
-/// How justification moves a line's clusters: cluster `i` by `shift[i]`, growing by `grow[i]`.
+/// How justification moves a line's clusters, by slot: the shift and growth of each slot's cluster.
 struct Stretch<'a> {
     owners: &'a Owners,
-    shift: Vec<f32>,
-    grow: Vec<f32>,
+    by_slot: Vec<(f32, f32)>,
 }
 
-impl Stretch<'_> {
+impl<'a> Stretch<'a> {
+    /// Cluster `i` of the line (in `owners.clusters` order) moves by `shift[i]` and grows by
+    /// `grow[i]`.
+    fn new(owners: &'a Owners, shift: &[f32], grow: &[f32]) -> Self {
+        let mut by_slot = vec![(0.0, 0.0); owners.clusters.iter().max().map_or(0, |&slot| slot + 1)];
+        for ((&slot, &dx), &dw) in owners.clusters.iter().zip(shift).zip(grow) {
+            by_slot[slot] = (dx, dw);
+        }
+        Self { owners, by_slot }
+    }
+
     /// The shift and growth of the cluster of `slot`; nothing for a glyph without one (the
     /// direction mark, which starts the line).
     fn of(&self, slot: Option<usize>) -> (f32, f32) {
-        let i = slot.and_then(|slot| self.owners.clusters.iter().position(|&c| c == slot));
-        i.map_or((0.0, 0.0), |i| (self.shift.get(i).copied().unwrap_or(0.0), self.grow.get(i).copied().unwrap_or(0.0)))
+        slot.and_then(|slot| self.by_slot.get(slot)).copied().unwrap_or_default()
     }
 
     /// Moves the line's glyphs with their clusters, and its underlines' and strikethroughs' ends
@@ -272,11 +280,12 @@ fn justify_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owner
         return 0.0;
     }
     let step = slack / (n - 1) as f32;
-    let stretch = Stretch { owners, shift: (0..n).map(|i| step * i as f32).collect(), grow: (0..n).map(|i| if i + 1 < n { step } else { 0.0 }).collect() };
-    for (c, dx) in out.clusters[c0..].iter_mut().zip(&stretch.shift) {
+    let shift: Vec<f32> = (0..n).map(|i| step * i as f32).collect();
+    let grow: Vec<f32> = (0..n).map(|i| if i + 1 < n { step } else { 0.0 }).collect();
+    for (c, dx) in out.clusters[c0..].iter_mut().zip(&shift) {
         c.x += dx;
     }
-    stretch.apply(&mut out.glyphs[g0..], &mut out.decorations[d0..], vertical);
+    Stretch::new(owners, &shift, &grow).apply(&mut out.glyphs[g0..], &mut out.decorations[d0..], vertical);
     slack
 }
 
@@ -306,14 +315,14 @@ fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), own
             grown += step;
         }
     }
-    let stretch = Stretch { owners, grow: space.iter().map(|&s| if s { step } else { 0.0 }).collect(), shift };
-    for ((c, &dx), &s) in out.clusters[c0..].iter_mut().zip(&stretch.shift).zip(&space) {
+    let grow: Vec<f32> = space.iter().map(|&s| if s { step } else { 0.0 }).collect();
+    for ((c, &dx), &s) in out.clusters[c0..].iter_mut().zip(&shift).zip(&space) {
         c.x += dx;
         if s {
             c.advance += step;
         }
     }
-    stretch.apply(&mut out.glyphs[g0..], &mut out.decorations[d0..], vertical);
+    Stretch::new(owners, &shift, &grow).apply(&mut out.glyphs[g0..], &mut out.decorations[d0..], vertical);
     slack
 }
 
