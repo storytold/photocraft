@@ -233,8 +233,11 @@ pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: Layer
     if let Some(on) = dithered.events.committed().copied() {
         set_adjustment(app, id, json!({"dither": on}));
     }
-    // Data Order and Table Order apply to a `.cube` only, so they show while one is the LUT.
-    if let Some(src) = source.as_ref().filter(|src| src.format == photocraft_doc::adjust::LutFormat::Cube) {
+    // Data Order and Table Order apply to a 3D `.cube` only (the engine leaves a 1D one as it is), so they show while
+    // one is the LUT.
+    if let Some(src) =
+        source.as_ref().filter(|src| src.format == photocraft_doc::adjust::LutFormat::Cube && photocraft_engine::adjust_cmds::is_3d_cube(&src.bytes))
+    {
         order_pair(app, ui, id, "dataOrder", tl!("Data Order"), src.data_order_bgr);
         order_pair(app, ui, id, "tableOrder", tl!("Table Order"), !src.table_order_rgb);
     }

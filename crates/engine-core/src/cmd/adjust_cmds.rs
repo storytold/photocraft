@@ -218,7 +218,7 @@ pub fn lookup_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjust
 
 /// Whether a `.cube` file's text declares a 3D table (`LUT_3D_SIZE`, which wins over `LUT_1D_SIZE` as in the
 /// parser). Data Order and Table Order were measured on 3D tables only; a 1D `.cube` keeps its result.
-fn is_3d_cube(bytes: &[u8]) -> bool {
+pub fn is_3d_cube(bytes: &[u8]) -> bool {
     let utf16 = |rest: &[u8], from: fn([u8; 2]) -> u16| String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|&c| from(c)).collect::<Vec<_>>());
     let text = match bytes {
         [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
