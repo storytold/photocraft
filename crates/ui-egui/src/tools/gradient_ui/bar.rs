@@ -1,13 +1,17 @@
-//! The Gradient tool's options-bar cells: Mode (live Gradient or Classic gradient), the gradient swatch, the style,
-//! and for the Classic gradient the blend mode and Opacity, then Reverse and Dither.
+//! The Gradient tool's options-bar cells: Mode (live Gradient or Classic gradient), the gradient swatch and the arrow
+//! that opens the gradient presets, the style, and for the Classic gradient the blend mode and Opacity, then Reverse
+//! and Dither.
 
+use craft::behavior::IconId;
 use craft::draw::ui::gradient::{GradientFillWords, GradientStyle, GradientSwatch};
+use craft::ui::buttons::IconButton;
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::pickers::Select;
+use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::text::NumberField;
 use photocraft_doc::BlendMode;
@@ -50,6 +54,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let modes = [Entry::new(false, tl!("Gradient").to_owned()), Entry::new(true, tl!("Classic gradient").to_owned())];
     let blends = blend_modes();
     let open_editor;
+    let presets;
     {
         let mut classic = app.ui.tool_options.gradient_classic && !locked_live;
         Field::new(tl!("Gradient mode").to_owned()).side(SideLabel::new().kind(LabelKind::Hidden)).show(ui, |ui, _| {
@@ -58,7 +63,9 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if !locked_live && classic != app.ui.tool_options.gradient_classic {
             app.ui.tool_options.gradient_classic = classic;
         }
-        open_editor = GradientSwatch::new(tl!("Gradient picker").to_string(), &tool_stops).sampler(&sampler).show(ui).clicked;
+        let swatch = GradientSwatch::new(tl!("Gradient picker").to_string(), &tool_stops).sampler(&sampler).show(ui);
+        open_editor = swatch.clicked;
+        presets = preset_arrow(ui, swatch.response.rect);
         Divider::vertical().show(ui);
         let style = stops::style_named(&app.ui.tool_options.gradient_style);
         if let Some(next) = Segmented::new(Label::from(tl!("Gradient style").to_string()), Bind::given(style), &styles).show(ui).value().copied() {
@@ -90,5 +97,60 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if open_editor {
         let _ = panel_docking::show_panel(app, "gradientEditor", None);
     }
+    if let Some(at) = presets {
+        preset_picker(app, ui, at);
+    }
     options_changed(app, &before);
+}
+
+/// The gradient preset picker's open state between passes, kept in egui's memory: it is the bar's popup, not a setting.
+#[derive(Clone, Copy, Default)]
+struct PresetPopup {
+    /// The picker is open.
+    open: bool,
+    /// The start time of the press on the arrow that closed the open picker: the click it ends in must not open it again.
+    closed_by_press: Option<f64>,
+}
+
+fn preset_popup_id() -> egui::Id {
+    egui::Id::unique("gradient-tool-preset-picker")
+}
+
+fn keep_popup(ui: &egui::Ui, popup: PresetPopup) {
+    ui.data_mut(|data| data.insert_temp(preset_popup_id(), popup));
+}
+
+/// The arrow right of the gradient swatch (`swatch`, its rect): a click, Enter or Space opens the gradient preset
+/// picker below the swatch, and closes it again. Returns where the picker hangs while it is open.
+fn preset_arrow(ui: &mut egui::Ui, swatch: egui::Rect) -> Option<egui::Pos2> {
+    let mut popup = ui.data(|data| data.get_temp::<PresetPopup>(preset_popup_id())).unwrap_or_default();
+    let label = tl!("Gradient presets").to_string();
+    let arrow = IconButton::new(IconId::new("chevron_down")).label(label.clone()).tooltip(label).popup(PopupKind::Listbox).expanded(popup.open).show(ui);
+    // The picker would read a press on the arrow as a press outside and close, and the click would open it again:
+    // the press closes it here, and its click is swallowed. Another press forgets it (a press dragged off the arrow
+    // ends in no click); the same press seen again, in a frame egui lays out twice, keeps it.
+    let (pressed, press_time) = ui.input(|input| (input.pointer.primary_pressed(), input.pointer.press_start_time()));
+    if pressed {
+        if popup.open && arrow.response.contains_pointer() {
+            popup.open = false;
+            popup.closed_by_press = press_time;
+        } else if popup.closed_by_press != press_time {
+            popup.closed_by_press = None;
+        }
+    }
+    if arrow.clicked() && popup.closed_by_press.take().is_none() {
+        popup.open = !popup.open;
+    }
+    keep_popup(ui, popup);
+    popup.open.then(|| swatch.left_bottom())
+}
+
+/// Shows the open gradient preset picker at `at`; a close (a pick that closes, Escape, a press outside) closes the
+/// arrow's popup too.
+fn preset_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Pos2) {
+    let mut open = true;
+    crate::panels::preset_browser::gradient_picker_at(app, ui, at, &mut open);
+    if !open && let Some(popup) = ui.data(|data| data.get_temp::<PresetPopup>(preset_popup_id())) {
+        keep_popup(ui, PresetPopup { open: false, ..popup });
+    }
 }
