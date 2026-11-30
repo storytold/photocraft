@@ -109,10 +109,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: r##"{"x":i32,"y":i32}"##,
             enabled: has_doc,
             run: |s, p| {
-                let coord = |k: &str| i32::try_from(int(p, k).unwrap_or(0)).map_err(|_| bad("document.pixel", format!("{k} must fit in 32 bits")));
+                let coord = |key: &str| {
+                    let value = int(p, key).ok_or_else(|| bad("document.pixel", format!("{key} must be a number")))?;
+                    i32::try_from(value).map_err(|_| bad("document.pixel", format!("{key} must fit in 32 bits")))
+                };
                 let (x, y) = (coord("x")?, coord("y")?);
                 let d = s.active().ok_or(EngineError::NoDocument)?;
-                // At i32::MAX the 1x1 rect saturates to empty: a pixel that far out is transparent.
+                let bounds = d.doc.bounds();
+                if s.authorize.is_some() && !bounds.contains(x, y) {
+                    return Err(bad("document.pixel", format!("pixel ({x}, {y}) is outside the {}×{} canvas", bounds.width(), bounds.height())));
+                }
                 let px = photocraft_compose::render(&d.doc, Rect::from_xywh(x, y, 1, 1)).px.first().copied().unwrap_or_default();
                 Ok(json!(px))
             },
