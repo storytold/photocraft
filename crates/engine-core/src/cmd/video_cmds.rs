@@ -4,7 +4,7 @@
 //! writes it back into the playhead's frame before anything re-syncs. Headless and scriptable. Frame persistence in `.pcraft` is a
 //! follow-up; a saved document keeps the current frame as the layer's content.
 
-use photocraft_doc::{Document, FrameView, Layer, LayerContent, Timeline, VideoData};
+use photocraft_doc::{Document, FrameView, Layer, LayerContent, LayerId, Timeline, VideoData};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
@@ -104,6 +104,36 @@ fn sync_layers(layers: &mut [Layer], cur: usize, fmt: photocraft_color::PixelFor
         }
     }
     Ok(())
+}
+
+/// Run `change`, a whole-canvas edit that changes each linked footage layer's displayed frame and
+/// its footage link alike (a canvas turn, a crop): a frame that showed the footage as decoded
+/// still does afterwards, so it stays unpainted rather than being stored as the layer's own pixels.
+pub(crate) fn keeping_decoded_frames<R>(doc: &mut Document, change: impl FnOnce(&mut Document) -> R) -> R {
+    fn decoded(layers: &[Layer], out: &mut Vec<LayerId>) {
+        for l in layers {
+            if let (Some(v), LayerContent::Raster(s)) = (&l.video, &l.content)
+                && v.footage.is_some()
+                && v.shown == Some(s.generation())
+            {
+                out.push(l.id);
+            }
+            if let Some(ch) = l.children() {
+                decoded(ch, out);
+            }
+        }
+    }
+    let mut ids = Vec::new();
+    decoded(&doc.layers, &mut ids);
+    let r = change(doc);
+    for id in ids {
+        if let Some(l) = doc.layer_mut(id)
+            && let (Some(v), LayerContent::Raster(s)) = (&mut l.video, &l.content)
+        {
+            v.shown = Some(s.generation());
+        }
+    }
+    r
 }
 
 /// Keep edits made to every video layer's displayed content (paint, fills, filters) by writing it
@@ -597,11 +627,12 @@ fn new_movie_layer(s: &mut Session, p: &Value, path: String, fmt: photocraft_col
         }
         let name = doc.next_layer_name(std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).unwrap_or("Video"));
         let mut l = Layer::raster(name, fmt);
-        // The first frame is the layer's content before it is placed, as for other footage.
-        if let LayerContent::Raster(surf) = &mut l.content
-            && let Ok(frame) = crate::footage::frame(&link, 0, fmt)
-        {
-            *surf = frame;
+        // The first frame is the layer's content before it is placed, as for other footage. It
+        // must decode: a movie whose pictures can't be read isn't added as an empty layer, as
+        // File › Open refuses it. Later frames show empty when they fail, as when scrubbing.
+        let first = crate::footage::frame(&link, 0, fmt).map_err(EngineError::Other)?;
+        if let LayerContent::Raster(surf) = &mut l.content {
+            *surf = first;
         }
         let mut v = VideoData::from_footage(link, fmt);
         v.fps = fps;
@@ -623,11 +654,16 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
     if crate::footage::is_movie(&path) {
         let link = link_movie("layer.videoLayers.replaceFootage", &path)?;
-        return edit_video(s, "Replace Footage", move |v, _| {
-            let (fps, show_altered) = (v.fps, v.show_altered);
-            *v = VideoData::from_footage(link, fmt);
-            v.fps = fps;
-            v.show_altered = show_altered;
+        return edit_video(s, "Replace Footage", move |v, cur| {
+            let mut new = VideoData::from_footage(link.clone(), fmt);
+            new.fps = v.fps;
+            new.show_altered = v.show_altered;
+            // The frame the layer will show must decode before the old footage (and its painted
+            // frames) is replaced, as File › Open requires of a movie's first frame.
+            if let Some(FrameView::Footage(n)) = new.view(cur, !new.show_altered) {
+                crate::footage::frame(&link, n, fmt).map_err(EngineError::Other)?;
+            }
+            *v = new;
             Ok(())
         });
     }
@@ -849,14 +885,14 @@ pub fn render_video_with(
     let _document = crate::doc_path::scope(st.path.as_deref().map(std::path::Path::new));
     let mut base = (*st.doc).clone();
     store(&mut base);
-    // A frame of footage that can't be decoded would render empty: refuse rather than write it.
-    let duration = base.timeline.as_ref().map_or(1, |t| t.duration).max(1);
-    check_footage(&base.layers, 0..duration)?;
     let frames = base.timeline.as_ref().map_or(1, |t| t.duration).max(1);
-    // Loaded timelines bypass the duration validation used by timeline.create/setProps.
+    // Loaded timelines bypass the duration validation used by timeline.create/setProps. Checked
+    // first: the footage check below visits every frame.
     if frames > crate::timeline_cmds::MAX_DURATION {
         return Err(EngineError::Other(format!("the timeline is {frames} frames; Render Video is limited to {} frames", crate::timeline_cmds::MAX_DURATION)));
     }
+    // A frame of footage that can't be decoded would render empty: refuse rather than write it.
+    check_footage(&base.layers, 0..frames)?;
     // Only the GIF delay reads the rate (frames come from the duration); rates under 1 fps are
     // valid timelines, so only an unusable loaded rate falls back to 30.
     let fps = base.timeline.as_ref().map(|t| t.fps).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(30.0);

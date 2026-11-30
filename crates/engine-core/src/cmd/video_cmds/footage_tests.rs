@@ -198,6 +198,128 @@ fn whole_image_edits_move_decoded_frames_with_the_painted_ones() {
         _ => panic!("a video layer shows raster content"),
     };
     assert!(bounds.width() <= 6 && bounds.height() <= 6, "the decoded frame was cropped too: {bounds:?}");
+    assert!(shown(&s, id, 1, 1)[3] > 0.5, "and what the crop keeps of it is still there");
+}
+
+/// A canvas turn or a crop moves a decoded frame with its link: the frame shown then stays
+/// unpainted, rather than becoming the layer's own pixels at the next playhead move.
+#[test]
+fn turning_or_cropping_the_canvas_leaves_decoded_frames_unpainted() {
+    let (mut s, id, _) = linked("turned-unpainted", 4);
+    goto(&mut s, 1);
+    s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    goto(&mut s, 2);
+    s.execute("image.crop", json!({"x": 2, "y": 2, "width": 8, "height": 8, "deleteCroppedPixels": true})).unwrap();
+    goto(&mut s, 3);
+    let v = video(&s, id);
+    assert!(v.footage.as_ref().unwrap().altered.iter().all(|a| !a), "no frame became painted");
+    assert!(v.frames.iter().all(|f| f.tile_count() == 0), "and none is held");
+}
+
+/// Paint on the displayed frame that no playhead move has stored yet is saved as paint: after
+/// reopening, moving away and back still shows it, not the decoded frame.
+#[test]
+fn paint_saved_before_the_playhead_moves_survives_a_reopen() {
+    let (mut s, id, synthetic) = linked("paint-then-save", 4);
+    goto(&mut s, 2);
+    paint(&mut s, id);
+    let doc = s.active().unwrap().doc.clone();
+    let bytes = photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap();
+    let mut again = crate::session();
+    again.add_document(photocraft_format::load_from_bytes(&bytes).unwrap(), None);
+    goto(&mut again, 3);
+    goto(&mut again, 2);
+    assert!(close(shown(&again, id, 3, 3)[0], 1.0) && close(shown(&again, id, 3, 3)[1], 0.0), "the paint is still there");
+    assert!(close(shown(&again, id, 20, 20)[0], synthetic.level(2)), "over the footage frame it was painted on");
+}
+
+/// A timeline too long to render is refused before the footage check visits its frames.
+#[test]
+fn render_video_refuses_an_overlong_timeline_first() {
+    let (mut s, _, _) = linked("overlong", 2);
+    s.edit("Load", |doc, _| {
+        if let Some(t) = &mut doc.timeline {
+            t.duration = usize::MAX;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let err = render_video_with(&s, &json!({"format": "png"}), |_, _| Ok(()), |_, _| true).unwrap_err().to_string();
+    assert!(err.contains("limited to"), "{err}");
+}
+
+/// Inspecting a document reports the footage beside it: a relative path is read from the
+/// document's folder, not the process's.
+#[test]
+fn inspecting_a_document_resolves_footage_beside_it() {
+    let folder = std::env::temp_dir().join(format!("pc-footage-inspect-{}", std::process::id()));
+    let info = crate::footage::register(&folder.join("clip.mp4").to_string_lossy(), Box::new(Synthetic::new(W, H, 3, 24.0)));
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": W, "height": H})).unwrap();
+    s.active_mut().unwrap().path = Some(folder.join("doc.pcraft").to_string_lossy().into_owned());
+    s.edit("Link", |doc, active| {
+        let fmt = doc.pixel_format();
+        doc.timeline = Some(Timeline::new(3, 24.0));
+        let mut l = Layer::raster("Movie", fmt);
+        l.video = Some(VideoData::from_footage(FootageLink::new("clip.mp4".into(), info), fmt));
+        *active = Some(crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::AutoEditable));
+        Ok(())
+    })
+    .unwrap();
+    let report = crate::inspect::document(s.active().unwrap());
+    let layers = report["layers"].as_array().unwrap();
+    let footage = layers.iter().find_map(|l| l["video"].get("footage")).expect("a linked layer");
+    assert_eq!(footage["online"], true, "{footage}");
+}
+
+/// New Video Layer from File refuses a movie whose first frame can't be decoded, adding nothing.
+#[test]
+fn a_movie_layer_whose_first_frame_fails_is_not_added() {
+    let file = path("first-frame-fails");
+    crate::footage::register(&file, Box::new(Synthetic { fail_at: Some(0), ..Synthetic::new(W, H, 3, 24.0) }));
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": W, "height": H})).unwrap();
+    let layers = s.active().unwrap().doc.layers.len();
+    let err = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": file})).unwrap_err().to_string();
+    assert!(err.contains("damaged"), "{err}");
+    assert_eq!(s.active().unwrap().doc.layers.len(), layers, "no layer was added");
+}
+
+/// Replace Footage with a movie whose frame at the playhead can't be decoded fails and keeps the
+/// layer's footage and painted frames.
+#[test]
+fn replacing_footage_with_an_undecodable_movie_keeps_the_old() {
+    let (mut s, id, _) = linked("replace-keeps", 4);
+    goto(&mut s, 1);
+    paint(&mut s, id);
+    // Moving on stores the paint; frame 0, now shown, is the one the new movie fails on.
+    goto(&mut s, 0);
+    let old = video(&s, id).clone();
+    let file = path("replace-keeps-new");
+    crate::footage::register(&file, Box::new(Synthetic { fail_at: Some(0), ..Synthetic::new(W, H, 4, 24.0) }));
+    let err = s.execute("layer.videoLayers.replaceFootage", json!({"path": file})).unwrap_err().to_string();
+    assert!(err.contains("damaged"), "{err}");
+    let now = video(&s, id);
+    assert_eq!(now.footage.as_ref().unwrap().link, old.footage.as_ref().unwrap().link, "the old footage stays linked");
+    assert!(now.footage.as_ref().unwrap().altered[1] && now.frames[1].tile_count() > 0, "and its painted frame stays");
+}
+
+/// A folder of image frames whose name ends like a movie's is a sequence, not a movie.
+#[test]
+fn a_folder_named_like_a_movie_is_an_image_sequence() {
+    let dir = std::env::temp_dir().join(format!("pc-footage-folder-{}.mp4", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut img = crate::session();
+    img.execute("file.new", json!({"width": W, "height": H, "background": "white"})).unwrap();
+    let png = photocraft_io::export(&img.active().unwrap().doc, "png", &photocraft_io::ExportOptions::default()).unwrap().bytes;
+    std::fs::write(dir.join("frame_0001.png"), &png).unwrap();
+    std::fs::write(dir.join("frame_0002.png"), &png).unwrap();
+    let (mut s, id, _) = linked("folder-replaced", 4);
+    s.execute("layer.videoLayers.replaceFootage", json!({"path": dir.to_string_lossy()})).unwrap();
+    let v = video(&s, id);
+    assert!(v.footage.is_none(), "no movie is linked");
+    assert_eq!(v.len(), 2, "the folder's frames are loaded");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

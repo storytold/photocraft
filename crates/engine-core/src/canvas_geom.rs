@@ -465,15 +465,18 @@ fn remap_pixels(doc: &mut Document, map: &dyn Fn(i32, i32) -> (i32, i32)) {
 
 /// Turns or flips the whole canvas. Pixels (and rendered caches) are remapped exactly, so nothing
 /// is re-rendered; vector geometry follows through the matching affine map.
+/// Linked footage turns with its link, so a decoded frame stays unpainted.
 pub(crate) fn turn_canvas(doc: &mut Document, turn: Turn) {
-    let (w, h) = (doc.size.width as i32, doc.size.height as i32);
-    let map = turn.pixel_map(w, h);
-    remap_pixels(doc, &map);
-    let a = turn.affine(f64::from(doc.size.width), f64::from(doc.size.height));
-    if turn.swaps() {
-        doc.size = photocraft_doc::Size::new(doc.size.height, doc.size.width);
-    }
-    transform_geometry(doc, &a);
+    crate::video_cmds::keeping_decoded_frames(doc, |doc| {
+        let (w, h) = (doc.size.width as i32, doc.size.height as i32);
+        let map = turn.pixel_map(w, h);
+        remap_pixels(doc, &map);
+        let a = turn.affine(f64::from(doc.size.width), f64::from(doc.size.height));
+        if turn.swaps() {
+            doc.size = photocraft_doc::Size::new(doc.size.height, doc.size.width);
+        }
+        transform_geometry(doc, &a);
+    })
 }
 
 #[cfg(test)]

@@ -37,6 +37,8 @@ pub fn document_detail(d: &DocState) -> Value {
 }
 
 fn document_with(d: &DocState, detail: bool) -> Value {
+    // Linked footage paths stored relative to the document name files beside it, as when editing.
+    let _document = crate::doc_path::scope(d.path.as_deref().map(std::path::Path::new));
     let doc = &d.doc;
     let selected = d.selected_layers();
     let instances = smart_instances(&doc.layers);

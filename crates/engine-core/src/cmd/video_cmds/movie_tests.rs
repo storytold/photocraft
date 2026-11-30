@@ -160,6 +160,19 @@ fn a_movie_whose_first_frame_fails_does_not_open() {
     crate::footage::forget(&path);
 }
 
+/// File › Open tries a movie again after it failed to open: a file repaired since opens.
+#[test]
+fn file_open_tries_a_movie_again_after_it_failed() {
+    let p = std::env::temp_dir().join(format!("pc-movie-cmds-{}-repaired.mp4", std::process::id()));
+    std::fs::write(&p, b"not a movie yet").unwrap();
+    let path = p.to_string_lossy().into_owned();
+    assert!(crate::footage::movie_document(&path).is_err());
+    std::fs::write(&p, h264(Container::Mp4, W, H, 3, 25).unwrap()).unwrap();
+    assert!(crate::footage::movie_document(&path).is_ok(), "the repaired file opens");
+    crate::footage::forget(&path);
+    let _ = std::fs::remove_file(&p);
+}
+
 /// Reload Frame on a movie that is gone says so and leaves the frame as it was, rather than
 /// showing an empty frame as if it were the file's.
 #[test]

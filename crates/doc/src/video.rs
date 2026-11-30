@@ -46,6 +46,10 @@ pub struct FootageLink {
     pub clip: Option<Vec<[f64; 2]>>,
 }
 
+/// Most corners a footage crop polygon ([`FootageLink::clip`]) may have. Native files with more
+/// are refused when loaded, so a crop that would need more is refused before it is made.
+pub const MAX_FOOTAGE_CLIP_CORNERS: usize = 1024;
+
 impl FootageLink {
     pub fn new(path: String, info: FootageInfo) -> Self {
         FootageLink { path, info, placement: photocraft_geom::Affine::IDENTITY, clip: None }

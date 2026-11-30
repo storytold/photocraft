@@ -71,6 +71,11 @@ fn open_movie(_: &str) -> Result<Box<dyn FootageDecoder>, String> {
 /// and decoded again when shown.
 const DEFAULT_CACHE_BYTES: u64 = 1 << 30;
 
+/// Movie files kept open at once. Past this, the one used least recently is closed (its decoder,
+/// index and file handle go; its decoded frames stay cached) and opened again when next used, so
+/// a long session of different clips doesn't hold every file it ever showed.
+const MAX_OPEN_FILES: usize = 16;
+
 struct Source {
     decoder: Mutex<Box<dyn FootageDecoder>>,
     info: FootageInfo,
@@ -137,6 +142,9 @@ struct Registry {
     /// Bumped by [`register`] and [`forget`] for a path: an open that started before either
     /// sees a different number when it finishes, and its decoder is not kept.
     generations: HashMap<String, u64>,
+    /// Files the opener opened and that are still open, least recently used first; past
+    /// [`MAX_OPEN_FILES`] the first is closed. Decoders tests [`register`] aren't counted.
+    open: VecDeque<String>,
     cache: Cache,
 }
 
@@ -148,8 +156,34 @@ impl Registry {
     /// Drop what is held for `path` and invalidate opens in progress.
     fn invalidate(&mut self, path: &str) {
         self.sources.remove(path);
+        self.open.retain(|k| k != path);
         self.cache.forget(path);
         *self.generations.entry(path.to_string()).or_insert(0) += 1;
+    }
+
+    /// `key`, an open file, was just used.
+    fn touch(&mut self, key: &str) {
+        if let Some(i) = self.open.iter().position(|k| k == key)
+            && let Some(k) = self.open.remove(i)
+        {
+            self.open.push_back(k);
+        }
+    }
+
+    /// Keep `opened`, just opened through the opener, as `key`'s source, closing the least
+    /// recently used file past [`MAX_OPEN_FILES`]. A request still reading a closed file keeps its
+    /// own decoder until it finishes (its frame isn't cached: the decoder is no longer current).
+    fn keep(&mut self, key: &str, opened: Result<Arc<Source>, String>) {
+        let ok = opened.is_ok();
+        self.sources.insert(key.to_string(), opened);
+        if ok {
+            self.open.push_back(key.to_string());
+            while self.open.len() > MAX_OPEN_FILES {
+                if let Some(old) = self.open.pop_front() {
+                    self.sources.remove(&old);
+                }
+            }
+        }
     }
 }
 
@@ -206,9 +240,10 @@ pub fn set_cache_limit(bytes: u64) {
 fn source(path: &str) -> Result<Arc<Source>, String> {
     let key = key_of(path);
     let seen = {
-        let r = lock(registry());
-        if let Some(s) = r.sources.get(&key) {
-            return s.clone();
+        let mut r = lock(registry());
+        if let Some(s) = r.sources.get(&key).cloned() {
+            r.touch(&key);
+            return s;
         }
         r.generation(&key)
     };
@@ -230,7 +265,11 @@ fn keep_opened(key: &str, seen: u64, opened: Result<Arc<Source>, String>) -> Res
     if r.generation(key) != seen {
         return opened;
     }
-    r.sources.entry(key.to_string()).or_insert(opened).clone()
+    if let Some(first) = r.sources.get(key) {
+        return first.clone();
+    }
+    r.keep(key, opened.clone());
+    opened
 }
 
 /// Refuse to read the file at `path` for a session that may not: a footage path is document
@@ -260,15 +299,18 @@ pub fn probe(path: &str) -> Result<FootageInfo, String> {
     source(path).map(|s| s.info)
 }
 
-/// Whether `path` names a movie file the footage reader opens (by its extension).
+/// Whether `path` names a movie file the footage reader opens: by its extension, and not a
+/// folder (a folder of image frames named like a movie is a sequence).
 pub fn is_movie(path: &str) -> bool {
-    photocraft_io::is_movie_name(path)
+    photocraft_io::is_movie_name(path) && !crate::doc_path::resolve(path).map_or_else(|_| std::path::Path::new(path).is_dir(), |p| p.is_dir())
 }
 
 /// A new document showing the movie at `path`, as File › Open makes one: the movie's picture
 /// size, a timeline at its rate and length, and one video layer named after the file, showing
 /// the first frame.
 pub fn movie_document(path: &str) -> Result<Document, String> {
+    // Opening the file by name tries it again after an earlier failure (a file since repaired).
+    retry(path);
     let info = probe(path)?;
     if info.frames > crate::timeline_cmds::MAX_DURATION {
         return Err(format!("`{path}` has {} frames; a video layer is limited to {}", info.frames, crate::timeline_cmds::MAX_DURATION));
@@ -303,7 +345,7 @@ pub fn status(link: &FootageLink, frames_used: usize) -> Result<(), String> {
 pub fn frame(link: &FootageLink, n: usize, format: PixelFormat) -> Result<Surface, String> {
     authorized(&link.path)?;
     let decoded = decoded(&link.path, n, format)?;
-    Ok(place(decoded, link))
+    place(decoded, link)
 }
 
 fn decoded(path: &str, n: usize, format: PixelFormat) -> Result<Surface, String> {
@@ -330,7 +372,7 @@ fn decoded(path: &str, n: usize, format: PixelFormat) -> Result<Surface, String>
 
 /// Crop `s` (footage pixels) by `link.clip` and map it into the document by `link.placement`:
 /// exactly for whole-pixel moves and quarter turns, resampled otherwise.
-fn place(s: Surface, link: &FootageLink) -> Surface {
+fn place(s: Surface, link: &FootageLink) -> Result<Surface, String> {
     let frame = Rect::from_xywh(0, 0, link.info.width, link.info.height);
     let (s, keep) = match &link.clip {
         Some(polygon) => keep_inside(&s, polygon, frame),
@@ -338,19 +380,20 @@ fn place(s: Surface, link: &FootageLink) -> Surface {
     };
     let a = link.placement;
     if a == Affine::IDENTITY {
-        return s;
+        return Ok(s);
     }
     let whole = |v: f64| (v - v.round()).abs() < 1e-9;
     let [m0, m1, m2, m3, dx, dy] = a.m;
     if m0 == 1.0 && m1 == 0.0 && m2 == 0.0 && m3 == 1.0 && whole(dx) && whole(dy) {
-        return photocraft_algo::resample::translate_surface(&s, dx.round() as i32, dy.round() as i32);
+        return Ok(photocraft_algo::resample::translate_surface(&s, dx.round() as i32, dy.round() as i32));
     }
     // A quarter turn or flip with whole-pixel offsets maps pixels exactly: nearest keeps them.
     let unit = |v: f64| v == 0.0 || v.abs() == 1.0;
     let exact = [m0, m1, m2, m3].iter().all(|v| unit(*v)) && whole(dx) && whole(dy);
     let interp = if exact { photocraft_algo::transform::Interp::Nearest } else { photocraft_algo::transform::Interp::Bicubic };
     let h = photocraft_algo::transform::Homography([m0, m2, dx, m1, m3, dy, 0.0, 0.0, 1.0]);
-    let warped = photocraft_algo::transform::warp_surface(&s, keep, &h, interp).unwrap_or_else(|_| Surface::new(s.format()));
+    // An empty frame here would pass for the footage: a placement that can't be made is an error.
+    let warped = photocraft_algo::transform::warp_surface(&s, keep, &h, interp).map_err(|e| format!("the frame can't be placed in the document: {e}"))?;
     // Resampling spreads the kept edge over the pixels around it: hold the result to the crop as
     // it lands in the document, as the painted frames were cropped there.
     match &link.clip {
@@ -363,9 +406,9 @@ fn place(s: Surface, link: &FootageLink) -> Surface {
                 })
                 .collect();
             let bounds = warped.content_bounds();
-            keep_inside(&warped, &landed, bounds).0
+            Ok(keep_inside(&warped, &landed, bounds).0)
         }
-        None => warped,
+        None => Ok(warped),
     }
 }
 
@@ -378,8 +421,9 @@ pub(crate) fn transform(link: &mut FootageLink, a: &Affine) {
 /// Keep only the part of the footage that lands inside `r` (document pixels): Delete Cropped
 /// Pixels on a layer whose frames are decoded. The crop's corners are mapped back into footage
 /// pixels, so the kept part is exactly the crop whatever turn or scale the footage has, and a
-/// later crop narrows it further.
-pub(crate) fn clip(link: &mut FootageLink, r: Rect) {
+/// later crop narrows it further. A crop whose kept part would have more corners than a document
+/// may store ([`photocraft_doc::MAX_FOOTAGE_CLIP_CORNERS`]) is refused, leaving `link` as it was.
+pub(crate) fn clip(link: &mut FootageLink, r: Rect) -> Result<(), String> {
     let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)];
     let quad: Vec<[f64; 2]> = match link.placement.inverse() {
         Some(inv) => corners
@@ -393,11 +437,25 @@ pub(crate) fn clip(link: &mut FootageLink, r: Rect) {
         None => Vec::new(),
     };
     let quad = if quad.iter().flatten().all(|v| v.is_finite()) { quad } else { Vec::new() };
-    let kept = match &link.clip {
+    let mut kept = match &link.clip {
         Some(old) => intersect_convex(old, &quad),
         None => quad,
     };
+    // Corners that coincide exactly are one corner: dropping the repeats keeps the same polygon.
+    kept.dedup();
+    while kept.len() > 1 && kept.first() == kept.last() {
+        kept.pop();
+    }
+    if kept.len() > photocraft_doc::MAX_FOOTAGE_CLIP_CORNERS {
+        return Err(format!(
+            "the crop would leave `{}`'s footage with {} corners to keep; a document stores at most {}",
+            link.path,
+            kept.len(),
+            photocraft_doc::MAX_FOOTAGE_CLIP_CORNERS
+        ));
+    }
     link.clip = Some(kept);
+    Ok(())
 }
 
 /// Twice the signed area of `p` (positive when its corners run counter-clockwise in a y-up frame).
@@ -475,11 +533,14 @@ fn keep_inside(s: &Surface, polygon: &[[f64; 2]], frame: Rect) -> (Surface, Rect
         return (Surface::with_default(s.format(), &s.default_pixel()), Rect::EMPTY);
     }
     let mut out = photocraft_algo::resample::crop_surface(s, bounds);
-    // An axis-aligned crop on whole pixels is already exact; only slanted edges need each row.
+    // An axis-aligned crop on whole pixels is already exact; only slanted edges need each row. It
+    // takes four distinct corners on two columns and two rows: a triangle with a repeated corner
+    // also has only two of each.
     let aligned = polygon.len() == 4 && polygon.iter().all(|[x, y]| x.fract() == 0.0 && y.fract() == 0.0) && {
         let xs: std::collections::BTreeSet<i64> = polygon.iter().map(|p| p[0] as i64).collect();
         let ys: std::collections::BTreeSet<i64> = polygon.iter().map(|p| p[1] as i64).collect();
-        xs.len() <= 2 && ys.len() <= 2
+        let corners: std::collections::BTreeSet<(i64, i64)> = polygon.iter().map(|p| (p[0] as i64, p[1] as i64)).collect();
+        xs.len() == 2 && ys.len() == 2 && corners.len() == 4
     };
     if !aligned {
         let clear = s.default_pixel();
@@ -581,5 +642,62 @@ mod tests {
         let seen = lock(registry()).generation(&path);
         assert!(keep_opened(&path, seen, opened(2)).is_ok());
         assert!(lock(registry()).sources.get(&path).is_some_and(Result::is_ok), "an open nothing overtook is kept");
+    }
+
+    /// Past the limit of open files, the one used least recently is closed; one used since stays.
+    #[test]
+    fn only_so_many_movie_files_stay_open() {
+        let path = |i: usize| format!("test-footage://{}/open-{i}.mp4", std::process::id());
+        let keep = |i: usize| {
+            let p = path(i);
+            let seen = lock(registry()).generation(&p);
+            assert!(keep_opened(&p, seen, opened(2)).is_ok());
+        };
+        for i in 0..MAX_OPEN_FILES {
+            keep(i);
+        }
+        lock(registry()).touch(&path(0));
+        keep(MAX_OPEN_FILES);
+        let r = lock(registry());
+        assert!(!r.sources.contains_key(&path(1)), "the least recently used file is closed");
+        assert!(r.sources.contains_key(&path(0)), "a file used since stays open");
+        assert!(r.sources.contains_key(&path(MAX_OPEN_FILES)), "and so does the one just opened");
+        assert!(r.open.len() <= MAX_OPEN_FILES);
+    }
+
+    /// A triangle given as four corners (one repeated) on two columns and two rows is cut along
+    /// its slanted edge, not kept as the rectangle around it.
+    #[test]
+    fn a_triangle_with_a_repeated_corner_is_not_a_rectangle() {
+        let fmt = PixelFormat { mode: photocraft_color::ColorMode::Rgb, sample: photocraft_color::SampleType::U8, alpha: true };
+        let mut s = Surface::new(fmt);
+        s.fill_rect(Rect::from_xywh(0, 0, 8, 8), &[1.0, 1.0, 1.0, 1.0]);
+        let (kept, _) = keep_inside(&s, &[[0.0, 0.0], [4.0, 0.0], [0.0, 4.0], [0.0, 4.0]], Rect::from_xywh(0, 0, 8, 8));
+        assert!(kept.pixel(0, 0)[3] > 0.5, "inside the triangle");
+        assert!(kept.pixel(3, 3)[3] < 0.5, "outside it, though inside its bounding box");
+    }
+
+    /// A crop that would leave the footage's kept part with more corners than a document can store
+    /// is refused and changes nothing; one within the limit is made.
+    #[test]
+    fn a_crop_past_the_corner_limit_is_refused() {
+        // A 1,024-gon so large that a crop line at x = 0 cuts off only its leftmost corner.
+        let (n, r) = (photocraft_doc::MAX_FOOTAGE_CLIP_CORNERS, 100_000.0);
+        let polygon: Vec<[f64; 2]> = (0..n)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                [r - 0.5 + r * a.cos(), r * a.sin()]
+            })
+            .collect();
+        let mut link = FootageLink::new("corners.mp4".into(), FootageInfo { width: 300_000, height: 300_000, frames: 1, fps: 24.0 });
+        link.clip = Some(polygon);
+        let before = link.clip.clone();
+        // The leftmost corner is at x = -0.5 and its neighbours are past x = 1: cutting it off at
+        // x = 0 replaces it with two.
+        assert!(clip(&mut link, Rect::new(0, -200_000, 300_000, 200_000)).is_err());
+        assert_eq!(link.clip, before, "a refused crop leaves the link as it was");
+        // A crop that keeps everything keeps the polygon, at the limit.
+        assert!(clip(&mut link, Rect::new(-1, -200_000, 300_000, 200_000)).is_ok());
+        assert_eq!(link.clip.as_ref().map(Vec::len), Some(n));
     }
 }

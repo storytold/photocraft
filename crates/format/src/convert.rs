@@ -113,10 +113,24 @@ fn opt_blob(b: &Option<Arc<Vec<u8>>>, sink: &mut dyn Sink) -> Option<Hash> {
     b.as_ref().map(|b| sink.blob(b))
 }
 
-/// Most corners a video layer's footage crop polygon may have: each crop adds at most four.
-const MAX_CLIP_CORNERS: usize = 1024;
+/// Most corners a video layer's footage crop polygon may have; crops that would need more are
+/// refused when made.
+const MAX_CLIP_CORNERS: usize = photocraft_doc::MAX_FOOTAGE_CLIP_CORNERS;
 
-fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifest::VideoDataM {
+/// `v` as saved, for a layer showing `content` at playhead `at`. Paint on the displayed frame of
+/// linked footage that no playhead move has stored yet is stored first, so the frame is saved as
+/// painted and a reopened document doesn't take the paint for the decoded frame.
+fn video_m(v: &photocraft_doc::VideoData, content: Option<&Surface>, at: usize, sink: &mut dyn Sink) -> crate::manifest::VideoDataM {
+    let stored;
+    let v = match content {
+        Some(c) if v.footage.is_some() && v.show_altered => {
+            let mut s = v.clone();
+            s.store(at, c);
+            stored = s;
+            &stored
+        }
+        _ => v,
+    };
     crate::manifest::VideoDataM {
         frames: v.frames.iter().map(|f| surface_m(f, sink)).collect(),
         original_frames: v.original_frames.as_ref().map(|frames| frames.iter().map(|f| surface_m(f, sink)).collect()),
@@ -127,11 +141,12 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
     }
 }
 
-fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
+/// `l` as saved; `at` is the timeline's playhead, the frame video layers display.
+fn layer_m(l: &Layer, at: usize, sink: &mut dyn Sink) -> LayerM {
     let content = match &l.content {
         LayerContent::Raster(s) => ContentM::Raster { surface: surface_m(s, sink) },
         LayerContent::Group(g) => ContentM::Group {
-            children: g.children.iter().map(|c| layer_m(c, sink)).collect(),
+            children: g.children.iter().map(|c| layer_m(c, at, sink)).collect(),
             expanded: g.expanded,
             artboard: g.artboard.clone(),
             frame_stroke: g.frame_stroke.clone(),
@@ -235,7 +250,13 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
         excluded_channels: l.excluded_channels,
         blend_if: l.blend_if.clone(),
         advanced: l.advanced,
-        video: l.video.as_ref().map(|v| video_m(v, sink)),
+        video: l.video.as_ref().map(|v| {
+            let content = match &l.content {
+                LayerContent::Raster(s) => Some(s),
+                _ => None,
+            };
+            video_m(v, content, at, sink)
+        }),
         xmp: l.xmp.as_deref().map(str::to_string),
     }
 }
@@ -258,7 +279,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         mode: d.mode,
         depth: d.depth,
         icc_profile: opt_blob(&d.icc_profile, sink),
-        layers: d.layers.iter().map(|l| layer_m(l, sink)).collect(),
+        layers: d.layers.iter().map(|l| layer_m(l, d.timeline.as_ref().map_or(0, |t| t.current), sink)).collect(),
         channels: d.channels.iter().map(|c| channel_m(c, sink)).collect(),
         guides: d.guides.clone(),
         ruler_origin: d.ruler_origin,
