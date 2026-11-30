@@ -1,7 +1,7 @@
 //! #12935: the Quick Selection tool's canvas menu lists the reference application's rows, the
 //! same two menus as the Object Selection tool (#12866): with a selection, no Distort or
 //! Perspective and Delete and Fill Selection after the fills; with none, the layer menu. The
-//! marquees', lassos' and Magic Wand's menus are unchanged.
+//! marquees' and lassos' menus are unchanged.
 
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -115,7 +115,7 @@ fn the_other_selection_tools_keep_their_menus() {
         Tool::Lasso,
         Tool::PolygonLasso,
         Tool::MagneticLasso,
-        Tool::MagicWand,
+        // The Magic Wand has its own menus (#11783, wand_menu_tests).
     ];
     for tool in tools {
         for (selection, menu) in [(true, SELECTION_MENU), (false, NO_SELECTION_MENU)] {
