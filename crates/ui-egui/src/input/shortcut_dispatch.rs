@@ -464,7 +464,55 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
             }
         }
     }
+    legacy_channel_keys(app, rows, &taken, &mut overrides);
     overrides
+}
+
+/// Whether Use Legacy Channel Shortcuts applies now: it is on and the active document is RGB (#14325).
+pub(crate) fn legacy_channel_keys_on(app: &PhotocraftApp) -> bool {
+    app.session.prefs().use_legacy_channel_shortcuts && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb)
+}
+
+/// Use Legacy Channel Shortcuts (#14325): in an RGB document ⌘1…⌘7 target the channels one key lower
+/// ([`photocraft_engine::prefs::LEGACY_CHANNEL_SHORTCUTS`]). They take the default ⌘-digit keys of 100%, the composite
+/// and the channel slots, never a key the user gave a command or an action holds; ⌥⌘0 still zooms to 100%. Only the
+/// keymap changes: the menus ([`crate::menus::items`]) and Edit › Keyboard Shortcuts show the commands' own keys, as
+/// the reference application does.
+fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord], overrides: &mut Overrides) {
+    use photocraft_engine::prefs::{LEGACY_CHANNEL_SHORTCUTS, replaced_by_legacy_channel_keys};
+    if !legacy_channel_keys_on(app) {
+        return;
+    }
+    let prefs = app.session.prefs();
+    let chord = |key: &str| Chord::parse(key).ok();
+    let digits: Vec<Chord> = (1..=9).filter_map(|n| chord(&format!("Cmd+{n}"))).collect();
+    // A key the user gave the command (main or further) is theirs, not a default the table replaces.
+    let explicit = |id: &str, key: &str| {
+        let key = chord(key);
+        prefs.shortcuts.get(id).is_some_and(|k| chord(k) == key) || prefs.alternate_shortcuts.get(id).is_some_and(|keys| keys.iter().any(|k| chord(k) == key))
+    };
+    // Every key the user assigned: the table never takes one of them from its command.
+    let user: Vec<Chord> = prefs.shortcuts.values().chain(prefs.alternate_shortcuts.values().flatten()).filter_map(|k| chord(k)).collect();
+    let ids = RUNTIME_COMMANDS.iter().map(|(id, _)| *id).chain(rows.iter().map(|row| row.command.id.as_str()));
+    for id in ids.filter(|id| replaced_by_legacy_channel_keys(id)) {
+        let main = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref());
+        let mut keys: Vec<String> = main.iter().cloned().collect();
+        keys.extend(prefs.alternates(id, main.as_deref()));
+        keys.retain(|key| !held_by_action(taken, key) && (explicit(id, key) || !chord(key).is_some_and(|c| digits.contains(&c))));
+        // A command the user left without a key stays without one.
+        let cleared = prefs.shortcuts.get(id).is_some_and(String::is_empty);
+        if let Some((key, _)) = LEGACY_CHANNEL_SHORTCUTS.iter().find(|(_, command)| *command == id)
+            && !cleared
+            && !held_by_action(taken, key)
+            && !chord(key).is_some_and(|c| user.contains(&c))
+        {
+            keys.push((*key).to_string());
+        }
+        match runtime_by_id().get(id) {
+            Some(bridged) => overrides.insert(bridged.command().key(), keys),
+            None => overrides.insert(id, keys),
+        };
+    }
 }
 
 /// With `legacy` (a run started with Use Legacy Undo Shortcuts, #14319), the undo rows take that run's keys as their
