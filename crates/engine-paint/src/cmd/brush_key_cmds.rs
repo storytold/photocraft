@@ -124,7 +124,12 @@ fn step_preset(s: &mut Session, step: Step) -> Result<Value> {
     Ok(json!({ "preset": name }))
 }
 
+/// ⇧[ / ⇧]: a sampled tip has no hardness, so the keys leave it as it is (#17635): no change, no
+/// alert, no error (the result says `unchanged`). Round tips step by quarters ([`hardness_step`]).
 fn hardness(s: &mut Session, up: bool) -> Result<Value> {
+    if s.tools.brush.tip.bitmap().is_some() {
+        return Ok(json!({ "unchanged": true }));
+    }
     let hardness = hardness_step(s.tools.brush.hardness, up);
     crate::brush_cmds::set_brush(s, &json!({ "brush": { "hardness": hardness } }))
 }
@@ -178,6 +183,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "brush_key_cmds/bracket_steps_tests.rs"]
 mod bracket_steps_tests;
+
+#[cfg(test)]
+#[path = "brush_hardness_keys_sampled_tests.rs"]
+mod brush_hardness_keys_sampled_tests;
 
 #[cfg(test)]
 mod tests {
