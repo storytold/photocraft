@@ -242,3 +242,24 @@ fn spiral_runs_in_every_mode_and_depth() {
         assert_eq!(undo_label(&s).as_deref(), Some("Fill"), "{mode}/{depth}");
     }
 }
+
+#[test]
+fn a_tile_larger_than_the_canvas_packed_tightest_still_covers_every_pixel() {
+    // A 1024 x 1024 opaque tile at the most overlap (-1022 px on both spacings): rings and tiles 2 px apart, so most
+    // tiles near a pixel's turns do not reach it. The first tile alone covers the whole 600 x 400 canvas, so no pixel
+    // may stay transparent, also at the canvas edge far from the centre.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1024, "height": 1024, "background": "white"})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    s.execute("edit.definePattern", json!({"name": "big", "rect": [0, 0, 1024, 1024]})).unwrap();
+    for upright in [true, false] {
+        s.execute("file.new", json!({"width": 600, "height": 400, "background": "white"})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.execute("select.rect", json!({"x": 596, "y": 196, "width": 4, "height": 8})).unwrap();
+        let p = json!({"pattern": "big", "ringSpacing": -1022, "patternSpacing": -1022, "keepUpright": upright});
+        s.execute("edit.fill", spiral(p)).unwrap();
+        for (x, y) in [(599, 199), (596, 196), (599, 203)] {
+            assert!(pixel(&s, x, y)[3] > 0.99, "upright {upright}: ({x}, {y}) {:?}", pixel(&s, x, y));
+        }
+    }
+}
