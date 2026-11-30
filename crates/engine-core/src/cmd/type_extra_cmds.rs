@@ -747,6 +747,13 @@ fn set_feature(st: &mut photocraft_doc::text::CharStyle, tag: &str, on: bool) {
         "liga" => st.ligatures = on,
         "dlig" => st.discretionary_ligatures = on,
         _ => {
+            // A character's own alternate from a PSD follows the flag (`feature_on`) as a later
+            // entry; Photoshop keeps it apart from the flag, so only the flag changes.
+            let first = st.features.iter().position(|f| f.tag == tag);
+            if let Some(i) = first.filter(|&i| st.features[i + 1..].iter().any(|f| f.tag == tag)) {
+                st.features[i].value = u16::from(on);
+                return;
+            }
             st.features.retain(|f| f.tag != tag);
             if on {
                 st.features.push(FontFeature { tag: tag.into(), value: 1 });
