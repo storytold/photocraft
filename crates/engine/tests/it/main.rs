@@ -100,6 +100,7 @@ mod layer_row_history_names;
 mod layers_thumbnail_history_names;
 mod live_dab_matches_replay;
 mod live_line_transform;
+mod load_stack_smart_name;
 mod magnetic_lasso_composite;
 mod mask_lock_all;
 mod memory_prefs;
