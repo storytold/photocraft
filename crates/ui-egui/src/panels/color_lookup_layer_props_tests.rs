@@ -1,4 +1,4 @@
-//! #18364: a Color Lookup layer's Properties show the LUT picker in its "3D LUT File" row and Dither, with no
+//! #18364: a Color Lookup layer's Properties show the LUT picker in its "3D LUT File" row and a Dither checkbox, with no
 //! interpolation choice, and their Reset returns the layer to a new layer's state.
 
 use egui::vec2;
@@ -51,7 +51,9 @@ fn the_picker_sits_in_a_labelled_row_with_dither_and_no_interpolation_choice() {
     let h = harness();
     let picker = h.get_by_role(egui::accesskit::Role::ComboBox);
     assert_eq!(picker.accesskit_node().label().as_deref(), Some("3D LUT File"));
-    let dither = h.get_by_label("Dither").rect();
+    let dither = h.get_by_label("Dither");
+    assert_eq!(dither.accesskit_node().role(), egui::accesskit::Role::CheckBox, "Dither is a checkbox, as in the reference application");
+    let dither = dither.rect();
     assert!(picker.rect().min.x > dither.min.x + 20.0, "room for the row's label: picker {:?}, Dither {dither:?}", picker.rect());
     assert!(picker.rect().max.y <= dither.min.y, "Dither comes after the picker");
     for gone in ["Trilinear", "Tetrahedral", "Interpolation"] {

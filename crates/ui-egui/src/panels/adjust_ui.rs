@@ -10,7 +10,7 @@ use craft::behavior::EditEvent;
 // PLAN: `craft::cms` needs the umbrella's `cms` feature in crates/ui-egui/Cargo.toml (not in this set).
 use craft::cms::lutfile::{LutError, LutFile, write_cube};
 use craft::color_ui::ui::{LutChoice, LutPicker};
-use craft::ui::choice::Switch;
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show, ShowContainer};
 use craft::ui::form::Field;
 use photocraft_doc::{Adjustment, LayerId};
@@ -80,7 +80,7 @@ fn apply_loaded(app: &mut PhotocraftApp, layer: LayerId, loaded: Result<LutFile,
 }
 
 /// The Color Lookup layer's controls, as the reference application lays them out: the LUT picker in its "3D LUT File"
-/// row, then Dither. There is no interpolation choice: a new layer interpolates tetrahedrally, as the dialog does
+/// row, then the Dither checkbox. There is no interpolation choice: a new layer interpolates tetrahedrally, as the dialog does
 /// (#18364); an agent can still set `interpolation` through `layer.setAdjustment`.
 pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &Adjustment) {
     let Adjustment::ColorLookup { dither, .. } = adj else { return };
@@ -122,7 +122,7 @@ pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: Layer
             apply_loaded(app, id, loaded);
         }
     }
-    let dithered = Switch::new(Bind::given(*dither)).label(tl!("Dither")).show(ui);
+    let dithered = Checkbox::new(Bind::given(*dither)).label(tl!("Dither")).show(ui);
     if let Some(on) = dithered.events.committed().copied() {
         set_adjustment(app, id, json!({"dither": on}));
     }
