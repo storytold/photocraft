@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use craft::behavior::geometry::BoxAllow;
 use craft::behavior::kurbo::Rect;
 use craft::draw::ui::transform::{TransformEdit, TransformSession};
@@ -8,8 +10,8 @@ use super::commit::{cancel, commit};
 use super::draw::texture_quad;
 use super::preview::{Above, AbovePlan, preview_image};
 use super::{
-    Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
-    PhotocraftApp, Several, Warp, WarpStyle, default_interpolation, json, settings, swap_mode_texels,
+    Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, LiveMask, MadeLayer, OpenPreview,
+    OtherTexels, PhotocraftApp, Several, Warp, WarpStyle, default_interpolation, json, settings, swap_mode_texels,
 };
 use crate::state::{FreeTransform, SessionWarp};
 
@@ -590,7 +592,22 @@ fn begin_lone(
     };
     let (lifted, rest) = tc::split_gray_selected(&surf, sel).map_err(|e| e.to_string())?.ok_or("this channel can't be transformed")?;
     crate::type_tool::commit(app);
+    // Alpha channels, the Quick Mask and disabled masks keep the grey preview.
+    let revision = app.session.active().map_or(0, |st| st.revision);
     let layer = app.session.active().and_then(|st| st.active_layer).map_or(0, |l| l.0);
+    let shows_through_layer = target == json!("mask") && doc.layer(LayerId(layer)).and_then(|l| l.mask.as_ref()).is_some_and(|mask| mask.enabled);
+    let live_mask = shows_through_layer.then(|| LiveMask {
+        lifted: lifted.clone(),
+        revision,
+        quad: None,
+        shown: None,
+        drawn: 0,
+        areas: VecDeque::new(),
+        running: None,
+        sync_limit: super::LIVE_MASK_SYNC_PIXELS,
+        ctx: ctx.clone(),
+        stop: Arc::default(),
+    });
     let mut pd = (*doc).clone();
     let tp = json!({ "target": target });
     if let Ok(Some(s)) = tc::lone_target_mut(&mut pd, Some(LayerId(layer)), &tp) {
@@ -600,7 +617,7 @@ fn begin_lone(
     let session = app.ui.alloc_id();
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), super::preview::read_surface(&lifted, b, max_side));
-    app.transform_preview = Some(OpenPreview { opacity: 0.6, ..OpenPreview::new(session, Arc::new(pd), textures, app.ui.tool) });
+    app.transform_preview = Some(OpenPreview { opacity: 0.6, live_mask, ..OpenPreview::new(session, Arc::new(pd), textures, app.ui.tool) });
     // A lone mask or channel keeps the box: it does not warp.
     app.ui.transform = Some(FreeTransform {
         session: open_session(app, rect, BoxAllow::default(), false),

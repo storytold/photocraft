@@ -6,6 +6,7 @@
 //! pixels and commits through the engine. ↩ commits, Esc cancels. Undo and Redo step through the
 //! session's own changes, not the document's history.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use craft::behavior::geometry::{SnapLine, TransformMode};
@@ -49,6 +50,7 @@ pub(crate) use preview::solo_layer;
 use preview::{Above, composite_image, show_only};
 #[cfg(test)]
 use preview::{covering, preview_image};
+pub(crate) use preview::{live_mask_damage, live_mask_doc, live_mask_drawn};
 pub use warp::{edit_session_warp, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
@@ -68,7 +70,7 @@ pub(crate) struct Preparing {
 
 /// The canvas key of an open box's preview document (`display_doc`).
 pub(crate) fn preview_key(session: u64) -> u64 {
-    (1 << 40) + session
+    PREVIEW_BASE + session
 }
 
 /// Where the document under an open box differs from the document itself: the moving layer
@@ -143,7 +145,59 @@ pub struct OpenPreview {
     other_texels: Option<OtherTexels>,
     /// A box over several layers (#6501): their composite, which `textures` holds.
     several: Option<Several>,
+    /// A lone layer mask's live preview ([`live_mask_doc`]).
+    live_mask: Option<LiveMask>,
 }
+
+/// Preview key of a session's `doc` (`canvas::display_doc`): `PREVIEW_BASE + session`.
+pub(crate) const PREVIEW_BASE: u64 = 1 << 40;
+/// Preview keys of a lone layer mask's live frames: `LIVE_MASK_BASE | id`.
+const LIVE_MASK_BASE: u64 = 1 << 43;
+
+/// The live preview of a lone layer mask (#9650): the document with the mask where the box puts
+/// it now, so the canvas shows the layer masked as the commit will leave it, as Photoshop does,
+/// instead of the mask's values in grey over the layer. The canvas recomposites only where the
+/// moving values are ([`live_mask_damage`]).
+struct LiveMask {
+    /// The moving values, grey + alpha (`split_gray_selected`).
+    lifted: photocraft_raster::Surface,
+    /// The revision of the document the session began from.
+    revision: u64,
+    /// The box and Nearest Neighbor choice the latest frame was built for, and that frame (`None`
+    /// when it couldn't be).
+    quad: Option<LiveBox>,
+    shown: Option<(Arc<Document>, u64)>,
+    /// The app frame the canvas was last handed `shown` in. A preview that takes the canvas over
+    /// (a blend mode hovered in the Layers panel) leaves it behind: the canvas then draws
+    /// the grey values again, so the moving mask stays visible.
+    drawn: u64,
+    /// Where each frame shown so far differs from `doc` (the values vacated), by preview key.
+    areas: VecDeque<(u64, photocraft_geom::Rect)>,
+    /// A frame being built on a worker thread, for this box: a mask moving more than
+    /// `sync_limit` pixels would stall the UI for each box change (about 250 ms at 24 MP).
+    /// `shown` stays on screen until it lands.
+    running: Option<(LiveBox, std::sync::mpsc::Receiver<Option<photocraft_raster::Surface>>)>,
+    /// Frames moving at most this many pixels are built on the UI thread ([`LIVE_MASK_SYNC_PIXELS`]).
+    sync_limit: u64,
+    /// Wakes the canvas when a worker's frame lands.
+    ctx: egui::Context,
+    /// Set when the box closes: a worker still building a frame for it stops (#9691 review), so
+    /// closing and reopening the box doesn't pile up builds of large masks.
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for LiveMask {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// A live mask frame's box and Nearest Neighbor choice.
+type LiveBox = ([[f64; 2]; 4], bool);
+
+/// A lone mask moving at most this many pixels builds its live frames on the UI thread, in a
+/// few milliseconds; larger ones on a worker thread.
+const LIVE_MASK_SYNC_PIXELS: u64 = 1 << 20;
 
 impl OpenPreview {
     /// A preview of `doc` with `textures` as the moving pixels, with nothing else shown or running.
@@ -164,6 +218,7 @@ impl OpenPreview {
             content_aware: None,
             other_texels: None,
             several: None,
+            live_mask: None,
         }
     }
 }

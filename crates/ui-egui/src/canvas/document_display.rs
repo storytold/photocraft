@@ -450,7 +450,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             display.show_at(ui, body.rect);
         }
         // The moving pixels over the document, which hides the layer they come from, and under the controls.
-        space.paint_picture(ctx, transform_picture);
+        if !crate::transform_tool::live_mask_drawn(app) {
+            space.paint_picture(ctx, transform_picture);
+        }
         space.paint_picture(ctx, clipping);
         // The grid is drawn over the picture.
         if app.ui.view.shows(app.ui.view.show.pixel_grid) {
