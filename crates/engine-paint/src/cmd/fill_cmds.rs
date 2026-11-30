@@ -6,7 +6,7 @@
 //! Every parameter is validated: a bad one is an error, never a panic.
 
 use photocraft_algo::content_aware::FillOptions;
-use photocraft_color::{BlendMode, ColorMode};
+use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_geom::Rect;
 #[cfg(test)]
 use photocraft_geom::TILE_SIZE;
@@ -168,10 +168,16 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             // Edit › Fill (#14975).
             let space = photocraft_compose::pattern::PatternSpace::of_pixels(&st.doc);
             let tile = photocraft_compose::pattern::Tile::new_in(&pat, space).ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
-            // Photoshop's Fill uses the canvas origin.
-            let place = photocraft_compose::pattern::Placement::new(Rect::EMPTY, false, (0.0, 0.0), scale, angle);
             out["pattern"] = json!(pat.id);
-            Source::Pixels(area, photocraft_compose::pattern::render(&tile, &place, area))
+            // With a script the pattern is laid out tile by tile instead of repeated.
+            if let Some(script) = script(p)? {
+                out["script"] = json!(script);
+                Source::Pixels(area, scripted(p, script, &tile, &pat, area)?)
+            } else {
+                // Photoshop's Fill uses the canvas origin.
+                let place = photocraft_compose::pattern::Placement::new(Rect::EMPTY, false, (0.0, 0.0), scale, angle);
+                Source::Pixels(area, photocraft_compose::pattern::render(&tile, &place, area))
+            }
         }
         "history" => {
             // A History panel row `state` or a `snapshot`, else the History Brush's source.
@@ -181,9 +187,19 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                     "Fill with History needs a source of the document's colour mode and bit depth: set a matching source in the History panel".into(),
                 ));
             }
-            let src = crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p)
-                .map_err(|_| EngineError::Other("the target did not exist (as pixels, a mask or a channel) in that history state".into()))?;
-            Source::Pixels(area, read_rgba(src, area, "reading Fill's history source")?)
+            match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
+                Ok(src) => Source::Pixels(area, read_rgba(src, area, "reading Fill's history source")?),
+                // A pixel layer the source state lacks (a new, duplicated or flattened layer) counts as transparent
+                // there, as in the reference application; the Background (after Flatten Image) takes white, not the
+                // background colour (#17465). Masks and channels the source lacks stay an error.
+                Err(_)
+                    if let Some(lid) =
+                        id.filter(|&l| crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && source_doc.layer(l).is_none()) =>
+                {
+                    Source::Color(if st.doc.is_background(lid) { [1.0; 4] } else { [0.0; 4] })
+                }
+                Err(_) => return Err(EngineError::Other("the target did not exist (as pixels, a mask or a channel) in that history state".into())),
+            }
         }
         "contentAware" => {
             let sel = sel.as_ref().ok_or_else(|| EngineError::Other("Content-Aware fill needs a selection".into()))?;
@@ -204,6 +220,15 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
+    // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
+    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487).
+    let source = match source {
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => match quick_mask_gray(s, p, c) {
+            Some(g) => Source::Color(g),
+            None => source,
+        },
+        source => source,
+    };
     if area.is_empty() {
         return Ok(out);
     }
@@ -223,6 +248,43 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+/// The `script` param of a pattern fill: a [`SCRIPTS`](photocraft_compose::scripted_pattern::SCRIPTS) key, or none.
+fn script(p: &Value) -> Result<Option<&'static str>> {
+    use photocraft_compose::scripted_pattern::{SCRIPTS, script_key};
+    match p.get("script") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) => {
+            let names = SCRIPTS.iter().map(|(k, _)| *k).collect::<Vec<_>>().join("|");
+            script_key(name).map(Some).ok_or_else(|| bad(format!("unknown script `{name}` ({names})")))
+        }
+        Some(v) => Err(bad(format!("`script` must be a script name, not {v}"))),
+    }
+}
+
+/// The scripted pattern `script` laid out over `area`, with its values from `p` (each clamped to its range, the factory
+/// value when missing) and an optional whole-number `seed` for the per-tile randomness.
+fn scripted(p: &Value, script: &str, tile: &photocraft_compose::pattern::Tile, pat: &photocraft_doc::pattern::Pattern, area: Rect) -> Result<Vec<[f32; 4]>> {
+    use photocraft_compose::scripted_pattern::{BrickFill, Jitter, controls};
+    let controls =
+        controls(script, pat.width, pat.height).ok_or_else(|| bad(format!("the `{script}` script is not supported yet; only brickFill paints today")))?;
+    let mut values = std::collections::HashMap::new();
+    for c in &controls {
+        let v = match p.get(c.key) {
+            None | Some(Value::Null) => c.default,
+            Some(v) => v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad(format!("`{}` must be a number {}..{}, not {v}", c.key, c.min, c.max)))?,
+        };
+        values.insert(c.key, c.clamp(v));
+    }
+    let seed = match p.get("seed") {
+        None | Some(Value::Null) => 1,
+        Some(v) => v.as_u64().ok_or_else(|| bad(format!("`seed` must be a whole number, not {v}")))?,
+    };
+    let get = |k: &str| values.get(k).copied().unwrap_or_default();
+    let jitter = Jitter { color: get("colorRandomness") as f32, brightness: get("brightnessRandomness") as f32, seed };
+    let brick = BrickFill { scale: get("patternScale"), spacing: get("spacing"), offset: get("offsetBetweenRows"), angle: get("patternRotateAngle"), jitter };
+    Ok(brick.render(tile, pat.width, pat.height, area))
+}
+
 /// The reference application refuses Fill on the Quick Mask with a colour-only blend mode, Preserve Transparency or
 /// History contents, and leaves the channel as it was (#17489).
 fn check_quick_mask(contents: &str, mode: BlendMode, preserve: bool) -> Result<()> {
@@ -237,6 +299,21 @@ fn check_quick_mask(contents: &str, mode: BlendMode, preserve: bool) -> Result<(
         return Err(bad("History is not available on the Quick Mask"));
     }
     Ok(())
+}
+
+/// The grey a colour takes in the Quick Mask of an 8- or 16-bit Grayscale, CMYK or Lab document (the Grayscale
+/// document's own swatch grey). None elsewhere: RGB documents keep the RGB weights, and 32-bit documents and the
+/// other modes, which were not measured, keep them too.
+fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
+    let doc = &s.active()?.doc;
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::QuickMask || doc.depth == SampleType::F32 {
+        return None;
+    }
+    match doc.mode {
+        ColorMode::Grayscale => Some(crate::color_cmds::swatch_in_doc(s, c)),
+        ColorMode::Cmyk | ColorMode::Lab => crate::color_cmds::swatch_sgray(s, c),
+        _ => None,
+    }
 }
 
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.
@@ -275,5 +352,13 @@ mod grayscale_color_tests;
 mod duotone_grey_value_tests;
 
 #[cfg(test)]
+#[path = "../fill_quick_mask_mode_gray_tests.rs"]
+mod fill_quick_mask_mode_gray_tests;
+
+#[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
 mod fill_dissolve_opacity_rounding_tests;
+
+#[cfg(test)]
+#[path = "../fill_history_missing_layer_tests.rs"]
+mod fill_history_missing_layer_tests;

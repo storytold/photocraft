@@ -62,11 +62,18 @@ fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>
     let contents = CONTENTS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
     let mut contents = Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(app).into())));
     // Content-Aware fills a selection from around it: without one it is listed greyed, as in the reference (#17462).
-    // Indexed Color and Bitmap documents grey the entries `edit.fill` refuses there (#17476).
-    let mut greyed = app.session.active().map_or(&[][..], |st| photocraft_engine::fill_cmds::greyed_contents(st.doc.mode)).to_vec();
+    // History is greyed whenever `edit.fill` would refuse its source, by the engine's own check (#17464). Indexed
+    // Color and Bitmap documents also grey the entries `edit.fill` refuses there (#17476).
+    let st = app.session.active();
+    let mut greyed = st.map_or(&[][..], |st| photocraft_engine::fill_cmds::greyed_contents(st.doc.mode)).to_vec();
     if !has_selection(app) {
         greyed.push("contentAware");
     }
+    if st.is_none_or(|st| !photocraft_engine::history_source::fill_source_usable(st)) {
+        greyed.push("history");
+    }
+    greyed.sort_unstable();
+    greyed.dedup();
     if !greyed.is_empty() {
         contents = contents.disabled_options(greyed);
     }
@@ -74,6 +81,13 @@ fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>
         contents,
         Param::new("color", tl!("Color:"), ParamKind::color(Some(foreground))).visible_when("contents", "color"),
         Param::new("pattern", tl!("Custom Pattern:"), ParamKind::pattern(first_pattern)).visible_when("contents", "pattern"),
+        // Script lays the pattern out tile by tile in the chosen script's own dialog, opened by OK (#17428).
+        Param::new("script", tl!("Script"), ParamKind::bool(false)).visible_when("contents", "pattern"),
+        Param::new("scriptName", tl!("Script"), ParamKind::choice(super::fill_script_ui::script_options(), Some("brickFill".into())))
+            .visible_when("contents", "pattern")
+            .enabled_when("script", true)
+            .hide_caption()
+            .beside_previous(),
         Param::new("colorAdaptation", tl!("Color Adaptation"), ParamKind::bool(true)).visible_when("contents", "contentAware"),
     ];
     rows.extend(blending_rows(app, preserve));
@@ -150,6 +164,9 @@ pub fn params(f: &DialogFields, held: &Value) -> Value {
             if let Some(id) = f.text("pattern") {
                 p.insert("pattern".into(), json!(id));
             }
+            if f.bool("script") == Some(true) {
+                p.insert("script".into(), json!(f.text("scriptName").unwrap_or("brickFill")));
+            }
         }
         "contentAware" => {
             if let Some(on) = f.bool("colorAdaptation") {
@@ -182,7 +199,16 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 /// Fill with the confirmed choices; they are remembered only when the fill succeeded.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let captured = captured(app, &result.key);
-    match app.run(COMMAND, params(&result.fields, &captured)) {
+    let p = params(&result.fields, &captured);
+    // With Script on, OK opens the script's dialog, whose OK fills; Cancel there fills nothing. The choice of script is
+    // remembered either way, as the reference application reopens on the last script.
+    if let Some(script) = p.get("script").and_then(Value::as_str).map(str::to_owned) {
+        remember_blending(ctx, &result);
+        if super::fill_script_ui::open(app, &script, p.clone(), &captured).is_some() {
+            return;
+        }
+    }
+    match app.run(COMMAND, p) {
         Ok(_) => {
             remember_blending(ctx, &result);
             // The framework remembers visible parameter rows only; keep their ink companion in the same saved tier.
@@ -202,6 +228,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
 
 #[cfg(test)]
 mod content_aware_greyed_tests;
+#[cfg(test)]
+#[path = "fill_history_greyed_tests.rs"]
+mod fill_history_greyed_tests;
 #[cfg(test)]
 mod fill_threshold_mode_tests;
 #[cfg(test)]
