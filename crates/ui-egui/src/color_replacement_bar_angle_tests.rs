@@ -116,6 +116,10 @@ fn typed_angles_are_clamped_and_truncated_with_the_reference_alerts() {
 #[test]
 fn both_controls_write_the_color_replacement_brush_only_and_share_it_with_brush_settings() {
     let mut h = bar();
+    // Color Replacement's brush exists from its first use on (that use takes the live tip); only
+    // then does the Brush get values of its own.
+    select(&mut h, Tool::ColorReplacement);
+    select(&mut h, Tool::Brush);
     h.state_mut().run("tools.setBrush", json!({"brush": {"angle": -30.0, "pressureSize": true}})).unwrap();
     select(&mut h, Tool::ColorReplacement);
     assert_eq!(shown_angle(&h), Some(0.0), "Color Replacement shows its own brush, not the Brush's");
