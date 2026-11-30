@@ -1,6 +1,6 @@
 //! Scripted patterns: Edit › Fill › Pattern with Script on lays the chosen pattern out as separate tiles instead of a
-//! plain repeat. Brick Fill, Cross Weave, Random Fill and Spiral paint today; the others extend [`SCRIPTS`], [`controls`]
-//! and [`render`] with their own layout.
+//! plain repeat. Brick Fill, Cross Weave, Place Along Path, Random Fill and Spiral paint today; the others extend
+//! [`SCRIPTS`], [`controls`] and [`render`] with their own layout.
 //!
 //! Every script shares the per-tile Color and Brightness randomness ([`Jitter`]): at 0 a tile keeps the pattern's
 //! exact colours, above 0 each placed tile drifts by its own random amount. Areas no tile covers stay transparent.
@@ -25,11 +25,16 @@ pub const SCRIPTS: [(&str, &str); 6] = [
 ];
 
 /// The scripts that paint today; the rest are listed but answer "not supported yet".
-pub const SUPPORTED: [&str; 4] = ["brickFill", "crossWeave", "randomFill", "spiral"];
+pub const SUPPORTED: [&str; 5] = ["brickFill", "crossWeave", "placeAlongPath", "randomFill", "spiral"];
 
 /// Whether `script` keeps its tiles near the selected path when there is one.
 pub fn uses_path(script: &str) -> bool {
-    script == "randomFill"
+    matches!(script, "placeAlongPath" | "randomFill")
+}
+
+/// Whether `script` lays its tiles along the selected path only, and so needs one.
+pub fn needs_path(script: &str) -> bool {
+    script == "placeAlongPath"
 }
 
 /// The parameter value of a script name, matched without regard to case.
@@ -55,6 +60,7 @@ impl Control {
         Control { key, default, min, max, decimals, toggle: false }
     }
 
+    /// A check box, ticked by default when `on`.
     const fn check(key: &'static str, on: bool) -> Control {
         Control { key, default: if on { 1.0 } else { 0.0 }, min: 0.0, max: 1.0, decimals: 0, toggle: true }
     }
@@ -122,6 +128,28 @@ pub fn controls(script: &str, width: u32, height: u32) -> Option<Vec<Control>> {
                 Control::new("brightnessRandomness", 0.1, 0.0, 1.0, 2),
             ])
         }
+        "placeAlongPath" => Some(vec![
+            Control::new("patternScale", 1.0, 0.1, 1.25, 2),
+            Control::new("spacing", 0.0, -50.0, 150.0, 0),
+            Control::check("adjustSpacingToFit", false),
+            Control::new("angleFromPath", 0.0, -90.0, 90.0, 0),
+            Control::new("distanceFromPath", 0.0, 0.0, 200.0, 0),
+            Control::check("alternatePatterns", true),
+            Control::new("scaleProgression", 100.0, 90.0, 110.0, 0),
+            Control::check("skipSymbolRotation", false),
+            Control::new("colorRandomness", 0.05, 0.0, 1.0, 2),
+            Control::new("brightnessRandomness", 0.1, 0.0, 1.0, 2),
+        ]),
+        _ => None,
+    }
+}
+
+/// The value that greys `key` while it is ticked, in a script's dialog: Adjust spacing to fit sets the spacing itself and
+/// Skip symbol rotation keeps tiles upright, so neither Spacing nor Angle from path applies.
+pub fn greyed_by(script: &str, key: &str) -> Option<&'static str> {
+    match (script, key) {
+        ("placeAlongPath", "spacing") => Some("adjustSpacingToFit"),
+        ("placeAlongPath", "angleFromPath") => Some("skipSymbolRotation"),
         _ => None,
     }
 }
@@ -446,13 +474,29 @@ pub fn render(script: &str, value: &dyn Fn(&str) -> f64, seed: u64, tile: &Tile,
             };
             Some(spiral.render(tile, width, height, rect))
         }
+        "placeAlongPath" => {
+            let on = |k: &str| value(k) >= 0.5;
+            let layout = PlaceAlongPath {
+                scale: value("patternScale"),
+                spacing: value("spacing"),
+                fit: on("adjustSpacingToFit"),
+                angle: value("angleFromPath"),
+                distance: value("distanceFromPath"),
+                alternate: on("alternatePatterns"),
+                progression: value("scaleProgression"),
+                upright: on("skipSymbolRotation"),
+                jitter,
+            };
+            Some(layout.render(tile, width, height, path.unwrap_or_default(), rect))
+        }
         _ => None,
     }
 }
 
-/// The polylines of `path` that a script lays its tiles along.
+/// The polylines of `path` that a script lays its tiles along, flattened finely enough for Place Along Path's tile
+/// positions.
 pub fn path_lines(path: &Path) -> Vec<Polyline> {
-    flatten_path(path, 0.25)
+    flatten_path(path, 0.1)
 }
 
 /// The built-in curve the dialog previews a path script on: one wave across a `side` x `side` sample area.
@@ -804,5 +848,151 @@ impl Spiral {
             }
         }
         out
+    }
+}
+
+/// Place Along Path: tiles one after another along each subpath of the selected path, the first centred on the start
+/// point and each turned with the path; a tile is placed only while it ends before the path does. Later tiles lie over
+/// earlier ones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlaceAlongPath {
+    /// Tile size as a fraction (0.1..1.25).
+    pub scale: f64,
+    /// Pixels added to the step between tile centres (the tile's shorter side); negative packs them closer.
+    pub spacing: f64,
+    /// Stretch the steps so the last tile ends exactly at the path's end; Spacing does not apply.
+    pub fit: bool,
+    /// Turn of each tile against the path direction, degrees counter-clockwise.
+    pub angle: f64,
+    /// How far the tiles sit off the path, in pixels, to the left of its direction.
+    pub distance: f64,
+    /// Every other tile mirrored top to bottom, starting with the first (measured with one pattern).
+    pub alternate: bool,
+    /// Each tile's size against the one before, in percent.
+    pub progression: f64,
+    /// Tiles stay upright instead of following the path direction; Angle from path does not apply.
+    pub upright: bool,
+    pub jitter: Jitter,
+}
+
+/// Most tiles one fill lays along its paths: bounds the work of a huge path at the tightest step.
+const MAX_PATH_TILES: usize = 100_000;
+
+/// One tile on the path: its centre on the path, the path's unit direction there, its scale, and (subpath, index).
+#[derive(Clone, Copy, Debug)]
+struct OnPath {
+    point: (f64, f64),
+    dir: (f64, f64),
+    scale: f64,
+    id: (i64, i64),
+}
+
+impl PlaceAlongPath {
+    /// The tiles along a path `len` long, for a `w` x `h` pattern at `scale`: (arc length of the centre, tile scale),
+    /// at most `budget` of them (taken from it).
+    fn positions(&self, len: f64, (w, h): (f64, f64), scale: f64, budget: &mut usize) -> Vec<(f64, f64)> {
+        let progression = if self.progression.is_finite() && self.progression > 0.0 { self.progression / 100.0 } else { 1.0 };
+        let spacing = if self.fit || !self.spacing.is_finite() { 0.0 } else { self.spacing };
+        let mut out: Vec<(f64, f64)> = Vec::new();
+        let (mut at, mut k) = (0.0, scale);
+        while *budget > 0 && k.is_finite() && k >= crate::pattern::MIN_PLACEMENT_SCALE {
+            // The first tile always sits on the start point; the others only while they end before the path does.
+            if !out.is_empty() && at + w * k / 2.0 > len + 1e-9 {
+                break;
+            }
+            out.push((at, k));
+            *budget -= 1;
+            // At least a pixel between tile centres, so every layout ends.
+            at += (w.min(h) * k + spacing).max(1.0);
+            k = f64::from((k * progression) as f32);
+        }
+        if self.fit
+            && let Some(&(last, k)) = out.last()
+            && last > 0.0
+        {
+            let stretch = (len - w * k / 2.0).max(0.0) / last;
+            for p in &mut out {
+                p.0 *= stretch;
+            }
+        }
+        out
+    }
+
+    /// The tiles of a `width` x `height` pattern laid along `lines` over `rect` (row-major straight RGBA, transparent
+    /// where no tile lies).
+    pub fn render(&self, tile: &Tile, width: u32, height: u32, lines: &[Polyline], rect: Rect) -> Vec<[f32; 4]> {
+        let len = rect.width() as usize * rect.height() as usize;
+        let mut out = vec![[0.0f32; 4]; len];
+        if len == 0 || width == 0 || height == 0 {
+            return out;
+        }
+        // At the f32 precision the placement maps with, so the tile bounds here are the ones it samples.
+        let scale = if self.scale.is_finite() && self.scale > 0.0 { f64::from(self.scale as f32) } else { 1.0 };
+        let size = (f64::from(width), f64::from(height));
+        let mut budget = MAX_PATH_TILES;
+        for (n, line) in lines.iter().enumerate() {
+            let places = self.positions(line.length(), size, scale, &mut budget);
+            let at: Vec<f64> = places.iter().map(|p| p.0).collect();
+            for (k, ((point, dir), &(_, scale))) in line.sample(&at).into_iter().zip(&places).enumerate() {
+                self.draw(tile, size, OnPath { point, dir, scale, id: (n as i64, k as i64) }, rect, &mut out);
+            }
+        }
+        out
+    }
+
+    /// Draws tile `on` of a `size` pattern over what `out` (laid over `rect`) holds.
+    fn draw(&self, tile: &Tile, size: (f64, f64), on: OnPath, rect: Rect, out: &mut [[f32; 4]]) {
+        let (tw, th) = (size.0 * on.scale, size.1 * on.scale);
+        let turn = if self.angle.is_finite() { self.angle } else { 0.0 };
+        // Counter-clockwise on screen (y down) is against the path's own turn.
+        let angle = if self.upright { 0.0 } else { -on.dir.1.atan2(on.dir.0).to_degrees() + turn };
+        let distance = if self.distance.is_finite() { self.distance } else { 0.0 };
+        let centre = (on.point.0 + on.dir.1 * distance, on.point.1 - on.dir.0 * distance);
+        let (c, s) = (angle.to_radians().cos(), angle.to_radians().sin());
+        let (hx, hy) = (-tw / 2.0, -th / 2.0);
+        let origin = (centre.0 + hx * c + hy * s, centre.1 - hx * s + hy * c);
+        let place = Placement::anchored(origin, true, (0.0, 0.0), on.scale as f32, angle as f32);
+        // The pixels the turned tile can reach, inside `rect`.
+        let (ex, ey) = (c.abs() * tw / 2.0 + s.abs() * th / 2.0, s.abs() * tw / 2.0 + c.abs() * th / 2.0);
+        let clamp = |v: f64, lo: i32, hi: i32| if v.is_nan() { lo } else { v.clamp(f64::from(lo), f64::from(hi)) as i32 };
+        let (x0, x1) = (clamp((centre.0 - ex).floor(), rect.x0, rect.x1), clamp((centre.0 + ex).ceil(), rect.x0, rect.x1));
+        let (y0, y1) = (clamp((centre.1 - ey).floor(), rect.y0, rect.y1), clamp((centre.1 + ey).ceil(), rect.y0, rect.y1));
+        // Mirrored top to bottom: each pixel is read from its reflection across the tile's middle line.
+        let mirror = self.alternate && on.id.1 % 2 == 0;
+        let axis = (c, -s);
+        let stride = rect.width() as usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (mut px, mut py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                if mirror {
+                    let (dx, dy) = (px - centre.0, py - centre.1);
+                    let along = dx * axis.0 + dy * axis.1;
+                    (px, py) = (centre.0 + 2.0 * along * axis.0 - dx, centre.1 + 2.0 * along * axis.1 - dy);
+                }
+                let (u, v) = place.map(px, py);
+                if !(0.0..size.0).contains(&u) || !(0.0..size.1).contains(&v) {
+                    continue;
+                }
+                let mut q = tile.sample_area(&place, px, py);
+                let d = self.jitter.offsets(on.id.0, on.id.1);
+                for ch in 0..3 {
+                    if d[ch] != 0.0 {
+                        q[ch] = (q[ch] + d[ch]).clamp(0.0, 1.0);
+                    }
+                }
+                // The new tile over what lies under it.
+                let i = (y - rect.y0) as usize * stride + (x - rect.x0) as usize;
+                let under = out[i];
+                let a = q[3] + under[3] * (1.0 - q[3]);
+                if a > 0.0 {
+                    let mut mixed = [0.0f32; 4];
+                    for ch in 0..3 {
+                        mixed[ch] = (q[ch] * q[3] + under[ch] * under[3] * (1.0 - q[3])) / a;
+                    }
+                    mixed[3] = a.min(1.0);
+                    out[i] = mixed;
+                }
+            }
+        }
     }
 }

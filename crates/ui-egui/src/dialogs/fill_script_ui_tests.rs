@@ -340,3 +340,51 @@ fn spiral_has_the_keep_upright_check_box_and_its_ok_fills_with_it() {
     let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(newest(&app)).unwrap().fields().clone();
     assert_eq!(fields.bool("keepUpright"), Some(true));
 }
+
+#[test]
+fn place_along_path_without_a_selected_path_is_refused_without_its_dialog() {
+    let mut app = app();
+    app.run("path.set", json!({"name": "line", "path": {"subpaths": [{"closed": false, "knots": [[10, 45], [110, 45]]}]}})).unwrap();
+    app.ui.selected_path = None;
+    let before = past(&app);
+    fill_with_script(&mut app, "placeAlongPath");
+    assert_eq!(open_count(&app), 0, "the script dialog does not open");
+    assert!(app.ui.status_error && app.ui.status.contains("No path selected"), "{}", app.ui.status);
+    assert_eq!(past(&app), before, "no history state");
+    assert_eq!(alpha(&app, 15, 45), 0.0, "no pixels");
+}
+
+#[test]
+fn place_along_path_follows_the_selected_path_and_greys_what_a_check_box_overrides() {
+    let mut app = app();
+    app.run("path.set", json!({"name": "line", "path": {"subpaths": [{"closed": false, "knots": [[10, 45], [110, 45]]}]}})).unwrap();
+    app.ui.selected_path = Some("line".into());
+    let before = past(&app);
+    fill_with_script(&mut app, "placeAlongPath");
+    assert_eq!(top_key(&app).as_deref(), Some("edit.fill.script.placeAlongPath"));
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(newest(&app)).unwrap().fields().clone();
+    assert_eq!(
+        (fields.bool("alternatePatterns"), fields.bool("adjustSpacingToFit"), fields.bool("skipSymbolRotation")),
+        (Some(true), Some(false), Some(false))
+    );
+    let greyed = |h: &H, name: &str| {
+        h.query_all_by_role(Role::SpinButton)
+            .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(name)))
+            .unwrap_or_else(|| panic!("the {name} field"))
+            .accesskit_node()
+            .is_disabled()
+    };
+    let mut h = harness(app);
+    assert!(!greyed(&h, "Spacing") && !greyed(&h, "Angle from path"));
+    let id = newest(h.state());
+    set(h.state_mut(), id, "adjustSpacingToFit", json!(true));
+    set(h.state_mut(), id, "skipSymbolRotation", json!(true));
+    h.run_steps(3);
+    assert!(greyed(&h, "Spacing"), "Adjust spacing to fit greys Spacing");
+    assert!(greyed(&h, "Angle from path"), "Skip symbol rotation greys Angle from path");
+    let mut app = h.into_state();
+    confirm(&mut app, id);
+    assert_eq!(past(&app), before + 1, "one history state");
+    assert!(alpha(&app, 15, 45) > 0.99, "a tile on the path");
+    assert_eq!(alpha(&app, 15, 5), 0.0, "nothing away from it");
+}

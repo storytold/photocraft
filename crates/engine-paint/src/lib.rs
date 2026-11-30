@@ -50,6 +50,8 @@ mod fill_script_brick_tests;
 #[cfg(test)]
 mod fill_script_cross_weave_tests;
 #[cfg(test)]
+mod fill_script_place_along_path_tests;
+#[cfg(test)]
 mod fill_script_random_fill_tests;
 #[cfg(test)]
 mod fill_script_spiral_tests;

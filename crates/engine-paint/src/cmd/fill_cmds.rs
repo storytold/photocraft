@@ -206,7 +206,14 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             // With a script the pattern is laid out tile by tile instead of repeated.
             if let Some(script) = script(p)? {
                 out["script"] = json!(script);
-                let path = if photocraft_compose::scripted_pattern::uses_path(script) { script_path(s, p)? } else { None };
+                use photocraft_compose::scripted_pattern::{needs_path, path_lines, uses_path};
+                let path = if needs_path(script) {
+                    Some(path_lines(&selected_path(s, p)?))
+                } else if uses_path(script) {
+                    script_path(s, p)?
+                } else {
+                    None
+                };
                 let place = photocraft_compose::scripted_pattern::Area { rect: area, canvas: doc_bounds, path: path.as_deref() };
                 Source::Pixels(area, scripted(p, script, &tile, &pat, place)?)
             } else {
@@ -447,6 +454,28 @@ fn script_path(s: &Session, p: &Value) -> Result<Option<Vec<photocraft_compose::
         }
         Some(v) => Err(bad(format!("`path` must be a path name, not {v}"))),
     }
+}
+
+/// The path Place Along Path follows: the one `path` names, as the Paths panel selected it ("work", "layer" for the
+/// active layer's shape path or vector mask, or a saved path's name). Without one nothing is filled.
+fn selected_path(s: &Session, p: &Value) -> Result<photocraft_doc::Path> {
+    const NONE: &str = "No path selected. Please select at least one path";
+    let name = match p.get("path") {
+        // A plain message, as it is the user's to act on: the reference application's alert names no parameter.
+        None | Some(Value::Null) => return Err(EngineError::Other(NONE.into())),
+        Some(Value::String(name)) => name.as_str(),
+        Some(v) => return Err(bad(format!("`path` must be a path name, not {v}"))),
+    };
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let path = match name {
+        "work" => st.doc.work_path.as_ref(),
+        "layer" => st.active_layer.and_then(|id| st.doc.layer(id)).and_then(|l| match &l.content {
+            photocraft_doc::LayerContent::Shape(shape) => Some(&shape.path),
+            _ => l.vector_mask.as_ref().map(|v| &v.path),
+        }),
+        name => st.doc.paths.iter().find(|q| q.name == name).map(|q| &q.path),
+    };
+    path.cloned().ok_or_else(|| EngineError::Other(NONE.into()))
 }
 
 /// The reference application refuses Fill on the Quick Mask with a colour-only blend mode, Preserve Transparency or

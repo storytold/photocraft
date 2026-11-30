@@ -11,7 +11,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{MemoryStage, SaveKey};
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::value_drag::SliderScale;
-use photocraft_compose::scripted_pattern::{Area, Control, SCRIPTS, controls, render, sample_curve, uses_path};
+use photocraft_compose::scripted_pattern::{Area, Control, SCRIPTS, controls, greyed_by, render, sample_curve, uses_path};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -58,6 +58,12 @@ fn label(key: &str) -> Label {
         "ringSpacing" => tl!("Ring spacing"),
         "patternSpacing" => tl!("Pattern spacing"),
         "keepUpright" => tl!("Keep pattern upright"),
+        "adjustSpacingToFit" => tl!("Adjust spacing to fit"),
+        "angleFromPath" => tl!("Angle from path"),
+        "distanceFromPath" => tl!("Distance from path"),
+        "alternatePatterns" => tl!("Alternate patterns"),
+        "scaleProgression" => tl!("Scale progression"),
+        "skipSymbolRotation" => tl!("Skip symbol rotation"),
         _ => tl!("Value"),
     })
 }
@@ -65,9 +71,9 @@ fn label(key: &str) -> Label {
 /// The unit shown after a value's field, if any.
 fn unit(key: &str) -> Option<Label> {
     match key {
-        "spacing" | "density" | "maxDistanceFromPath" | "ringSpacing" | "patternSpacing" => Some(Label::from(tl!("px"))),
-        "offsetBetweenRows" => Some(Label::from(tl!("%"))),
-        "patternRotateAngle" => Some(Label::from(tl!("°"))),
+        "spacing" | "density" | "maxDistanceFromPath" | "ringSpacing" | "patternSpacing" | "distanceFromPath" => Some(Label::from(tl!("px"))),
+        "offsetBetweenRows" | "scaleProgression" => Some(Label::from(tl!("%"))),
+        "patternRotateAngle" | "angleFromPath" => Some(Label::from(tl!("°"))),
         _ => None,
     }
 }
@@ -90,8 +96,8 @@ pub(crate) fn script_options() -> Vec<(String, Label)> {
     SCRIPTS.iter().map(|(k, _)| (k.to_string(), title(k))).collect()
 }
 
-/// The dialog rows of `controls`; Max distance from path is greyed without a selected path (`has_path`).
-fn rows(controls: &[Control], has_path: bool) -> Vec<Param> {
+/// The dialog rows of `script`'s `controls`; Max distance from path is greyed without a selected path (`has_path`).
+fn rows(script: &str, controls: &[Control], has_path: bool) -> Vec<Param> {
     let presets = PRESETS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
     let mut rows = vec![
         Param::new("preset", tl!("Preset:"), ParamKind::choice(presets, Some("default".into())))
@@ -110,6 +116,9 @@ fn rows(controls: &[Control], has_path: bool) -> Vec<Param> {
         }
         if c.key == "maxDistanceFromPath" && !has_path {
             row = row.disabled();
+        }
+        if let Some(by) = greyed_by(script, c.key) {
+            row = row.enabled_when(by, false);
         }
         rows.push(row);
     }
@@ -163,9 +172,14 @@ fn opening(ctx: &egui::Context, key: &str, controls: &[Control]) -> DialogFields
 }
 
 /// Opens the dialog of `script` for the Fill whose `edit.fill` params are `fill`, on the document and layer `held`
-/// names. A script without a dialog yet runs the fill as it is, so the engine reports it as not supported. A script that
+/// names. A script without a dialog yet runs the fill as it is, so the engine reports it as not supported; so does
+/// Place Along Path without a selected path, which the engine answers with "No path selected" (#17430). A script that
 /// keeps to a path gets the Paths panel's selected path, when there is one.
 pub(crate) fn open(app: &mut PhotocraftApp, script: &str, mut fill: Value, held: &Value) -> Option<DialogId> {
+    if script == "placeAlongPath" {
+        let path = app.ui.selected_path.clone().filter(|name| path_exists(app, name))?;
+        fill["path"] = json!(path);
+    }
     let pattern = fill.get("pattern").and_then(Value::as_str).and_then(|id| photocraft_engine::pattern_cmds::resolve(&app.session, id));
     let (w, h) = pattern.as_ref().map_or((1, 1), |p| (p.width, p.height));
     let controls = controls(script, w, h)?;
@@ -184,7 +198,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, script: &str, mut fill: Value, held:
     captured["fill"] = fill;
     captured["opening"] = Value::Object(opened);
     captured["lastPreset"] = json!(fields.text("preset").unwrap_or("custom"));
-    let rows = rows(&controls, path.is_some());
+    let rows = rows(script, &controls, path.is_some());
     let title = title(script);
     Some(open_param(app, &key.clone(), fields, captured, move |fields| {
         ParamDialog::new(key.clone(), title.clone(), rows.clone())
@@ -317,6 +331,19 @@ fn preview(
     let texture = ctx.load_texture("fill-script-preview", image, egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(cache, (stamp, texture.clone())));
     Some(texture)
+}
+
+/// Whether the document has the path `name` the Paths panel selected ("work", "layer" or a saved path).
+fn path_exists(app: &PhotocraftApp, name: &str) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    match name {
+        "work" => st.doc.work_path.is_some(),
+        "layer" => st
+            .active_layer
+            .and_then(|id| st.doc.layer(id))
+            .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Shape(_)) || l.vector_mask.is_some()),
+        name => st.doc.paths.iter().any(|p| p.name == name),
+    }
 }
 
 #[cfg(test)]
