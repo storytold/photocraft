@@ -58,3 +58,21 @@ fn an_order_without_a_cube_changes_nothing() {
     s.execute("layer.setAdjustment", json!({"layer": layer, "dataOrder": "bgr", "tableOrder": "rgb"})).unwrap();
     assert_eq!(held(&s, layer), before, "a built-in look is no .cube file");
 }
+
+/// The panel asks whether the kept file is a 3D `.cube` on every draw, so the answer comes from its header: plain and
+/// BOM-marked text, UTF-16 either way round, and a 1D file are told apart without reading the table.
+#[test]
+fn a_3d_cube_is_told_from_its_header() {
+    let utf16 = |text: &str, le: bool| {
+        let mut out = if le { vec![0xFF, 0xFE] } else { vec![0xFE, 0xFF] };
+        out.extend(text.encode_utf16().flat_map(|u| if le { u.to_le_bytes() } else { u.to_be_bytes() }));
+        out
+    };
+    let cube = swap2();
+    assert!(is_3d_cube(cube.as_bytes()));
+    assert!(is_3d_cube(&[&[0xEF, 0xBB, 0xBF][..], cube.as_bytes()].concat()));
+    assert!(is_3d_cube(&utf16(&cube, true)) && is_3d_cube(&utf16(&cube, false)));
+    assert!(is_3d_cube(b"# a comment\r\nTITLE \"x\"\r\nLUT_3D_SIZE 2 # trailing\r\n0 0 0\r\n"));
+    assert!(!is_3d_cube(b"LUT_1D_SIZE 2\n0 0 0\n1 1 1\n"));
+    assert!(!is_3d_cube(b"0 0 0\nLUT_3D_SIZE 2\n"), "a size after the first row is no header");
+}

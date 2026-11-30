@@ -216,17 +216,43 @@ pub fn lookup_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjust
     Ok(Adjustment::ColorLookup { name, lut, size, tetrahedral, dither, source })
 }
 
+/// Reads one UTF-16 code unit from its two bytes, little- or big-endian.
+type Utf16Unit = fn([u8; 2]) -> u16;
+
 /// Whether a `.cube` file's text declares a 3D table (`LUT_3D_SIZE`, which wins over `LUT_1D_SIZE` as in the
 /// parser). Data Order and Table Order were measured on 3D tables only; a 1D `.cube` keeps its result.
+///
+/// Only the lines before the first table row are read, decoded as they go: the Properties panel asks on every draw,
+/// and a large table must not be copied for it. A file whose size keyword came after its rows would not parse to a
+/// table of that size, so a layer never holds one.
 pub fn is_3d_cube(bytes: &[u8]) -> bool {
-    let utf16 = |rest: &[u8], from: fn([u8; 2]) -> u16| String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|&c| from(c)).collect::<Vec<_>>());
-    let text = match bytes {
-        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
-        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
-        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
-        _ => String::from_utf8_lossy(bytes).into_owned(),
+    let (body, wide): (&[u8], Option<Utf16Unit>) = match bytes {
+        [0xFF, 0xFE, rest @ ..] => (rest, Some(u16::from_le_bytes)),
+        [0xFE, 0xFF, rest @ ..] => (rest, Some(u16::from_be_bytes)),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => (rest, None),
+        _ => (bytes, None),
     };
-    text.lines().any(|line| line.split('#').next().unwrap_or("").split_whitespace().next() == Some("LUT_3D_SIZE"))
+    let chars: Box<dyn Iterator<Item = char>> = match wide {
+        Some(from) => Box::new(char::decode_utf16(body.as_chunks::<2>().0.iter().map(move |&c| from(c))).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))),
+        None => Box::new(body.iter().map(|&b| if b.is_ascii() { char::from(b) } else { char::REPLACEMENT_CHARACTER })),
+    };
+    let mut line = String::new();
+    for c in chars.chain(std::iter::once('\n')) {
+        if c != '\n' && c != '\r' {
+            line.push(c);
+            continue;
+        }
+        let first = line.split('#').next().unwrap_or("").split_whitespace().next().unwrap_or("");
+        if first == "LUT_3D_SIZE" {
+            return true;
+        }
+        // The first table row ends the header: the keywords come before the data.
+        if first.parse::<f32>().is_ok() {
+            return false;
+        }
+        line.clear();
+    }
+    false
 }
 
 /// A standard `n`³ table (red index fastest, lines R G B) re-read in the reference application's other orders:
