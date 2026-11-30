@@ -3,10 +3,10 @@
 //! - ⇧ while dragging a painting stroke keeps it on a straight line at 0°, 45° or 90° from where
 //!   the constraint began (the stroke's start, or the point where ⇧ went down mid-stroke). The
 //!   direction locks once the pointer has moved a few screen points.
-//! - ⇧ while dragging with the **Brush** only ever goes horizontal or vertical (#11889): the axis
-//!   that dominates the movement is chosen, and a drag that stays exactly on the 45° diagonal
-//!   paints nothing but its start dab. The other painting tools and the Freeform Pen keep the
-//!   45° snap above.
+//! - ⇧ while dragging with the **Brush** (#11889) or the **Eraser** in any mode (#17668) only ever
+//!   goes horizontal or vertical: the axis that dominates the movement is chosen, and a drag that
+//!   stays exactly on the 45° diagonal paints nothing but its start dab. The other painting tools
+//!   keep the 45° snap above.
 //! - ⇧-click after a stroke paints a straight line from the end of the previous stroke to the
 //!   click. The line is part of the new stroke, so it is one `paint.stroke` and one undo step.
 //!   The endpoint remembers pen pressure so size and opacity interpolate between the strokes.
@@ -25,6 +25,11 @@ use crate::state::Tool;
 /// Screen points the pointer must travel before a ⇧-constrained stroke locks its direction.
 const LOCK_DISTANCE: f64 = 3.0;
 
+/// View points of rounding slack for a Brush axis tie. Pointer positions and the view centre
+/// are f32, so converting each point to document coordinates can perturb equal deltas.
+/// A thousandth of a point is well below a physical input pixel at normal display scales.
+const AXIS_TIE_TOLERANCE: f64 = 0.001;
+
 /// A ⇧ constraint in progress: its origin and, once locked, the unit direction of the line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Axis {
@@ -32,10 +37,10 @@ pub struct Axis {
     pub dir: Option<[f64; 2]>,
 }
 
-/// Tools whose drag ⇧ constrains: every painting tool, the Gradient tool, and the Freeform Pen
-/// (Photoshop's freehand path segment with ⇧, #7171).
+/// Tools whose drag ⇧ constrains: every painting tool and the Gradient tool. The Freeform Pen draws freehand with ⇧
+/// too (#12832).
 pub fn applies(tool: Tool) -> bool {
-    tool.is_brushlike() || tool == Tool::Gradient || tool == Tool::FreeformPen
+    tool.is_brushlike() || tool == Tool::Gradient
 }
 
 /// Tools that ⇧-click connects to the previous stroke with a straight line.
@@ -54,11 +59,12 @@ pub enum Snap {
     Axis,
 }
 
-/// The ⇧ drag lock `tool` uses. The Brush takes the reference application's horizontal/vertical
-/// lock (#11889). The Freeform Pen keeps its 45° snap (#7304); the other painting tools keep
-/// #178's behaviour, which has not been measured against the reference.
+/// The ⇧ drag lock `tool` uses. The Brush (#11889) and the Eraser in all its modes (#17668) take
+/// the reference application's horizontal/vertical lock. The Freeform Pen keeps its 45° snap
+/// (#7304); the other painting tools keep #178's behaviour, which has not been measured against
+/// the reference.
 pub fn snap_mode(tool: Tool) -> Snap {
-    if tool == Tool::Brush { Snap::Axis } else { Snap::Degrees45 }
+    if matches!(tool, Tool::Brush | Tool::Eraser) { Snap::Axis } else { Snap::Degrees45 }
 }
 
 /// The unit direction from `origin` towards `p`, snapped to the nearest multiple of `step`
@@ -80,10 +86,10 @@ pub fn project(origin: [f64; 2], dir: [f64; 2], p: [f64; 2]) -> [f64; 2] {
 
 /// The direction a ⇧-constrained drag locks to, in `mode`. None means "not decided yet": the
 /// pointer has not moved, or `Snap::Axis` met an exact 45° tie.
-fn lock_dir(mode: Snap, origin: [f64; 2], p: [f64; 2]) -> Option<[f64; 2]> {
+fn lock_dir(mode: Snap, origin: [f64; 2], p: [f64; 2], zoom: f64) -> Option<[f64; 2]> {
     match mode {
         Snap::Degrees45 => snapped_dir(origin, p, std::f64::consts::FRAC_PI_4),
-        Snap::Axis => axis_dir(origin, p),
+        Snap::Axis => axis_dir(origin, p, AXIS_TIE_TOLERANCE / zoom),
     }
 }
 
@@ -91,15 +97,15 @@ fn lock_dir(mode: Snap, origin: [f64; 2], p: [f64; 2]) -> Option<[f64; 2]> {
 /// movement (#11889). An exact 45° tie decides neither axis, so it returns None and the drag stays
 /// on its start point -- as in the reference application, where a 45° ⇧-drag paints only its start
 /// dab. The lock is retried on the next point, so any later movement breaks the tie.
-fn axis_dir(origin: [f64; 2], p: [f64; 2]) -> Option<[f64; 2]> {
-    let (dx, dy) = (p[0] - origin[0], p[1] - origin[1]);
+fn axis_dir(origin: [f64; 2], p: [f64; 2], tolerance: f64) -> Option<[f64; 2]> {
+    let (dx, dy) = ((p[0] - origin[0]).abs(), (p[1] - origin[1]).abs());
     if !(dx.is_finite() && dy.is_finite()) || dx.hypot(dy) < 1e-9 {
         return None;
     }
-    if dx.abs() == dy.abs() {
+    if (dx - dy).abs() <= tolerance {
         return None;
     }
-    Some(if dx.abs() > dy.abs() { [1.0, 0.0] } else { [0.0, 1.0] })
+    Some(if dx > dy { [1.0, 0.0] } else { [0.0, 1.0] })
 }
 
 /// `p` moved onto the nearest 45° ray from `origin` (the Gradient tool's ⇧).
@@ -113,8 +119,8 @@ pub fn snap45(origin: [f64; 2], p: [f64; 2]) -> [f64; 2] {
 /// Constrain the pointer at `p` for a drag of `tool` that started at `start` and has reached
 /// `last`. `axis` carries the stroke's lock between events; `zoom` converts the lock distance
 /// to document pixels. The lock follows the tool's [`snap_mode`]: horizontal/vertical for the
-/// Brush, a multiple of 45° for the other ⇧-constrained drags. Without ⇧ the point passes
-/// through and the lock is dropped.
+/// Brush and the Eraser, a multiple of 45° for the other ⇧-constrained drags. Without ⇧ the
+/// point passes through and the lock is dropped.
 pub fn constrain(tool: Tool, axis: &mut Option<Axis>, start: [f64; 2], last: [f64; 2], p: [f64; 2], shift: bool, zoom: f32) -> [f64; 2] {
     if !shift || !applies(tool) {
         *axis = None;
@@ -126,11 +132,12 @@ pub fn constrain(tool: Tool, axis: &mut Option<Axis>, start: [f64; 2], last: [f6
     let mode = snap_mode(tool);
     let a = axis.get_or_insert(Axis { origin: last, dir: None });
     if a.dir.is_none() {
-        let reach = LOCK_DISTANCE / f64::from(zoom.max(1e-3));
+        let zoom = f64::from(zoom.max(1e-3));
+        let reach = LOCK_DISTANCE / zoom;
         if (p[0] - a.origin[0]).hypot(p[1] - a.origin[1]) < reach {
             return a.origin;
         }
-        a.dir = lock_dir(mode, a.origin, p);
+        a.dir = lock_dir(mode, a.origin, p, zoom);
     }
     match a.dir {
         Some(d) => project(a.origin, d, p),
@@ -202,8 +209,8 @@ mod tests {
         // The Brush never locks to a diagonal: this slightly-more-vertical movement goes vertical.
         let mut axis = None;
         assert!(close(p([40.0, 43.0], &mut axis), [10.0, 43.0]), "the Brush's near-diagonal goes vertical");
-        // Every other ⇧-constrained drag keeps the 45° lock (#178, and #7304 for the Freeform Pen).
-        for tool in [Tool::Pencil, Tool::Eraser, Tool::FreeformPen] {
+        // Every other ⇧-constrained drag keeps the 45° lock (#178).
+        for tool in [Tool::Pencil, Tool::BackgroundEraser] {
             let mut axis = None;
             let q = constrain(tool, &mut axis, o, o, [40.0, 43.0], true, 1.0);
             assert!((q[0] - 10.0 - (q[1] - 10.0)).abs() < 1e-9, "{tool:?} should lock to 45°: {q:?}");
@@ -213,8 +220,43 @@ mod tests {
         let mut axis = None;
         assert!(close(p([100.0, 100.0], &mut axis), o), "exact tie stays on the start point");
         assert!(close(p([160.0, 140.0], &mut axis), [160.0, 10.0]), "a later point breaks the tie");
-        // Other tools pass through.
+        // Other tools pass through, the Freeform Pen too (#12832).
         assert!(close(constrain(Tool::Move, &mut None, o, o, [30.0, 12.0], true, 1.0), [30.0, 12.0]));
+        assert!(close(constrain(Tool::FreeformPen, &mut None, o, o, [40.0, 43.0], true, 1.0), [40.0, 43.0]));
+    }
+
+    #[test]
+    fn brush_ties_survive_fractional_view_rounding() {
+        use craft::behavior::CanvasView;
+        use egui::{Rect as ScreenRect, pos2, vec2};
+
+        let rect = ScreenRect::from_min_size(pos2(20.0, 14.0), vec2(1039.0, 587.0));
+        let cases = [
+            (CanvasView::new(rect, Point::new(256.0, 256.0), 0.73), pos2(527.0, 297.0)),
+            (CanvasView::new(rect, Point::new(740.0, 230.0), 1.17), pos2(24.0 + 1.0 / 32768.0, 280.0)),
+        ];
+        for (view, at) in cases {
+            let start = view.to_doc(at);
+            let origin = [start.x, start.y];
+            for (sx, sy) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                let end = view.to_doc(at + vec2(sx * 24.0, sy * 24.0));
+                let mut axis = None;
+                let next = |axis: &mut Option<Axis>, p: Point| constrain(Tool::Brush, axis, origin, origin, [p.x, p.y], true, view.zoom as f32);
+                assert_eq!(next(&mut axis, end), origin, "exact diagonal at {at:?}, zoom {} signs {sx}/{sy}", view.zoom);
+                assert_eq!(axis.unwrap().dir, None, "a diagonal keeps the lock undecided");
+
+                let wider = view.to_doc(at + vec2(sx * 24.0, sy * 23.0));
+                assert_eq!(next(&mut axis, wider), [wider.x, start.y], "a one-point difference breaks the tie horizontally");
+                assert_eq!(axis.unwrap().dir, Some([1.0, 0.0]));
+
+                let taller = view.to_doc(at + vec2(sx * 23.0, sy * 24.0));
+                assert_eq!(next(&mut None, taller), [start.x, taller.y], "a one-point difference still locks vertically");
+                let p = constrain(Tool::Pencil, &mut None, origin, origin, [end.x, end.y], true, view.zoom as f32);
+                let dx = (p[0] - start.x) * f64::from(sx);
+                let dy = (p[1] - start.y) * f64::from(sy);
+                assert!(dx > 10.0 && (dx - dy).abs() < 1e-9, "the Pencil keeps snapping diagonally");
+            }
+        }
     }
 
     fn app() -> Box<PhotocraftApp> {
@@ -232,6 +274,40 @@ mod tests {
 
     fn alpha(app: &PhotocraftApp, x: i32, y: i32) -> f32 {
         app.session.documents()[0].doc.layers[0].surface().unwrap().rgba(x, y)[3]
+    }
+
+    #[test]
+    fn fractional_zoom_shift_drag_leaves_only_the_brush_dab() {
+        let mut app = app();
+        app.ui.tool = Tool::Brush;
+        app.sync_views();
+        app.ui.views[0].zoom = 0.73;
+        app.ui.views[0].center = [60.0, 60.0];
+        app.ui.views[0].clear_pending();
+        crate::canvas::testing::shown(&mut app);
+        let view = crate::canvas::testing::view(&app).expect("the canvas shows the document");
+        let center = view.rect.center().round();
+        let (start, end) = (13..30)
+            .find_map(|offset| {
+                let at = center - egui::vec2(17.0, offset as f32);
+                let from = view.to_doc(at);
+                let to = view.to_doc(at + egui::vec2(22.0, 22.0));
+                ((to.x - from.x).abs() != (to.y - from.y).abs()).then_some((from, to))
+            })
+            .expect("a screen diagonal whose mapped deltas round differently");
+
+        let shift = egui::Modifiers::SHIFT;
+        let before = app.session.documents()[0].history.past_len();
+        tool_event(&mut app, ToolEvent::Down { x: start.x, y: start.y, pressure: 1.0 }, shift);
+        tool_event(&mut app, ToolEvent::Move { x: end.x, y: end.y, pressure: 1.0 }, shift);
+        tool_event(&mut app, ToolEvent::Up { x: end.x, y: end.y }, shift);
+
+        let points = last_stroke_points(&app);
+        assert!(points.iter().all(|&p| close(p, [start.x, start.y])), "a diagonal paints only its start: {points:?}");
+        assert_eq!(app.session.documents()[0].history.past_len(), before + 1, "the dab is one undo step");
+        let (x, y) = (start.x.floor() as i32, start.y.floor() as i32);
+        let coverage = alpha(&app, x, y);
+        assert!(coverage > 0.5, "the dab at {start:?} covers its centre pixel ({x}, {y}): {coverage}");
     }
 
     #[test]
@@ -387,3 +463,7 @@ mod tests {
         assert_eq!(line_preview_start(&app, Tool::Brush, true), None);
     }
 }
+
+#[cfg(test)]
+#[path = "eraser_shift_drag_axis_tests.rs"]
+mod eraser_shift_drag_axis_tests;

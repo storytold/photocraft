@@ -4,6 +4,7 @@ use std::ops::RangeInclusive;
 
 use craft::behavior::PixelSize;
 use craft::behavior::geometry::{Constraint, SelectionOperation};
+use craft::color_ui::ui::{SampleSize, SampleSizeSelect};
 use craft::imaging::ui::select::{SelectionOpWords, selection_operations};
 use craft::ui::bars::ConstraintFields;
 use craft::ui::buttons::{Button, ToggleButton};
@@ -115,6 +116,11 @@ const SELECT_AND_MASK: &str = "select.selectAndMask";
 /// The Select and Mask… button's state for the frame input: the command's, as the Select menu reads it.
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     vec![(CommandRef::new(SELECT_AND_MASK), CommandState::new().enabled(crate::menus::is_enabled(app, SELECT_AND_MASK)))]
+}
+
+/// [`command_states`], derived from what the rules read.
+pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
+    crate::app::framework::derived_states(app, name, &crate::menus::facts::RuleFacts::of(app), || command_states(app))
 }
 
 /// The Select and Mask… button; its enabled state is [`command_states`]'.
@@ -269,10 +275,17 @@ fn magnetic_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The Magic Wand: operations, Tolerance, Anti-alias, Contiguous, Sample All Layers, Select Subject
-/// and Select and Mask.
+/// The Magic Wand: operations, Sample Size, Tolerance, Anti-alias, Contiguous, Sample All Layers,
+/// Select Subject and Select and Mask.
 fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     operation_segments(app, ui, true);
+    divider(ui);
+    // The wand's own Sample Size (#11777), not the Eyedropper's shared one.
+    let mut size = SampleSize::from_pixels(app.ui.tool_options.magic_wand_sample_size).unwrap_or_default();
+    SampleSizeSelect::new(Bind::bound(&mut size)).show(ui);
+    if size.pixels() != app.ui.tool_options.magic_wand_sample_size {
+        app.ui.tool_options.magic_wand_sample_size = size.pixels();
+    }
     divider(ui);
     if let Some(next) = number(ui, "tolerance", label("Tolerance"), f64::from(app.ui.tool_options.tolerance), 0.0..=255.0, None, None) {
         app.ui.tool_options.tolerance = next as f32;
