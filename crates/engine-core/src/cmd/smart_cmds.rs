@@ -416,6 +416,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod reset_transform_history_name_tests;
 mod stack_cache;
 mod unpack;
 
