@@ -252,6 +252,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     let p = params(script_of(&result.key), &result.fields, held.get("fill").unwrap_or(&Value::Null));
     match app.run(super::fill_ui::COMMAND, p) {
         Ok(_) => result.remember(ctx),
+        // A pattern Indexed Color can't take is an alert with OK, as in the Fill dialog (#17476).
+        Err(e) if e == photocraft_engine::fill_cmds::PATTERN_MODE_REFUSAL => {
+            let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::fill_cmds::PATTERN_MODE_REFUSAL));
+        }
         Err(e) => crate::notices::error(app, e),
     }
 }
