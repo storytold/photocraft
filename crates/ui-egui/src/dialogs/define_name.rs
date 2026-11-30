@@ -23,7 +23,7 @@ pub(crate) fn check(app: &mut PhotocraftApp, command: &str, fields: &Map<String,
     }
     if command == PATTERN {
         let message = tl!(PATTERN_ALERT).to_owned();
-        super::alerts::show(app, Alert::new("Pattern Name", message.clone()));
+        super::alerts::show(app, Alert::new(tl!("Pattern Name"), message.clone()));
         return Err(Label::from(message));
     }
     Err(Label::from(String::new()))
