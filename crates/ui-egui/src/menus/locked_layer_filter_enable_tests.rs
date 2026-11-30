@@ -155,7 +155,7 @@ fn render_s_drawings_on_a_locked_layer_alert_before_their_dialog() {
             let shown = messages(&locked);
             assert_eq!(shown.len(), 1, "{id} with the {which} lock: the one dialog is the alert");
             assert!(shown[0].contains(name) && shown[0].contains("locked"), "{id}: the alert names the filter and the lock: {}", shown[0]);
-            assert_eq!(r, Err(shown[0].clone()), "{id} with the {which} lock is refused with the alert's text");
+            assert_eq!(r, Err(crate::shortcut_dispatch::LAYER_LOCKED.into()), "{id} with the {which} lock: automation gets the English reason");
 
             let (mut unlocked, _) = app();
             let ctx = unlocked.ctx().clone();
