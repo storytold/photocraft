@@ -150,6 +150,30 @@ fn zero_layer_fill_leaves_the_shapes_vector_stroke_visible() {
 }
 
 #[test]
+fn cached_pattern_interior_takes_fill_without_fading_the_vector_stroke() {
+    let mut d = doc(40, 40);
+    let stroke = ShapeStroke { width: 4.0, opacity: 0.5, align: StrokeAlign::Inside, paint: Fill::Solid(Color::BLACK), ..ShapeStroke::default() };
+    // Model the combined fill and stroke pixels stored by a pattern-filled PSD.
+    let path = Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)])]);
+    let mut sh = ShapeLayer { path, fill: Some(Fill::Solid(Color::rgb(1.0, 0.0, 0.0))), stroke: Some(stroke), ..ShapeLayer::default() };
+    sh.cache = Some(photocraft_vector::render_shape(&sh, PixelFormat::RGBA8, d.bounds()));
+    sh.fill = Some(Fill::Pattern { name: "pattern".into(), id: "pattern".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) });
+    let mut layer = Layer::new("shape", LayerContent::Shape(sh));
+    layer.fill_opacity = 0.0;
+    d.layers.push(layer);
+    let interior = px(&d, 20, 20);
+    let edge = px(&d, 12, 20);
+    assert!(close4(interior, [1.0; 4]), "cached pattern leaked through zero Fill: {interior:?}");
+    assert!(close4(edge, [0.5, 0.5, 0.5, 1.0]), "only the translucent black stroke should remain: {edge:?}");
+
+    d.layers[1].fill_opacity = 0.5;
+    let interior = px(&d, 20, 20);
+    let edge = px(&d, 12, 20);
+    assert!(close4(interior, [1.0, 0.5, 0.5, 1.0]), "partial Fill should show the cached pattern: {interior:?}");
+    assert!(close4(edge, [0.5, 0.25, 0.25, 1.0]), "the pattern should show behind the stroke: {edge:?}");
+}
+
+#[test]
 fn layer_fill_scales_the_interior_while_opacity_and_mask_scale_the_vector_stroke() {
     let mut d = doc(40, 40);
     let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::BLACK), ..ShapeStroke::default() };

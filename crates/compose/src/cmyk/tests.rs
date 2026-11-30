@@ -43,6 +43,44 @@ fn zero_fill_shape_retains_its_cmyk_vector_stroke() {
 }
 
 #[test]
+fn reduced_fill_shape_keeps_its_gradient_frame_and_feather_across_tiles_and_bands() {
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, Subpath};
+    use photocraft_doc::{Fill, GradientStyle};
+
+    let mut d = doc(560, 48);
+    let path = Path::new(vec![Subpath::polygon(&[(8.5, 6.0), (551.0, 9.5), (547.5, 41.0), (11.0, 39.5)])]);
+    let cyan = cmyk_color([1.0, 0.0, 0.0, 0.0], 1.0);
+    let yellow = cmyk_color([0.0, 0.0, 1.0, 0.0], 1.0);
+    let mut fill = Fill::gradient(vec![(0.0, cyan), (1.0, yellow)], 0.0, 1.0, GradientStyle::Linear, false);
+    if let Fill::Gradient { align, .. } = &mut fill {
+        *align = false;
+    }
+    let mut shape =
+        ShapeLayer { path, fill: Some(fill), stroke: Some(ShapeStroke { width: 3.0, ..ShapeStroke::default() }), feather: 2.0, ..ShapeLayer::default() };
+    shape.cache = Some(photocraft_vector::render_shape(&shape, CMYKA8, d.bounds()));
+    let mut layer = Layer::new("shape", LayerContent::Shape(shape));
+    layer.fill_opacity = 0.5;
+    d.layers.push(layer);
+
+    let rect = d.bounds();
+    let whole = render_cmyk_tiled(&d, rect, 600).expect("native inks");
+    assert!(whole.px[25 * 560 + 450][4] > 0.45, "the shape's interior must render");
+    assert_ne!(whole.px[25 * 560 + 100], whole.px[25 * 560 + 450], "the interior must vary across the gradient");
+    let tiled = render_cmyk_tiled(&d, rect, 97).expect("native inks");
+    let mut bands = CmykBuffer::transparent(rect);
+    render_cmyk_bands(&d, rect, 11, |band| {
+        place(&mut bands, &band);
+        Ok::<_, ()>(())
+    })
+    .expect("native inks")
+    .expect("successful band sink");
+    for (i, ((a, b), c)) in whole.px.iter().zip(&tiled.px).zip(&bands.px).enumerate() {
+        // Clipping an antialiased raster at a tile boundary can round an edge by one level.
+        assert!((0..5).all(|k| (a[k] - b[k]).abs() <= 1.0 / 255.0 && (a[k] - c[k]).abs() <= 1.0 / 255.0), "pixel {i}: {a:?}, {b:?}, {c:?}");
+    }
+}
+
+#[test]
 fn zero_fill_shape_keeps_float_inks_from_its_stroke_cache() {
     use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, Subpath};
 
