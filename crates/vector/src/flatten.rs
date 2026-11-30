@@ -62,7 +62,9 @@ impl Polyline {
         at.iter()
             .map(|&s| {
                 let s = if s.is_finite() { s.max(0.0) } else { 0.0 };
-                if s < start {
+                // Back to the first piece for a request before the current piece, or at its start once the cursor
+                // moved: a point on a corner takes the piece that ends there, in any order of requests.
+                if s < start || (s == start && i > 0) {
                     (i, start) = (0, 0.0);
                 }
                 while i + 1 < pieces.len() && s > start + pieces[i].2 {
@@ -343,6 +345,19 @@ mod tests {
             assert!(line.pts.iter().all(|(x, y)| (*x as f32).is_finite() && (*y as f32).is_finite()));
             assert!(validate_shape(&path, None).is_err());
         }
+    }
+
+    #[test]
+    fn sampling_by_arc_length_gives_the_same_point_in_any_order() {
+        let line = Polyline { pts: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], knot: vec![true; 3], closed: false };
+        assert_eq!(line.length(), 20.0);
+        let alone = line.sample(&[10.0]);
+        assert_eq!(alone, [((10.0, 0.0), (1.0, 0.0))], "a corner takes the piece that ends there");
+        assert_eq!(line.sample(&[15.0, 10.0])[1], alone[0], "also after a later request");
+        assert_eq!(line.sample(&[15.0, 5.0, 25.0]), [((10.0, 5.0), (0.0, 1.0)), ((5.0, 0.0), (1.0, 0.0)), ((10.0, 10.0), (0.0, 1.0))]);
+        // Closed, the closing piece counts.
+        let closed = Polyline { closed: true, ..line };
+        assert_eq!(closed.length(), 20.0 + 200f64.sqrt());
     }
 
     #[test]
