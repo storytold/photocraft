@@ -100,6 +100,40 @@ fn the_range_size_and_rate_shape_the_movie() {
     }
 }
 
+/// A CMYK document tagged with its own profile is written as it is shown: its inks read through
+/// that profile, not the built-in coated CMYK.
+#[test]
+fn a_cmyk_movie_reads_the_inks_through_the_documents_profile() {
+    use photocraft_color::convert::{cmyk_to_rgb, with_cmyk_space};
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    let mut doc = Document::new("cmyk", photocraft_doc::Size::new(4, 2), ColorMode::Cmyk, SampleType::U16);
+    let profile = craft_cms::synth::cmyk_profile(&craft_cms::synth::CmykParams {
+        description: "Movie Test CMYK".into(),
+        tvi: [0.26, 0.26, 0.26, 0.3],
+        grid_a2b: 5,
+        grid_b2a: 9,
+        ..Default::default()
+    })
+    .unwrap();
+    doc.icc_profile = Some(profile.to_bytes());
+    let ink = [0.6, 0.1, 0.3, 0.2];
+    let mut bg = Surface::new(PixelFormat::new(ColorMode::Cmyk, SampleType::U16, false));
+    bg.fill_rect(Rect::from_xywh(0, 0, 4, 2), &ink);
+    doc.layers.push(Layer::new("Background", LayerContent::Raster(bg)));
+    doc.timeline = Some(Timeline::new(1, 30.0));
+    let space = photocraft_compose::cmyk_space(&doc);
+    assert!(space.is_some(), "the fixture is not the built-in profile");
+    let shown = with_cmyk_space(space.as_ref(), || cmyk_to_rgb(ink)).map(|c| (c * 255.0).round() as u8);
+    let builtin = cmyk_to_rgb(ink).map(|c| (c * 255.0).round() as u8);
+    assert!(shown.iter().zip(builtin).any(|(a, b)| a.abs_diff(b) > 3), "the profiles tell the inks apart");
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    let files = render(&s, json!({"format": "mov", "preset": "uncompressed"})).unwrap();
+    let m = movie(&files[0].1);
+    let got = &m.samples[0][..3];
+    assert!(got.iter().zip(shown).all(|(a, b)| a.abs_diff(b) <= 1), "{got:?} for {shown:?}, not the built-in {builtin:?}");
+}
+
 #[test]
 fn bad_movie_params_are_refused_and_write_nothing() {
     let s = distinct_frames(3);

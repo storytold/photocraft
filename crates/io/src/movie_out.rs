@@ -78,19 +78,25 @@ fn encode_err(e: impl std::fmt::Display) -> MovieError {
 }
 
 /// A frame rate as the integer ratio the container stores: whole rates as `n / 1`, the NTSC
-/// rates (23.976, 29.97, 59.94) as `n·1000 / 1001`, and any other as thousandths.
-pub fn rate_ratio(fps: f32) -> (u32, u32) {
+/// rates (23.976, 29.97, 59.94) as `n·1000 / 1001`, other rates of 1 fps and over as thousandths,
+/// and slower ones by their frame duration in milliseconds. `None` for a rate too slow for that.
+pub fn rate_ratio(fps: f32) -> Option<(u32, u32)> {
     let f = f64::from(fps);
     if f >= 1.0 && (f - f.round()).abs() < 1e-3 {
-        return (f.round() as u32, 1);
+        return Some((f.round() as u32, 1));
     }
     let ntsc = (f * 1.001).round();
     if ntsc >= 1.0 && (f - ntsc * 1000.0 / 1001.0).abs() < 1e-3 {
-        return (ntsc as u32 * 1000, 1001);
+        return Some((ntsc as u32 * 1000, 1001));
     }
-    let (n, d) = (((f * 1000.0).round() as u32).max(1), 1000);
+    let (n, d) = if f >= 1.0 { ((f * 1000.0).round(), 1000.0) } else { (1000.0, (1000.0 / f).round()) };
+    // Also refuses what isn't a rate (NaN, 0) rather than store some other one.
+    if !(n >= 1.0 && d >= 1.0 && n <= f64::from(u32::MAX) && d <= f64::from(u32::MAX)) {
+        return None;
+    }
+    let (n, d) = (n as u32, d as u32);
     let g = gcd(n, d);
-    (n / g, d / g)
+    Some((n / g, d / g))
 }
 
 fn gcd(a: u32, b: u32) -> u32 {
@@ -108,7 +114,10 @@ enum Encoding {
 pub struct MovieWriter {
     codec: MovieCodec,
     mux: Mp4Writer<Cursor<Vec<u8>>>,
-    track: usize,
+    /// The video track, once [`MovieWriter::video_track`] has added it.
+    track: Option<usize>,
+    /// The video track's configuration until it is added.
+    pending: Option<TrackConfig>,
     width: usize,
     height: usize,
     /// One frame's duration in the track's time scale (the rate's denominator).
@@ -132,7 +141,7 @@ impl MovieWriter {
         if !(fps.is_finite() && fps > 0.0) {
             return Err(MovieError::Unsupported(format!("{fps} frames a second can't be written to a movie")));
         }
-        let (rate, frame_duration) = rate_ratio(fps);
+        let (rate, frame_duration) = rate_ratio(fps).ok_or_else(|| MovieError::Unsupported(format!("{fps} frames a second can't be written to a movie")))?;
         let (encoding, entry, brand) = match codec {
             MovieCodec::ProRes4444 | MovieCodec::ProRes422Hq => {
                 let profile = if codec == MovieCodec::ProRes4444 { prores::Profile::P4444 } else { prores::Profile::Hq };
@@ -154,9 +163,9 @@ impl MovieWriter {
             }
             MovieCodec::H264 => h264_start(width, height, rate, frame_duration)?,
         };
-        let mut mux = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(brand)).map_err(encode_err)?;
-        let track = mux.add_track(TrackConfig::new(entry, rate)).map_err(encode_err)?;
-        Ok(MovieWriter { codec, mux, track, width: width as usize, height: height as usize, frame_duration, encoding, frames: 0, bytes: 0 })
+        let mux = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(brand)).map_err(encode_err)?;
+        let pending = Some(TrackConfig::new(entry, rate));
+        Ok(MovieWriter { codec, mux, track: None, pending, width: width as usize, height: height as usize, frame_duration, encoding, frames: 0, bytes: 0 })
     }
 
     /// The codec the movie is written with.
@@ -174,11 +183,13 @@ impl MovieWriter {
             Encoding::ProRes(enc) => {
                 let frame = prores_frame(enc.config().profile, self.width, self.height, rgba)?;
                 let data = enc.encode(&frame).map_err(encode_err)?;
-                Self::sample(&mut self.mux, self.track, &mut self.bytes, &data, self.frame_duration, 0, true)
+                let track = Self::video_track(&mut self.mux, &mut self.track, &mut self.pending, 0)?;
+                Self::sample(&mut self.mux, track, &mut self.bytes, &data, self.frame_duration, 0, true)
             }
             Encoding::Uncompressed => {
                 let data = raw_rgb(self.width, rgba);
-                Self::sample(&mut self.mux, self.track, &mut self.bytes, &data, self.frame_duration, 0, true)
+                let track = Self::video_track(&mut self.mux, &mut self.track, &mut self.pending, 0)?;
+                Self::sample(&mut self.mux, track, &mut self.bytes, &data, self.frame_duration, 0, true)
             }
             #[cfg(feature = "h264")]
             Encoding::H264(enc) => {
@@ -186,11 +197,34 @@ impl MovieWriter {
                 let frame = craft_video::h264::YuvFrame { y: &y, u: &cb, v: &cr, y_stride: self.width, uv_stride: self.width.div_ceil(2) };
                 let packets = enc.encode(&frame, self.frames - 1).map_err(encode_err)?;
                 for p in packets {
-                    Self::sample(&mut self.mux, self.track, &mut self.bytes, &p.data, self.frame_duration, h264_offset(&p, self.frame_duration)?, p.keyframe)?;
+                    let offset = h264_offset(&p, self.frame_duration)?;
+                    let track = Self::video_track(&mut self.mux, &mut self.track, &mut self.pending, offset)?;
+                    Self::sample(&mut self.mux, track, &mut self.bytes, &p.data, self.frame_duration, offset, p.keyframe)?;
                 }
                 Ok(())
             }
         }
+    }
+
+    /// The video track, added at the first sample: with B-frames, H.264's first picture is
+    /// presented `first_offset` into the decode timeline, and an edit list starting there shows it
+    /// at time 0 and ends the movie with its last frame.
+    fn video_track(
+        mux: &mut Mp4Writer<Cursor<Vec<u8>>>,
+        track: &mut Option<usize>,
+        pending: &mut Option<TrackConfig>,
+        first_offset: i32,
+    ) -> Result<usize, MovieError> {
+        if let Some(t) = *track {
+            return Ok(t);
+        }
+        let mut cfg = pending.take().ok_or_else(|| MovieError::Encode("the movie's video track was not configured".into()))?;
+        if first_offset > 0 {
+            cfg.media_start = Some(i64::from(first_offset));
+        }
+        let t = mux.add_track(cfg).map_err(encode_err)?;
+        *track = Some(t);
+        Ok(t)
     }
 
     fn sample(
@@ -212,7 +246,13 @@ impl MovieWriter {
     /// The finished file.
     pub fn finish(mut self) -> Result<Vec<u8>, MovieError> {
         self.end_stream()?;
-        Ok(self.mux.finish_faststart().map_err(encode_err)?.into_inner())
+        Self::video_track(&mut self.mux, &mut self.track, &mut self.pending, 0)?;
+        let file = self.mux.finish_faststart().map_err(encode_err)?.into_inner();
+        // The samples were held against the limit as they came; the container's boxes add to them.
+        if file.len() as u64 > MAX_MOVIE_BYTES {
+            return Err(MovieError::TooLarge);
+        }
+        Ok(file)
     }
 
     /// Write what the encoder still holds, and the stream's final configuration.
@@ -220,11 +260,14 @@ impl MovieWriter {
         #[cfg(feature = "h264")]
         if let Encoding::H264(enc) = &mut self.encoding {
             for p in enc.flush() {
-                Self::sample(&mut self.mux, self.track, &mut self.bytes, &p.data, self.frame_duration, h264_offset(&p, self.frame_duration)?, p.keyframe)?;
+                let offset = h264_offset(&p, self.frame_duration)?;
+                let track = Self::video_track(&mut self.mux, &mut self.track, &mut self.pending, offset)?;
+                Self::sample(&mut self.mux, track, &mut self.bytes, &p.data, self.frame_duration, offset, p.keyframe)?;
             }
+            let track = Self::video_track(&mut self.mux, &mut self.track, &mut self.pending, 0)?;
             let (sps, pps) = enc.sps_pps();
             let entry = h264_entry(sps, pps, self.width as u16, self.height as u16);
-            self.mux.set_sample_entry(self.track, entry).map_err(encode_err)?;
+            self.mux.set_sample_entry(track, entry).map_err(encode_err)?;
         }
         Ok(())
     }
@@ -404,13 +447,15 @@ mod tests {
 
     #[test]
     fn rates_become_the_ratios_players_expect() {
-        assert_eq!(rate_ratio(30.0), (30, 1));
-        assert_eq!(rate_ratio(29.97), (30000, 1001));
-        assert_eq!(rate_ratio(23.976), (24000, 1001));
-        let (n, d) = rate_ratio(12.5);
-        assert_eq!(f64::from(n) / f64::from(d), 12.5);
-        let (n, d) = rate_ratio(0.5);
-        assert_eq!(f64::from(n) / f64::from(d), 0.5);
+        assert_eq!(rate_ratio(30.0), Some((30, 1)));
+        assert_eq!(rate_ratio(29.97), Some((30000, 1001)));
+        assert_eq!(rate_ratio(23.976), Some((24000, 1001)));
+        let ratio = |fps| rate_ratio(fps).map(|(n, d)| f64::from(n) / f64::from(d)).unwrap();
+        assert_eq!(ratio(12.5), 12.5);
+        assert_eq!(ratio(0.5), 0.5);
+        // Timelines can be slower than a thousandth of a frame a second; the movie keeps the rate.
+        assert!((ratio(0.0001) / 0.0001 - 1.0).abs() < 1e-3, "{}", ratio(0.0001));
+        assert_eq!(rate_ratio(1e-9), None, "too slow to store is refused, not replaced");
     }
 
     #[test]
@@ -487,6 +532,12 @@ mod tests {
             frames.extend(dec.decode(&mp4.read_sample(&file[..], t, i).unwrap(), s.pts).unwrap());
         }
         frames.extend(dec.flush().unwrap());
+        // With B-frames the first picture is decoded a frame early; the edit list still shows it
+        // at time 0, and the movie ends with the last frame.
+        let first = (0..track.samples.len()).filter_map(|i| track.presentation_pts(i)).min();
+        assert_eq!(first, Some(0));
+        let seconds = track.tkhd_duration as f64 / f64::from(mp4.timescale);
+        assert!((seconds - greys.len() as f64 / 30.0).abs() <= 1.0 / f64::from(mp4.timescale), "{seconds} s");
         frames.sort_by_key(|f| f.pts);
         assert_eq!(frames.len(), greys.len());
         for (f, g) in frames.iter().zip(greys) {

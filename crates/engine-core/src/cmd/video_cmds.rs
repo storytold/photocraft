@@ -831,13 +831,16 @@ fn render_movie(
     let cancelled = || EngineError::Other("render cancelled".into());
     let mut movie = photocraft_io::movie_out::MovieWriter::new(codec, plan.size.0, plan.size.1, plan.fps).map_err(failed)?;
     let mut px = vec![[0.0f32; 4]; out.width() as usize * out.height() as usize];
+    // A CMYK frame is read as RGB through the document's own profile, as the document is shown.
+    let cmyk = photocraft_compose::cmyk_space(base);
     for (i, &f) in plan.frames.iter().enumerate() {
         let mut doc = base.clone();
         if let Some(t) = &mut doc.timeline {
             t.current = f;
         }
         sync(&mut doc);
-        plan.scaled(crate::file_cmds::flattened(&doc, fmt), bounds).read_rgba_into(out, &mut px);
+        let frame = plan.scaled(crate::file_cmds::flattened(&doc, fmt), bounds);
+        photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || frame.read_rgba_into(out, &mut px));
         movie.push(&px).map_err(|e| EngineError::Other(format!("render frame {f}: {e}")))?;
         // The final report follows writing, so total means the file exists.
         if !progress((i + 1).min(frames.saturating_sub(1)), frames) {
