@@ -67,7 +67,7 @@ fn pcraft_keeps_the_method() {
     let doc = &s.active().unwrap().doc;
     let bytes = photocraft_format::save_to_bytes(doc, &Default::default()).unwrap();
     let back = photocraft_format::load_from_bytes(&bytes).unwrap();
-    let Fill::Gradient { interpolation, .. } = fill(&back, id) else { unreachable!() };
+    let Fill::Gradient { interpolation, .. } = fill(&back, id) else { panic!("not a gradient fill") };
     assert_eq!(interpolation.as_ref().map(|i| i.method.as_str()), Some("smooth"));
     assert_eq!(fill(&back, id), fill(doc, id));
     assert_eq!(red(&back, 250).round(), red(doc, 250).round());
@@ -85,7 +85,7 @@ fn psd_keeps_the_method_and_the_pixels() {
         let out = photocraft_io::export(doc, "x.psd", &photocraft_io::ExportOptions::default()).unwrap();
         let back = photocraft_io::import("x.psd", &out.bytes).unwrap().document;
         let layer = back.layers.iter().find(|l| matches!(l.content, LayerContent::Fill(Fill::Gradient { .. }))).expect("the fill layer comes back");
-        let Fill::Gradient { interpolation, stops, .. } = fill(&back, layer.id) else { unreachable!() };
+        let Fill::Gradient { interpolation, stops, .. } = fill(&back, layer.id) else { panic!("not a gradient fill") };
         assert_eq!(interpolation.as_ref().map(|i| i.method.as_str()), Some("smooth"), "{mode}");
         assert!(stops.len() > 2, "{mode}: the Smooth curve is baked again on open");
         for x in [250, 400, 550] {
@@ -104,7 +104,7 @@ fn other_modes_keep_the_method_in_the_document_mode() {
         let r = s.execute(CREATE, json!({"from": [100, 300], "to": [700, 300], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();
         let id = LayerId(r["layer"].as_u64().unwrap());
         let doc = &s.active().unwrap().doc;
-        let Fill::Gradient { stops, interpolation, .. } = fill(doc, id) else { unreachable!() };
+        let Fill::Gradient { stops, interpolation, .. } = fill(doc, id) else { panic!("not a gradient fill") };
         assert!(stops.len() > 2, "{mode}: the Smooth curve is baked into stops");
         assert!(stops.iter().all(|(_, c)| c.mode == want), "{mode}: stops in the document's mode");
         assert_eq!(interpolation.as_ref().map(|i| i.method.as_str()), Some("smooth"), "{mode}");
