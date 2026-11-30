@@ -52,12 +52,16 @@ pub fn checked_source(st: &DocState, p: &Value, cmd: &str) -> Result<std::result
 }
 
 /// The History Brush's refusals after Image › Mode, with Photoshop's alert texts (#12842): only
-/// the History Brush's pairs were measured (RGB to Grayscale, a depth change), so any other change,
-/// or both at once, converts the source as before. Document modes are compared: the pixel format
-/// reads Indexed and Multichannel as RGB.
+/// the History Brush's pairs were measured (RGB to Grayscale, a depth change, and any other mode
+/// in an Indexed Color or Bitmap document, #17841), so any other change, or both at once,
+/// converts the source as before. Document modes are compared: the pixel format reads Indexed and
+/// Multichannel as RGB. The caller runs this before it looks the target up in the source, so the
+/// colour mode text wins over the missing layer an Indexed conversion leaves.
 pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
     let (mode_differs, depth_differs) = (source.mode != st.doc.mode, source.depth != st.doc.depth);
-    if source.mode == ColorMode::Rgb && st.doc.mode == ColorMode::Grayscale && !depth_differs {
+    let rgb_to_gray = source.mode == ColorMode::Rgb && st.doc.mode == ColorMode::Grayscale && !depth_differs;
+    let into_indexed_or_bitmap = mode_differs && matches!(st.doc.mode, ColorMode::Indexed | ColorMode::Bitmap);
+    if rgb_to_gray || into_indexed_or_bitmap {
         return Err(EngineError::Other("Could not use the history brush because the current color mode does not match that of the history state.".into()));
     }
     if depth_differs && !mode_differs {
@@ -69,3 +73,7 @@ pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
 #[cfg(test)]
 #[path = "history_brush_format_mismatch_tests.rs"]
 mod history_brush_format_mismatch_tests;
+
+#[cfg(test)]
+#[path = "history_brush_indexed_bitmap_mode_alert_tests.rs"]
+mod history_brush_indexed_bitmap_mode_alert_tests;

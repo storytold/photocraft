@@ -1094,7 +1094,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
         json!({"toolOptions": {
             "feather": 1e30, "tolerance": -5.0, "polygon_sides": 0, "eyedropper_size": 7,
             "crop": {"guideOrientation": 9}, "fill_opacity": 0.0, "magnetic": {"width": 1e9},
-            "pattern_stamp_angle": -720.0, "marquee_width": 1e7, "shape_stroke": {"miter_limit": -1.0, "opacity": 5.0},
+            "pattern_stamp_angle": -720.0, "marquee_width": 1e7, "magic_wand_sample_size": 2, "shape_stroke": {"miter_limit": -1.0, "opacity": 5.0},
         }}),
         move |app| {
             let o = &app.ui.tool_options;
@@ -1102,6 +1102,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
             assert_eq!((o.feather, o.tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
             assert_eq!((o.crop.guide_orientation, o.fill_opacity, o.magnetic.width), (d.crop.guide_orientation, 1.0, 256.0));
             assert_eq!((o.pattern_stamp_angle, o.marquee_width), (-180.0, 999.0));
+            assert_eq!(o.magic_wand_sample_size, d.magic_wand_sample_size, "a size the wand refuses takes the default");
             assert_eq!(o.shape_stroke, d.shape_stroke, "an invalid stroke style takes the default");
         },
     ));
@@ -1802,6 +1803,7 @@ fn painted_texts(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>) -> Vec<
         match shape {
             egui::Shape::Text(text) => out.push((text.galley.text().trim_end_matches(':').to_owned(), text.galley.rect.translate(text.pos.to_vec2()))),
             egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().map(|clipped| &clipped.shape).for_each(|shape| collect(shape, out)),
             _ => {}
         }
     }
@@ -1837,7 +1839,7 @@ fn the_interface_page_lists_appearance_presentation_then_options_on_one_label_co
 
 /// The rows of Preferences › Performance that draw their own label or heading show it once: the window adds no second
 /// "Rendering mode" beside the select's own, and no "Memory usage (MB)" beside the Memory Usage heading. Memory Usage
-/// Percent's check box shows no text, so the window's label is its only one.
+/// Percent's check box supplies its label, so the window adds none.
 #[test]
 fn self_labelled_performance_rows_show_their_label_once() {
     let (_, files) = app_with_store();

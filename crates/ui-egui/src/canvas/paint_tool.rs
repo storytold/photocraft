@@ -82,6 +82,8 @@ impl PaintStroke {
 pub(crate) struct PaintState {
     /// The stroke being drawn, from the press to the release.
     pub(crate) stroke: Option<PaintStroke>,
+    /// Where the Paint Bucket was pressed: it fills there on the release (#17744).
+    pub(crate) bucket: Option<[f64; 2]>,
 }
 
 /// The paint tool for one pass.
@@ -162,6 +164,11 @@ fn clear_off_on_background(app: &mut PhotocraftApp, tool: Tool) {
     if tool == Tool::Brush && app.ui.tool_options.brush_clear && !app.held_erase && on_background && paint_target(app) == json!("pixels") {
         app.ui.tool_options.brush_clear = false;
     }
+    // The Paint Bucket's Behind is greyed on the Background (#12531), so a bucket click there
+    // turns it off the same way and the fill goes with the bucket's blend mode.
+    if tool == Tool::PaintBucket && app.ui.tool_options.bucket_behind && on_background && paint_target(app) == json!("pixels") {
+        app.ui.tool_options.bucket_behind = false;
+    }
 }
 
 /// Reports why a Mixer Brush press could not start: the two refusals every press would meet get
@@ -187,13 +194,23 @@ fn with_resize<R>(app: &mut PhotocraftApp, f: impl FnOnce(&mut crate::brush_resi
 
 /// A press the paint tool takes: the resize chord, the HUD Color Picker, a Mixer Brush load (a click
 /// that is done at once), or a stroke.
-/// A Paint Bucket or Magic Eraser press: the fill or the erase runs at the clicked pixel. Returns false for any other tool.
+/// A Paint Bucket click (run on its release, #17744) or a Magic Eraser press: the fill or the erase runs at the clicked
+/// pixel. Returns false for any other tool.
 fn click_tool(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2]) -> bool {
     match tool {
         Tool::PaintBucket => {
+            // The press path returns before the stroke paths clear-off call, so the buckets
+            // own clear-off on the Background (#12531) happens here, before the options are read.
+            clear_off_on_background(app, Tool::PaintBucket);
             let o = app.ui.tool_options.clone();
             let contents = if o.bucket_fill_pattern { "pattern" } else { "foreground" };
-            let mode = if o.bucket_clear { "clear" } else { o.bucket_blend_mode.label() };
+            let mode = if o.bucket_clear {
+                "clear"
+            } else if o.bucket_behind {
+                "behind"
+            } else {
+                o.bucket_blend_mode.label()
+            };
             let params = json!({
                 "x": at[0].floor(),
                 "y": at[1].floor(),
@@ -283,7 +300,13 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
         }
         return ToolAction::Done;
     }
-    // The Paint Bucket and the Magic Eraser act on the click: no stroke, no drag.
+    // The Paint Bucket fills on the release, at the press point (#17744): nothing changes while
+    // the button is held, and the drag is ignored.
+    if button == PointerButton::Primary && tool == Tool::PaintBucket {
+        state.bucket = Some(at);
+        return ToolAction::Claimed;
+    }
+    // The Magic Eraser acts on the press: no stroke, no drag.
     if button == PointerButton::Primary && click_tool(app, tool, at) {
         return ToolAction::Done;
     }
@@ -419,6 +442,10 @@ impl CanvasTool for PaintTool<'_> {
             }) {
                 return;
             }
+            if let Some(at) = state.bucket.take() {
+                click_tool(app, Tool::PaintBucket, at);
+                return;
+            }
             let Some(mut stroke) = state.stroke.take() else {
                 // The HUD Color Picker gesture: a control-channel one closes here.
                 crate::color_hud::release(&mut app.ui);
@@ -450,6 +477,7 @@ impl CanvasTool for PaintTool<'_> {
         let Self { scope, state } = self;
         scope.with_app(|app| {
             drop_stroke(app, state);
+            state.bucket = None;
             with_resize(app, |r, app| r.cancel(app, cx));
             // A cancelled right-press (Escape) ends the HUD whoever opened it; the held button's release is then no gesture.
             crate::color_hud::close(&mut app.ui);
@@ -539,3 +567,7 @@ impl CanvasTool for PaintTool<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "paint_bucket_release_tests.rs"]
+mod paint_bucket_release_tests;
