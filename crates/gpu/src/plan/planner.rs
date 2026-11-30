@@ -511,12 +511,14 @@ impl<'a> Planner<'a> {
         let split_fill = photocraft_compose::split_layer_fill(layer);
         let clip = self.local_clip(layer);
         let shape_clip = clip.filter(|_| visible_clipped.is_empty());
+        // Skip an empty plain shape before building its passes. With clipped layers, still
+        // walk their plans so an unsupported advanced blend is reported.
         if shape_clip.is_some_and(|c| c.is_empty()) {
             return Ok(backdrop);
         }
         let start = self.passes.len();
         if (split_fill || !visible_clipped.is_empty())
-            && let Some(content) = self.stroked_shape(layer, &visible_clipped)?
+            && let Some(content) = self.stroked_shape(layer, &visible_clipped, shape_clip)?
         {
             let mut p = Pass::new(Kernel::Blend, 0);
             p.a = Some(if shape_clip.is_some() { self.retain(backdrop) } else { backdrop });
@@ -527,7 +529,9 @@ impl<'a> Planner<'a> {
             p.clip = shape_clip;
             if let Some(clip) = shape_clip {
                 for pass in &mut self.passes[start..] {
-                    pass.clip = Some(clip);
+                    if pass.clip.is_none() && !matches!(pass.kernel, Kernel::Clear | Kernel::CopyFull) {
+                        pass.clip = Some(clip);
+                    }
                 }
             }
             let merged = self.emit(p);
@@ -632,7 +636,7 @@ impl<'a> Planner<'a> {
 
     /// Clip to the unfaded interior, then apply Fill before painting the vector stroke.
     /// The layer masks apply once to both parts.
-    fn stroked_shape(&mut self, layer: &'a Layer, clipped: &[&'a Layer]) -> Result<Option<Slot>, Unsupported> {
+    fn stroked_shape(&mut self, layer: &'a Layer, clipped: &[&'a Layer], clip: Option<Rect>) -> Result<Option<Slot>, Unsupported> {
         let LayerContent::Shape(shape) = &layer.content else { return Ok(None) };
         let Some((fill, stroke)) = photocraft_compose::shape_split::split(shape, self.cx.canvas, self.cx.depth) else { return Ok(None) };
         let mut content = self.shape_part(layer, Role::ShapeFill, fill);
@@ -640,7 +644,7 @@ impl<'a> Planner<'a> {
             content = self.atop(c, content)?;
         }
         if photocraft_compose::split_layer_fill(layer) {
-            content = self.fx_init(self.cx.canvas, content, None, INIT_SCALE, layer.fill_opacity);
+            content = self.fx_init(clip.unwrap_or(self.cx.canvas), content, None, INIT_SCALE, layer.fill_opacity);
         }
         let stroke = self.shape_part(layer, Role::Stroke, stroke);
         let mut over = Pass::new(Kernel::Blend, 0);
@@ -800,7 +804,7 @@ impl<'a> Planner<'a> {
             return self.effects(layer, &[], base, true);
         }
         let (content, opacity) = if photocraft_compose::split_layer_fill(layer)
-            && let Some(content) = self.stroked_shape(layer, &[])?
+            && let Some(content) = self.stroked_shape(layer, &[], None)?
         {
             (content, layer.opacity)
         } else {

@@ -2797,6 +2797,8 @@ fn clipped_vector_stroke_and_effects_match_cpu_at_zero_fill() {
     check(&mut g, &d, "clipped vector stroke");
     d.layers[1].effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(0.0, 0.0, 1.0) }];
     check(&mut g, &d, "clipped vector stroke with layer effect");
+    d.layers[1].effects.items = vec![Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 180.0, 6.0, 2.0, 0.0))];
+    check(&mut g, &d, "clipped vector stroke with drop shadow");
 }
 
 #[test]

@@ -538,6 +538,8 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         let fill = if split_fill { layer.fill_opacity } else { 1.0 };
         merge_shape_stroke(&mut content, &stroke, &mask, fill);
         if split_fill {
+            // Fill has already faded the interior. At zero Fill, the remaining stroke uses the
+            // layer's full blend equation even when Transparency Shapes Layer is off.
             blend_into(backdrop, &content, layer.blend, layer.opacity);
         } else {
             blend_layer_into(backdrop, &content, layer, cx, 1.0);

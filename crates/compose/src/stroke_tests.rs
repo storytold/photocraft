@@ -3,7 +3,7 @@
 use super::*;
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
-use photocraft_doc::{Effect, FxCommon, FxPaint, Gradient, GradientStyle, Layer, LayerContent, LayerMask, StrokeFx, StrokePosition};
+use photocraft_doc::{Contour, Effect, FxCommon, FxPaint, Gradient, GradientStyle, Layer, LayerContent, LayerMask, Shadow, StrokeFx, StrokePosition};
 use photocraft_geom::Size;
 
 const E: f32 = 2.0 / 255.0;
@@ -169,17 +169,75 @@ fn layer_fill_scales_the_interior_while_opacity_and_mask_scale_the_vector_stroke
 #[test]
 fn zero_layer_fill_preserves_the_vector_stroke_on_a_clipped_shape() {
     let mut d = doc(40, 40);
-    d.layers.push(shape(0.0, 24.0, Fill::Solid(Color::WHITE), None));
+    let base = Color::rgb(0.2, 0.5, 0.8);
+    d.layers.push(shape(0.0, 24.0, Fill::Solid(base), None));
     let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::BLACK), ..ShapeStroke::default() };
     let mut layer = shape(10.0, 30.0, Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), Some(stroke));
     layer.fill_opacity = 0.0;
     layer.clipped = true;
     d.layers.push(layer);
 
-    assert!(close4(px(&d, 20, 20), [1.0; 4]));
+    assert!(close4(px(&d, 20, 20), [0.2, 0.5, 0.8, 1.0]), "the cleared interior should reveal the colored clipping base");
     assert!(close4(px(&d, 28, 20), [1.0; 4]), "the stroke should stay inside the clipping base");
     let edge = px(&d, 12, 20);
     assert!(close4(edge, [0.0, 0.0, 0.0, 1.0]), "the clipped stroke should still be black: {edge:?}");
+}
+
+#[test]
+fn zero_layer_fill_keeps_the_vector_stroke_with_drop_shadow() {
+    let mut d = doc(40, 40);
+    let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::BLACK), ..ShapeStroke::default() };
+    let mut layer = shape(10.0, 30.0, Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), Some(stroke));
+    layer.fill_opacity = 0.0;
+    layer.effects.items.push(Effect::DropShadow(Shadow {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        color: Color::rgb(0.0, 0.0, 1.0),
+        angle: 180.0,
+        distance: 6.0,
+        size: 0.0,
+        use_global_light: false,
+        spread: 0.0,
+        contour: Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    }));
+    d.layers.push(layer);
+
+    assert!(close4(px(&d, 12, 20), [0.0, 0.0, 0.0, 1.0]), "drop shadow should leave the vector stroke in front");
+    let outside = px(&d, 33, 20);
+    assert!(close4(outside, [0.0, 0.0, 1.0, 1.0]), "the shadow should still paint beyond the shape: {outside:?}");
+}
+
+#[test]
+fn zero_fill_special_blends_keep_the_stroke_with_transparency_shapes_on_or_off() {
+    let bg = Color::rgb(0.4, 0.5, 0.6);
+    let ink = Color::rgb(0.8, 0.7, 0.3);
+    for mode in [BlendMode::Difference, BlendMode::ColorDodge] {
+        let mut d = Document::with_background("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, bg);
+        let stroke = ShapeStroke { width: 4.0, opacity: 0.5, align: StrokeAlign::Inside, paint: Fill::Solid(ink), ..ShapeStroke::default() };
+        let mut layer = shape(10.0, 30.0, Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), Some(stroke));
+        layer.blend = mode;
+        d.layers.push(layer);
+        let backdrop = px(&d, 1, 1);
+        d.layers[1].fill_opacity = 0.0;
+        let shaped_edge = px(&d, 12, 20);
+        for transparency_shapes in [true, false] {
+            d.layers[1].advanced.transparency_shapes = transparency_shapes;
+            d.layers[1].fill_opacity = 0.0;
+            assert!(close4(px(&d, 20, 20), backdrop), "{mode:?}: the zero-Fill interior should be clear");
+            let edge = px(&d, 12, 20);
+            assert!(
+                if mode == BlendMode::Difference { edge[1] < backdrop[1] - E } else { edge[0] > backdrop[0] + E },
+                "{mode:?}: the zero-Fill stroke should still use the layer's blend mode"
+            );
+            assert!(close4(edge, shaped_edge), "{mode:?}: the remaining stroke keeps its own coverage with Transparency Shapes Layer off");
+            // Do not require today's stroke colour at positive Fill. The special blend equations
+            // still handle those settings, and their shape stroke behaviour needs a reference.
+            d.layers[1].fill_opacity = 0.5;
+            assert!(!close4(px(&d, 20, 20), backdrop), "{mode:?}: nonzero Fill should affect the interior");
+        }
+    }
 }
 
 #[test]

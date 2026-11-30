@@ -1,12 +1,12 @@
 //! A stroked shape layer split into its fill and its vector stroke (rasterised over the canvas),
-//! for shapes with clipped layers: Photoshop draws the stroke above the clipped layers. Cached
-//! per shape state, so tiles (and the GPU's textures) reuse one rasterisation.
+//! so layer Fill can scale the interior and the stroke can draw above clipped layers. Cached by
+//! shape, format and colour profile so tiles and GPU textures can reuse the rasterisation.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, OnceLock};
 
-use photocraft_color::{PixelFormat, SampleType};
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::vector::ShapeLayer;
 use photocraft_doc::{Layer, LayerContent};
 use photocraft_geom::{Rect, TileCoord};
@@ -88,11 +88,21 @@ pub fn purge_cache() -> usize {
 /// (Photoshop's rendering, `sh.cache`) reach past our fill, the part the fill doesn't explain is
 /// stroke: the stroke follows Photoshop's coverage (psd-tools double-stroke-effects).
 pub fn split(sh: &ShapeLayer, canvas: Rect, depth: SampleType) -> Option<(Surface, Surface)> {
+    split_in_format(sh, canvas, PixelFormat::RGBA8.with_sample(depth))
+}
+
+/// Split a native CMYK shape without converting its inks to display RGB.
+pub(crate) fn split_cmyk(sh: &ShapeLayer, canvas: Rect, depth: SampleType) -> Option<(Surface, Surface)> {
+    split_in_format(sh, canvas, PixelFormat::CMYKA8.with_sample(depth))
+}
+
+fn split_in_format(sh: &ShapeLayer, canvas: Rect, fmt: PixelFormat) -> Option<(Surface, Surface)> {
     let generation = photocraft_raster::spill::read_error_generation();
     sh.stroke.as_ref()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (canvas.x0, canvas.y0, canvas.x1, canvas.y1).hash(&mut h);
-    depth.hash(&mut h);
+    fmt.hash(&mut h);
+    photocraft_color::convert::active_cmyk_space().map(|space| space.id).hash(&mut h);
     format!("{:?}{:?}{:?}{:?}", sh.path, sh.fill, sh.stroke, sh.live).hash(&mut h);
     (sh.density.to_bits(), sh.feather.to_bits()).hash(&mut h);
     // Align Edges moves both parts at render time without touching the path.
@@ -107,7 +117,6 @@ pub fn split(sh: &ShapeLayer, canvas: Rect, depth: SampleType) -> Option<(Surfac
     if let Some(parts) = get(cache(), key) {
         return Some(parts);
     }
-    let fmt = PixelFormat::RGBA8.with_sample(depth);
     // Align Edges fits the whole shape (the stroke's outer edge) to pixels: both parts take that
     // one transform, never each their own bounds.
     let aligned = photocraft_vector::align_edges::aligned_shape(sh, photocraft_vector::DEFAULT_TOLERANCE);
@@ -115,7 +124,9 @@ pub fn split(sh: &ShapeLayer, canvas: Rect, depth: SampleType) -> Option<(Surfac
     let fill_only = ShapeLayer { stroke: None, cache: None, ..base.clone() };
     let stroke_only = ShapeLayer { fill: None, cache: None, ..base.clone() };
     let mut parts = (photocraft_vector::render_shape(&fill_only, fmt, canvas), photocraft_vector::render_shape(&stroke_only, fmt, canvas));
-    if let Some(cache) = &sh.cache {
+    if let Some(cache) = &sh.cache
+        && (fmt.mode != ColorMode::Cmyk || (cache.format().mode == fmt.mode && cache.format().alpha))
+    {
         fit_stroke(&parts.0, &mut parts.1, cache, canvas);
     }
     if photocraft_raster::spill::check_since(generation).is_err() || sh.cache.as_ref().is_some_and(|c| c.scratch_health().is_err()) {
@@ -196,6 +207,17 @@ fn fit_stroke(fill: &Surface, stroke: &mut Surface, cache: &Surface, canvas: Rec
 
 /// [`fit_stroke`] over one rectangle.
 fn fit_stroke_rect(fill: &Surface, stroke: &mut Surface, cache: &Surface, r: Rect, float: bool) {
+    if stroke.format().mode == ColorMode::Cmyk {
+        let (mut f, mut s, mut c) = (Vec::new(), Vec::new(), Vec::new());
+        fill.read_region_into(r, &mut f);
+        stroke.read_region_into(r, &mut s);
+        cache.read_region_into(r, &mut c);
+        for ((fp, sp), cp) in f.as_chunks::<5>().0.iter().zip(s.as_chunks_mut::<5>().0).zip(c.as_chunks::<5>().0) {
+            *sp = fit_sample(*fp, *sp, *cp, float);
+        }
+        stroke.write_region(r, &s);
+        return;
+    }
     let n = r.width() as usize * r.height() as usize;
     let (mut f, mut s, mut c) = (vec![[0.0f32; 4]; n], vec![[0.0f32; 4]; n], vec![[0.0f32; 4]; n]);
     fill.read_rgba_into(r, &mut f);
@@ -203,27 +225,28 @@ fn fit_stroke_rect(fill: &Surface, stroke: &mut Surface, cache: &Surface, r: Rec
     cache.read_rgba_into(r, &mut c);
     let mut out = Vec::with_capacity(n * 4);
     for ((fp, sp), cp) in f.iter().zip(&s).zip(&c) {
-        let mut p = *sp;
-        if fp[3] < 1.0 - 1e-3 {
-            let a = ((cp[3] - fp[3]) / (1.0 - fp[3])).clamp(0.0, 1.0);
-            p = if sp[3] <= 0.0 {
-                [cp[0], cp[1], cp[2], a]
-            } else if a > 1e-3 {
-                // Normal over the fill: a·p + f·(1 - a)·fill = pixels (premultiplied).
-                let k = fp[3] * (1.0 - a);
-                let un = |i: usize| {
-                    let v = (cp[3] * cp[i] - k * fp[i]) / a;
-                    // Float RGB retains HDR values; integer samples use the normalized range.
-                    if float { v } else { v.clamp(0.0, 1.0) }
-                };
-                [un(0), un(1), un(2), a]
-            } else {
-                [sp[0], sp[1], sp[2], a]
-            };
-        }
-        out.extend_from_slice(&p);
+        out.extend_from_slice(&fit_sample(*fp, *sp, *cp, float));
     }
     stroke.write_region(r, &out);
+}
+
+/// Recover the stroke channels and coverage from a cached source-over pixel.
+fn fit_sample<const N: usize>(fill: [f32; N], mut stroke: [f32; N], cache: [f32; N], hdr: bool) -> [f32; N] {
+    let alpha = N - 1;
+    if fill[alpha] < 1.0 - 1e-3 {
+        let a = ((cache[alpha] - fill[alpha]) / (1.0 - fill[alpha])).clamp(0.0, 1.0);
+        if stroke[alpha] <= 0.0 {
+            stroke = cache;
+        } else if a > 1e-3 {
+            let k = fill[alpha] * (1.0 - a);
+            for i in 0..alpha {
+                let value = (cache[alpha] * cache[i] - k * fill[i]) / a;
+                stroke[i] = if hdr { value } else { value.clamp(0.0, 1.0) };
+            }
+        }
+        stroke[alpha] = a;
+    }
+    stroke
 }
 
 #[cfg(test)]
