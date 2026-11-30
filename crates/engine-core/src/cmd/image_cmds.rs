@@ -812,7 +812,11 @@ fn unlock_background_for_crop(doc: &mut Document) {
 }
 
 fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value> {
-    let delete = p.get("deleteCroppedPixels").and_then(Value::as_bool).unwrap_or(true);
+    let delete = match p.get("deleteCroppedPixels") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(value)) => *value,
+        Some(value) => return Err(bad("image.crop", format!("`deleteCroppedPixels` must be true or false, not {value}"))),
+    };
     // The Crop tool's Fill: Content-Aware Fill of what the crop uncovers (#3823).
     let content_aware = match p.get("contentAware") {
         None | Some(Value::Null) => false,
