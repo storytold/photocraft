@@ -31,6 +31,9 @@ mod tests;
 mod sampler_menu_tests;
 
 #[cfg(test)]
+mod data_points_submenu_tests;
+
+#[cfg(test)]
 #[path = "../count_readout_tests.rs"]
 mod count_readout_tests;
 
@@ -120,6 +123,8 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "window.panel.notes" => Some(crate::panel_docking::is_shown(app, NOTES)),
         "image.analysis.rulerTool" => Some(app.ui.tool == Tool::Ruler),
         "image.analysis.countTool" => Some(app.ui.tool == Tool::Count),
+        // The data point set is always Custom until named presets are supported.
+        "image.analysis.selectDataPoints" => Some(true),
         _ => {
             // View › Proof Setup simulations: checked while that proof is shown.
             // A check item with no document too: an item's kind never changes (native menus).
