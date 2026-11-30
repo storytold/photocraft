@@ -43,7 +43,7 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
 /// Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
-    import_at_raw_ppi(s.prefs().raw_defaults.resolution, name, bytes)
+    import_at_raw_ppi(f64::from(s.prefs().raw_defaults.resolution), name, bytes)
 }
 
 pub(super) fn import_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -> Result<Document> {
@@ -154,12 +154,13 @@ pub fn raw_defaults(s: &Session, warnings: &[String], doc: &mut Document) {
 
 /// RAW resolution inherited by nested Batch inputs, or the session preference outside a binding.
 pub(crate) fn raw_open_resolution(s: &Session) -> f64 {
-    s.batch_open.as_ref().map_or_else(|| s.prefs().raw_defaults.resolution, |binding| binding.raw_ppi)
+    s.batch_open.as_ref().map_or_else(|| f64::from(s.prefs().raw_defaults.resolution), |binding| binding.raw_ppi)
 }
 
 fn raw_resolution(ppi: f64, warnings: &[String], doc: &mut Document) {
     if ppi.is_finite() && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
-        doc.resolution_dpi = ppi.clamp(1.0, 10_000.0) as f32;
+        let (lo, hi) = crate::prefs::RawDefaults::RESOLUTION.into_inner();
+        doc.resolution_dpi = ppi.clamp(f64::from(lo), f64::from(hi)) as f32;
     }
 }
 

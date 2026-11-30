@@ -99,6 +99,8 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
     let tool = app.ui.tool;
     let build_up = app.session.tools.brush.build_up && !crate::eraser_ui::pencil_mode(app, tool) && !crate::eraser_ui::block_mode(app, tool);
     let shift = shift ^ (build_up && matches!(target(tool), Target::Brush { flow: true }));
+    // The Paint Bucket has no Flow: its ⇧ digits set Opacity like the plain ones (#17743).
+    let shift = shift && tool != Tool::PaintBucket;
     match (target(app.ui.tool), shift) {
         // The Pencil has no Flow: its ⇧ digits set Opacity like the plain ones (#11967).
         (Target::Brush { flow: false }, _) | (Target::Brush { flow: true }, false) => {
@@ -342,3 +344,7 @@ mod tests {
         assert!(h.state().session.tools.brush.size > size, "] still resizes");
     }
 }
+
+#[cfg(test)]
+#[path = "opacity_keys_bucket_shift_tests.rs"]
+mod bucket_shift_tests;
