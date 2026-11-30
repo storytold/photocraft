@@ -5,7 +5,9 @@
 //! check).
 
 use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Adjustment, BlendRange, Document, Effect, Fill, GradientStyle, Knockout, Layer, LayerContent, LayerMask, Path, Subpath, VectorMask};
+use photocraft_doc::{
+    Adjustment, BlendRange, Document, Effect, Fill, FillCache, GradientStyle, Knockout, Layer, LayerContent, LayerMask, Path, Subpath, VectorMask,
+};
 use photocraft_geom::{Rect, Size};
 use photocraft_raster::Surface;
 
@@ -535,7 +537,6 @@ fn interior_effects_as_group_on_a_clipped_layer_match_the_cpu() {
                 "{what}: grouping the interior effects must show"
             );
             assert!(cpu.px.iter().zip(&base_alone.px).all(|(a, b)| (a[3] - b[3]).abs() <= 1e-6), "{what}: the clipped layer keeps the base's alpha");
-            photocraft_gpu::render_to_vec_stats(&mut g.comp, &g.device, &g.queue, &d, d.bounds()).expect("renders on the GPU");
             check(&mut g, &d, &what);
         }
     }
@@ -1038,9 +1039,21 @@ fn individually_clipped_shallow_knockout_reaches_beneath_an_opaque_fill() {
 fn individually_clipped_hdr_values_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
     let mut half = half_float_compositor(&g);
-    // The base's alpha at every third pixel, and its mask there (sample depth, value, density).
-    let cases = [(1.0, None), (0.4, None), (0.9999, None), (1.0, Some((SampleType::U8, 254.0 / 255.0, 0.01))), (1.0, Some((SampleType::F32, 0.9999, 1.0)))];
-    for (base_alpha, masked) in cases {
+    // The reference product at the two tiny nonzero densities rounds to 2^-25, so subtracting
+    // it from 1 rounds back to 1. The last product rounds to 0.5, which covers fully with
+    // alpha 2. A fused operation can leave partial coverage in each case.
+    let cases = [
+        (1.0, None, true),
+        (0.4, None, false),
+        (0.9999, None, false),
+        (1.0, Some((SampleType::U8, 254.0 / 255.0, 0.01)), false),
+        (1.0, Some((SampleType::F32, 0.9999, 1.0)), false),
+        (1.0, Some((SampleType::U8, 63.0 / 255.0, f32::from_bits(0x332a_0000))), true),
+        (1.0, Some((SampleType::F32, 0.25, f32::from_bits(0x332a_aaab))), true),
+        (1.0, Some((SampleType::F32, 0.25, 0.0)), true),
+        (2.0, Some((SampleType::F32, 0.125, f32::from_bits(0x3f12_4925))), true),
+    ];
+    for (base_alpha, masked, covers) in cases {
         for opacity in [1.0, 0.7] {
             let what = format!("HDR clipped layer, base alpha {base_alpha}, mask {masked:?}, opacity {opacity}");
             let mut d = doc(SampleType::F32, true);
@@ -1067,8 +1080,7 @@ fn individually_clipped_hdr_values_match_the_cpu() {
             d.layers.extend([base, c]);
             // Where the base covers fully (opaque pixels at opacity 1) the CPU keeps the clipped
             // value; below full coverage it mixes, which clamps.
-            let partial = base_alpha < 1.0 || masked.is_some();
-            let full = |x: i32, y: i32| opacity >= 1.0 && !(partial && ((y - rect.y0) * rect.width() as i32 + x - rect.x0) % 3 == 0);
+            let full = |x: i32, y: i32| opacity >= 1.0 && (covers || ((y - rect.y0) * rect.width() as i32 + x - rect.x0) % 3 != 0);
             let classify = |px: &[[f32; 4]], backend: &str| {
                 for y in crect.y0..crect.y1 {
                     for x in crect.x0..crect.x1 {
@@ -1163,6 +1175,53 @@ fn individually_clipped_near_full_coverage_keeps_its_weight_on_half_floats() {
     assert!(cpu.px.iter().any(|p| p[0] > 0.2), "{what}: the uncovered part of the base must show");
     check(&mut g, &d, what);
     check_with(&g, &mut half, &d, 3.0 / 255.0, what);
+}
+
+#[test]
+fn individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop() {
+    let mut d = doc(SampleType::F32, true);
+    d.layers.push(underlay(&d, 2));
+    let gradient = Fill::Gradient {
+        stops: vec![(0.0, Color::WHITE), (1.0, Color::WHITE)],
+        opacity_stops: vec![(0.0, 0.0), (0.5, 1.0), (1.0, 1.0)],
+        angle: 0.0,
+        scale: 1.0,
+        style: GradientStyle::Linear,
+        reverse: false,
+        midpoints: Vec::new(),
+        offset: (0.0, 0.0),
+        dither: false,
+        align: true,
+    };
+    let mut base = Layer::new("gradient base", LayerContent::Fill(gradient.clone()));
+    base.advanced.blend_clipped = false;
+    let mut clip = Layer::raster("HDR clip", d.pixel_format());
+    clip.surface_mut().unwrap().fill_rect(d.bounds(), &[2.0, 0.4, 0.6, 1.0]);
+    clip.clipped = true;
+    let rect = d.bounds();
+    let fill = photocraft_compose::render_fill_content(&base, &gradient, rect, &[]);
+    d.layers.extend([base, clip]);
+
+    let assert_boundary = |px: &[[f32; 4]]| {
+        let row = 20 * rect.width() as usize;
+        assert!(px[row + 23][0] <= 1.0);
+        assert!(px[row + 24][0] > 1.0);
+    };
+    assert_boundary(&photocraft_compose::render(&d, rect).px);
+
+    let Some(mut g) = gpu() else { return };
+    assert!(g.comp.supports(&d).is_err());
+    let e = photocraft_gpu::render_to_vec_stats(&mut g.comp, &g.device, &g.queue, &d, rect)
+        .expect_err("the GPU must refuse an uncached gradient base in a 32-bit document");
+    assert!(e.to_string().contains("uncached gradient"), "{e}");
+
+    let mut surface = Surface::new(d.pixel_format());
+    let pixels: Vec<f32> = fill.px.iter().flatten().copied().collect();
+    surface.write_region(rect, &pixels);
+    d.layers[2].fill_cache = Some(FillCache { fill: gradient, surface });
+    check(&mut g, &d, "cached HDR gradient base");
+    let mut half = half_float_compositor(&g);
+    assert_boundary(&check_with(&g, &mut half, &d, 3.0 / 255.0, "cached HDR gradient base"));
 }
 
 /// A 16-bit, vector or feathered mask uploads as half floats, which can't tell near-full coverage
