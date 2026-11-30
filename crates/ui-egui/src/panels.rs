@@ -173,6 +173,9 @@ mod clipping_indicator_tests;
 mod mask_properties_tests;
 
 #[cfg(test)]
+mod color_lookup_layer_props_tests;
+
+#[cfg(test)]
 mod history_panel_select_tests;
 
 #[cfg(test)]
