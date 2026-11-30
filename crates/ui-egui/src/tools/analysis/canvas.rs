@@ -23,9 +23,6 @@ use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::{FamilyTool, ToolScope};
 use crate::state::Tool;
 
-/// A drag of a Count marker that moves less than this, in document units, is a click: nothing moves.
-const MOVED: f64 = 0.5;
-
 /// The family's state between passes, kept in `CanvasTools::analysis`.
 pub(crate) struct AnalysisTools {
     ruler: RulerTool,
@@ -113,15 +110,25 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
     }
     for event in state.sampler.take_events() {
         let result = match event {
-            SamplerEvent::Add { at, .. } => app.run("view.colorSamplers.add", json!({"x": at[0], "y": at[1]})),
+            SamplerEvent::Add { at, .. } => {
+                if app.session.active().is_some_and(|st| st.color_samplers.len() >= photocraft_engine::sampler_cmds::MAX_SAMPLERS) {
+                    open_max_samplers_alert(app);
+                    continue;
+                }
+                let r = app.run("view.colorSamplers.add", json!({"x": at[0], "y": at[1]}));
+                if r.is_ok() {
+                    reveal_info_panel(app);
+                }
+                r
+            }
             SamplerEvent::Move { index, to, .. } => app.run("view.colorSamplers.move", json!({"index": index, "x": to[0], "y": to[1]})),
             SamplerEvent::Remove { index, .. } => app.run("view.colorSamplers.delete", json!({"index": index})),
             _ => continue,
         };
         status_on_err(app, result);
     }
-    if let Some(toast) = state.sampler.take_error() {
-        crate::notices::post(app, toast.message.as_str().to_owned(), Vec::new(), toast.tone, None);
+    if let Some(_toast) = state.sampler.take_error() {
+        open_max_samplers_alert(app);
     }
     for event in std::mem::take(&mut state.count.events) {
         match event {
@@ -162,6 +169,29 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
     }
 }
 
+/// The alert when the 11th Color Sampler is clicked (#11743).
+#[cfg(test)]
+pub const MAX_SAMPLERS_ALERT: &str = "Could not create a new sampler because the maximum number of samplers is 10.";
+
+/// Open the alert dialog when the Color Sampler limit is reached (#11743); the Eyedropper's ⇧-click opens it too
+/// (#11748).
+pub(crate) fn open_max_samplers_alert(app: &mut PhotocraftApp) {
+    app.ui.status.clear();
+    app.ui.status_error = false;
+    let message = crate::i18n::fmt(
+        tl!("Could not create a new sampler because the maximum number of samplers is {max}."),
+        &[("max", &photocraft_engine::sampler_cmds::MAX_SAMPLERS.to_string())],
+    );
+    let _ = crate::dialogs::alerts::alert(app, message);
+}
+
+/// Open the closed Info panel when a Color Sampler point is placed (#11745).
+pub(crate) fn reveal_info_panel(app: &mut PhotocraftApp) {
+    if !crate::panel_docking::is_checked(app, "info") {
+        let _ = crate::panel_docking::show_panel(app, "info", Some(true));
+    }
+}
+
 /// Stores the Ruler line in the document: `None` clears it.
 fn set_ruler(app: &mut PhotocraftApp, line: Option<RulerLine>) {
     let params = match line {
@@ -180,6 +210,11 @@ fn doc_at(cx: &ToolContext<'_>, pos: Pos2) -> Option<[f64; 2]> {
 
 fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+/// The centre of the document pixel that holds `at`, where the Count tool puts a marker (#11761).
+fn pixel_centre(at: [f64; 2]) -> [f64; 2] {
+    [at[0].floor() + 0.5, at[1].floor() + 0.5]
 }
 
 /// The ruler line, the sampler marks, the count markers and the note cards over the document, in the canvas body over
@@ -258,7 +293,7 @@ enum CountEvent {
 /// The Count tool's state: the marker a drag holds and the events not yet drained.
 #[derive(Debug, Default)]
 pub(crate) struct CountTool {
-    /// The marker being dragged: group, index and where the press was.
+    /// The marker being dragged: group, index and where the marker was at the press.
     moving: Option<(usize, usize, [f64; 2])>,
     events: Vec<CountEvent>,
 }
@@ -303,12 +338,15 @@ impl CanvasTool for CountPass<'_> {
                 ToolAction::Done
             }
             Some((group, index)) => {
-                self.state.moving = Some((group, index, at));
+                let marker =
+                    self.scope.with_app(|app| app.session.active().and_then(|st| st.doc.measurement.count_groups.get(group)?.points.get(index).copied()));
+                let Some(marker) = marker else { return ToolAction::Ignored };
+                self.state.moving = Some((group, index, marker));
                 ToolAction::Claimed
             }
             None => {
                 if !pointer.mods.alt {
-                    self.state.events.push(CountEvent::Add { at });
+                    self.state.events.push(CountEvent::Add { at: pixel_centre(at) });
                 }
                 ToolAction::Done
             }
@@ -319,8 +357,8 @@ impl CanvasTool for CountPass<'_> {
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some((group, index, from)) = self.state.moving.take() else { return };
-        // A press and release on one spot moves nothing.
-        if let Some(to) = doc_at(cx, pointer.pos).filter(|to| dist(from, *to) > MOVED) {
+        // A plain click on a marker re-centres it on the clicked pixel too; a marker already there moves nothing.
+        if let Some(to) = doc_at(cx, pointer.pos).map(pixel_centre).filter(|to| *to != from) {
             self.state.events.push(CountEvent::Move { group, index, to });
         }
     }
