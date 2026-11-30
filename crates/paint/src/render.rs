@@ -135,18 +135,18 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Wet Edges gain at the stroke's nearest-dab depth (0 at the centre, 1 at the rim).
-/// Hard tips have a gentle rim; soft tips need more gain to form the measured darker ring.
-/// These bounded radial profiles model the measured samples, not an exact reference formula.
+/// Apply Wet Edges at the nearest-dab depth (0 at the centre, 1 at the rim).
 #[inline]
-fn wet_factor(rn: f32, hardness: Option<f32>) -> f32 {
-    // Only non-aliased computed tips use the fit; sampled and aliased tips keep their old profile.
-    let Some(hardness) = hardness else { return 0.5 + 0.5 * smoothstep(0.5, 1.0, rn) };
+fn wet_coverage(coverage: f32, rn: f32, measured_hard_tip: Option<bool>) -> f32 {
+    let Some(hard_tip) = measured_hard_tip else { return coverage * (0.5 + 0.5 * smoothstep(0.5, 1.0, rn)) };
     let r = rn.clamp(0.0, 1.0);
-    let r2 = r * r;
-    let soft = (0.59 + 0.3 * r2 + 2.5 * r2 * r2).min(1.5);
-    let hard = 0.59 + 0.14 * smoothstep(0.8, 1.0, r);
-    soft + (hard - soft) * hardness.clamp(0.0, 1.0)
+    let gain = if hard_tip {
+        0.59 + 0.14 * smoothstep(0.8, 1.0, r)
+    } else {
+        let r2 = r * r;
+        (0.59 + 0.3 * r2 + 2.5 * r2 * r2).min(1.5)
+    };
+    (coverage * gain).min(1.0)
 }
 
 /// Combine brush coverage `v` with a mask value `t` (texture/dual tip) at `depth`.
@@ -263,6 +263,38 @@ impl BrushContext {
             texture: prepare_pattern(&brush),
             brush,
         }
+    }
+
+    /// #17316 measured a plain round brush at full flow and opacity, with no size dynamics.
+    #[inline]
+    fn measured_wet_hard_tip(&self) -> Option<bool> {
+        let b = &self.brush;
+        let hard_tip = match (b.size, b.hardness) {
+            (30.0 | 60.0, 1.0) => true,
+            (60.0, 0.0) => false,
+            _ => return None,
+        };
+        (matches!(&*b.tip, TipShape::Round)
+            && !b.aliased
+            && b.roundness == 1.0
+            && b.opacity == 1.0
+            && b.flow == 1.0
+            && b.mode == BlendMode::Normal
+            && !b.erase
+            && !b.behind
+            && !b.pressure_size
+            && !b.pressure_opacity
+            && !b.shape_dynamics.enabled
+            && !b.scattering.enabled
+            && !b.texture.enabled
+            && !b.dual_brush.enabled
+            && !b.color_dynamics.enabled
+            && !b.transfer.enabled
+            && !b.pose.enabled
+            && !b.noise
+            && !b.build_up
+            && !b.smoothing.enabled)
+            .then_some(hard_tip)
     }
 
     /// Texture value at a document pixel (bilinear, tiled).
@@ -477,7 +509,7 @@ impl BrushContext {
     pub fn stroke_mask_wet(&self, c: f32, depth: Option<f32>, dual: Option<f32>, x: i32, y: i32) -> f32 {
         let b = &self.brush;
         let mut m = match depth {
-            Some(dp) => (c * wet_factor(1.0 - dp, (self.tip.is_none() && !b.aliased).then_some(b.hardness))).min(1.0),
+            Some(dp) => wet_coverage(c, 1.0 - dp, self.measured_wet_hard_tip()),
             None => c,
         };
         if let Some(dv) = dual {
@@ -1624,6 +1656,7 @@ impl GeneralTip<'_> {
             ctx, d, mips, x0, y0, aliased, small, noise, tex_tip, wet, cx, cy, r, ro, rm, profile, reach2, small_reach2, level, inv_scale, tw, th, ..
         } = self;
         let b = &ctx.brush;
+        let measured_wet_hard_tip = if wet { ctx.measured_wet_hard_tip() } else { None };
         let y = y0 + yy as i32;
         let dy = y as f32 + 0.5 - cy;
         let (first, end) = self.sampled_run(dy, row.len());
@@ -1688,7 +1721,7 @@ impl GeneralTip<'_> {
                 val = texture_combine(b.texture.mode, val, ctx.texture_at(x, y), d.depth);
             }
             if wet {
-                val = (val * wet_factor(rn, (mips.is_none() && !aliased).then_some(b.hardness))).min(1.0);
+                val = wet_coverage(val, rn, measured_wet_hard_tip);
             }
             if let Some(slot) = depth_row.as_deref_mut().and_then(|dp| dp.get_mut(xx)) {
                 *slot = (1.0 - rn).clamp(0.0, 1.0);

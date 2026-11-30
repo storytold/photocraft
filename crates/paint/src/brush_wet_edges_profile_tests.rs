@@ -6,7 +6,7 @@ use photocraft_raster::Surface;
 use crate::{BrushContext, BrushSettings, GrayTile, StrokePoint, TipShape, render_stroke};
 
 fn paint(size: f32, hardness: f32) -> Surface {
-    // Ten-pixel spacing for the60px soft tip reproduces the supplied old column by source
+    // Ten-pixel spacing for the 60 px soft tip reproduces the supplied old column by source
     // calculation. The issue does not explicitly give spacing; keep this fixture choice visible.
     let brush = BrushSettings { size, hardness, spacing: 1.0 / 6.0, wet_edges: true, seed: 17316, ..BrushSettings::default() };
     let mut surface = Surface::new(PixelFormat::RGBA32F);
@@ -105,4 +105,39 @@ fn soft_wet_stroke_has_the_measured_outer_ring_and_falloff() {
         assert!((actual - expected as f32).abs() <= 10.0, "y={y}: {actual}, measured {expected}");
     }
     assert!(grey(&surface, 100, 80) < grey(&surface, 100, 100), "outer ring darker than centre");
+}
+
+#[test]
+fn unmeasured_round_tip_settings_keep_the_legacy_wet_profile() {
+    let measured = BrushSettings { size: 60.0, wet_edges: true, ..Default::default() };
+    let points = [StrokePoint::new(100.0, 100.0, 1.0)];
+    for brush in [
+        BrushSettings { size: 40.0, ..measured.clone() },
+        BrushSettings { size: 30.0, hardness: 0.0, ..measured.clone() },
+        BrushSettings { hardness: 0.5, ..measured.clone() },
+        BrushSettings { flow: 0.5, ..measured.clone() },
+        BrushSettings { roundness: 0.6, ..measured },
+    ] {
+        let dabs = crate::dabs(&crate::Stroke { brush: brush.clone(), points: points.to_vec() });
+        assert_eq!(dabs.len(), 1);
+        let context = BrushContext::new(&brush);
+        let rect = context.dab_rect(&dabs[0], false);
+        let mut wet = Vec::new();
+        context.rasterize(&dabs[0], false, rect, &mut wet);
+        let mut dry = Vec::new();
+        let mut depth = Vec::new();
+        context.rasterize_into(&dabs[0], false, rect, &mut dry, Some(&mut depth));
+        let mut stroke = Surface::new(PixelFormat::RGBA32F);
+        render_stroke(&mut stroke, &brush, &points, None, false, 1.0);
+        assert!(dry.iter().any(|&coverage| coverage > 0.0));
+        for y in rect.y0..rect.y1 {
+            for x in rect.x0..rect.x1 {
+                let i = ((y - rect.y0) * rect.width() as i32 + x - rect.x0) as usize;
+                let t = ((1.0 - depth[i] - 0.5) / 0.5).clamp(0.0, 1.0);
+                let legacy = dry[i] * (0.5 + 0.5 * (t * t * (3.0 - 2.0 * t)));
+                assert!((wet[i] - legacy).abs() < 1e-6, "footprint at ({x},{y}) for {brush:?}");
+                assert!((stroke.rgba(x, y)[3] - legacy).abs() < 1e-6, "stroke at ({x},{y}) for {brush:?}");
+            }
+        }
+    }
 }
