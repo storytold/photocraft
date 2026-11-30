@@ -6,7 +6,7 @@
 //! Every parameter is validated: a bad one is an error, never a panic.
 
 use photocraft_algo::content_aware::FillOptions;
-use photocraft_color::BlendMode;
+use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_geom::Rect;
 #[cfg(test)]
 use photocraft_geom::TILE_SIZE;
@@ -69,6 +69,15 @@ fn flag(p: &Value, k: &str, d: bool) -> Result<bool> {
     }
 }
 
+/// Edit › Fill's precondition: a pixel layer or a targeted channel, or an 8-bit Multichannel document, whose ink
+/// channels it fills (#17479).
+pub fn enabled(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some_and(|st| st.doc.mode == ColorMode::Multichannel && st.doc.depth == SampleType::U8) {
+        return Ok(());
+    }
+    crate::commands::has_pixel_or_channel(s)
+}
+
 /// Edit › Fill.
 pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let contents = contents(p)?;
@@ -76,7 +85,17 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let opacity = opacity(p, mode)?;
     let preserve = flag(p, "preserveTransparency", false)?;
     let channel = crate::channel_cmds::is_channel_target(p);
-    let id = if channel { None } else { Some(layer_param(s, p)?) };
+    // A Multichannel document has no layer: a fill of its pixels goes into every ink channel (#17479).
+    let inks = !channel && crate::channel_cmds::gray_target(p).is_none() && s.active().is_some_and(|st| st.doc.mode == ColorMode::Multichannel);
+    if inks && s.active().is_some_and(|st| st.doc.depth != SampleType::U8) {
+        return Err(EngineError::Other("Fill into every channel of a 16- or 32-bit Multichannel document is not supported yet; target one channel".into()));
+    }
+    if inks && matches!(contents, "history" | "contentAware") {
+        return Err(EngineError::Other(
+            "Fill from History and Content-Aware Fill need a layer, and a Multichannel document has none; target one channel".into(),
+        ));
+    }
+    let id = if channel || inks { None } else { Some(layer_param(s, p)?) };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     check_mode_available(CMD, &st.doc, mode)?;
     let doc_bounds = st.doc.bounds();
@@ -142,6 +161,13 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
+    // The reference writes a colour's one grey into every ink channel; it is not split into inks.
+    let source = match source {
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if inks && matches!(contents, "foreground" | "background" | "color") => {
+            Source::Color(multichannel_grey(s, c))
+        }
+        source => source,
+    };
     if area.is_empty() {
         return Ok(out);
     }
@@ -150,12 +176,49 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit("Fill", |doc, _| {
             let sel = doc.selection.clone();
+            if inks {
+                let blend = Blend { mode, opacity, keep_alpha: false, restore };
+                // A pattern reaches the first ink only; the others come out white, as the reference fills them.
+                let white = Source::Color([1.0; 4]);
+                for (k, surf) in photocraft_engine_core::multichannel_cmds::inks_mut(doc).enumerate() {
+                    let src = if k > 0 && matches!(source, Source::Pixels(..)) { &white } else { &source };
+                    // An ink channel stores density: blend over its tone, then back to density.
+                    invert(surf, area)?;
+                    blend_into(surf, area, src, sel.as_ref(), blend)?;
+                    invert(surf, area)?;
+                }
+                return Ok(());
+            }
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             blend_into(surf, area, &source, sel.as_ref(), Blend { mode, opacity, keep_alpha: preserve || lock, restore })?;
             Ok(())
         })
     })?;
     Ok(out)
+}
+
+/// A fill colour as a Multichannel document takes it (#17479): its grey in Gray Gamma 2.2, the one
+/// value the reference writes into every channel (RGB 200,30,30 gives 104 and 30,30,200 gives 64).
+/// A failed conversion keeps the colour.
+fn multichannel_grey(s: &Session, c: [f32; 4]) -> [f32; 4] {
+    use crate::color_cmds::ColorExt;
+    let dst = std::sync::Arc::new(craft_cms::Builtin::GrayGamma22.profile().clone());
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let Ok(t) = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts) else { return c };
+    let mut out = [0.0f32; 16];
+    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
+        return c;
+    }
+    let g = out[0].clamp(0.0, 1.0);
+    [g, g, g, c[3]]
+}
+
+/// Inverts `area` of a channel (density to tone and back).
+fn invert(surf: &mut photocraft_raster::Surface, area: Rect) -> Result<()> {
+    let mut v = crate::allocation::read_region(surf, area, "filling a Multichannel channel")?;
+    v.iter_mut().for_each(|x| *x = 1.0 - *x);
+    surf.try_write_region(area, &v)?;
+    Ok(())
 }
 
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.
@@ -175,3 +238,6 @@ mod mode_by_document_tests;
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
 mod fill_dissolve_opacity_rounding_tests;
+
+#[cfg(test)]
+mod multichannel_fill_tests;
