@@ -1156,3 +1156,6 @@ mod place_visible_centre_tests;
 
 #[cfg(test)]
 mod file_info_categories_tests;
+
+#[cfg(test)]
+mod quick_mask_exit_alert_tests;
