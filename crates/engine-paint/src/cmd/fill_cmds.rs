@@ -202,10 +202,16 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
     // The reference writes a colour's one grey into every ink channel; it is not split into inks.
+    // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
+    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487).
     let source = match source {
         Source::Color(c) | Source::Cmyk { rgba: c, .. } if inks && matches!(contents, "foreground" | "background" | "color") => {
             Source::Color(multichannel_grey(s, c))
         }
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => match quick_mask_gray(s, p, c) {
+            Some(g) => Source::Color(g),
+            None => source,
+        },
         source => source,
     };
     if area.is_empty() {
@@ -317,6 +323,21 @@ fn check_quick_mask(contents: &str, mode: BlendMode, preserve: bool) -> Result<(
     Ok(())
 }
 
+/// The grey a colour takes in the Quick Mask of an 8- or 16-bit Grayscale, CMYK or Lab document (the Grayscale
+/// document's own swatch grey). None elsewhere: RGB documents keep the RGB weights, and 32-bit documents and the
+/// other modes, which were not measured, keep them too.
+fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
+    let doc = &s.active()?.doc;
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::QuickMask || doc.depth == SampleType::F32 {
+        return None;
+    }
+    match doc.mode {
+        ColorMode::Grayscale => Some(crate::color_cmds::swatch_in_doc(s, c)),
+        ColorMode::Cmyk | ColorMode::Lab => crate::color_cmds::swatch_sgray(s, c),
+        _ => None,
+    }
+}
+
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.
 fn color_source(s: &Session, c: [f32; 4], role: usize) -> Source {
     match s.tools.picked_role_cmyk(role) {
@@ -348,6 +369,10 @@ mod grayscale_color_tests;
 
 #[cfg(test)]
 mod duotone_grey_value_tests;
+
+#[cfg(test)]
+#[path = "../fill_quick_mask_mode_gray_tests.rs"]
+mod fill_quick_mask_mode_gray_tests;
 
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
