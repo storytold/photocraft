@@ -1941,7 +1941,8 @@ fn warp_on_type_takes_a_style_and_keeps_the_type_editable() {
     assert!(!app.dialog_open(), "no prompt");
     let w0 = session_warp(&app).warp.clone();
     assert!(session_warp(&app).on_type, "type takes only the styles");
-    assert_eq!(w0.style, WarpStyle::None);
+    // Unwarped type opens as Arc at Bend 0 (#12499).
+    assert_eq!((w0.style, w0.bend), (WarpStyle::Arc, 0.0));
     // No grid to cut on type.
     assert!(split(&mut app, "edit.transform.splitWarpCrosswise", None).is_err());
     assert_eq!(session_warp(&app).warp, w0, "the refused split changed nothing");
@@ -2346,3 +2347,7 @@ fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
     let average = q.iter().map(|p| p[0] / 4.0).sum::<f64>();
     assert!((pivot.x - average).abs() > 1.0, "the placement is in perspective, so the corners' average is elsewhere");
 }
+
+#[cfg(test)]
+#[path = "warp_type_defaults_tests.rs"]
+mod warp_type_defaults_tests;

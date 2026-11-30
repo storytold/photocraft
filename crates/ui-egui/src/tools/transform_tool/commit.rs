@@ -16,6 +16,11 @@ const STILL_WARPING: &str = "Warp is still being applied";
 /// A smart object's box that no longer maps its source anywhere.
 pub(super) const DEGENERATE_BOX: &str = "The transform box is degenerate";
 
+/// Whether `layer` is a type layer with no Warp Text stored.
+fn unwarped_type(app: &PhotocraftApp, layer: u64) -> bool {
+    app.session.active().and_then(|st| st.doc.layer(LayerId(layer))).is_some_and(|l| matches!(&l.content, LayerContent::Text(text) if text.warp.is_none()))
+}
+
 pub fn commit(app: &mut PhotocraftApp) {
     if committing(app).is_some() {
         return;
@@ -34,6 +39,9 @@ pub fn commit(app: &mut PhotocraftApp) {
         TransformRequest::Apply(result) if !untouched => Some(result),
         _ => None,
     };
+    // Type without a Warp Text opens at Arc 0 (#12499): left so, Enter adds no step and stores
+    // no Warp Text. Type with one still goes to the engine, so it can be warped back to None.
+    let result = result.filter(|r| !r.warp.as_ref().is_some_and(|w| w.on_type && w.warp.is_identity() && unwarped_type(app, t.layer)));
     if crate::frame_tool::frame_transform(&t) {
         app.frame_preview = None;
         if result.is_some() {
