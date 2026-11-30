@@ -179,5 +179,8 @@ mod mode_by_document_tests;
 mod grayscale_color_tests;
 
 #[cfg(test)]
+mod duotone_grey_value_tests;
+
+#[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
 mod fill_dissolve_opacity_rounding_tests;
