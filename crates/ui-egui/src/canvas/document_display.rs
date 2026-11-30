@@ -68,6 +68,10 @@ impl CanvasHost {
     /// the dialogs' canvas picks work on: the floating document window that draws it, else the main document area.
     /// A New Window for Document keeps a view of its own, so it is never the document's own canvas.
     pub(crate) fn primary(app: &PhotocraftApp, idx: usize) -> Self {
+        // The full-screen modes show a floating document in the main document area, its window put away (#16846).
+        if super::document_windows::full_screen_shows_active(app) {
+            return Self::main(idx);
+        }
         let window = app
             .ui
             .document_windows
@@ -132,10 +136,10 @@ pub(crate) fn ants_shown(app: &PhotocraftApp, idx: usize) -> Option<(i32, i32)> 
     Some(if active { super::tools::selection::shown_offset(app).unwrap_or((0, 0)) } else { (0, 0) })
 }
 
-/// Whether PhotoCraft's tool moves the view with the pointer this pass: the Crop tool in its default mode slides the
-/// view under a fixed frame. The canvas then shows the view unaligned.
-pub(crate) fn view_follows_pointer(app: &PhotocraftApp) -> bool {
-    crate::crop_ui::moves_view(app)
+/// Whether PhotoCraft's tool moves the view of document `idx` with the pointer this pass: the Crop tool in its default
+/// mode slides the active document's view under a fixed frame. The canvas then shows the view unaligned.
+pub(crate) fn view_follows_pointer(app: &PhotocraftApp, idx: usize) -> bool {
+    crate::crop_ui::moves_view(app) && app.session.active_index() == Some(idx)
 }
 
 /// The user's navigation choices from Preferences (General, Tools, Enhanced Controls).
@@ -168,9 +172,11 @@ pub(crate) fn checkerboard(app: &PhotocraftApp) -> Option<Checker> {
 pub(crate) fn view_target(app: &PhotocraftApp, idx: usize) -> ViewTarget {
     let doc = &app.session.documents()[idx].doc;
     let pages = super::artboard_ui::pages(app, idx);
+    let screen_ppi = app.session.prefs().units_and_rulers.screen_resolution;
+    // Print Size uses whole screen ppi. Keep sub-1 values from older settings usable.
     let mut target = ViewTarget::new(Size::new(f64::from(doc.size.width), f64::from(doc.size.height)))
         .ppi(f64::from(doc.resolution_dpi))
-        .screen_ppi(app.session.prefs().units_and_rulers.screen_resolution);
+        .screen_ppi(if screen_ppi >= 1.0 { screen_ppi.floor() } else { screen_ppi });
     if let Some(page) = pages.iter().find(|p| p.active == Some(true)).or_else(|| pages.last()) {
         target = target.artboard(page.rect);
     }
@@ -279,7 +285,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     }
     let label = super::tabs::tab_title_at(app, idx, view.zoom * 100.0);
     let navigation = navigation(app);
-    let follows_pointer = view_follows_pointer(app);
+    let follows_pointer = view_follows_pointer(app, idx);
     let checker = checkerboard(app);
     let snap = super::snap_ui::snap(app, idx);
     let target = view_target(app, idx);
@@ -321,6 +327,21 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let mut overlay_context = None;
     let shown = canvas.show_at(ui, rect, |ui, body| {
         let Some(space) = canvas_space(&body.env) else { return };
+        if !measuring && app.session.active_index() == Some(idx) {
+            let hovered = ui
+                .input(|i| i.pointer.hover_pos())
+                .filter(|pos| space.view.rect.contains(*pos) && ui.ctx().layer_id_at(*pos).is_none_or(|layer| layer == ui.layer_id()))
+                .map(|pos| {
+                    let at = space.view.to_doc(pos);
+                    [at.x, at.y]
+                });
+            let next = if primary { hovered } else { hovered.or(app.hover_doc) };
+            if app.hover_doc != next {
+                app.hover_doc = next;
+                // The Info panel may have already drawn earlier in this frame.
+                ctx.request_repaint();
+            }
+        }
         pasteboards(app, ui, body.rect, idx, border, label.clone());
         guides = super::rulers::show(app, ui, host, ruler_guide(&body.env));
         selection_controls(app, ui, body.rect, idx, &label);
@@ -391,9 +412,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             .flatten();
         let overlay = OverlayPrep::new(app, ctx, idx, output, live.as_ref());
         // The canvas edge isn't outlined while the pixels past it show (Photoshop's crop preview), nor while the Crop
-        // tool hides everything outside its box (Show Cropped Area off).
-        let edge = border == PageBorder::Line && !crate::crop_ui::shows_beyond_canvas(app) && !crate::crop_ui::hides_canvas_edge(app);
-        let region = crate::crop_ui::shows_beyond_canvas(app).then(|| crate::crop_ui::frame(app)).flatten().map(|frame| {
+        // tool hides everything outside its box (Show Cropped Area off). Both belong to the active document's frame.
+        let cropped = app.session.active_index() == Some(idx);
+        let beyond = cropped && crate::crop_ui::shows_beyond_canvas(app);
+        let edge = border == PageBorder::Line && !beyond && !(cropped && crate::crop_ui::hides_canvas_edge(app));
+        let region = beyond.then(|| crate::crop_ui::frame(app)).flatten().map(|frame| {
             let r = frame.turned_bounds();
             PixelRect::new(r.x0.floor() as i32, r.y0.floor() as i32, r.x1.ceil() as i32, r.y1.ceil() as i32)
         });
@@ -543,7 +566,8 @@ fn canvas_controls(
     crate::symmetry_ui::canvas_controls(ui, app, rect);
     crate::perspective_crop_ui::body(app, ui, rect);
     crate::analysis::canvas::body(app, ui, rect);
-    if primary {
+    // The frame is the active document's: another document on screen shows none (#18368).
+    if primary && app.session.active_index() == Some(host.idx) {
         reported.crop = super::tools::crop::show_frame(app, ui, rect);
     }
     // The scroll bars (Standard Screen Mode only) and the rotation compass change the view they are bound to. They are
@@ -575,6 +599,7 @@ fn canvas_controls(
         crate::crop_task_bar::show(app, ui, bar_area);
         if primary {
             crate::transform_task_bar::show(app, ui, bar_area);
+            crate::shape_task_bar::show(app, ui, bar_area);
         }
         crate::frame_tool::task_bar::show(ui, app, bar_area);
     }

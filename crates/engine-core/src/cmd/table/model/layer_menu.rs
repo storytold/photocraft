@@ -170,16 +170,28 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
 /// Arranging layers and clipping masks.
 fn order_and_clipping() -> Vec<CommandSpec> {
     vec![
-        cmd!("layer.arrange.bringForward", "Bring Forward", ["Layer", "Arrange"], Some("Cmd+]"), r##"{"layer":id?}"##, has_layer, |s, p| arrange(s, p, 1)),
-        cmd!("layer.arrange.sendBackward", "Send Backward", ["Layer", "Arrange"], Some("Cmd+["), r##"{"layer":id?}"##, has_layer, |s, p| arrange(s, p, -1)),
+        cmd!("layer.arrange.bringForward", "Bring Forward", ["Layer", "Arrange"], Some("Cmd+]"), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
+            s,
+            p,
+            "Bring Forward",
+            1
+        )),
+        cmd!("layer.arrange.sendBackward", "Send Backward", ["Layer", "Arrange"], Some("Cmd+["), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
+            s,
+            p,
+            "Send Backward",
+            -1
+        )),
         cmd!("layer.arrange.bringToFront", "Bring to Front", ["Layer", "Arrange"], Some("Cmd+Shift+]"), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
             s,
             p,
+            "Bring to Front",
             i32::MAX
         )),
         cmd!("layer.arrange.sendToBack", "Send to Back", ["Layer", "Arrange"], Some("Cmd+Shift+["), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
             s,
             p,
+            "Send to Back",
             i32::MIN
         )),
         cmd!(
@@ -351,7 +363,13 @@ fn adjustments() -> Vec<CommandSpec> {
         |s, p| {
             let id = layer_param(s, p)?;
             let eyedropped = crate::adjust_params::layer_eyedropper(s, id, p)?;
-            s.edit("Modify Adjustment", |doc, _| {
+            // Named after the layer's kind, with the label of its "New … Layer" state (#17623).
+            let label = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
+                Some(LayerContent::Adjustment(adj)) => format!("Modify {} Layer", adj.label()),
+                // Any other layer is refused below, so this name is never recorded.
+                _ => "Modify Adjustment".to_string(),
+            };
+            s.edit(&label, |doc, _| {
                 let mode = doc.mode;
                 let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                 let LayerContent::Adjustment(adj) = &mut l.content else { return Err(EngineError::Other("not an adjustment layer".into())) };

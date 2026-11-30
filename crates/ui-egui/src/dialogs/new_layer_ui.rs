@@ -7,6 +7,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
+use craft::ui::value_drag::SliderScale;
 use photocraft_doc::{BlendMode, LabelColor};
 use photocraft_engine::new_layer::neutral_color;
 use serde_json::{Value, json};
@@ -28,14 +29,20 @@ pub(crate) fn color_param() -> Param {
     Param::new("color", tl!("Color:"), ParamKind::choice(options, Some(LabelColor::None.id().to_string())))
 }
 
-/// The opacity row of New Layer and New Group, in percent.
+/// The opacity row of New Group, in percent.
 pub(crate) fn opacity_param() -> Param {
     Param::new("opacity", tl!("Opacity:"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)).unit(UnitKind::Percent)
 }
 
+/// New Layer's opacity row (#17373): a whole-percent field whose arrow opens a 0-100 % slider, as in the reference
+/// application. The arrow is no Tab stop.
+fn layer_opacity_param() -> Param {
+    Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).decimals(0).unit(UnitKind::Percent).popup_slider()
+}
+
 /// Open the dialog for the active document, with the name the layer would get.
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    let name = app.session.active().ok_or("no document open")?.doc.next_layer_name("Layer");
+    let name = app.session.active().ok_or("no document open")?.doc.next_layer_suggestion();
     Ok(params::open_param(app, COMMAND, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
         let neutral_modes: Vec<String> =
             BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()).map(|mode| mode.key().to_string()).collect();
@@ -45,7 +52,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
             color_param(),
             // Opacity shares the Mode row, as in the reference application.
             crate::dialogs::blend_options::blend_param("mode", tl!("Mode:"), false, BlendMode::Normal).beside_next(),
-            opacity_param(),
+            layer_opacity_param(),
             Param::new("fillNeutral", neutral_label(mode(fields)), ParamKind::bool(false)).enabled_when_in("mode", neutral_modes),
         ];
         ParamDialog::command(COMMAND, tl!("New Layer"), rows).values(Bind::bound(fields))
@@ -127,7 +134,7 @@ pub(crate) mod testing {
 mod tests {
     use serde_json::json;
 
-    use super::testing::{set, top};
+    use super::testing::{fields, set, top};
     use super::*;
 
     fn app() -> Box<PhotocraftApp> {
@@ -184,7 +191,23 @@ mod tests {
         let opacity = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().as_deref() == Some("Opacity")).expect("Opacity").rect();
         assert!((mode.center().y - opacity.center().y).abs() < 1.0, "Mode {mode:?} and Opacity {opacity:?} share a row");
         assert!(mode.right() <= opacity.left(), "Opacity is right of Mode");
-        assert_eq!(opacity_param().unit, Some(UnitKind::Percent));
+        assert_eq!(layer_opacity_param().unit, Some(UnitKind::Percent));
+    }
+
+    /// #17366: the dialog's prefilled name is the name `layer.new.layer` gives when the Name field
+    /// is empty or spaces only — the suggestion and the command default come from one rule.
+    #[test]
+    fn the_prefilled_name_is_the_name_the_command_would_give() {
+        let mut app = app();
+        app.run("layer.new.layer", json!({ "name": "Layer 7" })).unwrap();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+        let id = top(&app);
+        let prefill = fields(&app, id).text("name").map(|n| n.to_string()).unwrap_or_default();
+        assert_eq!(prefill, "Layer 8", "the prefill counts up from the highest Layer N");
+        set(&mut app, id, "name", json!("   ")).unwrap();
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        assert_eq!(top_layer(&app).name.as_str(), prefill, "spaces only gets the name the dialog suggested");
     }
 
     #[test]
@@ -204,3 +227,7 @@ mod tests {
         assert_eq!(neutral_label(BlendMode::Normal), "(No neutral color exists for Normal mode.)");
     }
 }
+
+#[cfg(test)]
+#[path = "new_layer_opacity_slider_tests.rs"]
+mod new_layer_opacity_slider_tests;
