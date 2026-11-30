@@ -451,6 +451,33 @@ fn justified_lines_end_at_the_edge_and_carry_their_decorations() {
 }
 
 #[test]
+fn justification_moves_each_glyph_and_underline_with_its_own_character() {
+    // Kerning of -1000 after the space pulls "b" left of "a", so the clusters' starts are out of
+    // order; each glyph and the underline's ends still move with the character they belong to.
+    let mut e = TextEngine::new();
+    let u = CharStyle { underline: true, size_pt: 12.0, ..Default::default() };
+    let runs = runs_of("a b\u{3}c", &[(1, u.clone()), (1, CharStyle { kern: -1000.0, ..u.clone() }), (3, u.clone())]);
+    let mut lay = |align: TextAlign| {
+        let mut t = runs.clone();
+        t.shape = TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 200.0 };
+        e.layout(&with_para(t, ParagraphStyle { align, ..Default::default() }), 72.0)
+    };
+    let (plain, just) = (lay(TextAlign::Left), lay(TextAlign::JustifyLeft));
+    let cluster = |l: &crate::TextLayout, byte: usize| l.clusters.iter().find(|c| c.line == 0 && c.range.start == byte).map_or(f32::NAN, |c| c.x);
+    assert!(cluster(&plain, 2) < cluster(&plain, 0), "\"b\" starts before \"a\": {} vs {}", cluster(&plain, 2), cluster(&plain, 0));
+    for (g, r) in just.glyph_ranges.iter().enumerate().filter(|(_, r)| r.start < 3) {
+        let moved = just.glyphs[g].x - plain.glyphs[g].x;
+        let caret = cluster(&just, r.start) - cluster(&plain, r.start);
+        assert!((moved - caret).abs() < 0.01, "glyph {g} ({r:?}) moved {moved}, its character {caret}");
+    }
+    // One underline per run: "a", the space, then "b".
+    let d: Vec<_> = just.decorations.iter().filter(|d| d.y0 == just.decorations[0].y0).collect();
+    let a = just.clusters[0].clone();
+    assert!((d[0].x0 - a.x).abs() < 0.01 && (d[0].x1 - a.x - a.advance).abs() < 0.01, "\"a\" keeps its underline: {:?} vs {a:?}", d[0]);
+    assert!((d[2].x1 - 300.0).abs() < 0.5, "\"b\"'s ends at the edge: {:?}", d[2]);
+}
+
+#[test]
 fn alignment_point_and_box() {
     let mut e = TextEngine::new();
     let c = e.layout(&with_para(point("Centered", 20.0), ParagraphStyle { align: TextAlign::Center, ..Default::default() }), 72.0);
