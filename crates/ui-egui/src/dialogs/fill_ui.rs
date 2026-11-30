@@ -84,12 +84,13 @@ fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>
     let contents = CONTENTS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
     let mut contents = Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(app).into())));
     // Content-Aware fills a selection from around it: without one it is listed greyed, as in the reference (#17462).
-    // On the Quick Mask channel the fill from surroundings and History are greyed too (#17488).
-    if quick_mask {
-        contents = contents.disabled_options(["contentAware", "history"]);
-    } else if !has_selection(app) {
-        contents = contents.disabled_options(["contentAware"]);
-    }
+    // History is greyed whenever `edit.fill` would refuse its source, by the engine's own check (#17464). On the Quick
+    // Mask channel the fill from surroundings and History are greyed too (#17488).
+    let greyed = [
+        ("contentAware", quick_mask || !has_selection(app)),
+        ("history", quick_mask || app.session.active().is_none_or(|st| !photocraft_engine::history_source::fill_source_usable(st))),
+    ];
+    contents = contents.disabled_options(greyed.into_iter().filter(|(_, off)| *off).map(|(key, _)| key));
     let mut rows = vec![
         contents,
         Param::new("color", tl!("Color:"), ParamKind::color(Some(foreground))).visible_when("contents", "color"),
@@ -277,6 +278,9 @@ fn keep_mode(ctx: &egui::Context, key: &str, mode: String) {
 
 #[cfg(test)]
 mod content_aware_greyed_tests;
+#[cfg(test)]
+#[path = "fill_history_greyed_tests.rs"]
+mod fill_history_greyed_tests;
 #[cfg(test)]
 #[path = "fill_quick_mask_greyed_tests.rs"]
 mod fill_quick_mask_greyed_tests;
