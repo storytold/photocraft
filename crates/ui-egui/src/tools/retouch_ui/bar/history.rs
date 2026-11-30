@@ -9,6 +9,7 @@ use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::env::UnitKind;
 use craft::ui::text::RangeAlert;
 use serde_json::json;
 
@@ -117,6 +118,9 @@ fn art_history_angle_pressure(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Opt
     let angle_out = number(tl!("Angle"), Bind::bound(&mut angle), -180.0..=180.0)
         .whole()
         .unit("°")
+        // The field draws the degree symbol, so a typed "30°" is read back as 30 instead of being
+        // refused; past the range it still clamps and the bar shows its own alert (#18225).
+        .unit_kind(UnitKind::Degrees)
         .icon(IconSpec::svg(IconId::new("rotate_cw")))
         .tooltip(tl!("Set the brush angle"))
         .show(ui);

@@ -10,7 +10,7 @@ use craft::ui::dialog::Alert;
 use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::{Env, Label};
+use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::text::{NumberField, RangeAlert};
 
 use crate::PhotocraftApp;
@@ -22,6 +22,10 @@ pub(crate) struct NumberCell<'a> {
     value: Bind<'a, f32>,
     range: RangeInclusive<f64>,
     unit: Option<Label>,
+    /// What the cell counts, when typed text may carry that unit's spellings ("30°"). A whole cell
+    /// builds its own codec, and the codec's reader is what decides whether a typed unit is read, so
+    /// a cell that wants one read back has to name the kind: `unit` alone only draws the symbol.
+    unit_kind: Option<UnitKind>,
     whole: bool,
     alert_fractions: bool,
     popup_slider: bool,
@@ -37,6 +41,7 @@ pub(crate) fn number<'a>(caption: impl Into<Label>, value: Bind<'a, f32>, range:
         value,
         range,
         unit: None,
+        unit_kind: None,
         whole: false,
         alert_fractions: false,
         popup_slider: false,
@@ -51,6 +56,14 @@ impl<'a> NumberCell<'a> {
     #[must_use]
     pub(crate) fn unit(mut self, unit: impl Into<Label>) -> Self {
         self.unit = Some(unit.into());
+        self
+    }
+
+    /// What the cell counts, so typed text may carry the unit's spellings in the user's language
+    /// ("30°"). Without it a typed unit is not a number and the commit is refused.
+    #[must_use]
+    pub(crate) fn unit_kind(mut self, kind: UnitKind) -> Self {
+        self.unit_kind = Some(kind);
         self
     }
 
@@ -101,7 +114,7 @@ impl<'a> NumberCell<'a> {
     /// Shows the cell. Returns the pass's edit events, which a caller keys its history step by
     /// (`history_keys::coalesce`), and the alert of a typed value that was clamped to the range.
     pub(crate) fn show(self, ui: &mut egui::Ui) -> NumberCellOutput {
-        let Self { caption, mut value, range, unit, whole, alert_fractions, popup_slider, tooltip, enabled, icon } = self;
+        let Self { caption, mut value, range, unit, unit_kind, whole, alert_fractions, popup_slider, tooltip, enabled, icon } = self;
         let mut side = SideLabel::new().scrub(true);
         if let Some(icon) = icon {
             side = side.icon(icon).layout(FieldLayout::Inside);
@@ -110,7 +123,7 @@ impl<'a> NumberCell<'a> {
         Field::new(caption.clone()).enabled(enabled).side(side).sizing(Sizing::Content).show(ui, |ui, _| {
             let mut field = NumberField::named(caption.clone(), value.reborrowed()).range(range.clone()).scrub_by_label();
             if whole {
-                let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
+                let codec = NumberCodec::new(Env::of(ui).units().reader(unit_kind), 0);
                 field = field.step(1.0).codec(codec);
                 // A cell that alerts on fractions commits the fraction as typed, so it can tell one
                 // was typed; it rounds the value below.
