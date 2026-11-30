@@ -173,5 +173,8 @@ mod tests;
 mod mode_by_document_tests;
 
 #[cfg(test)]
+mod duotone_multichannel_modes_tests;
+
+#[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
 mod fill_dissolve_opacity_rounding_tests;
