@@ -493,6 +493,25 @@ fn an_unconfirmed_background_save_leaves_the_document_unsaved() {
     assert!(!h.state().session.active().unwrap().is_dirty(), "a confirmed save saves it");
 }
 
+/// Where the session has no worker threads (the web build) the save runs inline, and an
+/// unconfirmed write still leaves the document unsaved.
+#[test]
+fn an_unconfirmed_inline_save_through_the_save_service_leaves_the_document_unsaved() {
+    let mut h = app_harness();
+    let gates = Gates { encode: Arc::new(AtomicBool::new(true)), write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
+    h.state_mut().session.set_cooperative_jobs(true);
+    h.state_mut().services.save_file = Some(gates.save(None));
+    h.state_mut().services.write_unconfirmed = true;
+    let before = h.state().session.active().unwrap().saved_revision;
+    h.state_mut().save_as(Some("/tmp/photocraft-test/inline.psd".into())).unwrap();
+    assert!(!h.state().saving(), "the save ran inline");
+    assert_eq!(gates.written(), ["/tmp/photocraft-test/inline.psd"]);
+    let st = h.state().session.active().unwrap();
+    assert!(st.is_dirty(), "not saved until the writer confirms");
+    assert_eq!(st.saved_revision, before, "still saved at the revision it was before");
+    assert_eq!(st.path.as_deref(), Some("/tmp/photocraft-test/inline.psd"), "but it is the document's file now");
+}
+
 /// An automation save writes through the control session's own write root, which stores the
 /// bytes: in the background as inline, it saves the document whatever the host's own writer can
 /// confirm.
