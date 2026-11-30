@@ -25,7 +25,7 @@ fn blue(doc: &Document, x: i32, y: i32) -> bool {
     doc.layers[0].surface().unwrap().rgba(x, y)[0] < 0.5
 }
 
-fn doc(app: &PhotocraftApp) -> Document {
+fn doc(app: &PhotocraftApp) -> std::sync::Arc<Document> {
     app.session.active().unwrap().doc.clone()
 }
 

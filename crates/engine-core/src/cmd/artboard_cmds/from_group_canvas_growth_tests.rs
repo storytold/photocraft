@@ -8,7 +8,7 @@ use photocraft_geom::Rect;
 /// The issue's document: 800 x 600, white Background, and "Group 1" holding one layer with
 /// pixels at `r` (it may reach past the canvas).
 fn session(r: Rect) -> (Session, LayerId) {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     let group = s
         .edit("group", |doc, active| {
@@ -57,7 +57,8 @@ fn a_board_past_the_bottom_edge_grows_the_canvas_by_its_height() {
 #[test]
 fn a_board_past_the_left_and_top_edges_shifts_everything_by_the_growth() {
     let (mut s, group) = session(Rect::new(-100, -50, 600, 450));
-    s.execute("view.colorSamplers.add", json!({"x": 10.0, "y": 20.0})).unwrap();
+    // Placed directly, since the Color Sampler commands live in photocraft-engine-paint.
+    s.active_mut().unwrap().color_samplers.push([10.5, 20.5]);
     from_group(&mut s, group);
     assert_eq!(size(&s), (1600, 1200));
     assert_eq!(board(&s), [700, 550, 1400, 1050]);
@@ -65,18 +66,17 @@ fn a_board_past_the_left_and_top_edges_shifts_everything_by_the_growth() {
     let d = &s.active().unwrap().doc;
     let r = d.layer(group).unwrap().children().unwrap()[0].surface().unwrap().content_bounds();
     assert_eq!((r.x0, r.y0, r.x1, r.y1), (700, 550, 1400, 1050));
-    let l = s.execute("view.colorSamplers.list", json!({})).unwrap();
-    assert_eq!(l["samplers"][0]["position"], json!([810.5, 620.5]));
+    assert_eq!(s.active().unwrap().color_samplers, [[810.5, 620.5]]);
 }
 
 #[test]
 fn new_artboard_grows_the_canvas_the_same_way() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     s.execute("layer.new.artboard", json!({"rect": [100, 100, 800, 350]})).unwrap();
     assert_eq!(size(&s), (1600, 600));
     assert_eq!(board(&s), [100, 100, 900, 450]);
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     s.execute("layer.new.artboard", json!({"rect": [-100, -50, 700, 500]})).unwrap();
     assert_eq!(size(&s), (1600, 1200));
@@ -86,11 +86,11 @@ fn new_artboard_grows_the_canvas_the_same_way() {
 #[test]
 fn a_board_the_artboard_tool_makes_keeps_the_exact_growth() {
     // Not measured for the Artboard tool, which sends `exactFit`: the canvas grows only to the board.
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     s.execute("layer.new.artboard", json!({"rect": [100, 100, 800, 350], "exactFit": true})).unwrap();
     assert_eq!(size(&s), (900, 600));
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     s.execute("layer.new.artboard", json!({"rect": [-100, -50, 700, 500], "exactFit": true})).unwrap();
     assert_eq!(size(&s), (900, 650));

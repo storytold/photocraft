@@ -6,13 +6,19 @@ use super::*;
 /// 20 x 15 RGB, top to bottom: `Blue Half` (30,30,200 at 50 % opacity over 4,4-16,11) and `Red`
 /// (200,30,30 over 2,2-18,13, so its corners are transparent), on a white `Background`.
 fn session() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 20, "height": 15, "background": "white"})).unwrap();
-    for (name, rect, color) in [("Red", [2, 2, 16, 11], "#C81E1E"), ("Blue Half", [4, 4, 12, 7], "#1E1EC8")] {
+    for (name, rect, color) in [("Red", [2, 2, 16, 11], [200u8, 30, 30]), ("Blue Half", [4, 4, 12, 7], [30, 30, 200])] {
         s.execute("layer.new.layer", json!({"name": name})).unwrap();
-        s.execute("select.rect", json!({"x": rect[0], "y": rect[1], "width": rect[2], "height": rect[3], "antiAlias": false})).unwrap();
-        s.execute("edit.fill", json!({"color": color})).unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
+        // Painted directly, since Edit › Fill lives in photocraft-engine-paint.
+        s.edit("fill", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let [r, g, b] = color.map(|c| f32::from(c) / 255.0);
+            let px = photocraft_raster::from_rgba(&surf.format(), [r, g, b, 1.0]);
+            surf.fill_rect(photocraft_geom::Rect::new(rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]), &px);
+            Ok(())
+        })
+        .unwrap();
     }
     s.execute("layer.setProps", json!({"opacity": 0.5})).unwrap();
     s

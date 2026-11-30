@@ -7,7 +7,7 @@ use photocraft_color::SampleType;
 
 /// A 12 x 8 RGB document at `depth`, filled with `rgb`, saved as `<dir>/<name>`.
 fn file(dir: &std::path::Path, name: &str, depth: u32, rgb: [f32; 3]) -> String {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 12, "height": 8, "depth": depth})).unwrap();
     s.edit("fill", |doc, active| {
         let surf = doc.layer_mut(active.ok_or(EngineError::NoDocument)?).and_then(Layer::surface_mut).ok_or(EngineError::NoDocument)?;
@@ -24,7 +24,7 @@ fn file(dir: &std::path::Path, name: &str, depth: u32, rgb: [f32; 3]) -> String 
 const FINE: f32 = 0.3001;
 
 fn load(params: Value) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.scripts.loadFilesIntoStack", params).unwrap();
     s
 }

@@ -19,7 +19,7 @@ fn home(documents: &[&str]) -> AppHarness {
     let mut harness = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
         let desktop = Desktop::detect(Backend::X11);
         let frame = decide(Os::Windows, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
-        PhotocraftApp::setup_window(&cc.egui_ctx, Default::default(), frame);
+        PhotocraftApp::setup_window(&cc.egui_ctx, Default::default(), frame, None);
         PhotocraftApp::with_context(cc.egui_ctx.clone(), session, Default::default())
     });
     harness.run_steps(4);

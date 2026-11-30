@@ -9,7 +9,7 @@ use super::*;
 /// Saves a `w` x `h` document filled with `color` as `<dir>/<name>`; `gray` makes it Grayscale
 /// at 150 ppi.
 fn file(dir: &std::path::Path, name: &str, w: u32, h: u32, color: &str, gray: bool) -> String {
-    let mut s = Session::new();
+    let mut s = crate::session();
     let mut p = json!({"width": w, "height": h, "background": color});
     if gray {
         p["mode"] = json!("grayscale");
@@ -33,7 +33,7 @@ fn three(dir: &std::path::Path) -> Vec<String> {
 #[test]
 fn the_first_file_is_the_top_layer_and_the_last_the_base() {
     let dir = tempfile::tempdir().unwrap();
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.scripts.loadFilesIntoStack", json!({"paths": three(dir.path())})).unwrap();
     let doc = &s.active().unwrap().doc;
     assert_eq!(top_down(&doc.layers), ["a_red.png", "b_green.png", "c_gray.png"]);
@@ -51,7 +51,7 @@ fn reversing_the_list_reverses_the_stack_and_its_base() {
     let dir = tempfile::tempdir().unwrap();
     let mut files = three(dir.path());
     files.reverse();
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.scripts.loadFilesIntoStack", json!({"paths": files})).unwrap();
     let doc = &s.active().unwrap().doc;
     assert_eq!(top_down(&doc.layers), ["c_gray.png", "b_green.png", "a_red.png"]);
@@ -66,7 +66,7 @@ fn the_smart_object_keeps_the_order_inside() {
         file(dir.path(), "a_base.png", 20, 10, "#ff0000", false),
         file(dir.path(), "b_shift.png", 20, 10, "#00ff00", false),
     ];
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.scripts.loadFilesIntoStack", json!({"paths": files, "createSmartObject": true})).unwrap();
     let doc = &s.active().unwrap().doc;
     assert_eq!(doc.layers.len(), 1);

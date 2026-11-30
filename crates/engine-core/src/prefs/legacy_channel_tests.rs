@@ -20,7 +20,7 @@ fn legacy(key: &str) -> Option<&'static str> {
 
 /// An RGB document with one alpha channel.
 fn rgb_with_alpha() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
     s.execute("channel.new", json!({})).unwrap();
     s
@@ -32,11 +32,11 @@ fn target(s: &Session) -> ChannelTarget {
 
 #[test]
 fn it_is_off_by_default_settable_and_kept_across_a_restart() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     assert_eq!(s.execute("prefs.get", json!({"path": "useLegacyChannelShortcuts"})).unwrap(), json!(false));
     set(&mut s, json!(true)).unwrap();
     assert!(s.prefs().use_legacy_channel_shortcuts, "at once, no restart");
-    let mut next = Session::new();
+    let mut next = crate::session();
     next.load_prefs_json(&s.prefs_to_json()).unwrap();
     assert!(next.prefs().use_legacy_channel_shortcuts, "and it survives a restart");
     set(&mut next, json!(false)).unwrap();
@@ -45,12 +45,12 @@ fn it_is_off_by_default_settable_and_kept_across_a_restart() {
 
 #[test]
 fn a_bad_value_is_an_error_and_a_bad_stored_value_loads_as_off() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     for bad in [json!("yes"), json!(1), json!(null), json!([true])] {
         assert!(set(&mut s, bad.clone()).is_err(), "{bad}");
         assert!(!s.prefs().use_legacy_channel_shortcuts, "{bad}");
     }
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.load_prefs_json(r#"{"useLegacyChannelShortcuts": "yes"}"#).unwrap();
     assert!(!s.prefs().use_legacy_channel_shortcuts);
 }
@@ -87,7 +87,7 @@ fn the_keys_it_takes_over_are_100_percent_the_composite_and_the_slots() {
 #[test]
 fn with_it_off_every_command_keeps_its_key() {
     // The setting changes no stored or default key: dispatch alone reads it.
-    let mut s = Session::new();
+    let mut s = crate::session();
     let before: Vec<(&str, Option<String>)> = crate::prefs::shortcuts::bindable().map(|(id, d)| (id, s.prefs().shortcut(id, d).map(str::to_string))).collect();
     set(&mut s, json!(true)).unwrap();
     let after: Vec<(&str, Option<String>)> = crate::prefs::shortcuts::bindable().map(|(id, d)| (id, s.prefs().shortcut(id, d).map(str::to_string))).collect();
@@ -105,7 +105,7 @@ fn a_missing_slot_names_the_key_that_reached_it() {
     let err = s.execute("channel.target.slot7", json!({})).unwrap_err().to_string();
     assert!(err.contains(&format!("no channel for {}", key(5))), "with the legacy keys, ⌘5 reaches slot 7: {err}");
     // Other modes keep today's keys (not measured).
-    let mut g = Session::new();
+    let mut g = crate::session();
     g.execute("file.new", json!({"width": 4, "height": 4, "mode": "gray"})).unwrap();
     set(&mut g, json!(true)).unwrap();
     let err = g.execute("channel.target.slot4", json!({})).unwrap_err().to_string();

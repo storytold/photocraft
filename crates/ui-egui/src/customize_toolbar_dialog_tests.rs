@@ -139,7 +139,8 @@ fn the_dialog_is_read_and_set_over_the_control_channel() {
     let mut app = app();
     let id = open(&mut app);
     let inspect = call(&mut app, "ui.inspect", json!({}));
-    let listed = inspect["result"]["dialogs"].as_array().unwrap().iter().find(|d| d["id"] == id.value().to_string()).cloned().expect("listed");
+    let listed =
+        inspect["result"]["dialogs"].as_array().unwrap().iter().find(|d| d["id"].as_str() == Some(id.value().to_string().as_str())).cloned().expect("listed");
     assert_eq!(listed["fields"]["toolbar"][0], json!(["Move", "Artboard"]));
     for (k, v) in [("toolbar", json!([["Brush", "Pencil"], ["Move"]])), ("extras", json!([["Zoom"]]))] {
         let r = call(&mut app, "ui.dialog.set", json!({"dialog": id.value().to_string(), "field": k, "value": v}));

@@ -8,7 +8,7 @@ const CMD: &str = "image.adjustments.hdrToning";
 
 /// A gray document: a ramp across, so a tone change shows at every level.
 fn session() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 64, "height": 16})).unwrap();
     s.edit("setup", |doc, active| {
         let b = doc.bounds();
@@ -52,6 +52,7 @@ fn factory_defaults_are_the_reference_applications() {
 
 #[test]
 fn the_params_doc_lists_the_defaults_and_ranges() {
+    let _ = crate::install();
     let params = crate::commands::find(CMD).unwrap().params;
     for entry in [
         r#""radius":1..500=7.68"#,
@@ -79,34 +80,57 @@ fn gamma_above_2_is_accepted_and_brighter() {
     assert!(toned(json!({"gamma": 9.99}), 20) > g5, "Gamma 9.99 brighter than 5");
 }
 
+/// `p` is refused naming its key, with no history state and no pixel changed.
+fn refused(p: Value) {
+    let mut s = session();
+    let before = s.active().unwrap().history.past_len();
+    let pixel = |s: &Session| {
+        let d = s.active().unwrap();
+        d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(30, 8)
+    };
+    let was = pixel(&s);
+    let key = p.as_object().unwrap().keys().next().unwrap().clone();
+    let err = s.execute(CMD, p.clone()).unwrap_err();
+    assert!(matches!(&err, EngineError::BadParams { .. }) && err.to_string().contains(&key), "{p}: {err}");
+    assert_eq!(s.active().unwrap().history.past_len(), before, "{p}: no history state");
+    assert_eq!(pixel(&s), was, "{p}: no pixel changed");
+}
+
 #[test]
-fn out_of_range_params_are_clamped_without_an_error() {
-    let cases = [
-        (json!({"radius": 600}), json!({"radius": 500})),
-        (json!({"radius": 0}), json!({"radius": 1})),
-        (json!({"strength": 9}), json!({"strength": 4})),
-        (json!({"gamma": 20}), json!({"gamma": 9.99})),
-        (json!({"gamma": 0}), json!({"gamma": 0.01})),
-        (json!({"exposure": -9}), json!({"exposure": -5})),
-        (json!({"saturation": 400}), json!({"saturation": 100})),
-    ];
-    for (given, limit) in cases {
-        for x in [10, 40] {
-            assert_eq!(toned(given.clone(), x), toned(limit.clone(), x), "{given} at column {x}");
-        }
+fn out_of_range_params_are_refused_at_the_limits() {
+    // The dispatcher checks every command's params against its doc, so a value past a range is refused
+    // rather than clamped; the limits themselves are taken.
+    for p in [
+        json!({"radius": 600}),
+        json!({"radius": 0}),
+        json!({"strength": 9}),
+        json!({"gamma": 20}),
+        json!({"gamma": 0}),
+        json!({"exposure": -9}),
+        json!({"saturation": 400}),
+    ] {
+        refused(p);
+    }
+    for p in [json!({"radius": 500}), json!({"radius": 1}), json!({"gamma": 9.99}), json!({"gamma": 0.01}), json!({"exposure": -5}), json!({"saturation": 100})]
+    {
+        let v = toned(p.clone(), 30);
+        assert!(v.is_finite() && (0.0..=1.0).contains(&v), "{p}: {v}");
     }
 }
 
 #[test]
-fn bad_params_fall_back_to_the_defaults_and_never_panic() {
-    let default = toned(json!({}), 30);
-    for p in [json!({"radius": "wide"}), json!({"gamma": null}), json!({"strength": true}), json!({"detail": [1, 2]}), json!({"exposure": {"x": 1}})] {
-        assert_eq!(toned(p.clone(), 30), default, "{p}");
-    }
-    // Numbers too large for f32 become infinities, which clamp to the limits.
-    for p in [json!({"radius": 1e300}), json!({"gamma": -1e300}), json!({"strength": 1e300})] {
-        let v = toned(p.clone(), 30);
-        assert!(v.is_finite() && (0.0..=1.0).contains(&v), "{p}: {v}");
+fn bad_params_are_refused_and_never_panic() {
+    for p in [
+        json!({"radius": "wide"}),
+        json!({"gamma": null}),
+        json!({"strength": true}),
+        json!({"detail": [1, 2]}),
+        json!({"exposure": {"x": 1}}),
+        json!({"radius": 1e300}),
+        json!({"gamma": -1e300}),
+        json!({"strength": 1e300}),
+    ] {
+        refused(p);
     }
 }
 

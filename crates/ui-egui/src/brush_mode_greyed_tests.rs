@@ -139,7 +139,7 @@ fn bar(a: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
 }
 
 /// The options bar's Mode dropdown.
-fn mode(h: &Harness<'static, Box<PhotocraftApp>>) -> egui_kittest::Node<'_> {
+fn mode<'h>(h: &'h Harness<'static, Box<PhotocraftApp>>) -> egui_kittest::Node<'h> {
     h.get_by_role_and_label(Role::ComboBox, "Mode")
 }
 

@@ -41,7 +41,7 @@ fn expected(table: &[(&'static str, Option<&str>)]) -> Vec<(&'static str, Option
 
 /// A new run that loads what `s` saved.
 fn restart(s: &Session) -> Session {
-    let mut next = Session::new();
+    let mut next = crate::session();
     next.load_prefs_json(&s.prefs_to_json()).unwrap();
     next
 }
@@ -52,7 +52,7 @@ fn set(s: &mut Session, on: bool) {
 
 #[test]
 fn it_is_off_by_default_and_readable_and_settable() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     assert_eq!(s.execute("prefs.get", json!({"path": "useLegacyUndoShortcuts"})).unwrap(), json!(false));
     set(&mut s, true);
     assert_eq!(s.execute("prefs.get", json!({"path": "useLegacyUndoShortcuts"})).unwrap(), json!(true));
@@ -63,7 +63,7 @@ fn it_is_off_by_default_and_readable_and_settable() {
 
 #[test]
 fn ticking_it_changes_no_key_until_the_next_start() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     set(&mut s, true);
     assert_eq!(keys(&s), expected(TODAY), "this run keeps its keys");
     let next = restart(&s);
@@ -73,7 +73,7 @@ fn ticking_it_changes_no_key_until_the_next_start() {
 
 #[test]
 fn unticking_it_also_waits_for_the_next_start() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     set(&mut s, true);
     let mut legacy = restart(&s);
     set(&mut legacy, false);
@@ -87,10 +87,10 @@ fn unticking_it_also_waits_for_the_next_start() {
 
 #[test]
 fn with_it_off_every_key_stays_exactly_as_today() {
-    let s = restart(&Session::new());
+    let s = restart(&crate::session());
     assert_eq!(keys(&s), expected(TODAY));
     // Every bindable command, not only the undo ones.
-    let fresh = Session::new();
+    let fresh = crate::session();
     for (id, default) in crate::prefs::shortcuts::bindable() {
         assert_eq!(s.prefs().shortcut(id, default), fresh.prefs().shortcut(id, default), "{id}");
         assert_eq!(s.prefs().shortcut(id, default), default, "{id}");
@@ -99,7 +99,7 @@ fn with_it_off_every_key_stays_exactly_as_today() {
 
 #[test]
 fn in_a_legacy_run_each_undo_key_has_one_owner_and_a_user_key_still_wins() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     set(&mut s, true);
     s.execute("prefs.set", json!({"path": "shortcuts", "value": {"history.stepForward": "F12"}})).unwrap();
     let next = restart(&s);
@@ -117,13 +117,13 @@ fn in_a_legacy_run_each_undo_key_has_one_owner_and_a_user_key_still_wins() {
 #[test]
 fn a_bad_or_missing_value_loads_as_off() {
     for text in [r#"{"useLegacyUndoShortcuts": "yes"}"#, r#"{"useLegacyUndoShortcuts": null}"#, r#"{"useLegacyUndoShortcuts": 1}"#, "{}"] {
-        let mut s = Session::new();
+        let mut s = crate::session();
         s.load_prefs_json(text).unwrap();
         assert!(!s.prefs().use_legacy_undo_shortcuts, "{text}");
         assert_eq!(keys(&s), expected(TODAY), "{text}");
     }
     // A value that is true loads as on.
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.load_prefs_json(r#"{"useLegacyUndoShortcuts": true}"#).unwrap();
     assert_eq!(keys(&s), expected(LEGACY));
 }

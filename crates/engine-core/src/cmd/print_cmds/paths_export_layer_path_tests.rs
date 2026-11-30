@@ -12,7 +12,7 @@ fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Subpath {
 
 /// 300 x 200 at 72 ppi with saved paths `Rect A` and `Curve B` (two subpaths) and a Work Path.
 fn session(work: bool) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 300, "height": 200, "name": "Layers.psd"})).unwrap();
     s.edit("paths", |d, _| {
         d.resolution_dpi = 72.0;
@@ -87,7 +87,7 @@ fn an_inactive_layers_path_is_neither_listed_nor_exported() {
 
 #[test]
 fn a_layer_path_alone_works_without_saved_or_work_paths() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
     s.execute("shape.create", json!({"kind": "rectangle", "rect": [40, 40, 60, 50]})).unwrap();
     assert!(s.is_enabled("file.export.pathsToIllustrator"));
@@ -103,7 +103,7 @@ fn export_saved(s: &mut Session, name: &str) -> std::result::Result<(String, u64
 /// `path:all` is never taken for another. The older `paths` calls keep their reading: exact name first.
 #[test]
 fn a_saved_path_is_chosen_by_its_exact_name_and_paths_keeps_its_older_reading() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
     s.edit("paths", |d, _| {
         d.resolution_dpi = 72.0;

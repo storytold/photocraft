@@ -25,9 +25,14 @@ fn session(depth: u32, mode: &str) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16, "depth": depth, "mode": mode, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
-    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
-    s.execute("edit.fill", json!({"contents": "color", "color": [1.0, 0.0, 0.0, 1.0]})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
+    // Painted directly, since Edit › Fill lives in photocraft-engine-paint.
+    s.edit("red square", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let red = photocraft_raster::from_rgba(&surf.format(), [1.0, 0.0, 0.0, 1.0]);
+        surf.fill_rect(photocraft_geom::Rect::new(4, 4, 12, 12), &red);
+        Ok(())
+    })
+    .unwrap();
     s
 }
 
@@ -162,8 +167,14 @@ fn an_empty_pixel_layer_refuses_channel_mixer_with_the_empty_layer_message() {
 #[test]
 fn an_erased_layer_refuses_channel_mixer_with_the_empty_layer_message() {
     let mut s = session(8, "rgb");
-    let erase = json!({"points": [[-10, 8], [26, 8]], "size": 60, "erase": true, "brush": {"hardness": 1.0}});
-    s.execute("paint.stroke", erase).unwrap();
+    // Erased directly (the Eraser lives in photocraft-engine-paint): alpha cleared, the red kept.
+    s.edit("erase", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let clear_red = photocraft_raster::from_rgba(&surf.format(), [1.0, 0.0, 0.0, 0.0]);
+        surf.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 16), &clear_red);
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(active_rgba(&s, 6, 6)[3], 0.0, "erased");
     refused(&mut s, swap(), CHANNEL_MIXER_EMPTY, "erased layer");
 }

@@ -9,7 +9,7 @@ use photocraft_geom::Rect;
 /// The issue's document, 800 x 600 with the white Background, "Red" at `red` and "Blue" at
 /// 400,300 to 600,450, both selected.
 fn session(red: [i32; 4]) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     let mut ids = Vec::new();
     for (name, [x0, y0, x1, y1], rgba) in [("Red", red, [1.0, 0.0, 0.0, 1.0]), ("Blue", [400, 300, 600, 450], [0.0, 0.0, 1.0, 1.0])] {
