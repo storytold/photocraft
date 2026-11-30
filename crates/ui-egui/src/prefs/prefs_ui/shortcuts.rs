@@ -17,6 +17,7 @@ use craft::menu::Row;
 use craft::menu::shortcuts::{
     Area, ConflictMode, DialogState, DialogTab, Format, Options, Outcome, ShortcutWords, ShortcutsDialog, UndoButtons, kys_error_text,
 };
+use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
@@ -25,7 +26,7 @@ use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::runtime::windows;
 use photocraft_engine::keymap_defs;
-use photocraft_engine::prefs::{MenuCustomization, Preferences};
+use photocraft_engine::prefs::{MENU_COLORS, MenuCustomization, Preferences};
 use photocraft_engine::shortcut_sets::DEFAULTS_NAME;
 use serde_json::{Map, Value, json};
 
@@ -33,9 +34,6 @@ use crate::PhotocraftApp;
 
 /// The id of the `.kys` format in the dialog's import and export lists.
 const KYS_FORMAT: &str = "kys";
-
-/// The colours Edit › Menus gives an item; `none` is no colour.
-const COLORS: [&str; 8] = ["none", "red", "orange", "yellow", "green", "blue", "violet", "gray"];
 
 /// The open Keyboard Shortcuts and Menus dialog, at `app.prefs_rt.shortcuts`.
 pub(crate) struct ShortcutsSession {
@@ -332,7 +330,7 @@ fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft) -> bool {
         draft.hidden.clear();
     }
     let items: Vec<&Row> = rows.iter().filter(|row| row.label != "---").collect();
-    let colors: Vec<Entry<&'static str>> = COLORS.iter().map(|c| Entry::new(*c, *c)).collect();
+    let colors = menu_color_entries();
     let height = ui.spacing().interact_size.y;
     // PLAN: the framework `Table` draws a value in each cell and cannot hold a Checkbox or a Select, so the rows are laid out by hand.
     egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, height, items.len(), |ui, range| {
@@ -360,7 +358,7 @@ fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft) -> bool {
                             }
                         }
                         let current = draft.colors.get(id).map_or("none", String::as_str).to_owned();
-                        let current = COLORS.iter().copied().find(|c| *c == current).unwrap_or("none");
+                        let current = MENU_COLORS.iter().copied().find(|c| *c == current).unwrap_or("none");
                         let picked = Select::new(tl!("Color").to_string(), Bind::given(current), &colors).show(ui);
                         if let Some(&color) = picked.events.value() {
                             if color == "none" {
@@ -375,6 +373,46 @@ fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft) -> bool {
         }
     });
     *draft != before
+}
+
+/// The Menus tab's Color list (#14336), as the reference application has it: None, a separator,
+/// then the eleven colours with their names capitalised and a swatch each (the colour a menu row
+/// takes on a light menu, as measured).
+fn menu_color_entries() -> Vec<Entry<&'static str>> {
+    let mut entries = Vec::with_capacity(MENU_COLORS.len() + 1);
+    for c in MENU_COLORS {
+        let mut name = c.to_owned();
+        if let Some(first) = name.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        let entry = Entry::new(c, tl!(&name).to_string());
+        entries.push(match menu_color_swatch(c) {
+            Some([r, g, b]) => entry.swatch(Srgba::rgb(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0)),
+            None => entry,
+        });
+        if c == "none" {
+            entries.push(Entry::separator());
+        }
+    }
+    entries
+}
+
+/// The swatch of an Edit › Menus colour: a light menu row's colour in the reference application.
+fn menu_color_swatch(c: &str) -> Option<[u8; 3]> {
+    Some(match c {
+        "red" => [243, 197, 198],
+        "orange" => [243, 223, 197],
+        "yellow" => [237, 243, 197],
+        "green" => [198, 243, 197],
+        "seafoam" => [205, 255, 252],
+        "blue" => [197, 217, 243],
+        "indigo" => [183, 185, 247],
+        "magenta" => [233, 161, 193],
+        "fuchsia" => [221, 172, 221],
+        "violet" => [218, 197, 243],
+        "gray" => [221, 221, 221],
+        _ => return None,
+    })
 }
 
 /// Test hook: adds `binding` to `command` in the open dialog's draft keymap, as the dialog's own edit does.
