@@ -134,6 +134,7 @@ impl Session {
             self.active = Some(index);
             self.note_active_change();
             self.sync_tools_mask_target();
+            self.sync_tools_quick_mask();
             true
         } else {
             false
@@ -164,6 +165,13 @@ impl Session {
     pub fn sync_tools_mask_target(&mut self) {
         let mask = self.active().is_some_and(|st| st.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask);
         self.tools.target_mask(mask);
+    }
+
+    /// Switch the swatches to the Quick Mask pair while the active document is in Quick Mask and
+    /// back otherwise ([`ToolState::quick_mask`](crate::ToolState::quick_mask)).
+    pub fn sync_tools_quick_mask(&mut self) {
+        let on = self.active().is_some_and(|st| st.doc.quick_mask.is_some());
+        self.tools.quick_mask(on);
     }
 
     /// Move the document at `from` to tab position `to` (clamped to the last), keeping the active
