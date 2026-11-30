@@ -90,7 +90,16 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         // The session brush is the options bar's tool's: make sure it is `tool`'s before resetting.
         crate::paint_mouse::sync_tool_brush(app);
         app.ui.tool_brushes.retain(|(t, _)| *t != tool);
+        // The Eraser's Reset Tool resets the tip but keeps Pressure for Size and Pressure for
+        // Opacity as they were (#17700).
+        let brush = &app.session.tools.brush;
+        let pressure = (tool == Tool::Eraser).then_some((brush.pressure_size, brush.pressure_opacity));
         reset_session_brush(app);
+        if let Some((size, opacity)) = pressure {
+            app.session.tools.brush.pressure_size = size;
+            app.session.tools.brush.pressure_opacity = opacity;
+            app.session.tools.brush_changed();
+        }
     }
 }
 
@@ -212,7 +221,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::SingleRowMarquee | Tool::SingleColumnMarquee => reset!(feather),
         Tool::Lasso | Tool::PolygonLasso => reset!(feather, anti_alias),
         Tool::MagneticLasso => reset!(feather, anti_alias, magnetic),
-        Tool::MagicWand => reset!(tolerance, anti_alias, contiguous),
+        Tool::MagicWand => reset!(tolerance, anti_alias, contiguous, magic_wand_sample_size),
         Tool::QuickSelection => reset!(enhance_edge),
         Tool::ObjectSelection => reset!(enhance_edge, object_finder, object_subtract, object_finder_mode, object_hard_edge),
         Tool::Crop => reset!(crop),
@@ -470,3 +479,7 @@ mod tests {
 #[cfg(test)]
 #[path = "../patch_sample_all_default_tests.rs"]
 mod patch_sample_all_default_tests;
+
+#[cfg(test)]
+#[path = "eraser_reset_keeps_pressure_tests.rs"]
+mod eraser_reset_keeps_pressure_tests;

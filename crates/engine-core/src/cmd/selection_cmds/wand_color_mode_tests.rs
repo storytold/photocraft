@@ -149,6 +149,25 @@ fn lab_document_measures_tolerance_in_its_own_channels() {
     assert_eq!(reach(&s), Some((100, 380)));
 }
 
+/// Sample Size (#11777) in an 8-bit Lab document averages the document's own channels too, so
+/// the reference colour sits between the stored Lightness levels of the blocks it covers.
+#[test]
+fn lab_document_averages_sample_size_in_its_own_channels() {
+    // The last column of the 100 block (Lightness 108), next to the 105 block (113). Tolerance 4
+    // keeps differences up to 3 levels: the clicked pixel alone reaches only its own block.
+    let click = |s: &mut Session, size: u32| {
+        s.execute("select.magicWand", json!({"x": X0 + BLOCK - 1, "y": 1, "tolerance": 4.0, "sampleSize": size, "antiAlias": false})).unwrap();
+        reach(s)
+    };
+    let mut s = ramp("rgb", 8, Some("image.mode.lab"));
+    let point = click(&mut s, 1);
+    assert_eq!(point, Some((100, 140)), "Point Sample stops before the 5-level Lightness step");
+    // The 3 by 3 square holds two columns of 108 and one of 113: Lightness 110, within reach of
+    // both blocks.
+    let average = click(&mut s, 3);
+    assert!(average.is_some_and(|(lo, hi)| lo == 100 && hi > 140), "the Lightness average reaches the next block: {average:?}");
+}
+
 /// #11785 as re-measured without dither: in an 8-bit CMYK document the wand measures Tolerance on
 /// the document's inks, and the largest of the four differences is what counts.
 #[test]

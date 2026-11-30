@@ -597,7 +597,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         ctx.request_repaint();
     }
     for f in fired {
-        if f.target.is_some() {
+        if f.target.is_some() || held_by_perspective_crop(app, f) {
             continue;
         }
         // The chrome toggles come back as the framework's command; the canvas runs its view commands itself.
@@ -651,6 +651,22 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
 /// whose tools share the letter.
 fn tool_step(app: &PhotocraftApp, fired: &Fired) -> PickStep {
     if app.session.prefs().tools.use_shift_key_for_tool_switch { PickStep::Last } else { PickStep::of(fired) }
+}
+
+/// A pending Perspective Crop quad takes Undo's key and the tool letters (plain or with their Shift step) and runs
+/// nothing for them, as in Photoshop (#11807): the history and the tool stay until the quad is applied or cancelled.
+/// Only a finished quad does, not corners still being clicked; Redo, the menus and a key the user gave a tool run as
+/// before.
+fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
+    if f.source != FireSource::Key || app.ui.tool != Tool::PerspectiveCrop || crate::perspective_crop_ui::quad(app).is_none() {
+        return false;
+    }
+    let id = bridge_of(&f.command).map_or(f.command.id.as_str(), |(id, _)| id);
+    if id == "edit.undo" || next_in_group_letter(id).is_some() {
+        return true;
+    }
+    let keyed = crate::panels::tool_commands::ToolCommand::from_ref(&f.command).map(crate::panels::tool_commands::tool_of);
+    crate::tool_shortcuts::tool(id).or(keyed).is_some_and(|tool| crate::tool_shortcuts::uses_default(app, tool))
 }
 
 /// Selects the tool the key `letter` picks. The group is the tools of that letter the user has not remapped, in the

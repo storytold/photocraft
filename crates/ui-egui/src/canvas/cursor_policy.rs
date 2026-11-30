@@ -70,6 +70,42 @@ pub(crate) fn click_tool_cursor(tool: Tool, precise: bool) -> Option<Cursor> {
     }
 }
 
+/// Object Selection's pointer (#12865): a crosshair centred on the hotspot with a small dotted
+/// rectangle at its lower right, the same with ⇧, ⌥ or ⇧⌥ held (the keys still add, subtract and
+/// intersect, but draw no + / − / ×). The options bar's own mode (`bar_badge`, #12853) keeps the
+/// badged crosshair, with Precise Other Cursors or Caps Lock too, as before. Otherwise Precise
+/// Other Cursors (or Caps Lock, `precise`) keep the plain crosshair, as before: the reference was
+/// not measured in either case.
+pub(crate) fn object_selection_cursor(bar_badge: Option<CursorBadge>, precise: bool) -> Cursor {
+    match bar_badge {
+        Some(badge) => PaintedCursor::badged(craft::behavior::CursorIcon::Crosshair, badge).into(),
+        None if precise => Cursor::Painted(PaintedCursor::Crosshair),
+        None => Cursor::Painted(PaintedCursor::outline(object_selection_rings())),
+    }
+}
+
+/// [`object_selection_cursor`]'s strokes around the hotspot: the four crosshair arms, then the
+/// dotted rectangle (x 4–12, y 4–10) as dashes 2 points long with 1 point gaps.
+pub(crate) fn object_selection_rings() -> Vec<Vec<egui::Pos2>> {
+    use egui::pos2;
+    let mut rings = vec![vec![pos2(-8.0, 0.0), pos2(8.0, 0.0)], vec![pos2(0.0, -8.0), pos2(0.0, 8.0)]];
+    let (x0, y0, x1, y1) = (4.0f32, 4.0f32, 12.0f32, 10.0f32);
+    let mut dashes = |a: egui::Pos2, b: egui::Pos2| {
+        let len = (b - a).length();
+        let dir = (b - a) / len;
+        let mut t = 0.0;
+        while t < len {
+            rings.push(vec![a + dir * t, a + dir * (t + 2.0).min(len)]);
+            t += 3.0;
+        }
+    };
+    dashes(pos2(x0, y0), pos2(x1, y0));
+    dashes(pos2(x1, y0), pos2(x1, y1));
+    dashes(pos2(x1, y1), pos2(x0, y1));
+    dashes(pos2(x0, y1), pos2(x0, y0));
+    rings
+}
+
 /// The Magic Eraser icon's point that sits on the pointer, in its 24-unit box: the middle of the eraser's end, which
 /// lies at the lower left of the `eraser_magic` glyph (#12001).
 pub(crate) const MAGIC_ERASER_HOTSPOT: egui::Vec2 = egui::vec2(4.6, 18.4);
@@ -189,6 +225,10 @@ mod paint_bucket_cursor_tests;
 #[cfg(test)]
 #[path = "quick_selection_cursor_tests.rs"]
 mod quick_selection_cursor_tests;
+
+#[cfg(test)]
+#[path = "object_selection_cursor_tests.rs"]
+mod object_selection_cursor_tests;
 
 #[cfg(test)]
 #[path = "rectangle_alt_eyedropper_tests.rs"]

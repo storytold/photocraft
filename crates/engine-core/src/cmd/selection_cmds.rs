@@ -21,6 +21,8 @@ mod color_range_window_tests;
 #[cfg(test)]
 mod wand_color_mode_tests;
 #[cfg(test)]
+mod wand_sample_size_tests;
+#[cfg(test)]
 mod wand_seed_outside_tests;
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
@@ -191,8 +193,60 @@ fn wand_document_channels(s: &Session, all_layers: bool) -> Option<DocumentChann
     Some(DocumentChannels { area, levels: sel::stored_levels_planes(surf, area), channels: fmt.channels(), alpha: fmt.alpha.then_some(fmt.channels() - 1) })
 }
 
+/// The Magic Wand's `sampleSize` param: 1 (Point Sample, the default) or the side of the
+/// averaged square, one of `sample_cmds::SAMPLE_SIZES`.
+fn wand_sample_size(p: &Value) -> Result<u32> {
+    use crate::sample_cmds::SAMPLE_SIZES;
+    match p.get("sampleSize") {
+        None | Some(Value::Null) => Ok(1),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| SAMPLE_SIZES.contains(n))
+            .ok_or_else(|| EngineError::BadParams { cmd: "select.magicWand".into(), msg: format!("`sampleSize` = {v} must be one of {SAMPLE_SIZES:?}") }),
+    }
+}
+
+/// The Sample Size reference colour: the average of the `size` by `size` square around the
+/// clicked pixel (clipped to the picture), weighted by alpha so transparent pixels don't pull it,
+/// with the clicked pixel's own alpha. Averaged in whatever channels the wand measures (RGB, or a
+/// Lab or CMYK document's own). `None` for Point Sample, a seed outside the picture, or a square
+/// with nothing opaque in it (the clicked pixel then stays the reference).
+fn wand_average(px: &sel::WandPixels, (x, y): (i32, i32), size: u32) -> Option<[u8; sel::MAX_WAND_CHANNELS]> {
+    let (area, ch) = (px.area, px.channels);
+    if size <= 1 || !area.contains(x, y) || ch == 0 || ch > sel::MAX_WAND_CHANNELS {
+        return None;
+    }
+    let square = crate::sample_cmds::sample_rect(f64::from(x), f64::from(y), size, area)?;
+    let w = area.width() as usize;
+    let at = |qx: i32, qy: i32| {
+        let i = ((qy - area.y0) as usize * w + (qx - area.x0) as usize) * ch;
+        px.data.get(i..i + ch)
+    };
+    let (mut sum, mut weight) = ([0u64; sel::MAX_WAND_CHANNELS], 0u64);
+    for qy in square.y0..square.y1 {
+        for qx in square.x0..square.x1 {
+            let Some(p) = at(qx, qy) else { continue };
+            let a = px.alpha.map_or(255, |a| u64::from(p[a]));
+            for c in (0..ch).filter(|&c| Some(c) != px.alpha) {
+                sum[c] += u64::from(p[c]) * a;
+            }
+            weight += a;
+        }
+    }
+    let seed = at(x, y)?;
+    (weight > 0).then(|| {
+        let mut out = [0u8; sel::MAX_WAND_CHANNELS];
+        for (c, o) in out.iter_mut().enumerate().take(ch) {
+            *o = if Some(c) == px.alpha { seed[c] } else { ((sum[c] + weight / 2) / weight).min(255) as u8 };
+        }
+        out
+    })
+}
+
 fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     let (x, y) = (f(p, "x", 0.0).floor() as i32, f(p, "y", 0.0).floor() as i32);
+    let size = wand_sample_size(p)?;
     let all_layers = b(p, "sampleAllLayers", false);
     // What the Tolerance is measured on: a mask or alpha plane shown as the picture, else the
     // document's own channels where the reference measures them there (#11785), else the 8-bit
@@ -211,6 +265,9 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
         WandPicture::Rgba(area, img) => (sel::WandPixels::rgba(*area, img.as_flattened()), sel::WandBound::AtMost),
         WandPicture::Channels(d) => (d.pixels(), sel::WandBound::Below),
     };
+    // Sample Size: the fill compares against the square's average instead of the clicked pixel;
+    // the image itself stays as it is.
+    let reference = wand_average(&pixels, (x, y), size);
     let m = mode(p);
     // Subtract and Intersect grow the region from the seed through the selection only (#11779).
     // A global match (Contiguous off) ignores the limit, so it skips the full-area mask.
@@ -218,7 +275,8 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     let within = (contiguous && matches!(m, SelectionMode::Subtract | SelectionMode::Intersect))
         .then(|| s.active().and_then(|st| st.doc.selection.as_ref()).map(|sel| sel::mask_from_surface(Some(sel), pixels.area)))
         .flatten();
-    let how = sel::WandMatch { within: within.as_deref(), ..sel::WandMatch::new(f(p, "tolerance", 32.0), contiguous, b(p, "antiAlias", true), bound) };
+    let how =
+        sel::WandMatch { within: within.as_deref(), reference, ..sel::WandMatch::new(f(p, "tolerance", 32.0), contiguous, b(p, "antiAlias", true), bound) };
     let region = sel::wand_region_on(&pixels, (x, y), &how);
     drop(picture);
     let selected = s.edit("Magic Wand", |doc, _| {
@@ -817,7 +875,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.magicWand",
             "Magic Wand",
             [],
-            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; sampleAllLayers samples the RGB composite)"##,
+            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; sampleAllLayers samples the RGB composite; sampleSize 1 is Point Sample, else the side of the averaged square)"##,
             has_doc,
             magic_wand
         ),

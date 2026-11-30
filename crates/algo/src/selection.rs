@@ -455,7 +455,25 @@ pub fn wand_region_by(
     within: Option<&[f32]>,
     distance: ColorDistance,
 ) -> Option<Region> {
-    region_by_rule(img, area, seed, tolerance, contiguous, anti_alias, within, distance, MatchRule::Wand)
+    region_by_rule(img, area, seed, None, tolerance, contiguous, anti_alias, within, distance, MatchRule::Wand)
+}
+
+/// [`wand_region_within`] comparing every pixel against `reference` instead of the clicked pixel's
+/// own colour: the Magic Wand's Sample Size average (#11777). The image stays as it is, so in a
+/// global match (`contiguous` off) the clicked pixel is taken only when it is within Tolerance of
+/// `reference` too; a contiguous fill finds nothing when the clicked pixel is not.
+#[allow(clippy::too_many_arguments)]
+pub fn wand_region_with_reference(
+    img: &[[u8; 4]],
+    area: Rect,
+    seed: (i32, i32),
+    reference: [u8; 4],
+    tolerance: f32,
+    contiguous: bool,
+    anti_alias: bool,
+    within: Option<&[f32]>,
+) -> Option<Region> {
+    region_by_rule(img, area, seed, Some(reference), tolerance, contiguous, anti_alias, within, ColorDistance::LargestChannel, MatchRule::Wand)
 }
 
 /// Which pixels count as "similar" to the clicked one.
@@ -485,7 +503,7 @@ enum MatchRule {
 /// Only that one semi-transparent case was measured; unmeasured cases keep the previous
 /// behaviour. [`wand_region`] and [`wand_region_within`] are unchanged.
 pub(crate) fn wand_region_bucket(img: &[[u8; 4]], area: Rect, seed: (i32, i32), tolerance: f32, contiguous: bool, anti_alias: bool) -> Option<Region> {
-    region_by_rule(img, area, seed, tolerance, contiguous, anti_alias, None, ColorDistance::LargestChannel, MatchRule::Bucket)
+    region_by_rule(img, area, seed, None, tolerance, contiguous, anti_alias, None, ColorDistance::LargestChannel, MatchRule::Bucket)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -493,6 +511,7 @@ fn region_by_rule(
     img: &[[u8; 4]],
     area: Rect,
     seed: (i32, i32),
+    reference: Option<[u8; 4]>,
     tolerance: f32,
     contiguous: bool,
     anti_alias: bool,
@@ -512,7 +531,8 @@ fn region_by_rule(
     if !inside((seed.1 - area.y0) as usize * w + (seed.0 - area.x0) as usize) {
         return None;
     }
-    let target = img[(seed.1 - area.y0) as usize * w + (seed.0 - area.x0) as usize];
+    let seed_px = img[(seed.1 - area.y0) as usize * w + (seed.0 - area.x0) as usize];
+    let target = reference.unwrap_or(seed_px);
     let tol = (tolerance + 1e-3).floor().max(0.0) as i32;
     // Copying a selection can leave RGB under zero alpha. Those invisible colours must not
     // split a transparent region into pieces, as if the copied source were still visible.
@@ -524,6 +544,11 @@ fn region_by_rule(
             _ => p[3] != 0 && distance.rgb(p, target) <= tol && (p[..3] == target[..3] || (p[3] as i32 - target[3] as i32).abs() <= tol),
         },
     };
+    // A clicked pixel that is not similar to the reference starts no region. Without a separate
+    // reference it is the reference, so this holds for every rule.
+    if !similar(seed_px) {
+        return None;
+    }
     let mut marks = vec![0u8; w * h];
     let (mut bx0, mut by0, mut bx1, mut by1) = (usize::MAX, usize::MAX, 0usize, 0usize);
     if contiguous {
@@ -629,12 +654,16 @@ pub struct WandMatch<'a> {
     pub within: Option<&'a [f32]>,
     /// How an RGBA picture's colour difference is measured; other pictures compare each channel.
     pub distance: ColorDistance,
+    /// The colour every pixel is compared against instead of the clicked pixel's, one level per
+    /// channel of the picture (the rest ignored): the Magic Wand's Sample Size average (#11777).
+    /// The clicked pixel must itself be within Tolerance of it, or the fill finds nothing.
+    pub reference: Option<[u8; MAX_WAND_CHANNELS]>,
 }
 
 impl WandMatch<'_> {
     /// A plain match: no selection limit, the largest channel difference.
     pub fn new(tolerance: f32, contiguous: bool, anti_alias: bool, bound: WandBound) -> Self {
-        Self { tolerance, contiguous, anti_alias, bound, within: None, distance: ColorDistance::LargestChannel }
+        Self { tolerance, contiguous, anti_alias, bound, within: None, distance: ColorDistance::LargestChannel, reference: None }
     }
 }
 
@@ -659,7 +688,8 @@ pub fn wand_region_on(px: &WandPixels, seed: (i32, i32), how: &WandMatch) -> Opt
     // full 24 MP contiguous fill (#11882 review), so only the document channels take it.
     if px.channels == 4 && px.alpha == Some(3) && how.bound == WandBound::AtMost {
         let (img, _) = px.data.as_chunks::<4>();
-        return region_by_rule(img, px.area, seed, how.tolerance, how.contiguous, how.anti_alias, how.within, how.distance, MatchRule::Wand);
+        let reference = how.reference.map(|r| [r[0], r[1], r[2], r[3]]);
+        return region_by_rule(img, px.area, seed, reference, how.tolerance, how.contiguous, how.anti_alias, how.within, how.distance, MatchRule::Wand);
     }
     if !px.area.contains(seed.0, seed.1) || px.channels == 0 || px.channels > MAX_WAND_CHANNELS {
         return None;
@@ -689,7 +719,10 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
     }
     let so = seed_i * CH;
     let mut target = [0u8; CH];
-    target.copy_from_slice(px.data.get(so..so + CH)?);
+    match how.reference {
+        Some(r) => target.copy_from_slice(&r[..CH]),
+        None => target.copy_from_slice(px.data.get(so..so + CH)?),
+    }
     let alpha = px.alpha.filter(|&a| a < CH);
     let tol = wand_max_diff(how.tolerance, how.bound);
     let rgba = CH == 4 && alpha == Some(3);
@@ -713,6 +746,11 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
         let alpha_ok = alpha.is_none_or(|a| (v[a] as i32 - target[a] as i32).abs() <= tol);
         alpha.is_some_and(|a| target[a] == 0 && v[a] == 0) || (alpha_ok && d <= tol)
     };
+    // A clicked pixel that is not similar to the reference starts no region. Without a separate
+    // reference it is the reference, so this only matters for Sample Size.
+    if !similar(seed_i) {
+        return None;
+    }
     let mut marks = vec![0u8; w * h];
     let (mut bx0, mut by0, mut bx1, mut by1) = (usize::MAX, usize::MAX, 0usize, 0usize);
     if contiguous {
