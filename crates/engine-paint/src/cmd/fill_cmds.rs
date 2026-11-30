@@ -275,15 +275,18 @@ fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
 }
 
 /// An RGB colour's grey in the Quick Mask as the reference application writes it: round(0.30 R + 0.59 G + 0.11 B), so
-/// pure red gives 77 where the channel's own Rec.601 conversion gives 76 (#17485). 8 bit works in whole levels, so
-/// the .5 cases round up.
+/// pure red gives 77 where the channel's own Rec.601 conversion gives 76 (#17485). Both depths work in whole levels,
+/// so the .5 cases round up.
 fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
     let g = match depth {
         SampleType::U8 => {
             let lv = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
             ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 255.0
         }
-        SampleType::U16 => (0.30 * c[0].clamp(0.0, 1.0) + 0.59 * c[1].clamp(0.0, 1.0) + 0.11 * c[2].clamp(0.0, 1.0)).min(1.0),
+        SampleType::U16 => {
+            let lv = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
+            ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 65535.0
+        }
         _ => return None,
     };
     Some([g, g, g, c[3]])

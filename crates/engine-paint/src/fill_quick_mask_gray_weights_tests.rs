@@ -37,6 +37,13 @@ fn quick_mask_colour_fill_uses_reference_grey_weights_at_8_and_16_bit() {
 }
 
 #[test]
+fn quick_mask_16_bit_ties_round_up() {
+    // Green level 50 weighs 29.5 levels: the half rounds up to 30, like the 8-bit levels do.
+    let got = fill_quick_mask(16, json!({"contents": "color", "color": [0.0, 50.0 / 65535.0, 0.0, 1.0]})) / 255.0 * 65535.0;
+    assert_eq!(got.round(), 30.0, "16-bit green level 50 into the Quick Mask");
+}
+
+#[test]
 fn quick_mask_foreground_fill_takes_the_same_grey() {
     let mut s = session(8);
     s.tools.foreground = [1.0, 0.0, 0.0, 1.0];
