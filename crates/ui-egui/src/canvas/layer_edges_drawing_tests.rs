@@ -79,11 +79,7 @@ fn canvas_draws_one_blue_device_pixel_inside_each_targeted_layer() {
         for mesh in outlines {
             let corner = mesh.vertices[0].pos;
             let inside = mesh.vertices[4].pos;
-            assert_eq!((inside - corner) * ppp, egui::vec2(1.0, 1.0));
-            for v in &mesh.vertices {
-                assert_eq!((v.pos.x * ppp).fract(), 0.0);
-                assert_eq!((v.pos.y * ppp).fract(), 0.0);
-            }
+            assert!(((inside - corner) * ppp - egui::Vec2::splat(1.0)).length() < 0.001);
             assert!(covers(mesh, corner + egui::Vec2::splat(0.5 / ppp)), "the outermost pixel is blue");
             assert!(!covers(mesh, corner + egui::Vec2::splat(1.5 / ppp)), "the next pixel stays untouched");
             assert!(!covers(mesh, corner - egui::Vec2::splat(0.5 / ppp)), "the line stays inside");
@@ -94,13 +90,19 @@ fn canvas_draws_one_blue_device_pixel_inside_each_targeted_layer() {
 }
 
 #[test]
-fn snapping_keeps_thin_layer_bounds_at_half_zoom() {
+fn snapping_keeps_thin_and_fractional_layer_bounds_at_half_zoom() {
     use craft::behavior::kurbo::BezPath;
 
     let screen = Rect::from_min_size(Pos2::ZERO, egui::Vec2::splat(400.0));
     let view = CanvasView::new(screen, Point::new(200.0, 200.0), 0.5);
     let mut edges = BezPath::new();
-    for [x0, y0, x1, y1] in [[1.0, 11.0, 2.0, 52.0], [11.0, 1.0, 52.0, 2.0]] {
+    let cases = [
+        ([1.0, 11.0, 2.0, 52.0], [100.5, 106.0, 101.0, 126.0]),
+        ([11.0, 1.0, 52.0, 2.0], [106.0, 100.5, 126.0, 101.0]),
+        ([1.0, 10.0, 2.0, 51.0], [100.5, 105.0, 101.0, 125.5]),
+        ([10.0, 1.0, 51.0, 2.0], [105.0, 100.5, 125.5, 101.0]),
+    ];
+    for ([x0, y0, x1, y1], _) in cases {
         edges.move_to((x0, y0));
         edges.line_to((x1, y0));
         edges.line_to((x1, y1));
@@ -108,8 +110,8 @@ fn snapping_keeps_thin_layer_bounds_at_half_zoom() {
         edges.close_path();
     }
     let shapes = layer_edge_shapes(&view, 1.0, &edges);
-    assert_eq!(shapes.len(), 2, "neither one-document-pixel target disappears");
-    for (shape, [x0, y0, x1, y1]) in shapes.iter().zip([[100.5, 106.0, 101.0, 126.0], [106.0, 100.5, 126.0, 101.0]]) {
+    assert_eq!(shapes.len(), cases.len(), "no one-document-pixel target disappears");
+    for (shape, (_, [x0, y0, x1, y1])) in shapes.iter().zip(cases) {
         let egui::Shape::Mesh(mesh) = shape else { panic!("expected a layer outline mesh") };
         let [a, b, c, d] = [egui::pos2(x0, y0), egui::pos2(x1, y0), egui::pos2(x1, y1), egui::pos2(x0, y1)];
         assert_eq!(mesh.vertices[..4].iter().map(|v| v.pos).collect::<Vec<_>>(), [a, b, c, d]);

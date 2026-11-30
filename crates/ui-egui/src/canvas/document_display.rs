@@ -511,8 +511,8 @@ fn pasteboards(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usiz
     Pasteboard::new(label, &pages).border(border).uncovered(&uncovered).show_at(ui, rect);
 }
 
-/// Paint one device pixel inside each layer rectangle. A filled mesh keeps straight,
-/// pixel-aligned edges solid blue without stroking across the layer's boundary.
+/// Paint one device pixel inside each layer rectangle. A filled mesh keeps the line solid
+/// blue while preserving the layer's boundary at fractional device coordinates.
 fn layer_edge_shapes(view: &CanvasView, ppp: f32, edges: &craft::behavior::kurbo::BezPath) -> Vec<egui::Shape> {
     let pixel = ppp.recip();
     path_runs(view, edges)
@@ -520,16 +520,18 @@ fn layer_edge_shapes(view: &CanvasView, ppp: f32, edges: &craft::behavior::kurbo
         .filter_map(|(points, _)| {
             let mut outer: [Pos2; 4] = points.try_into().ok()?;
             if view.rotation == 0.0 {
-                let snapped = outer.map(|corner| egui::pos2((corner.x * ppp).round() * pixel, (corner.y * ppp).round() * pixel));
-                // At low zoom a nonempty layer can span less than one device pixel.
-                let snap_x = snapped[0].x != snapped[1].x;
-                let snap_y = snapped[0].y != snapped[3].y;
-                for (corner, snapped) in outer.iter_mut().zip(snapped) {
-                    if snap_x {
-                        corner.x = snapped.x;
+                let bounds = Rect::from_two_pos(outer[0], outer[2]);
+                let snap = |point: f32| (point * ppp).round() * pixel;
+                let min = egui::pos2(bounds.min.x.max(snap(bounds.min.x)), bounds.min.y.max(snap(bounds.min.y)));
+                let max = egui::pos2(bounds.max.x.min(snap(bounds.max.x)), bounds.max.y.min(snap(bounds.max.y)));
+                // Keep fractional edges where the nearest grid line lies outside the layer.
+                // A thin axis keeps its original bounds if the remaining interval is empty.
+                for corner in &mut outer {
+                    if min.x < max.x {
+                        corner.x = corner.x.clamp(min.x, max.x);
                     }
-                    if snap_y {
-                        corner.y = snapped.y;
+                    if min.y < max.y {
+                        corner.y = corner.y.clamp(min.y, max.y);
                     }
                 }
             }
