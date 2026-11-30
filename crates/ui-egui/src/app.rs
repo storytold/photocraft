@@ -354,6 +354,9 @@ impl eframe::App for Box<PhotocraftApp> {
 #[cfg(test)]
 mod clipboard_tests;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod control_stroke_tests;
+
 #[cfg(test)]
 mod apply_data_set_alert_tests;
 
