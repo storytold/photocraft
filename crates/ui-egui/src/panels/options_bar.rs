@@ -105,9 +105,12 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     // Share sits in the bar's end group: at the right end, outside the scroll. The group never touches
     // `app`; it only records the click, which is handled after the bar is shown.
+    // Systems where Share can't work don't get the button.
     let share_enabled = app.session.active().is_some();
     let mut share_clicked = false;
-    bar = bar.trailing(|ui, _| share_button(ui, share_enabled, &mut share_clicked));
+    if crate::export_dialog::share_supported() {
+        bar = bar.trailing(|ui, _| share_button(ui, share_enabled, &mut share_clicked));
+    }
     // A value control of the bar takes the wheel without a click, as the Mode dropdown and the fields did.
     let shown = bar.show(ui, |ui, _| with_env(ui, |set| set.wheel = Some(WheelScope::Free), |ui| body(app, ui)));
     if share_clicked

@@ -1311,10 +1311,16 @@ fn quick_export(app: &mut PhotocraftApp, p: Value) -> Result<Value, String> {
     Ok(r)
 }
 
+/// Can Share work on this system? Windows only for now. Other systems: add them here
+/// (and in the `#[cfg(windows)]` call below).
+pub fn share_supported() -> bool {
+    cfg!(windows)
+}
+
 /// File › Share: Quick Export's JPEG at quality 90 into a temp folder, then the Windows share window.
 pub fn share(app: &mut PhotocraftApp) -> Result<Value, String> {
     // Checked first, so no file is written and no "Exported" shows where no window opens.
-    if !cfg!(windows) {
+    if !share_supported() {
         return Err("Share is only available on Windows for now".into());
     }
     let name = app.session.active().ok_or("no document")?.doc.name.to_string();
