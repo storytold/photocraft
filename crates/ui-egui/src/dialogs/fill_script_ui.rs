@@ -11,7 +11,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{MemoryStage, SaveKey};
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::value_drag::SliderScale;
-use photocraft_compose::scripted_pattern::{BrickFill, Control, Jitter, SCRIPTS, controls};
+use photocraft_compose::scripted_pattern::{Control, SCRIPTS, controls, render};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -236,7 +236,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         if let Some(held) = app.framework.captured.get_mut(&key) {
             held["lastPreset"] = json!(now);
         }
-        let picture = pattern.and_then(|p| preview(ctx, id, &p, &shown, &controls));
+        let picture = pattern.and_then(|p| preview(ctx, id, script_of(&key), &p, &shown, &controls));
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             dialog.set_preview(Some(match picture {
                 Some(texture) => PreviewState::Ready(egui::load::SizedTexture::from_handle(&texture)),
@@ -246,9 +246,16 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The preview of the values `f`: the script laid out over a sample area with pattern `p`, on white. The texture is
-/// kept per dialog and drawn again only when the values or the pattern change.
-fn preview(ctx: &egui::Context, id: DialogId, p: &photocraft_doc::Pattern, f: &DialogFields, controls: &[Control]) -> Option<egui::TextureHandle> {
+/// The preview of the values `f`: `script` laid out over a sample area with pattern `p`, on white. The texture is kept
+/// per dialog and drawn again only when the values or the pattern change.
+fn preview(
+    ctx: &egui::Context,
+    id: DialogId,
+    script: &str,
+    p: &photocraft_doc::Pattern,
+    f: &DialogFields,
+    controls: &[Control],
+) -> Option<egui::TextureHandle> {
     let values: Vec<f64> = controls.iter().map(|c| c.clamp(f.number(c.key).unwrap_or(c.default))).collect();
     let stamp = format!("{}:{values:?}", p.id);
     let cache = egui::Id::unique(("fill-script-preview", id.value()));
@@ -259,9 +266,7 @@ fn preview(ctx: &egui::Context, id: DialogId, p: &photocraft_doc::Pattern, f: &D
     }
     let tile = photocraft_compose::pattern::Tile::new(p)?;
     let get = |k: &str| controls.iter().zip(&values).find(|(c, _)| c.key == k).map_or(0.0, |(_, v)| *v);
-    let jitter = Jitter { color: get("colorRandomness") as f32, brightness: get("brightnessRandomness") as f32, seed: 1 };
-    let brick = BrickFill { scale: get("patternScale"), spacing: get("spacing"), offset: get("offsetBetweenRows"), angle: get("patternRotateAngle"), jitter };
-    let px = brick.render(&tile, p.width, p.height, photocraft_geom::Rect::new(0, 0, PREVIEW as i32, PREVIEW as i32));
+    let px = render(script, get, 1, &tile, p.width, p.height, photocraft_geom::Rect::new(0, 0, PREVIEW as i32, PREVIEW as i32))?;
     let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let rgba: Vec<u8> = px.iter().flat_map(|q| [0, 1, 2].map(|c| level(q[c] * q[3] + (1.0 - q[3]))).into_iter().chain([255])).collect();
     let image = egui::ColorImage::from_rgba_unmultiplied([PREVIEW as usize, PREVIEW as usize], &rgba);

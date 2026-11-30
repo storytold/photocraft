@@ -231,9 +231,9 @@ fn script(p: &Value) -> Result<Option<&'static str>> {
 /// The scripted pattern `script` laid out over `area`, with its values from `p` (each clamped to its range, the factory
 /// value when missing) and an optional whole-number `seed` for the per-tile randomness.
 fn scripted(p: &Value, script: &str, tile: &photocraft_compose::pattern::Tile, pat: &photocraft_doc::pattern::Pattern, area: Rect) -> Result<Vec<[f32; 4]>> {
-    use photocraft_compose::scripted_pattern::{BrickFill, Jitter, controls};
-    let controls =
-        controls(script, pat.width, pat.height).ok_or_else(|| bad(format!("the `{script}` script is not supported yet; only brickFill paints today")))?;
+    use photocraft_compose::scripted_pattern::{SUPPORTED, controls, render};
+    let unsupported = || bad(format!("the `{script}` script is not supported yet; only {} paint today", SUPPORTED.join(" and ")));
+    let controls = controls(script, pat.width, pat.height).ok_or_else(unsupported)?;
     let mut values = std::collections::HashMap::new();
     for c in &controls {
         let v = match p.get(c.key) {
@@ -247,9 +247,7 @@ fn scripted(p: &Value, script: &str, tile: &photocraft_compose::pattern::Tile, p
         Some(v) => v.as_u64().ok_or_else(|| bad(format!("`seed` must be a whole number, not {v}")))?,
     };
     let get = |k: &str| values.get(k).copied().unwrap_or_default();
-    let jitter = Jitter { color: get("colorRandomness") as f32, brightness: get("brightnessRandomness") as f32, seed };
-    let brick = BrickFill { scale: get("patternScale"), spacing: get("spacing"), offset: get("offsetBetweenRows"), angle: get("patternRotateAngle"), jitter };
-    Ok(brick.render(tile, pat.width, pat.height, area))
+    render(script, get, seed, tile, pat.width, pat.height, area).ok_or_else(unsupported)
 }
 
 /// The reference application refuses Fill on the Quick Mask with a colour-only blend mode, Preserve Transparency or
