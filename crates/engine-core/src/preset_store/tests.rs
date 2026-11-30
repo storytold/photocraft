@@ -530,6 +530,52 @@ fn startup_attachment_keeps_numeric_calls_in_their_source_list() {
     assert_eq!(droplet_session.active().unwrap().doc.layers.last().unwrap().name, "From embedded target");
 }
 
+#[test]
+fn explicitly_edited_steps_keep_their_choice_when_returned_to_a_relocated_index() {
+    use crate::actions_cmds::{Action, restore_embedded_indices};
+
+    let mem = MemBackend::default();
+    let stored = json!({"version": 1, "actions": [
+        {"name": "First", "steps": []},
+        {"name": "Second", "steps": []},
+        {"name": "Caller", "steps": [
+            ["file.automate.batch", {"source": "open", "action": 1}],
+            ["actions.play", {"action": 1}],
+        ]},
+    ]});
+    mem.write(ACTIONS_FILE, &serde_json::to_vec(&stored).unwrap()).unwrap();
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action::new("Early", Vec::new())).unwrap();
+    assert!(s.attach_preset_store(open(Box::new(mem.clone()))).is_empty());
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+
+    let mut before_edit: Vec<_> = s.actions().list.actions()[3].steps.iter().map(|step| (step.command.clone(), step.params.clone())).collect();
+    assert!(before_edit.iter().all(|(_, p)| p["action"] == 2));
+    let old_settings = before_edit.clone();
+    restore_embedded_indices(&mut before_edit);
+    assert!(before_edit.iter().all(|(_, p)| p["action"] == 1));
+    let get = s.execute("actions.get", json!({"action": "Caller"})).unwrap();
+    assert_eq!(get["steps"], json!([["file.automate.batch", {"source": "open", "action": 2}], ["actions.play", {"action": 2}]]));
+
+    for index in [1, 2] {
+        let mut batch = old_settings[0].1.clone();
+        batch["action"] = json!(index);
+        let edited = s.execute("actions.recordAgain", json!({"action": "Caller", "step": 0, "params": batch})).unwrap();
+        assert_eq!(edited["result"]["errors"], json!([]), "{edited}");
+        let mut play = old_settings[1].1.clone();
+        play["action"] = json!(index);
+        s.execute("actions.delete", json!({"action": "Caller", "step": 1})).unwrap();
+        s.execute("actions.insert", json!({"action": "Caller", "id": "actions.play", "params": play})).unwrap();
+    }
+    s.sync_preset_store();
+
+    let mut reopened = crate::session();
+    assert!(reopened.attach_preset_store(open(Box::new(mem))).is_empty());
+    let mut changed: Vec<_> = reopened.actions().list.actions()[3].steps.iter().map(|step| (step.command.clone(), step.params.clone())).collect();
+    restore_embedded_indices(&mut changed);
+    assert!(changed.iter().all(|(_, p)| p["action"] == 2), "the explicit selection survives: {changed:?}");
+}
+
 /// A large pattern opens as a small preview (texture libraries run to gigabytes) and is read at
 /// full size when it is used; its preview file goes with it on delete.
 #[test]

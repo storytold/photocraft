@@ -131,11 +131,7 @@ impl ActionsExt for Session {
 /// entry (Last Filter), a smart filter and the step's dialog never see it.
 pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     let mut p = p.clone();
-    if id == "actions.play" {
-        use_embedded_index(id, &mut p, false);
-    } else if id == "file.automate.batch" {
-        visit_calls(std::iter::once((id, &mut p)), &mut |id, params, _| use_embedded_index(id, params, false));
-    }
+    forget_attached_indices(id, &mut p);
     if id == "type.create" && (p.get("xPercent").is_some() || p.get("yPercent").is_some()) {
         if p.get("box").is_some() || p.get("x").is_some() || p.get("y").is_some() {
             return Err(bad(id, "recorded type position cannot mix percentages with pixel coordinates or a box"));
@@ -386,6 +382,16 @@ fn use_embedded_index(id: &str, params: &mut Value, embedded: bool) {
     }
 }
 
+/// Explicit step settings name their own targets. Attachment metadata belongs only to the
+/// unchanged stored step, so callers receive no marker they could save into an edited step.
+pub(crate) fn forget_attached_indices(id: &str, params: &mut Value) {
+    if id == "actions.play" {
+        use_embedded_index(id, params, false);
+    } else if id == "file.automate.batch" {
+        visit_calls(std::iter::once((id, params)), &mut |id, params, _| use_embedded_index(id, params, false));
+    }
+}
+
 /// A named Batch selects its source in the caller. Its enabled steps run in the supplied list.
 pub(crate) fn restore_embedded_indices(steps: &mut [(String, Value)]) {
     visit_calls(pair_calls(steps), &mut |id, params, _| use_embedded_index(id, params, true));
@@ -576,7 +582,15 @@ fn list(s: &mut Session, _p: &Value) -> Result<Value> {
 fn get(s: &mut Session, p: &Value) -> Result<Value> {
     let idx = resolve(s.actions().list.actions(), p, "actions.get")?;
     let action = &s.actions().list.actions()[idx];
-    let steps: Vec<Value> = action.steps.iter().map(|step| json!([step.command, step.params])).collect();
+    let steps: Vec<Value> = action
+        .steps
+        .iter()
+        .map(|step| {
+            let mut params = step.params.clone();
+            forget_attached_indices(&step.command, &mut params);
+            json!([step.command, params])
+        })
+        .collect();
     Ok(json!({"name": action.name, "steps": steps, "disabled": action.disabled, "dialogs": action.dialogs, "set": action.set, "color": action.color.name()}))
 }
 
