@@ -1924,7 +1924,7 @@ fn remaining_events_import_in_their_photoshop_shapes() {
     assert_eq!(more_steps[2].params, json!({"target": {"index": 0}}));
     assert_eq!(more_steps[4].params, json!({"foreground": "#000000"}));
     assert!(more.unsupported.is_empty());
-    assert_eq!(rest_steps[0].params, json!({"if": "hasLayers", "then": "FS8-Layers", "else": "FS8-No-Layers"}));
+    assert_eq!(rest_steps[0].params, json!({"if": "hasLayers", "then": "FS8-Layers", "thenSet": "FS", "else": "FS8-No-Layers"}));
     assert_eq!(rest_steps[1].params, json!({"percent": 200, "resample": "bicubicAutomatic", "scaleStyles": true}));
     assert_eq!(rest_steps[2].params, json!({"x": 0, "y": 0, "tolerance": 32, "contiguous": false}));
     assert_eq!(rest_steps[4].params, json!({"path": "/Users/me/logo.png", "scale": 50}));
