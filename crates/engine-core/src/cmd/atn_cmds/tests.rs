@@ -500,6 +500,28 @@ fn save_round_trips_through_photoshop_events() {
     assert_eq!(r["set"], "Ours");
 }
 
+#[test]
+fn classic_atn_button_colors_survive_load_and_save() {
+    let colors = ["", "red", "orange", "yellow", "green", "blue", "violet", "gray"];
+    let file = AtnFile {
+        name: UnicodeString::new_nul("Swatches"),
+        actions: (0..8).map(|color| AtnAction { name: UnicodeString::new_nul(&format!("Action {color}")), color, ..Default::default() }).collect(),
+        ..Default::default()
+    };
+    let mut session = crate::session();
+    let bytes = atn::write(&file).unwrap();
+    session.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
+    for (index, color) in colors.into_iter().enumerate() {
+        let action = session.execute("actions.get", json!({"action": index})).unwrap();
+        assert_eq!(action["color"], color, "ATN index {index}");
+    }
+
+    let saved = session.execute("actions.save", json!({"set": "Swatches"})).unwrap();
+    let bytes = photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap();
+    let exported = atn::parse(&bytes).unwrap();
+    assert!(exported.actions.iter().map(|action| action.color).eq(0..8));
+}
+
 /// `image.adjustments.selectiveColor` takes a range as an array (`"reds": [c, m, y, k]`) or as
 /// the scalar form that names one range (`"colors": "reds", "cyan": 35`). Only the arrays were
 /// written, so a step recorded the other way exported as an adjustment that changes nothing, with

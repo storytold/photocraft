@@ -1,7 +1,7 @@
 use super::descriptors::{desc, get_obj, get_ref, jstr};
 use super::events::{event_and_descriptor, event_for};
 use super::fields::Mapped;
-use crate::actions_cmds::ActionStep;
+use crate::actions_cmds::{ActionColor, ActionStep};
 
 use super::{Action, AtnAction, AtnEvent, AtnFile, AtnItem, D, DEFAULT_SET, Descriptor, PHOTOSHOP_STEP, ReferenceItem, UnicodeString, Value, atn, json};
 
@@ -95,6 +95,7 @@ fn convert_action(file: &AtnFile, a: &AtnAction, set: &str, unsupported: &mut Ve
     let name = clip_name(&a.name.to_string_lossy());
     let mut action = Action::new(name.clone(), Vec::new());
     action.set = Some(clip_name(set));
+    action.color = ActionColor::ALL.get(usize::from(a.color)).copied().unwrap_or_default();
     for (i, item) in a.items.iter().enumerate() {
         let menu = item.descriptor.is_none().then(|| super::menu_item::from_event(&item.event)).flatten();
         let mapped = match (menu, event_for(&item.event), &item.descriptor) {
@@ -390,7 +391,12 @@ pub fn export(
     let mut skipped = Vec::new();
     let mut file = AtnFile { name: UnicodeString::new_nul(set), expanded: true, actions: Vec::new(), warnings: Vec::new(), ..Default::default() };
     for a in actions {
-        let mut out = AtnAction { name: UnicodeString::new_nul(&a.name), expanded: false, ..Default::default() };
+        // The shared Button Mode palette is in ATN header order.
+        let color = (0u16..)
+            .zip(ActionColor::ALL)
+            .find_map(|(index, color)| (color == a.color).then_some(index))
+            .ok_or_else(|| format!("action `{}` has a color with no ATN index", a.name))?;
+        let mut out = AtnAction { name: UnicodeString::new_nul(&a.name), expanded: false, color, ..Default::default() };
         if let Some((n, shift, command)) = function_keys.iter().find(|(n, _)| n == &a.name).and_then(|(_, key)| parse_function_key(key)) {
             (out.function_key, out.shift, out.command) = (n, shift, command);
         }
