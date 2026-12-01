@@ -184,7 +184,7 @@ pub(crate) fn frame(app: &mut PhotocraftApp) -> Option<Frame> {
     let layer = app.session.active()?.doc.layer(id)?;
     // Only the whole-box pass (⌘/Ctrl held, or a capture begun so - the early return above) asks the pointer
     // frame; the move-reach pass without the modifier keeps a mask session frameless, as before.
-    let mask_frame = mask_session && craft::ui::runtime::pointer::frame(app.ctx()).mods.cmd;
+    let mask_frame = mask_session && craft::ui::runtime::pointer::mods(app.ctx()).cmd;
     if layer.locks.all || layer.locks.position || (!layer.visible && !mask_frame) {
         return None;
     }
@@ -289,8 +289,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
         return;
     }
     let ctx = ui.ctx().clone();
-    let pointer = craft::ui::runtime::pointer::frame(&ctx);
-    if whole_box(app, pointer.mods) != drawn {
+    let mods = craft::ui::runtime::pointer::mods(&ctx);
+    let press = craft::ui::runtime::pointer::press_state(&ctx).press;
+    if whole_box(app, mods) != drawn {
         return;
     }
     let Some(frame) = frame(app) else { return };
@@ -307,21 +308,21 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
     let out = TransformOverlay::new(Label::from(&*tl!("Type transform")), session, &settings)
         .reach(reach)
         .rotate_zone(RotateZone::border(ROTATE_REACH_PT))
-        .mods(Some(pointer.mods))
+        .mods(Some(mods))
         .id_salt("type transform")
         .show_at(ui, canvas);
     // The press that went down on the box in this pass, or the box's first edit, starts the capture.
-    let pressed = out.held.is_some() && pointer.press.is_some();
+    let pressed = out.held.is_some() && press.is_some();
     if app.ui.type_transform.is_none()
         && !drawn
         && pressed
-        && let Some(press) = pointer.press.filter(|press| press.button == craft::behavior::PointerButton::Primary)
+        && let Some(press) = press.filter(|press| press.button == craft::behavior::PointerButton::Primary)
         && let Some(view) = view_of(ui)
     {
         let at = crate::canvas::document_display::painted_doc_point(app, press.origin).unwrap_or_else(|| view.to_doc(press.origin));
         if crate::type_tool::hit_layer(app, at.x, at.y).is_some_and(|id| id != frame.layer) {
             app.canvas_tools.type_tool.ended_edit_on_press();
-            let mods = egui::Modifiers { alt: pointer.mods.alt, ctrl: pointer.mods.ctrl, shift: pointer.mods.shift, mac_cmd: false, command: pointer.mods.cmd };
+            let mods = egui::Modifiers { alt: mods.alt, ctrl: mods.ctrl, shift: mods.shift, mac_cmd: false, command: mods.cmd };
             crate::type_tool::commit_with(app, mods);
             return;
         }

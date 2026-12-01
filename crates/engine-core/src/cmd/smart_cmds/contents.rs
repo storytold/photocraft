@@ -106,7 +106,23 @@ pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_param(s, p)?;
+    fn holds_smart(l: &photocraft_doc::Layer) -> bool {
+        l.children().is_some_and(|c| c.iter().any(|l| matches!(l.content, LayerContent::Smart(_)) || holds_smart(l)))
+    }
+    // Without `layer`, the top-most selected smart object is the one opened, whichever layer is active (#18464). A
+    // selected group that holds a smart object was not measured: the active layer still decides there.
+    let top_selected = s.active().filter(|_| p.get("layer").is_none_or(Value::is_null)).and_then(|st| {
+        let selected = st.selected_layers();
+        let layers = st.doc.walk();
+        if layers.iter().any(|(_, _, l)| selected.contains(&l.id) && holds_smart(l)) {
+            return None;
+        }
+        layers.iter().rev().find(|(_, _, l)| selected.contains(&l.id) && matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id)
+    });
+    let id = match top_selected {
+        Some(id) => id,
+        None => layer_param(s, p)?,
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let parent = st.doc.id;
     let contents_id = smart(&st.doc, id)?.contents_id;
@@ -211,3 +227,7 @@ pub(super) fn update_all(s: &mut Session) -> Result<Value> {
     })?;
     Ok(json!({"updated": updated}))
 }
+
+#[cfg(test)]
+#[path = "edit_contents_topmost_tests.rs"]
+mod edit_contents_topmost_tests;

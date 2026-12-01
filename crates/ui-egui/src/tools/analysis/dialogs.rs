@@ -2,12 +2,12 @@
 //! host, answered through the `ParamFamily` row of `dialogs.rs`.
 
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::dialog::DialogId;
-use craft::ui::display::Text;
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::display::{Divider, Elide, Text};
+use craft::ui::layout_components::Stack;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
-use craft::ui::runtime::env::{Label, UnitKind};
+use craft::ui::runtime::env::{Env, Label, UnitKind};
 use photocraft_doc::Document;
 use photocraft_engine::analysis_cmds;
 use serde_json::{Value, json};
@@ -41,14 +41,9 @@ impl Kind {
     }
 }
 
-/// The data-point sources of the Select Data Points dialog, in column order.
-fn sources() -> [(&'static str, &'static str); 3] {
-    [("selection", tl!("Selections")), ("ruler", tl!("Ruler Tool")), ("count", tl!("Count Tool"))]
-}
-
-/// The field key of the check box of column `column` in `source`.
-fn point_key(source: &str, column: &str) -> String {
-    format!("{source}:{column}")
+/// The four group headings paired with the engine's keys, in display order.
+fn point_groups() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
+    [tl!("Common"), tl!("Selections"), tl!("Ruler Tool"), tl!("Count Tool")].into_iter().zip(analysis_cmds::DATA_POINT_GROUPS)
 }
 
 /// A "nice" bar length near a fifth of the image width (same rule as the engine default).
@@ -67,18 +62,15 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind) -> Result<DialogId, Stri
         Kind::Scale => {
             let doc = app.session.active().ok_or_else(no_document)?.doc.clone();
             let sc = &doc.measurement.scale;
-            fields.set("preset", if sc.is_default() { "default" } else { "custom" });
+            fields.set("preset", "custom");
             fields.set("pixelLength", sc.pixel_length);
             fields.set("logicalLength", sc.logical_length);
             fields.set("units", sc.units.clone());
         }
         Kind::DataPoints => {
-            let points = serde_json::to_value(&app.session.analysis.data_points).unwrap_or_default();
-            for (source, _) in sources() {
-                let chosen: Vec<&str> = points.get(source).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-                for column in analysis_cmds::available(source) {
-                    fields.set(point_key(source, column), chosen.contains(&column));
-                }
+            let points = &app.session.analysis.data_points;
+            for &(key, _) in analysis_cmds::COLUMNS {
+                fields.set(key, points.contains(key));
             }
         }
         Kind::ScaleMarker => {
@@ -103,16 +95,10 @@ pub(crate) fn command(kind: Kind, f: &DialogFields) -> Option<(&'static str, Val
     let id = kind.command();
     Some(match kind {
         Kind::Scale => {
-            if f.text("preset") == Some("default") {
-                (id, json!({"preset": "default"}))
-            } else {
-                (id, json!({"preset": "custom", "pixelLength": f.number("pixelLength"), "logicalLength": f.number("logicalLength"), "units": f.text("units")}))
-            }
+            (id, json!({"preset": "custom", "pixelLength": f.number("pixelLength"), "logicalLength": f.number("logicalLength"), "units": f.text("units")}))
         }
         Kind::DataPoints => {
-            let chosen = |source: &str| -> Vec<&'static str> {
-                analysis_cmds::available(source).into_iter().filter(|c| f.bool(&point_key(source, c)) == Some(true)).collect()
-            };
+            let chosen = |source: &str| -> Vec<&'static str> { analysis_cmds::available(source).into_iter().filter(|c| f.bool(c) == Some(true)).collect() };
             (id, json!({"selection": chosen("selection"), "ruler": chosen("ruler"), "count": chosen("count")}))
         }
         Kind::ScaleMarker => (
@@ -134,6 +120,21 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     }
 }
 
+/// The most characters of the scale readout that set its width: about the width of the dialog's fields.
+const READOUT_CHARS: usize = 46;
+
+/// The Measurement Scale readout: `<px> pixel(s) = <length, 4 decimals> <units>`, with `decimal` as the decimal mark,
+/// as the reference shows it while the values are typed (#17414). The Default preset reads 1 pixel(s) = 1 pixels.
+pub(crate) fn scale_readout(f: &DialogFields, decimal: char) -> String {
+    let (pixels, length, units) = if f.text("preset") == Some("default") {
+        (1.0, 1.0, "pixels")
+    } else {
+        (f.number("pixelLength").unwrap_or(1.0), f.number("logicalLength").unwrap_or(1.0), f.text("units").unwrap_or("pixels"))
+    };
+    let mark = |n: String| if decimal == '.' { n } else { n.replace('.', &decimal.to_string()) };
+    format!("{} pixel(s) = {} {units}", mark(pixels.to_string()), mark(format!("{length:.4}")))
+}
+
 fn options(pairs: &[(&str, &str)]) -> Vec<(String, Label)> {
     pairs.iter().map(|(key, name)| ((*key).to_owned(), Label::from((*name).to_owned()))).collect()
 }
@@ -143,60 +144,54 @@ fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
     let key = kind.command();
     let dialog = match kind {
         Kind::Scale => {
-            let custom = |p: Param| p.not_remembered().enabled_when("preset", "custom");
             let rows = vec![
-                Param::new(
-                    "preset",
-                    tl!("Presets:"),
-                    ParamKind::choice(options(&[("custom", tl!("Custom")), ("default", tl!("Default"))]), Some("custom".into())),
-                )
-                .not_remembered(),
-                custom(Param::new("pixelLength", tl!("Pixel Length:"), ParamKind::number(Some(0.001), Some(1e7), 1.0, 1.0, 4))),
-                custom(Param::new("logicalLength", tl!("Logical Length:"), ParamKind::number(Some(0.0001), Some(1e7), 1.0, 1.0, 4))),
-                custom(Param::new("units", tl!("Logical Units:"), ParamKind::text("pixels"))),
+                Param::new("preset", tl!("Presets:"), ParamKind::choice(options(&[("custom", tl!("Custom"))]), Some("custom".into()))).not_remembered(),
+                // The dialog opens on its first text-entry field and selects its value.
+                Param::new("pixelLength", tl!("Pixel Length:"), ParamKind::number(Some(0.001), Some(1e7), 1.0, 1.0, 4)).not_remembered(),
+                Param::new("logicalLength", tl!("Logical Length:"), ParamKind::number(Some(0.0001), Some(1e7), 1.0, 1.0, 4)).not_remembered(),
+                Param::new("units", tl!("Logical Units:"), ParamKind::text("pixels")).not_remembered(),
             ];
             ParamDialog::command(key, tl!("Measurement Scale"), rows).below(|ui, f| {
-                let text = if f.text("preset") == Some("default") {
-                    "1 pixels = 1.0000 pixels".to_owned()
-                } else {
-                    format!(
-                        "{} pixels = {:.4} {}",
-                        f.number("pixelLength").unwrap_or(1.0),
-                        f.number("logicalLength").unwrap_or(1.0),
-                        f.text("units").unwrap_or("pixels")
-                    )
-                };
-                Text::new(Label::from(text)).show(ui);
+                // One line: units too long for it are cut with "…", so the dialog keeps its width (#17414). The decimal
+                // mark is the one the fields above write: the system's (any mark, not only `.` or `,`) or the host's.
+                let text = scale_readout(f, Env::of(ui).format().separators().0);
+                // The readout asks for the width of its text up to READOUT_CHARS characters, so a short one shows whole
+                // and long units are cut with "…" instead of widening the dialog.
+                let sample: String = text.chars().take(READOUT_CHARS).collect();
+                Text::new(Label::from(text)).elide(Elide::End).sample(Label::from(sample)).show(ui);
             })
         }
         Kind::DataPoints => {
-            // Full width, with the title over the columns: in a labelled row every check box is named by the row and
-            // draws no name of its own.
-            let row = Param::custom("columns", tl!("Data Points"), |ui, fields, _| {
+            let row = Param::custom("points", tl!("Data Points"), |ui, fields, _| {
                 Stack::new()
+                    .fill_width()
                     .show(ui, |ui, _| {
                         Text::new(Label::from(tl!("Data Points:"))).show(ui);
-                        Row::new().show(ui, |ui, _| {
-                            for (source, title) in sources() {
-                                Stack::new().show(ui, |ui, _| {
+                        let height = 13.0 * ui.spacing().interact_size.y;
+                        Stack::new().fill_width().room_height(height).show(ui, |ui, _| {
+                            Stack::new().fill_width().scroll(Scroll::vertical()).label(tl!("Data Points")).show(ui, |ui, _| {
+                                for (index, (title, keys)) in point_groups().enumerate() {
+                                    if index != 0 {
+                                        Divider::horizontal().show(ui);
+                                    }
                                     Text::new(Label::from(title)).show(ui);
-                                    for column in analysis_cmds::available(source) {
-                                        let name = analysis_cmds::COLUMNS.iter().find(|c| c.0 == column).map_or(column, |c| c.1);
-                                        let field = point_key(source, column);
-                                        let mut on = fields.bool(&field).unwrap_or(false);
-                                        Checkbox::new(Bind::bound(&mut on)).label(name.to_owned()).show(ui);
-                                        if fields.bool(&field) != Some(on) {
-                                            fields.set(field, on);
+                                    for &key in keys {
+                                        let name = analysis_cmds::COLUMNS.iter().find(|c| c.0 == key).map_or(key, |c| c.1);
+                                        let mut on = fields.bool(key).unwrap_or(false);
+                                        Checkbox::new(Bind::bound(&mut on)).label(tl!(name).to_owned()).show(ui);
+                                        if fields.bool(key) != Some(on) {
+                                            fields.set(key, on);
                                         }
                                     }
-                                });
-                            }
+                                }
+                            })
                         });
                     })
                     .output
             })
             .full_width();
-            ParamDialog::command(key, tl!("Select Data Points"), vec![row])
+            let has_points = analysis_cmds::COLUMNS.iter().any(|(key, _)| fields.bool(key) == Some(true));
+            ParamDialog::command(key, tl!("Select Data Points"), vec![row]).ok_enabled(has_points)
         }
         Kind::ScaleMarker => {
             let rows = vec![
@@ -221,3 +216,11 @@ fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
 #[cfg(test)]
 #[path = "data_points_labels_tests.rs"]
 mod data_points_labels_tests;
+
+#[cfg(test)]
+#[path = "scale_readout_tests.rs"]
+mod scale_readout_tests;
+
+#[cfg(test)]
+#[path = "scale_dialog_open_tests.rs"]
+mod scale_dialog_open_tests;
