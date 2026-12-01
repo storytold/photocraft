@@ -113,6 +113,28 @@ fn background_delete_confirm_runs_fill_and_menu_clear_uses_background_color() {
 }
 
 #[test]
+fn custom_clear_shortcut_matches_menu_clear_on_a_background_selection() {
+    let mut expected = background();
+    mark_pixel_selection(&mut expected);
+    let ctx = expected.ctx().clone();
+    crate::menus::invoke(&mut expected, &ctx, "edit.clear", json!({})).unwrap();
+    assert_eq!(&pixel(&expected, 193, 143)[..3], &[1.0, 0.0, 0.0]);
+
+    let mut app = background();
+    mark_pixel_selection(&mut app);
+    app.session.edit_prefs(|prefs| {
+        prefs.shortcuts.insert("edit.clear".into(), "Shift+F9".into());
+    });
+    let mut h = with_canvas_hovered(app);
+    assert_eq!(&pixel(h.state(), 193, 143)[..3], &[0.0, 0.0, 0.0]);
+    tap(&mut h, Key::F9, Modifiers::SHIFT);
+
+    assert!(fill_dialog(h.state()).is_none());
+    assert!(pixels(h.state()) == pixels(&expected), "the shortcut clears exactly the same pixels as the menu");
+    assert_eq!(h.state().session.active().unwrap().history.entries(), expected.session.active().unwrap().history.entries());
+}
+
+#[test]
 fn delete_on_an_ordinary_pixel_layer_clears_the_selection_to_transparency() {
     let mut app = background();
     app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
