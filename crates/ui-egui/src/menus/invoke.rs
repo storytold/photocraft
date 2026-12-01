@@ -285,14 +285,6 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             p.insert("mode".into(), json!(mode));
             crate::vector_ui::path_to_selection(app, Value::Object(p))
         }
-        // Layer › Rename Layer from a menu starts in-place renaming in the Layers panel.
-        "layer.renameLayer" if params.get("name").is_none() => {
-            let st = app.session.active().ok_or("no document")?;
-            let id = params.get("layer").and_then(Value::as_u64).or(st.active_layer.map(|l| l.0)).ok_or("no active layer")?;
-            st.doc.layer(photocraft_doc::LayerId(id)).ok_or("no such layer")?;
-            app.layers_rename = Some(photocraft_doc::LayerId(id));
-            Ok(Value::Null)
-        }
         "layer.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) => crate::duplicate_layer_ui::open(app).map(dialog_reply),
         "file.new" if params.as_object().is_none_or(|o| o.is_empty()) => Ok(dialog_reply(crate::new_doc_ui::open(app))),
         "file.open" => {
@@ -412,9 +404,34 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
     invoke_unguarded_typed(app, ctx, id, params).map_err(|error| error.to_string())
 }
 
+fn no_document(message: &str) -> EngineError {
+    EngineError::Automation { code: AutomationErrorCode::NoDocument, message: message.to_owned() }
+}
+
+fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<EngineResult<Value>> {
+    match id {
+        // Layer › Rename Layer from a menu starts in-place renaming in the Layers panel.
+        "layer.renameLayer" if params.get("name").is_none() => Some((|| {
+            let st = app.session.active().ok_or_else(|| no_document("no document"))?;
+            let id = params.get("layer").and_then(Value::as_u64).or(st.active_layer.map(|l| l.0));
+            let id = photocraft_doc::LayerId(id.ok_or_else(|| EngineError::Other("no active layer".into()))?);
+            st.doc.layer(id).ok_or_else(|| EngineError::Other("no such layer".into()))?;
+            app.layers_rename = Some(id);
+            Ok(Value::Null)
+        })()),
+        "window.newWindowForDocument" => Some((|| {
+            let doc = app.session.active_index().ok_or_else(|| no_document("no document"))?;
+            let wid = app.ui.alloc_id();
+            let view = app.ui.views[doc].clone();
+            app.ui.windows.push(crate::state::DocWindow { id: wid, document: doc, view, open: true, floating: false, focused: false, position: None });
+            Ok(json!({"window": wid}))
+        })()),
+        _ => None,
+    }
+}
+
 fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
     let disabled = |message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message };
-    let no_document = |message: &str| EngineError::Automation { code: AutomationErrorCode::NoDocument, message: message.to_owned() };
     // File › Save and the unsaved-changes prompt's Save write from here without `run`: they must
     // not write Apply Data Set's Preview either. The dialog shows it again on the next frame.
     crate::panels::apply_data_set_ui::end_preview(app);
@@ -429,6 +446,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     }
     if let Some(result) = invoke_shell_commands(app, ctx, id, &params) {
         return result.map_err(EngineError::Other);
+    }
+    if let Some(result) = invoke_document_command(app, id, &params) {
+        return result;
     }
     if let Some(result) = invoke_file_commands(app, ctx, id, &params).map_err(EngineError::Other)? {
         return Ok(result);
@@ -860,13 +880,6 @@ fn language_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, St
 
 fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     match id {
-        "window.newWindowForDocument" => Some((|| {
-            let doc = app.session.active_index().ok_or("no document")?;
-            let wid = app.ui.alloc_id();
-            let view = app.ui.views[doc].clone();
-            app.ui.windows.push(crate::state::DocWindow { id: wid, document: doc, view, open: true, floating: false, focused: false, position: None });
-            Ok(json!({"window": wid}))
-        })()),
         "view.darkenInterface" | "view.lightenInterface" => {
             Some(crate::prefs_ui::step_brightness(app, ctx, id == "view.lightenInterface").map(|()| json!({"theme": app.ui.theme.id().as_str()})))
         }
