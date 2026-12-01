@@ -1150,7 +1150,7 @@ fn trim_and_duplicate_merged_on_too_large_document_fail_gracefully_without_panic
 
 #[test]
 fn nearest_resize_keeps_an_opaque_smart_objects_canvas_border() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 2048, "height": 2048, "background": "#8080ff"})).unwrap();
     s.execute("layer.new.layerFromBackground", json!({})).unwrap();
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
