@@ -160,7 +160,7 @@ pub(crate) fn alt_loads_mixer(tool: Tool, mods: craft::keymap::Mods) -> bool {
 }
 
 /// Whether the painting tool shows the not-allowed cursor for its current target. The Color
-/// Replacement tool shows it on a Lock All pixel layer (#17761).
+/// Replacement tool shows it on a Lock All pixel layer (#17761) and on a target it refuses (#17784).
 pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     use photocraft_doc::LayerContent;
 
@@ -171,6 +171,27 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     let Some(state) = app.session.active() else { return false };
     let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id)) else { return false };
     let Some(layer) = state.doc.layer_at(path) else { return false };
+    // The Color Replacement tool's refused targets, measured in RGB documents (#17784): a pixel or
+    // adjustment layer's mask, an alpha channel, the Quick Mask, one colour channel alone and a
+    // smart object. Two colour channels, a group's mask, a disabled mask and a hidden or locked
+    // layer were not measured and keep the tip; a vector-mask-only layer paints its pixels.
+    if tool == Tool::ColorReplacement && state.doc.mode == photocraft_doc::ColorMode::Rgb {
+        let locks = state.doc.locks_at(path);
+        let settled = state.doc.shown_at(path) && !locks.all && !locks.pixels;
+        let target = super::paint_target(app);
+        let refused = match target.as_str() {
+            Some("quickMask") => true,
+            Some("mask") => {
+                settled && layer.mask.as_ref().is_some_and(|m| m.enabled) && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_))
+            }
+            Some(name) => settled && name == "pixels" && matches!(layer.content, LayerContent::Smart(_)),
+            None if target.get("channel").is_some() => true,
+            None => settled && photocraft_engine::color_channels::selected(&app.session).is_some_and(|colors| colors.len() == 1),
+        };
+        if refused {
+            return true;
+        }
+    }
     if tool == Tool::MixerBrush {
         // #11957 checks the active layer's own Lock All for the Mixer Brush.
         return layer.locks.all;
@@ -262,3 +283,7 @@ mod locked_layer_cursor_tests;
 #[cfg(test)]
 #[path = "color_replacement_locked_cursor_tests.rs"]
 mod color_replacement_locked_cursor_tests;
+
+#[cfg(test)]
+#[path = "color_replacement_target_cursor_tests.rs"]
+mod color_replacement_target_cursor_tests;
