@@ -393,8 +393,9 @@ fn color_decontaminate(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn stack_mode(s: &mut Session, p: &Value, mode: Option<StackMode>) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let label = mode.map_or("None", StackMode::label);
-    s.edit(&format!("Stack Mode: {label}"), |doc, _| {
+    // The History state of a mode is named after the rendering, with the entry's label; None keeps its own (#18295).
+    let name = mode.map_or_else(|| "Stack Mode: None".to_string(), |mode| format!("Rendering Image Stack {}", mode.label()));
+    s.edit(&name, |doc, _| {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         let LayerContent::Smart(sm) = &mut l.content else {
             return Err(other("the active layer is not a smart object"));
@@ -716,6 +717,18 @@ fn blend_range(v: &Value) -> Option<BlendRange> {
         _ => return None,
     };
     q.windows(2).all(|w| w[0] <= w[1]).then(|| BlendRange::from_bytes(q))
+}
+
+/// Why Global Light is greyed in a document whose only layer is the Background. Scripts and automation keep this text;
+/// the app shows it in the interface language.
+pub const GLOBAL_LIGHT_BACKGROUND_ONLY: &str = "the document has only the Background layer";
+
+/// Global Light is greyed in a document whose only layer is the Background (#14681): with any other
+/// layer it is available, even with the Background active and no effects.
+fn global_light_enabled(s: &Session) -> Enabled {
+    has_doc(s)?;
+    let background_only = s.active().is_some_and(|d| matches!(d.doc.layers.as_slice(), [only] if d.doc.is_background(only.id)));
+    if background_only { Err(GLOBAL_LIGHT_BACKGROUND_ONLY.into()) } else { Ok(()) }
 }
 
 fn global_light(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1101,7 +1114,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Global Light…",
             ["Layer", "Layer Style"],
             r##"{"angle":-360..360=120,"altitude":0..90=30}"##,
-            has_doc,
+            global_light_enabled,
             global_light
         ),
         spec!("layer.layerStyle.createLayer", "Create Layer", ["Layer", "Layer Style"], r##"{"layer":id?}"##, has_effects, create_layer),
@@ -1143,5 +1156,9 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod global_light_background_only_tests;
+#[cfg(test)]
+mod stack_mode_history_tests;
 #[cfg(test)]
 mod tests;

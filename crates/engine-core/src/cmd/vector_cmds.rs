@@ -173,7 +173,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.transform",
             "Free Transform Path",
             [],
-            r##"{"name":str|"work"|"layer"="work","layer":id? (with layer target),"vectorMask":bool=false (with the layer target: its vector mask's path, not a shape layer's path),"matrix":[a,b,c,d,e,f] | "quad":[[x,y]×4] (Distort/Perspective: where the frame's corners go, clockwise from top-left) | "style"|"mesh"|"warp":… (Warp, as edit.transform.warp) | "translateX":px?,"translateY":px?,"scaleX":factor?,"scaleY":factor?,"angle":degrees?,"rect":[x0,y0,x1,y1]? (the quad's or warp's frame; default = path control bounds)} (numeric transforms pivot on path bounds center)"##,
+            r##"{"name":str|"work"|"layer"="work","layer":id? (with layer target),"vectorMask":bool=false (with the layer target: its vector mask's path, not a shape layer's path),"anchors":[[subpath,knot]×…] (Free Transform Points: only these anchors, each with its own handles, follow the map, and translate/scale/angle and the Distort/Warp frame use their bounds; one "Transform Points" step),"matrix":[a,b,c,d,e,f] | "quad":[[x,y]×4] (Distort/Perspective: where the frame's corners go, clockwise from top-left) | "style"|"mesh"|"warp":… (Warp, as edit.transform.warp) | "translateX":px?,"translateY":px?,"scaleX":factor?,"scaleY":factor?,"angle":degrees?,"rect":[x0,y0,x1,y1]? (the quad's or warp's frame; default = the bounds of what is transformed)} (numeric transforms pivot on those bounds' center)"##,
             has_doc,
             path_transform
         ),
@@ -352,10 +352,10 @@ pub fn specs() -> Vec<CommandSpec> {
             s,
             p,
             "intersect",
-            "Intersect Shape Areas"
+            "Unite Shapes at Overlap"
         )),
         spec!("layer.combineShapes.excludeOverlappingShapes", "Subtract Shapes at Overlap", [], COMBINE_PARAMS, has_layer, |s, p| {
-            combine_shapes(s, p, "exclude", "Exclude Overlapping Shapes")
+            combine_shapes(s, p, "exclude", "Subtract Shapes at Overlap")
         }),
         spec!(
             "layer.combineShapes.mergeShapeComponents",
@@ -396,3 +396,6 @@ mod line_arrowhead_history_names_tests;
 
 #[cfg(test)]
 mod ellipse_tool_history_name_tests;
+
+#[cfg(test)]
+mod combine_shapes_history_names_tests;
