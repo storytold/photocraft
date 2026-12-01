@@ -13,12 +13,10 @@ const UNAVAILABLE_WHILE_EDITING: [&str; 3] = ["type.updateAllTextLayers", "type.
 const AVAILABLE_WHILE_EDITING: [&str; 5] =
     ["type.createWorkPath", "type.convertToShape", "type.rasterizeTypeLayer", "type.pasteLoremIpsum", "type.saveDefaultTypeStyles"];
 
-fn text_document() -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+fn add_text_document(app: &mut PhotocraftApp) {
     app.run("file.new", json!({"width": 320, "height": 240, "background": "white"})).unwrap();
     app.sync_views();
     app.run("type.create", json!({"x": 8, "y": 32, "text": "Sample"})).unwrap();
-    app
 }
 
 fn begin_edit(app: &mut PhotocraftApp) {
@@ -60,7 +58,8 @@ fn assert_type_menu(app: &PhotocraftApp, editing: bool) {
 
 #[test]
 fn type_menu_follows_the_text_edit_session_and_preserves_engine_availability() {
-    let mut app = text_document();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    add_text_document(&mut app);
     assert_type_menu(&app, false);
     for end_edit in [crate::type_tool::commit, crate::type_tool::cancel] {
         begin_edit(&mut app);
@@ -85,13 +84,16 @@ fn click_at(h: &mut Harness<'_, Box<PhotocraftApp>>, at: Pos2) {
 fn the_drawn_type_menu_exposes_and_refuses_disabled_rows_during_editing() {
     use craft::window::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
 
-    let mut app = text_document();
-    let ctx = app.ctx().clone();
+    // Install the drawn frame when the context is first set up. The runtime keeps that frame.
+    let ctx = egui::Context::default();
     let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
     let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
     PhotocraftApp::setup_window(&ctx, Default::default(), Decision { frame, overridden: None, desktop }, None);
-    begin_edit(&mut app);
+    let mut app = PhotocraftApp::with_context(ctx, photocraft_engine::Session::new(), Default::default());
+    add_text_document(&mut app);
     let mut h = app_harness(app);
+    begin_edit(h.state_mut());
+    h.run_steps(4);
     let title = h.get_by_label("Type").rect().center();
     click_at(&mut h, title);
     for label in ["Update All Text Layers", "Replace All Missing Fonts", "Resolve Missing Fonts…", "Font Preview Size"] {
