@@ -2139,3 +2139,48 @@ fn mcp_without_consent_works_headless() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&empty);
 }
+
+#[test]
+fn run_photomerge_warns_which_input_could_not_be_aligned() {
+    use photocraft_codecs::{ChannelLayout, Format, Image, encode};
+
+    let dir = tmp("photomerge-unmatched");
+    let left = dir.join("left.png");
+    let right = dir.join("right.png");
+    let blank = dir.join("blank.png");
+    let output = dir.join("panorama.png");
+    let (width, tile) = (500usize, 300usize);
+    // Two overlapping crops of a generated textured scene and one tile with no features.
+    let mut scene = vec![89u8; width * tile];
+    let mut seed = 7u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 32) as usize
+    };
+    for _ in 0..300 {
+        let (x, y) = (next() % (width - 16), next() % (tile - 16));
+        let (side, value) = (3 + next() % 13, next() as u8);
+        for row in y..y + side {
+            scene[row * width + x..row * width + x + side].fill(value);
+        }
+    }
+    let write = |path: &Path, gray: Vec<u8>| {
+        let rgb = gray.into_iter().flat_map(|v| [v; 3]).collect();
+        let image = Image::from_u8(tile as u32, tile as u32, ChannelLayout::Rgb, rgb).unwrap();
+        std::fs::write(path, encode(&image, Format::Png, &Default::default()).unwrap()).unwrap();
+    };
+    for (path, start) in [(&left, 0), (&right, width - tile)] {
+        write(path, scene.chunks_exact(width).flat_map(|row| row[start..start + tile].iter().copied()).collect());
+    }
+    write(&blank, vec![89; tile * tile]);
+
+    let params = json!({"paths": [left, right, blank], "layout": "reposition", "blend": false}).to_string();
+    let Printed { stdout, stderr } = ok(bin().args(["run", "--new", "{}", "--cmd", "file.automate.photomerge", "--params", &params, "--out"]).arg(&output));
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(result["result"]["failed"], json!(["blank.png"]), "{stdout}");
+    assert_eq!(result["result"]["placed"], json!(["left.png", "right.png"]), "{stdout}");
+    assert!(stderr.lines().any(|line| line == "warning: Photomerge could not align \"blank.png\""), "{stderr}");
+    assert_eq!(stderr.matches("Photomerge could not align").count(), 1, "{stderr}");
+    assert!(output.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
