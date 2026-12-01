@@ -267,6 +267,10 @@ pub(crate) fn blur_row(kind: BlurKind, bounds: [f64; 4], canvas: [f64; 4], on_ob
 /// with the canvas's rect. Each pass reads the pins from the dialog's fields and writes back only its own edit, so a
 /// second pass in one frame applies only the input it has.
 pub(crate) fn overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
+    // View › Show › Edit Pins hides Blur Gallery pins only; pin-warp pins stay (#18535).
+    if !app.ui.view.shows(app.ui.view.show.edit_pins) {
+        return;
+    }
     let top = app.framework.dialogs.stack().top();
     let kind = app.framework.dialogs.get::<HostedParamDialog>().filter(|d| Some(d.id()) == top).and_then(|d| d.key()).and_then(kind_of);
     let Some(kind) = kind else { return };
