@@ -226,7 +226,7 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
                 && probe.as_ref().ok().and_then(|v| v["layer"].as_u64()).is_some_and(|id| {
                     app.session.active().is_some_and(|st| {
                         let id = photocraft_doc::LayerId(id);
-                        let locks = st.doc.effective_locks(id);
+                        let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, id);
                         locks.position || locks.all || st.doc.is_background(id)
                     })
                 });

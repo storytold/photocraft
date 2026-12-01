@@ -98,13 +98,14 @@ pub fn move_auto_select_target(doc: &Document, x: i32, y: i32, group: bool) -> O
 }
 
 /// Choose the topmost hit eligible for selection before resolving its group. An effective Lock
-/// All excludes a layer from selection here. Move Auto-Select also skips effective Position locks.
+/// All excludes a layer from selection here. Move Auto-Select also skips effective Position locks,
+/// a board's own Lock position aside: it pins only the board, not the layers on it (#18157).
 /// A board is never picked: a press on a spot of a board where no selectable layer has pixels
 /// picks nothing, so the Move tool deselects every layer and moves nothing (#18150).
 fn pick_target(doc: &Document, x: i32, y: i32, group: bool, move_auto_select: bool) -> Option<LayerId> {
     let is_board = |id: LayerId| doc.layer(id).is_some_and(|l| l.artboard().is_some());
     let hit = layers_hit(doc, x, y, true).into_iter().find(|id| {
-        let locks = doc.effective_locks(*id);
+        let locks = crate::layer_multi_cmds::move_locks(doc, *id);
         is_board(*id) || (!locks.all && (!move_auto_select || !locks.position))
     })?;
     if is_board(hit) {
@@ -159,7 +160,7 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
         if matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_))
             || doc.is_background(l.id)
             || {
-                let locks = doc.effective_locks(l.id);
+                let locks = crate::layer_multi_cmds::move_locks(doc, l.id);
                 locks.all || (skip_position_locked && locks.position)
             }
             || !(1..=path.len()).all(|n| doc.layer_at(&path[..n]).is_some_and(|a| a.visible))
@@ -239,6 +240,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "pick_artboard_empty_spot_tests.rs"]
 mod pick_artboard_empty_spot_tests;
+
+#[cfg(test)]
+#[path = "pick_board_position_lock_tests.rs"]
+mod pick_board_position_lock_tests;
 
 #[cfg(test)]
 mod tests {

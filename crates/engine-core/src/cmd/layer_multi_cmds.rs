@@ -6,7 +6,7 @@
 //! changing it never adds a history step. Every structural change below is one history step.
 
 use photocraft_color::PixelFormat;
-use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -24,7 +24,7 @@ use moves::link_groups;
 pub use moves::shift_surface;
 #[cfg(test)]
 pub(crate) use moves::with_links;
-pub use moves::{move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, translate, wrapped_delta};
+pub use moves::{move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, translate, wrapped_delta};
 pub(crate) use moves::{wrap_path, wrap_surface, wraps_linked_masks};
 pub use selection::targets;
 pub use selection::top_level;
@@ -208,6 +208,9 @@ mod move_leave_board_top_tests;
 
 #[cfg(test)]
 mod move_nest_locked_target_tests;
+
+#[cfg(test)]
+mod move_board_position_lock_tests;
 
 #[cfg(test)]
 mod move_board_takes_layers_tests;

@@ -43,7 +43,7 @@ fn layers_locked(app: &PhotocraftApp) -> bool {
 fn targets_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()).iter().any(|id| {
-        let locks = st.doc.effective_locks(*id);
+        let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
         locks.position || locks.all
     })
 }
@@ -63,7 +63,7 @@ fn group_child_locked(app: &PhotocraftApp) -> bool {
 pub fn refused_for_group_child(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let own_locked = st.selected_layers().iter().any(|id| {
-        let locks = st.doc.effective_locks(*id);
+        let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
         locks.position || locks.all
     });
     !own_locked && !targets_locked(app) && group_child_locked(app)
@@ -75,7 +75,7 @@ pub fn refused_for_group_child(app: &PhotocraftApp) -> bool {
 pub fn nudge_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let [id] = st.selected_layers() else { return false };
-    let locks = st.doc.effective_locks(*id);
+    let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
     st.doc.selection.is_none() && (locks.position || locks.all)
 }
 
@@ -108,7 +108,7 @@ fn linked_layers_locked(app: &PhotocraftApp) -> bool {
     let selected = st.selected_layers();
     // Every selected layer counts, also one the move leaves to its selected group.
     let own_locked = selected.iter().any(|id| {
-        let locks = st.doc.effective_locks(*id);
+        let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
         locks.position || locks.all
     });
     let pixels_refused = (st.doc.selection.is_some() && pixels_locked(app)) || pixel_drag_locked(app);
