@@ -668,8 +668,17 @@ fn recorded_step_error(step: usize, id: &str, error: &EngineError) -> Value {
     failure
 }
 
+/// The child's specific failure code, or the cancellation recorded by a Batch result.
+pub fn nested_failure_code(result: &Value) -> Option<Value> {
+    result
+        .pointer("/failed/errorCode")
+        .filter(|code| code.is_string())
+        .cloned()
+        .or_else(|| (result.get("cancelled") == Some(&Value::Bool(true))).then(|| json!(AutomationErrorCode::Cancelled)))
+}
+
 fn nested_step_failure(step: usize, id: &str, error: String, result: Value) -> Value {
-    let code = result.pointer("/failed/errorCode").filter(|code| code.is_string()).cloned().unwrap_or_else(|| json!(AutomationErrorCode::InternalError));
+    let code = nested_failure_code(&result).unwrap_or_else(|| json!(AutomationErrorCode::InternalError));
     json!({"step": step, "id": id, "error": error, "errorCode": code, "result": result})
 }
 

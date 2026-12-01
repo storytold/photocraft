@@ -319,8 +319,10 @@ fn called(app: &mut PhotocraftApp, caller: &str, i: usize, id: &str, value: &Val
 /// the nested command's own result when it carries detail (a Batch's file outcomes).
 fn failure(step: usize, id: &str, error: &str, result: Option<Value>, path_refused: bool) -> Value {
     let mut failed = json!({"step": step, "id": id, "error": error});
-    if path_refused || result.as_ref().is_some_and(actions_cmds::action_path_refused) {
+    if path_refused {
         failed["errorCode"] = json!(AutomationErrorCode::PathNotAuthorized);
+    } else if let Some(code) = result.as_ref().and_then(actions_cmds::nested_failure_code) {
+        failed["errorCode"] = code;
     }
     if let Some(result) = result {
         failed["result"] = result;
