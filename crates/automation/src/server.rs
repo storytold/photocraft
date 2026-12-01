@@ -604,14 +604,6 @@ fn place_options(p: &PlaceParams) -> Value {
     Value::Object(opts)
 }
 
-fn bridge_only(name: &str) -> Result<CallToolResult, McpError> {
-    Ok(fail(format!(
-        "`{name}` drives the live GUI and needs bridge mode: start the app with \
-         `photocraft --control <port> --control-token-file <path>`, then run \
-         `photocraft-cli mcp --bridge 127.0.0.1:<port> --control-token-file <path>`"
-    )))
-}
-
 impl PhotocraftMcp {
     pub fn headless() -> Self {
         Self::with_backend(Backend::Headless(Arc::new(Mutex::new(Headless::new()))))
@@ -694,6 +686,22 @@ impl PhotocraftMcp {
             },
             Backend::Headless(_) => None,
         }
+    }
+
+    fn gui_unavailable(&self, name: &str) -> Result<CallToolResult, McpError> {
+        let message = if matches!(&*self.backend, Backend::Live(_)) {
+            format!(
+                "`{name}` needs the PhotoCraft desktop app, and this MCP session is running headless. \
+                 Open PhotoCraft with agent connections allowed, then restart this MCP session."
+            )
+        } else {
+            format!(
+                "`{name}` drives the live GUI and needs bridge mode: start the app with \
+                 `photocraft --control <port> --control-token-file <path>`, then run \
+                 `photocraft-cli mcp --bridge 127.0.0.1:<port> --control-token-file <path>`"
+            )
+        };
+        Ok(fail(message))
     }
 
     /// Where calls go now: the backend's session or app, or the live mode's last resolve.
@@ -1130,7 +1138,7 @@ impl PhotocraftMcp {
     async fn ui_inspect(&self) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call_read("ui.inspect", json!({})).await),
-            None => bridge_only("ui_inspect"),
+            None => self.gui_unavailable("ui_inspect"),
         }
     }
 
@@ -1138,7 +1146,7 @@ impl PhotocraftMcp {
     async fn ui_screenshot(&self, Parameters(p): Parameters<ScreenshotParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => self.screenshot(&b, p.max_side).await,
-            None => bridge_only("ui_screenshot"),
+            None => self.gui_unavailable("ui_screenshot"),
         }
     }
 
@@ -1157,7 +1165,7 @@ impl PhotocraftMcp {
                 }
                 to_result(b.call("ui.pointer", params).await)
             }
-            None => bridge_only("ui_pointer"),
+            None => self.gui_unavailable("ui_pointer"),
         }
     }
 
@@ -1165,7 +1173,7 @@ impl PhotocraftMcp {
     async fn ui_menu_invoke(&self, Parameters(p): Parameters<MenuParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call("ui.menu.invoke", json!({"id": p.id})).await),
-            None => bridge_only("ui_menu_invoke"),
+            None => self.gui_unavailable("ui_menu_invoke"),
         }
     }
 
@@ -1175,7 +1183,7 @@ impl PhotocraftMcp {
     async fn ui_set(&self, Parameters(p): Parameters<UiSetParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call("ui.set", p.fields).await),
-            None => bridge_only("ui_set"),
+            None => self.gui_unavailable("ui_set"),
         }
     }
 
@@ -1183,7 +1191,7 @@ impl PhotocraftMcp {
     async fn control_call(&self, Parameters(p): Parameters<ControlParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call(&p.method, p.params.unwrap_or_else(|| json!({}))).await),
-            None => bridge_only("control_call"),
+            None => self.gui_unavailable("control_call"),
         }
     }
 }
