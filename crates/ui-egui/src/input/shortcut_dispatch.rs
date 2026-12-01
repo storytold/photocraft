@@ -492,6 +492,15 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
         let cmd = if st.doc.selection.is_some() { "edit.fillBackground" } else { "layer.layerMask.delete" };
         return cmd.into();
     }
+    if composite
+        && st.doc.selection.is_some()
+        && st.active_layer.is_some_and(|layer| st.doc.is_background(layer))
+        && !app.vector_mask_targeted()
+        && crate::canvas::paint_target(app).as_str() == Some("pixels")
+        && !photocraft_engine::fill_cmds::greyed_contents(st.doc.mode).contains(&"contentAware")
+    {
+        return crate::fill_ui::COMMAND.into();
+    }
     if st.doc.selection.is_some() || !composite {
         return id;
     }
@@ -731,22 +740,23 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         record(ctx, id, Outcome::Ran);
         return;
     }
-    // The Delete key is Edit › Clear, or deletes the layers when nothing is selected (`delete_key_command`).
+    // Delete usually runs Edit › Clear. Its pixel-selection Background case opens Fill instead.
     let id = if id == EditCommands::Delete.id() { "edit.clear" } else { id };
-    let id = clip_key_command(app, delete_key_command(app, id.to_string()));
+    let redirected = clip_key_command(app, delete_key_command(app, id.to_string()));
+    let background_delete = id == "edit.clear" && redirected == crate::fill_ui::COMMAND;
     // A key that runs another command (Delete, the clip keys) runs it without the fired command's parameters.
-    let command = if id == f.command.id { f.command.clone() } else { CommandRef::new(id) };
-    dispatch_as(app, ctx, &command, f.alt_variant);
+    let command = if redirected == f.command.id { f.command.clone() } else { CommandRef::new(redirected) };
+    dispatch_as(app, ctx, &command, f.alt_variant, background_delete);
 }
 
 /// Run a shortcut's command like its menu item (dialogs included), or say why it can't run.
 pub fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
-    dispatch_as(app, ctx, &CommandRef::new(id), false);
+    dispatch_as(app, ctx, &CommandRef::new(id), false, false);
 }
 
 /// [`dispatch`] of a fired command, its parameters included (an Appearance or Language row's choice); with `last`, an
 /// adjustment dialog opens at its last confirmed settings and New Layer makes the layer without its dialog.
-fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool) {
+fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool, background_delete: bool) {
     let id = command.id.as_str();
     let action = id.strip_prefix(crate::actions::SHORTCUT_PREFIX);
     let command_id = if action.is_some() { "actions.play" } else { id };
@@ -780,6 +790,8 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
                     Ok(v)
                 }
             })
+        } else if background_delete {
+            crate::fill_ui::invoke_background_delete(app, ctx)
         } else if last && id == crate::new_layer_ui::COMMAND {
             // The plain shortcut asks with the New Layer dialog first, like the menu item; ⌥ makes the layer at once
             // (#4794).
@@ -819,3 +831,7 @@ fn record(ctx: &egui::Context, id: &str, outcome: Outcome) {
 /// The whole-app key harness the key tests of this module share (`app_harness`, `tap`).
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "delete_key_background_fill_tests.rs"]
+mod delete_key_background_fill_tests;
