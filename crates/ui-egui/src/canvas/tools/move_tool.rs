@@ -11,9 +11,9 @@ use super::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::state::Tool;
-use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture};
+use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture, SnapKinds};
 use craft::behavior::kurbo::{self, Point};
-use craft::behavior::{CancelReason, Cursor, CursorIcon};
+use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
@@ -135,6 +135,12 @@ fn covers(sel: &photocraft_raster::Surface, p: [f64; 2]) -> bool {
 
 fn inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
     app.session.active().and_then(|st| st.doc.selection.as_ref()).is_some_and(|sel| covers(sel, p))
+}
+
+/// Whether document point `p` lies inside the Move tool's transform box with Auto-Select on (the box shows only with
+/// Show Transform Controls on, [`frame`](crate::canvas::transform_controls::frame)).
+fn inside_transform_box(app: &PhotocraftApp, p: Point) -> bool {
+    app.ui.tool_options.move_auto_select && crate::canvas::transform_controls::frame(app).is_some_and(|b| b.contains(p))
 }
 
 fn rect4(r: photocraft_geom::Rect) -> [f64; 4] {
@@ -261,6 +267,24 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     (ToolAction::Claimed, Some(run))
 }
 
+/// How far apart two coordinates may be and still line up exactly: the moved box sits on whole pixels.
+const EXACT: f64 = 1e-6;
+
+/// With View › Snap off and Smart Guides on, the smart guides of the edges and centres of `moved` (the box at the
+/// offset the drag commits) that line up exactly with another layer's, as in the reference application: nothing
+/// pulls, the line only marks the coincidence (#16857). Snap on draws its lines through `snap_rect`; Smart Guides off
+/// or the suspend key held draws none.
+fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect, mods: Mods) {
+    let Some(idx) = app.session.active_index() else { return };
+    let options = crate::canvas::snap_ui::snap(app, idx).options();
+    if options.on || !options.smart_guides || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
+        return;
+    }
+    let targets = crate::canvas::snap_ui::targets(app, idx, &crate::canvas::snap_ui::moving_set(app));
+    let (_, lines) = targets.snap_rect_of(moved, EXACT, SnapKinds::ALL);
+    cx.add_snapped(lines);
+}
+
 /// The drag to `pointer`: the ⇧ lock, the snap of the moving box, the ⌥ duplicate and, while the button is down
 /// (`readout`), the readout; the release applies its last sample without one.
 /// A pass applies only its own pointer sample, so a second pass of a frame moves the offset to
@@ -287,8 +311,14 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     run.offset = (dx, dy);
     run.delta = [f64::from(dx), f64::from(dy)];
     run.moved = true;
+    if let Some(b) = run.box_rect {
+        let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
+        exact_lines(app, cx, moved, pointer.mods);
+    }
     if readout {
-        cx.readout(vec![(Label::from("ΔX"), format!("{dx} px")), (Label::from("ΔY"), format!("{dy} px"))]);
+        let x_arrow = if dx < 0 { "←" } else { "→" };
+        let y_arrow = if dy < 0 { "↑" } else { "↓" };
+        cx.readout(vec![(Label::from(x_arrow), format!("{} px", dx.unsigned_abs())), (Label::from(y_arrow), format!("{} px", dy.unsigned_abs()))]);
     }
 }
 
@@ -323,7 +353,10 @@ impl CanvasTool for MoveRun<'_> {
         let at = space.view.to_doc(pointer.pos);
         match run.kind {
             Kind::Marquee => {
-                self.scope.with_app(|app| crate::move_box::drag_to(app, [at.x, at.y]));
+                self.scope.with_app(|app| {
+                    crate::move_box::drag_to(app, [at.x, at.y]);
+                    crate::move_box::readout(app, cx);
+                });
             }
             Kind::Refused => {
                 if !std::mem::replace(&mut run.prompted, true) {
@@ -426,9 +459,22 @@ impl CanvasTool for MoveRun<'_> {
         draw.stroke(&PaintShape::Path(vec![to - dir * 10.0 + side * 5.0, to, to - dir * 10.0 - side * 5.0]), StrokeWidth::Medium, accent);
     }
 
+    /// The arrow with the four-way cross below right of it, the hotspot on the arrow's tip (#16819); the plain arrow
+    /// inside a selection, and inside the transform box while Auto-Select and Show Transform Controls are both on. A
+    /// drag keeps the plain arrow, and ⌥'s duplicate the copy arrow.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let alt = cx.mods.alt;
-        if self.scope.with_app(|app| crate::move_mods::copying(app, alt)) { Cursor::System(CursorIcon::Copy) } else { Cursor::System(CursorIcon::Default) }
+        let at = cx.pointer.as_ref().zip(cx.space()).map(|(pointer, space)| space.view.to_doc(pointer.pos));
+        let dragging = self.state.run.is_some();
+        self.scope.with_app(|app| {
+            if crate::move_mods::copying(app, alt) {
+                return Cursor::System(CursorIcon::Copy);
+            }
+            if dragging || at.is_some_and(|at| inside_selection(app, [at.x, at.y]) || inside_transform_box(app, at)) {
+                return Cursor::System(CursorIcon::Default);
+            }
+            Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move)))
+        })
     }
 
     /// A layer or pixel move takes every move from the press, so a move of a few pixels moves; its click is decided by
@@ -441,3 +487,10 @@ impl CanvasTool for MoveRun<'_> {
         ToolPath::Command("the Move Layer command")
     }
 }
+
+#[cfg(test)]
+#[path = "move_cursor_cross_tests.rs"]
+mod move_cursor_cross_tests;
+#[cfg(test)]
+#[path = "../snap_off_lines_tests.rs"]
+mod snap_off_lines_tests;
