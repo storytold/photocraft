@@ -121,7 +121,7 @@ pub fn boundary_candidates(doc: &Document, x: i32, y: i32) -> Vec<LayerId> {
     layers_hit(doc, x, y, true)
         .into_iter()
         .filter(|id| {
-            let locks = doc.effective_locks(*id);
+            let locks = crate::layer_multi_cmds::move_locks(doc, *id);
             !locks.all && !locks.position && !doc.is_background(*id) && doc.layer(*id).is_some_and(|l| l.artboard().is_none())
         })
         .collect()
