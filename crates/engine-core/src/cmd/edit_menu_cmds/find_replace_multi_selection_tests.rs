@@ -112,3 +112,17 @@ fn a_saved_selection_does_not_widen_a_search_in_another_document() {
     assert_eq!(r["count"].as_u64(), Some(1), "only the selected layer of this document: {r}");
     assert!(text(&s, l2).ends_with('X') && text(&s, l4).ends_with("cat"));
 }
+
+#[test]
+fn selecting_again_after_a_match_replaces_the_saved_selection() {
+    let (mut s, [_, l2, _, l4, _, l6]) = doc();
+    select(&mut s, &[l2, l4]);
+    let p = |action: &str| json!({"find": "cat", "replace": "X", "action": action, "allLayers": false});
+    assert_eq!(found(&s.execute(COMMAND, p("find")).unwrap()), Some(l2));
+    // The user selects another layer, then only the match's layer again.
+    select(&mut s, &[l6]);
+    select(&mut s, &[l2]);
+    let r = s.execute(COMMAND, p("changeAll")).unwrap();
+    assert_eq!(r["count"].as_u64(), Some(1), "only the layer the user selected: {r}");
+    assert!(text(&s, l2).ends_with('X') && text(&s, l4).ends_with("cat") && text(&s, l6).ends_with("cat"));
+}

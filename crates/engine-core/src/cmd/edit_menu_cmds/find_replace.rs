@@ -65,6 +65,14 @@ fn end_search(s: &mut Session) {
     }
 }
 
+/// Takes the document's current revision as Find's own change, which keeps the saved multi-selection.
+fn own_revision(s: &mut Session) {
+    let revision = s.active().map(|st| st.revision);
+    if let (Some(saved), Some(revision)) = (s.edit_state.find_selection.as_mut(), revision) {
+        saved.revision = revision;
+    }
+}
+
 pub(super) fn can_find_replace(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     // A document without type keeps the menu available. Documents with only locked type
@@ -84,10 +92,10 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
         (bool_or(p, "caseSensitive", false), bool_or(p, "wholeWord", false), bool_or(p, "forward", true), bool_or(p, "allLayers", true));
     let action = str_or(p, "action", "changeAll").to_string();
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    // A multi-selection that a Find Next narrowed counts only in its own document, while its match
-    // is still the selection.
-    let shown = s.edit_state.find_cursor.as_ref().is_some_and(|c| st.active_layer == Some(c.layer) && st.selected_layers() == [c.layer]);
-    if !shown || s.edit_state.find_selection.as_ref().is_some_and(|saved| saved.doc != st.doc.id) {
+    // A multi-selection that a Find Next narrowed counts only in its own document, until anything
+    // but Find changes it (another selection, even of the match layer again, or an edit).
+    let kept = s.edit_state.find_selection.as_ref().is_some_and(|saved| saved.doc == st.doc.id && saved.revision == st.revision);
+    if !kept {
         s.edit_state.find_selection = None;
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -163,6 +171,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     Ok(())
                 })?;
+                own_revision(s);
                 let end = a + replace.len();
                 // Collapse the cursor on the side the search moves away from, so the next search
                 // skips the replaced text even when the replacement still matches.
@@ -221,9 +230,11 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                                 active: st.active_layer,
                                 selected: st.selection().to_vec(),
                                 anchor: st.layer_anchor,
+                                revision: st.revision,
                             });
                         }
                         let _ = s.select_layer(id);
+                        own_revision(s);
                         return Ok(
                             json!({"found": {"layer": id.0, "start": a, "end": b, "text": &text[a..b]}, "changed": changed.map(|(l, a, b)| json!({"layer": l.0, "start": a, "end": b}))}),
                         );

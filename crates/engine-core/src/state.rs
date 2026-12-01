@@ -137,14 +137,15 @@ pub struct FindCursor {
     pub all_layers: bool,
 }
 
-/// Layer selection that a Find Next over several selected layers narrowed to its match layer, and
-/// the document it was taken in.
+/// Layer selection that a Find Next over several selected layers narrowed to its match layer, the
+/// document it was taken in, and that document's revision after Find's own last change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FindSelection {
     pub doc: DocId,
     pub active: Option<LayerId>,
     pub selected: Vec<LayerId>,
     pub anchor: Option<LayerId>,
+    pub revision: u64,
 }
 
 /// Edit-menu state kept by the session.
