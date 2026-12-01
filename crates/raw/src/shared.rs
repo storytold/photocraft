@@ -2,7 +2,7 @@
 
 use crate::RawFormat;
 use crate::color::{Calibration, IDENTITY, illuminant_temperature};
-use crate::opcodes::{GainMap, MapPolynomial};
+use crate::opcodes::{GainMap, MAX_WARPS, MapPolynomial, WarpRectilinear};
 use crate::sensor::{BlackLevels, Cfa, Rect, Sensor};
 
 pub(crate) fn format(f: craft_raw::RawFormat) -> RawFormat {
@@ -81,6 +81,22 @@ fn polynomials(image: &craft_raw::RawImage) -> Vec<MapPolynomial> {
         .collect()
 }
 
+/// The `WarpRectilinear` opcodes of `OpcodeList3` the develop applies: those with coefficients, at
+/// most [`MAX_WARPS`]. One that follows an optional `WarpRectilinear2` is its fallback for readers
+/// that don't apply opcode 14, as PhotoCraft doesn't, so it is applied too.
+fn warps(image: &craft_raw::RawImage) -> Vec<WarpRectilinear> {
+    image
+        .opcodes
+        .list3
+        .iter()
+        .filter_map(|op| {
+            let craft_raw::Opcode::WarpRectilinear { planes, center } = op else { return None };
+            (!planes.is_empty()).then(|| WarpRectilinear { planes: planes.clone(), center: *center })
+        })
+        .take(MAX_WARPS)
+        .collect()
+}
+
 fn warnings(image: &craft_raw::RawImage) -> Vec<String> {
     let mut out = Vec::new();
     if image.notices.default_crop_adjusted {
@@ -102,11 +118,16 @@ fn warnings(image: &craft_raw::RawImage) -> Vec<String> {
     if image.notices.gain_table_omitted {
         out.push("the raw camera profile's invalid gain table map was omitted".to_string());
     }
-    for op in image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3) {
-        if !matches!(op, craft_raw::Opcode::GainMap { .. } | craft_raw::Opcode::MapPolynomial { .. }) {
-            out.push("some raw correction opcodes are not applied by PhotoCraft".to_string());
-            break;
-        }
+    // GainMap and MapPolynomial are applied from every list; WarpRectilinear from OpcodeList3, up
+    // to the cap.
+    let is_warp = |op: &craft_raw::Opcode| matches!(op, craft_raw::Opcode::WarpRectilinear { .. });
+    let is_applied = |op: &craft_raw::Opcode| matches!(op, craft_raw::Opcode::GainMap { .. } | craft_raw::Opcode::MapPolynomial { .. });
+    let list3_warps = image.opcodes.list3.iter().filter(|op| is_warp(op)).count();
+    let unapplied = list3_warps > warps(image).len()
+        || image.opcodes.list1.iter().chain(&image.opcodes.list2).any(|op| !is_applied(op))
+        || image.opcodes.list3.iter().any(|op| !is_applied(op) && !is_warp(op));
+    if unapplied {
+        out.push("some raw correction opcodes are not applied by PhotoCraft".to_string());
     }
     if image.notices.gain_table_omitted || image.color.profile.gain_table_map.is_some() {
         out.push("the raw camera profile's ProfileGainTableMap is not applied by PhotoCraft".to_string());
@@ -118,6 +139,7 @@ fn warnings(image: &craft_raw::RawImage) -> Vec<String> {
 pub(crate) fn adapt(image: craft_raw::RawImage) -> Sensor {
     let gain_maps = gain_maps(&image);
     let polynomials = polynomials(&image);
+    let warps = warps(&image);
     let warnings = warnings(&image);
     let white = [0, 1, 2].map(|i| image.white.get(i).or_else(|| image.white.first()).copied().unwrap_or(65535.0));
     let black = BlackLevels {
@@ -183,6 +205,7 @@ pub(crate) fn adapt(image: craft_raw::RawImage) -> Sensor {
         baseline_exposure: image.color.baseline_exposure,
         gain_maps,
         polynomials,
+        warps,
         tone_curve,
         black_point: 0.0,
         warnings,

@@ -321,7 +321,7 @@ fn develop(s: &Sensor, opts: &DevelopOptions, allow_fused: bool) -> Result<Devel
     let shared = matches!(opts.demosaic, Demosaic::Bilinear | Demosaic::Ahd);
     let fused = allow_fused && opts.tone.is_neutral() && s.black_point <= 0.0 && (bayer || !shared);
     let orient_copy = opts.orient && (2..=8).contains(&s.orientation);
-    let jobs = working_memory(c.width, c.height, s.cfa.is_some(), bayer, Shape { fused, orient_copy }, opts, par::workers())?;
+    let jobs = working_memory(c.width, c.height, s.cfa.is_some(), bayer, Shape { fused, orient_copy, warp: !s.warps.is_empty() }, opts, par::workers())?;
     let mut warnings = s.warnings.clone();
     let sc = Scale::new(s);
 
@@ -674,6 +674,8 @@ fn develop(s: &Sensor, opts: &DevelopOptions, allow_fused: bool) -> Result<Devel
         }
     };
 
+    // DNG OpcodeList3 WarpRectilinear (lens distortion), on the crop of the active area.
+    let out = warp_frame(s, out, w, h);
     let (out, ow, oh) = if opts.orient { orient(out, w, h, s.orientation) } else { (out, w, h) };
     let nmax = mult.iter().cloned().fold(f32::MAX, f32::min).max(1e-6);
     Ok(Developed {
@@ -697,6 +699,26 @@ fn develop(s: &Sensor, opts: &DevelopOptions, allow_fused: bool) -> Result<Devel
 
 /// The normalized sensor level from which a sample counts as clipped (as LightCraft's develop).
 const SENSOR_CLIP: f32 = 0.99;
+
+/// Applies the sensor's `WarpRectilinear` opcodes, in order, to the encoded `w × h` crop. The
+/// opcodes run on the stage-3 image, the active area, so the crop's offset into it places the
+/// centre and the radius. The resample runs on the encoded values: interpolating gamma-encoded
+/// rather than linear values differs only within a pixel of an edge.
+fn warp_frame(s: &Sensor, mut out: Vec<u16>, w: usize, h: usize) -> Vec<u16> {
+    let (a, c) = (s.active, s.crop);
+    let inside = !a.is_empty()
+        && c.x >= a.x
+        && c.y >= a.y
+        && c.x.saturating_add(w) <= a.x.saturating_add(a.width)
+        && c.y.saturating_add(h) <= a.y.saturating_add(a.height);
+    let (offset, image) = if inside { ((c.x - a.x, c.y - a.y), (a.width, a.height)) } else { ((0, 0), (w, h)) };
+    for warp in s.warps.iter().take(crate::opcodes::MAX_WARPS) {
+        if let Some(warped) = warp.apply(&out, w, h, offset, image) {
+            out = warped;
+        }
+    }
+    out
+}
 
 /// Whether any sample of the crop reaches [`SENSOR_CLIP`]; `sensor_row` fills one row of
 /// normalized sensor values (before white balance, not clipped).
@@ -803,6 +825,8 @@ struct Shape {
     fused: bool,
     /// The orientation copies the encoded frame.
     orient_copy: bool,
+    /// A lens-distortion warp resamples the encoded frame into a copy.
+    warp: bool,
 }
 
 /// Bytes one worker of the fused path holds for a band of `band_rows` rows: the f32 RGB band
@@ -847,12 +871,13 @@ fn shared_bayer_peak(w: usize, h: usize, rows: usize, ahd: bool, jobs: usize, wo
 /// to the caller and is checked separately by the decoder.
 fn working_memory(w: usize, h: usize, cfa: bool, bayer: bool, shape: Shape, opts: &DevelopOptions, workers: usize) -> Result<usize> {
     let limits = &opts.limits;
-    let Shape { fused, orient_copy } = shape;
-    limits.check(w as u64, h as u64, if fused { 6 } else { 18 })?;
+    let Shape { fused, orient_copy, warp } = shape;
+    limits.check(w as u64, h as u64, if fused { if warp { 12 } else { 6 } } else { 18 })?;
     let pixels = (w as u64).saturating_mul(h as u64);
     let table = (GAMMA_STEPS as u64 + 2) * 4;
     // Encode phase: the f32 RGB frame and the output, or (fused) the output and its oriented copy.
-    let output = pixels.saturating_mul(match (fused, orient_copy) {
+    // A warp or the orientation holds the output and one copy of it (the f32 frame is gone by then).
+    let output = pixels.saturating_mul(match (fused, orient_copy || warp) {
         (false, _) => 18,
         (true, false) => 6,
         (true, true) => 12,
@@ -1103,8 +1128,8 @@ pub(crate) fn orient(src: Vec<u16>, w: usize, h: usize, o: u16) -> (Vec<u16>, us
 mod tests {
     use super::*;
 
-    const FULL: Shape = Shape { fused: false, orient_copy: false };
-    const FUSED: Shape = Shape { fused: true, orient_copy: false };
+    const FULL: Shape = Shape { fused: false, orient_copy: false, warp: false };
+    const FUSED: Shape = Shape { fused: true, orient_copy: false, warp: false };
 
     /// A `w × h` sensor with a pseudo-random gradient, black 64, white 4000.
     fn test_sensor(w: usize, h: usize, cfa: Option<crate::Cfa>, samples: usize) -> Sensor {
@@ -1131,6 +1156,7 @@ mod tests {
             baseline_exposure: 0.0,
             gain_maps: Vec::new(),
             polynomials: Vec::new(),
+            warps: Vec::new(),
             tone_curve: vec![[0.18, 0.3], [1.0, 1.0]],
             black_point: 0.0,
             warnings: Vec::new(),
@@ -1563,7 +1589,7 @@ mod tests {
         for method in [Demosaic::Bilinear, Demosaic::Mhc, Demosaic::Ahd] {
             opts.demosaic = method;
             for (fused, orient_copy) in [(false, false), (true, false), (true, true)] {
-                let shape = Shape { fused, orient_copy };
+                let shape = Shape { fused, orient_copy, warp: false };
                 for workers in [1, 10, 32, 128] {
                     let jobs = working_memory(11648, 8736, true, true, shape, &opts, workers).unwrap();
                     assert!(jobs <= workers);
@@ -1655,7 +1681,7 @@ mod tests {
         exact(&mut opts, true, true, FUSED, w * h * 6 + table + band);
         // An oriented frame needs the output twice; a monochrome sensor has no plane.
         let mono_band = 65 * w * 12;
-        exact(&mut opts, false, true, Shape { fused: true, orient_copy: true }, w * h * 12 + table);
+        exact(&mut opts, false, true, Shape { fused: true, orient_copy: true, warp: false }, w * h * 12 + table);
         exact(&mut opts, false, true, FUSED, w * h * 6 + mono_band);
         // X-Trans keeps its plane and its green plane.
         exact(&mut opts, true, false, FUSED, w * h * 10 + plane + table + mono_band);
