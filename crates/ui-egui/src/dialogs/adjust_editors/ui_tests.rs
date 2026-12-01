@@ -499,7 +499,7 @@ fn assert_black_white_preset(h: &Harness<'_, Box<PhotocraftApp>>, name: &str) {
 }
 
 #[test]
-fn black_white_presets_apply_the_requested_weights_and_keep_tint() {
+fn black_white_presets_apply_the_authored_weights_and_keep_tint() {
     let mut h = app_harness("blackWhite", "rgb", 8);
     // Leave enough vertical space for the complete dropdown to be visible at once.
     h.set_size(vec2(1440.0, 1350.0));
@@ -510,18 +510,18 @@ fn black_white_presets_apply_the_requested_weights_and_keep_tint() {
     let Adjustment::BlackWhite { tint: original_tint, .. } = &original else { panic!("{original:?}") };
 
     for (name, expected) in [
-        ("Blue Filter", [0.0, 0.0, 0.0, 110.0, 110.0, 110.0]),
-        ("Darker", [30.0, 50.0, 30.0, 50.0, 10.0, 70.0]),
-        ("Green Filter", [50.0, 120.0, 90.0, 50.0, 0.0, 0.0]),
-        ("High Contrast Blue Filter", [-50.0, -50.0, -50.0, 150.0, 150.0, 150.0]),
-        ("High Contrast Red Filter", [120.0, 120.0, -10.0, -50.0, -50.0, 120.0]),
-        ("Infrared", [-40.0, 235.0, 144.0, -68.0, -3.0, -107.0]),
-        ("Lighter", [50.0, 70.0, 50.0, 70.0, 30.0, 90.0]),
-        ("Maximum Black", [0.0; 6]),
-        ("Maximum White", [100.0; 6]),
-        ("Neutral Density", [128.0, 128.0, 100.0, 100.0, 128.0, 100.0]),
-        ("Red Filter", [120.0, 110.0, -10.0, -50.0, 0.0, 120.0]),
-        ("Yellow Filter", [120.0, 110.0, 40.0, -30.0, 0.0, 70.0]),
+        ("Darker", [22.0, 38.0, 25.0, 36.0, 10.0, 50.0]),
+        ("Lighter", [60.0, 77.0, 64.0, 78.0, 47.0, 92.0]),
+        ("Deep Shadows", [8.0; 6]),
+        ("Bright Highlights", [92.0; 6]),
+        ("Even Color Weights", [48.0; 6]),
+        ("Red Filter", [86.0, 65.0, 33.0, 23.0, 15.0, 72.0]),
+        ("Yellow Filter", [64.0, 91.0, 64.0, 41.0, 13.0, 53.0]),
+        ("Green Filter", [28.0, 67.0, 91.0, 74.0, 17.0, 45.0]),
+        ("Blue Filter", [24.0, 35.0, 45.0, 77.0, 92.0, 53.0]),
+        ("Strong Red Filter", [100.0, 73.0, 24.0, 7.0, 5.0, 64.0]),
+        ("Strong Blue Filter", [4.0, 12.0, 27.0, 71.0, 100.0, 44.0]),
+        ("Infrared Foliage", [58.0, 89.0, 97.0, 38.0, 8.0, 33.0]),
         ("Default", [40.0, 60.0, 40.0, 60.0, 20.0, 80.0]),
     ] {
         let history = history_len(&h);
@@ -532,7 +532,7 @@ fn black_white_presets_apply_the_requested_weights_and_keep_tint() {
 
         let (_, applied) = layer(&h);
         let Adjustment::BlackWhite { weights, tint } = applied else { panic!("{applied:?}") };
-        assert_eq!(weights, expected, "{name} applies the requested mix");
+        assert_eq!(weights, expected, "{name} applies the authored mix");
         assert_black_white_preset(&h, name);
         assert_eq!(&tint, original_tint, "{name} preserves Tint");
         assert_eq!(history_len(&h), history + 1, "{name} is one history step");
