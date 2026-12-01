@@ -186,5 +186,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(json!({ "quickMask": false, "noPixels": true }));
         }
     }
+    // Quick Mask has its own swatch pair (#17490).
+    s.sync_tools_quick_mask();
     Ok(json!({ "quickMask": want }))
 }
