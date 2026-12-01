@@ -324,6 +324,8 @@ async fn errors_are_tool_errors_not_crashes() {
     let r = call(&client, "doc_inspect", json!({"index": 0})).await;
     assert_eq!(r.is_error, Some(true));
     assert_eq!(r.structured_content.as_ref().unwrap()["code"], "no_document");
+    let r = call(&client, "doc_select", json!({"index": 0})).await;
+    assert_eq!(r.structured_content.as_ref().unwrap()["code"], "no_document");
     let r = call(&client, "doc_open", json!({"path": "/definitely/missing.png"})).await;
     assert_eq!(r.is_error, Some(true));
     let r = call(&client, "doc_export", json!({})).await;

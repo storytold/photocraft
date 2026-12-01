@@ -98,6 +98,11 @@ fn engine_execute_keeps_the_command_error_and_disable_reason() {
     assert_eq!(reply["ok"], false);
     assert_eq!(reply["errorCode"], "invalid_parameters");
     assert!(reply["error"].as_str().is_some_and(|error| error.contains("params must be a JSON object")), "{reply}");
+
+    for (command, params) in [("document.inspect", json!({})), ("document.activate", json!({"document": 0})), ("file.close", json!({"save": "discard"}))] {
+        let reply = call(&mut app, &ctx, "engine.execute", json!({"command": command, "params": params}));
+        assert_eq!(reply["errorCode"], "no_document", "{reply}");
+    }
 }
 
 #[test]

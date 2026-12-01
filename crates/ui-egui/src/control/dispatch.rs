@@ -189,7 +189,14 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             crate::type_box_preview::end_drag(app);
             let revealed = (id == "layer.select").then(|| crate::layer_reveal::mark(app));
             let previous = std::mem::replace(&mut app.programmatic_playback, true);
-            let result = app.run_typed(id, params);
+            let missing_document = app.session.active().is_none() && matches!(id, "document.inspect" | "document.activate" | "file.close");
+            let result = app.run_typed(id, params).map_err(|error| {
+                if missing_document && matches!(error, EngineError::Disabled(..)) {
+                    EngineError::Automation { code: AutomationErrorCode::NoDocument, message: error.to_string() }
+                } else {
+                    error
+                }
+            });
             app.programmatic_playback = previous;
             if let Some(revealed) = revealed {
                 crate::layer_reveal::file(app, revealed);

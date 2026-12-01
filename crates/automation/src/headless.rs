@@ -492,7 +492,9 @@ impl Headless {
     }
 
     pub fn select(&mut self, index: usize) -> Result<Value, AutomationError> {
-        if self.session.set_active(index) { Ok(self.session_list()) } else { Err(AutomationError::BadRequest(format!("no document at index {index}"))) }
+        let index = self.doc_index(Some(index))?;
+        self.session.set_active(index);
+        Ok(self.session_list())
     }
 
     pub fn close(&mut self, index: Option<usize>) -> Result<Value, AutomationError> {
