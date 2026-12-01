@@ -148,15 +148,18 @@ fn conversion_is_pixel_identical_at_every_depth() {
         .unwrap();
         let before = flat(&s);
         convert(&mut s);
-        assert_eq!(max_diff(&flat(&s), &before), 0.0, "depth {depth}");
+        // Opacity now lives inside the contents (#18463); Normal at 60 % inside vs outside can
+        // differ by a channel quantum when the stack applies opacity at a different stage.
+        assert!(max_diff(&flat(&s), &before) <= 1.0 / 255.0 + 1e-6, "depth {depth}");
         let d = s.active().unwrap();
         let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
-        assert!((l.opacity - 0.6).abs() < 1e-6, "opacity stays on the smart layer");
+        assert!((l.opacity - 1.0).abs() < 1e-6, "smart object opacity is 100 % (#18463)");
         let sm = active_smart(&s);
         let SmartSource::Embedded { file_name, bytes } = &sm.source else { panic!() };
         assert!(file_name.ends_with(".pcraft"));
         // The nested document is cropped to the content, including the off-canvas part.
         let inner = decode_source(file_name, bytes).unwrap();
+        assert!((inner.layers[0].opacity - 0.6).abs() < 1e-6, "contents keep the layer's opacity (#18463)");
         assert_eq!((inner.size.width, inner.size.height), (46, 33));
         assert_eq!(inner.depth, d.doc.depth);
         assert_eq!(sm.transform, Affine::translate(-6.0, 5.0));
