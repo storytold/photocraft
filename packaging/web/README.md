@@ -10,6 +10,7 @@ static site in `photocraft-web-<version>/`:
 | `app/photocraft-web-<hash>.part-aa`, `-ab`, … | The app's WebAssembly, gzipped and cut into parts of at most 20 MiB (see [Sizes](#sizes)) |
 | `app/parts.txt` | The parts, in order |
 | `app/photocraft-web.js` | The app's wasm-bindgen glue (generated, ES module) |
+| `app/snippets/`, `snippets/` | JavaScript the glue modules import (wasm-bindgen snippets, such as eframe's text input helper) |
 | `_headers`, `.htaccess` | Sample header rules for Netlify/Cloudflare Pages and Apache |
 | `fonts/` (optional) | Fonts loaded on demand, listed in `fonts/manifest.txt` (see [Fonts](#fonts)) |
 
