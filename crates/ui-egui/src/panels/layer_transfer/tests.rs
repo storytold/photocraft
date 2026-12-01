@@ -923,3 +923,89 @@ fn floating_window_frame_drop_centres_on_same_size_document() {
     assert_eq!(name, "paint");
     assert_eq!(r, Rect::from_min_max(egui::pos2(15.0, 10.0), egui::pos2(25.0, 20.0)));
 }
+
+#[test]
+fn stale_release_in_inactive_floating_viewport_does_not_fire_on_new_root_drag() {
+    let (mut h, paint) = harness();
+    let ctx = h.ctx.clone();
+    let dest_id = h.state().session.documents()[1].doc.id;
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": dest_id.0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().ui.document_windows.floating.len(), 1);
+
+    let group_id = h.state().ui.document_windows.floating[0].0.id;
+    let dest_rect = Rect::from_min_size(egui::pos2(600.0, 80.0), vec2(500.0, 400.0));
+    h.state_mut().ui.document_windows.floating[0].1 = dest_rect;
+    h.state_mut().session.set_active(0);
+    h.state_mut().ui.tool = Tool::Move;
+    h.run_steps(4);
+
+    // Register an external floating viewport and record an earlier pointer release in it.
+    let vp = egui::ViewportId::from_hash_of(("test-stale-release-vp", group_id));
+    let vp_key = egui::Id::unique(("floating document viewport", group_id));
+    h.ctx.data_mut(|d| d.insert_temp(vp_key, vp));
+
+    let mut viewports = egui::ViewportIdMap::default();
+    viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo { inner_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))), ..Default::default() },
+    );
+    viewports
+        .insert(vp, egui::ViewportInfo { inner_rect: Some(dest_rect), outer_rect: Some(dest_rect), native_pixels_per_point: Some(1.0), ..Default::default() });
+
+    let inside_local = egui::pos2(100.0, 100.0);
+    let _ = h.ctx.run_ui(
+        egui::RawInput {
+            viewport_id: vp,
+            viewports: viewports.clone(),
+            events: vec![
+                egui::Event::PointerMoved(inside_local),
+                egui::Event::PointerButton { pos: inside_local, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+            ],
+            ..Default::default()
+        },
+        |_| {},
+    );
+    assert!(h.ctx.input_for(vp, |i| i.pointer.any_released()), "precondition: vp holds a release");
+
+    // An idle `prepare` / `finish` pass must retire the stale release in `vp` while `vp` still holds it.
+    super::prepare(h.state_mut(), &ctx);
+    assert!(ctx.input_for(vp, |i| i.pointer.any_released()), "vp still retains raw any_released()");
+    assert!(!super::pointer_status(h.state(), &ctx).1, "retired release in vp must not report as a new release");
+
+    // Even if a transfer arms on ROOT in the same pass before `vp` advances, `finish` must not drop into `vp`.
+    let source_doc = h.state().session.documents()[0].doc.id;
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            super::key(),
+            super::Transfer { source: source_doc, layers: vec![paint.0], grab: None, label: "paint".to_string(), selection_only: false },
+        );
+    });
+    super::finish(h.state_mut(), &ctx);
+    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "stale release in vp must not drop a newly armed transfer");
+    super::clear(&ctx);
+
+    // Start a new Move drag in ROOT without advancing vp's input.
+    let before = source_square(&h, paint);
+    let host0 = CanvasHost::primary(h.state(), 0);
+    let view0 = ToolHost::shown_space(&h.ctx, host0.canvas_id()).unwrap().view;
+    let grab = to_screen(&view0, 9.0, 11.0);
+    let drag = to_screen(&view0, 15.0, 17.0);
+
+    h.event(egui::Event::PointerMoved(grab));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: grab, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(drag));
+    h.run_steps(2);
+
+    assert!(super::transfer(h.state(), &h.ctx).is_none(), "stale release in vp must not arm a transfer");
+    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "stale release in vp must not copy into floating document");
+    assert_eq!(h.state().session.active_index(), Some(0), "source document remains active during ROOT drag");
+
+    // Releasing in ROOT completes the in-document Move instead of transferring.
+    h.event(egui::Event::PointerButton { pos: drag, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert_ne!(source_square(&h, paint), before, "in-document Move drag still completes in source document");
+    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1);
+}

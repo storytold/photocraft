@@ -115,12 +115,35 @@ fn move_drag(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f64; 2]> {
     plain.then_some(d.start)
 }
 
+fn retired_releases_key() -> egui::Id {
+    egui::Id::unique("pc-layer-transfer-retired-releases")
+}
+
+/// Records any floating viewport whose `any_released()` flag is currently set alongside its pass
+/// number so an un-repainted viewport's stale release cannot fire on a later drag.
+fn retire_released_viewports(app: &PhotocraftApp, ctx: &egui::Context) {
+    let mut retired = Vec::new();
+    for (group, _) in &app.ui.document_windows.floating {
+        let key = egui::Id::unique(("floating document viewport", group.id));
+        let Some(vp) = ctx.data(|d| d.get_temp::<egui::ViewportId>(key)) else { continue };
+        if ctx.input_for(vp, |i| i.pointer.any_released()) {
+            retired.push((vp, ctx.cumulative_pass_nr_for(vp)));
+        }
+    }
+    if retired.is_empty() {
+        ctx.data_mut(|d| d.remove::<Vec<(egui::ViewportId, u64)>>(retired_releases_key()));
+    } else {
+        ctx.data_mut(|d| d.insert_temp(retired_releases_key(), retired));
+    }
+}
+
 /// The latest pointer position (in root window coordinates), whether released this frame,
 /// and whether the primary button is held, checked across the root window and all floating
 /// document viewports.
 fn pointer_status(app: &PhotocraftApp, ctx: &egui::Context) -> (Option<egui::Pos2>, bool, bool) {
     let host = WindowHost::of(ctx);
     let main_facts = host.facts(egui::ViewportId::ROOT);
+    let retired = ctx.data(|d| d.get_temp::<Vec<(egui::ViewportId, u64)>>(retired_releases_key())).unwrap_or_default();
 
     let (root_pos, root_released, root_down) =
         ctx.input_for(egui::ViewportId::ROOT, |i| (i.pointer.latest_pos(), i.pointer.any_released(), i.pointer.primary_down()));
@@ -136,7 +159,10 @@ fn pointer_status(app: &PhotocraftApp, ctx: &egui::Context) -> (Option<egui::Pos
         }
         let key = egui::Id::unique(("floating document viewport", group.id));
         let Some(vp) = ctx.data(|d| d.get_temp::<egui::ViewportId>(key)) else { continue };
-        let (vp_pos, vp_released, vp_down) = ctx.input_for(vp, |i| (i.pointer.latest_pos(), i.pointer.any_released(), i.pointer.primary_down()));
+        let (vp_pos, mut vp_released, vp_down) = ctx.input_for(vp, |i| (i.pointer.latest_pos(), i.pointer.any_released(), i.pointer.primary_down()));
+        if vp_released && retired.contains(&(vp, ctx.cumulative_pass_nr_for(vp))) {
+            vp_released = false;
+        }
         if vp_released {
             released = true;
             release_vp = Some(vp);
@@ -263,12 +289,18 @@ pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize) {
 /// A second pass of a frame gets no release event (egui gives a frame's input events to its
 /// first pass), so a release drops once; the first pass also clears the Move-tool transfer.
 pub fn finish(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let Some(t) = transfer(app, ctx) else { return };
+    let Some(t) = transfer(app, ctx) else {
+        if move_drag(app, ctx).is_none() {
+            retire_released_viewports(app, ctx);
+        }
+        return;
+    };
     let (pos, released, down) = pointer_status(app, ctx);
     let target = pos.and_then(|p| target_at(app, p));
     if !released {
         if !down {
             clear(ctx);
+            retire_released_viewports(app, ctx);
         } else if let Some(p) = pos
             && let Some((dest, _)) = target
             && app.session.documents().get(dest).is_some_and(|st| st.doc.id != t.source)
@@ -284,12 +316,17 @@ pub fn finish(app: &mut PhotocraftApp, ctx: &egui::Context) {
         drop(app, ctx, dest, at.map_or(DropTarget::Frame, DropTarget::Canvas));
     }
     clear(ctx);
+    retire_released_viewports(app, ctx);
 }
 
 /// Run before canvases process release: a tiled destination must take over the
 /// drag before the source can commit it as an ordinary move.
 pub(crate) fn prepare(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if transfer(app, ctx).is_some() {
+        return;
+    }
+    if move_drag(app, ctx).is_none() {
+        retire_released_viewports(app, ctx);
         return;
     }
     // Do not consume a source drag merely because it passes over another tile. On release this
@@ -299,7 +336,7 @@ pub(crate) fn prepare(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if !released {
         return;
     }
-    let Some(pos) = (move_drag(app, ctx).is_some()).then_some(pos).flatten() else { return };
+    let Some(pos) = pos else { return };
     let Some((dest, _)) = target_at(app, pos) else { return };
     if arm_move_transfer(app, ctx, dest) {
         if app.session.active_index() != Some(dest) {
