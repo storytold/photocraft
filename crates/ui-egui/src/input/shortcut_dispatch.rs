@@ -492,9 +492,13 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
         let cmd = if st.doc.selection.is_some() { "edit.fillBackground" } else { "layer.layerMask.delete" };
         return cmd.into();
     }
+    // Keep the existing Clear fallback when a path tool still has a saved path selected after Make Selection.
+    let selected_saved_path = matches!(app.ui.tool, Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::PathSelection | Tool::DirectSelection)
+        && crate::vector_ui::selected_saved_path(app).is_some();
     if composite
         && st.doc.selection.is_some()
         && st.active_layer.is_some_and(|layer| st.doc.is_background(layer))
+        && !selected_saved_path
         && !app.vector_mask_targeted()
         && crate::canvas::paint_target(app).as_str() == Some("pixels")
         && !photocraft_engine::fill_cmds::greyed_contents(st.doc.mode).contains(&"contentAware")

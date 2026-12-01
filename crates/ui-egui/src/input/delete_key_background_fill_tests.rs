@@ -140,3 +140,26 @@ fn background_without_selection_or_with_a_channel_target_keeps_its_existing_key_
     assert!(matches!(app.session.active().unwrap().channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Alpha(_)));
     assert_eq!(super::delete_key_command(&app, "edit.clear".into()), "edit.clear");
 }
+
+#[test]
+fn a_background_selection_with_a_saved_path_selected_keeps_the_path_tool_clear_fallback() {
+    let mut app = background();
+    mark_pixel_selection(&mut app);
+    app.run(
+        "path.set",
+        json!({"name": "Saved", "path": {"subpaths": [{"closed": true, "knots": [
+            {"anchor": [180.0, 130.0]}, {"anchor": [220.0, 130.0]}, {"anchor": [220.0, 170.0]}, {"anchor": [180.0, 170.0]}
+        ]}]}}),
+    )
+    .unwrap();
+    app.ui.tool = crate::state::Tool::Pen;
+    app.ui.selected_path = Some("Saved".into());
+    assert_eq!(super::delete_key_command(&app, "edit.clear".into()), "edit.clear");
+
+    app.ui.selected_path = Some("Missing".into());
+    assert_eq!(super::delete_key_command(&app, "edit.clear".into()), crate::fill_ui::COMMAND);
+
+    app.ui.selected_path = Some("Saved".into());
+    app.ui.tool = crate::state::Tool::Move;
+    assert_eq!(super::delete_key_command(&app, "edit.clear".into()), crate::fill_ui::COMMAND);
+}
