@@ -22,6 +22,15 @@ pub fn pixels_locked(app: &PhotocraftApp) -> bool {
         && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::float_cmds::locked_for_float(&st.doc, l))
 }
 
+/// The Move tool's drag would cut the selected pixels of a layer whose locks refuse it, Lock image pixels included
+/// (`photocraft_engine::float_cmds::locked_for_pixel_drag`, #18131). The arrow-key nudge doesn't ask this.
+fn pixel_drag_locked(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    crate::move_ui::moves_selected_pixels_with(app, Tool::Move)
+        && photocraft_engine::float_cmds::floating(st).is_none()
+        && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::float_cmds::locked_for_pixel_drag(&st.doc, l))
+}
+
 /// The layers: any of them locked in place refuses the whole move, and so does a moving group with a locked layer
 /// inside it ([`group_child_locked`]).
 fn layers_locked(app: &PhotocraftApp) -> bool {
@@ -68,7 +77,7 @@ pub fn blocked(app: &PhotocraftApp, standing_in: bool) -> bool {
     // `moves_selected_pixels_with` is false for a layer whose pixels can't float: then the Move tool
     // moves the layer, which its position lock refuses too.
     if crate::move_ui::moves_selected_pixels_with(app, Tool::Move) {
-        return pixels_locked(app);
+        return pixel_drag_locked(app);
     }
     let floating = photocraft_engine::float_cmds::floating(st).is_some();
     !floating && st.doc.selection.is_some() && pixels_locked(app) || layers_locked(app)
@@ -85,7 +94,7 @@ fn linked_layers_locked(app: &PhotocraftApp) -> bool {
         let locks = st.doc.effective_locks(*id);
         locks.position || locks.all
     });
-    let pixels_refused = st.doc.selection.is_some() && pixels_locked(app);
+    let pixels_refused = (st.doc.selection.is_some() && pixels_locked(app)) || pixel_drag_locked(app);
     let targets = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, selected);
     let mut linked = targets.into_iter().filter(|id| !selected.contains(id));
     !own_locked && !pixels_refused && linked.any(|id| st.doc.effective_locks(id).all)
@@ -94,7 +103,7 @@ fn linked_layers_locked(app: &PhotocraftApp) -> bool {
 /// Opens the message as an alert: [`GROUP_MESSAGE`] when only a locked layer inside a moving group refuses the move,
 /// [`LINKED_MESSAGE`] when only a linked layer's lock does, [`MESSAGE`] otherwise.
 pub fn prompt(app: &mut PhotocraftApp) {
-    let pixels_refused = app.session.active().is_some_and(|st| st.doc.selection.is_some()) && pixels_locked(app);
+    let pixels_refused = (app.session.active().is_some_and(|st| st.doc.selection.is_some()) && pixels_locked(app)) || pixel_drag_locked(app);
     let message = if !pixels_refused && refused_for_group_child(app) {
         tl!(GROUP_MESSAGE)
     } else if linked_layers_locked(app) {
@@ -112,3 +121,7 @@ mod move_lock_linked_text_tests;
 #[cfg(test)]
 #[path = "move_lock_group_child_tests.rs"]
 mod move_lock_group_child_tests;
+
+#[cfg(test)]
+#[path = "move_lock_pixels_selection_tests.rs"]
+mod move_lock_pixels_selection_tests;
