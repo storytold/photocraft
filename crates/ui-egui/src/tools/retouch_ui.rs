@@ -526,7 +526,7 @@ pub(crate) fn patch_end(press: &PatchPress, end: [f64; 2], shift: bool) -> [f64;
 /// engine also refuses a drop where no selected pixel lands, so the user gets an error and nothing changes.
 pub fn patch_offset(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) -> [i32; 2] {
     // The drag in progress names its own tool; the toolbar may have changed since it started.
-    let tool = app.drag.as_ref().map_or(app.ui.tool, |d| d.tool);
+    let tool = app.canvas_tools.retouch.press().map_or(app.ui.tool, |press| press.tool);
     patch_offset_for(app, tool, start, end)
 }
 
@@ -536,7 +536,7 @@ pub(crate) fn cam_area(app: &mut PhotocraftApp, sel: &photocraft_raster::Surface
     if sel.default_pixel().first().is_some_and(|v| *v > 0.0) { canvas } else { app.cached_bounds(key, sel).intersect(&canvas) }
 }
 
-/// [`patch_offset`] for a drag made with `tool` (the finishers know theirs; `app.drag` is gone by then).
+/// [`patch_offset`] for a drag made with `tool` (the finishers know theirs; the recorded press is gone by then).
 fn patch_offset_for(app: &mut PhotocraftApp, tool: Tool, start: [f64; 2], end: [f64; 2]) -> [i32; 2] {
     let (dx, dy) = ((end[0] - start[0]).round(), (end[1] - start[1]).round());
     let (dx, dy) = if dx.is_finite() && dy.is_finite() { (dx.clamp(-1e7, 1e7) as i32, dy.clamp(-1e7, 1e7) as i32) } else { (0, 0) };
