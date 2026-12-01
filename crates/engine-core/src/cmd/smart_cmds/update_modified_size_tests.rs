@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
-use photocraft_doc::{ColorMode, Document, Layer, LayerContent, LayerId, SampleType, SmartObject};
+use photocraft_doc::{ColorMode, Document, Layer, LayerContent, LayerId, SampleType, SmartObject, SmartSource};
 use photocraft_geom::{Rect, Size};
 use serde_json::json;
 
@@ -171,4 +171,18 @@ fn an_unreadable_replacement_keeps_the_source_size_placement_and_pixels() {
     assert!(session.execute(UPDATE, json!({"layer": id.0})).is_err());
     assert_eq!(smart(&session, id), &placed);
     assert_eq!(session.active().unwrap().history.past_len(), steps);
+}
+
+#[test]
+fn a_copy_that_embeds_its_source_keeps_link_size_only_on_the_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.png");
+    let size = Size::new(100, 60);
+    write_png(&path, size, Rect::from_size(size), [1.0, 0.0, 0.0, 1.0]);
+    let (mut session, id) = place(&path, 100);
+    let result = session.execute("layer.smartObjects.newSmartObjectViaCopy", json!({"layer": id.0})).unwrap();
+    let copy = smart(&session, LayerId(result["layer"].as_u64().unwrap()));
+    assert!(matches!(copy.source, SmartSource::Embedded { .. }));
+    assert_eq!(copy.source_size, None);
+    assert_eq!(smart(&session, id).source_size, Some(size));
 }

@@ -333,6 +333,7 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
             sm.contents_id = SmartContentsId::fresh();
             if let Some((file_name, bytes)) = source_bytes(&doc.metadata, &sm.source) {
                 sm.source = SmartSource::Embedded { file_name, bytes };
+                sm.source_size = None;
             }
         } else {
             return Err(other("the layer is not a smart object"));
