@@ -296,6 +296,10 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         if def.paths.is_empty() {
             def.paths.extend(menu_path(&def.command.id));
         }
+        // The Move tool's boundary keys are in no menu; they are filed under Tools, as in Photoshop's list.
+        if def.paths.is_empty() && crate::move_hover::boundary_command(&def.command.id).is_some() {
+            def.paths.push(vec!["Tools".into(), def.label.clone()]);
+        }
         push_row(&mut rows, &mut index, def);
     }
 
@@ -711,6 +715,11 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             app.ui.tool_options.magnetic.step_width(by, shift);
             return;
         }
+    }
+    // With the Move tool the bracket keys step the rollover outline through the layers under the pointer (#18432).
+    if let Some(boundary) = crate::move_hover::bracket_command(app, id) {
+        dispatch(app, ctx, boundary);
+        return;
     }
     if id == EditCommands::Delete.id() {
         // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection targets:

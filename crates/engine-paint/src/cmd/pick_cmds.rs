@@ -113,6 +113,56 @@ fn pick_target(doc: &Document, x: i32, y: i32, group: bool, move_auto_select: bo
     Some(if group { top_group(doc, hit) } else { hit })
 }
 
+/// The layers the Move tool's Show Previous / Next Layer Boundary keys step through at (x, y),
+/// topmost first: the visible layers with pixels there that Auto-Select could pick (the same hit
+/// test, the same locks skipped), never the Background or an artboard.
+pub fn boundary_candidates(doc: &Document, x: i32, y: i32) -> Vec<LayerId> {
+    layers_hit(doc, x, y, true)
+        .into_iter()
+        .filter(|id| {
+            let locks = doc.effective_locks(*id);
+            !locks.all && !locks.position && !doc.is_background(*id) && doc.layer(*id).is_some_and(|l| l.artboard().is_none())
+        })
+        .collect()
+}
+
+/// The layer the boundary box goes to from `from` among `candidates` (topmost first): `up` is one
+/// layer up the stack, wrapping from the top to the bottom, else one down, wrapping from the bottom
+/// to the top. A `from` that is not a candidate counts as the topmost. `None` when the next layer
+/// is `active`: the active layer ends the cycle, it is never skipped.
+pub fn next_boundary(candidates: &[LayerId], from: Option<LayerId>, up: bool, active: Option<LayerId>) -> Option<LayerId> {
+    let n = candidates.len();
+    if n == 0 {
+        return None;
+    }
+    let at = from.and_then(|f| candidates.iter().position(|c| *c == f)).unwrap_or(0);
+    let next = if up { (at + n - 1) % n } else { (at + 1) % n };
+    let id = candidates[next];
+    (Some(id) != active).then_some(id)
+}
+
+/// `move.showPreviousLayerBoundary` / `move.showNextLayerBoundary`: where the boundary box goes
+/// from `from` at (x, y). Changes nothing; the shell shows the box and a click picks its layer.
+fn boundary(s: &mut Session, p: &Value, up: bool) -> Result<Value> {
+    let cmd = if up { "move.showPreviousLayerBoundary" } else { "move.showNextLayerBoundary" };
+    let coord = |k: &str| {
+        p.get(k)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("missing or invalid `{k}`") })
+    };
+    let px = |v: f64| v.floor().clamp(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32;
+    let (x, y) = (px(coord("x")?), px(coord("y")?));
+    let from = match p.get("from") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(LayerId(v.as_u64().ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "`from` must be a layer id".into() })?)),
+    };
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let candidates = boundary_candidates(&st.doc, x, y);
+    let layer = next_boundary(&candidates, from, up, st.active_layer);
+    Ok(json!({ "layer": layer.map(|l| l.0), "layers": candidates.iter().map(|l| l.0).collect::<Vec<_>>() }))
+}
+
 /// List the hits for a context menu or pick one layer or group. A probe leaves the selection
 /// alone. A replace click on a selected member keeps the full multi-selection for dragging.
 fn pick(s: &mut Session, p: &Value) -> Result<Value> {
@@ -222,6 +272,26 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: has_doc,
             journal: true,
             run: select_in_rect,
+        },
+        CommandSpec {
+            id: "move.showPreviousLayerBoundary",
+            label: "Show Previous Layer Boundary",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"x":px,"y":px,"from":layer id|null (the layer the box shows now; none = the topmost)} → {layer (one layer up the stack from `from`, wrapping to the bottom; null when that is the active layer), layers (the candidates, topmost first)}"##,
+            enabled: has_doc,
+            journal: false,
+            run: |s, p| boundary(s, p, true),
+        },
+        CommandSpec {
+            id: "move.showNextLayerBoundary",
+            label: "Show Next Layer Boundary",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"x":px,"y":px,"from":layer id|null (the layer the box shows now; none = the topmost)} → {layer (one layer down the stack from `from`, wrapping to the top; null when that is the active layer), layers (the candidates, topmost first)}"##,
+            enabled: has_doc,
+            journal: false,
+            run: |s, p| boundary(s, p, false),
         },
         CommandSpec {
             id: "layer.pickAt",
