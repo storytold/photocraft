@@ -18,6 +18,7 @@ use crate::mask_thumbs_ui::MaskKind;
 
 type Action = (String, Value);
 const COMMIT_FILTERED_PROPERTIES: &str = "ui.commitFilteredLayerProperties";
+const UPDATE_FILTERED_PROPERTIES: &str = "ui.updateFilteredLayerProperties";
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -223,12 +224,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             let prefix = if part == LayerPart::VectorMask { "layer.vectorMask" } else { "layer.layerMask" };
             actions.push((format!("{prefix}.linked"), json!({"layer": id.0, "linked": linked})));
         }
-        LayersEvent::Properties(edit) => {
-            if let Some(((id, params), committed)) = properties(app, &targets, edit) {
-                let id = if committed && app.ui.layer_filter.active() { COMMIT_FILTERED_PROPERTIES.into() } else { id };
-                actions.push((id, params));
-            }
-        }
+        LayersEvent::Properties(edit) => actions.extend(properties(app, &targets, edit)),
         LayersEvent::Drop(edit) => {
             let Some(drop) = landed(edit) else { return };
             app.reorder_preview = None;
@@ -451,11 +447,12 @@ fn activate(
     }
 }
 
-fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyEdit) -> Option<(Action, bool)> {
+fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyEdit) -> Option<Action> {
     if targets.is_empty() {
         return None;
     }
     let p = targets_param(targets);
+    let filtered = app.ui.layer_filter.active();
     let is_opacity = matches!(edit, LayerPropertyEdit::Opacity(_));
     match edit {
         LayerPropertyEdit::Blend(e) => {
@@ -466,7 +463,8 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
                     let m = layers_tree::blend_of(&after)?;
                     let mut p = p;
                     p["blend"] = json!(m.label());
-                    return Some((("layer.setProps".into(), p), true));
+                    let id = if filtered { COMMIT_FILTERED_PROPERTIES } else { "layer.setProps" };
+                    return Some((id.into(), p));
                 }
                 EditEvent::Cancel { .. } => crate::blend_preview::hover(app, targets, None),
                 _ => {}
@@ -478,8 +476,14 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
             // A scrub or slider drag is one undo step: its gesture coalesces its steps.
             let coalesce = crate::history_keys::coalesce(&format!("layer-{key}-slider"), &e);
             let value = *e.landed()?;
-            let committed = matches!(e, EditEvent::Set { .. } | EditEvent::Commit { .. });
-            Some((super::options_bar::pct_action(&p, key, value as f32, coalesce), committed))
+            let (mut id, p) = super::options_bar::pct_action(&p, key, value as f32, coalesce);
+            if filtered {
+                id = match e {
+                    EditEvent::Set { .. } | EditEvent::Commit { .. } => COMMIT_FILTERED_PROPERTIES.into(),
+                    _ => UPDATE_FILTERED_PROPERTIES.into(),
+                };
+            }
+            Some((id, p))
         }
         LayerPropertyEdit::Lock { kind, on, .. } => {
             let key = match kind {
@@ -491,7 +495,7 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
             };
             let mut p = p;
             p["locks"] = json!({ key: on });
-            Some((("layer.setProps".into(), p), false))
+            Some(("layer.setProps".into(), p))
         }
         _ => None,
     }
@@ -677,6 +681,12 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
     for (id, p) in actions {
         if id == COMMIT_FILTERED_PROPERTIES {
             commit_filtered_properties(app, p);
+            continue;
+        }
+        if id == UPDATE_FILTERED_PROPERTIES {
+            if app.session.active().is_some_and(|st| changes_layer_properties(&st.doc, &p)) {
+                let _ = app.run("layer.setProps", p);
+            }
             continue;
         }
         // A row click commits even when it selects the layer already being edited (#5584); a
