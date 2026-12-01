@@ -101,5 +101,5 @@ pub(super) fn show(ui: &mut Ui, value: &mut BlackWhite, context: AdjustContext) 
 
     let ask = if out.auto { Some(AdjustAsk::Auto) } else { out.pick_color.map(AdjustAsk::PickColor) };
     edit.extend(out.edit.events);
-    AdjustOut { ask, edit: edit.map(|value| AdjustValue::BlackWhite { value }) }
+    AdjustOut { ask, edit: edit.map(|value| AdjustValue::BlackWhite { value }), tone: None }
 }

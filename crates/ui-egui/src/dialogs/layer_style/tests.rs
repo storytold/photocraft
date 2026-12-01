@@ -480,21 +480,15 @@ fn unchanged_global_light_angle_is_not_applied() {
     let mut d = LayerStyleDraft::new(drafted(&s));
     let bevel = d.add_instance(EffectKind::BevelEmboss, &defaults(EffectKind::BevelEmboss));
     assert!(d.style.effect(bevel).is_some());
-    let mut commands = Vec::new();
     // The dialog opened with the angle the draft still holds.
-    apply(&d.style, id, Some(f64::from(d.style.global_light)), |cmd, _| {
-        commands.push(cmd.to_string());
-        Ok(Value::Null)
-    })
-    .unwrap();
-    assert!(!commands.iter().any(|cmd| cmd == "layer.layerStyle.globalLight"), "{commands:?}");
-    commands.clear();
-    apply(&d.style, id, Some(47.5), |cmd, _| {
-        commands.push(cmd.to_string());
-        Ok(Value::Null)
-    })
-    .unwrap();
-    assert!(commands.iter().any(|cmd| cmd == "layer.layerStyle.globalLight"), "a changed angle is applied: {commands:?}");
+    for (opening, expected) in [(f64::from(d.style.global_light), false), (47.5, true)] {
+        apply(&d.style, id, Some(opening), |cmd, params| {
+            assert_eq!(cmd, "layer.layerStyle.replace");
+            assert_eq!(params.get("globalLight").is_some(), expected);
+            Ok(Value::Null)
+        })
+        .unwrap();
+    }
 
     let mut app = app_with_layer(32);
     let light = app.session.active().unwrap().doc.global_light.angle;
@@ -504,6 +498,20 @@ fn unchanged_global_light_angle_is_not_applied() {
     });
     ok(&mut app, dialog);
     assert_eq!(app.session.active().unwrap().doc.global_light.angle, light);
+}
+
+/// #13413: a Stroke Emboss bevel drafts as a Style the page's menu offers, so the dropdown names it, and an
+/// unchanged OK keeps it Stroke Emboss.
+#[test]
+fn stroke_emboss_bevel_is_a_style_menu_choice() {
+    let (s, style) = row(&[("layer.layerStyle.bevelEmboss", json!({"style": "stroke"}))]);
+    let bevel = style.instances(EffectKind::BevelEmboss).next().unwrap();
+    assert_eq!(text(&style, bevel, "style").as_deref(), Some("stroke"));
+    let spec = EffectSpec::photoshop(EffectKind::BevelEmboss);
+    let Some(FieldKind::Choice(choices)) = spec.field("style").map(|f| &f.kind) else { panic!("Style is a choice") };
+    assert!(choices.iter().any(|c| c.value == "stroke"), "the Style menu offers Stroke Emboss");
+    let Effect::BevelEmboss(b) = &layer_effects(&s)[0] else { panic!("bevel") };
+    assert_eq!(b.style, photocraft_doc::effects::BevelStyle::StrokeEmboss);
 }
 
 #[test]
@@ -667,6 +675,20 @@ fn issue_steps_disable_stroke_add_overlay_untick_preview() {
     assert!(effects.enabled, "the list's master switch keeps its value");
     let blue = pixel(&mut app);
     assert!(blue[2] > 0.9 && blue[1] < 0.1, "after OK only the overlay renders: {blue:?}");
+}
+
+/// A Stroke Emboss bevel (#13413) shows by name in the Bevel & Emboss page's Style menu, not as a blank.
+#[test]
+fn a_stroke_emboss_bevel_shows_its_style() {
+    let mut app = app_with_layer(16);
+    app.run("layer.layerStyle.bevelEmboss", json!({"style": "stroke"})).unwrap();
+    let id = open(&mut app, Some(EffectKind::BevelEmboss.key())).unwrap();
+    let bevel = first_of(&app, id, EffectKind::BevelEmboss);
+    assert_eq!(text(&draft(&app, id).style, bevel, "style").as_deref(), Some("stroke"));
+    let mut h = harness(app);
+    h.run_steps(3);
+    let style = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Style");
+    assert_eq!(style.value().as_deref(), Some("Stroke Emboss"));
 }
 
 /// New Style… saves the enabled instances and the pending opacity; a preset row applies it to the draft only.
