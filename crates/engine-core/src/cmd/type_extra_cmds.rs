@@ -189,17 +189,37 @@ fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
         let [x0, y0, x1, y1] = l.bounds().unwrap_or([0.0, -t.size_pt, t.size_pt, 0.0]);
         // A little slack so no line re-wraps; the box keeps the text where it was.
         let width = (x1 - x0).max(1.0) + indents + (size_px * 0.5).max(4.0);
-        let height = (y1 - y0).max(1.0) + size_px * 0.5;
+        let text_height = (y1 - y0).max(1.0);
+        let probe_height = text_height + size_px * 0.5;
         let x = match ps.align {
             TextAlign::Center | TextAlign::JustifyCenter => -width / 2.0,
             TextAlign::Right | TextAlign::JustifyRight => -width,
             _ => 0.0,
         };
         let mut probe = t.clone();
-        probe.shape = TextShape::Box { x, y: y0, width, height };
+        probe.shape = TextShape::Box { x, y: y0, width, height: probe_height };
         // Box text puts the first baseline at the box top plus the ascender height: measure it and
         // shift the box so that baseline stays at the point-text anchor (y = 0).
-        let b0 = layout_at(dpi, &probe).lines.first().map_or(0.0, |ln| ln.baseline);
+        let boxed = layout_at(dpi, &probe);
+        let b0 = boxed.lines.first().map_or(0.0, |ln| ln.baseline);
+        let mut height = text_height;
+        if t.text.is_empty() || l.lines.is_empty() {
+            height = probe_height;
+        } else if l.lines.len() == 1 {
+            // A single line still gets its leading. Across multiple lines the bounds already
+            // account for the laid-out baseline spacing.
+            let leading = l
+                .glyphs
+                .iter()
+                .map(|glyph| {
+                    let style = &l.styles[glyph.style as usize];
+                    style.leading_pt.map_or(ps.auto_leading * l.faces[glyph.face as usize].size_px, |points| points * l.px_per_pt)
+                })
+                .fold(0.0, f32::max);
+            height = height.max(leading);
+        }
+        // The box uses ascender placement; keep every baseline that fit the original probe.
+        height = height.max(boxed.lines.last().map_or(0.0, |ln| ln.baseline - y0));
         let y = y0 - b0;
         t.shape = TextShape::Box { x: 0.0, y: 0.0, width, height };
         t.transform = then_translate(&t.transform, f64::from(x), f64::from(y));
@@ -1141,3 +1161,7 @@ mod tests;
 #[cfg(test)]
 #[path = "type_anti_alias_history_tests.rs"]
 mod anti_alias_history_tests;
+
+#[cfg(test)]
+#[path = "type_convert_paragraph_box_tests.rs"]
+mod type_convert_paragraph_box_tests;
