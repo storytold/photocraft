@@ -107,7 +107,8 @@ fn inside_the_transform_box_the_hover_shows_the_arrow_with_the_cross() {
     let mut app = app();
     app.ui.tool_options.move_show_transform = true;
     assert!(crate::canvas::transform_controls::frame(&app).is_some(), "the active layer shows its transform box");
-    assert_eq!(hover(&mut app, 120.0, 120.0, Modifiers::NONE), cross());
+    // Off the centre: the reference point there has its own drag (#18161), and off the handles (#16820).
+    assert_eq!(hover(&mut app, 110.0, 128.0, Modifiers::NONE), cross());
 }
 
 #[test]
