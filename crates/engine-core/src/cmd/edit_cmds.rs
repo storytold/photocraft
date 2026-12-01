@@ -158,6 +158,16 @@ fn has_pixels(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
+/// Layer Via Cut is greyed while a group around the active layer has Lock All (#18277). A Lock All on the layer
+/// itself and the other lock kinds were not measured: the entry stays enabled and running it is refused.
+fn can_layer_via_cut(s: &Session) -> std::result::Result<(), String> {
+    has_pixels(s)?;
+    let d = s.active().ok_or("no document open")?;
+    let path = d.active_layer.and_then(|id| d.doc.path_of(id)).unwrap_or_default();
+    let groups = path.split_last().map_or(&[][..], |(_, groups)| groups);
+    if d.doc.locks_at(groups).all { Err("the layer is in a locked group".into()) } else { Ok(()) }
+}
+
 /// Copy only reads: any layer that shows pixels will do, so a smart object, type or shape layer
 /// copies what it shows (Photoshop).
 fn has_layer_pixels(s: &Session) -> std::result::Result<(), String> {
@@ -1253,7 +1263,7 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| paste(s, p, true)
         ),
         spec!("layer.new.layerViaCopy", "Layer Via Copy", &["Layer", "New"], Some("Cmd+J"), "{}", has_doc, |s, _| layer_via(s, false)),
-        spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", has_pixels, |s, _| layer_via(s, true)),
+        spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", can_layer_via_cut, |s, _| layer_via(s, true)),
         spec!("layer.mergeVisible", "Merge Visible", &["Layer"], Some("Cmd+Shift+E"), "{}", has_doc, |s, _| merge_visible(s)),
         spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_pixels, |s, _| auto_adjust(s, "tone")),
         spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", has_pixels, |s, _| auto_adjust(s, "contrast")),
@@ -1315,3 +1325,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "layer_via_cut_locked_group_tests.rs"]
+mod layer_via_cut_locked_group_tests;
