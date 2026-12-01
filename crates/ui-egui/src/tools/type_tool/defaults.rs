@@ -248,7 +248,7 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     if app.run("type.setStyle", p).is_ok()
         && let Some(kept) = kept
     {
-        insertion_style::rebase(app, kept);
+        insertion_style::rebase(app, kept, &props);
     }
 }
 
