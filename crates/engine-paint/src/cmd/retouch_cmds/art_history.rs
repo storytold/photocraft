@@ -171,27 +171,52 @@ pub const CANVAS_SIZE: &str = "Could not use the art history brush because the c
 pub const NO_SOURCE: &str = "Could not use the art history brush because no history state has been designated as the source for painting.";
 pub const MULTICHANNEL: &str = "Could not use the art history brush because it paints only when either all default channels or any single channel is selected.";
 
+/// Layered 16-bit documents take this text for Lock All, a hidden target or a group (#18505).
+pub const BITS16: &str =
+    "Could not use the art history brush because it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).";
+
+/// A 16-bit document with more than one layer: Lock All, hidden and group refusals yield [`BITS16`]
+/// instead of their own alerts (#18505).
+fn sixteen_bit_layered(doc: &photocraft_doc::Document) -> bool {
+    doc.depth == photocraft_color::SampleType::U16 && doc.layer_count() > 1
+}
+
 /// The command's precondition: a pixel layer, as the other retouching tools, with the alert text
-/// when a group is active. An 8-bit Multichannel document with every channel targeted passes, so
-/// the stroke can answer with [`MULTICHANNEL`] (#18510).
+/// when a group is active (the 16-bit text in a layered 16-bit document, #18505). An 8-bit
+/// Multichannel document with every channel targeted passes, so the stroke can answer with
+/// [`MULTICHANNEL`] (#18510).
 pub(super) fn enabled(s: &Session) -> std::result::Result<(), String> {
     if inks_only_8_bit(s) && !crate::channel_cmds::edits_channel(s) {
         return Ok(());
     }
-    super::has_pixel_layer(s).map_err(|why| if crate::active_layer_of(s).is_ok_and(|l| l.is_group()) { GROUP.into() } else { why })
+    let group = crate::active_layer_of(s).is_ok_and(|l| l.is_group());
+    if group && s.active().is_some_and(|st| sixteen_bit_layered(&st.doc)) {
+        return Err(BITS16.into());
+    }
+    super::has_pixel_layer(s).map_err(|why| if group { GROUP.into() } else { why })
+}
 }
 
 /// The targeted layer's pixels can't be painted: a group's (also one with a mask, which the
 /// precondition lets through for its mask), or Lock All or Lock Image Pixels, refused with the
-/// alert texts. A mask or channel target keeps the shared checks (not measured).
+/// alert texts. In a layered 16-bit document, Lock All and a group take the 16-bit text (#18505);
+/// Lock Image Pixels alone keeps today's locked text (not measured). A mask or channel target
+/// keeps the shared checks (not measured).
 fn refuse_layer(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -> Result<()> {
     let (Some(id), Some(st)) = (id, s.active()) else { return Ok(()) };
     let Some(layer) = st.doc.layer(id).filter(|_| pixel_target(p)) else { return Ok(()) };
+    let bits16 = sixteen_bit_layered(&st.doc);
     if layer.is_group() {
-        return Err(EngineError::Other(GROUP.into()));
+        return Err(EngineError::Other(if bits16 { BITS16 } else { GROUP }.into()));
     }
     let locks = st.doc.effective_locks(id);
-    if locks.all || locks.pixels { Err(EngineError::Other(LOCKED.into())) } else { Ok(()) }
+    if locks.all {
+        return Err(EngineError::Other(if bits16 { BITS16 } else { LOCKED }.into()));
+    }
+    if locks.pixels {
+        return Err(EngineError::Other(LOCKED.into()));
+    }
+    Ok(())
 }
 
 fn pixel_target(p: &Value) -> bool {
@@ -680,8 +705,13 @@ mod art_history_mode_mismatch_tests;
 mod art_history_depth_tests;
 
 #[cfg(test)]
+#[cfg(test)]
 #[path = "art_history_16bit_background_tests.rs"]
 mod art_history_16bit_background_tests;
+
+#[cfg(test)]
+#[path = "art_history_16bit_layer_refusal_tests.rs"]
+mod art_history_16bit_layer_refusal_tests;
 
 #[cfg(test)]
 #[path = "art_history_indexed_bitmap_tests.rs"]

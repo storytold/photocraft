@@ -16,6 +16,9 @@ pub const HIDDEN: &str = "Could not complete your request because the target lay
 
 /// The Art History Brush's own alert text (#12638).
 pub const ART_HISTORY_HIDDEN: &str = "Could not use the art history brush because the target layer is hidden.";
+/// Layered 16-bit documents take this instead of [`ART_HISTORY_HIDDEN`] (#18505).
+pub const ART_HISTORY_BITS16: &str =
+    "Could not use the art history brush because it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).";
 
 /// The Background Eraser's layer alert (#18095).
 pub const BACKGROUND_ERASER_HIDDEN: &str = "Could not use the background eraser because the target layer is hidden.";
@@ -121,7 +124,13 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     }
     // The Art History Brush's text was measured on a layer's pixels only.
     Some(match id {
-        "paint.artHistoryBrush" if target == Target::Pixels => ART_HISTORY_HIDDEN,
+        "paint.artHistoryBrush" if target == Target::Pixels => {
+            if st.doc.depth == photocraft_color::SampleType::U16 && st.doc.layer_count() > 1 {
+                ART_HISTORY_BITS16
+            } else {
+                ART_HISTORY_HIDDEN
+            }
+        }
         "paint.backgroundEraser" if background_eraser_hidden_is_measured(&st.doc, layer, target) => BACKGROUND_ERASER_HIDDEN,
         _ => HIDDEN,
     })
