@@ -463,7 +463,7 @@ How each MCP tool maps onto control methods in bridge mode:
 | `doc_export_layers {dir, …}` | `engine.execute {command: "file.export.layersToFiles", params}` |
 | `doc_export_data_sets {dir, …}` | `engine.execute {command: "file.export.dataSetsAsFiles", params}` |
 | `doc_import_data_sets {path, …}` | `engine.execute {command: "file.import.variableDataSets", params}` |
-| `doc_save {path?, quality?, …}` / `doc_export {path, quality?, …}` | `app.save {path?, qualityPercent?, …}`. `quality` is forwarded as an exact JPEG or lossy WebP percentage. Layered TIFF, TIFF compression, transparency, pyramid, TGA bits, DDS options and Maximize Compatibility also reach the app. |
+| `doc_save {path?, tgaBits?, ddsCompression?, ddsMipmaps?, maximizeCompatibility?}` / `doc_export {path, tgaBits?, ddsCompression?, ddsMipmaps?, maximizeCompatibility?}` | `app.save {path?, tgaBits?, ddsCompression?, ddsMipmaps?, maximizeCompatibility?}` |
 | `doc_render_preview {max_side?}` | `ui.screenshot`, returned directly as PNG image content |
 | `session_list`, `ui_inspect` | `ui.inspect` |
 | `ui_screenshot {max_side?}` | `ui.screenshot`, returned as PNG image content |
@@ -475,6 +475,8 @@ How each MCP tool maps onto control methods in bridge mode:
 Bridge previews capture the app window; passing `index` is an error. Headless `doc_render_preview` supports `index` without changing the active document.
 
 Desktop saves use the active document and select the format from the output path.
+The MCP `quality` option reaches `app.save` as an exact JPEG or lossy WebP `qualityPercent`.
+The `tiffLayers`, `tiffCompression`, `tiffTransparency` and `tiffPyramid` options also reach the app.
 `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode.
 
 The `ui_*` tools and `control_call` work only in bridge mode. A headless server (`--headless`, or plain `mcp` without the suite's `AI-MCP` flag) does not list them, and calling one is a protocol error for an unknown tool. Plain `mcp` with the flag lists them; while it runs headless because the app is closed, they return a tool error that explains how to start bridge mode.
