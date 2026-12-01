@@ -531,7 +531,8 @@ pub struct Tools {
     /// History state (#2259). Off: every press is a state.
     pub bundle_nudges: bool,
     /// The longest pause, in milliseconds, between two nudges that still bundle into one state.
-    /// Longer than a key's auto-repeat delay (about half a second), so a held key is one state.
+    /// Longer than a key's auto-repeat delay (about half a second), so a held key is one state,
+    /// and than a few seconds of looking between taps, which still nudge as one state (#18141).
     pub nudge_bundle_pause_ms: u32,
 }
 
@@ -553,7 +554,7 @@ impl Default for Tools {
             tablet_input: TabletInput::WindowsInk,
             pressure_curve: vec![[0.0, 0.0], [1.0, 1.0]],
             bundle_nudges: true,
-            nudge_bundle_pause_ms: 1000,
+            nudge_bundle_pause_ms: 5000,
         }
     }
 }

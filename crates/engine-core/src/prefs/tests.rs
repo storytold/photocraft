@@ -767,16 +767,17 @@ fn ruler_units_round_to_their_own_decimal_places() {
 }
 
 /// #2259: arrow-key nudges bundle into one History state by default, within a pause long enough
-/// for a held key's auto-repeat delay; both are Tools preferences with a validated range.
+/// for a held key's auto-repeat delay and a few seconds between taps (#18141); both are Tools
+/// preferences with a validated range.
 #[test]
 fn nudge_bundling_preferences() {
     let p = Preferences::default();
     assert!(p.tools.bundle_nudges);
-    assert_eq!(p.tools.nudge_bundle_pause_ms, 1000);
+    assert_eq!(p.tools.nudge_bundle_pause_ms, 5000);
     // Preferences saved before these existed load with the defaults.
     let old: Preferences = serde_json::from_value(json!({"tools": {"showTooltips": false}})).unwrap();
     assert!(old.tools.bundle_nudges && !old.tools.show_tooltips);
-    assert_eq!(old.tools.nudge_bundle_pause_ms, 1000);
+    assert_eq!(old.tools.nudge_bundle_pause_ms, 5000);
 
     let mut s = session();
     assert_eq!(s.execute("prefs.get", json!({"path": "tools.bundleNudges"})).unwrap(), json!(true));
