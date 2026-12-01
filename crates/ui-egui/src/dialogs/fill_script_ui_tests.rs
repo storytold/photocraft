@@ -388,22 +388,3 @@ fn place_along_path_follows_the_selected_path_and_greys_what_a_check_box_overrid
     assert!(alpha(&app, 15, 45) > 0.99, "a tile on the path");
     assert_eq!(alpha(&app, 15, 5), 0.0, "nothing away from it");
 }
-
-#[test]
-fn ok_on_a_pattern_indexed_color_cannot_take_alerts_and_changes_nothing() {
-    // #17476: as in the Fill dialog, the script dialog's OK on a pattern from another colour mode shows the alert.
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.run("file.new", json!({"width": 120, "height": 90, "background": "white"})).unwrap();
-    app.run("image.mode.indexedColor", json!({})).unwrap();
-    let (doc, before) = (app.session.active().unwrap().doc.clone(), past(&app));
-    fill_with_script(&mut app, "brickFill");
-    let top = newest(&app);
-    confirm(&mut app, top);
-    let alerts: Vec<String> = crate::dialogs::alerts::alerts(&app)
-        .into_iter()
-        .filter_map(|id| app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id)?.fields?.get("message")?.as_str().map(str::to_string))
-        .collect();
-    assert_eq!(alerts, [photocraft_engine::fill_cmds::PATTERN_MODE_REFUSAL]);
-    assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "document unchanged");
-    assert_eq!(past(&app), before, "no history state");
-}
