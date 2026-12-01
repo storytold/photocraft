@@ -83,8 +83,10 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
     let owned = panel.to_owned();
     let show = show.unwrap_or_else(|| !is_front(app, panel));
     if app.ui.docking.layout().opens_in_flyout(&owned) {
-        app.ui.flyout = show.then_some(owned);
-        app.dock_model.flyout_requested = true;
+        if show || app.ui.flyout.as_deref() == Some(panel) {
+            app.ui.flyout = show.then_some(owned);
+            app.dock_model.flyout_requested = true;
+        }
         return Ok(show);
     }
     if !show && !is_shown(app, panel) {
