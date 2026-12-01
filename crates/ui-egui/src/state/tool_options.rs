@@ -62,6 +62,10 @@ pub struct ToolOptions {
     pub gradient_classic: bool,
     /// Blend mode used by both live and classic gradient drags.
     pub gradient_blend_mode: photocraft_color::BlendMode,
+    /// Classic gradient › Mode: Behind, which paints only the pixels' transparency (#12011).
+    /// Picking it sets `gradient_blend_mode` to Normal, as the Paint Bucket's Behind does; picking
+    /// any other mode leaves it.
+    pub gradient_behind: bool,
     pub fill_opacity: f32,
     /// Paint Bucket fill source: false = Foreground colour, true = Pattern (Patterns panel selection).
     pub bucket_fill_pattern: bool,
@@ -493,6 +497,7 @@ impl Default for ToolOptions {
             gradient_dither: true,
             gradient_classic: false,
             gradient_blend_mode: photocraft_color::BlendMode::Normal,
+            gradient_behind: false,
             fill_opacity: 100.0,
             bucket_fill_pattern: false,
             bucket_blend_mode: photocraft_color::BlendMode::Normal,

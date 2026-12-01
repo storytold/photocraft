@@ -918,6 +918,8 @@ mod transform_drag_start_tests;
 #[cfg(test)]
 mod artboard_from_group_label_tests;
 #[cfg(test)]
+mod free_transform_smart_object_unchanged_commit_tests;
+#[cfg(test)]
 mod layer_props_ui_tests;
 #[cfg(test)]
 mod notice_text_tests;
@@ -969,6 +971,8 @@ mod move_history_names_tests;
 #[cfg(test)]
 mod move_shift_diagonal_tests;
 
+#[cfg(test)]
+mod layer_reveal_automation_tests;
 #[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
@@ -1039,6 +1043,9 @@ mod options_bar_lead_centred_tests;
 
 #[cfg(test)]
 mod options_bar_mode_wheel_tests;
+
+#[cfg(test)]
+mod gradient_behind_mode_bar_tests;
 
 #[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;

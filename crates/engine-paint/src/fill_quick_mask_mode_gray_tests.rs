@@ -12,9 +12,10 @@ const RED: [f32; 4] = [200.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0];
 fn session(mode: &str, depth: u32) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 20, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+    // Quick Mask keeps its own swatch pair (#17490): the colours are picked once in it.
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     s.tools.foreground = RED;
     s.tools.background = RED;
-    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     s
 }
 

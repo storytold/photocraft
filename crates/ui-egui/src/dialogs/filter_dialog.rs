@@ -596,8 +596,8 @@ fn builder(
         }
         if key == "image.mode.colorTable" {
             dialog = dialog.extra_buttons(vec![
-                ("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other)),
-                ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other)),
+                ("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true)),
+                ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other).stays_open(true)),
             ]);
         }
         dialog
