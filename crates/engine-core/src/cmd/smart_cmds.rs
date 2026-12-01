@@ -123,17 +123,17 @@ fn linked_layers(doc: &Document) -> Vec<LayerId> {
         .map(|(_, _, l)| l.id)
         .collect()
 }
-fn has_any_linked(s: &Session) -> std::result::Result<(), String> {
+/// Document-wide smart-object commands (Update All Modified Content, Embed All Linked): enabled
+/// whenever the document contains at least one smart object, embedded or linked (#18462).
+fn has_any_smart(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    if linked_layers(&d.doc).is_empty() { Err("the document has no linked smart object".into()) } else { Ok(()) }
+    if d.doc.walk().into_iter().any(|(_, _, l)| matches!(l.content, LayerContent::Smart(_))) { Ok(()) } else { Err("the document has no smart object".into()) }
 }
 /// Embed All Linked: reads every linked file first, so a missing one refuses the whole step.
+/// With only embedded smart objects in the document, records one history step and changes nothing.
 fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let ids = linked_layers(doc);
-    if ids.is_empty() {
-        return Err(other("the document has no linked smart object"));
-    }
     let mut sources = Vec::with_capacity(ids.len());
     for id in &ids {
         let src = &smart(doc, *id)?.source;
@@ -294,14 +294,7 @@ pub fn specs() -> Vec<CommandSpec> {
             |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             crate::link_watch::update_changed
         ),
-        spec!(
-            "layer.smartObjects.updateAllModifiedContent",
-            "Update All Modified Content",
-            SO,
-            "{}",
-            |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
-            |s, _| update_all(s)
-        ),
+        spec!("layer.smartObjects.updateAllModifiedContent", "Update All Modified Content", SO, "{}", has_any_smart, |s, _| update_all(s)),
         spec!(
             "layer.smartObjects.convertToLayers",
             "Convert to Layers",
@@ -321,7 +314,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Embed All Linked",
             SO,
             "{} (every linked smart object of the active document becomes embedded in one history step; a linked file that can't be read refuses the whole step and the error names it) -> {embedded: [layer ids]}",
-            has_any_linked,
+            has_any_smart,
             embed_all_linked
         ),
         spec!(
@@ -434,6 +427,8 @@ pub fn specs() -> Vec<CommandSpec> {
 mod stack_cache;
 mod unpack;
 
+#[cfg(test)]
+mod document_wide_enabled_tests;
 #[cfg(test)]
 mod reset_transform_enabled_tests;
 #[cfg(test)]
