@@ -1571,8 +1571,7 @@ fn flag_value_forms_and_repeats() {
     assert!(err.contains("--filter"), "{err}");
 }
 
-/// Each `--params` applies to the `--cmd` before it; a `--cmd` without one gets `{}`; a
-/// `--params` ahead of every `--cmd` fails naming `--params`.
+/// Each `--params` applies to the `--cmd` before it; a `--cmd` without one gets `{}`.
 #[test]
 fn run_pairs_params_with_the_preceding_cmd() {
     let Invoke { code, stdout: out, stderr: err } = invoke(&[
@@ -1603,9 +1602,36 @@ fn run_pairs_params_with_the_preceding_cmd() {
     // Layers list top first: Third, the unnamed middle one, First, Background. Pairing --params
     // with --cmd by position (params[i] -> cmd[i]) would name the middle one Third instead.
     assert_eq!((names[0], names[2]), ("Third", "First"), "{names:?}");
-    let Invoke { code, stderr: err, .. } = invoke(&["run", "--new", "{}", "--params", "{}", "--cmd", "layer.new.layer"]);
-    assert_ne!(code, 0);
-    assert!(err.contains("--params"), "{err}");
+}
+
+#[test]
+fn run_rejects_repeated_or_unpaired_params_before_opening_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("missing.png");
+    let output = dir.path().join("result.png");
+    for (flags, expected) in [
+        (
+            &["--cmd", "layer.new.layer", "--params", "null", "--params", r#"{"name":"Second"}"#, "--cmd", "document.inspect"][..],
+            "--params can be used only once per --cmd",
+        ),
+        (&["--params", "{}", "--cmd", "layer.new.layer"][..], "--params must follow a --cmd"),
+        (&["--params", "{}"][..], "--params must follow a --cmd"),
+    ] {
+        let result = bin().arg("run").arg(&input).arg("--out").arg(&output).args(flags).output().unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(2), "{flags:?}: {stderr}");
+        assert!(stderr.contains(expected), "{flags:?}: {stderr}");
+        assert!(result.stdout.is_empty(), "{flags:?}");
+        assert!(!output.exists(), "{flags:?}");
+    }
+}
+
+#[test]
+fn run_rejects_repeated_params_before_creating_the_document() {
+    let Invoke { code, stdout, stderr } = invoke(&["run", "--new", "null", "--cmd", "layer.new.layer", "--params", "{}", "--params", "{}"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("--params can be used only once per --cmd"), "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
 }
 
 /// #7789: `convert` opens a developed raw at Raw Defaults › Resolution (default 300 ppi), as
