@@ -955,6 +955,11 @@ fn mixer_load_pixel(s: &mut Session, p: &Value) -> Result<Value> {
 /// channel or Quick Mask `target` is refused rather than recolouring the layer instead.
 fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSettings, photocraft_doc::LayerId)> {
     let cmd = "paint.colorReplacement";
+    // A mask, adjustment layer, group mask or channel target is refused first, with the
+    // reference application's words (#17782).
+    if let Some(why) = photocraft_engine_core::hidden_target::color_replacement_target(s, p) {
+        return Err(EngineError::Other(why.into()));
+    }
     // The modes and depths the reference application refuses, with its words (#11923). The live
     // stroke runs this setup too, so it previews nothing in them. 32-bit Grayscale, CMYK and Lab,
     // Multichannel and Duotone weren't measured and keep painting.

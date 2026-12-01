@@ -100,6 +100,12 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     if hidden && spot_healing_quiet(app, tool) {
         return None;
     }
+    // The Color Replacement tool's target alerts come before the hidden and locked ones (#17782).
+    if tool == Tool::ColorReplacement
+        && let Some(why) = photocraft_engine::hidden_target::color_replacement_target(&app.session, &json!({"target": crate::canvas::paint_target(app)}))
+    {
+        return Some(tl!(why).to_owned());
+    }
     let name = tool_name(app, tool)?;
     // The Art History Brush's (#12638) and the Color Replacement tool's (#11924) hidden alerts were measured on a
     // layer's pixels only: a hidden mask or channel target keeps the status bar.
@@ -221,6 +227,10 @@ mod smudge_refusal_alert_tests;
 #[cfg(test)]
 #[path = "../color_replacement_refusal_alert_tests.rs"]
 mod color_replacement_refusal_alert_tests;
+
+#[cfg(test)]
+#[path = "color_replacement_target_alerts_tests.rs"]
+mod color_replacement_target_alerts_tests;
 
 #[cfg(test)]
 #[path = "remove_hidden_layer_tests.rs"]
