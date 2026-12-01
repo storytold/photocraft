@@ -3444,7 +3444,7 @@ fn selective_color_reporter_matrix_through_an_adjustment_layer() {
     for (x, px) in input.px.iter().enumerate() {
         base.surface_mut().unwrap().write_pixel(x as i32, 0, &photocraft_raster::from_rgba(&PixelFormat::RGBA32F, *px));
     }
-    doc.layers = vec![base, Layer::new("selective color", LayerContent::Adjustment(adj.clone()))];
+    doc.layers = vec![base, Layer::new("selective color", LayerContent::Adjustment(adj.clone()))].into();
     let rendered = render(&doc, doc.bounds());
     check(&rendered, "adjustment layer");
     assert_eq!(rendered.px, destructive.px);
