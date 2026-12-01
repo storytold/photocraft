@@ -407,10 +407,17 @@ pub struct ToolState {
     /// and the alternate pair used while targeting masks.
     /// Each association also records its RGB stand-in.
     pub cmyk_roles: CmykRoles,
+    /// The active document is in Quick Mask ([`ToolState::quick_mask`]).
+    pub quick_mask_on: bool,
+    /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
+    /// Mask, the pixel (or layer mask) pair inside it (#17490).
+    pub quick_mask_aside: ([[f32; 4]; 2], CmykPair),
 }
 
 /// Native CMYK inks associated with each color role.
-pub type CmykRoles = [[Option<([f32; 3], [f32; 4])>; 2]; 2];
+pub type CmykRoles = [CmykPair; 2];
+/// Native CMYK inks of one foreground/background pair.
+pub type CmykPair = [Option<([f32; 3], [f32; 4])>; 2];
 impl ToolState {
     /// How many CMYK picks are remembered.
     pub const CMYK_PICKS: usize = 8;
@@ -498,11 +505,40 @@ impl ToolState {
             return false;
         }
         self.mask_targeted = mask;
+        // In Quick Mask the pixel or mask pair is the one Quick Mask put aside.
+        if self.quick_mask_on {
+            let (pair, roles) = &mut self.quick_mask_aside;
+            std::mem::swap(&mut self.other_colors, pair);
+            std::mem::swap(&mut self.cmyk_roles[1], roles);
+            return true;
+        }
         self.cmyk_roles.swap(0, 1);
         let [fg, bg] = std::mem::replace(&mut self.other_colors, [self.foreground, self.background]);
         self.foreground = fg;
         self.background = bg;
         true
+    }
+
+    /// Enter or leave Quick Mask. As in the reference application, Quick Mask keeps its own
+    /// app-wide foreground/background pair (white / black until one is picked): entering puts
+    /// the current pair aside and brings the Quick Mask pair back, leaving restores the pair
+    /// unchanged (#17490). Not kept between sessions. Returns whether the state changed.
+    pub fn quick_mask(&mut self, on: bool) -> bool {
+        if self.quick_mask_on == on {
+            return false;
+        }
+        self.quick_mask_on = on;
+        let (pair, roles) = &mut self.quick_mask_aside;
+        std::mem::swap(&mut self.foreground, &mut pair[0]);
+        std::mem::swap(&mut self.background, &mut pair[1]);
+        std::mem::swap(&mut self.cmyk_roles[0], roles);
+        true
+    }
+
+    /// The current pair and its CMYK roles as they are outside Quick Mask: the pair Quick Mask
+    /// put aside while it is on, for what stores the swatches.
+    pub fn outer_pair(&self) -> ([[f32; 4]; 2], CmykPair) {
+        if self.quick_mask_on { self.quick_mask_aside } else { ([self.foreground, self.background], self.cmyk_roles[0]) }
     }
 }
 
@@ -527,6 +563,8 @@ impl Default for ToolState {
             other_colors: Self::MASK_COLORS,
             cmyk_picks: Vec::new(),
             cmyk_roles: [[None; 2]; 2],
+            quick_mask_on: false,
+            quick_mask_aside: (Self::MASK_COLORS, [None; 2]),
         }
     }
 }
@@ -566,6 +604,10 @@ pub fn selected_in(doc: &Document, active: Option<LayerId>, selected: &[LayerId]
     ids.dedup();
     ids
 }
+
+#[cfg(test)]
+#[path = "quick_mask_swatch_pair_tests.rs"]
+mod quick_mask_swatch_pair_tests;
 
 #[cfg(test)]
 mod selected_tests {
