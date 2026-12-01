@@ -641,6 +641,7 @@ fn file_error(operation: &str, path: &str, error: std::io::Error) -> AutomationE
     let message = format!("automation {operation} `{path}` failed ({kind:?}): {error}");
     match kind {
         std::io::ErrorKind::NotFound => AutomationError::FileNotFound(message),
+        std::io::ErrorKind::PermissionDenied => AutomationError::PathNotAuthorized(format!("I/O: {message}")),
         _ => AutomationError::Io(message),
     }
 }
