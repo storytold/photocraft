@@ -1,7 +1,8 @@
-# Global Perspective Warp - solver and engine command
+# Global Perspective Warp - solver, engine command and guide editor
 
-This first independent contribution adds only the solver and headless engine
-command edit.perspectiveWarpGlobal; the guide editor UI is a separate PR.
+This contribution adds the solver, the engine command
+edit.perspectiveWarpGlobal and, on top of it, an interactive guide editor in
+the canvas (Edit > Global Perspective Warp).
 
 Independent door/window quadrilaterals constrain ONE global homography of
 the entire active raster photo layer. No piecewise patch warps, folds or
@@ -30,4 +31,9 @@ Provenance: original full V3.2 source at SHA
 Prior portable Windows acceptance applies only to that exact older source;
 this split branch requires its own build/tests/CI before integration.
 
-This advanced command is intentionally headless; it does not add a Photoshop-style menu command or a replacement for the existing multi-plane Perspective Warp UI. A single global transform applies to the entire raster layer.
+The engine command is headless: it takes its guides as parameters. The guide
+editor (Edit > Global Perspective Warp) collects independent guides in the
+canvas, previews the fitted transform and calls the command once on Commit,
+so an effective warp is one undo step. It does not replace the existing
+multi-plane Perspective Warp. A single global transform applies to the entire
+raster layer.
