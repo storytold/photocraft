@@ -312,7 +312,7 @@ pub fn start_open(
     match app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())? {
         // Inline (wasm, or background jobs off): finish now, like a background open that ended at
         // once. A preflight keeps the slot and set order in its memory prompt.
-        Started::Done(v) => finish_open_bytes(app, name, path.as_deref(), error_source.as_deref(), &v, slot, order, kept),
+        Started::Done(v) => finish_open_bytes(app, name, path.as_deref(), error_source.as_deref(), slot, order, OpenCompletion { value: &v, bytes: kept }),
         Started::Job(job) => {
             if let Some(kept) = kept {
                 app.jobs.open_bytes.insert(job, kept);
@@ -408,7 +408,7 @@ pub(crate) fn finish_open_tab(app: &mut PhotocraftApp, tab: &OpenTab, v: &Value)
 
 /// [`finish_open_tab`] with the tab's kept source bytes already taken out of [`JobsUi::open_bytes`].
 fn finish_open_tab_with(app: &mut PhotocraftApp, tab: &OpenTab, v: &Value, kept: Option<Arc<Vec<u8>>>) -> Result<(), String> {
-    let r = finish_open_bytes(app, &tab.name, tab.path.as_deref(), tab.error_source.as_deref(), v, tab.slot, tab.order, kept);
+    let r = finish_open_bytes(app, &tab.name, tab.path.as_deref(), tab.error_source.as_deref(), tab.slot, tab.order, OpenCompletion { value: v, bytes: kept });
     end_batch(app);
     r
 }
@@ -762,7 +762,13 @@ fn finish_open(
     slot: Option<usize>,
     order: Option<OpenOrder>,
 ) -> Result<(), String> {
-    finish_open_bytes(app, name, path, error_source, v, slot, order, None)
+    finish_open_bytes(app, name, path, error_source, slot, order, OpenCompletion { value: v, bytes: None })
+}
+
+/// The decode result and any pathless RAW source associated with it.
+struct OpenCompletion<'a> {
+    value: &'a Value,
+    bytes: Option<Arc<Vec<u8>>>,
 }
 
 /// [`finish_open`] for a file that came without a path: `bytes` are its contents, kept (only for a
@@ -772,10 +778,9 @@ fn finish_open_bytes(
     name: &str,
     path: Option<&str>,
     error_source: Option<&str>,
-    v: &Value,
     slot: Option<usize>,
     order: Option<OpenOrder>,
-    bytes: Option<Arc<Vec<u8>>>,
+    OpenCompletion { value: v, bytes }: OpenCompletion<'_>,
 ) -> Result<(), String> {
     if let Some(preflight_id) = v.get("pendingPreflight").and_then(Value::as_u64) {
         let estimated = v.get("estimated").and_then(Value::as_u64).unwrap_or(0);
