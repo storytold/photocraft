@@ -67,7 +67,7 @@ pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
         src.opacity_midpoints.clear();
     } else {
         if opacity_stops.len() != src.opacity_stops.len() {
-            src.opacity_midpoints.clear();
+            src.opacity_midpoints = kept_segment_mids(&src.opacity_stops, &src.opacity_midpoints, opacity_stops);
         }
         src.opacity_stops = opacity_stops.clone();
     }
@@ -92,6 +92,20 @@ pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
         *opacity_stops = baked;
     }
     edited
+}
+
+/// The midpoints of `new`'s segments after a stop was added or deleted: a segment between the
+/// same two locations as one of `old`'s keeps its midpoint, a split or merged one starts halfway.
+fn kept_segment_mids(old: &[(f32, f32)], old_mids: &[f32], new: &[(f32, f32)]) -> Vec<f32> {
+    let sorted = |s: &[(f32, f32)]| {
+        let mut t: Vec<f32> = s.iter().map(|s| s.0).collect();
+        t.sort_by(f32::total_cmp);
+        t
+    };
+    let (old, new) = (sorted(old), sorted(new));
+    let mids: Vec<f32> =
+        new.windows(2).map(|w| old.windows(2).position(|o| o[0] == w[0] && o[1] == w[1]).and_then(|k| old_mids.get(k).copied()).unwrap_or(0.5)).collect();
+    if mids.iter().all(|m| (m - 0.5).abs() < 1e-6) { Vec::new() } else { mids }
 }
 
 /// `gradient.fill.set`'s `method` and `smoothness` (Photoshop's interpolation) on a view: they
