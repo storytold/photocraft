@@ -9,7 +9,7 @@ use serde_json::json;
 const HDR: &str = "image.adjustments.hdrToning";
 
 fn new_doc(mode: &str, depth: u32) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "mode": mode, "depth": depth, "background": "white"})).unwrap();
     s
 }
@@ -40,6 +40,24 @@ fn cmyk_lab_and_indexed_documents_refuse_hdr_toning() {
     let mut indexed = new_doc("rgb", 8);
     indexed.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
     assert_refused(indexed, "Indexed Color");
+}
+
+#[test]
+fn targeted_hdr_toning_names_the_unsupported_mode_before_the_channel() {
+    let mut indexed = new_doc("rgb", 8);
+    indexed.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
+    let target = json!({"target": {"color": 0}});
+    for (mut s, reason) in [
+        (new_doc("cmyk", 8), "CMYK Color"),
+        (new_doc("lab", 8), "Lab Color"),
+        (indexed, "Indexed Color"),
+        (new_doc("rgb", 8), "requires the composite channel"),
+    ] {
+        let disabled = s.disabled_reason_with(HDR, &target).unwrap();
+        assert!(disabled.contains(reason), "{disabled}");
+        let error = s.execute(HDR, target.clone()).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+    }
 }
 
 #[test]
@@ -94,7 +112,7 @@ fn the_refusals_say_why() {
 
 #[test]
 fn no_document_is_unchanged() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     assert!(!s.is_enabled(HDR));
     assert_eq!(super::hdr_toning_enabled(&s).unwrap_err(), "no document open");
     assert!(s.execute(HDR, json!({})).is_err());

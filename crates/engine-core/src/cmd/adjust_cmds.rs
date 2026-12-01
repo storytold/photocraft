@@ -501,22 +501,27 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 /// (#14735). RGB and Grayscale keep it; Duotone and Multichannel were not measured and keep
 /// today's behaviour (`Session::precondition` refuses Bitmap for every adjustment but Invert).
 fn hdr_toning_enabled(s: &Session) -> std::result::Result<(), String> {
-    use photocraft_color::ColorMode;
     let d = s.active().ok_or("no document open")?;
-    let mode = match d.doc.mode {
-        ColorMode::Cmyk => Some("CMYK Color"),
-        ColorMode::Lab => Some("Lab Color"),
-        ColorMode::Indexed => Some("Indexed Color"),
-        _ => None,
-    };
     // The mode comes first: deselecting can't fix it.
-    if let Some(m) = mode {
-        return Err(format!("HDR Toning needs an RGB or Grayscale document (this one is {m})"));
+    if let Some(reason) = hdr_toning_mode_refusal(d.doc.mode) {
+        return Err(reason);
     }
     if d.doc.selection.is_some() {
         return Err("HDR Toning works on the whole image: deselect first".into());
     }
     Ok(())
+}
+
+/// A document mode that excludes HDR Toning even when the composite channel is targeted.
+pub(crate) fn hdr_toning_mode_refusal(mode: photocraft_color::ColorMode) -> Option<String> {
+    use photocraft_color::ColorMode;
+    let label = match mode {
+        ColorMode::Cmyk => "CMYK Color",
+        ColorMode::Lab => "Lab Color",
+        ColorMode::Indexed => "Indexed Color",
+        _ => return None,
+    };
+    Some(format!("HDR Toning needs an RGB or Grayscale document (this one is {label})"))
 }
 
 // ---------- commands ----------
