@@ -799,7 +799,6 @@ fn finish_open_bytes(
     }
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
-    let bytes = bytes.filter(|_| crate::camera_raw_ui::wants_open_dialog(app, &warnings));
     let held = |doc, read_only, question, policy_applied| crate::open_prompt::Held {
         doc,
         read_only,
@@ -836,7 +835,7 @@ fn finish_open_bytes(
     if let Some(slot) = tab_slot(app, slot, order) {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
-    after_open(app, document, name, path, &warnings, bytes.as_deref().map(Vec::as_slice))
+    after_open(app, document, name, path, &warnings, bytes.as_ref())
 }
 
 /// What every open does for its admitted document: remember where it came from, say

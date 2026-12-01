@@ -1557,6 +1557,44 @@ fn a_pathless_raw_background_open_keeps_its_bytes_for_camera_raw() {
     assert!(mean_red(&app) > before + 0.05, "re-developed from the kept sensor data: {before} → {}", mean_red(&app));
 }
 
+#[test]
+fn a_pathless_raw_held_behind_a_prompt_keeps_bytes_when_the_camera_raw_preference_changes() {
+    let (mut app, dng) = raw_app();
+    app.background_jobs = true;
+    let ctx = egui::Context::default();
+    app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    crate::open_prompt::arrive(
+        &mut app,
+        crate::open_prompt::Held {
+            doc: (*session.active().unwrap().doc).clone(),
+            read_only: false,
+            damage_pending: true,
+            name: "Earlier damaged file".into(),
+            path: None,
+            warnings: Vec::new(),
+            bytes: None,
+            slot: None,
+            order: None,
+            question: None,
+            policy_applied: false,
+            smart_object: false,
+        },
+    );
+    app.open_bytes("IMG_0001.dng", &dng).unwrap();
+    finish_background_opens(&mut app, &ctx);
+    assert_eq!(app.held_opens.len(), 2, "the RAW is waiting behind the earlier prompt");
+    assert!(take_queued(&mut app).is_none());
+
+    app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": true})).unwrap();
+    let prompt = crate::dialogs::alerts::prompt_tagged::<crate::open_prompt::DamageTag>(&app).unwrap();
+    assert!(app.framework.dialogs.cancel_by_id(&ctx, prompt));
+    crate::open_prompt::answer_damage(&mut app, false).unwrap();
+    let raw = take_queued(&mut app).expect("admission sees the changed preference");
+    assert_eq!(raw.bytes.as_ref().expect("sensor bytes survive the hold").as_slice(), dng.as_slice());
+}
+
 /// Only a raw keeps its bytes: a pathless PNG held nothing before and holds nothing now.
 #[test]
 fn a_pathless_png_background_open_keeps_nothing() {
