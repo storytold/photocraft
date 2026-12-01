@@ -562,7 +562,11 @@ impl LayerTree for PhotoLayers {
     }
 
     fn label_colors_in_menu(&self, target: &MenuTarget<LayerId>) -> bool {
-        matches!(menu_kind(self, target), MenuKind::Layer(_) | MenuKind::Thumbnail(_))
+        match menu_kind(self, target) {
+            MenuKind::Layer(id) => target.part.is_some() || target.on_selection || !self.doc().is_background(id),
+            MenuKind::Thumbnail(_) => true,
+            _ => false,
+        }
     }
 
     fn hovered(&self) -> Option<LayerId> {
@@ -655,7 +659,7 @@ pub(crate) const MASK_ENHANCE: &str = "layersPanel:enhanceEdge";
 /// a mask thumbnail's menu, a layer thumbnail's, an effects row's, or the empty space's.
 pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<Entry<String>> {
     let has_selection = tree.doc().selection.is_some();
-    let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool| -> Vec<Entry<String>> {
+    let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool, name_layer: Option<&Layer>| -> Vec<Entry<String>> {
         let mut out: Vec<Entry<String>> = Vec::new();
         for e in entries {
             match e {
@@ -669,6 +673,16 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
                         continue;
                     }
                     let enabled = !(on_set && crate::layer_menu_ui::single_layer_only(id)) && crate::menus::is_enabled(app, id);
+                    if let Some(layer) = name_layer {
+                        // A fully locked or hidden layer can rule out an action that is still live in the Layer menu.
+                        let locked =
+                            layer.locks.all && matches!(id, "layer.delete" | "layer.layerStyle.blendingOptions" | "layer.smartObjects.convertToSmartObject");
+                        // Frame from Layers runs Group from Layers before creating the frame.
+                        let cannot_frame = id == "layer.new.frameFromLayers" && !app.session.is_enabled("layer.new.groupFromLayers");
+                        if !enabled || locked || cannot_frame || (!layer.visible && id == "layer.mergeVisible") {
+                            continue;
+                        }
+                    }
                     out.push(Entry::new(id.to_string(), tl!(label).to_string()).enabled(enabled));
                 }
             }
@@ -736,6 +750,7 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
                     Some((tl!("Apply Layer Mask"), "layer.layerMask.apply")),
                 ],
                 false,
+                None,
             );
             // #17360: a group cannot apply a layer mask, so Apply is greyed on its mask thumbnail.
             // The engine's own rule reads the active layer, which is not necessarily the row that
@@ -770,13 +785,20 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
                 entry("layer.rasterize.vectorMask", tl!("Rasterize Vector Mask")).enabled(mask.enabled),
             ]
         }
-        MenuKind::Effects => commands(crate::layer_menu_ui::effects_entries(), false),
+        MenuKind::Effects => commands(crate::layer_menu_ui::effects_entries(), false, None),
         MenuKind::Layer(id) => {
             let Some(l) = tree.layer(&id) else { return Vec::new() };
             let background = tree.doc().is_background(id);
-            let mut out = commands(crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background), target.on_selection);
-            out.push(Entry::separator());
-            out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
+            let name_layer = target.part.is_none() && !target.on_selection && (!l.is_group() || l.artboard().is_some() || l.frame.is_some());
+            let entries = crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background);
+            let mut out = commands(entries, target.on_selection, name_layer.then_some(l));
+            // The Background's row does not accept inline renaming; its conversion command is first instead.
+            if !(background && name_layer) {
+                if out.last().is_some_and(Entry::is_item) {
+                    out.push(Entry::separator());
+                }
+                out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
+            }
             out
         }
         MenuKind::None => Vec::new(),
@@ -931,3 +953,7 @@ mod layers_thumbnail_menu_tests;
 #[cfg(test)]
 #[path = "layers_group_mask_menu_tests.rs"]
 mod layers_group_mask_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_leave_out_tests.rs"]
+mod layers_row_menu_leave_out_tests;
