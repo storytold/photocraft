@@ -645,6 +645,10 @@ mod blend_viewport_gpu_tests;
 mod pixel_alignment_tests;
 
 #[cfg(test)]
+#[path = "canvas/marquee_inside_boundary_tests.rs"]
+mod marquee_inside_boundary_tests;
+
+#[cfg(test)]
 mod multi_channel_ui_tests {
     use super::*;
     fn app() -> Box<PhotocraftApp> {

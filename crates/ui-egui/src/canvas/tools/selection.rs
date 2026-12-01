@@ -216,9 +216,12 @@ impl PcSelection {
 }
 
 /// Does selection surface `sel` cover document point `at`?
+///
+/// The hit is one document pixel left and up of `at` (#18123): the move-selection cursor starts on
+/// the second selected column/row, and still shows one pixel past the last selected.
 fn covers(sel: &photocraft_raster::Surface, at: Point) -> bool {
     let mut v = [0.0f32];
-    sel.read_pixel(at.x.floor() as i32, at.y.floor() as i32, &mut v);
+    sel.read_pixel(at.x.floor() as i32 - 1, at.y.floor() as i32 - 1, &mut v);
     v[0] > 0.0
 }
 
