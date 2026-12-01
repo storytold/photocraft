@@ -93,15 +93,11 @@ async fn lists_expected_tools() {
         "command_list",
         "command_run",
         "command_batch",
-        "ui_inspect",
-        "ui_screenshot",
-        "ui_pointer",
-        "ui_menu_invoke",
-        "ui_set",
-        "control_call",
     ] {
         assert!(names.contains(&n.to_string()), "missing tool {n}: {names:?}");
     }
+    assert!(!names.iter().any(|name| name.starts_with("ui_") || name == "control_call"));
+    assert!(client.call_tool(CallToolRequestParams::new("ui_screenshot")).await.is_err());
     for t in &tools {
         assert!(t.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "tool name `{}`", t.name);
         assert!(t.description.as_ref().is_some_and(|d| !d.is_empty()));
@@ -165,6 +161,15 @@ async fn command_list_filters() {
     let all = json_of(&call(&client, "command_list", json!({})).await);
     let n_all = all.as_array().unwrap().len();
     assert!(n_all > 20);
+    for id in ["file.openAs", "file.placeEmbedded", "file.export.quickExport", "file.automate.photomerge"] {
+        assert!(!all.as_array().unwrap().iter().any(|row| row["id"] == id), "{id}");
+    }
+    for filter in ["rotate", "rotation"] {
+        let rows = json_of(&call(&client, "command_list", json!({"filter": filter})).await);
+        for id in ["image.imageRotation.90cw", "edit.transform.rotate90Cw"] {
+            assert!(rows.as_array().unwrap().iter().any(|row| row["id"] == id), "{filter}: {id}");
+        }
+    }
     let blur = json_of(&call(&client, "command_list", json!({"filter": "blur"})).await);
     assert!(!blur.as_array().unwrap().is_empty() && blur.as_array().unwrap().len() < n_all);
     assert!(blur.as_array().unwrap().iter().all(|c| c["params"].is_string()));
@@ -221,7 +226,7 @@ fn strict_schema_problems(path: &str, schema: &Value, out: &mut Vec<String>) {
 async fn tool_schemas_pass_strict_validators() {
     // #1782: `ui_pointer`'s `items: true` and `command_batch`'s `$ref`/`$defs` made strict
     // providers (e.g. Moonshot via Volcano Ark) reject the whole request.
-    let client = connect(PhotocraftMcp::headless()).await;
+    let client = connect(PhotocraftMcp::bridge("127.0.0.1:1", CONTROL_TOKEN).unwrap()).await;
     let tools = client.list_all_tools().await.unwrap();
     let mut problems = Vec::new();
     for t in &tools {
@@ -294,7 +299,7 @@ fn ui_set_fields() -> Vec<String> {
 /// three fields missing when the issue was filed.
 #[tokio::test(flavor = "multi_thread")]
 async fn ui_set_description_names_every_accepted_field() {
-    let client = connect(PhotocraftMcp::headless()).await;
+    let client = connect(PhotocraftMcp::bridge("127.0.0.1:1", CONTROL_TOKEN).unwrap()).await;
     let tools = client.list_all_tools().await.unwrap();
     let tool = tools.iter().find(|t| t.name == "ui_set").expect("ui_set tool");
     let schema = Value::Object((*tool.input_schema).clone());
@@ -319,9 +324,6 @@ async fn errors_are_tool_errors_not_crashes() {
     assert_eq!(r.is_error, Some(true));
     let r = call(&client, "doc_open", json!({"path": "/definitely/missing.png"})).await;
     assert_eq!(r.is_error, Some(true));
-    let r = call(&client, "ui_inspect", json!({})).await;
-    assert_eq!(r.is_error, Some(true));
-    assert!(text(&r).contains("bridge"));
     let r = call(&client, "doc_export", json!({})).await;
     assert_eq!(r.is_error, Some(true));
     // Quality 0 is refused, not clamped to 1 (serde already refuses 500, -1 and "85").
@@ -1369,6 +1371,58 @@ async fn command_batch_description_exposes_non_atomic_semantics_when_tools_are_l
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn invalid_edit_parameters_do_not_modify_the_document() {
+    let client = connect(PhotocraftMcp::headless()).await;
+    json_of(&call(&client, "doc_new", json!({"width": 8, "height": 8})).await);
+    let before = json_of(&call(&client, "doc_inspect", json!({})).await);
+    for (id, params, expected) in [
+        ("image.adjustments.desaturate", json!({"amount": 50}), "unknown parameter"),
+        ("image.adjustments.desaturate", json!([]), "object"),
+        ("document.pixel", json!({"x": 0}), "y must be a number"),
+        ("image.crop", json!({"deleteCroppedPixels": "false"}), "must be true or false"),
+    ] {
+        let step = json!({"id": id, "params": params});
+        let reply = call(&client, "command_run", step.clone()).await;
+        assert_eq!(reply.is_error, Some(true), "{id}: {}", text(&reply));
+        assert!(text(&reply).contains(expected), "{id}: {}", text(&reply));
+        let batch = json_of(&call(&client, "command_batch", json!({"steps": [step]})).await);
+        assert_eq!(batch["failed"], 1, "{batch}");
+        assert!(batch["results"][0]["error"].as_str().unwrap().contains(expected), "{batch}");
+    }
+    let after = json_of(&call(&client, "doc_inspect", json!({})).await);
+    assert_eq!(after["history"], before["history"]);
+    assert_eq!(after["width"], 8);
+    assert_eq!(after["height"], 8);
+    client.cancel().await.unwrap();
+}
+
+/// The headless session's gate is no reason to refuse a crop frame past the canvas: the Crop tool
+/// extends the canvas that way, and Reveal All always crops to a frame larger than the canvas.
+#[tokio::test(flavor = "multi_thread")]
+async fn gated_sessions_still_crop_past_the_canvas() {
+    let client = connect(PhotocraftMcp::headless()).await;
+    json_of(&call(&client, "doc_new", json!({"width": 8, "height": 8})).await);
+    let size = |doc: &Value| (doc["width"].as_u64().unwrap(), doc["height"].as_u64().unwrap());
+    let run = |id: &'static str, params: Value| {
+        let client = &client;
+        async move {
+            let reply = call(client, "command_run", json!({"id": id, "params": params})).await;
+            assert_ne!(reply.is_error, Some(true), "{id}: {}", text(&reply));
+        }
+    };
+    run("image.crop", json!({"x": -2, "y": 0, "width": 10, "height": 8})).await;
+    let extended = size(&json_of(&call(&client, "doc_inspect", json!({})).await));
+    assert!(extended.0 > 8, "an extending crop widens the canvas: {extended:?}");
+    run("image.crop", json!({"x": 2, "y": 0, "width": 4, "height": 8, "deleteCroppedPixels": false})).await;
+    let cropped = size(&json_of(&call(&client, "doc_inspect", json!({})).await));
+    assert!(cropped.0 < extended.0, "{cropped:?}");
+    run("image.revealAll", json!({})).await;
+    let revealed = size(&json_of(&call(&client, "doc_inspect", json!({})).await));
+    assert!(revealed.0 > cropped.0, "Reveal All brings the hidden pixels back: {revealed:?}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn command_batch_runs_steps_in_order() {
     let client = connect(PhotocraftMcp::headless()).await;
     json_of(&call(&client, "doc_new", json!({"width": 32, "height": 32})).await);
@@ -1552,7 +1606,7 @@ async fn convention_tool_hints_match_what_each_tool_does() {
         ("ui_set", EDITS),
         ("control_call", EDITS),
     ];
-    let client = connect(PhotocraftMcp::headless()).await;
+    let client = connect(PhotocraftMcp::bridge("127.0.0.1:1", CONTROL_TOKEN).unwrap()).await;
     let tools = client.list_all_tools().await.unwrap();
     assert_eq!(tools.len(), expected.len(), "classify every tool here");
     for tool in tools {

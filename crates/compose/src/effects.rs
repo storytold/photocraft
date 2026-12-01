@@ -338,6 +338,8 @@ mod inner_shadow_noise_tests;
 
 #[cfg(test)]
 mod outer_glow_noise_tests;
+#[cfg(test)]
+mod outer_glow_precise_edge_tests;
 
 #[cfg(test)]
 mod tests;
@@ -354,5 +356,8 @@ mod satin_size_one_tests;
 
 #[cfg(test)]
 mod inner_glow_size_one_tests;
+
+#[cfg(test)]
+mod inner_glow_noise_tests;
 #[cfg(test)]
 mod stroke_partial_alpha_tests;

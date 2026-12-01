@@ -6,6 +6,7 @@ use photocraft_engine::link_watch::LinkWatchExt;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use craft::imaging::ui::adjust::AdjustmentKind;
 use craft::layers::ui::filter::{EffectKind, FilterBy, FilterKind, LayerAttribute, LayerFilter, SmartKind, SmartSource};
 use craft::layers::ui::panel::MenuTarget;
 use craft::layers::ui::thumbs::{LayerThumb, LayerThumbKind, ThumbContents};
@@ -20,7 +21,7 @@ use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource, thumb_image};
 use craft::ui::runtime::env::Label;
 use photocraft_color::{BlendMode, ColorMode};
-use photocraft_doc::{Document, Effect, Fill, LabelColor, Layer, LayerContent, LayerId};
+use photocraft_doc::{Adjustment, Document, Effect, Fill, LabelColor, Layer, LayerContent, LayerId};
 use photocraft_engine::DocState;
 use serde_json::{Value, json};
 
@@ -360,6 +361,10 @@ impl LayerTree for PhotoLayers {
             LayerContent::Shape(_) => Some(ThumbBadge::Shape),
             _ => None,
         };
+        // Each adjustment shows its own glyph, the one its Adjustments panel button has (#9038).
+        if let LayerContent::Adjustment(adj) = &l.content {
+            info.icon = adjustment_kind(adj).map(AdjustmentKind::icon);
+        }
         if let Some(m) = &l.mask {
             info.masks.push(MaskInfo::new(LayerPart::LayerMask, m.enabled, m.linked));
         }
@@ -768,13 +773,38 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
         MenuKind::Effects => commands(crate::layer_menu_ui::effects_entries(), false),
         MenuKind::Layer(id) => {
             let Some(l) = tree.layer(&id) else { return Vec::new() };
-            let mut out = commands(crate::layer_menu_ui::entries(l, target.on_selection, has_selection), target.on_selection);
+            let background = tree.doc().is_background(id);
+            let mut out = commands(crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background), target.on_selection);
             out.push(Entry::separator());
             out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             out
         }
         MenuKind::None => Vec::new(),
     }
+}
+
+/// The Adjustments panel's kind of `adj`, whose glyph its Layers panel row shows; none for an adjustment kept as
+/// imported, which keeps the generic glyph.
+pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
+    Some(match adj {
+        Adjustment::BrightnessContrast { .. } => AdjustmentKind::BrightnessContrast,
+        Adjustment::Levels { .. } => AdjustmentKind::Levels,
+        Adjustment::Curves { .. } => AdjustmentKind::Curves,
+        Adjustment::Exposure { .. } => AdjustmentKind::Exposure,
+        Adjustment::Vibrance { .. } => AdjustmentKind::Vibrance,
+        Adjustment::HueSaturation { .. } => AdjustmentKind::HueSaturation,
+        Adjustment::ColorBalance { .. } => AdjustmentKind::ColorBalance,
+        Adjustment::BlackWhite { .. } => AdjustmentKind::BlackWhite,
+        Adjustment::PhotoFilter { .. } => AdjustmentKind::PhotoFilter,
+        Adjustment::ChannelMixer { .. } => AdjustmentKind::ChannelMixer,
+        Adjustment::ColorLookup { .. } => AdjustmentKind::ColorLookup,
+        Adjustment::Invert => AdjustmentKind::Invert,
+        Adjustment::Posterize { .. } => AdjustmentKind::Posterize,
+        Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
+        Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
+        Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
+        Adjustment::Unsupported { .. } => return None,
+    })
 }
 
 /// The thumbnails of the active document's rows.

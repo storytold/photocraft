@@ -777,6 +777,7 @@ impl DabBuilder {
                 proj_scale,
                 wet,
                 mix,
+                pressure: s.point.pressure.clamp(0.0, 1.0),
             });
         }
     }
@@ -832,6 +833,7 @@ impl DualBuilder {
                 proj_scale: 1.0,
                 wet: 1.0,
                 mix: 1.0,
+                pressure: 1.0,
             });
         }
     }

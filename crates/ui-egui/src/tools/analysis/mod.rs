@@ -25,10 +25,15 @@ pub(crate) mod note_alerts;
 pub(crate) mod notes_panel;
 
 #[cfg(test)]
+mod menu_enabled_no_doc_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod sampler_menu_tests;
+
+#[cfg(test)]
+mod data_points_submenu_tests;
 
 #[cfg(test)]
 #[path = "../count_readout_tests.rs"]
@@ -108,9 +113,20 @@ impl Default for AnalysisUi {
 
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
 
-/// Menu ids handled here (live menu items).
+/// Menu ids implemented by this module rather than engine command specs.
 pub fn handles(id: &str) -> bool {
     PANELS.contains(&id)
+}
+
+/// Menu state for the Analysis front ends that act differently from their headless commands.
+pub(crate) fn enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    match id {
+        // These menu items choose a tool; their engine counterparts read or edit a document.
+        "image.analysis.rulerTool" | "image.analysis.countTool" => Some(true),
+        "image.analysis.selectDataPoints" => Some(app.session.active().is_some()),
+        _ if handles(id) => Some(true),
+        _ => None,
+    }
 }
 
 /// The check mark of a menu item of this module.
@@ -120,6 +136,8 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "window.panel.notes" => Some(crate::panel_docking::is_shown(app, NOTES)),
         "image.analysis.rulerTool" => Some(app.ui.tool == Tool::Ruler),
         "image.analysis.countTool" => Some(app.ui.tool == Tool::Count),
+        // The data point set is always Custom until named presets are supported.
+        "image.analysis.selectDataPoints" => Some(true),
         _ => {
             // View › Proof Setup simulations: checked while that proof is shown.
             // A check item with no document too: an item's kind never changes (native menus).
@@ -161,7 +179,13 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
             app.session.active()?;
             dialogs::open(app, dialogs::Kind::Scale).map(|_| json!({"dialog": "measurementScale"}))
         }
-        "image.analysis.selectDataPoints" => dialogs::open(app, dialogs::Kind::DataPoints).map(|_| json!({"dialog": "dataPoints"})),
+        "image.analysis.selectDataPoints" => {
+            if app.session.active().is_none() {
+                Err(tl!("no document open").to_string())
+            } else {
+                dialogs::open(app, dialogs::Kind::DataPoints).map(|_| json!({"dialog": "dataPoints"}))
+            }
+        }
         "image.analysis.placeScaleMarker" => {
             app.session.active()?;
             dialogs::open(app, dialogs::Kind::ScaleMarker).map(|_| json!({"dialog": "scaleMarker"}))

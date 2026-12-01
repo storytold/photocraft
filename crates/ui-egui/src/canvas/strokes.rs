@@ -876,5 +876,17 @@ pub(crate) fn multiple_color_target(app: &PhotocraftApp) -> bool {
         && photocraft_engine::color_channels::selected(&app.session).is_some_and(|colors| colors.len() > 1)
 }
 
+/// A real Eraser mode change starts a new sequence of Shift-click strokes.
+pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
+    if app.ui.tool_options.eraser_mode != mode {
+        app.ui.tool_options.eraser_mode = mode.into();
+        app.last_stroke_end = None;
+    }
+}
+
+#[cfg(test)]
+#[path = "eraser_shift_click_mode_change_tests.rs"]
+mod eraser_shift_click_mode_change_tests;
+
 #[cfg(test)]
 mod live_gradient_tests;
