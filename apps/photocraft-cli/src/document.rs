@@ -9,7 +9,7 @@ use photocraft_io::ExportOptions;
 
 use crate::{
     CliError, Result,
-    args::{ConvertArgs, InfoArgs, RunArgs, Step},
+    args::{ConvertArgs, InfoArgs, RunArgs, Step, is_photo_merge},
     output::{JsonStyle, print_json, warn_all, warn_dedup},
 };
 
@@ -132,6 +132,15 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
     }
     let cmds = command_list(a)?;
     for (id, params) in cmds {
+        if let Some(output) = a.out.as_deref()
+            && !a.in_place
+            && is_photo_merge(&id)
+        {
+            let inputs = photocraft_engine::photo_cmds::input_files(&params).map_err(|source| CliError::Command { id: id.clone(), source: source.into() })?;
+            for input in inputs {
+                refuse_overwriting_input(false, Path::new(&input), output)?;
+            }
+        }
         // A step that is a silent no-op in action playback (Deselect with nothing selected, an Arrange that cannot move the layer) is one in a script too (#8802).
         if photocraft_engine::actions_cmds::noop_step(&h.session, &id, &params) {
             print_json(out, &json!({"command": id, "result": null}), JsonStyle::Compact)?;

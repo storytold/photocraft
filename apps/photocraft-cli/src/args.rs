@@ -154,7 +154,7 @@ pub(crate) struct InfoArgs {
 ///
 /// Prints each command's JSON result. Give <FILE> or --new, and at least one --cmd or --out.
 /// Photomerge and Merge to HDR Pro can start the command list with their own input paths.
-/// An --out that is the <FILE> is refused unless --in-place is given.
+/// An --out that is an input file is refused unless --in-place is given.
 #[derive(Args)]
 #[command(group(ArgGroup::new("source").args(["file", "new"])))]
 #[command(group(ArgGroup::new("work").args(["cmd", "out"]).required(true).multiple(true)))]
@@ -587,11 +587,15 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     if let Command::Run(run) = &cli.command
         && run.file.is_none()
         && run.new.is_none()
-        && !matches!(run.steps.first(), Some(Step::Cmd(id)) if matches!(id.as_str(), "file.automate.photomerge" | "file.automate.mergeToHdrPro"))
+        && !matches!(run.steps.first(), Some(Step::Cmd(id)) if is_photo_merge(id))
     {
         return Err(cmd.error(ErrorKind::MissingRequiredArgument, RunSourceRequired));
     }
     Ok(cli)
+}
+
+pub(crate) fn is_photo_merge(id: &str) -> bool {
+    matches!(id, "file.automate.photomerge" | "file.automate.mergeToHdrPro")
 }
 
 #[derive(Debug, thiserror::Error)]
