@@ -95,6 +95,30 @@ fn targeting_the_composite_again_enables_them_with_the_same_tip() {
     s.execute("edit.definePattern", json!({"name": "Pattern"})).unwrap();
 }
 
+/// With every colour channel hidden and no alpha channel shown, the mask is the picture and the target; showing a colour
+/// channel or an alpha channel again makes the items available.
+#[test]
+fn hiding_every_colour_channel_greys_them_on_a_masked_layer() {
+    let mut s = document();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    target(&mut s, json!("composite"));
+    s.execute("channel.setVisible", json!({"channel": "composite", "visible": false})).unwrap();
+    assert_refused(&mut s, "every colour channel hidden");
+    s.execute("channel.setVisible", json!({"channel": {"color": 0}, "visible": true})).unwrap();
+    assert_enabled(&mut s, "one colour channel shown again");
+
+    s.execute("channel.new", json!({})).unwrap();
+    target(&mut s, json!("composite"));
+    s.execute("channel.setVisible", json!({"channel": "composite", "visible": false})).unwrap();
+    s.execute("channel.setVisible", json!({"channel": {"alpha": 0}, "visible": true})).unwrap();
+    assert_enabled(&mut s, "an alpha channel shown");
+
+    // Without a mask there is nothing else to target.
+    let mut s = document();
+    s.execute("channel.setVisible", json!({"channel": "composite", "visible": false})).unwrap();
+    assert_enabled(&mut s, "no mask, every colour channel hidden");
+}
+
 /// Not a layer mask target: these keep today's gates.
 #[test]
 fn other_targets_and_layer_kinds_stay_enabled() {
