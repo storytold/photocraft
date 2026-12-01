@@ -24,9 +24,8 @@ fn assert_recovered(doc: &Document, warnings: &[String]) {
 
 #[test]
 fn automation_rebuilds_eligible_caches_on_native_open() {
-    let scratch = std::env::temp_dir().join(format!("photocraft-automation-native-open-{}", std::process::id()));
-    let _cleanup = super::RemoveOnDrop(scratch.clone());
-    let _ = std::fs::remove_dir_all(&scratch);
+    let directory_guard = tempfile::tempdir().unwrap();
+    let scratch = directory_guard.path();
     let root = scratch.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let outside = scratch.join("outside.png");

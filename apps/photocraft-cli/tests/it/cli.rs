@@ -1391,7 +1391,8 @@ fn pcraft_output_has_no_full_composite_unless_asked() {
 fn pcraft_render_cache_opt_out_in_convert_run_and_batch() {
     use photocraft_raw::testgen::{DngSpec, mosaic, scene};
 
-    let dir = tmp("pcraft-render-cache-opt-out");
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
     let input_dir = dir.join("input");
     std::fs::create_dir(&input_dir).unwrap();
     let raw = dir.join("source.dng");
@@ -1410,14 +1411,13 @@ fn pcraft_render_cache_opt_out_in_convert_run_and_batch() {
         let batch_dir = format!("batch-{case}");
         ok(bin().arg("convert").arg(&src).arg(&convert).args(args));
         ok(bin().arg("run").arg(&src).arg("--out").arg(&run).args(args));
-        let batch = batch_with(&dir, &input_dir, &batch_dir, r#"["select.all"]"#, &[&["--format", "pcraft"][..], args].concat());
+        let batch = batch_with(dir, &input_dir, &batch_dir, r#"["select.all"]"#, &[&["--format", "pcraft"][..], args].concat());
         assert!(batch.status.success(), "{batch_dir}: {}", String::from_utf8_lossy(&batch.stderr));
         for path in [convert, run, dir.join(batch_dir).join("source.pcraft")] {
             let saved = photocraft_format::load_path(&path).unwrap();
             assert_eq!(saved.layers[0].surface().is_some(), kept, "{}", path.display());
         }
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Issue #1108: a non-Unicode argument (a Latin-1 file name on Linux) used to panic in

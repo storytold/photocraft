@@ -133,6 +133,58 @@ fn raw_cache(layer: &Layer) -> Option<&Surface> {
 }
 
 #[test]
+fn cooperative_place_yields_between_raw_cache_recoveries() {
+    use photocraft_engine::jobs::{JobOutcome, Started};
+    use photocraft_io::raw::decodes_on_this_thread;
+
+    let mut doc = doc_with_pcraft_raw_cache();
+    let expected = raw_cache(&doc.layers[0]).unwrap().clone();
+    for name in ["Second", "Third"] {
+        doc.layers.push(Layer::new(name, doc.layers[0].content.clone()));
+    }
+    for layer in &mut doc.layers {
+        let LayerContent::Smart(smart) = &mut layer.content else { panic!("expected a RAW Smart Object") };
+        smart.cache = None;
+    }
+    let compact = photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap();
+    for cancel in [false, true] {
+        let mut host = Session::new();
+        host.execute("file.new", json!({ "width": doc.size.width, "height": doc.size.height, "depth": doc.depth.bits() })).unwrap();
+        host.set_cooperative_jobs(true);
+        host.set_job_step_budget(std::time::Duration::ZERO);
+        let original = Arc::clone(&host.active().unwrap().doc);
+        let Started::Job(id) = host.start_place_bytes("compact.pcraft", compact.clone(), None, json!({ "scale": 100 })).unwrap() else {
+            panic!("cooperative Place should start a job")
+        };
+        let start = decodes_on_this_thread();
+        let outcome = (0..100)
+            .find_map(|_| {
+                let before = decodes_on_this_thread();
+                let events = host.poll_jobs();
+                let after = decodes_on_this_thread();
+                assert!(after - before <= 1, "one poll decoded {} RAW layers", after - before);
+                if cancel && before == start && after > before {
+                    assert!(host.cancel_job(id));
+                }
+                events.into_iter().find(|event| event.id == id).map(|event| event.outcome)
+            })
+            .expect("the small Place job should finish");
+        if cancel {
+            assert_eq!(outcome, JobOutcome::Cancelled);
+            assert_eq!(decodes_on_this_thread() - start, 1);
+            assert!(Arc::ptr_eq(&original, &host.active().unwrap().doc));
+        } else {
+            assert!(matches!(outcome, JobOutcome::Done(_)), "{outcome:?}");
+            assert_eq!(decodes_on_this_thread() - start, doc.layers.len());
+            let placed = raw_cache(host.active().unwrap().doc.layers.last().unwrap()).unwrap();
+            let bounds = expected.content_bounds();
+            assert!(!bounds.is_empty());
+            assert_eq!(placed.read_region(bounds), expected.read_region(bounds));
+        }
+    }
+}
+
+#[test]
 fn refreshing_a_compact_native_smart_object_keeps_its_recovered_raw_pixels() {
     let inner = doc_with_pcraft_raw_cache();
     let expected_cache = raw_cache(&inner.layers[0]).unwrap();

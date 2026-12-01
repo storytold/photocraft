@@ -56,44 +56,58 @@ pub fn recover_decoded_native_caches(decoded: &mut photocraft_io::DecodedOpen, c
 /// when caches were restored. Recovery uses self-contained PNGs and recorded RAW recipes.
 pub fn recover_native_embedded_caches(doc: &mut Document, ctx: &JobCtx) -> Result<bool> {
     ctx.check()?;
-    let candidates: Vec<_> = doc
-        .walk()
-        .into_iter()
-        .filter_map(|(path, _, layer)| {
-            let LayerContent::Smart(smart) = &layer.content else { return None };
-            missing_recoverable_cache(smart).then_some(path)
-        })
-        .collect();
-    if candidates.is_empty() {
-        return Ok(false);
+    let Some(mut recovery) = NativeCacheRecovery::new(doc) else { return Ok(false) };
+    while !recovery.step(doc, ctx)? {}
+    Ok(recovery.restored)
+}
+
+/// Recovery owns the remaining paths and their shared memory allowance across Place polls.
+pub(super) struct NativeCacheRecovery {
+    candidates: std::vec::IntoIter<photocraft_doc::LayerPath>,
+    budget: NativeCacheBudget,
+    pub(super) restored: bool,
+}
+
+impl NativeCacheRecovery {
+    pub(super) fn new(doc: &Document) -> Option<Self> {
+        let candidates: Vec<_> = doc
+            .walk()
+            .into_iter()
+            .filter_map(|(path, _, layer)| {
+                let LayerContent::Smart(smart) = &layer.content else { return None };
+                missing_recoverable_cache(smart).then_some(path)
+            })
+            .collect();
+        (!candidates.is_empty()).then(|| Self { candidates: candidates.into_iter(), budget: NativeCacheBudget::current(), restored: false })
     }
-    let mut budget = NativeCacheBudget::current();
-    let cancel = || ctx.cancelled();
-    let ctl = photocraft_raster::Interrupt::new(&cancel, &|_| {});
-    let mut recovered = false;
-    for path in candidates {
+
+    /// Attempts one layer. Returns true when there are no more candidates or the budget is exhausted.
+    pub(super) fn step(&mut self, doc: &mut Document, ctx: &JobCtx) -> Result<bool> {
         ctx.check()?;
-        let Some(LayerContent::Smart(smart)) = doc.layer_at(&path).map(|layer| &layer.content) else { continue };
+        let Some(path) = self.candidates.next() else { return Ok(true) };
+        let last = self.candidates.len() == 0;
+        let Some(LayerContent::Smart(smart)) = doc.layer_at(&path).map(|layer| &layer.content) else { return Ok(last) };
+        let cancel = || ctx.cancelled();
+        let ctl = photocraft_raster::Interrupt::new(&cancel, &|_| {});
         let scratch_generation = photocraft_raster::spill::read_error_generation();
         let surface = match embedded_png(smart) {
-            Some((name, bytes)) => crate::smart_cmds::recover_raster_placement(doc, smart, name, bytes, budget.remaining(), ctx).ok().flatten(),
-            None => photocraft_io::raw::render_smart_object_recipe(doc, smart, budget.remaining(), &ctl).ok().flatten(),
+            Some((name, bytes)) => crate::smart_cmds::recover_raster_placement(doc, smart, name, bytes, self.budget.remaining(), ctx).ok().flatten(),
+            None => photocraft_io::raw::render_smart_object_recipe(doc, smart, self.budget.remaining(), &ctl).ok().flatten(),
         };
         ctx.check()?;
-        let Some(surface) = surface else { continue };
+        let Some(surface) = surface else { return Ok(last) };
         // Infallible tile reads can substitute pixels on scratch failure. Do not retain them.
-        if photocraft_raster::spill::check_since(scratch_generation).is_err() {
-            continue;
-        }
-        if let Some(LayerContent::Smart(smart)) = doc.layer_at_mut(&path).map(|layer| &mut layer.content) {
-            if !budget.retain(&surface) {
-                break;
+        if photocraft_raster::spill::check_since(scratch_generation).is_ok()
+            && let Some(LayerContent::Smart(smart)) = doc.layer_at_mut(&path).map(|layer| &mut layer.content)
+        {
+            if !self.budget.retain(&surface) {
+                return Ok(true);
             }
             smart.cache = Some(surface);
-            recovered = true;
+            self.restored = true;
         }
+        Ok(last)
     }
-    Ok(recovered)
 }
 
 #[cfg(test)]
