@@ -202,3 +202,6 @@ mod move_artboard_overlap_tests;
 
 #[cfg(test)]
 mod move_join_board_by_area_tests;
+
+#[cfg(test)]
+mod move_leave_board_top_tests;
