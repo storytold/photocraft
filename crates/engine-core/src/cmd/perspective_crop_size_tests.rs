@@ -49,11 +49,12 @@ fn width_and_height_are_still_exact() {
     }
 }
 
-/// One side alone still follows the proportions of the quad's mean edges.
+/// One side alone follows the proportions of the size the quad takes with neither (#18080).
 #[test]
-fn one_side_alone_keeps_the_mean_edge_proportions() {
-    assert_eq!(commit(SKEWED, json!({"width": 661})), (661, 375));
-    assert_eq!(commit(SKEWED, json!({"height": 375})), (661, 375));
+fn one_side_alone_keeps_the_free_size_proportions() {
+    let (w, h) = commit(SKEWED, json!({}));
+    assert_near(commit(SKEWED, json!({"width": w})), (w, h));
+    assert_near(commit(SKEWED, json!({"height": h})), (w, h));
 }
 
 /// A click or two off a rectangle must not swing the proportions (the estimate is unstable there).
