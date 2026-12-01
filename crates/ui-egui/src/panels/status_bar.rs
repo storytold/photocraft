@@ -79,7 +79,12 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let values = chrome_ui::status_values(app);
     let item = chrome_ui::status_item(&app.ui.chrome);
     let document = app.session.active().map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64));
-    let zoom = crate::canvas::active_view(app).map(|view| view.zoom);
+    let zoom = app
+        .session
+        .active_index()
+        .and_then(|idx| crate::canvas::tools::birds_eye_view(app, idx))
+        .map(|overview| overview.original().zoom)
+        .or_else(|| crate::canvas::active_view(app).map(|view| view.zoom));
     let message =
         (!app.ui.status.is_empty()).then(|| StatusMessage::new(app.ui.status.clone()).tone(if app.ui.status_error { Tone::Warn } else { Tone::Neutral }));
     let render_path = chrome_ui::render_path_label(app)
