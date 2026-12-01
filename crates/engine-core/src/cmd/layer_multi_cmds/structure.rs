@@ -115,13 +115,16 @@ pub(crate) fn check_group_depth(doc: &Document, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Group from Layers is greyed while the Background is among the selected layers, as in the
-/// menus (#14709).
+/// Group from Layers is greyed while the Background or an artboard is among the selected layers,
+/// as in the menus (#14709, #18190).
 pub(super) fn can_group_from_layers(s: &Session) -> std::result::Result<(), String> {
     super::has_layer(s)?;
     let d = s.active().ok_or("no document open")?;
     if d.selected_layers().iter().any(|id| d.doc.is_background(*id)) {
         return Err("the Background layer can't go into a group".into());
+    }
+    if d.selected_layers().iter().any(|id| d.doc.layer(*id).is_some_and(|l| l.artboard().is_some())) {
+        return Err("artboards can't go into a group".into());
     }
     Ok(())
 }
@@ -457,3 +460,7 @@ mod group_from_layers_keeps_layer_tags_tests;
 #[cfg(test)]
 #[path = "group_from_layers_lock_carry_tests.rs"]
 mod group_from_layers_lock_carry_tests;
+
+#[cfg(test)]
+#[path = "group_from_layers_artboard_tests.rs"]
+mod group_from_layers_artboard_tests;

@@ -394,9 +394,17 @@ fn show_drawer(
 /// column.
 fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
     let tools = &app.session.tools;
+    // In Quick Mask the chips show the Quick Mask pair in grey, the tone it paints the mask with (#17490).
+    let shown = |c: [f32; 4]| {
+        if !tools.quick_mask_on {
+            return c;
+        }
+        let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0);
+        [g, g, g, c[3]]
+    };
     let wells = [
-        PairWell::new(tl!("Set foreground color"), crate::panels::color::srgba(tools.foreground)),
-        PairWell::new(tl!("Set background color"), crate::panels::color::srgba(tools.background)),
+        PairWell::new(tl!("Set foreground color"), crate::panels::color::srgba(shown(tools.foreground))),
+        PairWell::new(tl!("Set background color"), crate::panels::color::srgba(shown(tools.background))),
     ];
     SwatchPair::new(tl!("Colors"), wells, Bind::bound(active))
         .popover(false)
