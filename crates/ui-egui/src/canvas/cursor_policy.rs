@@ -160,7 +160,8 @@ pub(crate) fn alt_loads_mixer(tool: Tool, mods: craft::keymap::Mods) -> bool {
 }
 
 /// Whether the painting tool shows the not-allowed cursor for its current target. The Color
-/// Replacement tool shows it on a Lock All pixel layer (#17761) and on a target it refuses (#17784).
+/// Replacement tool shows it on a locked layer, group or artboard (#17761, #17788) and on a target
+/// it refuses (#17784).
 pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     use photocraft_doc::LayerContent;
 
@@ -191,6 +192,14 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         if refused {
             return true;
         }
+    }
+    if tool == Tool::ColorReplacement && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Group(_)) {
+        // #17788: Lock All on the layer or anything around it, also on a hidden layer, and Lock
+        // Image Pixels on the shown layer or a group around it (an artboard's was not measured).
+        // The active group or artboard itself counts as the layer.
+        let chain = (1..=path.len()).filter_map(|n| state.doc.layer_at(path.get(..n)?));
+        let (all, pixels) = chain.fold((false, false), |(all, pixels), l| (all || l.locks.all, pixels || (l.locks.pixels && l.artboard().is_none())));
+        return (all || (pixels && state.doc.shown_at(path))) && crate::brush_refusal::pixels_target(&super::paint_target(app));
     }
     if tool == Tool::MixerBrush {
         // #11957 checks the active layer's own Lock All for the Mixer Brush.
@@ -287,3 +296,7 @@ mod color_replacement_locked_cursor_tests;
 #[cfg(test)]
 #[path = "color_replacement_target_cursor_tests.rs"]
 mod color_replacement_target_cursor_tests;
+
+#[cfg(test)]
+#[path = "color_replacement_pixel_lock_cursor_tests.rs"]
+mod color_replacement_pixel_lock_cursor_tests;

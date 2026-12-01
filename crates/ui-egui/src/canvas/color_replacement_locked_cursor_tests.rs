@@ -51,18 +51,17 @@ fn caps_lock_still_gives_the_precise_crosshair_on_an_unlocked_layer() {
     assert_eq!(cursor(&mut h, 100.0), Some(Cursor::Painted(PaintedCursor::Crosshair)));
 }
 
+/// Lock Image Pixels and a hidden Lock All layer give the not-allowed cursor since #17788
+/// (`color_replacement_pixel_lock_cursor_tests`).
 #[test]
-fn partial_locks_and_a_hidden_locked_layer_keep_the_tip() {
+fn partial_locks_keep_the_tip() {
     let mut h = pixel_layer();
     let tip = cursor(&mut h, 100.0);
-    for lock in ["pixels", "transparency", "position"] {
+    for lock in ["transparency", "position"] {
         h.state_mut().run("layer.lockLayers", json!({ (lock): true })).unwrap();
         assert_eq!(cursor(&mut h, 100.0), tip, "{lock}");
         h.state_mut().run("layer.lockLayers", json!({ (lock): false })).unwrap();
     }
-    lock_all(&mut h, true);
-    h.state_mut().run("layer.setProps", json!({"visible": false})).unwrap();
-    assert_eq!(cursor(&mut h, 100.0), tip, "hidden Lock All layer");
 }
 
 #[test]
