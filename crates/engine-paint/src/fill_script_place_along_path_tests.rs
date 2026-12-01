@@ -245,3 +245,41 @@ fn never_panics_on_odd_paths_or_values() {
     s.execute("path.set", json!({"name": "line", "path": {"subpaths": []}})).unwrap();
     s.execute("edit.fill", along(json!({}))).unwrap();
 }
+
+#[test]
+fn fit_lets_upright_tiles_end_at_the_path_end() {
+    // Down the canvas an upright 40 x 30 tile reaches 15 px along the path, not half its width.
+    let mut s = session();
+    set_path(&mut s, "line", json!([[300, 50], [300, 365]]));
+    s.execute("edit.fill", along(json!({"adjustSpacingToFit": true, "skipSymbolRotation": true}))).unwrap();
+    assert_eq!(bounds(&s).map(|b| b.3), Some(365));
+}
+
+#[test]
+fn a_path_starting_far_off_the_canvas_still_lays_its_tiles_on_it() {
+    // 200,000 tiles before the canvas: the ones on it are laid as on a path starting at its left edge, every 30 px with
+    // every other one mirrored.
+    let mut near = session();
+    set_path(&mut near, "line", json!([[0, 200], [600, 200]]));
+    near.execute("edit.fill", along(json!({}))).unwrap();
+    let mut far = session();
+    set_path(&mut far, "line", json!([[-6_000_000, 200], [600, 200]]));
+    far.execute("edit.fill", along(json!({}))).unwrap();
+    assert!(bounds(&near).is_some());
+    for y in [190, 210] {
+        assert_eq!(runs(&far, y, 0, 600), runs(&near, y, 0, 600), "row {y}");
+    }
+}
+
+#[test]
+fn a_path_needing_too_many_tiles_on_the_canvas_is_refused() {
+    // Up and down the canvas 300 times with the smallest tile a pixel apart: far more tiles than one fill lays.
+    let mut s = session();
+    let knots: Vec<Value> = (0..300).map(|i| json!([i * 2, if i % 2 == 0 { 0 } else { 400 }])).collect();
+    set_path(&mut s, "line", Value::Array(knots));
+    let before = undo_label(&s);
+    let err = s.execute("edit.fill", along(json!({"patternScale": 0.1, "spacing": -50}))).unwrap_err().to_string();
+    assert!(err.contains("tiles"), "{err}");
+    assert_eq!(undo_label(&s), before, "no history state");
+    assert_eq!(bounds(&s), None, "nothing painted rather than part of the path");
+}

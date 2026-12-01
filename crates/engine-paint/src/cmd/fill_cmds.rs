@@ -426,7 +426,7 @@ fn scripted(
     pat: &photocraft_doc::pattern::Pattern,
     area: photocraft_compose::scripted_pattern::Area,
 ) -> Result<Vec<[f32; 4]>> {
-    use photocraft_compose::scripted_pattern::{SUPPORTED, controls, render};
+    use photocraft_compose::scripted_pattern::{MAX_PATH_TILES, SUPPORTED, ScriptError, controls, render};
     let unsupported = || bad(format!("the `{script}` script is not supported yet; only {} paint today", SUPPORTED.join(", ")));
     let controls = controls(script, pat.width, pat.height).ok_or_else(unsupported)?;
     let mut values = std::collections::HashMap::new();
@@ -444,7 +444,13 @@ fn scripted(
         Some(v) => v.as_u64().ok_or_else(|| bad(format!("`seed` must be a whole number, not {v}")))?,
     };
     let get = |k: &str| values.get(k).copied().unwrap_or_default();
-    render(script, &get, seed, tile, (pat.width, pat.height), area).ok_or_else(unsupported)
+    render(script, &get, seed, tile, (pat.width, pat.height), area).map_err(|e| match e {
+        ScriptError::Unsupported => unsupported(),
+        // Nothing painted rather than a path tiled only part of the way.
+        ScriptError::TooManyTiles => EngineError::Other(format!(
+            "the path takes more than {MAX_PATH_TILES} tiles over the area at this Pattern Scale and Spacing; nothing was filled. Use a larger pattern, scale or spacing, or a shorter path"
+        )),
+    })
 }
 
 /// The `path` param of a script that keeps to the selected path: the Paths panel's selection by name (`work`, `layer`

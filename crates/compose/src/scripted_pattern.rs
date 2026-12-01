@@ -446,10 +446,19 @@ pub struct Area<'a> {
     pub path: Option<&'a [Polyline]>,
 }
 
+/// Why a scripted pattern painted nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptError {
+    /// The script does not paint yet.
+    Unsupported,
+    /// Place Along Path would lay more than [`MAX_PATH_TILES`] tiles within reach of the area.
+    TooManyTiles,
+}
+
 /// The tiles of `script` laid out over `area` for the `size` (width, height) pattern `tile`: the script's values come
-/// from `value` (by [`Control`] key) and the per-tile randomness from `seed`. `None` for a script that does not paint
-/// yet.
-pub fn render(script: &str, value: &dyn Fn(&str) -> f64, seed: u64, tile: &Tile, size: (u32, u32), area: Area) -> Option<Vec<[f32; 4]>> {
+/// from `value` (by [`Control`] key) and the per-tile randomness from `seed`. An error for a script that does not paint
+/// yet, or a layout past its limits.
+pub fn render(script: &str, value: &dyn Fn(&str) -> f64, seed: u64, tile: &Tile, size: (u32, u32), area: Area) -> Result<Vec<[f32; 4]>, ScriptError> {
     let Area { rect, canvas, centre, path } = area;
     let jitter = Jitter { color: value("colorRandomness") as f32, brightness: value("brightnessRandomness") as f32, seed };
     let (width, height) = size;
@@ -462,9 +471,9 @@ pub fn render(script: &str, value: &dyn Fn(&str) -> f64, seed: u64, tile: &Tile,
                 angle: value("patternRotateAngle"),
                 jitter,
             };
-            Some(brick.render(tile, width, height, rect))
+            Ok(brick.render(tile, width, height, rect))
         }
-        "crossWeave" => Some(CrossWeave { scale: value("patternScale"), spacing: value("spacing"), jitter }.render(tile, width, height, rect)),
+        "crossWeave" => Ok(CrossWeave { scale: value("patternScale"), spacing: value("spacing"), jitter }.render(tile, width, height, rect)),
         "randomFill" => {
             let random = RandomFill {
                 density: value("density"),
@@ -474,7 +483,7 @@ pub fn render(script: &str, value: &dyn Fn(&str) -> f64, seed: u64, tile: &Tile,
                 rotate: value("rotatePattern") >= 0.5,
                 jitter,
             };
-            Some(random.render(tile, size, rect, path))
+            Ok(random.render(tile, size, rect, path))
         }
         "spiral" => {
             let spiral = Spiral {
@@ -485,7 +494,7 @@ pub fn render(script: &str, value: &dyn Fn(&str) -> f64, seed: u64, tile: &Tile,
                 centre: ((f64::from(canvas.x0) + f64::from(canvas.x1)) / 2.0, (f64::from(canvas.y0) + f64::from(canvas.y1)) / 2.0),
                 jitter,
             };
-            Some(spiral.render(tile, width, height, rect))
+            Ok(spiral.render(tile, width, height, rect))
         }
         "placeAlongPath" => {
             let on = |k: &str| value(k) >= 0.5;
@@ -500,7 +509,7 @@ pub fn render(script: &str, value: &dyn Fn(&str) -> f64, seed: u64, tile: &Tile,
                 upright: on("skipSymbolRotation"),
                 jitter,
             };
-            Some(layout.render(tile, width, height, path.unwrap_or_default(), rect))
+            layout.render(tile, width, height, path.unwrap_or_default(), rect)
         }
         "symmetryFill" => {
             let fill = SymmetryFill {
@@ -511,9 +520,9 @@ pub fn render(script: &str, value: &dyn Fn(&str) -> f64, seed: u64, tile: &Tile,
                 bounds: canvas,
                 jitter,
             };
-            Some(fill.render(tile, width, height, rect))
+            Ok(fill.render(tile, width, height, rect))
         }
-        _ => None,
+        _ => Err(ScriptError::Unsupported),
     }
 }
 
@@ -975,7 +984,8 @@ pub struct PlaceAlongPath {
     pub scale: f64,
     /// Pixels added to the step between tile centres (the tile's shorter side); negative packs them closer.
     pub spacing: f64,
-    /// Stretch the steps so the last tile ends exactly at the path's end; Spacing does not apply.
+    /// Stretch the steps so the last tile ends at the path's end (as far as every tile still ends at or before it when the
+    /// tiles shrink); Spacing does not apply.
     pub fit: bool,
     /// Turn of each tile against the path direction, degrees counter-clockwise.
     pub angle: f64,
@@ -990,8 +1000,27 @@ pub struct PlaceAlongPath {
     pub jitter: Jitter,
 }
 
-/// Most tiles one fill lays along its paths: bounds the work of a huge path at the tightest step.
-const MAX_PATH_TILES: usize = 100_000;
+/// Most tiles one fill lays along its paths within reach of the painted area: bounds the work of a huge path at the
+/// tightest step.
+pub const MAX_PATH_TILES: usize = 100_000;
+
+/// Most steps one fill takes along its paths, drawn or skipped: bounds the walk past a path's long runs outside the
+/// painted area where the tile size changes from step to step (at a steady size such a run is passed in one jump).
+const MAX_PATH_STEPS: usize = 10_000_000;
+
+/// What is left of a fill's tile and step limits.
+struct PathBudget {
+    tiles: usize,
+    steps: usize,
+}
+
+impl PathBudget {
+    /// Takes one step, or fails once the steps are used up.
+    fn step(&mut self) -> Result<(), ScriptError> {
+        self.steps = self.steps.checked_sub(1).ok_or(ScriptError::TooManyTiles)?;
+        Ok(())
+    }
+}
 
 /// One tile on the path: its centre on the path, the path's unit direction there, its scale, and (subpath, index).
 #[derive(Clone, Copy, Debug)]
@@ -1002,57 +1031,141 @@ struct OnPath {
     id: (i64, i64),
 }
 
+/// A tile laid along one subpath: its number on the subpath, the arc length of its centre and its scale.
+type Laid = (i64, f64, f64);
+
+/// The walk from tile to tile along a subpath: the centre's arc length, the scale and the tile's number.
+#[derive(Clone, Copy)]
+struct Walk {
+    at: f64,
+    k: f64,
+    index: i64,
+}
+
+/// The points of a polyline by increasing arc length.
+struct Cursor {
+    pieces: Vec<Segment>,
+    i: usize,
+    start: f64,
+}
+
+impl Cursor {
+    fn new(line: &Polyline) -> Self {
+        Cursor { pieces: segments(std::slice::from_ref(line)), i: 0, start: 0.0 }
+    }
+
+    /// The point `s` along the line (`s` not below the last request), clamped to its ends; none without length.
+    fn point(&mut self, s: f64) -> Option<(f64, f64)> {
+        while self.i + 1 < self.pieces.len() && s > self.start + self.pieces[self.i].2 {
+            self.start += self.pieces[self.i].2;
+            self.i += 1;
+        }
+        let &(a, b, l) = self.pieces.get(self.i)?;
+        let t = ((s - self.start) / l).clamp(0.0, 1.0);
+        Some(if t >= 1.0 { b } else { (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t) })
+    }
+}
+
 impl PlaceAlongPath {
-    /// The tiles along a path `len` long, for a `w` x `h` pattern at `scale`: (arc length of the centre, tile scale),
-    /// at most `budget` of them (taken from it).
-    fn positions(&self, len: f64, (w, h): (f64, f64), scale: f64, budget: &mut usize) -> Vec<(f64, f64)> {
+    /// The tiles of a `w` x `h` pattern at `scale` along `line` that can reach `rect`, in order. Tiles out of reach are
+    /// skipped but keep their number and place, so spacing, scale progression and mirroring stay as on the whole path.
+    /// More than `budget` allows (taken from it) is an error rather than a path laid only part of the way.
+    fn positions(&self, line: &Polyline, (w, h): (f64, f64), scale: f64, rect: Rect, budget: &mut PathBudget) -> Result<Vec<Laid>, ScriptError> {
+        let len = line.length();
         let progression = if self.progression.is_finite() && self.progression > 0.0 { self.progression / 100.0 } else { 1.0 };
         let spacing = if self.fit || !self.spacing.is_finite() { 0.0 } else { self.spacing };
-        let mut out: Vec<(f64, f64)> = Vec::new();
-        let (mut at, mut k) = (0.0, scale);
-        while *budget > 0 && k.is_finite() && k >= crate::pattern::MIN_PLACEMENT_SCALE {
-            // The first tile always sits on the start point; the others only while they end before the path does.
-            if !out.is_empty() && at + w * k / 2.0 > len + 1e-9 {
-                break;
+        // How far a tile at scale `k` reaches along the path from its centre: an upright tile against the direction the
+        // path ends in, a turning one by its Angle from path.
+        let (ca, sa) = if self.upright {
+            let end = line.sample(&[len]).first().map_or((1.0, 0.0), |p| p.1);
+            (end.0.abs(), end.1.abs())
+        } else {
+            let turn = if self.angle.is_finite() { self.angle.to_radians() } else { 0.0 };
+            (turn.cos().abs(), turn.sin().abs())
+        };
+        let half = |k: f64| k * (ca * w + sa * h) / 2.0;
+        // At least a pixel between tile centres, so every layout ends.
+        let step = |k: f64| (w.min(h) * k + spacing).max(1.0);
+        // The first tile always sits on the start point; the others only while they end before the path does.
+        let lies = |t: &Walk| t.k.is_finite() && t.k >= crate::pattern::MIN_PLACEMENT_SCALE && (t.index == 0 || t.at + half(t.k) <= len + 1e-9);
+        let next = |t: Walk| Walk { at: t.at + step(t.k), k: f64::from((t.k * progression) as f32), index: t.index + 1 };
+        let steady = |k: f64| f64::from((k * progression) as f32) == k;
+        let first = Walk { at: 0.0, k: scale, index: 0 };
+        // Fit: the steps stretch as far as they can with every tile still ending at or before the path's end.
+        let mut stretch = 1.0f64;
+        if self.fit {
+            let mut most = f64::INFINITY;
+            let mut t = first;
+            while lies(&t) {
+                budget.step()?;
+                if t.at > 0.0 && steady(t.k) {
+                    // All the rest alike: the last one stretches least.
+                    t.at += ((len + 1e-9 - half(t.k) - t.at) / step(t.k)).floor().max(0.0) * step(t.k);
+                }
+                if t.at > 0.0 {
+                    most = most.min((len - half(t.k)).max(0.0) / t.at);
+                }
+                if t.at > 0.0 && steady(t.k) {
+                    break;
+                }
+                t = next(t);
             }
-            out.push((at, k));
-            *budget -= 1;
-            // At least a pixel between tile centres, so every layout ends.
-            at += (w.min(h) * k + spacing).max(1.0);
-            k = f64::from((k * progression) as f32);
-        }
-        if self.fit
-            && let Some(&(last, k)) = out.last()
-            && last > 0.0
-        {
-            let stretch = (len - w * k / 2.0).max(0.0) / last;
-            for p in &mut out {
-                p.0 *= stretch;
+            if most.is_finite() {
+                stretch = most;
             }
         }
-        out
+        // A tile reaches its half diagonal (and a pixel) from its centre, which lies Distance from path off the path.
+        let lift = if self.distance.is_finite() { self.distance.abs() } else { 0.0 };
+        let gap = |(x, y): (f64, f64)| {
+            let dx = (f64::from(rect.x0) - x).max(x - f64::from(rect.x1)).max(0.0);
+            let dy = (f64::from(rect.y0) - y).max(y - f64::from(rect.y1)).max(0.0);
+            dx.hypot(dy)
+        };
+        let mut cursor = Cursor::new(line);
+        let mut out = Vec::new();
+        let mut t = first;
+        while lies(&t) {
+            budget.step()?;
+            let s = t.at * stretch;
+            let reach = lift + t.k * w.hypot(h) / 2.0 + 1.0;
+            let far = cursor.point(s).map_or(0.0, gap) - reach;
+            if far <= 0.0 {
+                budget.tiles = budget.tiles.checked_sub(1).ok_or(ScriptError::TooManyTiles)?;
+                out.push((t.index, s, t.k));
+            } else if steady(t.k) {
+                // The centre moves at most a pixel per pixel along the path, so the tiles in the next `far` all miss.
+                let n = (far / (step(t.k) * stretch)).floor();
+                if n >= 1.0 {
+                    t.at += n * step(t.k);
+                    t.index = t.index.saturating_add(n as i64);
+                    continue;
+                }
+            }
+            t = next(t);
+        }
+        Ok(out)
     }
 
     /// The tiles of a `width` x `height` pattern laid along `lines` over `rect` (row-major straight RGBA, transparent
-    /// where no tile lies).
-    pub fn render(&self, tile: &Tile, width: u32, height: u32, lines: &[Polyline], rect: Rect) -> Vec<[f32; 4]> {
+    /// where no tile lies); an error when that takes more than [`MAX_PATH_TILES`] tiles.
+    pub fn render(&self, tile: &Tile, width: u32, height: u32, lines: &[Polyline], rect: Rect) -> Result<Vec<[f32; 4]>, ScriptError> {
         let len = rect.width() as usize * rect.height() as usize;
         let mut out = vec![[0.0f32; 4]; len];
         if len == 0 || width == 0 || height == 0 {
-            return out;
+            return Ok(out);
         }
         // At the f32 precision the placement maps with, so the tile bounds here are the ones it samples.
         let scale = if self.scale.is_finite() && self.scale > 0.0 { f64::from(self.scale as f32) } else { 1.0 };
         let size = (f64::from(width), f64::from(height));
-        let mut budget = MAX_PATH_TILES;
+        let mut budget = PathBudget { tiles: MAX_PATH_TILES, steps: MAX_PATH_STEPS };
         for (n, line) in lines.iter().enumerate() {
-            let places = self.positions(line.length(), size, scale, &mut budget);
-            let at: Vec<f64> = places.iter().map(|p| p.0).collect();
-            for (k, ((point, dir), &(_, scale))) in line.sample(&at).into_iter().zip(&places).enumerate() {
-                self.draw(tile, size, OnPath { point, dir, scale, id: (n as i64, k as i64) }, rect, &mut out);
+            let places = self.positions(line, size, scale, rect, &mut budget)?;
+            let at: Vec<f64> = places.iter().map(|p| p.1).collect();
+            for ((point, dir), &(k, _, scale)) in line.sample(&at).into_iter().zip(&places) {
+                self.draw(tile, size, OnPath { point, dir, scale, id: (n as i64, k) }, rect, &mut out);
             }
         }
-        out
+        Ok(out)
     }
 
     /// Draws tile `on` of a `size` pattern over what `out` (laid over `rect`) holds.
@@ -1076,6 +1189,7 @@ impl PlaceAlongPath {
         let mirror = self.alternate && on.id.1 % 2 == 0;
         let axis = (c, -s);
         let stride = rect.width() as usize;
+        let d = self.jitter.offsets(on.id.0, on.id.1);
         for y in y0..y1 {
             for x in x0..x1 {
                 let (mut px, mut py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
@@ -1089,7 +1203,6 @@ impl PlaceAlongPath {
                     continue;
                 }
                 let mut q = tile.sample_area(&place, px, py);
-                let d = self.jitter.offsets(on.id.0, on.id.1);
                 for ch in 0..3 {
                     if d[ch] != 0.0 {
                         q[ch] = (q[ch] + d[ch]).clamp(0.0, 1.0);
@@ -1108,6 +1221,28 @@ impl PlaceAlongPath {
                     out[i] = mixed;
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_keeps_every_shrinking_tile_inside_the_path() {
+        // A long thin tile shrinking a tenth a step: the steps cannot stretch as far as the small last tile allows, or
+        // the wide ones before it would reach past the path's end.
+        let jitter = Jitter { color: 0.0, brightness: 0.0, seed: 1 };
+        let layout =
+            PlaceAlongPath { scale: 1.0, spacing: 0.0, fit: true, angle: 0.0, distance: 0.0, alternate: false, progression: 90.0, upright: false, jitter };
+        let line = Polyline { pts: vec![(0.0, 0.0), (184.0, 0.0)], knot: vec![true; 2], closed: false };
+        let mut budget = PathBudget { tiles: MAX_PATH_TILES, steps: MAX_PATH_STEPS };
+        let laid = layout.positions(&line, (400.0, 4.0), 1.0, Rect::new(0, -10, 200, 10), &mut budget).unwrap();
+        assert!(laid.len() > 2, "{laid:?}");
+        // The first tile always sits on the start point; every later one ends at or before the path's end.
+        for &(n, at, k) in &laid[1..] {
+            assert!(at + 200.0 * k <= 184.0 + 1e-6, "tile {n} ends at {}", at + 200.0 * k);
         }
     }
 }

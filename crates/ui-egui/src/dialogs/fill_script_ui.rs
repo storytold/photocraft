@@ -353,7 +353,8 @@ fn preview(
         &tile,
         (p.width, p.height),
         Area { rect: area, canvas: area, centre: (f64::from(PREVIEW) / 2.0, f64::from(PREVIEW) / 2.0), path: curve.as_deref() },
-    )?;
+    )
+    .ok()?;
     let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let rgba: Vec<u8> = px.iter().flat_map(|q| [0, 1, 2].map(|c| level(q[c] * q[3] + (1.0 - q[3]))).into_iter().chain([255])).collect();
     let image = egui::ColorImage::from_rgba_unmultiplied([PREVIEW as usize, PREVIEW as usize], &rgba);
