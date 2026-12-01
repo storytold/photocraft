@@ -341,10 +341,16 @@ async fn agent_play_refuses_a_recorded_file_open() {
         })
         .unwrap();
     let (c, server) = connect_headless(headless).await;
-    let played = run(&c, "actions.play", json!({"action": "Open"})).await;
+    let args = json!({"id": "actions.play", "params": {"action": "Open"}});
+    let reply = c.call_tool(CallToolRequestParams::new("command_run").with_arguments(args.as_object().unwrap().clone())).await.expect("call_tool transport");
+    assert_eq!(reply.is_error, Some(true), "{}", text(&reply));
+    let error = reply.structured_content.expect("a structured path refusal");
+    assert_eq!(error["code"], "path_not_authorized");
+    let played = &error["partialResult"];
     assert_eq!(played["ran"], 0, "{played}");
     assert_eq!(played["failed"]["step"], 0, "{played}");
     assert_eq!(played["failed"]["id"], "file.open", "{played}");
+    assert_eq!(played["failed"]["errorCode"], "path_not_authorized", "{played}");
     assert!(played["failed"]["error"].as_str().unwrap_or("").contains("disabled"), "{played}");
     let session = tool(&c, "session_list", json!({})).await;
     assert!(session["documents"].as_array().is_some_and(|d| d.is_empty()), "{session}");
