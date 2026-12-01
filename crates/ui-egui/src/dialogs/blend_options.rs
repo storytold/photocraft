@@ -24,11 +24,12 @@ pub(crate) fn blend_param(key: &str, label: impl Into<Label>, group: bool, curre
 /// A Mode row `"mode"`, labelled `label`, opening on Normal, with the modes the active document can't use greyed
 /// (listed, never chosen). A remembered mode that is greyed opens as Normal: the framework drops a saved value that
 /// names a disabled option.
-/// In Indexed Color and Bitmap documents the first entry, Normal, reads Threshold (#17476); its key stays `normal`.
-pub(crate) fn document_mode_param(app: &PhotocraftApp, label: impl Into<Label>) -> Param {
+/// With `threshold`, for a caller whose Normal snaps pixels in Indexed Color and Bitmap documents (Fill, #17476), the
+/// first entry reads Threshold there; its key stays `normal`. Fade blends Normal by its opacity, so it keeps the name.
+pub(crate) fn document_mode_param(app: &PhotocraftApp, label: impl Into<Label>, threshold: bool) -> Param {
     let doc = app.session.active().map(|st| &st.doc);
     let greyed = doc.map_or(&[][..], |doc| photocraft_engine::fill_cmds::greyed_modes(doc.mode, doc.depth));
-    let threshold = doc.is_some_and(|doc| photocraft_engine::fill_cmds::normal_is_threshold(doc.mode));
+    let threshold = threshold && doc.is_some_and(|doc| photocraft_engine::fill_cmds::normal_is_threshold(doc.mode));
     let modes = crate::panels::blend_options(false, BlendMode::Normal)
         .into_iter()
         .map(|(m, name)| {
@@ -54,7 +55,7 @@ pub(crate) fn blending_rows(app: &PhotocraftApp, forced: Option<bool>) -> Vec<Pa
     }
     vec![
         Param::section(tl!("Blending")),
-        document_mode_param(app, tl!("Mode:")),
+        document_mode_param(app, tl!("Mode:"), true),
         // Whole percents from 1 (New Layer's row starts at 0): a typed 0 is clamped to 1 with the range alert (#14649),
         // and a typed fraction is rounded half up with the same alert, its Enter leaving the dialog open (#17483).
         Param::new("opacity", tl!("Opacity:"), ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0)).unit(UnitKind::Percent).whole_only(),
