@@ -10,7 +10,7 @@ use std::sync::Arc;
 use craft_cms::Intent;
 use photocraft_algo::transform::Interp;
 use photocraft_color::BlendMode;
-use photocraft_doc::{Document, Group, Knockout, Layer, LayerContent, LayerId, Metadata, SmartObject, SmartSource};
+use photocraft_doc::{AdvancedBlending, Document, Group, Knockout, Layer, LayerContent, LayerId, Metadata, SmartObject, SmartSource};
 use serde_json::{Value, json};
 
 use super::{authorize_source, authorized_source_bytes, decode_source, detach_psd, other, placement, shift_layer, smart};
@@ -135,11 +135,15 @@ fn released(l: &mut Layer, f: impl FnOnce(&mut Layer) -> Result<()>) -> Result<(
 /// instead of punching through to the Background, #9753), and nothing on the smart layer acts on
 /// `c`'s composite in a way `c` can't carry (Blend If, channel exclusions). The smart layer's
 /// masks, style and fill opacity move onto `c` when `c` is a pixel layer with none of its own
-/// (#18467, measured in the reference application); other contents keep their group.
+/// (#18467, measured in the reference application); other contents keep their group. The smart
+/// layer's Advanced Blending (its knockout, and how its style, masks and clipped layers combine)
+/// must be the default: the folded layer keeps `c`'s own, while the group carries the smart
+/// layer's.
 fn foldable(so: &Layer, c: &Layer) -> bool {
     let carries = so.mask.is_some() || so.vector_mask.is_some() || has_style(so) || so.fill_opacity < 1.0;
     so.blend_if.is_default()
         && so.excluded_channels == 0
+        && so.advanced == AdvancedBlending::default()
         && !c.clipped
         && matches!(c.blend, BlendMode::Normal | BlendMode::PassThrough)
         && c.blend_if.is_default()

@@ -158,3 +158,32 @@ fn a_one_layer_type_contents_keeps_todays_group() {
     let r = s.execute(TO_LAYERS, json!({})).unwrap();
     assert_eq!(r["group"], true, "not measured: the mask stays on a group, as before");
 }
+
+/// A knockout on the smart layer itself: the folded layer would carry none of it, so the layers beneath would show
+/// where the smart object punched through them. A smart layer with a knockout keeps its group, which carries the
+/// setting, with or without a mask, and the composite is kept; without a knockout the one layer still folds.
+#[test]
+fn a_knockout_on_the_smart_layer_keeps_the_group() {
+    for knockout in ["none", "shallow", "deep"] {
+        for masked in [false, true] {
+            let case = format!("knockout {knockout}, mask {masked}");
+            let mut s = session();
+            pixel_layer(&mut s, Rect::new(0, 0, 48, 40), [1.0, 1.0, 0.0, 1.0]);
+            let id = one_layer_smart_object(&mut s);
+            s.execute("layer.layerStyle.blendingOptions", json!({"layer": id, "knockout": knockout, "fillOpacity": 50})).unwrap();
+            assert_eq!(layer(&s, id).advanced.knockout.name(), knockout, "{case}: the smart layer's own knockout");
+            if masked {
+                s.execute("select.rect", json!({"x": 10, "y": 8, "width": 16, "height": 16})).unwrap();
+                mask_from_selection(&mut s);
+            }
+            let (r, l) = convert_keeping_the_look(&mut s, &case);
+            if knockout == "none" {
+                assert_eq!(r["group"], false, "{case}: folds into one layer");
+                continue;
+            }
+            assert_eq!(r["group"], true, "{case}: the group keeps the knockout");
+            assert_eq!(l.name, "SO-PSD - Smart Object Group", "{case}");
+            assert_eq!(l.advanced.knockout.name(), knockout, "{case}: the knockout setting survives on the group");
+        }
+    }
+}
