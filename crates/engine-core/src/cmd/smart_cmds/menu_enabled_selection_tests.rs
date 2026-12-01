@@ -299,10 +299,11 @@ fn rasterize_is_greyed_for_a_mixed_selection() {
 }
 
 #[test]
-fn embed_linked_takes_any_selected_linked_smart_object_without_other_layers() {
+fn embed_linked_wants_linked_smart_objects_only() {
     let mut s = session();
     let embedded = smart_object(&mut s);
     let linked = linked_object(&mut s, "embed");
+    let other = linked_object(&mut s, "embed-other");
     let pixel = pixel_layer(&mut s);
 
     select(&mut s, &[pixel, embedded]);
@@ -312,10 +313,18 @@ fn embed_linked_takes_any_selected_linked_smart_object_without_other_layers() {
 
     select(&mut s, &[linked, pixel]);
     refused(&mut s, EMBED, "mixes smart objects with other layers");
+    // A linked and an embedded smart object, either one active.
     select(&mut s, &[linked, embedded]);
+    refused(&mut s, EMBED, "not linked");
+    select(&mut s, &[embedded, linked]);
+    refused(&mut s, EMBED, "not linked");
+
+    select(&mut s, &[linked]);
+    enabled(&s, EMBED);
+    select(&mut s, &[other, linked]);
     enabled(&s, EMBED);
     ran(&mut s, EMBED);
-    assert!(is_smart(&s, linked) && !is_linked(&s, linked), "the selected linked smart object is embedded");
+    assert!(is_smart(&s, linked) && !is_linked(&s, linked), "the active linked smart object is embedded");
 }
 
 #[test]

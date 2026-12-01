@@ -181,10 +181,14 @@ fn only_smart_selected(s: &Session) -> std::result::Result<(), String> {
         _ => has_smart(s),
     }
 }
-/// Embed Linked: some selected layer is a linked smart object.
-fn any_selected_linked(s: &Session) -> std::result::Result<(), String> {
+/// Embed Linked: the selection is linked smart objects only (one or several).
+fn only_linked_selected(s: &Session) -> std::result::Result<(), String> {
     let Some(layers) = selected_layers(s)? else { return has_linked(s) };
-    if layers.iter().any(|l| is_linked(l)) { Ok(()) } else { has_linked(s) }
+    match (layers.iter().any(|l| is_linked(l)), layers.iter().all(|l| is_linked(l))) {
+        (true, true) => Ok(()),
+        (true, false) => Err("some selected smart objects are not linked; Embed Linked works on linked smart objects only".into()),
+        _ => has_linked(s),
+    }
 }
 /// The layer a command that is enabled by the selection runs on when `layer` is not given: the
 /// active layer when it is one (`fits`), else the top-most selected layer that is.
@@ -424,7 +428,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Embed Linked",
             SO,
             r##"{"layer":id?} (default: the active layer when it is a linked smart object, else the top-most selected one)"##,
-            |s| unmixed(s).and_then(|_| any_selected_linked(s)),
+            |s| unmixed(s).and_then(|_| only_linked_selected(s)),
             |s, p| {
                 let p = &selected_target(s, p, is_linked);
                 set_source(s, p, "Convert to Embedded", true, |meta, src| {
