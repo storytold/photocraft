@@ -352,10 +352,10 @@ pub fn specs() -> Vec<CommandSpec> {
             s,
             p,
             "intersect",
-            "Intersect Shape Areas"
+            "Unite Shapes at Overlap"
         )),
         spec!("layer.combineShapes.excludeOverlappingShapes", "Subtract Shapes at Overlap", [], COMBINE_PARAMS, has_layer, |s, p| {
-            combine_shapes(s, p, "exclude", "Exclude Overlapping Shapes")
+            combine_shapes(s, p, "exclude", "Subtract Shapes at Overlap")
         }),
         spec!(
             "layer.combineShapes.mergeShapeComponents",
@@ -396,3 +396,6 @@ mod line_arrowhead_history_names_tests;
 
 #[cfg(test)]
 mod ellipse_tool_history_name_tests;
+
+#[cfg(test)]
+mod combine_shapes_history_names_tests;
