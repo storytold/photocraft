@@ -46,6 +46,8 @@ const LINK_EPS: f64 = 0.5;
 const BLEND_RADIUS: f64 = 12.0;
 /// Gap-check sample positions (fractions of the gap) closer than this are the same sample.
 const GAP_SAMPLE_MERGE: f64 = 1.0e-9;
+/// Central-difference step of the gap orientation check, as a fraction of the shorter of the blend radius and the gap.
+const GAP_JACOBIAN_STEP: f64 = 1.0e-4;
 
 /// Unit square corners in plane order.
 const UNIT: [[f64; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
@@ -815,6 +817,9 @@ struct Gap {
     from: [f64; 2],
     to: [f64; 2],
     direction: [f64; 2],
+    /// Sign (+1 or -1) of the planes' common Jacobian determinant, or 0 when their orientations
+    /// differ or cannot be derived: no 2-D orientation reference, so only the chord is judged.
+    orientation: f64,
 }
 
 enum GapKind {
@@ -904,13 +909,16 @@ impl PerspectiveMap {
         ts
     }
 
-    /// Whether the map advances strictly along the oriented destination chord of the gap. It judges
-    /// the same blend `map` uses (corner boost and anchor corrections included), at the samples of
-    /// [`Self::gap_samples`] along the closest-pair segment; this is a sampled 1-D check, not a
-    /// proof for the whole 2-D region. A blend that cannot be evaluated (overflow) is not judged.
+    /// Whether the map advances strictly along the oriented destination chord of the gap and keeps
+    /// the orientation of its planes there. It judges the same blend `map` uses (corner boost and
+    /// anchor corrections included), at the samples of [`Self::gap_samples`] along the closest-pair
+    /// segment; this is a sampled check along that segment, not a proof for the whole 2-D region.
+    /// A blend that cannot be evaluated (overflow) is not judged.
     fn gap_is_monotone(&self, g: &Gap) -> bool {
         let u = [g.to[0] - g.from[0], g.to[1] - g.from[1]];
-        let ts = Self::gap_samples(u[0].hypot(u[1]), self.radius);
+        let len = u[0].hypot(u[1]);
+        let ts = Self::gap_samples(len, self.radius);
+        let h = GAP_JACOBIAN_STEP * self.radius.min(len);
         let mut previous: Option<(f64, f64)> = None;
         for t in ts {
             let (x, y) = (g.from[0] + t * u[0], g.from[1] + t * u[1]);
@@ -924,9 +932,23 @@ impl PerspectiveMap {
                     return false;
                 }
             }
+            if g.orientation != 0.0 && !self.keeps_orientation(x, y, h, g.orientation) {
+                return false;
+            }
             previous = Some(value);
         }
         true
+    }
+
+    /// Whether the corrected blend at `(x, y)` has the Jacobian orientation `sign` of the planes
+    /// it joins, by the sign of its central-difference determinant over a step `h`. Progress along
+    /// a chord cannot see a fold across it: a sideways translation between planes can reverse the
+    /// surface while every chord sample still advances. An unevaluable neighbourhood is not judged.
+    fn keeps_orientation(&self, x: f64, y: f64, h: f64, sign: f64) -> bool {
+        let at = |px: f64, py: f64| self.blend(px, py).map(|base| self.with_anchors(px, py, base));
+        let (Some(x_plus), Some(x_minus), Some(y_plus), Some(y_minus)) = (at(x + h, y), at(x - h, y), at(x, y + h), at(x, y - h)) else { return true };
+        let determinant = (x_plus.0 - x_minus.0) * (y_plus.1 - y_minus.1) - (y_plus.0 - y_minus.0) * (x_plus.1 - x_minus.1);
+        (sign * determinant).partial_cmp(&0.0) == Some(std::cmp::Ordering::Greater)
     }
 
     /// Installs `radius` (and the anchors measured on it) and judges every gap.
@@ -961,7 +983,14 @@ impl PerspectiveMap {
                     match self.gap_kind(a, b, from, to) {
                         GapKind::Unchecked => {}
                         GapKind::Overlapping => return None,
-                        GapKind::Ordered(direction) => gaps.push(Gap { from, to, direction }),
+                        GapKind::Ordered(direction) => {
+                            let det = |k: usize, p: [f64; 2]| self.planes[k].jacobian(p[0], p[1]).map(|j| j[0] * j[3] - j[1] * j[2]);
+                            let orientation = match (det(a, from), det(b, to)) {
+                                (Some(da), Some(db)) if da * db > 0.0 => da.signum(),
+                                _ => 0.0,
+                            };
+                            gaps.push(Gap { from, to, direction, orientation });
+                        }
                     }
                 }
             }
@@ -1672,6 +1701,45 @@ mod tests {
         assert_eq!(weld_adjacent_edges(&mut loose, 1.0), Ok(1));
     }
 
+    /// Progress along a chord cannot see a fold across it. Plane B is plane A's quad shifted
+    /// sideways and translated by (-20, 1000): every chord sample advances, yet near (150, 5000)
+    /// the blend's Jacobian determinant used to be about -2.5 at the default radius. An accepted
+    /// map must keep the planes' orientation across the gap, in either plane order.
+    #[test]
+    fn gap_blend_keeps_the_orientation_of_its_planes_across_a_sideways_shift() {
+        let a = Plane::identity([[0.0, 0.0], [100.0, 0.0], [100.0, 10000.0], [0.0, 10000.0]]);
+        let src = [[200.0, 0.0], [300.0, 0.0], [300.0, 10000.0], [200.0, 10000.0]];
+        let b = Plane { src, dst: src.map(|p| [p[0] - 20.0, p[1] + 1000.0]) };
+        for planes in [[a.clone(), b.clone()], [b.clone(), a.clone()]] {
+            let map = PerspectiveMap::new(&planes).expect("a widened blend radius keeps this layout");
+            assert!(map.radius > BLEND_RADIUS, "the default radius folds this gap");
+            for x in (100..=200).step_by(5) {
+                let (x, y, h) = (f64::from(x), 5000.0, 0.01);
+                let (right, left) = (map.map(x + h, y), map.map(x - h, y));
+                let (below, above) = (map.map(x, y + h), map.map(x, y - h));
+                let determinant = (right.0 - left.0) * (below.1 - above.1) - (below.0 - above.0) * (right.1 - left.1);
+                assert!(determinant > 0.0, "the surface folds at ({x}, {y}): {determinant}");
+            }
+        }
+    }
+
+    /// Mirrored and rotated layouts share their orientation reference with the planes, so a
+    /// common affine reflection or rotation needs no wider blend.
+    #[test]
+    fn a_shared_reflection_or_rotation_keeps_the_default_blend_radius() {
+        let quads = [[[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]], [[160.0, 0.0], [260.0, 0.0], [260.0, 100.0], [160.0, 100.0]]];
+        let maps: [fn([f64; 2]) -> [f64; 2]; 2] = [|p| [-p[0], p[1]], |p| [-p[1], p[0]]];
+        for transform in maps {
+            let planes: Vec<Plane> = quads.iter().map(|&src| Plane { src, dst: src.map(transform) }).collect();
+            for order in [planes.clone(), planes.iter().rev().cloned().collect()] {
+                let map = PerspectiveMap::new(&order).unwrap();
+                assert_eq!(map.radius, BLEND_RADIUS);
+                let middle = map.map(130.0, 50.0);
+                assert!(close(middle, transform([130.0, 50.0]).into(), 1e-6), "{middle:?}");
+            }
+        }
+    }
+
     /// #3: the first-order continuation of the projective plane A reaches y≈650 at (−12, 50) and
     /// used to pull the identity plane B to y≈276. Its influence must vanish with its horizon
     /// strain, while its value (and the affine-exact paths) stay untouched.
@@ -1866,7 +1934,7 @@ mod tests {
     #[test]
     fn identical_planes_are_monotone_for_any_radius() {
         let mut map = PerspectiveMap::new(&gap_planes(0.0)).unwrap();
-        let gap = Gap { from: [100.0, 0.0], to: [200.0, 0.0], direction: [1.0, 0.0] };
+        let gap = Gap { from: [100.0, 0.0], to: [200.0, 0.0], direction: [1.0, 0.0], orientation: 1.0 };
         for radius in [BLEND_RADIUS, 45.0, 1.0e3, 1.0e5] {
             map.radius = radius;
             assert!(map.gap_is_monotone(&gap), "radius {radius}");
