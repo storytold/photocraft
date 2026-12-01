@@ -284,6 +284,9 @@ pub struct ToolOptions {
     pub cr_limits: String,
     pub cr_tolerance: f32,
     pub cr_anti_alias: bool,
+    /// The Color Replacement popup's "Tolerance:" pen control (#11931): `off` (the reference's
+    /// default), `penPressure` or `stylusWheel`.
+    pub cr_tolerance_control: String,
     /// Zoom tool › Scrubby Zoom: dragging left/right zooms continuously (else a zoom rectangle).
     #[serde(default = "yes")]
     pub zoom_scrubby: bool,
@@ -594,6 +597,7 @@ impl Default for ToolOptions {
             cr_limits: "contiguous".into(),
             cr_tolerance: 30.0,
             cr_anti_alias: true,
+            cr_tolerance_control: "off".into(),
             zoom_scrubby: true,
             zoom_in: true,
             hand_scroll_all: false,

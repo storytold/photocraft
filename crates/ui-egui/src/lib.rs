@@ -874,6 +874,8 @@ mod pen_variants_tests;
 #[cfg(test)]
 mod color_replacement_digit_keys_tests;
 #[cfg(test)]
+mod color_replacement_size_pressure_default_tests;
+#[cfg(test)]
 mod color_replacement_tests;
 #[cfg(test)]
 mod eyedropper_shift_sampler_tests;

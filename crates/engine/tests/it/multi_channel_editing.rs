@@ -697,11 +697,14 @@ fn first_single_channel_retouch_preview_preserves_every_other_sample() {
         s.execute("channel.target", json!({"channel":{"color":0}})).unwrap();
         let before = surface(&s);
         let p = json!({"points":[[6,7,1],[23,15,0.7]],"size":9,"color":"#ffffff","tolerance":100});
-        let live = if cmd == "paint.colorReplacement" {
-            photocraft_engine::brush_cmds::live_color_replacement(&s, &p).unwrap()
-        } else {
-            photocraft_engine::retouch_cmds::LiveDab::begin(&s, cmd, &p).unwrap()
-        };
+        // Color Replacement refuses one colour channel, preview and commit alike (#17783).
+        if cmd == "paint.colorReplacement" {
+            assert!(photocraft_engine::brush_cmds::live_color_replacement(&s, &p).is_err());
+            assert!(s.execute(cmd, p).is_err());
+            assert_eq!(surface(&s), before);
+            continue;
+        }
+        let live = photocraft_engine::retouch_cmds::LiveDab::begin(&s, cmd, &p).unwrap();
         let shown = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap();
         for y in 0..24 {
             for x in 0..32 {
@@ -710,9 +713,7 @@ fn first_single_channel_retouch_preview_preserves_every_other_sample() {
                 }
             }
         }
-        if cmd != "paint.colorReplacement" {
-            s.offer_live_dab(live).unwrap();
-        }
+        s.offer_live_dab(live).unwrap();
         s.execute(cmd, p).unwrap();
     }
 }
@@ -920,18 +921,23 @@ fn rgb_component_exposure_uses_the_document_transfer_at_all_depths() {
 }
 
 #[test]
-fn color_replacement_live_preview_forwards_explicit_component_and_pixel_targets() {
-    for target in [json!({"colors":[1]}), json!("pixels")] {
-        // 16-bit: Color Replacement refuses 32-bit RGB (#11923).
-        let mut s = flat_rgb_at(16);
-        subset(&mut s);
-        let params = json!({"points":[[8,8],[22,12]],"size":9,"tolerance":100,"mode":"luminosity","color":"#ffffff","seed":42,"target":target});
-        let live = photocraft_engine::brush_cmds::live_color_replacement(&s, &params).unwrap();
-        let id = s.active().unwrap().active_layer.unwrap();
-        let preview = live.doc.layer(id).unwrap().surface().unwrap().clone();
-        s.execute("paint.colorReplacement", params).unwrap();
-        assert_eq!(surface(&s), preview);
-    }
+fn color_replacement_live_preview_forwards_pixel_targets_and_refuses_single_components() {
+    // 16-bit: Color Replacement refuses 32-bit RGB (#11923).
+    let mut s = flat_rgb_at(16);
+    subset(&mut s);
+    let params = |target| json!({"points":[[8,8],[22,12]],"size":9,"tolerance":100,"mode":"luminosity","color":"#ffffff","seed":42,"target":target});
+    // One colour component is refused, preview and commit alike (#17783).
+    let one = params(json!({"colors":[1]}));
+    let before = surface(&s);
+    assert!(photocraft_engine::brush_cmds::live_color_replacement(&s, &one).is_err());
+    assert!(s.execute("paint.colorReplacement", one).is_err());
+    assert_eq!(surface(&s), before);
+    let pixels = params(json!("pixels"));
+    let live = photocraft_engine::brush_cmds::live_color_replacement(&s, &pixels).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let preview = live.doc.layer(id).unwrap().surface().unwrap().clone();
+    s.execute("paint.colorReplacement", pixels).unwrap();
+    assert_eq!(surface(&s), preview);
 }
 
 #[test]

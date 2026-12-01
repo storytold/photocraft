@@ -9,7 +9,7 @@
 use crate::preset_store::PresetStoreExt;
 use photocraft_geom::Rect;
 use photocraft_paint::mixer::MixerSettings;
-use photocraft_paint::replace::{Limits, ReplaceMode, ReplaceSettings, Sampling, apply_color_replacement, color_replacement_effect};
+use photocraft_paint::replace::{Limits, ReplaceMode, ReplaceSettings, Sampling, ToleranceControl, apply_color_replacement, color_replacement_effect};
 use photocraft_paint::tile::PREVIEW_SIDE;
 use photocraft_paint::{BrushPreset, BrushSettings, Pattern, PresetCaptures, StoredTile, Stroke, StrokePoint, StrokeRenderer, TipShape, render_stroke_clipped};
 // The sampled-tip tile type, which the tests build tips from.
@@ -955,6 +955,11 @@ fn mixer_load_pixel(s: &mut Session, p: &Value) -> Result<Value> {
 /// channel or Quick Mask `target` is refused rather than recolouring the layer instead.
 fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSettings, photocraft_doc::LayerId)> {
     let cmd = "paint.colorReplacement";
+    // A mask, adjustment layer, group mask or channel target is refused first, with the
+    // reference application's words (#17782), as are some but not all colour channels (#17783).
+    if let Some(why) = photocraft_engine_core::hidden_target::color_replacement_target(s, p) {
+        return Err(EngineError::Other(why.into()));
+    }
     // The modes and depths the reference application refuses, with its words (#11923). The live
     // stroke runs this setup too, so it previews nothing in them. 32-bit Grayscale, CMYK and Lab,
     // Multichannel and Duotone weren't measured and keep painting.
@@ -986,6 +991,8 @@ fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSet
         limits: parse(p, cmd, "limits")?.unwrap_or(Limits::Contiguous),
         // 1..100 %, as the reference's field takes it: 0 and below run as 1 (#11930).
         tolerance: pct(p, "tolerance", 30.0).max(0.01),
+        // The popup's "Tolerance:" control (#17786): `penPressure` scales it by each dab's pressure.
+        tolerance_control: parse(p, cmd, "toleranceControl")?.unwrap_or(ToleranceControl::Off),
         anti_alias: flag(p, "antiAlias", true),
         color: brush.color,
         // The inks the foreground was picked as, when it was picked as CMYK (the same pair a Brush
@@ -1021,13 +1028,28 @@ fn color_replacement(s: &mut Session, p: &Value) -> Result<Value> {
 /// A `paint.colorReplacement` stroke shown while it is drawn: the same params, and the same
 /// recolouring per dab as the commit, so the preview at the last point is the committed result.
 pub fn live_color_replacement(s: &Session, p: &Value) -> Result<crate::retouch_cmds::LiveDab> {
-    let (stroke, rs, id) = color_replacement_setup(s, p)?;
+    let (mut stroke, rs, id) = color_replacement_setup(s, p)?;
     let cmyk = doc_cmyk_space(s);
+    // The same Anti-alias gate as the commit: only the Anti-alias-off branch of the effect reads a
+    // footprint's modulation map (#13160), so only that preview pays the second rasterising pass.
+    let keep_mods = !rs.anti_alias;
+    // The flag decides how each footprint is rasterised, per dab, so with Anti-alias off the
+    // starting points go in only after it is set: `with_effect` renders the points it is given, as
+    // `live_background_eraser` arranges for its transparency lock.
+    let first = if keep_mods { std::mem::take(&mut stroke.points) } else { Vec::new() };
     // The same CMYK space as the commit, so the preview's dabs recolour the same device colours.
     photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
-        crate::retouch_cmds::LiveDab::with_effect(s, "paint.colorReplacement", p, stroke, Some(id), 0, |pre| {
+        let live = crate::retouch_cmds::LiveDab::with_effect(s, "paint.colorReplacement", p, stroke, Some(id), 0, |pre| {
             Box::new(color_replacement_effect(pre.clone(), rs))
-        })
+        })?;
+        let live = if keep_mods {
+            let mut live = live.with_footprint_mods();
+            live.push(&first)?;
+            live
+        } else {
+            live
+        };
+        Ok::<_, EngineError>(live)
     })?
     .with_tail_preview()
 }
@@ -1555,7 +1577,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "paint.colorReplacement",
             "Color Replacement Tool",
-            r##"{"points":[…],"brush":{…}?,"size":px?,"mode":"hue|saturation|color|luminosity"="color","sampling":"continuous|once|backgroundSwatch"="continuous","limits":"contiguous|discontiguous|findEdges"="contiguous","tolerance":1..100=30,"antiAlias":bool=true,"color":"#rrggbb"?=foreground,"target":"pixels"="pixels","seed":u64?}"##,
+            r##"{"points":[…],"brush":{…}?,"size":px?,"mode":"hue|saturation|color|luminosity"="color","sampling":"continuous|once|backgroundSwatch"="continuous","limits":"contiguous|discontiguous|findEdges"="contiguous","tolerance":1..100=30,"toleranceControl":"off|penPressure|stylusWheel"="off" (penPressure: each dab uses tolerance x its pen pressure),"antiAlias":bool=true,"color":"#rrggbb"?=foreground,"target":"pixels"="pixels","seed":u64?}"##,
             crate::cmd::has_paintable,
             color_replacement,
             true
@@ -1665,6 +1687,10 @@ mod mixer_live_tests;
 #[cfg(test)]
 #[path = "color_replacement_history_name_tests.rs"]
 mod color_replacement_history_name_tests;
+
+#[cfg(test)]
+#[path = "color_replacement_channel_target_tests.rs"]
+mod color_replacement_channel_target_tests;
 
 #[cfg(test)]
 mod define_brush_merged_source_tests;
