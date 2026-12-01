@@ -1,4 +1,8 @@
 mod catalog;
+mod wingman_editor;
+mod wingman_geometry;
+pub(super) use wingman_editor::Snippet;
+mod context;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod parity;
 
@@ -21,6 +25,10 @@ fn visible_image(app: &PhotocraftApp) -> bool {
     app.session.active().is_some() && (app.ui.chrome.home != Some(app.session.documents().len()) || !app.jobs.opens.is_empty())
 }
 
+pub(crate) fn has_visible_selection(app: &PhotocraftApp) -> bool {
+    visible_image(app) && context::selection_bounds(app).is_some()
+}
+
 pub(super) fn toggle(app: &mut PhotocraftApp) {
     app.wingman_open = !app.wingman_open;
     if !app.wingman_open {
@@ -29,6 +37,7 @@ pub(super) fn toggle(app: &mut PhotocraftApp) {
 }
 
 pub(super) fn close_if_unavailable(app: &mut PhotocraftApp, panels_hidden: bool) {
+    app.wingman_snippet.clear_stale(app.session.active_generation());
     if app.wingman_open && (panels_hidden || !available(app)) {
         toggle(app);
     }
@@ -47,7 +56,13 @@ pub(super) fn pane(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         .default_size(max.min(330.0))
         .max_size(max)
         .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(8))
-        .show(ui, |ui| chat.show(ui, app));
+        .show(ui, |ui| {
+            if visible_image(app) {
+                ui.checkbox(&mut app.wingman_selection_preview, crate::i18n::t("Preview selected pixels only"))
+                    .on_hover_text(crate::i18n::t("Pixels outside the selection are transparent. Sending an image still requires approval."));
+            }
+            chat.show(ui, app)
+        });
     app.wingman = chat;
     if panel.inner {
         app.wingman_open = false;
@@ -92,7 +107,12 @@ fn arguments(name: &str, args: &Value) -> Result<Action, String> {
             Some("array") => value.as_array().is_some_and(|a| {
                 a.len() >= prop["minItems"].as_u64().unwrap_or(0) as usize
                     && a.len() <= prop["maxItems"].as_u64().unwrap_or(256) as usize
-                    && a.iter().all(|v| if prop["items"]["type"] == "integer" { v.is_u64() } else { v.is_number() })
+                    && a.iter().all(|v| match prop["items"]["type"].as_str() {
+                        Some("integer") => v.is_u64(),
+                        Some("number") => v.is_number(),
+                        Some("object") => v.is_object(),
+                        _ => false,
+                    })
             }),
             _ => false,
         };
@@ -107,7 +127,7 @@ fn arguments(name: &str, args: &Value) -> Result<Action, String> {
 }
 
 fn actions() -> Vec<Action> {
-    vec![
+    let mut tools = vec![
         action(
             "find_photo_command",
             "",
@@ -169,8 +189,26 @@ fn actions() -> Vec<Action> {
             "",
             "Document",
             "Read the active document, selection or layers before editing.",
-            json!({"view":{"type":"string","enum":["document","selection","layers"]}}),
+            json!({"view":{"type":"string","enum":["document","selection","layer","layers"]}}),
             &["view"],
+        ),
+        action(
+            "inspect_canvas_point",
+            "",
+            "Document",
+            "Inspect the Move tool's right-click layer list at document pixel (x, y), topmost first, without changing the selected layer. selectionCoverage is 0–1, or null when there is no pixel selection.",
+            json!({"x":{"type":"integer","minimum":0,"maximum":2147483647},"y":{"type":"integer","minimum":0,"maximum":2147483647}}),
+            &["x", "y"],
+        ),
+        action(
+            "sample_canvas_regions",
+            "",
+            "Document",
+            "Measure exact alpha-weighted mean colors of up to 64 document-pixel rectangles (1×1 for a point; 4,194,304 total pixels). Returns RGB and RGBA hex, coverage, and float RGBA; no screenshot. selectionOnly clips the measurements to the actual pixel mask.",
+            json!({"regions":{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["x","y","width","height"],"properties":{
+                "x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}}}},
+                "selectionOnly":{"type":"boolean"},"sampleLayer":{"type":"string","enum":["all","current","currentAndBelow","allNoAdjustments","currentAndBelowNoAdjustments"]}}),
+            &["regions"],
         ),
         action(
             "solid_fill_layer",
@@ -204,7 +242,38 @@ fn actions() -> Vec<Action> {
             json!({"group":{"type":"integer","minimum":0},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":128}}),
             &[],
         ),
-        action("select_layer", "layer.select", "Layers", "Select the layer by exact ID.", json!({"layer":{"type":"integer","minimum":0}}), &["layer"]),
+        action(
+            "select_layer",
+            "layer.select",
+            "Layers",
+            "Select a layer by ID. Toggle is Ctrl-click; add keeps other layers; range selects contiguous rows.",
+            json!({"layer":{"type":"integer","minimum":0},"mode":{"type":"string","enum":["replace","add","remove","toggle","range"]}}),
+            &["layer"],
+        ),
+        action(
+            "select_objects",
+            "layer.select",
+            "Layers",
+            "Target several objects by exact layer IDs in one operation. Replace selects just these IDs; toggle acts like Ctrl-clicking each distinct ID. The last layer cannot be toggled off.",
+            json!({"layers":{"type":"array","items":{"type":"integer","minimum":0},"minItems":1,"maxItems":256},"mode":{"type":"string","enum":["replace","add","remove","toggle"]}}),
+            &["layers"],
+        ),
+        action(
+            "select_pixel_boxes",
+            "select.boxes",
+            "Selection",
+            "Combine the union of disjoint or overlapping document-pixel boxes with the current pixel mask in one Undo step. For independently editable objects, use select_objects instead.",
+            json!({"boxes":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"required":["x","y","width","height"],"additionalProperties":false}},"mode":{"type":"string","enum":["replace","add","subtract","intersect"]}}),
+            &["boxes"],
+        ),
+        action(
+            "select_objects_in_box",
+            "layer.selectInRect",
+            "Selection",
+            "Move-tool marquee: select visible objects touching an image-pixel rectangle. Use add for additional disjoint boxes; use select_rectangle to select pixels instead.",
+            json!({"x":{"type":"integer"},"y":{"type":"integer"},"width":{"type":"integer","minimum":1,"maximum":32768},"height":{"type":"integer","minimum":1,"maximum":32768},"mode":{"type":"string","enum":["replace","add"]},"target":{"type":"string","enum":["layer","group"]},"clearOnEmpty":{"type":"boolean"}}),
+            &["x", "y", "width", "height"],
+        ),
         action(
             "set_layer_properties",
             "layer.setProps",
@@ -262,9 +331,20 @@ fn actions() -> Vec<Action> {
             &["brightness", "contrast"],
         ),
         action("desaturate", "image.adjustments.desaturate", "Color", "Desaturate the selected pixels through the native adjustment.", json!({}), &[]),
+        action(
+            "remap_hue_range",
+            "image.adjustments.remapHueRange",
+            "Color",
+            "Map a clockwise source hue arc to a destination arc in RGB wheel degrees. E.g. greens [80,160] to reds [340,20]. Sample first; selection scope requires a pixel mask, and layer scope requires no mask. Preserves saturation, lightness and alpha.",
+            json!({"from":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0,"maximum":360}},"to":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0,"maximum":360}},"scope":{"type":"string","enum":["selection","layer"]}}),
+            &["from", "to", "scope"],
+        ),
         action("flip_horizontal", "image.imageRotation.flipCanvasHorizontal", "Canvas", "Mirror the entire canvas horizontally.", json!({}), &[]),
         action("flip_vertical", "image.imageRotation.flipCanvasVertical", "Canvas", "Flip the entire canvas vertically.", json!({}), &[]),
-    ]
+    ];
+    tools.extend(wingman_editor::actions());
+    tools.extend(wingman_geometry::actions());
+    tools
 }
 
 fn layer_info(l: &photocraft_doc::Layer) -> Value {
@@ -276,17 +356,23 @@ impl Host for PhotocraftApp {
         visible_image(self)
     }
     fn visual_png(&self) -> Result<Vec<u8>, String> {
-        use image::ImageEncoder as _;
+        context::png(self, self.wingman_selection_preview)
+    }
+    fn visual_defaults_to_selection(&self) -> bool {
+        self.wingman_selection_preview
+    }
+    fn supports_visual_selection(&self) -> bool {
+        visible_image(self) && self.session.active().is_some_and(|d| d.doc.selection.is_some())
+    }
+    fn visual_selection_png(&self) -> Result<Vec<u8>, String> {
+        context::png(self, true)
+    }
+    fn visual_selection_bounds(&self) -> Option<[i32; 4]> {
         if !visible_image(self) {
-            return Err("Open an image to attach its preview".into());
+            return None;
         }
-        let d = self.session.active().ok_or("No image is open")?;
-        let preview = photocraft_compose::thumbnail(&d.doc, 1024);
-        let mut out = Vec::new();
-        image::codecs::png::PngEncoder::new(&mut out)
-            .write_image(&preview.pixels, preview.width, preview.height, image::ExtendedColorType::Rgba8)
-            .map_err(|e| e.to_string())?;
-        Ok(out)
+        let r = context::selection_bounds(self)?;
+        Some([r.x0, r.y0, i32::try_from(r.width()).ok()?, i32::try_from(r.height()).ok()?])
     }
     fn app_name(&self) -> &'static str {
         "PhotoCraft"
@@ -307,6 +393,8 @@ impl Host for PhotocraftApp {
                     tool.mask_targeted,
                     tool.foreground.map(f32::to_bits),
                     tool.background.map(f32::to_bits),
+                    self.wingman_selection_preview,
+                    d.doc.selection.as_ref().map(crate::app::thumbs::bounds_revision),
                 )
                     .hash(&mut hash);
                 format!("{:?}", d.channel_view.target).hash(&mut hash);
@@ -336,27 +424,13 @@ impl Host for PhotocraftApp {
         )
     }
     fn references(&self) -> &'static [&'static str] {
-        &["document", "selection", "layers"]
+        &["document", "selection", "layer", "layers"]
     }
     fn reference(&self, name: &str) -> Option<Value> {
         if !visible_image(self) {
             return None;
         }
-        let d = self.session.active()?;
-        Some(match name {
-            "document" => {
-                json!({"name":d.doc.name,"width":d.doc.size.width,"height":d.doc.size.height,"mode":format!("{:?}",d.doc.mode),"bitDepth":d.doc.depth.bits(),"resolutionDpi":d.doc.resolution_dpi,"revision":d.revision})
-            }
-            "selection" => {
-                let bounds = d.doc.selection.as_ref().map(|s| {
-                    let r = s.content_bounds();
-                    json!({"x":r.x0,"y":r.y0,"width":r.width(),"height":r.height()})
-                });
-                json!({"activeLayer":d.active_layer,"selectedLayers":d.selected_layers().iter().take(128).collect::<Vec<_>>(),"count":d.selected_layers().len(),"bounds":bounds})
-            }
-            "layers" => json!({"count":d.doc.layers.len(),"layers":d.doc.layers.iter().take(64).map(layer_info).collect::<Vec<_>>()}),
-            _ => return None,
-        })
+        context::reference(self, name)
     }
     fn tools(&self) -> Vec<Tool> {
         actions().into_iter().map(|s| s.tool).collect()
@@ -367,7 +441,10 @@ impl Host for PhotocraftApp {
             return Err("Open an image to use document tools".into());
         }
         match name {
+            "inspect_layer_geometry" => return wingman_editor::inspect(self, args),
             "find_photo_command" => return Ok(catalog::find(self, args)),
+            "inspect_canvas_point" => return context::point(self, args),
+            "sample_canvas_regions" => return catalog::run(self, false, &json!({"id":"document.sampleRegions","parameters":args})),
             "read_photo_command" | "edit_photo_command" => return catalog::run(self, name == "edit_photo_command", args),
             _ => {}
         }
@@ -382,7 +459,9 @@ impl Host for PhotocraftApp {
             };
             let offset = args["offset"].as_u64().unwrap_or(0) as usize;
             let limit = args["limit"].as_u64().unwrap_or(64) as usize;
-            return Ok(json!({"offset":offset,"count":layers.len(),"layers":layers.iter().skip(offset).take(limit).map(layer_info).collect::<Vec<_>>() }));
+            return Ok(
+                json!({"offset":offset,"count":layers.len(),"layers":layers.iter().skip(offset).take(limit).map(|l| context::layer(l,d.doc.bounds())).collect::<Vec<_>>() }),
+            );
         }
         if name == "read_layer_text" {
             let id = args["layer"].as_u64().ok_or("Expected a layer ID")?;
@@ -407,6 +486,12 @@ impl Host for PhotocraftApp {
         // automation so configured script events don't inherit a physical user click.
         if photocraft_engine::float_cmds::floating(d).is_some() || self.ui.transform.is_some() {
             return Err("Finish the current floating selection or transform before editing".into());
+        }
+        if let Some(call) = wingman_geometry::parameters(name, args) {
+            return catalog::dispatch(self, spec.command, call?);
+        }
+        if let Some(result) = wingman_editor::run(self, name, args) {
+            return result;
         }
         catalog::dispatch(self, spec.command, args.clone())
     }

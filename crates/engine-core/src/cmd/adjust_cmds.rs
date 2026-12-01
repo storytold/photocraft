@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
+mod hue_range;
 mod replace_color_range;
 
 /// Built-in Color Lookup looks `(id, label)`.
@@ -499,7 +500,11 @@ pub(crate) fn brightness_contrast_empty_refusal(s: &Session, p: &Value) -> Resul
 /// active one by default), when the command edits its pixels and that layer is a smart object.
 /// `None` for a mask or channel target, or a layer that is not a smart object.
 pub(crate) fn smart_pixel_target(s: &Session, p: &Value) -> Result<Option<photocraft_doc::LayerId>> {
-    if crate::commands::is_mask_target(p) || crate::channel_cmds::is_channel_target(p) || crate::color_channels::target(s, p)?.is_some() {
+    if p.get("target").is_some_and(|t| t.as_str() != Some("pixels"))
+        || crate::channel_cmds::edits_channel(s)
+        || crate::channel_cmds::is_channel_target(p)
+        || crate::color_channels::target(s, p)?.is_some()
+    {
         return Ok(None);
     }
     let Ok(id) = crate::commands::layer_param(s, p) else { return Ok(None) };
@@ -541,7 +546,13 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 
 /// Image › Adjustments run as a smart filter (`image.adjustments.<kind>` recorded on a smart
 /// object): the adjustment applied to a copy of `surf`. `None` for kinds or params it can't run.
-pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_mask: Option<&photocraft_doc::LayerMask>) -> Result<Option<Surface>> {
+pub(crate) fn adjust_as_filter(
+    kind: &str,
+    p: &Value,
+    surf: &Surface,
+    histogram_mask: Option<&photocraft_doc::LayerMask>,
+    canvas: Rect,
+) -> Result<Option<Surface>> {
     // A Color Lookup filter re-reads its LUT `file`, a path stored in the document: followed only
     // as `doc_path` allows, else the filter can't run (like a missing file).
     let resolved;
@@ -556,7 +567,10 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
         None => p,
     };
     let mut out = surf.clone();
-    if kind == "replaceColor" {
+    if kind == "remapHueRange" {
+        let (from, to) = hue_arcs(p)?;
+        hue_range::apply(&mut out, None, canvas, from, to)?;
+    } else if kind == "replaceColor" {
         let Ok((c, fuzz, h, sat, l)) = replace_color_params("image.adjustments.replaceColor", p, [0.0, 0.0, 0.0, 1.0]) else { return Ok(None) };
         process_surface(&mut out, None, &mut |px, _| {
             tone::replace_color(px, [c[0], c[1], c[2]], fuzz, h, sat, l);
@@ -622,6 +636,67 @@ fn replace_color_params(cmd: &str, p: &Value, default_color: [f32; 4]) -> Result
     let fuzz = num(p, "fuzziness", 40.0).clamp(0.0, 200.0);
     let (h, sat, l) = (num(p, "hue", 0.0).clamp(-180.0, 180.0), num(p, "saturation", 0.0).clamp(-100.0, 100.0), num(p, "lightness", 0.0).clamp(-100.0, 100.0));
     Ok((c, fuzz, h, sat, l))
+}
+
+const REMAP_HUE: &str = "image.adjustments.remapHueRange";
+
+fn hue_arcs(p: &Value) -> Result<([f32; 2], [f32; 2])> {
+    let arc = |key: &str| {
+        serde_json::from_value::<[f32; 2]>(p[key].clone())
+            .ok()
+            .filter(|a| a.iter().all(|d| (0.0..=360.0).contains(d)))
+            .ok_or_else(|| bad(REMAP_HUE, format!("{key} must be two hue angles in 0..360 degrees")))
+    };
+    let (from, to) = (arc("from")?, arc("to")?);
+    if from[0] == from[1] || from == [360.0, 0.0] {
+        return Err(bad(REMAP_HUE, "the source must span an arc; use [0,360] for the whole wheel"));
+    }
+    Ok((from, to))
+}
+
+fn remap_hue(s: &mut Session, p: &Value) -> Result<Value> {
+    let (from, to) = hue_arcs(p)?;
+    if p.get("target").is_some_and(|v| v.as_str() != Some("pixels")) || crate::channel_cmds::edits_channel(s) || crate::color_channels::target(s, p)?.is_some()
+    {
+        return Err(bad(REMAP_HUE, "target RGB layer pixels, not a mask or an individual channel"));
+    }
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    if st.doc.mode != photocraft_doc::ColorMode::Rgb {
+        return Err(bad(REMAP_HUE, "this hue wheel requires an RGB document"));
+    }
+    let canvas = st.doc.bounds();
+    let selection = match p["scope"].as_str() {
+        Some("selection") => {
+            let mask = st.doc.selection.as_ref().ok_or_else(|| bad(REMAP_HUE, "select pixels first"))?;
+            let bounds = if mask.default_pixel()[0] > 0.0 { canvas } else { mask.content_bounds().intersect(&canvas) };
+            if bounds.is_empty() {
+                return Err(bad(REMAP_HUE, "select pixels first"));
+            }
+            Some((mask.clone(), bounds))
+        }
+        Some("layer") if st.doc.selection.is_some() => {
+            return Err(bad(REMAP_HUE, "a pixel selection is active; use selection or explicitly deselect it first"));
+        }
+        Some("layer") => None,
+        _ => return Err(bad(REMAP_HUE, "specify scope: selection or layer")),
+    };
+    let id = crate::commands::layer_param(s, p)?;
+    if let Some(LayerContent::Smart(sm)) = st.doc.layer(id).map(|l| &l.content) {
+        if !sm.filters_enabled || sm.filter_mask.as_ref().is_some_and(|m| m.enabled) {
+            return Err(bad(REMAP_HUE, "the smart filter stack is disabled or has an active shared mask; its scope would not match the request"));
+        }
+        // Installing a selection as a stack mask would change the coverage of older filters too.
+        if selection.is_some() && (!sm.smart_filters.is_empty() || sm.filter_mask.is_some()) {
+            return Err(bad(REMAP_HUE, "a selected smart filter requires an empty, unmasked filter stack; use a raster layer for an independent mask"));
+        }
+        adjust_as_smart_filter(s, "remapHueRange", "Remap Hue Range", p)?;
+        return Ok(Value::Null);
+    }
+    s.edit("Remap Hue Range", |doc, _| {
+        let surface = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        hue_range::apply(surface, selection.as_ref().map(|(mask, bounds)| (mask, *bounds)), canvas, from, to)?;
+        Ok(Value::Null)
+    })
 }
 
 fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
@@ -847,6 +922,14 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"localized":bool=false,"color":color,"fuzziness":0..200=40,"range":0..100=100,"hue":-180..180=0,"saturation":-100..100=0,"lightness":-100..100=0,"points":[[x,y],…]?,"subtractPoints":[[x,y],…]?,"order":["+"|"-",…]?,"labMinimum":[L,a,b]?,"labMaximum":[L,a,b]?} (Lab bounds: a finite ordered D50 box, mutually exclusive with color/points/subtractPoints/order/localized/range; composite pixel-layer target only. Otherwise color ("#rrggbb") defaults to the foreground; localized points use range % of the longer side; several "points" (Add to Sample) or any "subtractPoints" (Subtract from Sample) match as select.colorRange does for the same samples, "order" the click order.)"##,
             has_adjustable,
             replace_color
+        ),
+        spec!(
+            "image.adjustments.remapHueRange",
+            "Remap Hue Range",
+            ["Image", "Adjustments"],
+            r#"{"from":[start,end],"to":[start,end],"scope":"selection|layer"} Clockwise RGB hue arcs in degrees. Reds wrap through zero. Preserves HSL lightness, saturation and alpha; layer scope requires no active pixel selection."#,
+            has_adjustable,
+            remap_hue
         ),
         spec!(
             "image.adjustments.matchColor",

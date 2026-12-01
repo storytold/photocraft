@@ -31,9 +31,7 @@ pub(super) fn availability(app: &PhotocraftApp, id: &str) -> Option<Option<Strin
     let snippet = &app.wingman_snippet;
     let reason = if snippet.generation != app.session.active_generation() || snippet.clip.is_none() {
         Some("Copy or cut a Wingman snippet in this image first")
-    } else if matches!(id, "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside")
-        && !app.session.active().and_then(|s| s.doc.selection.as_ref()).is_some_and(|m| !m.content_bounds().is_empty())
-    {
+    } else if matches!(id, "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside") && super::context::selection_bounds(app).is_none() {
         Some("Select pixels for the paste mask first")
     } else {
         None

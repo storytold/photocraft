@@ -319,7 +319,11 @@ pub struct PhotocraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     wingman: craft_wingman::Wingman,
     #[cfg(not(target_arch = "wasm32"))]
+    wingman_snippet: wingman::Snippet,
+    #[cfg(not(target_arch = "wasm32"))]
     wingman_open: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman_selection_preview: bool,
     #[cfg(not(target_arch = "wasm32"))]
     wingman_launcher: Option<egui::Id>,
     pub session: Session,

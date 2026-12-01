@@ -73,7 +73,7 @@ enum Anchor {
 
 impl Anchor {
     fn knot(self) -> Knot {
-        let point = |[x, y]| Point::new(x, y);
+        let point = |[x, y]: [f64; 2]| Point::new(x, y);
         match self {
             Self::Corner([x, y]) => Knot::corner(x, y),
             Self::Pen { anchor, incoming, outgoing, smooth } => {

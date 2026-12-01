@@ -4,6 +4,14 @@ use super::{
 };
 
 impl PhotocraftApp {
+    fn uses_desktop_clipboard(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.wingman_snippet.running {
+            return false;
+        }
+        true
+    }
+
     /// Run an engine command, reporting errors in the status bar.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         let params = if id == "select.findLayers" { crate::layer_filter_ui::find::params_for_run(self, params) } else { params };
@@ -123,7 +131,7 @@ impl PhotocraftApp {
         }
         let t0 = gpu_canvas::now_ms();
         // The OS clipboard is read only on an explicit paste, never in the background (privacy, CPU).
-        if matches!(id, "edit.paste" | "edit.pasteSpecial.pasteInPlace" | "file.newFromClipboard") {
+        if self.uses_desktop_clipboard() && matches!(id, "edit.paste" | "edit.pasteSpecial.pasteInPlace" | "file.newFromClipboard") {
             let paste_as = if id == "edit.paste" {
                 match params.get("as") {
                     None => None,
@@ -344,7 +352,7 @@ impl PhotocraftApp {
                 self.ui.selected_path = Some("layer".into());
             }
         }
-        if result.is_ok() && matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged") {
+        if result.is_ok() && self.uses_desktop_clipboard() && matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged") {
             self.clip_external = false;
             self.export_os_clipboard();
         }

@@ -1,12 +1,14 @@
 //! The command registry supplies the current menu labels, keywords and parameter contracts.
 //! Admission is explicit: a future plugin or file command cannot silently become an agent tool.
 use super::*;
-const READ: &str = "channel.list image.analysis.info layer.frame.info layer.pickAt layer.vectorMask.info layerComp.list notes.list
+const READ: &str =
+    "channel.list document.sampleColor document.sampleRegions image.analysis.info layer.frame.info layer.pickAt layer.vectorMask.info layerComp.list notes.list
 path.info path.list shape.info timeline.info type.hitTest type.info view.colorSamplers.list";
 const EDIT: &str = "channel.delete channel.duplicate channel.move channel.new channel.newSpot channel.options channel.rename
 channel.setVisible channel.target channel.target.composite channel.target.layerMask channel.target.slot3
 channel.target.slot4 channel.target.slot5 channel.target.slot6 channel.target.slot7 channel.target.slot8
-channel.target.slot9 edit.autoAlignLayers edit.autoBlendLayers edit.clear edit.contentAwareFill edit.contentAwareScale
+channel.target.slot9 edit.autoAlignLayers edit.autoBlendLayers edit.clear edit.copy edit.copyMerged edit.cut edit.paste
+edit.pasteSpecial.pasteInPlace edit.pasteSpecial.pasteInto edit.pasteSpecial.pasteOutside edit.contentAwareFill edit.contentAwareScale
 edit.deleteAndFillSelection edit.fill edit.fillBackground edit.fillBackgroundPreserve edit.fillForeground
 edit.fillForegroundPreserve edit.findAndReplaceText edit.stroke edit.transform edit.transform.again
 edit.transform.flipHorizontal edit.transform.flipVertical edit.transform.removeWarpSplit edit.transform.rotate180
@@ -32,7 +34,7 @@ image.adjustments.channelMixer image.adjustments.colorBalance image.adjustments.
 image.adjustments.equalize image.adjustments.exposure image.adjustments.gradientMap image.adjustments.hueSaturation
 image.adjustments.invert image.adjustments.levels image.adjustments.photoFilter image.adjustments.posterize
 image.adjustments.replaceColor image.adjustments.selectiveColor image.adjustments.shadowsHighlights
-image.adjustments.threshold image.adjustments.vibrance image.autoColor image.autoContrast image.autoTone
+image.adjustments.threshold image.adjustments.vibrance image.adjustments.remapHueRange image.autoColor image.autoContrast image.autoTone
 image.canvasSize image.crop image.imageRotation.180 image.imageRotation.90ccw image.imageRotation.90cw
 image.imageRotation.flipCanvasHorizontal image.imageRotation.flipCanvasVertical image.imageSize image.revealAll image.rotation.arbitrary image.trim
 layer.addAboveToSelection layer.addBelowToSelection layer.align.bottomEdges layer.align.horizontalCenters
@@ -84,7 +86,7 @@ path.deleteSegment path.fill path.intersectWithSelection path.mergeShapeComponen
 path.rename path.set path.setOperation path.stroke path.subtractFromSelection path.toSelection path.toShape
 path.transform select.all select.allLayers select.colorRange select.convertToShape select.deselect
 select.deselectLayers select.drop select.editInQuickMaskMode select.findLayers select.float select.focusArea
-select.grow select.inverse select.isolateLayers select.lasso select.loadLuminosity select.magicWand
+select.boxes select.grow select.inverse select.isolateLayers select.lasso select.loadLuminosity select.magicWand
 select.modify.border select.modify.contract select.modify.expand select.modify.feather select.modify.smooth
 select.quick select.rect select.refineEdge select.reselect select.similar select.sky select.subject select.toWorkPath
 select.transformSelection shape.create shape.edit shape.rasterize timeline.create timeline.delete timeline.nextFrame
@@ -99,25 +101,52 @@ type.openType.numerals.default type.openType.numerals.lining type.openType.numer
 type.openType.numerals.proportional type.openType.numerals.proportionalLining
 type.openType.numerals.proportionalOldstyle type.openType.numerals.tabular type.openType.numerals.tabularLining
 type.openType.numerals.tabularOldstyle type.openType.oldstyle type.openType.ordinals type.openType.ornaments
-type.openType.standardLigatures type.openType.stylisticAlternates type.openType.stylisticSets.set type.openType.swash
+type.openType.standardLigatures type.openType.stylisticAlternates
+type.openType.stylisticSets.set1 type.openType.stylisticSets.set2 type.openType.stylisticSets.set3 type.openType.stylisticSets.set4
+type.openType.stylisticSets.set5 type.openType.stylisticSets.set6 type.openType.stylisticSets.set7 type.openType.stylisticSets.set8
+type.openType.stylisticSets.set9 type.openType.stylisticSets.set10 type.openType.stylisticSets.set11 type.openType.stylisticSets.set12
+type.openType.stylisticSets.set13 type.openType.stylisticSets.set14 type.openType.stylisticSets.set15 type.openType.stylisticSets.set16
+type.openType.stylisticSets.set17 type.openType.stylisticSets.set18 type.openType.stylisticSets.set19 type.openType.stylisticSets.set20
+type.openType.swash
 type.openType.titlingAlternates type.orientation.horizontal type.orientation.vertical type.rasterize
 type.rasterizeTypeLayer type.setPathPlacement type.setStyle type.updateAllTextLayers type.warpText
 view.colorSamplers.add view.colorSamplers.clear view.colorSamplers.delete view.colorSamplers.move";
 fn admitted(id: &str, write: bool) -> bool {
-    (if write { EDIT } else { READ }).split_ascii_whitespace().any(|s| s == id)
+    use std::{collections::HashSet, sync::LazyLock};
+    static READ_IDS: LazyLock<HashSet<&str>> = LazyLock::new(|| READ.split_ascii_whitespace().collect());
+    static EDIT_IDS: LazyLock<HashSet<&str>> = LazyLock::new(|| EDIT.split_ascii_whitespace().collect());
+    (if write { &EDIT_IDS } else { &READ_IDS }).contains(id)
 }
 pub(super) fn find(app: &PhotocraftApp, p: &Value) -> Value {
-    let q = p["query"].as_str().unwrap_or("").to_lowercase();
+    let q = p["query"].as_str().unwrap_or("").trim().to_lowercase();
     let offset = p["offset"].as_u64().unwrap_or(0) as usize;
-    let iter = photocraft_engine::command_specs().iter().filter(|s| {
-        (admitted(s.id, true) || admitted(s.id, false))
-            && (s.id.to_lowercase().contains(&q)
-                || s.label.to_lowercase().contains(&q)
-                || s.menu.iter().any(|t| t.to_lowercase().contains(&q))
-                || photocraft_engine::registry::search_keywords(s.id).is_some_and(|k| k.to_lowercase().contains(&q)))
-    });
-    let total = iter.clone().count();
-    let rows=iter.skip(offset).take(10).map(|s|json!({"id":s.id,"label":s.label,"menu":s.menu,"arguments":s.params,"writes":admitted(s.id,true),"selectionHint":(s.enabled)(&app.session).err()})).collect::<Vec<_>>();
+    let mut found: Vec<_> = photocraft_engine::command_specs()
+        .iter()
+        .filter_map(|s| {
+            if !admitted(s.id, true) && !admitted(s.id, false) {
+                return None;
+            }
+            if q.is_empty() {
+                return Some((0, s));
+            }
+            let id = s.id.to_lowercase();
+            let label = s.label.to_lowercase();
+            let terms = format!("{id} {label} {} {}", s.menu.join(" "), photocraft_engine::registry::search_keywords(s.id).unwrap_or_default()).to_lowercase();
+            let rank = if id == q || label == q {
+                0
+            } else if id.contains(&q) || label.contains(&q) {
+                1
+            } else if q.split_whitespace().all(|part| terms.contains(part)) {
+                2
+            } else {
+                return None;
+            };
+            Some((rank, s))
+        })
+        .collect();
+    found.sort_by_key(|(rank, _)| *rank);
+    let total = found.len();
+    let rows=found.into_iter().skip(offset).take(10).map(|(_,s)|json!({"id":s.id,"label":s.label,"menu":s.menu,"arguments":s.params,"writes":admitted(s.id,true),"selectionHint":super::wingman_editor::availability(app,s.id).unwrap_or_else(|| (s.enabled)(&app.session).err())})).collect::<Vec<_>>();
     json!({"matches":rows,"total":total,"next":(offset.saturating_add(rows.len())<total).then_some(offset.saturating_add(rows.len()))})
 }
 fn check_values(v: &Value, level: usize) -> Result<(), String> {
@@ -183,6 +212,9 @@ fn wingman_index_matches_native_command_access() {
         .flatten()
         .collect();
     assert_eq!(expected, documented, "update documented native command IDs and access together");
+    let registered: BTreeSet<_> = photocraft_engine::command_specs().iter().map(|spec| spec.id).collect();
+    let missing: Vec<_> = expected.iter().map(|&(_, id)| id).filter(|id| !registered.contains(id)).collect();
+    assert!(missing.is_empty(), "Wingman advertises unregistered PhotoCraft commands: {missing:?}");
 }
 pub(super) fn run(app: &mut PhotocraftApp, write: bool, args: &Value) -> Result<Value, String> {
     let id = args["id"].as_str().ok_or("Missing command ID")?;
@@ -226,7 +258,7 @@ pub(super) fn dispatch(app: &mut PhotocraftApp, id: &str, params: Value) -> Resu
     app.session.authorize = Some(gate);
     let background = std::mem::replace(&mut app.background_jobs, false);
     let previous = std::mem::replace(&mut app.automation_input, true);
-    let result = app.run(id, params);
+    let result = super::wingman_editor::dispatch_scoped(app, id, params);
     app.session.authorize = prior;
     app.background_jobs = background;
     app.automation_input = previous;
