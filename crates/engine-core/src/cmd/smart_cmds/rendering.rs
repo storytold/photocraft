@@ -66,7 +66,8 @@ fn stack_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode:
         photocraft_doc::StackMode::Summation => Stat::Summation,
         photocraft_doc::StackMode::Variance => Stat::Variance,
     };
-    let buf = photocraft_compose::Buffer { rect: bounds, px: photocraft_algo::stack::combine(&frames, stat) };
+    let depth = if fmt.sample == photocraft_color::SampleType::F32 { photocraft_algo::stack::Depth::Float } else { photocraft_algo::stack::Depth::Integer };
+    let buf = photocraft_compose::Buffer { rect: bounds, px: photocraft_algo::stack::combine(&frames, stat, depth) };
     let img = SourceImage { surface: Arc::new(source_surface_from_buffer(&doc, &buf, fmt)?), bounds };
     cache_put(key, img.clone());
     Ok(img)

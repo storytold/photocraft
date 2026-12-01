@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use photocraft_algo::stack::{Stat, combine};
+use photocraft_algo::stack::{Depth, Stat, combine};
 use photocraft_testkit::perf::{self, Summary};
 use serde_json::json;
 
@@ -61,12 +61,12 @@ fn benchmark(o: &Options) -> Result<(), String> {
             })
             .collect();
         // Warm the worker pool and input pages before collecting samples.
-        std::hint::black_box(combine(&layers, Stat::Entropy));
+        std::hint::black_box(combine(&layers, Stat::Entropy, Depth::Integer));
         let mut samples = Vec::with_capacity(o.reps);
         let mut hash = 0u64;
         for rep in 0..o.reps {
             let start = Instant::now();
-            let out = std::hint::black_box(combine(&layers, Stat::Entropy));
+            let out = std::hint::black_box(combine(&layers, Stat::Entropy, Depth::Integer));
             samples.push(start.elapsed().as_secs_f64() * 1000.0);
             if rep == 0 {
                 hash = out.iter().flatten().fold(0xcbf29ce484222325, |h, v| (h ^ u64::from(v.to_bits())).wrapping_mul(0x100000001b3));

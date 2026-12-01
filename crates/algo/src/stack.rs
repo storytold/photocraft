@@ -2,11 +2,26 @@
 //! statistic across N aligned images, e.g. median to remove passers-by or mean to reduce noise.
 //!
 //! Inputs are straight RGBA buffers of equal size. Only samples with alpha > 0 contribute; the
-//! output is opaque wherever one does. Moments use the population definitions; skewness and
-//! kurtosis are standardised (kurtosis is excess-free, a normal sample gives ≈ 3), scaled into
-//! 0..=1 for display; entropy is the Shannon entropy (bits) of the 8-bit values over log2(N).
+//! output is opaque wherever one does.
+//!
+//! In 8- and 16-bit documents ([`Depth::Integer`]) Variance, Standard Deviation, Skewness and
+//! Kurtosis are sample statistics (divisor n − 1; skewness and kurtosis are the third and fourth
+//! sample moments over s³ and s⁴), Entropy is the Shannon entropy in bits of the 8-bit values,
+//! and the five results are clipped to 0..=1 and written through the sRGB encoding curve.
+//! In 32-bit documents ([`Depth::Float`]) they keep the earlier definitions: population moments,
+//! skewness and kurtosis scaled into 0..=1, entropy over log2(N), no curve.
 
+use crate::photo_util::linear_to_srgb;
 use serde::{Deserialize, Serialize};
+
+/// The depth of the document the stack is rendered for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Depth {
+    /// 8 or 16 bits per channel.
+    Integer,
+    /// 32-bit float.
+    Float,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stat {
@@ -85,6 +100,11 @@ impl EntropyTerms {
 
 /// Shannon entropy (bits) of the 8-bit values in `v`, over log2(N). `v.len() >= 2`.
 fn entropy(v: &[f32], scratch: &mut EntropyScratch, terms: Option<&[f32]>) -> f32 {
+    entropy_bits(v, scratch, terms) / terms.and_then(|row| row.first()).copied().unwrap_or_else(|| (v.len() as f32).log2())
+}
+
+/// Shannon entropy (bits) of the 8-bit values in `v`. `v.len() >= 2`.
+fn entropy_bits(v: &[f32], scratch: &mut EntropyScratch, terms: Option<&[f32]>) -> f32 {
     let n = v.len() as f32;
     for x in v {
         let bin = (x.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -115,7 +135,7 @@ fn entropy(v: &[f32], scratch: &mut EntropyScratch, terms: Option<&[f32]>) -> f3
         scratch.counts[usize::from(bin)] = 0;
     }
     scratch.touched.clear();
-    h / terms.and_then(|row| row.first()).copied().unwrap_or_else(|| n.log2())
+    h
 }
 
 /// `x` to the power `k` by repeated squaring. Every step is one IEEE 754 multiplication, so the
@@ -189,13 +209,57 @@ fn stat(v: &mut [f32], s: Stat, scratch: &mut EntropyScratch) -> f32 {
     }
 }
 
+/// Variance, Standard Deviation, Skewness or Kurtosis of `v` for an 8- or 16-bit document,
+/// encoded. Fewer than two samples, or samples that are all equal, give 0.
+fn sample_moment(v: &[f32], s: Stat) -> f32 {
+    let Some(&first) = v.first() else { return 0.0 };
+    // Exact equality, not a variance threshold: the mean of equal floats can round, which
+    // would turn zero spread into a tiny variance and an arbitrary skewness.
+    if v.len() < 2 || v.iter().all(|&x| x == first) {
+        return 0.0;
+    }
+    let n = v.len() as f32;
+    let mean = v.iter().sum::<f32>() / n;
+    let m = |k: u32| v.iter().map(|x| ipow(x - mean, k)).sum::<f32>() / (n - 1.0);
+    let var = m(2);
+    encode(match s {
+        Stat::Variance => var,
+        Stat::StandardDeviation => var.sqrt(),
+        Stat::Skewness => m(3) / ipow(var.sqrt(), 3),
+        Stat::Kurtosis => m(4) / (var * var),
+        _ => 0.0,
+    })
+}
+
+/// A statistic in 0..=1 written through the sRGB encoding curve, as an 8- or 16-bit document
+/// stores Variance, Standard Deviation, Entropy, Skewness and Kurtosis.
+fn encode(x: f32) -> f32 {
+    linear_to_srgb(x.clamp(0.0, 1.0))
+}
+
 /// Output pixels per parallel task: big enough to amortise the per-task scratch buffers and
 /// rayon's scheduling, small enough (6000 tasks for 24 MP) to balance across many cores.
 const CHUNK: usize = 4096;
 
-/// Combines `layers` (each `len` pixels) with statistic `s`. Colour results retain their float
-/// range; quantisation/clipping belongs to the destination surface, not the statistic.
-pub fn combine(layers: &[Vec<[f32; 4]>], s: Stat) -> Vec<[f32; 4]> {
+/// Combines `layers` (each `len` pixels) with statistic `s` for a document of `depth`. The
+/// direct modes (Maximum, Minimum, Mean, Median, Range, Summation), and every mode at
+/// [`Depth::Float`], retain their float range; quantisation/clipping belongs to the
+/// destination surface. The other five modes at [`Depth::Integer`] are clipped and encoded.
+pub fn combine(layers: &[Vec<[f32; 4]>], s: Stat, depth: Depth) -> Vec<[f32; 4]> {
+    if depth == Depth::Integer {
+        match s {
+            Stat::Entropy => {
+                let pixels = layers.iter().map(Vec::len).max().unwrap_or(0);
+                let terms = EntropyTerms::new(layers.len(), pixels);
+                return combine_with(layers, |v, sc| if v.len() < 2 { 0.0 } else { encode(entropy_bits(v, sc, terms.row(v.len()))) });
+            }
+            Stat::Kurtosis => return combine_with(layers, |v, _| sample_moment(v, Stat::Kurtosis)),
+            Stat::Skewness => return combine_with(layers, |v, _| sample_moment(v, Stat::Skewness)),
+            Stat::StandardDeviation => return combine_with(layers, |v, _| sample_moment(v, Stat::StandardDeviation)),
+            Stat::Variance => return combine_with(layers, |v, _| sample_moment(v, Stat::Variance)),
+            Stat::Maximum | Stat::Mean | Stat::Median | Stat::Minimum | Stat::Range | Stat::Summation => {}
+        }
+    }
     // Pick the statistic once, outside the pixel loop: each arm passes `stat` a constant mode, so
     // the compiler builds one loop per statistic with the `match` folded away. Matching on `s`
     // three times per pixel inside one shared loop made one thread 5–15% slower than the old
@@ -267,3 +331,7 @@ mod tests;
 #[cfg(test)]
 #[path = "stack_result_alpha_tests.rs"]
 mod stack_result_alpha_tests;
+
+#[cfg(test)]
+#[path = "stack_statistical_modes_tests.rs"]
+mod stack_statistical_modes_tests;
