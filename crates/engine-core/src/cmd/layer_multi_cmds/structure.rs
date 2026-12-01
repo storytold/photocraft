@@ -111,13 +111,16 @@ pub(crate) fn check_group_depth(doc: &Document, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Group from Layers is greyed while the Background is among the selected layers, as in the
-/// menus (#14709).
+/// Group from Layers is greyed while the Background or an artboard is among the selected layers,
+/// as in the menus (#14709, #18190).
 pub(super) fn can_group_from_layers(s: &Session) -> std::result::Result<(), String> {
     super::has_layer(s)?;
     let d = s.active().ok_or("no document open")?;
     if d.selected_layers().iter().any(|id| d.doc.is_background(*id)) {
         return Err("the Background layer can't go into a group".into());
+    }
+    if d.selected_layers().iter().any(|id| d.doc.layer(*id).is_some_and(|l| l.artboard().is_some())) {
+        return Err("artboards can't go into a group".into());
     }
     Ok(())
 }
@@ -132,7 +135,7 @@ pub(super) fn group_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.iter().any(|id| doc.is_background(*id)) {
         return Err(EngineError::Other("the Background layer can't go into a group".into()));
     }
-    group_layers_with(s, p, &ids, ids.len() == 1)
+    group_layers_with(s, p, &ids, ids.len() == 1, false)
 }
 
 /// Group Layers (⌘G) moves the explicit layer or the selection into a new, collapsed group.
@@ -141,12 +144,12 @@ pub fn group_layers(s: &mut Session, p: &Value) -> Result<Value> {
         Some(id) => vec![id],
         None => selected(s),
     };
-    group_layers_with(s, p, &ids, false)
+    group_layers_with(s, p, &ids, false, true)
 }
 
 /// Creates the group at the topmost target, preserving layer order and applying the dialog's
-/// options in the same history step.
-fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], expanded: bool) -> Result<Value> {
+/// options in the same history step. `tag_layers` passes a colour on to the layers inside.
+fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], expanded: bool, tag_layers: bool) -> Result<Value> {
     if ids.is_empty() {
         return Err(EngineError::Other("no layer selected".into()));
     }
@@ -186,7 +189,7 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], expanded: bool
         }
         let group = doc.layer_mut(gid).ok_or(EngineError::NoLayer(gid))?;
         *group.children_mut().ok_or(EngineError::NoLayer(gid))? = children;
-        opts.apply(group);
+        opts.apply(group, tag_layers);
         check_group_depth(doc, "Group Layers")?;
         *active = Some(gid);
         Ok(gid)
@@ -422,3 +425,11 @@ pub fn set_visible_selected(s: &mut Session, visible: bool) -> Result<Value> {
     })?;
     Ok(Value::Null)
 }
+
+#[cfg(test)]
+#[path = "group_from_layers_keeps_layer_tags_tests.rs"]
+mod group_from_layers_keeps_layer_tags_tests;
+
+#[cfg(test)]
+#[path = "group_from_layers_artboard_tests.rs"]
+mod group_from_layers_artboard_tests;
