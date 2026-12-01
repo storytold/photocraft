@@ -16,7 +16,7 @@ const CMD: &str = "layer.layerStyle.scaleEffects";
 /// A white document with the pixel layers "Plain" (no effects) and, above it, "Shape" with a
 /// Drop Shadow of distance 10 and size 4; "Shape" is active and the only selected layer.
 fn plain_and_shape() -> (Session, LayerId, LayerId) {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Plain"})).unwrap();
     let plain = s.active().unwrap().active_layer.unwrap();
@@ -77,7 +77,7 @@ fn a_selected_group_with_effects_stays_enabled() {
 
 #[test]
 fn no_effects_or_no_document_stay_greyed() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     assert!(!s.is_enabled(CMD), "no document");
     let (mut s2, plain, _) = plain_and_shape();
     s2.execute("layer.select", json!({"layer": plain.0})).unwrap();
