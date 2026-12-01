@@ -276,8 +276,11 @@ cargo run -p photocraft-cli -- run in.png --cmd layer.new.layer --params '{"name
 cargo run -p photocraft-cli -- run --new '{"width":800,"height":600}' --cmd document.inspect
 cargo run -p photocraft-cli -- batch --actions actions.json --in photos/ --out done/ --format jpg
 cargo run -p photocraft-cli -- commands --filter blur                    # the command registry
+cargo run -p photocraft-cli -- commands file.automate.photomerge           # parameters for one command ID
 cargo run -p photocraft-cli --example man-and-completions -- out/       # man pages + bash/zsh/fish/elvish/PowerShell completions
 ```
+
+`commands <ID> --json` returns one registry entry as an object. `commands --json` returns an array, with an optional `--filter` for discovery.
 
 The Linux AppImage includes the same CLI. Select it with a leading `--cli`:
 

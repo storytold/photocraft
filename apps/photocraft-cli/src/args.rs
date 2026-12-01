@@ -259,10 +259,13 @@ pub(crate) struct DropletArgs {
     pub(crate) out: Option<String>,
 }
 
-/// List the engine command registry
+/// List engine commands or show the parameters for one command ID
 #[derive(Args)]
 pub(crate) struct CommandsArgs {
-    /// Print the entries as JSON
+    /// Exact command ID to describe
+    #[arg(value_name = "ID", conflicts_with = "filter")]
+    pub(crate) id: Option<String>,
+    /// Print the list or the selected command as JSON
     #[arg(long)]
     pub(crate) json: bool,
     /// Only the commands matching this text

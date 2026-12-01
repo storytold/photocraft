@@ -1202,6 +1202,32 @@ fn commands_listing() {
 }
 
 #[test]
+fn commands_describes_one_exact_command_id() {
+    let id = "file.automate.mergeToHdrPro";
+    let text = ok(bin().args(["commands", id])).stdout;
+    assert!(text.starts_with(id), "{text}");
+    assert!(text.contains("Parameters") && text.contains(r#""exposures":[ev]?"#), "{text}");
+    assert!(!text.contains("file.automate.photomerge"), "{text}");
+
+    let json = ok(bin().args(["commands", id, "--json"])).stdout;
+    let entry: Value = serde_json::from_str(&json).unwrap();
+    let filtered = ok(bin().args(["commands", "--filter", id, "--json"])).stdout;
+    let list: Value = serde_json::from_str(&filtered).unwrap();
+    let same_entry = list.as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap();
+    assert_eq!(&entry, same_entry);
+
+    let Invoke { code, stdout, stderr } = invoke(&["commands", "file.automate.mergeToHdr"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("unknown command `file.automate.mergeToHdr`"), "{stderr}");
+
+    let Invoke { code, stdout, stderr } = invoke(&["commands", id, "--filter", "hdr"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("--filter"), "{stderr}");
+}
+
+#[test]
 fn in_process_run_matches_binary() {
     let mut out = Vec::new();
     let mut err = Vec::new();
