@@ -25,7 +25,12 @@ thread_local! {
 
 /// The direction the UI is drawn in on this thread.
 pub fn current() -> Dir {
-    FORCED.get().or_else(env_override).unwrap_or_else(|| crate::i18n::current().dir())
+    for_language(crate::i18n::current())
+}
+
+/// The direction for a language before the frame has made it current, as at preferences restore.
+pub(crate) fn for_language(lang: crate::i18n::Lang) -> Dir {
+    FORCED.get().or_else(env_override).unwrap_or_else(|| lang.dir())
 }
 
 /// Is the UI drawn right-to-left?

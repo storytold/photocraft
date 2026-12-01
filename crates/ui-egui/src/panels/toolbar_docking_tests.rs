@@ -105,6 +105,21 @@ fn flyouts_open_to_the_right_at_the_left_edge() {
     assert!(row.left() >= button.right() - 0.5, "the flyout opens to the right of the button: row {row:?}, button {button:?}");
 }
 
+#[test]
+fn migrated_start_toolbar_follows_the_shell_direction() {
+    use crate::direction::{Dir, direction_scope};
+
+    for (dir, right) in [(Dir::Ltr, false), (Dir::Rtl, true)] {
+        let _direction = direction_scope(dir);
+        let mut h = harness();
+        let saved = json!({"panels": {"toolbar": true, "toolbar_side": "start"}});
+        crate::dock::apply(h.state_mut(), &saved);
+        h.run_steps(4);
+        let x = rect_of(&h, "Lasso Tool").expect("the migrated toolbar is drawn").center().x;
+        assert!(if right { x > SIZE.x - 80.0 } else { x < 80.0 }, "{dir:?}: toolbar at x={x}");
+    }
+}
+
 /// Where the toolbar is: in a frame of the docked tree (`Node`), in a dock column or floating.
 fn toolbar_place(app: &PhotocraftApp) -> Option<PanelPlace> {
     app.ui.docking.layout().place(&TOOLBAR.to_owned())

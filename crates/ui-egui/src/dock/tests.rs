@@ -111,17 +111,25 @@ fn toolbar_at_end(app: &PhotocraftApp) -> bool {
     }
 }
 
-/// A save from before the toolbar was a panel names its side in `panels.toolbar_side`: a side that resolves to the right
-/// puts the toolbar's column in the end dock once; any other side, or one that does not read, leaves the default's
-/// start dock. A save that holds the toolbar panel keeps the place it saved, whatever the flags say.
+/// Legacy physical sides keep their edge when loaded, and start/end keep their logical meaning.
+/// A save that already holds the toolbar panel keeps its place, regardless of old flags.
 #[test]
 fn an_old_saves_toolbar_side_places_the_toolbar_once() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    for (side, at_end) in [(json!("right"), true), (json!("left"), false), (json!("start"), false), (json!("sideways"), false), (json!(7), false)] {
-        let old = json!({"panels": {"toolbar": true, "options_bar": true, "status_bar": true, "toolbar_side": side.clone()}});
-        apply(&mut app, &old);
-        assert_eq!(toolbar_at_end(&app), at_end, "{side}");
+    use crate::direction::{Dir, direction_scope};
+
+    for (dir, rtl) in [(Dir::Ltr, false), (Dir::Rtl, true)] {
+        let _direction = direction_scope(dir);
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        for (side, at_end) in
+            [(json!("right"), !rtl), (json!("left"), rtl), (json!("start"), false), (json!("end"), true), (json!("sideways"), false), (json!(7), false)]
+        {
+            let old = json!({"panels": {"toolbar": true, "options_bar": true, "status_bar": true, "toolbar_side": side.clone()}});
+            apply(&mut app, &old);
+            assert_eq!(toolbar_at_end(&app), at_end, "{dir:?}, {side}");
+        }
     }
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
 
     // A save from the toolbar panel's version holds its place; its chrome flags no longer mention the toolbar.
     let ctx = app.ctx().clone();
@@ -133,6 +141,26 @@ fn an_old_saves_toolbar_side_places_the_toolbar_once() {
     assert!(!toolbar_at_end(&restored));
     apply(&mut restored, &saved);
     assert!(toolbar_at_end(&restored), "the saved place wins over an old flag");
+}
+
+#[test]
+fn rtl_toolbar_migration_reads_the_saved_language_before_the_first_frame() {
+    use crate::i18n::{Lang, language_scope};
+
+    if Lang::from_code("ar").is_none() {
+        return;
+    }
+    let _language = language_scope(Lang::EN);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for (side, at_end) in [("start", false), ("right", false), ("left", true)] {
+        app.session.prefs.edit(|prefs| {
+            prefs.interface.language = "ar".into();
+            prefs.workspace.remember_workspace_changes = true;
+            prefs.panel_layout = json!({"panels": {"toolbar": true, "toolbar_side": side}});
+        });
+        restore(&mut app);
+        assert_eq!(toolbar_at_end(&app), at_end, "Arabic preference before the first frame, {side}");
+    }
 }
 
 /// An old save's `toolbar_double` makes the toolbar two tool columns wide, and `toolbar: false` closes it.
