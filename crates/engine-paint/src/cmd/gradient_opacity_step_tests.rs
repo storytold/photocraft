@@ -69,6 +69,17 @@ fn gradient_uses_the_measured_half_opacity_step_only_on_deep_rgb_and_cmyk_pixels
 }
 
 #[test]
+fn only_explicit_classic_uses_the_half_opacity_step() {
+    for (method, coverage) in [("Classic", 128.0 / 255.0), ("linear", 0.5), ("perceptual", 0.5), ("smooth", 0.5)] {
+        let mut s = document("rgb", 32);
+        s.execute("paint.gradient", json!({"from": [2, 3], "to": [9, 3], "colors": [SOURCE, SOURCE], "method": method, "opacity": 50, "dither": false}))
+            .unwrap();
+        let alpha = active_surface(&s).rgba(4, 3)[3];
+        assert!((alpha - coverage).abs() < 0.0005, "{method}: alpha {alpha}, expected {coverage}");
+    }
+}
+
+#[test]
 fn the_half_opacity_pixel_step_does_not_change_layer_masks() {
     let mut s = document("rgb", 32);
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();

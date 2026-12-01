@@ -173,7 +173,9 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     // Photoshop's interpolation (`method`, with `smoothness` 0..=100, default 100) baked into dense
     // stops, as for Gradient Overlay: Photoshop 27.11's Classic black → white is 0.037 at t = 1/16
     // where straight stops give 0.0625.
-    let stops = match p.get("method").and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name) {
+    let method_param = p.get("method");
+    let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
+    let stops = match method {
         Some(m) if stops.len() >= 2 => {
             let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
             // Smooth at 100 % Smoothness bakes the colour and opacity stops apart: the colours by
@@ -209,8 +211,9 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let dither = b(p, "dither", true); // Photoshop dithers gradients by default (reduces banding).
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {
-        // At the measured 50% setting, deep RGB and 16-bit CMYK pixels use the 8-bit source coverage.
+        // At the measured Classic 50% setting, deep RGB and 16-bit CMYK pixels use 8-bit source coverage.
         let opacity = if target == crate::channel_cmds::Target::Pixels
+            && (method_param.is_none() || method == Some(photocraft_io::GradientMethod::Classic))
             && p.get("opacity").and_then(Value::as_f64) == Some(50.0)
             && matches!((doc.mode, doc.depth), (ColorMode::Rgb, SampleType::U16 | SampleType::F32) | (ColorMode::Cmyk, SampleType::U16))
         {
