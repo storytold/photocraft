@@ -696,8 +696,8 @@ fn fresh_point_text_object(frame: usize, text: &str) -> E {
     E::Dict(vec![("0".into(), model), ("1".into(), view)])
 }
 
-/// Keeps a preserved rendered line in the same text space as a resized PSD paragraph box.
-/// The importer requires the line baseline and origin to agree, so update them together.
+/// Keep the rendered baseline in the resized paragraph box's text space, or discard the
+/// cached layout when its font metrics have changed. Keep the frame used for placement.
 fn sync_first_baseline(object: &mut E, layer: &TextLayer) {
     let TextShape::Box { y, height, .. } = layer.shape else { return };
     let Some(hint) = layer.psd_first_baseline.as_ref() else { return };
@@ -705,19 +705,28 @@ fn sync_first_baseline(object: &mut E, layer: &TextLayer) {
         || !y.is_finite()
         || !height.is_finite()
         || height <= 0.0
-        || hint.offset_px < -0.5
-        || hint.offset_px > height + 0.5
-        || !layer.char_runs().first().is_some_and(|r| hint.matches(&r.style))
+        || !(-0.5..=height + 0.5).contains(&hint.offset_px)
     {
         return;
     }
-    let target = f64::from(y) + f64::from(hint.offset_px);
-    let Some(mut node) = object.get_mut("1").and_then(|v| v.get_mut("2")).and_then(|v| match v {
-        E::Array(items) => items.first_mut(),
-        _ => None,
-    }) else {
+    let Some(E::Array(strikes)) = object.get_mut("1").and_then(|v| v.get_mut("2")) else { return };
+    if !layer.char_runs().first().is_some_and(|r| hint.matches(&r.style)) {
+        // Otherwise a PSD reopen would pair the old rendered baseline with the new style.
+        for strike in strikes {
+            let Some(E::Array(parts)) = strike.get_mut("6") else { continue };
+            for frame in parts.iter_mut().filter(|part| part.get("99").and_then(E::as_str) == Some("F")) {
+                if let E::Dict(items) = frame {
+                    items.retain(|(key, _)| key != "6");
+                }
+            }
+        }
+        if let E::Dict(items) = object {
+            items.retain(|(key, _)| key != "21");
+        }
         return;
-    };
+    }
+    let target = f64::from(y) + f64::from(hint.offset_px);
+    let Some(mut node) = strikes.first_mut() else { return };
     for _ in 0..8 {
         if node.get("99").and_then(E::as_str) == Some("L") {
             let Some(old) = node.get("10").and_then(E::as_f64) else { return };
