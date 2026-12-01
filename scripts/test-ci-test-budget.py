@@ -1,10 +1,12 @@
 import importlib.util
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("test_budget", Path(__file__).with_name("ci-test-budget.py"))
 budget = importlib.util.module_from_spec(spec)
@@ -30,6 +32,10 @@ JSON_SAMPLE = "\n".join([
     json.dumps({"type": "test", "event": "ok", "name": "photocraft-geom$quick_one", "exec_time": 0.4}),
     json.dumps({"type": "test", "event": "ignored", "name": "photocraft-engine$ignored_one", "exec_time": 0.0}),
 ])
+
+
+def _without_github_actions() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS"}
 
 
 class TestCiTestBudget(unittest.TestCase):
@@ -86,8 +92,9 @@ class TestCiTestBudget(unittest.TestCase):
             p = Path(tmp) / "junit.xml"
             p.write_text(xml, encoding="utf-8")
             out, err = io.StringIO(), io.StringIO()
-            with redirect_stdout(out), redirect_stderr(err):
-                rc = budget.main(["--warn-secs", "60", "--fail-secs", "30", "--enforce", "--top", "0", str(p)])
+            with mock.patch.dict(os.environ, _without_github_actions(), clear=True):
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = budget.main(["--warn-secs", "60", "--fail-secs", "30", "--enforce", "--top", "0", str(p)])
             self.assertEqual(rc, 1)
             self.assertIn("error: test suite::slow_45s took 45.00s (exceeds --fail-secs 30.00s)", err.getvalue())
             self.assertNotIn("warning:", err.getvalue())
@@ -111,8 +118,9 @@ class TestCiTestBudget(unittest.TestCase):
             p = Path(tmp) / "junit.xml"
             p.write_text(xml, encoding="utf-8")
             out, err = io.StringIO(), io.StringIO()
-            with redirect_stdout(out), redirect_stderr(err):
-                rc = budget.main(["--max-total-secs", "20", str(p)])
+            with mock.patch.dict(os.environ, _without_github_actions(), clear=True):
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = budget.main(["--max-total-secs", "20", str(p)])
             self.assertEqual(rc, 1)
             stderr = err.getvalue()
             self.assertIn("warning: slow test suite::slow_35s took 35.00s (> 10.00s)", stderr)
