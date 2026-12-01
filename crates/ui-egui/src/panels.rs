@@ -2,8 +2,7 @@
 
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 #[cfg(test)]
-use egui::Rect;
-use egui::vec2;
+use egui::{Rect, vec2};
 use photocraft_color::BlendMode;
 use photocraft_doc::LayerId;
 use photocraft_engine::history_source_cmds::HistorySource;
@@ -47,6 +46,8 @@ pub mod layer_row_ui;
 pub(super) mod layer_transfer;
 mod layers;
 pub(crate) mod layers_events;
+#[cfg(test)]
+mod layers_group_ctrl_click_tests;
 pub mod layers_panel_ui;
 pub(crate) mod layers_tree;
 pub(super) mod mask_props_ui;
@@ -60,7 +61,7 @@ mod properties;
 pub(crate) mod region_versions;
 pub(crate) mod registry;
 pub mod smart_ui;
-mod status_bar;
+pub(crate) mod status_bar;
 pub mod swatches_ui;
 pub(super) mod timeline_ui;
 pub(crate) mod title_bar;
@@ -76,12 +77,13 @@ pub(crate) use info::{SamplerReadouts, sampler_readouts};
 pub(crate) use layers::blend_options;
 pub(crate) use layers_tree::listed_filter;
 pub use options_bar::options_bar;
+pub(crate) use status_bar::document_window_status;
 pub use status_bar::status_bar;
 pub use title_bar::{title_bar, window_title};
-pub(crate) use toolbar::QUICK_MASK;
 #[cfg(test)]
 use toolbar::color_chips;
 pub use toolbar::toolbar;
+pub(crate) use toolbar::{QUICK_MASK, run_quick_mask};
 
 /// Photoshop's Shift+Alt letter position of blend mode `m`; `None` for the modes without a letter (Darker Color,
 /// Lighter Color, Subtract, Divide) and for PhotoCraft's own extra modes.
@@ -133,6 +135,9 @@ mod fx_drag_tests;
 mod unsupported_marker_tests;
 
 #[cfg(test)]
+mod adjustment_row_glyph_tests;
+
+#[cfg(test)]
 mod swatch_type_tests {
     use super::*;
     use egui_kittest::Harness;
@@ -171,4 +176,10 @@ mod clipping_indicator_tests;
 mod mask_properties_tests;
 
 #[cfg(test)]
+mod color_lookup_layer_props_tests;
+
+#[cfg(test)]
 mod history_panel_select_tests;
+
+#[cfg(test)]
+mod layers_replace_mask_tests;
