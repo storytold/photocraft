@@ -468,6 +468,13 @@ How each MCP tool maps onto control methods in bridge mode:
 | `ui_set {fields}` | `ui.set` |
 | `control_call {method, params}` | any method, passed through unchanged |
 
+The `photocraft://document` resource reads the active document. Discover `photocraft://document/{index}`
+through `resources/templates/list` to read any open document as the same JSON without activating it.
+Use the zero-based `index` from `session_list`. Indices follow the current tab order, so refresh the
+list after tabs are reordered or closed. Resource reads are live. PhotoCraft does not advertise
+resource subscriptions because tab indices can be reused and the desktop bridge does not provide
+document-change notifications. Read the resource again for an updated snapshot.
+
 Bridge previews capture the app window; passing `index` is an error. Headless `doc_render_preview` supports `index` without changing the active document.
 
 `doc_select` and `doc_close` work only in headless mode. The `ui_*` tools and `control_call` work only in bridge mode. A headless server (`--headless`, or plain `mcp` without the suite's `AI-MCP` flag) does not list them, and calling one is a protocol error for an unknown tool. Plain `mcp` with the flag lists them; while it runs headless because the app is closed, they return a tool error that explains how to start bridge mode.
