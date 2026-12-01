@@ -5,6 +5,10 @@ use photocraft_engine::color_cmds::ColorExt;
 use super::invoke::{panel_alias, proof_preset, workspace_id};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 
+#[cfg(test)]
+#[path = "type_paste_lorem_greyed_tests.rs"]
+mod type_paste_lorem_greyed_tests;
+
 /// Whether View › Zoom Out has stopped at a document-specific minimum.
 pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
     let Some(document) = app.session.active() else { return false };
@@ -60,6 +64,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     }
     if crate::analysis::handles(id) {
         return true;
+    }
+    // The view command wrapper otherwise uses the engine's document-level availability.
+    if id == "type.pasteLoremIpsum" {
+        return app.ui.text_edit.is_some() && app.session.is_enabled(id);
     }
     if let Some(e) = crate::view_cmds::is_enabled(app, id) {
         return e;
