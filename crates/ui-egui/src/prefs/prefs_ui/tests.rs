@@ -1878,3 +1878,34 @@ fn preferences_steps_pages_with_prev_and_next_and_has_no_apply() {
     assert_ne!(shown_page(h.state()), next, "Prev on the first page wraps to the last, not the second");
     assert_ne!(shown_page(h.state()), "general");
 }
+
+/// #18833: Memory Usage Percent keeps its label whole, on one line, after the Preferences window is made wider. The
+/// check box went into the control column of the label column without room for its label, which then broke one
+/// letter per line and was clipped to the row: only "M" showed.
+#[test]
+fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
+    use egui_kittest::kittest::Queryable;
+    let (_, files) = app_with_store();
+    let size = vec2(1280.0, 800.0);
+    let mut h = prefs_harness(&files, "performance", size, |_| {});
+    let frame =
+        h.query_all_by_label("Preferences").map(|node| node.rect()).max_by(|a, b| a.area().total_cmp(&b.area())).expect("the Preferences window is shown");
+    // Drag its bottom-right corner towards the window's.
+    let (from, to) = (frame.max - vec2(2.0, 2.0), size.to_pos2() - vec2(4.0, 4.0));
+    let primary = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(primary(from, true));
+    h.run_steps(1);
+    for step in 1..=10 {
+        h.event(egui::Event::PointerMoved(from + (to - from) * (step as f32 / 10.0)));
+        h.run_steps(1);
+    }
+    h.event(primary(to, false));
+    h.run_steps(4);
+    let texts = painted_texts(&h);
+    let rect = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name:?} is painted"));
+    let line = rect("History states").height();
+    let label = rect("Memory Usage Percent");
+    assert!(label.height() < line * 1.5, "Memory Usage Percent stays on one line: {label:?}, a line is {line}");
+}
