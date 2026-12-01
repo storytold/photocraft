@@ -288,8 +288,13 @@ fn claim_single_instance(
                     use std::io::Write as _;
                     let _ = writeln!(std::io::stderr(), "{message}");
                     #[cfg(any(windows, target_os = "linux"))]
-                    if cfg!(windows) || ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())) {
-                        let _ = rfd::MessageDialog::new().set_title("PhotoCraft").set_description(message).set_level(rfd::MessageLevel::Warning).show();
+                    if startup_report::needs_dialog(control) {
+                        let _ = rfd::MessageDialog::new()
+                            .set_title("PhotoCraft")
+                            .set_description(message)
+                            .set_level(rfd::MessageLevel::Warning)
+                            .set_buttons(rfd::MessageButtons::Ok)
+                            .show();
                     }
                     std::process::exit(1);
                 }
