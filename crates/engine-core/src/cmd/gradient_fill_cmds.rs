@@ -23,7 +23,7 @@ use crate::presets::gradients::{GradientPreset, transparency_param};
 use crate::{EngineError, Result, Session};
 
 mod source;
-pub use source::{rebake, source_view};
+pub use source::{fill_in_mode, rebake, source_view};
 
 pub const CREATE: &str = "gradient.fill.create";
 pub const SET: &str = "gradient.fill.set";
@@ -376,7 +376,7 @@ fn replace_fill(s: &mut Session, id: LayerId, label: &str, new: Fill) -> Result<
     s.edit(label, |doc, _| {
         let mode = doc.mode;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        l.content = LayerContent::Fill(new.in_mode(mode));
+        l.content = LayerContent::Fill(fill_in_mode(new, mode));
         Ok(())
     })
 }

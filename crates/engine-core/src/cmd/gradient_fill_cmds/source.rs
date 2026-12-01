@@ -94,6 +94,25 @@ pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
     edited
 }
 
+/// `f` with its colours in `mode`'s model, as a fill layer of a document in that mode holds them
+/// ([`Fill::in_mode`]). A kept gradient whose render stops are still it baked has its own stops
+/// converted and is baked again: converting the baked stops (which baking gives as RGB in
+/// every mode, as a PSD import leaves them; the compositors read them in any mode) would no
+/// longer match the record, and a save would drop it.
+pub fn fill_in_mode(f: Fill, mode: ColorMode) -> Fill {
+    let baked = matches!(&f, Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. }
+        if gradient_bake::interpolation_matches(src, stops, opacity_stops));
+    if !baked {
+        return f.in_mode(mode);
+    }
+    let mut f = f;
+    if let Fill::Gradient { stops, interpolation: Some(src), .. } = &mut f {
+        src.stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode));
+        *stops = gradient_bake::bake_interpolation(src);
+    }
+    f
+}
+
 /// The midpoints of `new`'s segments after a stop was added or deleted: a segment between the
 /// same two locations as one of `old`'s keeps its midpoint, a split or merged one starts halfway.
 fn kept_segment_mids(old: &[(f32, f32)], old_mids: &[f32], new: &[(f32, f32)]) -> Vec<f32> {

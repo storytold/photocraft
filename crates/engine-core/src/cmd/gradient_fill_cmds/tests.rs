@@ -452,3 +452,23 @@ fn adding_an_opacity_stop_keeps_the_other_segments_midpoints() {
     assert!(src.opacity_midpoints.first().is_some_and(|m| (m - 0.2).abs() < 1e-6), "untouched segment: {:?}", src.opacity_midpoints);
     assert!(src.opacity_midpoints.get(1).is_none_or(|m| (m - 0.5).abs() < 1e-6), "split segment starts halfway: {:?}", src.opacity_midpoints);
 }
+
+/// CodeRabbit on #18551: in a CMYK document an edit of a kept gradient leaves render stops that
+/// are still the record baked, so a save writes the record (method, Smoothness, own stops).
+#[test]
+fn an_edit_in_a_cmyk_document_keeps_the_record_matching() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 48, "height": 32, "mode": "cmyk", "background": "white"})).unwrap();
+    s.execute(CREATE, json!({"from": [0, 16], "to": [48, 16]})).unwrap();
+    // As a CMYK PSD import leaves it: the kept stops in CMYK, the render stops their bake.
+    let mut f = photoshop_fill();
+    if let Fill::Gradient { stops, interpolation: Some(src), .. } = &mut f {
+        src.stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(photocraft_color::ColorMode::Cmyk));
+        *stops = photocraft_io::gradient_bake::bake_interpolation(src);
+    }
+    set_active_fill(&mut s, f);
+    s.execute(STOP, json!({"action": "color", "index": 1, "color": "#ffff00"})).unwrap();
+    let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = active_fill(&s) else { panic!() };
+    assert!(src.stops.iter().all(|(_, c)| c.mode == photocraft_color::ColorMode::Cmyk), "{:?}", src.stops);
+    assert!(photocraft_io::gradient_bake::interpolation_matches(&src, &stops, &opacity_stops), "a save would drop the record");
+}
