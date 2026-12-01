@@ -677,7 +677,9 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
                         // A fully locked or hidden layer can rule out an action that is still live in the Layer menu.
                         let locked =
                             layer.locks.all && matches!(id, "layer.delete" | "layer.layerStyle.blendingOptions" | "layer.smartObjects.convertToSmartObject");
-                        if !enabled || locked || (!layer.visible && id == "layer.mergeVisible") {
+                        // Frame from Layers runs Group from Layers before creating the frame.
+                        let cannot_frame = id == "layer.new.frameFromLayers" && !app.session.is_enabled("layer.new.groupFromLayers");
+                        if !enabled || locked || cannot_frame || (!layer.visible && id == "layer.mergeVisible") {
                             continue;
                         }
                     }

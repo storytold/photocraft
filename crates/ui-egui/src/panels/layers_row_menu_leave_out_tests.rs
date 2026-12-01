@@ -14,6 +14,7 @@ const BLENDING: &str = "layer.layerStyle.blendingOptions";
 const SELECT_LINKED: &str = "layer.selectLinkedLayers";
 const FLATTEN: &str = "layer.flattenImage";
 const MERGE_VISIBLE: &str = "layer.mergeVisible";
+const FRAME: &str = "layer.new.frameFromLayers";
 
 fn fixture() -> (Box<PhotocraftApp>, LayerId, LayerId) {
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
@@ -56,7 +57,7 @@ fn a_plain_pixel_name_menu_leaves_out_unavailable_actions() {
     for id in ["layer.rasterize.layer", "layer.linkLayers", SELECT_LINKED, "layer.layerStyle.pasteLayerStyle"] {
         assert_eq!(entry(&rows, id), None, "{id} is absent");
     }
-    for id in [BLENDING, "layer.duplicate", "layer.mergeDown", MERGE_VISIBLE, FLATTEN] {
+    for id in [BLENDING, "layer.duplicate", "layer.mergeDown", MERGE_VISIBLE, FLATTEN, FRAME] {
         assert_eq!(entry(&rows, id), Some(true), "{id} still applies");
     }
     assert!(colors);
@@ -90,7 +91,7 @@ fn a_background_name_menu_omits_layer_only_actions_and_label_color() {
     let (rows, colors) = menu(&app, &target(background));
     assert_eq!(rows.first().and_then(Entry::value).map(String::as_str), Some("layer.new.layerFromBackground"));
     assert_eq!(entry(&rows, "layer.new.layerFromBackground"), Some(true));
-    for id in [BLENDING, "layer.mergeDown", "layer.layerMask.revealAll", "layer.createClippingMask"] {
+    for id in [BLENDING, "layer.mergeDown", "layer.layerMask.revealAll", "layer.createClippingMask", FRAME] {
         assert_eq!(entry(&rows, id), None, "{id} does not apply to the Background");
     }
     assert_eq!(entry(&rows, "layer.duplicate"), Some(true));
@@ -105,6 +106,16 @@ fn a_background_name_menu_omits_layer_only_actions_and_label_color() {
     let (rows, colors) = menu(&app, &thumbnail);
     assert_eq!(entry(&rows, BLENDING), Some(false), "the thumbnail menu still greys inapplicable commands");
     assert!(colors, "the thumbnail menu retains its color submenu");
+}
+
+#[test]
+fn an_artboard_name_menu_omits_frame_from_layers() {
+    let (mut app, _, _) = fixture();
+    app.run("layer.new.artboard", json!({"rect": [40, 0, 32, 24], "name": "Board"})).unwrap();
+    let artboard = active_layer(&app);
+    let (rows, _) = menu(&app, &target(artboard));
+    assert_eq!(entry(&rows, FRAME), None, "an artboard cannot be grouped into a frame");
+    assert_clean(&rows);
 }
 
 #[test]
