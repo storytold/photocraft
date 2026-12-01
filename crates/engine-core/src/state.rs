@@ -147,6 +147,9 @@ pub struct EditState {
     pub find_cursor: Option<FindCursor>,
     /// First layer visited in the current Find Next round (so wrapping stops before it).
     pub find_start: Option<LayerId>,
+    /// Layer selection (active, selected, anchor) that a Find Next over several selected layers
+    /// narrowed to its match layer, put back when the search ends.
+    pub find_selection: Option<(Option<LayerId>, Vec<LayerId>, Option<LayerId>)>,
 }
 
 // ---------------------------------------------------------------------------------------------
