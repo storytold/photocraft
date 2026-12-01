@@ -49,12 +49,29 @@ fn two_plus(s: &Session) -> std::result::Result<(), String> {
 }
 fn can_align(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
+    if d.selected_layers().is_empty() {
+        return Err("no layer selected".into());
+    }
+    // A selected layer with Lock Position greys the entries (#18443).
+    if let Some(refusal) = position_locked(&d.doc, d.selected_layers(), false) {
+        return Err(refusal);
+    }
     match d.selected_layers().len() {
-        0 => Err("no layer selected".into()),
-        // Photoshop aligns to an active selection however many layers are selected; without one,
-        // a single layer aligns to the canvas and 2+ align to each other. A selected layer with
-        // Lock Position greys the entries (#18443).
-        _ => position_locked(&d.doc, d.selected_layers(), false).map_or(Ok(()), Err),
+        n if n >= 2 => Ok(()),
+        _ => {
+            // One layer (or one group, or the Background): a pixel selection, an artboard to
+            // align to (#7945), or being an artboard itself (which aligns to the canvas) is
+            // needed (#18442).
+            let sel = d.selected_layers();
+            let has_selection = d.doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty());
+            let in_artboard = d.doc.artboard_of(sel[0]).is_some_and(|b| b != sel[0]);
+            let is_artboard = d.doc.layer(sel[0]).is_some_and(|l| l.artboard().is_some());
+            if has_selection || in_artboard || is_artboard {
+                Ok(())
+            } else {
+                Err("select two or more layers or make a selection".into())
+            }
+        }
     }
 }
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
@@ -196,3 +213,6 @@ mod merge_layers_history_match_tests;
 
 #[cfg(test)]
 mod group_from_layers_one_layer_expanded_tests;
+
+#[cfg(test)]
+mod align_one_layer_enabled_tests;
