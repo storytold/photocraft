@@ -92,6 +92,13 @@ fn display_ppi(ctx: &egui::Context) -> Option<f64> {
 fn windows_monitor_width(device: &str) -> Option<f64> {
     use winsafe::{HKEY, RegistryValue, co};
 
+    // Without a current orientation, a rotated desktop width cannot be paired with an EDID axis safely.
+    let mut mode = winsafe::DEVMODE::default();
+    if !winsafe::EnumDisplaySettingsEx(Some(device), winsafe::GmidxEnum::Enum(co::ENUM_SETTINGS::CURRENT), &mut mode, co::EDS::default()).ok()?
+        || !mode.dmFields.has(co::DM::DISPLAYORIENTATION)
+    {
+        return None;
+    }
     let mut result = None;
     for monitor in winsafe::EnumDisplayDevices(Some(device), Some(co::EDD::GET_DEVICE_INTERFACE_NAME)).take(64) {
         let monitor = monitor.ok()?;
@@ -104,7 +111,7 @@ fn windows_monitor_width(device: &str) -> Option<f64> {
             _ => windows_edid_value(&key, "EDID").ok()?,
         };
         let RegistryValue::Binary(edid) = value else { return None };
-        let width = edid_width(&edid)?;
+        let width = oriented_width(edid_size(&edid)?, mode.dmDisplayOrientation().raw())?;
         // Mirrored outputs must agree on physical size before one scale can describe both.
         if result.is_some_and(|previous: f64| (previous - width).abs() > 0.5) {
             return None;
@@ -146,7 +153,7 @@ pub(super) fn monitor_registry_path(interface: &str) -> Option<String> {
 }
 
 #[cfg(any(test, target_os = "windows"))]
-pub(super) fn edid_width(edid: &[u8]) -> Option<f64> {
+pub(super) fn edid_size(edid: &[u8]) -> Option<[f64; 2]> {
     let base = edid.get(..128)?;
     if base.get(..8)? != [0, 255, 255, 255, 255, 255, 255, 0] || base.iter().fold(0u8, |sum, value| sum.wrapping_add(*value)) != 0 {
         return None;
@@ -159,12 +166,31 @@ pub(super) fn edid_width(edid: &[u8]) -> Option<f64> {
         let width = u16::from(*timing.get(12)?) | (u16::from(*timing.get(14)? & 0xf0) << 4);
         let height = u16::from(*timing.get(13)?) | (u16::from(*timing.get(14)? & 0x0f) << 8);
         if width > 0 && height > 0 {
-            return Some(f64::from(width));
+            return Some([f64::from(width), f64::from(height)]);
         }
     }
     let width = *base.get(21)?;
     let height = *base.get(22)?;
-    (width > 0 && height > 0).then_some(f64::from(width) * 10.0)
+    (width > 0 && height > 0).then_some([f64::from(width) * 10.0, f64::from(height) * 10.0])
+}
+
+/// EDID describes the unrotated panel; desktop horizontal pixels follow the current display orientation.
+#[cfg(any(test, target_os = "windows"))]
+pub(super) fn oriented_width(size: [f64; 2], quarter_turns: u32) -> Option<f64> {
+    if !size.iter().all(|value| value.is_finite() && *value > 0.0) {
+        return None;
+    }
+    match quarter_turns {
+        0 | 2 => Some(size[0]),
+        1 | 3 => Some(size[1]),
+        _ => None,
+    }
+}
+
+/// Missing backing-mode metrics must fall back, rather than substitute a logical display width.
+#[cfg(any(test, target_os = "macos"))]
+pub(super) fn backing_mode_ppi(width: Option<u64>, millimeters: f64) -> Option<f64> {
+    physical_ppi(width? as f64, millimeters)
 }
 
 #[cfg(target_os = "macos")]
@@ -182,7 +208,7 @@ fn display_ppi(ctx: &egui::Context) -> Option<f64> {
         let height = (f64::from(window.bottom()) * factor).min(bounds.origin.y + bounds.size.height) - (f64::from(window.top()) * factor).max(bounds.origin.y);
         let area = width.max(0.0) * height.max(0.0);
         if area > best.0 {
-            best = (area, physical_ppi(display.pixels_wide() as f64, display.screen_size().width));
+            best = (area, backing_mode_ppi(display.display_mode().map(|mode| mode.pixel_width()), display.screen_size().width));
         }
     }
     best.1

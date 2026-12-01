@@ -1,4 +1,4 @@
-use super::actual_size::{apply, edid_width, monitor_registry_path, physical_ppi};
+use super::actual_size::{apply, backing_mode_ppi, edid_size, monitor_registry_path, oriented_width, physical_ppi};
 use crate::{PhotocraftApp, Services};
 use photocraft_engine::Session;
 use serde_json::json;
@@ -103,19 +103,50 @@ fn actual_size_reads_validated_edid_physical_dimensions() {
     edid[67] = 30;
     edid[68] = 0x11;
     edid[127] = 0u8.wrapping_sub(edid.iter().copied().fold(0u8, u8::wrapping_add));
-    assert_eq!(edid_width(&edid), Some(509.0));
-    assert_eq!(physical_ppi(1920.0, edid_width(&edid).unwrap()), Some(95.0));
+    assert_eq!(edid_size(&edid), Some([509.0, 286.0]));
+    assert_eq!(physical_ppi(1920.0, oriented_width(edid_size(&edid).unwrap(), 0).unwrap()), Some(95.0));
     for length in 0..128 {
-        assert_eq!(edid_width(&edid[..length]), None);
+        assert_eq!(edid_size(&edid[..length]), None);
     }
     edid[54] = 0;
     edid[127] = edid[127].wrapping_add(1);
-    assert_eq!(edid_width(&edid), Some(510.0), "centimetres when detailed dimensions are absent");
+    assert_eq!(edid_size(&edid), Some([510.0, 290.0]), "centimetres when detailed dimensions are absent");
     edid[21] = 0;
     edid[127] = edid[127].wrapping_add(51);
-    assert_eq!(edid_width(&edid), None, "an aspect ratio has no physical width");
+    assert_eq!(edid_size(&edid), None, "an aspect ratio has no physical width");
     edid[1] = 0;
-    assert_eq!(edid_width(&edid), None, "corrupt headers are unavailable");
+    assert_eq!(edid_size(&edid), None, "corrupt headers are unavailable");
+}
+
+#[test]
+fn actual_size_matches_the_edid_axis_to_all_four_windows_orientations() {
+    let size = [600.0, 337.0];
+    for (orientation, pixels, millimeters) in [(0, 1920.0, 600.0), (1, 1080.0, 337.0), (2, 1920.0, 600.0), (3, 1080.0, 337.0)] {
+        let width = oriented_width(size, orientation).unwrap();
+        assert_eq!(width, millimeters);
+        assert_eq!(physical_ppi(pixels, width), Some(81.0));
+    }
+    assert_eq!(oriented_width(size, 4), None);
+    for invalid in [[0.0, 337.0], [600.0, f64::NAN], [f64::INFINITY, 337.0]] {
+        assert_eq!(oriented_width(invalid, 1), None);
+    }
+}
+
+#[test]
+fn actual_size_uses_backing_mode_pixels_and_falls_back_without_a_usable_mode() {
+    let mut app = PhotocraftApp::new(Session::new(), Services::default());
+    app.run("file.new", json!({"width": 640, "height": 480})).unwrap();
+    let physical = backing_mode_ppi(Some(3024), 344.0);
+    assert_eq!(physical, Some(223.0), "backing width rather than a 1512-point logical mode");
+    assert_eq!(physical_ppi(1512.0, 344.0), Some(111.0));
+    assert_eq!(apply(&mut app, physical, &json!({})).unwrap()["fallback"], false);
+    for mode in [None, Some(0)] {
+        let missing = backing_mode_ppi(mode, 344.0);
+        assert_eq!(missing, None);
+        let fallback = apply(&mut app, missing, &json!({})).unwrap();
+        assert_eq!(fallback["fallback"], true);
+        assert!(fallback["status"].as_str().unwrap().contains("Screen Resolution"));
+    }
 }
 
 #[test]
