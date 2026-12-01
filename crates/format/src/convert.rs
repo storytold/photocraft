@@ -552,7 +552,8 @@ impl Loader<'_> {
                     SmartSourceM::Embedded { file_name, blob } => SmartSource::Embedded { file_name: file_name.clone(), bytes: self.fetch.blob(blob)? },
                     SmartSourceM::Linked { path } => SmartSource::Linked { path: path.clone() },
                 },
-                source_size: source_size.filter(|size| !size.is_empty() && matches!(source, SmartSourceM::Linked { .. })),
+                source_size: source_size
+                    .filter(|size| !size.is_empty() && size.width.max(size.height) <= crate::MAX_CANVAS_SIDE && matches!(source, SmartSourceM::Linked { .. })),
                 vector_preview: match vector_preview {
                     // A display-only preview must not prevent recovery of the native source
                     // and cached pixels if its optional blob is missing or damaged.
