@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::canvas::testing::{key, move_to, press, release};
 use crate::state::Tool;
-use crate::tools::brush_refusal_alert_tests::alerts;
+use crate::tools::brush_refusal::brush_refusal_alert_tests::alerts;
 
 pub(super) const ALERT: &str = "Could not use the gradient tool because the layer is locked.";
 pub(super) const START: [f64; 2] = [25.0, 60.0];

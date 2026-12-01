@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::gradient_live_lock_all_tests::{app, drag, lock_all, new_layer, refused, select, snapshot};
-use crate::tools::brush_refusal_alert_tests::alerts;
+use crate::tools::brush_refusal::brush_refusal_alert_tests::alerts;
 
 #[test]
 fn any_lock_all_in_a_live_gradient_selection_refuses_including_an_enclosing_group() {
