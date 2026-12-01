@@ -6,7 +6,7 @@ use photocraft_doc::LayerContent;
 /// fill (`gradient_ui::live_overlay::show`'s answer).
 pub(crate) type LiveProposal<'a> = Option<&'a (photocraft_doc::LayerId, photocraft_doc::Fill)>;
 
-pub(crate) fn color_pixel([r, g, b, a]: [u8; 4], alpha: f32) -> egui::Color32 {
+fn color_pixel([r, g, b, a]: [u8; 4], alpha: f32) -> egui::Color32 {
     if photocraft_color::is_emissive_alpha(alpha) {
         egui::Color32::from_rgba_premultiplied(r, g, b, 0)
     } else {
@@ -14,13 +14,26 @@ pub(crate) fn color_pixel([r, g, b, a]: [u8; 4], alpha: f32) -> egui::Color32 {
     }
 }
 
+pub(crate) fn float_color_pixel([r, g, b, a]: [f32; 4]) -> egui::Color32 {
+    let quantize = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    if a > 0.0 && a < 1.0 && (r > 1.0 || g > 1.0 || b > 1.0) {
+        // Associate before clipping so partly covered HDR pixels keep their light.
+        let rgb = [r, g, b].map(|v| quantize(v * a));
+        // A nonzero colour with zero byte alpha would become additive.
+        let alpha = quantize(a).max(u8::from(rgb != [0; 3]));
+        let [r, g, b] = rgb;
+        egui::Color32::from_rgba_premultiplied(r, g, b, alpha)
+    } else {
+        color_pixel([r, g, b, a].map(quantize), a)
+    }
+}
+
 fn buffer_to_image(buf: &photocraft_compose::Buffer) -> egui::ColorImage {
-    // `buf.to_rgba8()` then `color_image`, fused: one parallel pass, no intermediate image.
-    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    // Convert directly from float samples in one parallel pass.
     let mut pixels = vec![egui::Color32::TRANSPARENT; buf.px.len()];
     let convert = |out: &mut [egui::Color32], src: &[[f32; 4]]| {
         for (o, p) in out.iter_mut().zip(src) {
-            *o = color_pixel([q(p[0]), q(p[1]), q(p[2]), q(p[3])], p[3]);
+            *o = float_color_pixel(*p);
         }
     };
     #[cfg(not(target_arch = "wasm32"))]

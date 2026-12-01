@@ -164,11 +164,10 @@ fn exr_uint_channels_keep_their_raw_values() {
     let channels =
         [Channel { name: "Y".into(), samples: Samples::U32(vec![800; 32 * 16]) }, Channel { name: "A".into(), samples: Samples::U32(vec![0; 32 * 16]) }];
     let bytes = write(32, 16, &channels, Compression::Zip16).unwrap();
-    let path = std::env::temp_dir().join(format!("photocraft-exr-uint-{}.exr", std::process::id()));
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("uint.exr");
     std::fs::write(&path, &bytes).unwrap();
-    let file = import_file("uint.exr", &path, &ImportOptions::default(), &Interrupt::NONE);
-    std::fs::remove_file(&path).unwrap();
-    let file = file.unwrap().document;
+    let file = import_file("uint.exr", &path, &ImportOptions::default(), &Interrupt::NONE).unwrap().document;
     let memory = import("uint.exr", &bytes).unwrap().document;
     let file_values = file.layers[0].surface().unwrap().read_region(file.bounds());
     let memory_values = memory.layers[0].surface().unwrap().read_region(memory.bounds());

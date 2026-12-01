@@ -869,8 +869,13 @@ pub(crate) fn batch_preview(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool 
             .iter()
             .zip(&comp.px)
             .flat_map(|(px, sample)| {
-                if photocraft_color::is_emissive_alpha(sample[3]) {
-                    let over_white = |c: f32| ((1.0 + c).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                let coverage = sample[3];
+                let emissive = photocraft_color::is_emissive_alpha(coverage);
+                if emissive || (coverage > 0.0 && coverage < 1.0 && sample[..3].iter().any(|c| !(0.0..=1.0).contains(c))) {
+                    // Keep out-of-range light until after compositing over white.
+                    let coverage = coverage.max(0.0);
+                    let weight = if emissive { 1.0 } else { coverage };
+                    let over_white = |c: f32| ((c * weight + (1.0 - coverage)).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                     return [over_white(sample[0]), over_white(sample[1]), over_white(sample[2]), 255];
                 }
                 let alpha = u32::from(px[3]);

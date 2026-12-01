@@ -739,8 +739,7 @@ fn raster_thumbnail(surface: &photocraft_raster::Surface, frame: photocraft_geom
         for x in 0..w {
             surface.read_pixel(centre(x, width, w, frame.x0), sy, sample);
             let rgba = photocraft_raster::to_rgba(&format, sample);
-            let bytes = rgba.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-            pixels.push(crate::canvas::color_pixel(bytes, rgba[3]));
+            pixels.push(crate::canvas::float_color_pixel(rgba));
         }
     }
     egui::ColorImage::new([w as usize, h as usize], pixels)
