@@ -749,8 +749,18 @@ impl DabBuilder {
             };
             // Texture depth (per tip).
             let tx = &b.texture;
-            let depth =
-                if tx.enabled && tx.each_tip { tx.depth.clamp(0.0, 1.0) * scalar(&tx.depth_jitter, s, r(stream::DEPTH)) } else { tx.depth.clamp(0.0, 1.0) };
+            let depth = if tx.enabled && tx.each_tip {
+                // Texture Fade grows from Minimum Depth to Depth, unlike the other Fade controls.
+                // Reverse only its step so scalar keeps the same response curve, floor and jitter.
+                let depth_step = if tx.depth_jitter.control == Control::Fade {
+                    StepInput { step: u64::from(tx.depth_jitter.fade_steps.max(1)).saturating_sub(s.step), ..*s }
+                } else {
+                    *s
+                };
+                tx.depth.clamp(0.0, 1.0) * scalar(&tx.depth_jitter, &depth_step, r(stream::DEPTH))
+            } else {
+                tx.depth.clamp(0.0, 1.0)
+            };
             out.push(Dab {
                 center: c,
                 radius,
@@ -767,6 +777,7 @@ impl DabBuilder {
                 proj_scale,
                 wet,
                 mix,
+                pressure: s.point.pressure.clamp(0.0, 1.0),
             });
         }
     }
@@ -822,6 +833,7 @@ impl DualBuilder {
                 proj_scale: 1.0,
                 wet: 1.0,
                 mix: 1.0,
+                pressure: 1.0,
             });
         }
     }

@@ -9,7 +9,7 @@
 //! what the Free Transform warp UI uses) or the active smart object's stored warp (a history step).
 
 use photocraft_algo::transform::{Homography, Interp};
-use photocraft_algo::warp::{Fold, warp_mesh_gray_with, warp_mesh_surface_with};
+use photocraft_algo::warp::{Fold, Outline, warp_mesh_gray_with, warp_mesh_surface_outline, warp_mesh_surface_with};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks, Rect};
 use photocraft_geom::warp::{BezierMesh, Warp, WarpStyle};
 use photocraft_raster::{Interrupt, Surface};
@@ -24,6 +24,35 @@ fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
 
 fn has_layer(s: &Session) -> std::result::Result<(), String> {
     s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or_else(|| "no active layer".into())
+}
+
+/// Edit › Transform › Warp takes one layer: not several, not one that linked layers move with, and not a group, the
+/// targets the menu greys (#18500). Artboards keep their state, as in the menu rule. Not measured, so as before: a
+/// smart object, type or shape layer among several selected layers, and a linked partner that is hidden or locked.
+fn one_warp_target(s: &Session) -> std::result::Result<(), String> {
+    const ONE_LAYER: &str = "Warp works on one layer at a time: select a single layer";
+    has_layer(s)?;
+    let st = s.active().ok_or("no document")?;
+    let doc = &st.doc;
+    // A group is refused whatever is selected with it.
+    if st.active_layer.and_then(|id| doc.layer(id)).is_some_and(|layer| layer.is_group() && layer.artboard().is_none()) {
+        return Err("Warp doesn't work on a group".into());
+    }
+    let targets = crate::transform_cmds::selection_targets(st);
+    if targets.len() > 1 {
+        let unmeasured =
+            |id: &LayerId| doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Smart(_) | LayerContent::Text(_) | LayerContent::Shape(_)));
+        return if targets.iter().any(unmeasured) { Ok(()) } else { Err(ONE_LAYER.into()) };
+    }
+    if targets.first() != st.active_layer.as_ref() {
+        return Err(ONE_LAYER.into());
+    }
+    let plain = |id: &LayerId| doc.path_of(*id).is_some_and(|path| doc.shown_at(&path) && doc.locks_at(&path) == Locks::default());
+    let mut partners = crate::transform_cmds::box_targets(doc, &targets).into_iter().filter(|id| !targets.contains(id)).peekable();
+    if partners.peek().is_some() && partners.all(|id| plain(&id)) {
+        return Err(ONE_LAYER.into());
+    }
+    Ok(())
 }
 
 fn active_smart(s: &Session) -> std::result::Result<(), String> {
@@ -59,10 +88,11 @@ pub fn warp_bounds(doc: &Document, layer: &Layer) -> Rect {
     crate::transform_cmds::transform_bounds(doc, layer)
 }
 
-/// A smart object's stored warp expressed in document space (for editing), if it has one. A
-/// cylinder under a placement that only scales and moves stays a cylinder, with its seven values
-/// in document space, so Warp mode shows its own handles; under any other placement it is its
-/// mesh, a custom warp, like every other stored warp.
+/// A smart object's stored warp expressed in document space (for editing), if it has one. Under a
+/// placement that only scales and moves, a preset (Arc … Twist) stays that preset with its Bend,
+/// H, V and orientation over the placed box (#12491), and a cylinder stays a cylinder with its
+/// seven values in document space, so Warp mode shows their own handles and a commit stores the
+/// style again. Under any other placement it is its mesh, a custom warp, like a stored custom one.
 pub fn smart_warp_doc_space(layer: &Layer) -> Option<Warp> {
     let LayerContent::Smart(sm) = &layer.content else { return None };
     let w = sm.warp.as_ref()?;
@@ -72,8 +102,33 @@ pub fn smart_warp_doc_space(layer: &Layer) -> Option<Warp> {
     if let Some(c) = cylinder_through(w, &t, b) {
         return Some(c);
     }
+    if let Some(p) = preset_through(w, &t, b) {
+        return Some(p);
+    }
     let mesh = w.to_mesh(1, 1).map_points(|p| hom_apply(&t, p));
     Some(Warp::custom(mesh, b))
+}
+
+/// A stored preset warp `w` under a placement `h` that only scales and moves, over its placed box
+/// `b`: the same style, Bend, H, V and orientation, as a preset is defined relative to its box
+/// (#12491). `None` for Custom, None and Cylinder, and under any other placement.
+fn preset_through(w: &Warp, h: &Homography, b: [f64; 4]) -> Option<Warp> {
+    let m = h.0;
+    let axis_aligned = m[8] != 0.0 && m[1] == 0.0 && m[3] == 0.0 && m[6] == 0.0 && m[7] == 0.0;
+    let (sx, sy) = (m[0] / m[8], m[4] / m[8]);
+    if matches!(w.style, WarpStyle::None | WarpStyle::Custom | WarpStyle::Cylinder) || !axis_aligned || !(sx > 0.0 && sy > 0.0) {
+        return None;
+    }
+    // The arc family is defined by its box's aspect (it stays circular in pixels), so over an uneven
+    // scale the preset would be a different shape from the stored one drawn through the placement.
+    let arc_family = matches!(
+        w.style,
+        WarpStyle::Arc | WarpStyle::Arch | WarpStyle::Bulge | WarpStyle::ArcLower | WarpStyle::ArcUpper | WarpStyle::ShellLower | WarpStyle::ShellUpper
+    );
+    if arc_family && (sx - sy).abs() > 1e-9 * sx.max(sy) {
+        return None;
+    }
+    Some(Warp { bounds: b, mesh: None, values: Vec::new(), ..w.clone() })
 }
 
 /// Parses the warp params: a full `"warp"` object, or `"style"` (+ `"bend"`, `"hDistort"`,
@@ -198,7 +253,7 @@ fn cancelled(ctl: &Interrupt) -> Result<()> {
 }
 
 /// `ctl` reports progress and cancels (`Err(Cancelled)`, the layer left half-done for the caller
-/// to discard).
+/// to discard). `outline` is how a pixel layer's warped edge meets the transparency.
 #[allow(clippy::too_many_arguments)]
 fn warp_layer(
     doc_sel: Option<&Surface>,
@@ -206,7 +261,7 @@ fn warp_layer(
     l: &mut Layer,
     w: &Warp,
     rect: Rect,
-    interp: Interp,
+    (interp, outline): (Interp, Outline),
     frames: Option<&Frames>,
     ctl: &Interrupt,
 ) -> Result<()> {
@@ -214,6 +269,8 @@ fn warp_layer(
     if locks.position || locks.all {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
     }
+    // The layer's own pixels decide the kernel (#17577); a group passes the choice on to each child.
+    let interp = l.surface().map_or(interp, |s| photocraft_algo::warp::warp_interp(interp, s.format()));
     let map = |x: f64, y: f64| w.map(x, y);
     // A selection limits the linked mask exactly as it limits the pixels (#4175, as Free Transform
     // and Perspective Warp do, #3083); a layer that moves whole takes its whole mask along.
@@ -224,7 +281,7 @@ fn warp_layer(
     match &mut l.content {
         LayerContent::Group(g) => {
             for c in g.children.iter_mut() {
-                warp_layer(None, locks, c, w, rect, interp, frames, ctl)?;
+                warp_layer(None, locks, c, w, rect, (interp, outline), frames, ctl)?;
             }
         }
         LayerContent::Text(_) => return Err(EngineError::Other("Warp needs rasterized type (or use Type › Warp Text)".into())),
@@ -260,10 +317,15 @@ fn warp_layer(
         }
         _ => {
             if let Some(surf) = l.surface_mut() {
+                // The hard outline is measured on 8 and 16 bit RGB; 32 bit and other modes keep
+                // the antialiased one.
+                let fmt = surf.format();
+                let measured = fmt.mode == photocraft_color::ColorMode::Rgb && fmt.sample != photocraft_color::SampleType::F32;
+                let outline = if measured { outline } else { Outline::Antialiased };
                 *surf = match doc_sel {
                     Some(sel) => {
                         let (lifted, mut rest) = crate::transform_cmds::split_selected(surf, sel)?;
-                        let moved = warp_mesh_surface_with(&lifted, rect, &map, Fold::IN_PLACE, interp, ctl).ok_or(EngineError::Cancelled)?;
+                        let moved = warp_mesh_surface_outline(&lifted, rect, &map, Fold::IN_PLACE, interp, outline, ctl).ok_or(EngineError::Cancelled)?;
                         cancelled(ctl)?;
                         crate::transform_cmds::composite_over(&mut rest, &moved);
                         rest.prune();
@@ -271,8 +333,7 @@ fn warp_layer(
                     }
                     None => {
                         // Content outside the warp box stays where it is.
-                        let fmt = surf.format();
-                        let warped = warp_mesh_surface_with(surf, rect, &map, Fold::IN_PLACE, interp, ctl).ok_or(EngineError::Cancelled)?;
+                        let warped = warp_mesh_surface_outline(surf, rect, &map, Fold::IN_PLACE, interp, outline, ctl).ok_or(EngineError::Cancelled)?;
                         cancelled(ctl)?;
                         // Tiles are shared, so a surface that has alpha already costs nothing to copy.
                         let mut rest = if fmt.alpha { surf.clone() } else { surf.convert(photocraft_color::PixelFormat::new(fmt.mode, fmt.sample, true)) };
@@ -412,8 +473,10 @@ fn target(s: &Session, cmd: &str, p: &Value) -> Result<(LayerId, Rect)> {
 fn type_warp(cmd: &str, w: &Warp) -> Result<Option<photocraft_doc::text::TextWarp>> {
     let clamp = |v: f64| if v.is_finite() { v.clamp(-100.0, 100.0) as f32 } else { 0.0 };
     match w.style {
+        // A style with no bend or distortion is no Warp Text (#12499): over type the bar offers no
+        // None, so Bend, H and V at 0 is how a stored Warp Text is taken off.
         WarpStyle::None => Ok(None),
-        WarpStyle::Custom if w.is_identity() => Ok(None),
+        _ if w.is_identity() => Ok(None),
         WarpStyle::Custom => Err(bad(cmd, "type can only take a warp style (arc, flag, …); a custom mesh needs rasterized type")),
         WarpStyle::Cylinder => Err(bad(cmd, "type can only take a warp style (arc, flag, …); a cylinder needs rasterized type")),
         s => Ok(Some(photocraft_doc::text::TextWarp {
@@ -476,19 +539,22 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         return Ok(json!({"layer": id.0, "changed": false}));
     }
     let interp = Interp::parse(p.get("interpolation").and_then(Value::as_str).unwrap_or("bicubic"));
+    // Preferences › General › Image Interpolation at Nearest Neighbor turns off the antialiasing of
+    // the warped outline (measured), whatever `interpolation` the warp samples with.
+    let outline = if s.prefs().general.image_interpolation == crate::prefs::Interpolation::Nearest { Outline::Hard } else { Outline::Antialiased };
     let content_knots = p.get("mesh").is_some() && p.get("warp").is_none();
     // A background job when started with `Session::start` (as Free Transform, #4218): the warp of
     // a large layer runs on a worker with progress, and can be cancelled.
     crate::jobs::edit_job(
         s,
         label,
-        move |doc, _, ctx| ctx.stage(0.0, 1.0, "Warping", |ctl| warp_doc(doc, id, &w, rect, interp, content_knots, ctl)),
+        move |doc, _, ctx| ctx.stage(0.0, 1.0, "Warping", |ctl| warp_doc(doc, id, &w, rect, (interp, outline), content_knots, ctl)),
         move |()| json!({"layer": id.0, "changed": true, "rect": [rect.x0, rect.y0, rect.x1, rect.y1]}),
     )
 }
 
 /// The edit of [`apply`]: the layer and the selection outline.
-fn warp_doc(doc: &mut Document, id: LayerId, w: &Warp, rect: Rect, interp: Interp, content_knots: bool, ctl: &Interrupt) -> Result<()> {
+fn warp_doc(doc: &mut Document, id: LayerId, w: &Warp, rect: Rect, look: (Interp, Outline), content_knots: bool, ctl: &Interrupt) -> Result<()> {
     let sel = doc.selection.clone();
     let frames = content_knots.then(|| {
         let mut f = Frames::new();
@@ -501,7 +567,7 @@ fn warp_doc(doc: &mut Document, id: LayerId, w: &Warp, rect: Rect, interp: Inter
     let group = crate::transform_cmds::group_locks(doc, id);
     crate::extra_cmds::background_to_layer(doc, id);
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-    warp_layer(if is_group { None } else { sel.as_ref() }, group, l, w, rect, interp, frames.as_ref(), ctl)?;
+    warp_layer(if is_group { None } else { sel.as_ref() }, group, l, w, rect, look, frames.as_ref(), ctl)?;
     let snapshot = doc.clone();
     if let Some(l) = doc.layer_mut(id) {
         crate::transform_cmds::refresh_text(&snapshot, l);
@@ -763,7 +829,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Edit", "Transform"],
             shortcut: None,
             params: P,
-            enabled: has_layer,
+            enabled: one_warp_target,
             journal: true,
             run: |s, p| apply(s, p, "edit.transform.warp"),
         },
@@ -844,3 +910,11 @@ mod warp_split_default_grid_tests;
 #[cfg(test)]
 #[path = "warp_remove_split_default_grid_tests.rs"]
 mod warp_remove_split_default_grid_tests;
+
+#[cfg(test)]
+#[path = "warp_pref_hard_edge_tests.rs"]
+mod warp_pref_hard_edge_tests;
+
+#[cfg(test)]
+#[path = "warp_several_targets_refused_tests.rs"]
+mod warp_several_targets_refused_tests;
