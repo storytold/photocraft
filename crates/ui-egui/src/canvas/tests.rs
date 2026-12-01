@@ -9,22 +9,27 @@ use photocraft_engine::presets::PresetsExt;
 
 #[test]
 fn display_image_matches_egui_unmultiplied_conversion() {
-    // Several parallel pieces and a ragged one; translucent, out-of-range and NaN values.
+    // Several parallel pieces and a ragged one, with translucent, negative and NaN values.
     let n: usize = 3 * 16 * 1024 + 77;
-    let px: Vec<[f32; 4]> = (0..n)
-        .map(|i| {
-            let v = match i % 9 {
-                0 => f32::NAN,
-                1 => -0.5,
-                2 => 3.25,
-                _ => (i % 1001) as f32 / 1000.0,
-            };
-            [v, (i % 257) as f32 / 256.0, 1.0 - (i % 113) as f32 / 112.0, (i % 6) as f32 / 5.0]
-        })
-        .collect();
-    let buf = photocraft_compose::Buffer { rect: photocraft_geom::Rect::new(0, 0, n as i32, 1), px };
+    let pixels = |highlight| {
+        (0..n)
+            .map(|i| {
+                let v = match i % 9 {
+                    0 => f32::NAN,
+                    1 => -0.5,
+                    2 => highlight,
+                    _ => (i % 1001) as f32 / 1000.0,
+                };
+                [v, (i % 257) as f32 / 256.0, 1.0 - (i % 113) as f32 / 112.0, (i % 6) as f32 / 5.0]
+            })
+            .collect()
+    };
+    let mut buf = photocraft_compose::Buffer { rect: photocraft_geom::Rect::new(0, 0, n as i32, 1), px: pixels(1.0) };
     let reference = |img: photocraft_raster::Rgba8Image| egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.pixels);
     assert_eq!(super::display_image(None, &buf).pixels, reference(buf.to_rgba8()).pixels);
+
+    // The ICC path still converts through straight RGBA8, including highlights above 1.0.
+    buf.px = pixels(3.25);
     let mut doc = photocraft_doc::Document::new("t", photocraft_geom::Size::new(1, 1), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
     doc.icc_profile = Some(craft::cms::Builtin::AdobeRgbCompat.profile().to_bytes());
     let mut color = photocraft_engine::color_cmds::ColorState::default();
@@ -32,6 +37,19 @@ fn display_image_matches_egui_unmultiplied_conversion() {
     let d = color.canvas_display(&doc).unwrap();
     assert!(!d.is_identity());
     assert_eq!(super::display_image(Some(&d), &buf).pixels, reference(d.to_rgba8(&buf)).pixels);
+}
+
+#[test]
+fn display_image_associates_partially_covered_hdr_before_clipping() {
+    let buf = photocraft_compose::Buffer {
+        rect: photocraft_geom::Rect::new(0, 0, 3, 1),
+        px: vec![[2.0, 4.0, 8.0, 0.25], [0.5, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 0.25]],
+    };
+    let image = super::display_image(None, &buf);
+    let [hdr, opaque, sdr] = image.pixels.as_slice() else { panic!("expected three pixels") };
+    assert_eq!([hdr.r(), hdr.g(), hdr.b()], [opaque.r(), opaque.g(), opaque.b()]);
+    assert_eq!(hdr.a(), sdr.a());
+    assert!(hdr.r() > sdr.r(), "the highlight keeps its extra light at the same coverage");
 }
 
 /// #569: displays 1 (sRGB) and 4 (Display P3) side by side, and a document filled with an
