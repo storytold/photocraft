@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+
+use photocraft_doc::Locks;
+
 use super::selection::{reselect, selected, top_level};
 use super::{Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, Result, Session, Value, bad, json};
 
@@ -135,7 +139,7 @@ pub(super) fn group_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.iter().any(|id| doc.is_background(*id)) {
         return Err(EngineError::Other("the Background layer can't go into a group".into()));
     }
-    group_layers_with(s, p, &ids, ids.len() == 1, false)
+    group_layers_with(s, p, &ids, true)
 }
 
 /// Group Layers (⌘G) moves the explicit layer or the selection into a new, collapsed group.
@@ -144,23 +148,24 @@ pub fn group_layers(s: &mut Session, p: &Value) -> Result<Value> {
         Some(id) => vec![id],
         None => selected(s),
     };
-    group_layers_with(s, p, &ids, false, true)
+    group_layers_with(s, p, &ids, false)
 }
 
 /// Creates the group at the topmost target, preserving layer order and applying the dialog's
-/// options in the same history step. `tag_layers` passes a colour on to the layers inside.
-fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], expanded: bool, tag_layers: bool) -> Result<Value> {
+/// options in the same history step.
+fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: bool) -> Result<Value> {
     if ids.is_empty() {
         return Err(EngineError::Other("no layer selected".into()));
     }
     let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
+    let expanded = from_layers && ids.len() == 1;
     let gid = s.edit("Group Layers", |doc, active| {
         // A base takes the layers clipped to it into the group, still clipped, whether they were
         // selected or not; a clipped layer that goes in without its base is released, as in the
         // reference application (#14713).
-        let mut ids = top_level(doc, ids);
-        let bases: Vec<LayerId> = ids.clone();
-        for id in bases {
+        let selected_roots = top_level(doc, ids);
+        let mut ids = selected_roots.clone();
+        for &id in &selected_roots {
             ids.extend(crate::clip_group::clipped_to(doc, id));
         }
         let ids = top_level(doc, &ids);
@@ -174,6 +179,24 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], expanded: bool
             return Err(EngineError::Other("artboards can't go into a group".into()));
         }
         let top = *ids.last().ok_or(EngineError::NoLayer(LayerId(0)))?;
+        let mut carried_locks = HashMap::new();
+        if from_layers {
+            // Only ancestors the selected layer leaves become own locks. Shared ancestors still
+            // supply their inherited locks, including when the new group is nested below them.
+            let insertion_path = doc.insertion_path(top).ok_or(EngineError::NoLayer(top))?;
+            let (_, destination) = insertion_path.split_last().ok_or(EngineError::NoLayer(top))?;
+            for id in selected_roots {
+                let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
+                let (_, parents) = path.split_last().ok_or(EngineError::NoLayer(id))?;
+                let shared = parents.iter().zip(destination).take_while(|(old, new)| old == new).count();
+                let locks = (shared + 1..=parents.len())
+                    .filter_map(|depth| doc.layer_at(&parents[..depth]))
+                    .fold(Locks::default(), |locks, layer| locks.union(layer.locks));
+                if locks.any() {
+                    carried_locks.insert(id, locks);
+                }
+            }
+        }
         let name = opts.name.clone().unwrap_or_else(|| doc.next_layer_name("Group"));
         let mut group = Layer::group(name, vec![]);
         if let LayerContent::Group(g) = &mut group.content {
@@ -182,14 +205,18 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], expanded: bool
         let gid = doc.insert_above(Some(top), group);
         let mut children = Vec::with_capacity(ids.len());
         for id in &ids {
-            children.push(doc.remove(*id).ok_or(EngineError::NoLayer(*id))?);
+            let mut child = doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
+            if let Some(&locks) = carried_locks.get(id) {
+                child.locks = child.locks.union(locks);
+            }
+            children.push(child);
         }
         for child in children.iter_mut().filter(|l| release.contains(&l.id)) {
             child.clipped = false;
         }
         let group = doc.layer_mut(gid).ok_or(EngineError::NoLayer(gid))?;
         *group.children_mut().ok_or(EngineError::NoLayer(gid))? = children;
-        opts.apply(group, tag_layers);
+        opts.apply(group, !from_layers);
         check_group_depth(doc, "Group Layers")?;
         *active = Some(gid);
         Ok(gid)
@@ -429,6 +456,10 @@ pub fn set_visible_selected(s: &mut Session, visible: bool) -> Result<Value> {
 #[cfg(test)]
 #[path = "group_from_layers_keeps_layer_tags_tests.rs"]
 mod group_from_layers_keeps_layer_tags_tests;
+
+#[cfg(test)]
+#[path = "group_from_layers_lock_carry_tests.rs"]
+mod group_from_layers_lock_carry_tests;
 
 #[cfg(test)]
 #[path = "group_from_layers_artboard_tests.rs"]
