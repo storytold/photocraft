@@ -456,6 +456,23 @@ fn for_each_band(p: &Pattern, w: u32, h: u32, mut f: impl FnMut(&[[f32; 4]])) {
     }
 }
 
+/// A layer mask is the edit target: the active pixel layer's or group's mask is targeted, or the active layer is an
+/// adjustment layer with a mask, which is what it edits. Define Pattern and Define Brush Preset are greyed then (#18232).
+pub fn layer_mask_targeted(s: &Session) -> bool {
+    let Some(st) = s.active() else { return false };
+    let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)).filter(|l| l.mask.is_some()) else { return false };
+    match st.channel_view.target {
+        crate::channel_cmds::ChannelTarget::LayerMask => true,
+        crate::channel_cmds::ChannelTarget::Composite => st.doc.quick_mask.is_none() && matches!(layer.content, LayerContent::Adjustment(_)),
+        _ => false,
+    }
+}
+
+fn can_define(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    if layer_mask_targeted(s) { Err("a layer mask is the target".into()) } else { Ok(()) }
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -464,7 +481,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Edit"],
             shortcut: None,
             params: r##"{"name":text,"rect":[x0,y0,x1,y1]?} → {"pattern":id} (name: default the document's name numbered past the library's names; rect: default the selection bounds or else the canvas; added to the library from the visible composite)"##,
-            enabled: has_doc,
+            enabled: can_define,
             journal: true,
             run: define,
         },
