@@ -3,6 +3,7 @@
 //! and Dither.
 
 use craft::behavior::IconId;
+use craft::color_ui::ui::gradient::GradientStops;
 use craft::draw::ui::gradient::{GradientFillWords, GradientStyle, GradientSwatch};
 use craft::ui::buttons::IconButton;
 use craft::ui::choice::{Checkbox, Segmented};
@@ -55,7 +56,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let locked_live = fill_layer_active(app);
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     let tool_stops = stops::of_preset(&app.session.presets().gradient, fg, bg);
-    let sampler = stops::sampler(fg, bg);
+    let sample = stops::sampler(fg, bg);
     let words = Env::of(ui).words::<GradientFillWords>();
     let styles: Vec<Entry<GradientStyle>> = GradientStyle::ALL.iter().map(|style| Entry::new(*style, style.label(&words)).icon(style.icon())).collect();
     let modes = [Entry::new(false, tl!("Gradient").to_owned()), Entry::new(true, tl!("Classic gradient").to_owned())];
@@ -72,6 +73,11 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if !locked_live && classic != app.ui.tool_options.gradient_classic {
             app.ui.tool_options.gradient_classic = classic;
         }
+        let opacity = if classic { app.ui.tool_options.fill_opacity.clamp(0.0, 100.0) / 100.0 } else { 1.0 };
+        let sampler = move |stops: &GradientStops, at| {
+            let color = sample(stops, at);
+            color.with_alpha(color.a * opacity)
+        };
         let swatch = GradientSwatch::new(tl!("Gradient picker").to_string(), &tool_stops).sampler(&sampler).show(ui);
         open_editor = swatch.clicked;
         presets = preset_arrow(ui, swatch.response.rect);
@@ -117,8 +123,16 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(at) = presets {
         preset_picker(app, ui, at);
     }
+    if before.fill_opacity != app.ui.tool_options.fill_opacity {
+        // The swatch painted before the Opacity field accepted the edit.
+        craft::ui::runtime::frame::request_repaint(ui.ctx());
+    }
     options_changed(app, &before);
 }
+
+#[cfg(test)]
+#[path = "../../gradient_preview_swatch_opacity_tests.rs"]
+mod gradient_preview_swatch_opacity_tests;
 
 /// The gradient preset picker's open state between passes, kept in egui's memory: it is the bar's popup, not a setting.
 #[derive(Clone, Copy, Default)]

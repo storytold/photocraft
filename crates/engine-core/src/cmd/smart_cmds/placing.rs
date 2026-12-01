@@ -82,6 +82,18 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(name) = stuck.first() {
         return Err(other(format!("the {name} smart filter is not supported, so the smart object's transform can't be reset")));
     }
+    // Already at 100 %, unrotated, unskewed, without Distort, Perspective or Warp (a whole-pixel move
+    // is no transform: the reset keeps the object where it sits): the reference application leaves
+    // the item enabled and changes nothing, adding no History state (#18286), so the document's
+    // changed flag stays as it was too. Checked after the refusals the step has always made (a filter
+    // it can't apply, a layer locked in place), which stay as they were.
+    if sm.warp.is_none() && sm.perspective.is_none() && sm.transform.m[..4] == [1.0, 0.0, 0.0, 1.0] {
+        if crate::transform_cmds::locked_for_transform(&st.doc, id) {
+            let name = st.doc.layer(id).map_or("", |l| l.name.as_str());
+            return Err(other(format!("layer \"{name}\" is locked")));
+        }
+        return Ok(json!({"layer": id.0, "transform": sm.transform.m}));
+    }
     // The contents' own box in source pixels: 100 % maps it one-to-one onto the document.
     let [x0, y0, x1, y1] = source_box(&st.doc, sm).ok_or_else(|| other("the smart object's contents are unavailable"))?;
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
