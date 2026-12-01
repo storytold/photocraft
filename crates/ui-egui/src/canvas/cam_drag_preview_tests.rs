@@ -97,3 +97,20 @@ fn the_copy_is_only_the_selected_pixels() {
     assert!(blue(&shown, 155, 55), "the selected dot is copied");
     assert!(!blue(&shown, 190, 55), "the dot outside the selection is not");
 }
+
+/// The copy follows the target release edits: one the user changes mid-drag (here to the red channel alone) is shown
+/// at the same offset, and only the targeted colour channels change, as the move itself keeps to them.
+#[test]
+fn a_target_changed_mid_drag_reshapes_the_copy_to_the_targeted_channels() {
+    let mut app = app(Tool::ContentAwareMove);
+    press(&mut app);
+    tool_event(&mut app, ToolEvent::Move { x: 150.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    let (shown, _) = drag_doc(&mut app).expect("the canvas shows the copy");
+    assert!(blue(&shown, 155, 105), "all channels: the blue copy");
+
+    app.run("channel.target", json!({"colors": [0]})).unwrap();
+    let (shown, _) = drag_doc(&mut app).expect("the copy for the new target");
+    let px = shown.layers[0].surface().unwrap().rgba(155, 105);
+    assert!(px[0] < 0.5, "red takes the copy's red: {px:?}");
+    assert!(px[1] > 0.5 && px[2] > 0.5, "green and blue keep the white below: {px:?}");
+}

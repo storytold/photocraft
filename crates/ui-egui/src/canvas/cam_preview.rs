@@ -118,6 +118,9 @@ pub(crate) struct CamDrag {
     copy: Option<(Rect, Vec<[f32; 4]>)>,
     /// The offset shown, its key and the document with the copy there.
     shown: Option<([i32; 2], PreviewKey, Arc<Document>)>,
+    /// What the copy was taken for: the release target and Sample All Layers. Another one (⌘\ to the mask, say) takes
+    /// the copy again and drops the shown document.
+    source: Value,
 }
 
 /// The offset of the Content-Aware Move drag of the selection in progress (not a lasso, not the
@@ -154,23 +157,26 @@ fn drag_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u64)> {
     let st = app.session.active()?;
     let (doc_id, revision, b) = (st.doc.id, st.revision, st.doc.bounds());
     let session = PreviewSession::new(doc_id.0, revision, st.active_layer.map_or(0, |l| l.0 + 1));
-    if app.cam_drag.as_ref().is_none_or(|d| d.live.session() != Some(session)) {
+    // The surface release edits: the layer's pixels, or its mask or a channel when one is targeted.
+    let target = target_params(app);
+    let source = serde_json::json!({"target": target["target"], "sampleAll": app.ui.tool_options.sample_all.content_aware_move});
+    if app.cam_drag.as_ref().is_none_or(|d| d.live.session() != Some(session) || d.source != source) {
         let mut live = LivePreview::new(PreviewLane::Tool);
         live.begin(session, PixelRect::new(b.x0, b.y0, b.x1, b.y1));
         let copy = drag_copy(app);
-        app.cam_drag = Some(CamDrag { doc: doc_id, revision, live, copy, shown: None });
+        app.cam_drag = Some(CamDrag { doc: doc_id, revision, live, copy, shown: None, source });
     }
     if offset == [0, 0] {
         return None;
     }
     let now_s = app.ctx().input(|i| i.time);
-    // The surface release edits: the layer's pixels, or its mask or a channel when one is targeted.
-    let target = target_params(app);
+    // The colour channels the move keeps itself to, as release applies them.
+    let colors = photocraft_engine::color_channels::target(&app.session, &target).ok().flatten();
     let d = app.cam_drag.as_mut()?;
     if d.shown.as_ref().is_none_or(|s| s.0 != offset) {
         let (area, pixels) = d.copy.as_ref()?;
         let st = app.session.active()?;
-        let (doc, changed) = with_copy(&st.doc, st.active_layer?, &target, *area, pixels, offset)?;
+        let (doc, changed) = with_copy(&st.doc, st.active_layer?, &target, colors, *area, pixels, offset)?;
         // Duotone documents display through their inks.
         let doc = photocraft_engine::mode_cmds::display_document(&doc).unwrap_or(doc);
         let settings = settings_hash(&[b"drag", &offset[0].to_le_bytes(), &offset[1].to_le_bytes()]);
@@ -219,12 +225,22 @@ fn drag_copy(app: &mut PhotocraftApp) -> Option<(Rect, Vec<[f32; 4]>)> {
 }
 
 /// `doc` with `pixels` (of `area`, straight RGBA) composited over layer `layer`'s surface that `target` names at
-/// `offset`, and the area that changed. `None` when the copy lands off the canvas or there is no such surface.
-fn with_copy(doc: &Document, layer: LayerId, target: &Value, area: Rect, pixels: &[[f32; 4]], offset: [i32; 2]) -> Option<(Document, Rect)> {
+/// `offset`, and the area that changed; with `colors`, only those colour channels change. `None` when the copy lands
+/// off the canvas or there is no such surface.
+fn with_copy(
+    doc: &Document,
+    layer: LayerId,
+    target: &Value,
+    colors: Option<photocraft_engine::color_channels::ColorChannels>,
+    area: Rect,
+    pixels: &[[f32; 4]],
+    offset: [i32; 2],
+) -> Option<(Document, Rect)> {
     let to = area.translate(offset[0], offset[1]).intersect(&doc.bounds());
     if to.is_empty() {
         return None;
     }
+    let before = photocraft_engine::channel_cmds::read_target_surface(doc, Some(layer), target).ok()?.clone();
     let mut doc = doc.clone();
     let (surf, _) = photocraft_engine::channel_cmds::target_surface(&mut doc, Some(layer), target).ok()?;
     let fmt = surf.format();
@@ -249,6 +265,9 @@ fn with_copy(doc: &Document, layer: LayerId, target: &Value, area: Rect, pixels:
         }
     }
     surf.write_region(to, &out);
+    if let Some(colors) = colors {
+        photocraft_engine::color_channels::restrict_region(&before, surf, colors, to).ok()?;
+    }
     Some((doc, to))
 }
 
