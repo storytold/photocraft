@@ -191,6 +191,11 @@ pub fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64, duplicate_first: bool) {
         crate::move_lock::prompt(app);
         return;
     }
+    // One locked layer and no selection: nothing moves, the nudge's own alert says why (#18130).
+    if !duplicate_first && crate::move_lock::nudge_locked(app) {
+        crate::move_lock::prompt_nudge(app);
+        return;
+    }
     let from = if duplicate_first { duplicate(app) } else { None };
     let revision = app.session.active().map(|st| st.revision);
     let moved = if duplicate_first {
