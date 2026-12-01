@@ -1,4 +1,4 @@
-use super::actual_size::{apply, physical_ppi};
+use super::actual_size::{apply, edid_width, monitor_registry_path, physical_ppi};
 use crate::{PhotocraftApp, Services};
 use photocraft_engine::Session;
 use serde_json::json;
@@ -73,5 +73,63 @@ fn actual_size_rejects_bad_parameters_and_unusable_metrics() {
     }
     for ppi in [None, Some(f64::NAN), Some(-1.0)] {
         assert_eq!(apply(&mut app, ppi, &json!({})).unwrap()["fallback"], true);
+    }
+}
+
+#[test]
+fn actual_size_remains_unsnapped_on_the_canvas_then_uses_the_next_zoom_rung() {
+    let mut app = PhotocraftApp::new(Session::new(), Services::default());
+    app.run("file.new", json!({"width": 3000, "height": 2000})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    app.ui.views[0].center = [1500.0, 1000.0];
+    apply(&mut app, Some(95.8), &json!({})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    assert!((app.ui.views[0].zoom - 95.0 / 72.0).abs() < 1e-6);
+    assert_eq!(app.ui.views[0].center, [1500.0, 1000.0]);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "view.zoomIn", json!({})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    assert_eq!(app.ui.views[0].zoom, 2.0);
+}
+
+#[test]
+fn actual_size_reads_validated_edid_physical_dimensions() {
+    let mut edid = [0u8; 128];
+    edid[..8].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 0]);
+    edid[21] = 51;
+    edid[22] = 29;
+    edid[54] = 1;
+    edid[66] = 253;
+    edid[67] = 30;
+    edid[68] = 0x11;
+    edid[127] = 0u8.wrapping_sub(edid.iter().copied().fold(0u8, u8::wrapping_add));
+    assert_eq!(edid_width(&edid), Some(509.0));
+    assert_eq!(physical_ppi(1920.0, edid_width(&edid).unwrap()), Some(95.0));
+    for length in 0..128 {
+        assert_eq!(edid_width(&edid[..length]), None);
+    }
+    edid[54] = 0;
+    edid[127] = edid[127].wrapping_add(1);
+    assert_eq!(edid_width(&edid), Some(510.0), "centimetres when detailed dimensions are absent");
+    edid[21] = 0;
+    edid[127] = edid[127].wrapping_add(51);
+    assert_eq!(edid_width(&edid), None, "an aspect ratio has no physical width");
+    edid[1] = 0;
+    assert_eq!(edid_width(&edid), None, "corrupt headers are unavailable");
+}
+
+#[test]
+fn actual_size_maps_only_recognized_monitor_interfaces_to_edid_keys() {
+    assert_eq!(
+        monitor_registry_path(r"\\?\DISPLAY#MODEL01#5&0000&0&UID1#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}"),
+        Some(r"SYSTEM\CurrentControlSet\Enum\DISPLAY\MODEL01\5&0000&0&UID1\Device Parameters".into())
+    );
+    for interface in [
+        "",
+        r"\\?\DISPLAY#MODEL01",
+        r"\\?\OTHER#MODEL01#INSTANCE#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
+        r"\\?\DISPLAY#..\MODEL01#INSTANCE#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
+    ] {
+        assert_eq!(monitor_registry_path(interface), None);
     }
 }

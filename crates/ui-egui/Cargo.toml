@@ -69,7 +69,7 @@ sys-locale = "=0.3.2"
 # symbol (`i18n::decimal_separator`, a registry read): the safe binding the desktop app already
 # uses, pinned to the same version.
 [target.'cfg(target_os = "windows")'.dependencies]
-winsafe = { version = "=0.0.29", default-features = false, features = ["kernel", "dxgi", "advapi", "gdi", "user"] }
+winsafe = { version = "=0.0.29", default-features = false, features = ["kernel", "dxgi", "advapi", "user"] }
 
 # Safe physical display dimensions for View > Actual Size. Both are already in the lockfile.
 [target.'cfg(target_os = "macos")'.dependencies]

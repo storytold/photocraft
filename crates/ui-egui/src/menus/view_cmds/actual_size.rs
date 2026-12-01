@@ -59,7 +59,7 @@ pub(super) fn physical_ppi(pixels: f64, millimeters: f64) -> Option<f64> {
 
 #[cfg(target_os = "windows")]
 fn display_ppi(ctx: &egui::Context) -> Option<f64> {
-    use winsafe::{HWND, prelude::*};
+    use winsafe::{HDC, prelude::*};
 
     let rect = ctx.input(|input| input.viewport().outer_rect)?;
     let scale = f64::from(ctx.pixels_per_point());
@@ -67,23 +67,104 @@ fn display_ppi(ctx: &egui::Context) -> Option<f64> {
     if !window.iter().all(|value| value.is_finite()) {
         return None;
     }
-    let desktop = HWND::NULL.GetDC().ok()?;
     let mut best = (0.0, None);
-    desktop
-        .EnumDisplayMonitors(None, |_, device, rect| {
+    HDC::NULL
+        .EnumDisplayMonitors(None, |monitor, _, rect| {
             let width = (window[2].min(f64::from(rect.right)) - window[0].max(f64::from(rect.left))).max(0.0);
             let height = (window[3].min(f64::from(rect.bottom)) - window[1].max(f64::from(rect.top))).max(0.0);
             let area = width * height;
             if area > best.0 {
-                best = (
-                    area,
-                    physical_ppi(f64::from(device.GetDeviceCaps(winsafe::co::GDC::HORZRES)), f64::from(device.GetDeviceCaps(winsafe::co::GDC::HORZSIZE))),
-                );
+                let ppi = monitor
+                    .GetMonitorInfo()
+                    .ok()
+                    .and_then(|info| windows_monitor_width(&info.szDevice()))
+                    .and_then(|millimeters| physical_ppi(f64::from(rect.right) - f64::from(rect.left), millimeters));
+                best = (area, ppi);
             }
             true
         })
         .ok()?;
     best.1
+}
+
+/// GDI's HORZSIZE can be synthesized from 96 DPI on WDDM. Read the monitor's EDID instead.
+#[cfg(target_os = "windows")]
+fn windows_monitor_width(device: &str) -> Option<f64> {
+    use winsafe::{HKEY, RegistryValue, co};
+
+    let mut result = None;
+    for monitor in winsafe::EnumDisplayDevices(Some(device), Some(co::EDD::GET_DEVICE_INTERFACE_NAME)).take(64) {
+        let monitor = monitor.ok()?;
+        let path = monitor_registry_path(&monitor.DeviceID())?;
+        let key = HKEY::LOCAL_MACHINE.RegOpenKeyEx(Some(&path), co::REG_OPTION::default(), co::KEY::READ).ok()?;
+        let override_key = key.RegOpenKeyEx(Some("EDID_OVERRIDE"), co::REG_OPTION::default(), co::KEY::READ).ok();
+        let value = match override_key.as_ref().map(|override_key| windows_edid_value(override_key, "0")) {
+            Some(Ok(value)) => value,
+            Some(Err(error)) if error != co::ERROR::FILE_NOT_FOUND => return None,
+            _ => windows_edid_value(&key, "EDID").ok()?,
+        };
+        let RegistryValue::Binary(edid) = value else { return None };
+        let width = edid_width(&edid)?;
+        // Mirrored outputs must agree on physical size before one scale can describe both.
+        if result.is_some_and(|previous: f64| (previous - width).abs() > 0.5) {
+            return None;
+        }
+        result = Some(width);
+    }
+    result
+}
+
+#[cfg(target_os = "windows")]
+fn windows_edid_value(key: &winsafe::HKEY, value: &str) -> Result<winsafe::RegistryValue, winsafe::co::ERROR> {
+    // Registry EDIDs are small. Bound the safe binding's allocation before asking for the value.
+    let mut maximum = 0;
+    key.RegQueryInfoKey(None, None, None, None, None, None, Some(&mut maximum), None, None)?;
+    if maximum > 32768 {
+        return Err(winsafe::co::ERROR::INVALID_DATA);
+    }
+    key.RegQueryValueEx(Some(value))
+}
+
+#[cfg(any(test, target_os = "windows"))]
+pub(super) fn monitor_registry_path(interface: &str) -> Option<String> {
+    let mut parts = interface.strip_prefix(r"\\?\")?.split('#');
+    if !parts.next()?.eq_ignore_ascii_case("DISPLAY") {
+        return None;
+    }
+    let model = parts.next()?;
+    let instance = parts.next()?;
+    let class = parts.next()?;
+    if parts.next().is_some() || !class.eq_ignore_ascii_case("{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}") {
+        return None;
+    }
+    let safe_component =
+        |value: &str| !value.is_empty() && value.len() <= 256 && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'&' | b'_' | b'-'));
+    if !safe_component(model) || !safe_component(instance) {
+        return None;
+    }
+    Some(format!(r"SYSTEM\CurrentControlSet\Enum\DISPLAY\{model}\{instance}\Device Parameters"))
+}
+
+#[cfg(any(test, target_os = "windows"))]
+pub(super) fn edid_width(edid: &[u8]) -> Option<f64> {
+    let base = edid.get(..128)?;
+    if base.get(..8)? != [0, 255, 255, 255, 255, 255, 255, 0] || base.iter().fold(0u8, |sum, value| sum.wrapping_add(*value)) != 0 {
+        return None;
+    }
+    // EDID detailed timing descriptors carry millimetres, with the high bits shared at byte 14.
+    for timing in base.get(54..126)?.chunks_exact(18) {
+        if timing.get(..2)? == [0, 0] {
+            continue;
+        }
+        let width = u16::from(*timing.get(12)?) | (u16::from(*timing.get(14)? & 0xf0) << 4);
+        let height = u16::from(*timing.get(13)?) | (u16::from(*timing.get(14)? & 0x0f) << 8);
+        if width > 0 && height > 0 {
+            return Some(f64::from(width));
+        }
+    }
+    let width = *base.get(21)?;
+    let height = *base.get(22)?;
+    (width > 0 && height > 0).then_some(f64::from(width) * 10.0)
 }
 
 #[cfg(target_os = "macos")]
