@@ -54,6 +54,8 @@ mod pasteboard_menu_tools_tests;
 pub mod patch_preview;
 pub mod quick_pick;
 mod raster_source;
+#[cfg(test)]
+mod rotate_all_windows_tests;
 pub mod rulers;
 pub mod sampling;
 pub mod scroll_all_windows;

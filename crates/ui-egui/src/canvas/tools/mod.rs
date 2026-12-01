@@ -780,6 +780,9 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, respon
     crate::slice_ui::drain(app, &mut tools.slice, response);
     retouch::drain(app, &mut tools.retouch, response);
     crate::perspective_crop_ui::drain(app, &mut tools.perspective, response);
+    if let Some(angle) = response.rotation {
+        follow_rotation(app, angle);
+    }
     if let Some(pan) = response.pan {
         let host = app.session.active_index().map(CanvasHost::main);
         if let Some(host) = host {
@@ -789,6 +792,27 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, respon
     }
     // PLAN: the sheet sends `response.ignored_press` under Blur Gallery to the momentary Zoom (p01 §2.2 dialog row); the
     // framework gives a press no way to start a momentary tool, so the press stays ignored.
+}
+
+/// Follows a Rotate View drag or explicit Reset View with absolute angles. Typed angle edits and Escape never
+/// enter this path. Floating document windows retain their existing per-document behavior until measured.
+pub(crate) fn follow_rotation(app: &mut PhotocraftApp, angle: f64) {
+    if !app.ui.tool_options.rotate_all_windows || !angle.is_finite() {
+        return;
+    }
+    let documents = app.session.documents();
+    let Some(active) = app.session.active_index().and_then(|index| documents.get(index)) else { return };
+    let floating = &app.ui.document_windows.floating;
+    let is_floating = |document| floating.iter().any(|(group, _)| group.documents.contains(&document));
+    if is_floating(active.doc.id) {
+        return;
+    }
+    let angle = craft::behavior::geometry::crop::normalized_angle(angle) as f32;
+    for (document, view) in documents.iter().zip(app.ui.views.iter_mut()) {
+        if !is_floating(document.doc.id) {
+            view.rotation = angle;
+        }
+    }
 }
 
 /// Ends the gesture of the canvas `host` now, without a commit: the tool or the document changed. Call it before the

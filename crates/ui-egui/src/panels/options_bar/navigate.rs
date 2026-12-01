@@ -40,6 +40,7 @@ fn navigation_options(app: &PhotocraftApp) -> NavigationOptions {
     options.animated_zoom = general.animated_zoom;
     options.scrubby_zoom = app.ui.tool_options.zoom_scrubby;
     options.scroll_all_windows = app.ui.tool_options.hand_scroll_all;
+    options.rotate_all_windows = app.ui.tool_options.rotate_all_windows;
     options
 }
 
@@ -66,13 +67,14 @@ fn view_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             crate::chrome_ui::zoom_alert(app, shown.invalid_zoom);
             write_view(app, index, &view, !shown.view.is_empty());
         } else {
-            let shown = NavigateBar::rotate_view(Bind::bound(&mut view)).show(ui);
+            let shown = NavigateBar::rotate_view(Bind::bound(&mut view)).rotation_options(&mut options).show(ui);
             write_view(app, index, &view, !shown.view.is_empty());
         }
     }
     if options != before {
         app.ui.tool_options.zoom_scrubby = options.scrubby_zoom;
         app.ui.tool_options.hand_scroll_all = options.scroll_all_windows;
+        app.ui.tool_options.rotate_all_windows = options.rotate_all_windows;
         // Resize Windows to Fit is Preferences › Zoom Resizes Windows itself, as in Photoshop: one setting, shown in
         // both places and applied by `canvas/document_windows.rs`.
         if options.zoom_resizes_windows != before.zoom_resizes_windows {
