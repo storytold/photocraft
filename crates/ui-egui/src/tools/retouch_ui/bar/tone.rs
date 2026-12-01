@@ -3,12 +3,12 @@
 use craft::behavior::{IconId, NumberCodec};
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::{Checkbox, Segmented};
-use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
+use craft::ui::contract::{Bind, EditResponse, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env;
-use craft::ui::text::{NumberField, NumberValue, RangeAlert};
+use craft::ui::text::{NumberField, NumberValue, RangeAlert, TextWords};
 use photocraft_color::BlendMode;
 
 use super::heal::{check, choose, string_entries};
@@ -75,12 +75,12 @@ pub(super) fn sponge(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<Range
     flow
 }
 
-/// Smudge keeps the original Angle field's truncation of typed fractions.
+/// Smudge and Color Replacement keep the original Angle field's truncation of typed fractions.
 /// The shared field still owns parsing, range alerts, stepping and scrubbing.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct SmudgeAngle(f32);
+struct TruncatedAngle(f32);
 
-impl NumberValue for SmudgeAngle {
+impl NumberValue for TruncatedAngle {
     fn number(&self) -> Option<f64> {
         Some(f64::from(self.0))
     }
@@ -98,10 +98,13 @@ impl NumberValue for SmudgeAngle {
     }
 }
 
-fn smudge_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
+/// The truncating Angle field over the active tool's own brush. `invalid_alert`: text that does not
+/// parse shows the reference's "Invalid numeric entry" alert when the edit ends (Color Replacement,
+/// #11929); without it the field keeps the last value silently, as Smudge's always did.
+fn truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, invalid_alert: bool) -> Option<RangeAlert> {
     let before = (*app.session.tools.brush).clone();
     let mut brush = before.clone();
-    let mut angle = SmudgeAngle(brush.angle);
+    let mut angle = TruncatedAngle(brush.angle);
     let shown = Field::new(tl!("Angle"))
         .side(SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside))
         .sizing(Sizing::Content)
@@ -122,14 +125,39 @@ fn smudge_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert
         brush.angle = angle.0;
         key = shown.edit.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
         alert = shown.out_of_range.filter(|alert| !alert.range.contains(&alert.typed.trunc()));
+        if invalid_alert {
+            invalid_angle_entry(ui, app, &shown.edit);
+        }
     }
     crate::brush_panel::commit_keyed(app, &before, &brush, key);
     alert
 }
 
-/// Smudge's pressure-for-size switch edits the active tool's own brush through
-/// the same command and gesture path as the current Background Eraser controls.
-fn smudge_pressure_size(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+/// Ends an Angle edit whose text does not parse: Enter lets the field go (it then restores the last
+/// valid value, as leaving it does), and the end shows the reference's alert, once.
+fn invalid_angle_entry<T>(ui: &egui::Ui, app: &mut PhotocraftApp, edit: &EditResponse<T>) {
+    let id = edit.response.id.with("invalid_angle_entry");
+    let was_unparsed = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    ui.data_mut(|d| d.insert_temp(id, edit.unparsed));
+    let entered = edit.unparsed && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if entered {
+        ui.memory_mut(|m| m.surrender_focus(edit.response.id));
+    }
+    if !entered && !(was_unparsed && edit.text_lost_focus) {
+        return;
+    }
+    let env = Env::of(ui);
+    let end = |n: f64| env.words::<TextWords>().range_end.fill(&[("n", env.units().number(n, 0..=0).as_str()), ("unit", "°")]);
+    let message = crate::i18n::fmt(
+        tl!("Invalid numeric entry. An integer between {low} and {high} is required. Restored last valid value."),
+        &[("low", end(-180.0).as_str()), ("high", end(180.0).as_str())],
+    );
+    crate::dialogs::alerts::alert(app, message);
+}
+
+/// The pressure-for-size switch of Smudge and Color Replacement edits the active tool's own brush
+/// through the same command and gesture path as the current Background Eraser controls.
+fn brush_pressure_size(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     let before = (*app.session.tools.brush).clone();
     let mut brush = before.clone();
     let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))
@@ -152,7 +180,7 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
     // The cell writes only on a commit, so a shared fraction is not rounded (#12650).
     let strength = number(tl!("Strength"), bind_tracked!(app.ui.tool_options => strength), 1.0..=100.0).whole().unit("%").show(ui).out_of_range;
     let angle = match tool {
-        Tool::Smudge => smudge_angle(ui, app),
+        Tool::Smudge => truncated_angle(ui, app, false),
         Tool::Sharpen => brush_angle(ui, app),
         _ => None,
     };
@@ -167,7 +195,7 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
     }
     if tool == Tool::Smudge {
         check(ui, tl!("Finger Painting"), bind_tracked!(app.ui.tool_options => finger_painting), true, None);
-        smudge_pressure_size(ui, app);
+        brush_pressure_size(ui, app);
     }
     strength.or(angle)
 }
@@ -212,9 +240,16 @@ pub(super) fn color_replacement(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> O
         .show(ui)
         .out_of_range;
     check(ui, tl!("Anti-alias"), bind_tracked!(app.ui.tool_options => cr_anti_alias), true, Some(tl!("Anti-alias brush application")));
-    tolerance
+    // The tool's own brush tip, as the Brush Settings panel shows it (#11929).
+    let angle = truncated_angle(ui, app, true);
+    brush_pressure_size(ui, app);
+    tolerance.or(angle)
 }
 
 #[cfg(test)]
 #[path = "../../../sharpen_bar_angle_tests.rs"]
 mod sharpen_bar_angle_tests;
+
+#[cfg(test)]
+#[path = "../../../color_replacement_bar_angle_tests.rs"]
+mod color_replacement_bar_angle_tests;

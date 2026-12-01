@@ -91,5 +91,7 @@ impl PhotocraftApp {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         // A pointer move that changes nothing under the pointer runs no frame (#17148).
         craft::ui::runtime::pointer::gate_pointer_moves(ctx);
+        // Moving a window changes nothing it shows, so a move runs no frame (#18000).
+        ctx.set_window_move_needs_pass(false);
     }
 }

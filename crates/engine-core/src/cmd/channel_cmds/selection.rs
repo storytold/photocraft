@@ -175,12 +175,18 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             st.channel_view.quick_mask_hidden = false;
         }
     } else {
-        s.edit("Exit Quick Mask", |doc, _| {
-            if let Some(q) = doc.quick_mask.take() {
-                doc.selection = selection_from(doc, &q);
-            }
-            Ok(())
+        // A channel that selects nothing, after entering with a selection, leaves "no pixels
+        // selected"; the reply says so for the UI's warning (#17492).
+        let no_pixels = s.edit("Exit Quick Mask", |doc, _| {
+            let Some(q) = doc.quick_mask.take() else { return Ok(false) };
+            doc.selection = selection_from(doc, &q);
+            Ok(!doc.quick_mask_unselected && doc.selection.is_none() && uniform(&read_plane(&q.surface, doc.bounds()), 0.0))
         })?;
+        if no_pixels {
+            return Ok(json!({ "quickMask": false, "noPixels": true }));
+        }
     }
+    // Quick Mask has its own swatch pair (#17490).
+    s.sync_tools_quick_mask();
     Ok(json!({ "quickMask": want }))
 }
