@@ -827,6 +827,9 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
             s.execute("layer.rasterize.shape", json!({"layer": id.0, "coalesce": key}))?;
         }
         "smart" => {
+            // Refused before anything changes: a smart object under Lock All keeps its
+            // contents, as in the reference application (#18460).
+            crate::smart_cmds::lock_all(s, id)?;
             s.coalesce_request = Some(key.to_string());
             let r = s.edit("Rasterize Smart Object", |doc, _| {
                 let snapshot = doc.clone();

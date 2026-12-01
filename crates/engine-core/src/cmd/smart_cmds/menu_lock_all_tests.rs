@@ -1,0 +1,149 @@
+//! Layer ▸ Smart Objects under Lock All (#18460). Measured in the reference application:
+//! New Smart Object via Copy, Edit Contents, Convert to Layers and Rasterize grey out with
+//! Lock All on the selected smart object, and automation refuses them with the reason and
+//! changes nothing. Export Contents, Embed All Linked, Convert to Linked, Update All
+//! Modified Content and Stack Mode keep their enabled state. The partial locks (pixels,
+//! position, artboard), and Convert to Smart Object, Relink and Replace with Lock All,
+//! were not measured and keep today's behaviour.
+
+use super::*;
+
+const COPY: &str = "layer.smartObjects.newSmartObjectViaCopy";
+const EDIT: &str = "layer.smartObjects.editContents";
+const CONVERT: &str = "layer.smartObjects.convertToLayers";
+const RASTERIZE: &str = "layer.smartObjects.rasterize";
+
+/// The four items that grey out with Lock All.
+const GREYED: [&str; 4] = [COPY, EDIT, CONVERT, RASTERIZE];
+
+/// A document with one painted layer converted to a smart object; the smart object's id.
+fn smart_session() -> (Session, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint_active(&mut s);
+    let id = s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap()["layer"].as_u64().unwrap();
+    (s, LayerId(id))
+}
+
+fn paint_active(s: &mut Session) {
+    s.edit("setup", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surface.fill_rect(Rect::new(8, 6, 40, 30), &[0.8, 0.3, 0.1, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn state_count(s: &Session) -> usize {
+    s.active().unwrap().history.entries().len()
+}
+
+fn layer(s: &Session, id: LayerId) -> Layer {
+    s.active().unwrap().doc.layer(id).unwrap().clone()
+}
+
+/// Greyed with the reason, and the command run anyway (automation, a script) is refused with
+/// that reason and leaves the document and its History as they were.
+#[track_caller]
+fn refused(s: &mut Session, cmd: &str, params: Value, why: &str) {
+    assert!(!s.is_enabled(cmd), "{cmd} greyed");
+    let reason = s.disabled_reason(cmd).unwrap_or_default();
+    assert!(reason.contains(why), "{cmd}: the reason says why: {reason:?}");
+    let (states, doc) = (state_count(s), s.active().unwrap().doc.clone());
+    let err = s.execute(cmd, params).unwrap_err().to_string();
+    assert!(err.contains(why), "{cmd}: the error says why: {err}");
+    assert_eq!(state_count(s), states, "{cmd}: no history state");
+    assert!(s.active().unwrap().doc == doc, "{cmd}: nothing changed");
+}
+
+#[test]
+fn greyed_and_refused_when_the_smart_object_has_lock_all() {
+    let (mut s, id) = smart_session();
+    for cmd in GREYED {
+        assert!(s.is_enabled(cmd), "{cmd} enabled for a single unlocked smart object");
+    }
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    assert!(layer(&s, id).locks.all, "the fixture is fully locked");
+    for cmd in GREYED {
+        refused(&mut s, cmd, json!({}), "locked");
+        refused(&mut s, cmd, json!({"layer": id.0}), "locked");
+    }
+    s.execute("layer.lockLayers", json!({"all": false})).unwrap();
+    for cmd in GREYED {
+        assert!(s.is_enabled(cmd), "{cmd} enabled again once unlocked");
+    }
+}
+
+/// The items that stay enabled in the reference application: the lock leaves their enabled
+/// state as it is.
+#[test]
+fn export_embed_convert_update_and_stack_mode_keep_their_enabled_state() {
+    let (mut s, id) = smart_session();
+    // Embed All Linked needs a linked smart object; make this one linked.
+    s.edit("link", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("a smart object") };
+        sm.source = SmartSource::Linked { path: "contents.png".into() };
+        Ok(())
+    })
+    .unwrap();
+    let kept = ["layer.smartObjects.exportContents", "layer.smartObjects.embedAllLinked", "layer.smartObjects.convertToLinked", "layer.smartObjects.updateAllModifiedContent", "layer.smartObjects.stackMode.mean"];
+    for cmd in kept {
+        assert!(s.is_enabled(cmd), "{cmd} enabled without the lock");
+    }
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    assert!(layer(&s, id).locks.all, "the fixture is fully locked");
+    for cmd in kept {
+        assert!(s.is_enabled(cmd), "{cmd} stays enabled with Lock All");
+    }
+}
+
+/// Without locks the four items still do what they did on main.
+#[test]
+fn without_locks_the_commands_still_work() {
+    let (mut s, id) = smart_session();
+    // New Smart Object via Copy: a second smart object above the original.
+    let copy = s.execute(COPY, json!({})).unwrap()["layer"].as_u64().unwrap();
+    assert_ne!(LayerId(copy), id, "a copy");
+    assert!(matches!(&layer(&s, LayerId(copy)).content, LayerContent::Smart(_)), "the copy is a smart object");
+    // Edit Contents: opens the contents as a document and switches to it.
+    let r = s.execute(EDIT, json!({"layer": id.0})).unwrap();
+    assert!(r.get("document").is_some(), "the contents document opens");
+    s.set_active(0);
+    // Convert to Layers: the smart object is replaced by its contents (a new id).
+    let r = s.execute(CONVERT, json!({"layer": id.0})).unwrap();
+    let unpacked = LayerId(r["layer"].as_u64().unwrap());
+    assert_ne!(unpacked, id, "replaced by the contents");
+    assert!(!matches!(&layer(&s, unpacked).content, LayerContent::Smart(_)), "unpacked");
+    // Rasterize: the smart object becomes pixels.
+    s.execute(RASTERIZE, json!({"layer": copy})).unwrap();
+    assert!(matches!(&layer(&s, LayerId(copy)).content, LayerContent::Raster(_)), "rasterized");
+}
+
+/// The partial locks (pixels, position, artboard) were not measured: the four items stay
+/// enabled, as on main.
+#[test]
+fn partial_locks_keep_todays_behaviour() {
+    for lock in ["pixels", "position", "artboard"] {
+        let (mut s, id) = smart_session();
+        s.execute("layer.lockLayers", json!({lock: true})).unwrap();
+        assert!(!layer(&s, id).locks.all, "only the partial lock");
+        for cmd in GREYED {
+            assert!(s.is_enabled(cmd), "{cmd} enabled with Lock {lock}, as today");
+        }
+    }
+}
+
+/// Convert to Smart Object, Relink and Replace with Lock All were not measured: the lock
+/// leaves their enabled state as it is.
+#[test]
+fn convert_to_smart_relink_and_replace_keep_todays_behaviour() {
+    let (mut s, id) = smart_session();
+    let cmds = ["layer.smartObjects.convertToSmartObject", "layer.smartObjects.relinkToFile", "layer.smartObjects.replaceContents"];
+    let before: Vec<bool> = cmds.iter().map(|cmd| s.is_enabled(cmd)).collect();
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    assert!(layer(&s, id).locks.all, "the fixture is fully locked");
+    for (cmd, was) in cmds.iter().zip(before) {
+        assert_eq!(s.is_enabled(cmd), was, "{cmd} keeps its enabled state");
+    }
+}
