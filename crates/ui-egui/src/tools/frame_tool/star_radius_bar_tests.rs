@@ -97,6 +97,11 @@ fn the_star_ratio_takes_whole_percents_and_clamps_past_its_range() {
     enter(&mut h, "Star Ratio", "150");
     assert_eq!(h.state().ui.frame_tool.star_ratio, 100.0);
     assert_eq!(alerts(&h), 1, "the closest value is inserted with an alert");
+    // The alert is modal: close it, as the user would, before drawing on.
+    for id in crate::dialogs::alerts::alerts(h.state()) {
+        crate::dialogs::testing::cancel(h.state_mut(), id).unwrap();
+    }
+    h.run_steps(2);
     enter(&mut h, "Star Ratio", "50");
     assert_eq!(h.state().ui.frame_tool.star_ratio, 50.0);
     assert_eq!(drawn_anchors(h.state_mut(), [320.0, 220.0]), plain * 2, "a star has an inner point between each pair of outer ones");

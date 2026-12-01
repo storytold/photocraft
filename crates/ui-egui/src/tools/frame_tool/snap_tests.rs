@@ -73,9 +73,10 @@ fn an_empty_frame_moved_snaps_its_edges() {
 #[test]
 fn a_moved_frame_does_not_snap_back_to_where_it_started() {
     let mut app = with_frame(true);
-    // Away from the layer: +3,+2 moves by the pointer, not back onto its own starting edges.
-    move_frame(&mut app, [160.0, 108.0], [163.0, 110.0]);
-    assert_eq!(frames(&app), vec![[143, 95, 183, 125]]);
+    // Away from the layer: +7,+7 moves by the pointer, not back onto its own starting edges (7 px away, within the
+    // 8 px reach); the layer's edges are 10 px away, out of reach.
+    move_frame(&mut app, [160.0, 108.0], [167.0, 115.0]);
+    assert_eq!(frames(&app), vec![[147, 100, 187, 130]]);
 }
 
 #[test]
@@ -140,6 +141,11 @@ fn a_click_on_an_empty_frame_does_not_move_it() {
 #[test]
 fn a_press_just_outside_a_frame_draws_a_new_frame() {
     let mut app = frame_at_rect([137.0, 200.0, 217.0, 260.0], true);
+    // The pixel layer active, so the frame is not selected: a selected frame's box takes a press on the band along
+    // its sides, which reaches past the snap reach.
+    let pixels =
+        app.session.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| l.frame.is_none() && l.name != "Background").map(|(_, _, l)| l.id.0).unwrap();
+    app.run("layer.select", json!({"layer": pixels})).unwrap();
     drag(&mut app, [130.0, 220.0], [150.0, 240.0]);
     let all = frames(&app);
     assert_eq!(all.len(), 2, "a second frame, not an edit of the first: {all:?}");

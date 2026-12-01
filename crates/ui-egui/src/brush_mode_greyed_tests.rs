@@ -133,7 +133,7 @@ fn shift_plus_and_minus_step_on_from_a_greyed_current_mode() {
 }
 
 fn bar(a: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
-    let mut h = Harness::builder().with_size(vec2(1800.0, 300.0)).with_step_dt(1.0 / 60.0).build_app(|ui, app| crate::panels::options_bar(app, ui), a);
+    let mut h = Harness::builder().with_size(vec2(1800.0, 900.0)).with_step_dt(1.0 / 60.0).build_app(|ui, app| crate::panels::options_bar(app, ui), a);
     h.run_steps(4);
     h
 }

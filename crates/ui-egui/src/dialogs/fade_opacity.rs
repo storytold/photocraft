@@ -26,7 +26,7 @@ pub(crate) fn read_typed(text: &str) -> Option<f64> {
 
 /// The Opacity row of the Fade dialog, labelled `label`, in place of the schema's range row.
 pub(crate) fn param(label: Label) -> Param {
-    Param::custom(KEY, label.clone(), move |ui, fields, _| {
+    Param::custom(KEY, label.clone(), move |ui, fields, cx| {
         let value = fields.number(KEY).filter(|v| v.is_finite()).unwrap_or(DEFAULT).round().clamp(0.0, 100.0);
         let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0).parse_with(read_typed);
         let shown = SliderField::new(label.clone(), Bind::given(value).reset(DEFAULT), 0.0..=100.0).number_codec(codec).step(1.0).unit("%").show(ui);
@@ -34,7 +34,7 @@ pub(crate) fn param(label: Label) -> Param {
             ui.ctx().data_mut(|d| d.insert_temp(alert_id(), Some((alert, Env::of(ui)))));
             // The Enter that left the field raises the alert and does not also confirm Fade: the dialog stays open
             // with the closest value for the user to check (#13815).
-            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            cx.unparsed(true);
         }
         if let Some(v) = shown.edit.value().copied().filter(|v| v.is_finite()) {
             fields.set(KEY, v.round().clamp(0.0, 100.0));
