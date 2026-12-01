@@ -1,25 +1,29 @@
-//! The preset panels (Gradients, Patterns, Styles, Shapes, Tool Presets), the shape and pattern pickers on the
+//! The preset panels (Gradients, Patterns, Styles, Shapes, Tool Presets), the shape, pattern and gradient pickers on the
 //! framework's `PresetBrowser` and `PresetPicker`. Rows come from a panel's groups in the panel's folder order; the
 //! browser's events run as the panel's engine commands, through one mapping for every preset panel (`events`).
 
+use craft::behavior::{IconId, Selection};
 use craft::color_ui::ui::gradient::GradientRamp;
 use craft::keymap::CommandRef;
 use craft::theme::Srgba;
+use craft::ui::buttons::IconButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, DropZone, MemoProps, PlainData, Props as _, Revision, Show as _, Tracked};
+use craft::ui::contract::{Bind, DropZone, Entry, MemoProps, PlainData, Props as _, Revision, Show as _, Tracked, Trigger};
 use craft::ui::list::ThumbAspect;
-use craft::ui::menu::PanelRow;
+use craft::ui::menu::{Menu, PanelRow};
 use craft::ui::patterns::presets::{
     CellShape, DefaultOpen, PresetBrowser, PresetCommands, PresetEvent, PresetExport, PresetFileRequest, PresetFiles, PresetFns, PresetFooterEvent,
     PresetFooterOptions, PresetMenuAction, PresetPanelMenu, PresetPicker, PresetReorder, PresetRow, PresetSource, PresetState, PresetView, ThumbFn, ThumbInfo,
 };
-use craft::ui::primitives::ContentPainterCx;
 use craft::ui::primitives::textures::TextureCache;
+use craft::ui::primitives::{ContentPainterCx, FacePaint};
+use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::{CommandSet as _, CommandState};
 use craft::ui::runtime::env::Env;
 use craft::ui::tile_grid::TileZoom;
 use egui::{Color32, ColorImage, Pos2, Rect, TextureId, pos2};
 use photocraft_engine::pattern_cmds::PatternLibrary;
+use photocraft_engine::presets::PresetsExt;
 use photocraft_engine::presets::shapes::ShapePreset;
 use photocraft_engine::presets::styles::StylePreset;
 use serde::{Deserialize, Serialize};
@@ -141,6 +145,14 @@ impl Swatch {
     fn paint(&self, cx: &ContentPainterCx, rect: Rect) {
         paint_texture(cx, rect, self.texture(cx.painter.ctx()));
     }
+
+    /// The swatch's picture as a face keyed by its texture key, inset by `inset` points on every side.
+    fn face(&self, inset: f32) -> FacePaint {
+        let mut key = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&self.picture, &mut key);
+        let swatch = self.clone();
+        FacePaint::new(std::hash::Hasher::finish(&key), move |cx, rect| swatch.paint(cx, rect.shrink(inset)))
+    }
 }
 
 /// The patterns and styles the preset views draw from, held while the library and the presets are unchanged, so a
@@ -246,7 +258,7 @@ fn show(
     }
     let mut browser = PresetBrowser::new(tl!(panel.label), Bind::bound(&mut state), source);
     if let Some(key) = selected.clone() {
-        browser = browser.selected(key);
+        browser = browser.selection(Bind::given(Selection::single(key)));
     }
     if let Some(height) = look.room_height {
         browser = browser.room_height(height);
@@ -347,20 +359,27 @@ fn paint_gradient(cx: &ContentPainterCx, rect: Rect, stops: &[(f32, [f32; 4])]) 
 /// Window › Gradients: a click selects the gradient for the Gradient tool, a double click or a drop on the canvas
 /// applies it.
 pub fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-    let groups = &app.session.presets.gradients;
     // PLAN: the current-gradient strip above the browser needs a painter component; the browser's selected row shows it.
+    let (names, inputs) = gradient_inputs(app);
+    let source = panel_source(inputs, gradient_thumb);
+    let zone = canvas_zone(app);
+    let look = Look { cell: Some(CellShape::ratio(32, 18)), ..Look::default() };
+    let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, GRADIENTS, &source, look);
+    apply(app, ui.ctx(), GRADIENTS, &names, &keys, events);
+}
+
+/// The Gradients panel's presets, which the gradient picker shows too: the folder names, and the folders in the panel's
+/// order with their stops resolved against the current colours.
+fn gradient_inputs(app: &PhotocraftApp) -> (Vec<String>, PanelInputs<Vec<ResolvedGradient>>) {
+    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
+    let groups = &app.session.presets().gradients;
     let folders: Vec<Folder> = groups
         .iter()
         .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|preset| (preset.name.clone(), preset.name.clone())).collect() })
         .collect();
     let names = names_of(&folders);
     let stops: Vec<ResolvedGradient> = groups.iter().flat_map(|group| &group.items).map(|preset| (preset.name.clone(), preset.resolve(fg, bg))).collect();
-    let source = panel_source(PanelInputs::new(&app.ui.presets_ui, GRADIENTS, folders, stops), gradient_thumb);
-    let zone = canvas_zone(app);
-    let look = Look { cell: Some(CellShape::ratio(32, 18)), ..Look::default() };
-    let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, GRADIENTS, &source, look);
-    apply(app, ui.ctx(), GRADIENTS, &names, &keys, events);
+    (names, PanelInputs::new(&app.ui.presets_ui, GRADIENTS, folders, stops))
 }
 
 /// A gradient preset's name and its stops (offset, RGBA), resolved against the current colours.
@@ -388,7 +407,7 @@ pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let library = held_patterns(app);
     let folders: Vec<Folder> = app
         .session
-        .presets
+        .presets()
         .pattern_groups
         .iter()
         .map(|group| Folder {
@@ -447,14 +466,14 @@ impl StyleLibrary {
     /// views keyed by it settle.
     pub(crate) fn held(app: &mut PhotocraftApp) -> Arc<Tracked<Self>> {
         let patterns = patterns_stamp(&app.session.patterns);
-        let stamp = (app.session.presets.revision(), patterns);
+        let stamp = (app.session.presets().revision(), patterns);
         if let Some((held, library)) = &app.preset_art.styles
             && *held == stamp
         {
             return Arc::clone(library);
         }
         let styles =
-            app.session.presets.styles.iter().flat_map(|group| group.items.iter()).map(|style| (style_stamp(style, patterns), style.clone())).collect();
+            app.session.presets().styles.iter().flat_map(|group| group.items.iter()).map(|style| (style_stamp(style, patterns), style.clone())).collect();
         let library = Arc::new(Tracked::new(StyleLibrary { styles, patterns: app.session.patterns.clone() }));
         app.preset_art.styles = Some((stamp, Arc::clone(&library)));
         library
@@ -494,7 +513,7 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
 /// The Styles folders: each style group with its styles, keyed and named by the style's name.
 fn style_folders(app: &PhotocraftApp) -> Vec<Folder> {
-    let groups = &app.session.presets.styles;
+    let groups = &app.session.presets().styles;
     groups
         .iter()
         .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|style| (style.name.clone(), style.name.clone())).collect() })
@@ -511,7 +530,7 @@ fn style_files(any: bool, export: Option<PresetExport>) -> PresetFiles<'static, 
 
 /// What the Styles panel menu is built from: whether any style exists, the selected style and the browser's view.
 fn styles_menu_facts(app: &PhotocraftApp) -> (bool, Option<PresetKey>, PresetView) {
-    let any = app.session.presets.styles.iter().any(|group| !group.items.is_empty());
+    let any = app.session.presets().styles.iter().any(|group| !group.items.is_empty());
     let selected = app.ui.presets_ui.selected.get(STYLES.id).cloned().map(PresetKey::Item);
     let view = app.ui.presets_ui.browsers.get(STYLES.id).map_or(PresetView::Grid, |state| state.view);
     (any, selected, view)
@@ -548,7 +567,7 @@ pub(crate) fn styles_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandStat
 /// view.
 pub(crate) fn styles_source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
     let view = app.ui.presets_ui.browsers.get(STYLES.id).map_or(PresetView::Grid, |state| state.view);
-    let facts = (app.session.presets.revision(), app.ui.presets_ui.selected.get(STYLES.id), view);
+    let facts = (app.session.presets().revision(), app.ui.presets_ui.selected.get(STYLES.id), view);
     crate::app::framework::derived_states(app, name, &facts, || styles_states(app))
 }
 
@@ -688,7 +707,7 @@ fn shape_fill(app: &PhotocraftApp) -> Value {
 /// The `shape.presets.place` params of `key`: at its default place, or in a square centred on the document point under
 /// the drop at `at`.
 fn shape_place(app: &PhotocraftApp, key: &str, at: Option<Pos2>) -> Value {
-    let mut params = json!({"preset": key, "fill": shape_fill(app)});
+    let mut params = json!({"preset": key, "fill": shape_fill(app), "useAlignedRendering": app.ui.tool_options.align_edges});
     if let Some(pos) = at
         && let (Some(c), Some(d)) = (crate::canvas::document_display::doc_point_at(app, pos), app.session.active())
     {
@@ -745,10 +764,7 @@ fn shape_rows(groups: &Vec<(String, Vec<Swatch>)>, _: &Env) -> Vec<PresetRow<Str
     for (group, shapes) in groups {
         rows.push(PresetRow::group(format!("{SHAPE_GROUP}{group}"), group.clone(), 0));
         for shape in shapes {
-            let swatch = shape.clone();
-            rows.push(PresetRow::item(shape.key.clone(), shape.name.clone(), 1).tooltip(shape.name.clone()).preview(ThumbAspect::SQUARE, move |cx, rect| {
-                swatch.paint(cx, rect.shrink(2.0));
-            }));
+            rows.push(PresetRow::item(shape.key.clone(), shape.name.clone(), 1).tooltip(shape.name.clone()).preview_face(ThumbAspect::SQUARE, shape.face(2.0)));
         }
     }
     rows
@@ -757,7 +773,20 @@ fn shape_rows(groups: &Vec<(String, Vec<Swatch>)>, _: &Env) -> Vec<PresetRow<Str
 /// Custom Shape tool drag: places the selected shape in the dragged rect (⇧ keeps proportions).
 pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, fill: Value, stroke: Value) {
     let name = app.ui.presets_ui.shape().to_string();
-    let r = run(app, "shape.presets.place", json!({"preset": name, "rect": rect, "keepAspect": keep, "fill": fill, "stroke": stroke}));
+    let r = run(
+        app,
+        "shape.presets.place",
+        json!({"preset": name, "rect": rect, "keepAspect": keep, "fill": fill, "stroke": stroke, "useAlignedRendering": app.ui.tool_options.align_edges}),
+    );
+    if let Some(r) = &r {
+        // Remember which layer this drag placed: the canvas box with its eight handles goes on the
+        // shape just drawn (#13472). The command's answer names the layer.
+        let doc = app.session.active().map(|st| st.doc.id);
+        let layer = r.get("layer").and_then(Value::as_u64);
+        if let (Some(doc), Some(layer)) = (doc, layer) {
+            app.ui.presets_ui.placed_custom_shape = Some((doc, layer));
+        }
+    }
     if r.is_none() && !photocraft_engine::presets::shapes::all_groups(&app.session).iter().any(|g| g.items.iter().any(|s| s.name == name)) {
         let template = "No custom shape \"{name}\": pick one in the options bar or Window › Shapes";
         app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
@@ -773,7 +802,7 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let current = app.ui.tool;
     let presets: Vec<(String, String)> = app
         .session
-        .presets
+        .presets()
         .tool_presets
         .iter()
         .filter(|preset| !only || Tool::from_name(&preset.tool) == Some(current))
@@ -977,10 +1006,7 @@ fn swatch_rows(swatches: &[Swatch], _: &Env) -> Vec<PresetRow<String>> {
     swatches
         .iter()
         .map(|swatch| {
-            let picture = swatch.clone();
-            PresetRow::item(swatch.key.clone(), swatch.name.clone(), 0)
-                .tooltip(swatch.name.clone())
-                .preview(ThumbAspect::SQUARE, move |cx, rect| picture.paint(cx, rect))
+            PresetRow::item(swatch.key.clone(), swatch.name.clone(), 0).tooltip(swatch.name.clone()).preview_face(ThumbAspect::SQUARE, swatch.face(0.0))
         })
         .collect()
 }
@@ -996,6 +1022,121 @@ pub(crate) fn pattern_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, selecte
     let _ = PresetPicker::new(tl!("Patterns"), Bind::bound(&mut value), &source, Bind::bound(&mut state)).show(ui);
     keep_picker_state(&mut app.ui.presets_ui, ID, state);
     value.filter(|picked| before.as_ref() != Some(picked))
+}
+
+// ------------------------------------------------------------------ gradient picker
+
+/// The gradient picker's key in `PresetUi::browsers`, where its view and zoom are kept apart from the panel's.
+const GRADIENT_PICKER: &str = "gradientPicker";
+
+/// The id of the gradient picker's browser, which its renames name.
+fn gradient_picker_browser() -> egui::Id {
+    egui::Id::unique(("preset-picker", GRADIENT_PICKER))
+}
+
+/// A row of the gradient picker's gear menu, or its New button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum GradientGear {
+    New,
+    Rename,
+    Delete,
+    View(PresetView),
+    Load,
+}
+
+/// The gradient picker's toolbar: the gear menu, then the New button. `selected`: a gradient is selected, which
+/// Rename and Delete act on.
+fn gradient_gear(ui: &mut egui::Ui, view: PresetView, selected: bool) -> Option<GradientGear> {
+    let label = tl!("Gradient Options").to_string();
+    let gear = IconButton::new(IconId::new("settings")).label(label.clone()).tooltip(label.clone()).popup(PopupKind::Menu).show(ui);
+    let new = tl!("New Gradient…").to_string();
+    let entries = [
+        Entry::new(GradientGear::New, new.clone()),
+        Entry::new(GradientGear::Rename, tl!("Rename…").to_string()).enabled(selected),
+        Entry::new(GradientGear::Delete, tl!("Delete").to_string()).enabled(selected),
+        Entry::separator(),
+        Entry::new(GradientGear::View(PresetView::Grid), tl!("Grid View").to_string()).checked(view == PresetView::Grid),
+        Entry::new(GradientGear::View(PresetView::List), tl!("List View").to_string()).checked(view == PresetView::List),
+        Entry::separator(),
+        Entry::new(GradientGear::Load, tl!("Load Gradients…").to_string()),
+    ];
+    let picked = Menu::new(label).opened_by(&gear, Trigger::Press).pick(ui, &entries).picked;
+    let add = IconButton::new(IconId::new("plus")).label(new.clone()).tooltip(new).show(ui).clicked();
+    picked.or(add.then_some(GradientGear::New))
+}
+
+/// The gradient preset picker, open at screen point `at` while `open` holds; every close writes `false`. It shows the
+/// Gradients panel's presets in the panel's folders and order, Basics open, with a gear menu and a New button. A
+/// click selects a gradient for the Gradient tool and keeps the picker open; a double click or Enter selects it and
+/// closes (`gradient.presets.select`: no history state, and the panel's selection follows). Escape or a press outside
+/// closes it and selects nothing. Renames, deletes and new presets run as the panel's do.
+pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Pos2, open: &mut bool) {
+    let (names, inputs) = gradient_inputs(app);
+    let source = panel_source(inputs, gradient_thumb);
+    let selected = app.ui.presets_ui.selected.get(GRADIENTS.id).cloned().map(PresetKey::Item);
+    let mut value = selected.clone();
+    let mut state = app.ui.presets_ui.browsers.get(GRADIENT_PICKER).cloned().unwrap_or_else(|| {
+        let mut state = PresetState::new();
+        state.zoom = THUMB_RANGE.default_value();
+        state
+    });
+    let view = state.view;
+    let mut gear = None;
+    let out = PresetPicker::new(tl!("Gradients"), Bind::bound(&mut value), &source, Bind::bound(&mut state))
+        .cell_shape(CellShape::ratio(32, 18))
+        .view(view)
+        .default_open(DefaultOpen::First)
+        .thumb_range(THUMB_RANGE)
+        .toolbar(true)
+        .search(false)
+        .tools(|ui: &mut egui::Ui| gear = gradient_gear(ui, view, selected.is_some()).or(gear))
+        .browser_id(gradient_picker_browser())
+        .keep_open()
+        .open_at(at, Bind::bound(open))
+        .show(ui);
+    app.ui.presets_ui.browsers.insert(GRADIENT_PICKER.to_string(), state);
+    let ctx = ui.ctx().clone();
+    if let Some(PresetKey::Item(name)) = out.picked
+        && run(app, "gradient.presets.select", json!({"preset": name, "applyToLayer": false})).is_some()
+    {
+        app.ui.presets_ui.selected.insert(GRADIENTS.id.into(), name);
+    }
+    if !out.events.is_empty() {
+        let keys: Vec<PresetKey> = source.rows(&ctx, &Env::of(ui)).iter().map(|row| row.key.clone()).collect();
+        apply(app, &ctx, GRADIENTS, &names, &keys, out.events);
+    }
+    let selected = app.ui.presets_ui.selected.get(GRADIENTS.id).cloned().map(PresetKey::Item);
+    match gear {
+        // The new gradient opens its rename in the picker, not in the Gradients panel.
+        Some(GradientGear::New) => {
+            if let Some(reply) = run(app, &format!("{}.new", GRADIENTS.prefix), (GRADIENTS.new_params)())
+                && let Some(name) = reply.get("name").and_then(Value::as_str)
+            {
+                app.ui.presets_ui.selected.insert(GRADIENTS.id.into(), name.to_string());
+                PresetBrowser::request_rename(&ctx, gradient_picker_browser(), &PresetKey::Item(name.to_string()));
+            }
+        }
+        Some(GradientGear::Rename) => {
+            if let Some(key) = selected {
+                PresetBrowser::request_rename(&ctx, gradient_picker_browser(), &key);
+            }
+        }
+        Some(GradientGear::Delete) => apply(app, &ctx, GRADIENTS, &names, &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]),
+        Some(GradientGear::View(view)) => app.ui.presets_ui.browsers.entry(GRADIENT_PICKER.to_string()).or_default().view = view,
+        Some(GradientGear::Load) => {
+            let loaded = app.pick_file_bytes_filtered(&["grd"], |app, name, bytes| match crate::preset_files_ui::open(app, &name, &bytes) {
+                Some(result) => result.map(|()| Value::Null),
+                None => Err(crate::i18n::fmt(tl!("{file} is not a gradient library (.grd)"), &[("file", &crate::file_open::display_name(&name))])),
+            });
+            if let Err(error) = loaded
+                && error != "cancelled"
+            {
+                app.ui.status = error;
+                app.ui.status_error = true;
+            }
+        }
+        None => {}
+    }
 }
 
 #[cfg(test)]
