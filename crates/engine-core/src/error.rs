@@ -86,6 +86,9 @@ pub enum EngineError {
     SourceChanged { name: String },
     #[error("{0}")]
     Other(String),
+    /// A host capability or automation request refused the operation with its own message.
+    #[error("{message}")]
+    Automation { code: AutomationErrorCode, message: String },
     /// A batch or droplet stopped at its nesting or shared playback-step limit. A batch whose
     /// step hits one fails that input instead of saving it unprocessed.
     #[error("{0}")]
@@ -178,6 +181,7 @@ impl EngineError {
             Self::BadParams { .. } => Code::InvalidParameters,
             Self::Cancelled => Code::Cancelled,
             Self::BatchLimit(_) | Self::PsdApprovalRequired { .. } | Self::PsdHardBudget { .. } => Code::BudgetExceeded,
+            Self::Automation { code, .. } => *code,
             _ => Code::InternalError,
         }
     }
@@ -197,7 +201,7 @@ impl EngineError {
     /// Adds wire fields alongside the error message the caller already chose to display.
     pub fn insert_automation_fields(&self, value: &mut serde_json::Value) {
         value["errorCode"] = serde_json::json!(self.automation_code());
-        if let Self::Disabled(_, reason) = self {
+        if let Self::Disabled(_, reason) | Self::Automation { code: AutomationErrorCode::CommandDisabled, message: reason } = self {
             value["reason"] = serde_json::json!(reason);
         }
         if let Some(memory) = self.automation_memory() {

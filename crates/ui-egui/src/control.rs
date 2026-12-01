@@ -67,13 +67,13 @@ fn run_waiting(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut Photoc
 }
 
 fn run_waiting_command(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut PhotocraftApp) -> photocraft_engine::Result<Value>) -> Reply {
-    run_waiting_reply(app, wait, |app| {
-        run(app).map_err(|error| {
-            let mut reply = json!({"ok": false, "error": error.to_string()});
-            error.insert_automation_fields(&mut reply);
-            Reply::Done(reply)
-        })
-    })
+    run_waiting_reply(app, wait, |app| run(app).map_err(control_error))
+}
+
+fn control_error(error: photocraft_engine::EngineError) -> Reply {
+    let mut reply = json!({"ok": false, "error": error.to_string()});
+    error.insert_automation_fields(&mut reply);
+    Reply::Done(reply)
 }
 
 /// Run a command the way automation does (script events off). Long commands may run as

@@ -715,12 +715,12 @@ pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), 
 /// [`authorize_engine_command`] as the function pointer [`photocraft_engine::Session::authorize`]
 /// stores. `actions.play` calls it for every nested step.
 pub fn authorize_engine_step(id: &str, params: &Value) -> photocraft_engine::Result<()> {
-    authorize_engine_command(id, params).map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))
+    authorize_engine_command(id, params).map_err(AutomationError::into_engine_error)
 }
 
 /// [`authorize_desktop_engine_command`] as a [`photocraft_engine::Session::authorize`] hook.
 pub fn authorize_desktop_engine_step(id: &str, params: &Value) -> photocraft_engine::Result<()> {
-    authorize_desktop_engine_command(id, params).map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))
+    authorize_desktop_engine_command(id, params).map_err(AutomationError::into_engine_error)
 }
 
 fn params_contain_ambient_path(id: &str, params: &Value) -> bool {

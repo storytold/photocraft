@@ -20,10 +20,17 @@ impl AutomationError {
 
     pub(crate) fn disabled_reason(&self) -> Option<&str> {
         match self {
-            Self::Engine(EngineError::Disabled(_, reason)) | Self::ReportedApp { code: AutomationErrorCode::CommandDisabled, reason: Some(reason), .. } => {
-                Some(reason)
-            }
+            Self::Engine(EngineError::Disabled(_, reason) | EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: reason })
+            | Self::ReportedApp { code: AutomationErrorCode::CommandDisabled, reason: Some(reason), .. } => Some(reason),
             _ => None,
+        }
+    }
+
+    /// Preserves a host capability failure across the desktop application's service boundary.
+    pub fn into_engine_error(self) -> EngineError {
+        match self {
+            Self::Engine(error) => error,
+            error => EngineError::Automation { code: error.code(), message: error.to_string() },
         }
     }
 }

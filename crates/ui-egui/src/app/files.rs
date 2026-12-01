@@ -815,12 +815,23 @@ impl PhotocraftApp {
     /// with an alpha channel or transparency, else 24; a DDS texture's: uncompressed without
     /// mipmaps; a JPEG's: the file's own quality, Baseline). Automation saves never prompt.
     pub fn save_automation_with(&mut self, path: Option<String>, choices: FormatChoices) -> Result<Value, String> {
+        self.save_automation_typed(path, choices).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn save_automation_typed(&mut self, path: Option<String>, choices: FormatChoices) -> photocraft_engine::Result<Value> {
+        use photocraft_engine::EngineError;
+        use photocraft_engine::error::AutomationErrorCode;
+
+        let no_document = || EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() };
         let target = {
-            let state = self.session.active().ok_or("no document")?;
+            let state = self.session.active().ok_or_else(no_document)?;
             // As File › Save: without `path` only a layered file is written back (#416).
-            path.or_else(|| state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))).ok_or(
-                "pass `path`: a save without one writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file, and to OpenRaster only when it holds everything (adjustment layers, styles and masks don't fit)",
-            )?
+            path.or_else(|| state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))).ok_or_else(|| {
+                EngineError::Automation {
+                    code: AutomationErrorCode::InvalidParameters,
+                    message: "pass `path`: a save without one writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file, and to OpenRaster only when it holds everything (adjustment layers, styles and masks don't fit)".into(),
+                }
+            })?
         };
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // Only the target is granted: a linked smart object's stored path is document data, so
@@ -830,7 +841,7 @@ impl PhotocraftApp {
         if self.background_jobs
             && let Some(save) = self.services.automation_save.clone()
         {
-            return match jobs_ui::start_save(self, target.clone(), settings, false, save, true)? {
+            return match jobs_ui::start_automation_save(self, target.clone(), settings, save)? {
                 Some((path, warnings)) => Ok(reply(&path, &warnings)),
                 None => {
                     let job = self.jobs.last_started;
@@ -838,12 +849,15 @@ impl PhotocraftApp {
                 }
             };
         }
-        let state = self.session.active().ok_or("no document")?;
-        ensure_memory_to_save(&state.doc, &target)?;
+        let state = self.session.active().ok_or_else(no_document)?;
+        ensure_memory_to_save(&state.doc, &target).map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
         let (doc, revision) = (state.doc.id, state.revision);
-        let export = self.services.export.as_ref().ok_or("no exporter configured")?;
-        let (bytes, warnings) = export(&state.doc, &target, &settings)?;
-        let write = self.services.automation_write.as_mut().ok_or("automation write authority is not configured")?;
+        let export = self.services.export.as_ref().ok_or_else(|| EngineError::Other("no exporter configured".into()))?;
+        let (bytes, warnings) = export(&state.doc, &target, &settings).map_err(EngineError::Other)?;
+        let write = self.services.automation_write.as_mut().ok_or_else(|| EngineError::Automation {
+            code: AutomationErrorCode::PathNotAuthorized,
+            message: "automation write authority is not configured".into(),
+        })?;
         write(&target, &bytes)?;
         self.saved_automation(doc, revision, &target, &warnings, false);
         Ok(reply(&target, &warnings))

@@ -410,16 +410,47 @@ pub fn start_save(
     save: SaveFileFn,
     automation: bool,
 ) -> Result<Option<(String, Vec<String>)>, String> {
-    let st = app.session.active().ok_or("no document")?;
+    start_save_typed(app, path, settings, copy, automation, move |doc, path, settings, ctl| {
+        save(doc, path, settings, ctl).map_err(photocraft_engine::EngineError::Other)
+    })
+    .map_err(|error| error.to_string())
+}
+
+pub(crate) fn start_automation_save(
+    app: &mut PhotocraftApp,
+    path: String,
+    settings: ExportSettings,
+    save: crate::AutomationSaveFn,
+) -> photocraft_engine::Result<Option<(String, Vec<String>)>> {
+    start_save_typed(app, path, settings, false, true, move |doc, path, settings, ctl| save(doc, path, settings, ctl))
+}
+
+fn start_save_typed(
+    app: &mut PhotocraftApp,
+    path: String,
+    settings: ExportSettings,
+    copy: bool,
+    automation: bool,
+    save: impl FnOnce(&photocraft_engine::doc::Document, &str, &ExportSettings, &SaveCtl) -> photocraft_engine::Result<Vec<String>> + Send + 'static,
+) -> photocraft_engine::Result<Option<(String, Vec<String>)>> {
+    use photocraft_engine::EngineError;
+    use photocraft_engine::error::AutomationErrorCode;
+    let st = app.session.active().ok_or_else(|| EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() })?;
     if let Some(j) = app.session.job_on(st.doc.id) {
         // The engine's wording for a command refused while a job runs.
-        return Err(format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", j.label));
+        return Err(EngineError::Automation {
+            code: AutomationErrorCode::CommandDisabled,
+            message: format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", j.label),
+        });
     }
-    crate::app::ensure_memory_to_save(&st.doc, &path)?;
+    crate::app::ensure_memory_to_save(&st.doc, &path).map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
     let name = crate::file_open::display_name(&path);
     // One writer per file: an older snapshot must not land after a newer one.
     if app.jobs.saves.iter().any(|s| s.path == path) {
-        return Err(crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]));
+        return Err(EngineError::Automation {
+            code: AutomationErrorCode::CommandDisabled,
+            message: crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]),
+        });
     }
     let (snapshot, doc, revision) = (Arc::clone(&st.doc), st.doc.id, st.revision);
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
@@ -435,12 +466,11 @@ pub fn start_save(
         move |ctx| {
             let _done = WorkerDone(worker);
             let ctl = SaveCtl { job: ctx.clone() };
-            save(&snapshot, &target, &settings, &ctl)
-                .map_err(|e| if ctl.check().is_err() { photocraft_engine::EngineError::Cancelled } else { photocraft_engine::EngineError::Other(e) })
+            save(&snapshot, &target, &settings, &ctl).map_err(|e| if ctl.check().is_err() { EngineError::Cancelled } else { e })
         },
         move |_, warnings: Vec<String>| Ok(json!({"path": result_path, "warnings": warnings})),
     );
-    match started.map_err(|e| e.to_string())? {
+    match started? {
         Started::Done(v) => {
             let warnings = warnings_of(&v);
             if automation {

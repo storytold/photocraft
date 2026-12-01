@@ -78,7 +78,7 @@ impl PhotocraftApp {
     fn finish_captures(&mut self, channel: &mut ControlChannel, finished: Vec<craft::automation::screenshot::Finished>) {
         let services = &mut self.services;
         channel.finish_captures(finished, &mut |path: &str, bytes: &[u8]| match services.automation_write.as_mut() {
-            Some(write) => write(path, bytes),
+            Some(write) => write(path, bytes).map_err(|error| error.to_string()),
             None => Err("automation write authority is not configured".into()),
         });
     }

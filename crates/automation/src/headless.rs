@@ -164,10 +164,12 @@ impl Headless {
     }
 
     fn doc_index(&self, index: Option<usize>) -> Result<usize, AutomationError> {
+        use photocraft_engine::error::AutomationErrorCode;
+        let missing = |message| AutomationError::Engine(photocraft_engine::EngineError::Automation { code: AutomationErrorCode::NoDocument, message });
         match index {
             Some(i) if i < self.session.documents().len() => Ok(i),
-            Some(i) => Err(AutomationError::BadRequest(format!("no document at index {i}"))),
-            None => self.session.active_index().ok_or_else(|| AutomationError::BadRequest("no document open".into())),
+            Some(i) => Err(missing(format!("no document at index {i}"))),
+            None => self.session.active_index().ok_or_else(|| missing("no document open".into())),
         }
     }
 

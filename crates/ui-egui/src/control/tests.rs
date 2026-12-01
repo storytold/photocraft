@@ -1282,9 +1282,13 @@ fn automation_open_and_save_use_the_roots_and_reply_with_warnings() {
     let ctx = app.ctx().clone();
     let r = call(&mut app, &ctx, "app.open", json!({"path": "in/warn.psd"}));
     assert!(r.to_string().contains("automation read authority is not configured"), "{r}");
+    assert_eq!(r["errorCode"], "path_not_authorized");
+    let r = call(&mut app, &ctx, "app.save", json!({"path": "out.png"}));
+    assert_eq!(r["errorCode"], "no_document");
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
     let r = call(&mut app, &ctx, "app.save", json!({"path": "out.png"}));
     assert!(r.to_string().contains("automation write authority is not configured"), "{r}");
+    assert_eq!(r["errorCode"], "path_not_authorized");
 
     let written: Rc<RefCell<Vec<String>>> = Rc::default();
     let w = written.clone();
@@ -1512,7 +1516,7 @@ fn app_open_opens_a_directory_pcraft_and_falls_back_for_the_zip_form() {
             } else if path == "zipped.pcraft" {
                 Ok(None) // a regular file: the bytes path reads the zip form
             } else {
-                Err(format!("corrupt bundle: {path}"))
+                Err(photocraft_engine::EngineError::Other(format!("corrupt bundle: {path}")))
             }
         })),
         import: Some(Box::new(|name: &str, _b: &[u8], _opts: &photocraft_io::ImportOptions| {
@@ -1522,7 +1526,10 @@ fn app_open_opens_a_directory_pcraft_and_falls_back_for_the_zip_form() {
             if path == "zipped.pcraft" {
                 Ok(crate::AutomationReadResult { name: path.rsplit('/').next().unwrap_or(path).to_string(), bytes: b"zip-bytes".to_vec(), save_path: None })
             } else {
-                Err(format!("no such path: {path}"))
+                Err(photocraft_engine::EngineError::Automation {
+                    code: photocraft_engine::error::AutomationErrorCode::FileNotFound,
+                    message: format!("no such path: {path}"),
+                })
             }
         })),
         automation_locate: Some(Box::new(|path: &str| Some(format!("/work/{path}")))),
@@ -1533,6 +1540,9 @@ fn app_open_opens_a_directory_pcraft_and_falls_back_for_the_zip_form() {
 
     let r = call(&mut app, &ctx, "app.open", json!({"path": "native.pcraft"}));
     assert_eq!(r["result"], json!({"path": "native.pcraft", "name": "native.pcraft", "warnings": []}), "{r}");
+    assert_eq!(app.session.active().unwrap().doc.name, "Native");
+    let r = call(&mut app, &ctx, "app.open", json!({"path": "missing.png"}));
+    assert_eq!(r["errorCode"], "file_not_found");
     assert_eq!(app.session.active().unwrap().doc.name, "Native");
     assert_eq!(*app.ui.recent_files, vec!["/work/native.pcraft".to_string()], "the open is recorded in recent files, where it is on disk");
     assert_eq!(app.session.active().unwrap().path, None, "no save-back target: the automation writer replaces files, never directories");
@@ -1619,6 +1629,39 @@ fn app_save_runs_as_a_background_job_and_the_final_reply_carries_the_path() {
 }
 
 #[test]
+fn background_automation_save_reports_the_typed_write_refusal() {
+    use photocraft_engine::EngineError;
+    use photocraft_engine::error::AutomationErrorCode;
+
+    let services = crate::Services {
+        automation_save: Some(std::sync::Arc::new(|_, _, _, _| {
+            Err(EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message: "capability refused the destination".into() })
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = true;
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let ctx = app.ctx().clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut app = app.with_control(receiver);
+    let (mut request, answer) = ControlRequest::new("app.save", json!({"path": "denied.psd"}));
+    request.deadline = None;
+    sender.send(request).unwrap();
+    app.drain_control(&ctx);
+    for _ in 0..100 {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        if !app.saving() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let reply = answer.try_recv().unwrap();
+    assert_eq!(reply, json!({"ok": false, "errorCode": "path_not_authorized", "error": "capability refused the destination"}));
+    assert!(app.session.active().unwrap().path.is_none());
+}
+
+#[test]
 fn ui_inspect_replies_while_a_save_job_encodes() {
     // #2488: the control channel must keep answering while a large save runs.
     use serde_json::json;
@@ -1629,7 +1672,7 @@ fn ui_inspect_replies_while_a_save_job_encodes() {
     let services = crate::Services {
         automation_save: Some(std::sync::Arc::new(move |_doc, path: &str, _settings, ctl| {
             while !wait_for_gate.load(std::sync::atomic::Ordering::Acquire) {
-                ctl.check()?;
+                ctl.check().map_err(photocraft_engine::EngineError::Other)?;
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
             record.lock().unwrap().push(path.to_string());
@@ -2192,7 +2235,7 @@ fn automation_library_open_requires_explicit_save_as_before_implicit_save() {
         automation_locate: Some(Box::new(|path: &str| Some(format!("/roots/{path}")))),
         automation_write: Some(Box::new(move |path: &str, _: &[u8]| {
             if path == "failed.psd" {
-                return Err("test write failure".into());
+                return Err(photocraft_engine::EngineError::Other("test write failure".into()));
             }
             writes.borrow_mut().push(path.to_owned());
             Ok(())

@@ -4,7 +4,7 @@ use super::params::{
     BUTTONS, POINTER_MODIFIERS, UI_SET_FIELDS, bool_field, err, f32_field, f32_range, input_choice, input_modifiers, input_number, input_object, merged_object,
     modifiers_from, num_field, ok, uint_field,
 };
-use super::{ControlRequest, PhotocraftApp, Reply, Tool, Value, json, run_waiting, run_waiting_command};
+use super::{ControlRequest, PhotocraftApp, Reply, Tool, Value, control_error, json, run_waiting, run_waiting_command};
 use craft::behavior::dock::Action;
 use craft::behavior::geometry::CropGuide;
 use craft::behavior::geometry::crop::normalized_angle;
@@ -13,6 +13,8 @@ use craft::behavior::{CanvasView, PointerButton, PointerSample};
 use craft::keymap::{CommandRef, Key, Mods};
 use craft::ui::canvas::{ToolHost, ToolInput};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
+use photocraft_engine::EngineError;
+use photocraft_engine::error::AutomationErrorCode;
 use photocraft_engine::jobs::{CancelReport, JobId};
 
 /// A domain handler: `Some` when it owns the request's method, `None` to let the next one try.
@@ -1380,20 +1382,23 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
             Some(path) => match p.get("approveHighMemory") {
                 None | Some(Value::Null) => app_open(app, path, false),
                 Some(Value::Bool(approved)) => app_open(app, path, *approved),
-                Some(_) => err("expected boolean for `approveHighMemory`"),
+                Some(_) => control_error(EngineError::Automation {
+                    code: AutomationErrorCode::InvalidParameters,
+                    message: "expected boolean for `approveHighMemory`".into(),
+                }),
             },
-            None => err("missing `path`"),
+            None => control_error(EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message: "missing `path`".into() }),
         },
         "app.save" => match crate::FormatChoices::from_params(p, "app.save") {
             Ok(choices) => {
                 let path = str_param(p, "path").map(str::to_string);
-                run_waiting(app, wait_param(p), move |app| {
+                run_waiting_command(app, wait_param(p), move |app| {
                     // Saving bypasses `menus::invoke`: a Type box drag in progress applies its box first.
                     crate::type_box_preview::end_drag(app);
-                    app.save_automation_with(path, choices)
+                    app.save_automation_typed(path, choices)
                 })
             }
-            Err(e) => err(e),
+            Err(message) => control_error(EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message }),
         },
         "app.quit" => {
             app.allow_close = true;
@@ -1412,11 +1417,11 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
     }
     let opened = match app.services.automation_read.as_mut() {
         Some(read) => read(path),
-        None => Err("automation read authority is not configured".into()),
+        None => Err(EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message: "automation read authority is not configured".into() }),
     };
-    Reply::from_result(opened.and_then(|crate::AutomationReadResult { name, bytes, save_path }| {
+    match opened.and_then(|crate::AutomationReadResult { name, bytes, save_path }| {
         let name = app.open_name(&name);
-        let warnings = app.open_automation_bytes_with_approval(&name, &bytes, approved)?;
+        let warnings = app.open_automation_bytes_with_approval(&name, &bytes, approved).map_err(EngineError::Other)?;
         // Brushes/gradients go to the preset libraries: no document, no Open Recent entry.
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
@@ -1428,7 +1433,10 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
             }
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))
-    }))
+    }) {
+        Ok(result) => ok(result),
+        Err(error) => control_error(error),
+    }
 }
 
 /// Where the file an automation open read is on disk, for Open Recent. The request path is
@@ -1460,6 +1468,6 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
             Some(ok(json!({"path": path, "name": name, "warnings": []})))
         }
         Ok(None) => None, // a regular file: the bytes path reads the zip form
-        Err(e) => Some(err(e)),
+        Err(error) => Some(control_error(error)),
     }
 }
