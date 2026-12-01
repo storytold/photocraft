@@ -972,6 +972,8 @@ mod move_history_names_tests;
 mod move_shift_diagonal_tests;
 
 #[cfg(test)]
+mod layer_reveal_automation_tests;
+#[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
 mod layers_rows_tests;
