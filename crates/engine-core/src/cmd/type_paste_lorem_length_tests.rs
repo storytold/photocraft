@@ -1,5 +1,7 @@
 use serde_json::json;
 
+use super::LOREM_IPSUM;
+
 #[test]
 fn paste_lorem_adds_one_full_paragraph_without_growing_the_type_box() {
     let mut session = crate::session();
@@ -12,6 +14,7 @@ fn paste_lorem_adds_one_full_paragraph_without_growing_the_type_box() {
         let after = session.execute("type.info", json!({"layer": layer})).unwrap();
         let filler = after["text"].as_str().unwrap().strip_suffix("Existing").unwrap();
         let len = filler.chars().count();
+        assert_eq!(filler, LOREM_IPSUM);
         assert!((950..=1100).contains(&len), "expected about one thousand characters, got {len}");
         assert!(filler.starts_with("Lorem ipsum dolor sit amet"));
         assert!(!filler.contains(['\r', '\n']));
