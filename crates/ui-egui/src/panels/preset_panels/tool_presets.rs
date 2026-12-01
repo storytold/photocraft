@@ -19,15 +19,27 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
 /// Run the registered command against the destination tool's brush. Commit the tool switch and
 /// remember the outgoing brush only after the engine accepts the preset.
 pub(crate) fn run_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value, String> {
-    let tool = params["preset"]
-        .as_str()
-        .and_then(|name| app.session.presets().tool_presets.iter().find(|preset| preset.name == name))
-        .and_then(|preset| Tool::from_name(&preset.tool));
+    let preset = params["preset"].as_str().and_then(|name| app.session.presets().tool_presets.iter().find(|preset| preset.name == name));
+    let tool = preset.and_then(|preset| Tool::from_name(&preset.tool));
+    let brush_has_no_owner =
+        tool.is_some_and(|tool| !crate::paint_mouse::has_brush_picker(tool)) && preset.is_some_and(|preset| preset.options["brush"].is_object());
+    // The engine can apply an explicit preset brush for any tool. When the destination has no brush,
+    // run against a temporary copy so the editor's previous tool keeps the brush it still owns.
+    let previous = brush_has_no_owner.then(|| {
+        let tools = &mut app.session.tools;
+        let temporary = tools.brush.clone();
+        (std::mem::replace(&mut tools.brush, temporary), tools.brush_rev, tools.brush_gesture.take())
+    });
     let outgoing = tool.and_then(|tool| {
         let brush = crate::paint_mouse::brush_for_tool(app, tool)?;
         Some((tool, std::mem::replace(&mut app.session.tools.brush, brush.into())))
     });
-    let reply = match crate::jobs_ui::run(app, "tool.presets.select", params) {
+    let result = crate::jobs_ui::run(app, "tool.presets.select", params);
+    if let Some((brush, revision, gesture)) = previous {
+        let tools = &mut app.session.tools;
+        (tools.brush, tools.brush_rev, tools.brush_gesture) = (brush, revision, gesture);
+    }
+    let reply = match result {
         Ok(reply) => reply,
         Err(error) => {
             if let Some((_, outgoing)) = outgoing {
