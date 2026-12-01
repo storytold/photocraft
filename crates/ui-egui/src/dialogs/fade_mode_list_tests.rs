@@ -108,3 +108,17 @@ fn the_row_disables_the_documents_greyed_modes() {
         }
     }
 }
+
+/// Fade blends Normal by its opacity in Indexed Color too, so its first entry keeps the name Normal; only the Fill
+/// dialog, whose Normal snaps to the colour table there, calls it Threshold (#17476).
+#[test]
+fn fade_keeps_normal_in_indexed_color_where_fill_says_threshold() {
+    let mut app = app("rgb", 8);
+    app.run("image.mode.indexedColor", json!({})).unwrap();
+    let first = |row: &Param| {
+        let ParamKind::Blend { modes, .. } = &row.kind else { panic!("Mode is a blend row") };
+        modes[0].1.as_str().to_string()
+    };
+    assert_eq!(first(&param(&app, Label::from("Mode"))), "Normal");
+    assert_ne!(first(&crate::dialogs::blend_options::document_mode_param(&app, Label::from("Mode"), true)), "Normal");
+}
