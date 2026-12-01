@@ -103,9 +103,11 @@ enum Step {
     Last,
 }
 
-/// `,` / `.` / ⇧, / ⇧.: pick the previous, next, first or last brush preset (wrapping around), as
-/// a click in the Brushes panel would (`tools.setBrush` with the preset). With no preset picked
-/// yet, Next starts at the first and Previous at the last.
+/// `,` / `.` / ⇧, / ⇧.: pick the previous, next, first or last brush preset, as a click in the
+/// Brushes panel would (`tools.setBrush` with the preset). With no preset picked yet, Next starts
+/// at the first and Previous at the last. Next on the last preset and Previous on the first stop
+/// there (#17633): the brush and the current preset stay as they are, with no error (the result
+/// says `unchanged`).
 fn step_preset(s: &mut Session, step: Step) -> Result<Value> {
     let order = panel_order(&s.tools.presets);
     let n = order.len();
@@ -116,8 +118,9 @@ fn step_preset(s: &mut Session, step: Step) -> Result<Value> {
     let k = match (step, at) {
         (Step::First, _) | (Step::Next, None) => 0,
         (Step::Last, _) | (Step::Previous, None) => n - 1,
-        (Step::Next, Some(k)) => (k + 1) % n,
-        (Step::Previous, Some(k)) => (k + n - 1) % n,
+        (Step::Next, Some(k)) if k + 1 < n => k + 1,
+        (Step::Previous, Some(k)) if k > 0 => k - 1,
+        (Step::Next | Step::Previous, Some(_)) => return Ok(json!({ "preset": s.tools.current_preset.clone(), "unchanged": true })),
     };
     let name = order.get(k).and_then(|&i| s.tools.presets.get(i)).map(|p| p.name.clone()).ok_or_else(|| EngineError::Other("no such brush preset".into()))?;
     crate::brush_cmds::set_brush(s, &json!({ "preset": name }))?;
@@ -187,6 +190,10 @@ mod bracket_steps_tests;
 #[cfg(test)]
 #[path = "brush_hardness_keys_sampled_tests.rs"]
 mod brush_hardness_keys_sampled_tests;
+
+#[cfg(test)]
+#[path = "brush_preset_keys_wrap_tests.rs"]
+mod brush_preset_keys_wrap_tests;
 
 #[cfg(test)]
 mod tests {
@@ -270,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn previous_and_next_brush_walk_the_presets_and_wrap() {
+    fn previous_and_next_brush_walk_the_presets() {
         let mut s = crate::session();
         *s.tools.presets = std::sync::Arc::new(vec![preset("One", "", &[], 11.0), preset("Two", "", &[], 22.0), preset("Three", "", &[], 33.0)]);
         s.tools.current_preset = None;
@@ -281,10 +288,6 @@ mod tests {
         assert_eq!(picked(&s), ("Two".into(), 22.0));
         s.execute("tools.lastBrush", Value::Null).unwrap();
         assert_eq!(picked(&s), ("Three".into(), 33.0));
-        s.execute("tools.nextBrush", Value::Null).unwrap();
-        assert_eq!(picked(&s).0, "One", "wraps past the last");
-        s.execute("tools.previousBrush", Value::Null).unwrap();
-        assert_eq!(picked(&s).0, "Three", "wraps before the first");
         s.execute("tools.firstBrush", Value::Null).unwrap();
         assert_eq!(picked(&s).0, "One");
         let sc = |id: &str| crate::commands::find(id).and_then(|c| c.shortcut);
