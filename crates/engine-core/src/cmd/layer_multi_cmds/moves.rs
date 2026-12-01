@@ -214,13 +214,21 @@ fn board_under(boards: &[(LayerId, photocraft_geom::Rect)], bounds: photocraft_g
     boards.iter().find(|(_, r)| r.contains(cx, cy)).map(|(id, _)| *id)
 }
 
+/// The artboard a moved layer at `bounds` belongs to, as in Photoshop (#18140): the board under its
+/// centre ([`board_under`]); with its centre on no board, its own board `from` while it still
+/// overlaps it, else none (the top level).
+fn board_after_move(boards: &[(LayerId, photocraft_geom::Rect)], from: Option<LayerId>, bounds: photocraft_geom::Rect) -> Option<LayerId> {
+    board_under(boards, bounds).or_else(|| from.filter(|f| boards.iter().any(|(id, r)| id == f && !r.intersect(&bounds).is_empty())))
+}
+
 /// One planned auto-nest move: its order (walk order, then its place above a clip base), the
 /// layer, and the boards it leaves and joins.
 type Nest = ((usize, usize), LayerId, Option<LayerId>, Option<LayerId>);
 
 /// Move-tool auto-nesting, as in Photoshop: after a Move drag, a layer now on another artboard
 /// joins that board, on top of its stack, and a layer moved off every board leaves its board for
-/// the top level, directly above the board it left. Artboards share one canvas, so without this a
+/// the top level, directly above the board it left. A layer whose centre is on no board but that
+/// still overlaps its own board stays in it ([`board_after_move`]). Artboards share one canvas, so without this a
 /// layer dragged onto another board stayed in its old board and was clipped away by it.
 ///
 /// A clipping group moves as one: a base that changes board takes the layers clipped to it along,
@@ -254,7 +262,8 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
         }
         let bounds = crate::layer_multi_cmds::layer_bounds(l);
         let Some(bounds) = bounds.filter(|b| !b.is_empty()) else { continue };
-        let (from, to) = (doc.artboard_of(l.id), board_under(&boards, bounds));
+        let from = doc.artboard_of(l.id);
+        let to = board_after_move(&boards, from, bounds);
         let clipped = if l.clipped { Vec::new() } else { crate::clip_group::clipped_above(doc, l.id) };
         let group: Vec<&Layer> = std::iter::once(l).chain(clipped.iter().filter_map(|id| doc.layer(*id))).collect();
         if from == to || to.is_some_and(|b| locked_board(doc, b)) || group.iter().any(|m| doc.effective_locks(m.id).artboard) {
