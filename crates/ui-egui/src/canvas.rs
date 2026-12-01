@@ -218,6 +218,9 @@ pub fn canvas_view(
     if active && !app.dialog_open() && matches!(shown.output.press.phase, PressPhase::Down { .. }) {
         crate::spring_tools::note_canvas_press(app);
     }
+    if matches!(shown.output.press.phase, PressPhase::Down { .. }) {
+        crate::nudge_bundle::note_canvas_press(app);
+    }
     if let Some(stored) = stored
         && let Some(current) = app.ui.views.get(idx)
         && let Some(asked) = current.pending.strip_prefix(&stored.pending[..])

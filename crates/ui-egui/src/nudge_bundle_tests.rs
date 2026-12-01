@@ -76,6 +76,7 @@ fn a_held_key_is_one_history_step() {
 #[test]
 fn a_pause_starts_a_new_step_and_the_preference_sets_how_long() {
     let mut h = harness();
+    h.state_mut().run("prefs.set", json!({"path": "tools.nudgeBundlePauseMs", "value": 1000})).unwrap();
     let n0 = steps(&h);
     nudge(&mut h, egui::Key::ArrowRight, 1);
     nudge(&mut h, egui::Key::ArrowRight, 1);
