@@ -181,6 +181,16 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             // were not measured in the Gradient tool and keep the merged stops.
             let split = if m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0 { split_stops(s, p, fg)? } else { None };
             match split {
+                Some(split)
+                    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask
+                        && s.active().is_some_and(|st| {
+                            use photocraft_color::{ColorMode, SampleType};
+                            matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab)
+                                && matches!(st.doc.depth, SampleType::U8 | SampleType::U16)
+                        }) =>
+                {
+                    smooth_split_stops_with(split, photocraft_io::gradient_bake::bake_smooth_mask_opacity)
+                }
                 Some(split) => smooth_split_stops(split),
                 None => {
                     let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
@@ -234,7 +244,11 @@ pub(crate) const GRADIENT_MASK_STEP: &str = "Draw gradient on mask";
 /// positions, so the alpha is multiplied in at each one: [`gradients::apply_opacity`] would cut
 /// every interval into four (385 stops instead of 97), and `paint_gradient` scans the stops for
 /// every pixel. Positions that differ still go through `apply_opacity`.
-pub(crate) fn smooth_split_stops((cs, os): gradients::FillStops) -> gradients::Stops {
+pub(crate) fn smooth_split_stops(stops: gradients::FillStops) -> gradients::Stops {
+    smooth_split_stops_with(stops, photocraft_io::bake_gradient_smooth_opacity)
+}
+
+fn smooth_split_stops_with((cs, os): gradients::FillStops, bake_opacity: impl FnOnce(Vec<(f32, f32)>, &[f32]) -> Vec<(f32, f32)>) -> gradients::Stops {
     let mids = vec![0.5; cs.len().saturating_sub(1)];
     let colours: gradients::Stops = photocraft_io::bake_gradient(cs, &mids, 1.0, photocraft_io::GradientMethod::Smooth)
         .into_iter()
@@ -244,7 +258,7 @@ pub(crate) fn smooth_split_stops((cs, os): gradients::FillStops) -> gradients::S
         })
         .collect();
     let omids = vec![0.5; os.len().saturating_sub(1)];
-    let opacity = photocraft_io::bake_gradient_smooth_opacity(os, &omids);
+    let opacity = bake_opacity(os, &omids);
     if colours.len() != opacity.len() || colours.iter().zip(&opacity).any(|(c, o)| (c.0 - o.0).abs() > 1e-6) {
         return gradients::apply_opacity(colours, &opacity);
     }
@@ -322,6 +336,10 @@ mod bucket_no_op_history_tests;
 
 #[cfg(test)]
 mod bucket_bitmap_tests;
+
+#[cfg(test)]
+#[path = "gradient_mask_smooth_transparency_tests.rs"]
+mod gradient_mask_smooth_transparency_tests;
 
 #[cfg(test)]
 mod bucket_behind_tests;
