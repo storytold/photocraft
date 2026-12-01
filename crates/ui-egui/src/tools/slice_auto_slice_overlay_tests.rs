@@ -13,9 +13,11 @@ fn marks(app: &mut PhotocraftApp) -> Marks {
     let ctx = app.ctx().clone();
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
     let view = app.ui.views[0].clone();
-    let output = ctx.run_ui(RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+    let mut output = ctx.run_ui(RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
         crate::canvas::canvas_view(app, ui, CanvasHost::main(0), rect, view.clone(), true);
     });
+    // This fixture inspects paint shapes without rendering their textures.
+    output.textures_delta.clear();
     let mut marks = Marks::default();
     let mut shapes: Vec<_> = output.shapes.iter().map(|item| &item.shape).collect();
     while let Some(shape) = shapes.pop() {
