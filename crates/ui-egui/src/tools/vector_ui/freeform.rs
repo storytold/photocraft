@@ -282,12 +282,11 @@ impl CanvasTool for FreeformPenTool {
             return Cursor::Painted(PaintedCursor::Crosshair);
         }
         if cx.pointer.as_ref().and_then(|pointer| self.end_at(pointer, cx)).is_some_and(|end| end.selected) {
-            return Cursor::Painted(PaintedCursor::tool(crate::icons::tool_icon(Tool::FreeformPen), Vec2::Y * 24.0, Some(CursorBadge::Continue)));
+            return Cursor::Painted(PaintedCursor::tool(crate::icons::tool_icon(Tool::FreeformPen), FREEFORM_NIB, Some(CursorBadge::Continue)));
         }
         if cx.pointer.is_none() || cx.mods.alt || cx.mods.cmd {
             return Cursor::System(CursorIcon::Default);
         }
-        const FREEFORM_NIB: Vec2 = Vec2::new(3.0, 5.0);
         Cursor::Painted(PaintedCursor::tool(crate::icons::tool_icon(Tool::FreeformPen), FREEFORM_NIB, None))
     }
 
@@ -295,6 +294,11 @@ impl CanvasTool for FreeformPenTool {
         ToolPath::Freehand("the Path commands take the same trace as points")
     }
 }
+
+/// The Freeform Pen icon's nib tip in its 24-unit box (`pen_freeform`: the pen drawn at 0.86 scale, moved by (1, 3.2),
+/// its tip at (2.3, 2.3)). The plain cursor and the Continue cursor over a selected path end both put it on the
+/// pointer (#16990).
+const FREEFORM_NIB: Vec2 = Vec2::new(3.0, 5.0);
 
 #[cfg(test)]
 #[path = "freeform_pen_tests.rs"]
