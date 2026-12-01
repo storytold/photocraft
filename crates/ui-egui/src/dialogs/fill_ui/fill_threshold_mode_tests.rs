@@ -7,7 +7,7 @@ use photocraft_color::BlendMode;
 use serde_json::json;
 
 use super::*;
-use crate::smart_filter_dialog::tests::{confirm, set};
+use crate::smart_filter_dialog::tests::{confirm, newest, pass, set};
 
 /// A white 16×12 document of `mode` with a selection, so Content-Aware is greyed only by the colour mode.
 fn app(mode: &str) -> Box<PhotocraftApp> {
@@ -74,11 +74,32 @@ fn ok_on_a_pattern_from_another_colour_mode_alerts_and_changes_nothing() {
     let id = open(&mut app);
     set(&mut app, id, "contents", json!("pattern"));
     confirm(&mut app, id);
-    let alerts: Vec<String> = crate::dialogs::alerts::alerts(&app)
+    assert_refused(&app, &doc, steps);
+}
+
+/// With Script on, the script dialog's OK runs the fill: the same alert, nothing changed.
+#[test]
+fn ok_in_the_script_dialog_on_a_pattern_from_another_colour_mode_alerts_too() {
+    let mut app = app("indexed");
+    let (doc, steps) = (app.session.active().unwrap().doc.clone(), app.session.active().unwrap().history.past_len());
+    let id = open(&mut app);
+    set(&mut app, id, "contents", json!("pattern"));
+    set(&mut app, id, "script", json!(true));
+    set(&mut app, id, "scriptName", json!("brickFill"));
+    confirm(&mut app, id);
+    pass(&mut app);
+    let script = newest(&app);
+    confirm(&mut app, script);
+    assert_refused(&app, &doc, steps);
+}
+
+/// The refusal alert is the one open alert, and the document and History are as they were.
+fn assert_refused(app: &PhotocraftApp, doc: &std::sync::Arc<photocraft_doc::Document>, steps: usize) {
+    let alerts: Vec<String> = crate::dialogs::alerts::alerts(app)
         .into_iter()
         .filter_map(|id| app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id)?.fields?.get("message")?.as_str().map(str::to_string))
         .collect();
     assert_eq!(alerts, [photocraft_engine::fill_cmds::PATTERN_MODE_REFUSAL]);
-    assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "document unchanged");
+    assert!(std::sync::Arc::ptr_eq(doc, &app.session.active().unwrap().doc), "document unchanged");
     assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history state");
 }
