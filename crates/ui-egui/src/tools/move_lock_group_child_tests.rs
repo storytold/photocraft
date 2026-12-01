@@ -36,7 +36,12 @@ fn group_of_two() -> (Box<PhotocraftApp>, LayerId, LayerId) {
 }
 
 fn set_locks(app: &mut PhotocraftApp, id: LayerId, f: impl Fn(&mut photocraft_doc::Locks)) {
-    app.session.edit("lock", |doc, _| Ok(f(&mut doc.layer_mut(id).unwrap().locks))).unwrap();
+    app.session
+        .edit("lock", |doc, _| {
+            f(&mut doc.layer_mut(id).unwrap().locks);
+            Ok(())
+        })
+        .unwrap();
 }
 
 /// The messages of the alerts left open, which are then closed.
@@ -118,7 +123,7 @@ fn unmeasured_locks_inside_the_group_keep_moving() {
         .edit("nest", |doc, _| {
             let mut inner = doc.remove(g2).unwrap();
             inner.locks.position = true;
-            let LayerContent::Group(g) = &mut doc.layer_mut(group).unwrap().content else { unreachable!() };
+            let LayerContent::Group(g) = &mut doc.layer_mut(group).unwrap().content else { panic!("G is a group") };
             g.children.push(Layer::new("inner", LayerContent::Group(Group { children: vec![inner], expanded: true, artboard: None, frame_stroke: None })));
             Ok(())
         })
