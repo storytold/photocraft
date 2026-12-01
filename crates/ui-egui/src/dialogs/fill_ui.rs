@@ -143,7 +143,7 @@ fn defaults(foreground: [f32; 3], first_pattern: Option<String>, inks: Option<[f
 }
 
 fn background_delete_id() -> egui::Id {
-    egui::Id::new("photocraft.fill.background-delete")
+    egui::Id::unique("photocraft.fill.background-delete")
 }
 
 /// The Background shortcut uses the ordinary command admission and dialog, with one-time opening values.
