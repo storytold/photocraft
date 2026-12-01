@@ -115,13 +115,16 @@ def evaluate_budget(
     warnings = [c for c in ordered if c.seconds > warn_secs]
     over_fail = [c for c in ordered if c.seconds > fail_secs]
     total_exceeded = max_total_secs is not None and total_secs > max_total_secs
-    failed = (enforce and bool(over_fail)) or total_exceeded
+    per_test_failed = enforce and bool(over_fail)
+    failed = per_test_failed or total_exceeded
     return {
         "count": len(cases),
         "total_secs": total_secs,
         "top": ordered[: max(0, top)],
         "warnings": warnings,
         "over_fail": over_fail,
+        "enforce": enforce,
+        "per_test_failed": per_test_failed,
         "total_exceeded": total_exceeded,
         "failed": failed,
     }
@@ -147,15 +150,18 @@ def format_summary(
     prefix_warn = "::warning::" if github_actions else "warning: "
     prefix_err = "::error::" if github_actions else "error: "
 
+    enforced_tests = result["over_fail"] if result.get("per_test_failed") else []
+    for tc in enforced_tests:
+        annotations.append(
+            f"{prefix_err}test {tc.full_name} took {tc.seconds:.2f}s (exceeds --fail-secs {fail_secs:.2f}s)"
+        )
+
     for tc in result["warnings"]:
-        if tc.seconds > fail_secs and result["failed"]:
-            annotations.append(
-                f"{prefix_err}test {tc.full_name} took {tc.seconds:.2f}s (exceeds --fail-secs {fail_secs:.2f}s)"
-            )
-        else:
-            annotations.append(
-                f"{prefix_warn}slow test {tc.full_name} took {tc.seconds:.2f}s (> {warn_secs:.2f}s)"
-            )
+        if result.get("per_test_failed") and tc.seconds > fail_secs:
+            continue
+        annotations.append(
+            f"{prefix_warn}slow test {tc.full_name} took {tc.seconds:.2f}s (> {warn_secs:.2f}s)"
+        )
 
     if result["total_exceeded"] and max_total_secs is not None:
         annotations.append(

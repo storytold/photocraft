@@ -73,6 +73,52 @@ class TestCiTestBudget(unittest.TestCase):
             self.assertIn("::error::test photocraft-engine-paint::cmd::retouch::color_ten_on_green", err.getvalue())
             self.assertIn("::warning::slow test photocraft-geom::tests::rect_intersect", err.getvalue())
 
+    def test_enforce_emits_error_when_warn_secs_exceeds_fail_secs(self):
+        xml = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="suite" tests="1" failures="0" errors="0" time="45.00">
+    <testcase name="slow_45s" classname="suite" time="45.00"/>
+  </testsuite>
+</testsuites>
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "junit.xml"
+            p.write_text(xml, encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = budget.main(["--warn-secs", "60", "--fail-secs", "30", "--enforce", "--top", "0", str(p)])
+            self.assertEqual(rc, 1)
+            self.assertIn("error: test suite::slow_45s took 45.00s (exceeds --fail-secs 30.00s)", err.getvalue())
+            self.assertNotIn("warning:", err.getvalue())
+
+    def test_max_total_secs_without_enforce_does_not_emit_per_test_error(self):
+        xml = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="suite" tests="1" failures="0" errors="0" time="35.00">
+    <testcase name="slow_35s" classname="suite" time="35.00"/>
+  </testsuite>
+</testsuites>
+"""
+        cases = budget.parse_report(xml)
+        res = budget.evaluate_budget(cases, max_total_secs=20.0)
+        self.assertFalse(res["per_test_failed"])
+        self.assertTrue(res["total_exceeded"])
+        self.assertTrue(res["failed"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "junit.xml"
+            p.write_text(xml, encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = budget.main(["--max-total-secs", "20", str(p)])
+            self.assertEqual(rc, 1)
+            stderr = err.getvalue()
+            self.assertIn("warning: slow test suite::slow_35s took 35.00s (> 10.00s)", stderr)
+            self.assertIn("error: total test time 35.00s exceeds --max-total-secs 20.00s", stderr)
+            self.assertNotIn("exceeds --fail-secs", stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
