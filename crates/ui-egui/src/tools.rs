@@ -55,6 +55,9 @@ pub(super) mod type_transform;
 pub mod vector_ui;
 
 #[cfg(test)]
+mod art_history_angle_degree_sign_tests;
+
+#[cfg(test)]
 mod art_history_fields_tests;
 
 #[cfg(test)]
