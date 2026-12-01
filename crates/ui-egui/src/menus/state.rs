@@ -59,6 +59,12 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::rasterize_prompt::filter_needs(app, id).is_some() {
         return true;
     }
+    // Grid, Guides and Show Extras Options… are not `view_cmds::handles` ids (#18528).
+    if id.starts_with("view.show.")
+        && let Some(e) = crate::view_cmds::is_enabled(app, id)
+    {
+        return e;
+    }
     if let Some(e) = crate::workspace_ui::is_enabled(app, id) {
         return e;
     }
@@ -115,7 +121,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         i if proof_preset(i).is_some() => app.session.active().is_some(),
         // "Custom…" is the full Proof Setup dialog.
         "view.proofSetup.custom" => app.session.active().is_some(),
-        "view.rulers" | "view.show.grid" | "view.show.guides" | "view.snap" | "view.lockGuides" => true,
+        "view.rulers" | "view.snap" | "view.lockGuides" => true,
         "view.editSelectedGuides" | "view.clearSelectedGuides" => crate::guide_select::selected(app).is_some(),
         "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
         "edit.paste" | "select.all" if app.ui.text_edit.is_some() => true,

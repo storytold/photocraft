@@ -1,3 +1,4 @@
+use craft::imaging::ui::BlurKind;
 use craft::ui::shell::ScreenMode;
 use photocraft_engine::prefs::FontPreview;
 
@@ -79,8 +80,65 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     is_enabled_with_engine(app, id, || app.session.is_enabled(id))
 }
 
+/// The View › Show item `key` (the id after `view.show.`) has something to show (#18528). Without a
+/// document only Show Extras Options… is. The pin warp and Field Blur grey what they hide; the other
+/// blur filters with pins, Pixel Grid and Brush Preview weren't measured and stay enabled.
+fn show_enabled(app: &PhotocraftApp, key: &str) -> bool {
+    let Some(st) = app.session.active() else { return key == "showExtrasOptions" };
+    let doc = &st.doc;
+    let pin_warp = || app.distort.puppet.is_some();
+    let session = || pin_warp() || blur_with_pins(app) == Some(BlurKind::Field);
+    match key {
+        "selectionEdges" => doc.selection.is_some() && !session(),
+        "targetPath" => path_targeted(app, doc) && !session(),
+        "guides" | "canvasGuides" => !doc.guides.horizontal.is_empty() || !doc.guides.vertical.is_empty(),
+        // Documents have no artboard guides yet.
+        "artboardGuides" => false,
+        "count" => doc.measurement.count_total() > 0,
+        "notes" => !doc.notes.is_empty(),
+        "mesh" => pin_warp(),
+        "editPins" => blur_with_pins(app).is_some(),
+        "all" => !all_on(app),
+        "showExtrasOptions" => !session(),
+        _ => true,
+    }
+}
+
+/// The open Blur Gallery filter with pins on the canvas, also under a dialog opened above it.
+fn blur_with_pins(app: &PhotocraftApp) -> Option<BlurKind> {
+    app.framework.dialogs.open_dialogs().iter().rev().find_map(|d| crate::blur_pins::kind_of(d.key.as_deref()?))
+}
+
+/// A path is targeted in the Paths panel: the work path or a saved path picked there, or the active
+/// layer's vector mask, shape path or Type Path.
+fn path_targeted(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> bool {
+    let picked = match app.ui.selected_path.as_deref() {
+        Some("work") => doc.work_path.is_some(),
+        Some("layer") | None => false,
+        Some(name) => doc.paths.iter().any(|p| p.name == name),
+    };
+    picked
+        || crate::vector_ui::targeted_vector_mask(app).is_some()
+        || crate::vector_ui::active_shape_path(app).is_some()
+        || crate::vector_ui::active_type_path(app).is_some()
+}
+
+fn all_shown() -> Show {
+    Show { layer_edges: true, mesh: true, ..Show::default() }
+}
+
+fn all_on(app: &PhotocraftApp) -> bool {
+    let o = &app.ui.view;
+    o.show == all_shown() && o.extras && app.ui.extras.grid && app.ui.extras.guides
+}
+
 /// Keep picker enablement testable with the engine's native filesystem check disabled.
 pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabled: impl FnOnce() -> bool) -> Option<bool> {
+    if let Some(key) = id.strip_prefix("view.show.")
+        && (handles(id) || matches!(key, "grid" | "guides" | "showExtrasOptions"))
+    {
+        return Some(show_enabled(app, key));
+    }
     if !handles(id) && !wraps(id) {
         return None;
     }
@@ -122,7 +180,10 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let o = &app.ui.view;
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
-        return show_slot(&mut s, k).map(|b| *b);
+        let on = *show_slot(&mut s, k)?;
+        // Greyed, these show no check; the flag is kept for when they have something to show again.
+        let unmarked = matches!(k, "selectionEdges" | "count" | "notes") && app.session.active().is_some() && !show_enabled(app, k);
+        return Some(on && !unmarked);
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         let mut s = o.snap_to;
@@ -313,7 +374,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     let o = &mut app.ui.view;
     if let Some(k) = id.strip_prefix("view.show.") {
         if k == "all" {
-            o.show = Show { layer_edges: true, mesh: true, ..Show::default() };
+            o.show = all_shown();
             o.extras = true;
             app.ui.extras.grid = true;
             app.ui.extras.guides = true;
@@ -447,3 +508,7 @@ fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
 #[cfg(test)]
 #[path = "../window_menu_preset_panels_tests.rs"]
 mod window_menu_preset_panels_tests;
+
+#[cfg(test)]
+#[path = "../view_show_enabled_states_tests.rs"]
+mod view_show_enabled_states_tests;
