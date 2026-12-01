@@ -1,5 +1,3 @@
-use craft_cms::{Builtin, Profile};
-use photocraft_raw::testgen::{DngSpec, mosaic, scene};
 use serde_json::json;
 
 use super::SavedPrefsExt;
@@ -31,15 +29,28 @@ fn saved_raw_color_spaces_load_unchanged() {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
 fn batch_raw_opens_with_the_factory_display_p3_profile() {
+    use craft_cms::{Builtin, Profile};
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("IMG_0001.dng");
+    let output = dir.path().join("out");
     let (width, height) = (24, 16);
     let raw = DngSpec::cfa(width, height, mosaic(&scene(width, height), width, [0, 1, 1, 2], 0, 65535)).build();
+    std::fs::write(&source, raw).unwrap();
     let mut s = crate::session();
-    // Batch passes the RAW workflow defaults to the scratch session before opening each input.
-    s.batch_raw_open = Some(s.prefs().raw_defaults.clone());
-    crate::file_cmds::open_bytes_as(&mut s, "IMG_0001.dng", &raw, None, None).unwrap();
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({"input":[source], "output":output, "format":"psd", "suppressOpenOptions":true, "suppressWarnings":true, "steps":[]}),
+        )
+        .unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
 
-    let doc = &s.active().unwrap().doc;
+    let saved = std::fs::read(output.join("IMG_0001.psd")).unwrap();
+    let doc = photocraft_io::import("IMG_0001.psd", &saved).unwrap().document;
     let profile = Profile::parse(doc.icc_profile.as_ref().unwrap()).unwrap();
     assert!(profile.same_colors(Builtin::DisplayP3.profile()));
     assert_eq!(doc.resolution_dpi, 300.0);
