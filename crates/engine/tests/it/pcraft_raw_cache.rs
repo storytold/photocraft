@@ -153,6 +153,11 @@ fn refreshing_a_compact_native_smart_object_keeps_its_recovered_raw_pixels() {
     let bounds = expected_cache.content_bounds();
     assert!(!bounds.is_empty());
     assert_eq!(initial.read_region(bounds), expected_cache.read_region(bounds));
+    let mut placed = Session::new();
+    placed.execute("file.new", json!({ "width": inner.size.width, "height": inner.size.height, "depth": inner.depth.bits() })).unwrap();
+    placed.execute("file.placeEmbedded", json!({ "path": path, "scale": 100 })).unwrap();
+    let placed_layer = placed.active().unwrap().doc.layers.last().unwrap();
+    assert_eq!(raw_cache(placed_layer).unwrap().read_region(bounds), initial.read_region(bounds));
     let mut refreshed = outer.layers[0].clone();
     assert!(photocraft_engine::smart_cmds::refresh_layer(outer, &mut refreshed).unwrap());
     assert_eq!(raw_cache(&refreshed).unwrap().read_region(bounds), initial.read_region(bounds));

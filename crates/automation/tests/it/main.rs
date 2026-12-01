@@ -1,5 +1,13 @@
 //! The crate's integration tests, linked into one test binary.
 
+struct RemoveOnDrop(std::path::PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 mod agent_tasks;
 mod agent_tasks_extended;
 mod agent_tasks_more;

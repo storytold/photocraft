@@ -26,6 +26,8 @@ pub(super) fn assert_saved_cache(path: &Path, keep: bool) {
 #[test]
 fn json_rpc_pcraft_render_cache_opt_out_for_zip_and_directory() {
     let root = std::env::temp_dir().join(format!("pc-rpc-render-cache-{}", std::process::id()));
+    let _cleanup = super::RemoveOnDrop(root.clone());
+    let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let mut headless = Headless::trusted_local();
     headless.session.add_document(raw_smart_object(&root.join("source.dng")), None);
@@ -47,5 +49,4 @@ fn json_rpc_pcraft_render_cache_opt_out_for_zip_and_directory() {
     assert!(error.to_string().contains("`pcraftRenderCaches` must be true or false"), "{error}");
     assert_eq!(std::fs::read(zip).unwrap(), before);
     assert!(headless.session.active().unwrap().doc.layers[0].surface().is_some());
-    std::fs::remove_dir_all(root).unwrap();
 }
