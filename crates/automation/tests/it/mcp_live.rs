@@ -52,6 +52,7 @@ fn assert_gui_unavailable(result: &CallToolResult, tool: &str) {
     assert_eq!(result.is_error, Some(true));
     let message = text(result);
     assert!(message.contains(tool) && message.contains("running headless"), "{message}");
+    assert!(message.contains("Save any headless work you want to keep before restarting"), "{message}");
     assert!(message.contains("Open PhotoCraft with agent connections allowed") && message.contains("restart this MCP session"), "{message}");
     assert!(!message.contains("--control") && !message.contains("--bridge"), "{message}");
 }

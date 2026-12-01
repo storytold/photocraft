@@ -692,6 +692,7 @@ impl PhotocraftMcp {
         let message = if matches!(&*self.backend, Backend::Live(_)) {
             format!(
                 "`{name}` needs the PhotoCraft desktop app, and this MCP session is running headless. \
+                 Save any headless work you want to keep before restarting. \
                  Open PhotoCraft with agent connections allowed, then restart this MCP session."
             )
         } else {
