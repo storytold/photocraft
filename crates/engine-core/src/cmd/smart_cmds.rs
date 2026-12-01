@@ -447,6 +447,8 @@ mod stack_cache;
 mod unpack;
 
 #[cfg(test)]
+mod convert_opacity_tests;
+#[cfg(test)]
 mod indexed_bitmap_tests;
 #[cfg(test)]
 mod reset_transform_enabled_tests;

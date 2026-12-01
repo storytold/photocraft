@@ -224,8 +224,9 @@ fn any_layer(l: &Layer, f: &dyn Fn(&Layer) -> bool) -> bool {
 }
 
 /// Builds the smart-object layer replacing `l` in `doc`: the layer (with its mask, effects and
-/// fill opacity) becomes a nested document cropped to its rendered bounds; visibility, opacity,
-/// blend mode, clipping and label stay on the smart layer. The cache is the exact composite, so
+/// fill opacity) becomes a nested document cropped to its rendered bounds. Visibility, clipping and
+/// label stay on the smart layer; the layer's own opacity and blend mode stay on the contents and the
+/// smart layer is left at 100 % with that blend mode (#18463). The cache is the exact composite, so
 /// the document looks the same before and after.
 pub fn layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
     single_layer_to_smart(doc, l, |inner| layers_to_smart(doc, &l.name, vec![inner]))
@@ -252,12 +253,8 @@ fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) ->
     let background = doc.is_background(l.id);
     let mut inner = l.clone();
     inner.visible = true;
-    inner.opacity = 1.0;
     inner.clipped = false;
     inner.locks = Default::default();
-    if !(inner.is_group() && inner.blend == BlendMode::PassThrough) {
-        inner.blend = BlendMode::Normal;
-    }
     if background {
         inner.name = "Layer 0".into();
     }
@@ -266,7 +263,7 @@ fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) ->
         out.name = "Layer 0".into();
     }
     out.visible = l.visible;
-    out.opacity = l.opacity;
+    out.opacity = 1.0;
     out.blend = if l.blend == BlendMode::PassThrough { BlendMode::Normal } else { l.blend };
     out.clipped = l.clipped;
     out.label = l.label;
