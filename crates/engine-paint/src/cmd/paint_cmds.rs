@@ -198,6 +198,14 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let reverse = b(p, "reverse", false);
     let opacity = opacity(p, "paint.gradient")?;
     let blend = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(photocraft_color::BlendMode::Normal);
+    // RGB 32-bit can't draw the 12 modes its dropdown greys (#17531). Lab and Grayscale draw every
+    // mode, also the ones greyed there, so only RGB 32-bit is checked.
+    if let Some(st) = s.active()
+        && st.doc.mode == photocraft_color::ColorMode::Rgb
+        && st.doc.depth == photocraft_color::SampleType::F32
+    {
+        crate::pixel_fill::check_mode_available("paint.gradient", &st.doc, blend)?;
+    }
     let dither = b(p, "dither", true); // Photoshop dithers gradients by default (reduces banding).
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {
@@ -310,6 +318,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "gradient_32bit_modes_tests.rs"]
+mod gradient_32bit_modes_tests;
 
 #[cfg(test)]
 mod bucket_no_op_history_tests;
