@@ -816,19 +816,46 @@ fn paste_lorem(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn update_all(s: &mut Session) -> Result<Value> {
-    let mut n = 0;
-    s.edit("Update All Text Layers", |doc, _| {
-        let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-        let ids: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).map(|(_, _, l)| l.id).collect();
-        for id in ids {
-            if let Some(Layer { content: LayerContent::Text(t), .. }) = doc.layer_mut(id) {
-                refresh_at(dpi, format, t);
-                n += 1;
-            }
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let mut texts = doc
+        .walk()
+        .into_iter()
+        .filter_map(|(_, _, l)| match &l.content {
+            LayerContent::Text(text) => Some((l.id, text)),
+            _ => None,
+        })
+        .peekable();
+    if texts.peek().is_none() {
+        return Ok(json!({"updated": 0}));
+    }
+    let generation = photocraft_raster::spill::read_error_generation();
+    doc.scratch_health().map_err(EngineError::Other)?;
+    let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+    let mut count = 0;
+    let mut changes = Vec::new();
+    for (id, text) in texts {
+        let mut refreshed = text.clone();
+        refresh_at(dpi, format, &mut refreshed);
+        // An identical render keeps its existing PSD block, including imported metadata.
+        // A missing block can still be restored even if its pixels were already current.
+        if text.cache != refreshed.cache || (text.psd_raw.is_none() && refreshed.psd_raw.is_some()) {
+            changes.push((id, refreshed.cache, refreshed.psd_raw));
         }
-        Ok(())
-    })?;
-    Ok(json!({"updated": n}))
+        count += 1;
+    }
+    photocraft_raster::spill::check_since(generation).and_then(|()| doc.scratch_health()).map_err(EngineError::Other)?;
+    if !changes.is_empty() {
+        s.edit("Update All Text Layers", |doc, _| {
+            for (id, cache, psd_raw) in changes {
+                if let Some(Layer { content: LayerContent::Text(text), .. }) = doc.layer_mut(id) {
+                    text.cache = cache;
+                    text.psd_raw = psd_raw;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(json!({"updated": count}))
 }
 
 fn style_font_missing(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> bool {
@@ -1104,7 +1131,7 @@ pub fn specs() -> Vec<CommandSpec> {
             set_path_placement
         ),
         spec!("type.detachFromPath", "Release Type from Path", &[], LP, is_path_text, detach_from_path),
-        spec!("type.updateAllTextLayers", "Update All Text Layers", &["Type"], "{}", any_text, |s, _| update_all(s)),
+        spec!("type.updateAllTextLayers", "Update All Text Layers", &["Type"], "{}", has_doc, |s, _| update_all(s)),
         spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &["Type"], "{} (with the default family)", any_text, |s, _| replace_fonts(
             s,
             &serde_json::Map::new(),
@@ -1143,6 +1170,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "type_update_all_layers_tests.rs"]
+mod update_all_layers_tests;
 
 #[cfg(test)]
 #[path = "type_anti_alias_history_tests.rs"]
