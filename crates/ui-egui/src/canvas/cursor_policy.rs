@@ -169,6 +169,16 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     if tool == Tool::ArtHistoryBrush {
         return app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap));
     }
+    // The Background Eraser refuses a layer mask and the composite of a 32-bit document, and shows
+    // the not-allowed cursor over both (#18097). The targets the issue left unmeasured (an alpha
+    // channel, Quick Mask, an adjustment layer, colour channels) keep the tip cursor.
+    if tool == Tool::BackgroundEraser {
+        let Some(state) = app.session.active() else { return false };
+        let target = super::paint_target(app);
+        let mask = target.as_str() == Some("mask") && !crate::adjustment_layer_active(state);
+        let wide = target.as_str() == Some("pixels") && state.doc.depth == photocraft_color::SampleType::F32;
+        return mask || wide;
+    }
     if !matches!(tool, Tool::Brush | Tool::Eraser | Tool::PaintBucket | Tool::MixerBrush | Tool::ColorReplacement) {
         return false;
     }
@@ -307,3 +317,7 @@ mod color_replacement_pixel_lock_cursor_tests;
 #[cfg(test)]
 #[path = "art_history_mode_cursor_tests.rs"]
 mod art_history_mode_cursor_tests;
+
+#[cfg(test)]
+#[path = "background_eraser_target_cursor_tests.rs"]
+mod background_eraser_target_cursor_tests;

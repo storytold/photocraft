@@ -70,6 +70,9 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         return None;
     }
     let st = s.active()?;
+    if id == "layer.translate" && matches!(crate::commands::explicit_layer(s, &params), Ok(None)) && st.selected_layers().len() > 1 {
+        return None;
+    }
     let layer = crate::commands::layer_param(s, &params).ok()?;
     // The Art History Brush's text was measured on a layer's pixels only.
     let pixels = crate::channel_cmds::target_of(&params) == crate::channel_cmds::Target::Pixels;
@@ -112,3 +115,7 @@ pub fn color_replacement_target(s: &Session, params: &Value) -> Option<&'static 
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "cmd/layer_multi_cmds/move_hidden_in_selection_tests.rs"]
+mod move_hidden_in_selection_tests;
