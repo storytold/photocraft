@@ -104,7 +104,8 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
         "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
-        _ => id.starts_with("layer.combineShapes.") && !matches!(c, LayerContent::Shape(_)),
+        // Combine Shapes is judged on the whole selection in [`disabled`] (#18450), not the active layer alone.
+        _ => false,
     }
 }
 
@@ -241,6 +242,11 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // A filter on locked pixels would open and then refuse its OK, so it is greyed instead.
     if id.starts_with("filter.") && active.is_some_and(|l| locked_layer_blocks(id, l, &crate::canvas::paint_target(app))) {
         return true;
+    }
+    // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
+    if id.starts_with("layer.combineShapes.") {
+        let sel = st.selected_layers();
+        return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
     if several_layers_block(&st.doc, st.selected_layers(), id) {
         return true;
@@ -667,3 +673,7 @@ mod locked_layer_filter_enable_tests;
 #[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
 mod several_layers_distort_greyed_tests;
+
+#[cfg(test)]
+#[path = "combine_shapes_enabled_states_tests.rs"]
+mod combine_shapes_enabled_states_tests;

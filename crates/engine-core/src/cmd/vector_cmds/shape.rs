@@ -948,6 +948,14 @@ pub(super) fn combine_shapes(s: &mut Session, p: &Value, op: &str, label: &str) 
         let op = op_from(op).ok_or_else(|| EngineError::Other(format!("unknown op `{op}`")))?;
         return merge_shape_layers(s, &ids, Some(op), label, None);
     }
+    // Without an explicit layer/subpath, refuse a greyed menu state instead of editing one layer (#18450).
+    if p.get("layer").is_none() && p.get("subpath").is_none() {
+        let d = s.active().ok_or(EngineError::NoDocument)?;
+        let shapes = d.selected_layers().iter().filter(|id| d.doc.layer(**id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)))).count();
+        if shapes < 2 {
+            return Err(EngineError::Other("Combine Shapes needs two or more shape layers".into()));
+        }
+    }
     shape_edit(s, &with(p, "op", json!(op)))
 }
 
