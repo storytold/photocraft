@@ -31,7 +31,7 @@ fn shadow(e: &Effect) -> (f32, f32) {
 
 /// A document whose active layer carries `e`.
 fn styled(kind: &str, p: Value) -> (Session, LayerId) {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Shape"})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
