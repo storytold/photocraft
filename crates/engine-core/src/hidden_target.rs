@@ -63,15 +63,16 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         return None;
     }
     let params = crate::channel_cmds::inject_target(s, id, params.clone());
-    if crate::channel_cmds::is_channel_target(&params) {
-        return None;
-    }
-    // The Color Replacement tool's target refusals come first: a hidden layer's mask gets them (#17782).
+    // The Color Replacement tool's target refusals come first: a hidden layer's mask gets them (#17782),
+    // and so do an alpha channel and the Quick Mask, which other commands may paint.
     // Admission returns them, so a refused stroke leaves a floating selection floating, with no History step.
     if id == "paint.colorReplacement"
         && let Some(why) = color_replacement_target(s, &params)
     {
         return Some(why);
+    }
+    if crate::channel_cmds::is_channel_target(&params) {
+        return None;
     }
     let st = s.active()?;
     if id == "layer.translate" && matches!(crate::commands::explicit_layer(s, &params), Ok(None)) && st.selected_layers().len() > 1 {
