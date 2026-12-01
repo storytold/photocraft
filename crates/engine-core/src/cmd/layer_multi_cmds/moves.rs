@@ -239,12 +239,12 @@ fn board_after_move(boards: &[(LayerId, photocraft_geom::Rect)], from: Option<La
 }
 
 /// One planned auto-nest move: its order (walk order, then its place above a clip base), the
-/// layer, and the boards it leaves and joins.
-type Nest = ((usize, usize), LayerId, Option<LayerId>, Option<LayerId>);
+/// layer, and the board it joins (`None`: the top level).
+type Nest = ((usize, usize), LayerId, Option<LayerId>);
 
 /// Move-tool auto-nesting, as in Photoshop: after a Move drag, a layer now on another artboard
 /// joins that board, on top of its stack, and a layer moved off every board leaves its board for
-/// the top level, directly above the board it left. A layer whose centre is on no board but that
+/// the top level, above every other top-level layer (#18151). A layer whose centre is on no board but that
 /// still overlaps its own board stays in it, and one off its board joins a board holding more than a tenth of
 /// its area ([`board_after_move`]). Artboards share one canvas, so without this a
 /// layer dragged onto another board stayed in its old board and was clipped away by it.
@@ -291,7 +291,7 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
             continue;
         }
         for (k, m) in group.into_iter().enumerate() {
-            plan.push(((order, k), m.id, from, to));
+            plan.push(((order, k), m.id, to));
             carried.extend(doc.path_of(m.id));
         }
     }
@@ -302,32 +302,12 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
     let moving: Vec<LayerId> = plan.iter().map(|p| p.1).collect();
     let before = crate::clip_group::Before::read(doc, &moving);
     let mut nested = Vec::with_capacity(plan.len());
-    // How many layers have left each board so far: each goes above the last one.
-    let mut left: Vec<(LayerId, usize)> = Vec::new();
-    for (_, id, from, to) in plan {
+    for (_, id, to) in plan {
         let Some(layer) = doc.remove(id) else { continue };
-        match to {
-            Some(board) => match doc.layer_mut(board).and_then(Layer::children_mut) {
-                Some(children) => children.push(layer),
-                None => doc.layers.push(layer),
-            },
-            None => {
-                let above = from.and_then(|b| doc.layers.iter().position(|t| t.id == b)).map_or(doc.layers.len(), |i| i + 1);
-                let count = left.iter_mut().find(|(b, _)| Some(*b) == from);
-                let n = match count {
-                    Some((_, n)) => {
-                        *n += 1;
-                        *n - 1
-                    }
-                    None => {
-                        if let Some(b) = from {
-                            left.push((b, 1));
-                        }
-                        0
-                    }
-                };
-                doc.layers.insert((above + n).min(doc.layers.len()), layer);
-            }
+        // Bottom to top, so layers leaving together keep their order at the top of the stack.
+        match to.and_then(|board| doc.layer_mut(board)).and_then(Layer::children_mut) {
+            Some(children) => children.push(layer),
+            None => doc.layers.push(layer),
         }
         nested.push(id);
     }

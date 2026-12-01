@@ -935,7 +935,7 @@ fn children(s: &Session, board: LayerId) -> Vec<LayerId> {
 
 /// Auto-nesting (Photoshop's Move tool): a layer dragged onto another artboard joins it, on top of
 /// its stack, instead of staying in its old board and being clipped away; dragged onto the
-/// pasteboard, it leaves for the top level, above the board it left. One step for Undo.
+/// pasteboard, it leaves for the top level, on top of the stack (#18151). One step for Undo.
 #[test]
 fn a_layer_moved_onto_another_artboard_joins_it() {
     for depth in [8, 16, 32] {
@@ -949,12 +949,10 @@ fn a_layer_moved_onto_another_artboard_joins_it() {
         assert!(red_at(&s, 205, 25), "{depth}: shows on board B");
         assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{depth}: one step");
 
-        // Off every board: to the top level, directly above the board it left.
+        // Off every board: to the top level, above every other top-level layer.
         s.execute("layer.translate", json!({"layer": red.0, "dx": -100, "dy": 0, "nest": true})).unwrap();
         assert_eq!(doc(&s).artboard_of(red), None, "{depth}");
-        let top: Vec<LayerId> = doc(&s).layers.iter().map(|l| l.id).collect();
-        let at = top.iter().position(|id| *id == red).unwrap();
-        assert_eq!(top.get(at - 1), Some(&b), "{depth}: above the board it left");
+        assert_eq!(doc(&s).layers.last().map(|l| l.id), Some(red), "{depth}: on top of the stack");
         assert!(red_at(&s, 105, 25), "{depth}: shows over the pasteboard");
 
         // Undo takes the move and the change of board back together.
