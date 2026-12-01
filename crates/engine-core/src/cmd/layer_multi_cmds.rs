@@ -19,7 +19,7 @@ mod selection;
 mod structure;
 
 pub use crate::damage::{layer_bounds, same_pixels, selection_only_change, step_damage};
-use align::{align, distribute};
+use align::{align, distribute, position_locked};
 use moves::link_groups;
 pub use moves::shift_surface;
 #[cfg(test)]
@@ -52,8 +52,9 @@ fn can_align(s: &Session) -> std::result::Result<(), String> {
     match d.selected_layers().len() {
         0 => Err("no layer selected".into()),
         // Photoshop aligns to an active selection however many layers are selected; without one,
-        // a single layer aligns to the canvas and 2+ align to each other.
-        _ => Ok(()),
+        // a single layer aligns to the canvas and 2+ align to each other. A selected layer with
+        // Lock Position greys the entries (#18443).
+        _ => position_locked(&d.doc, d.selected_layers(), false).map_or(Ok(()), Err),
     }
 }
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
@@ -157,9 +158,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "Group from Layers…",
             &["Layer", "New"],
             None,
-            r##"{"layer":id?,"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent)} (no layer: every selected layer; the new group starts collapsed)"##,
-            has_layer,
-            group_layers
+            r##"{"layer":id?,"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent)} (no layer: every selected layer; the new group starts expanded with one target and collapsed with multiple targets)"##,
+            structure::can_group_from_layers,
+            structure::group_from_layers
         ),
         spec!("layer.arrange.reverse", "Reverse", &["Layer", "Arrange"], None, "{}", two_plus, |s, _| reverse(s)),
         spec!(
@@ -183,3 +184,15 @@ mod layers_panel_parity_tests;
 
 #[cfg(test)]
 mod tile_damage_tests;
+
+#[cfg(test)]
+mod group_from_layers_background_tests;
+
+#[cfg(test)]
+mod group_from_layers_clipping_tests;
+
+#[cfg(test)]
+mod merge_layers_history_match_tests;
+
+#[cfg(test)]
+mod group_from_layers_one_layer_expanded_tests;

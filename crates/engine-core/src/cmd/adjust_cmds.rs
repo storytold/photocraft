@@ -103,9 +103,11 @@ pub fn selective_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adj
 /// Color Lookup from params: `"lut"` (a built-in look id or `"none"`), `"file"` (a .cube / .3dl /
 /// .look path, native only) or `"data"` (file text, or base64 with `"dataEncoding":"base64"`).
 /// `"lutFormat":"cube|3dl|look"` (`"auto"`: detect) can supply the format when the file name doesn't identify it.
-/// `"interpolation":"trilinear|tetrahedral"`, `"dither":bool`. The table is embedded in the
-/// layer, as Photoshop does. Unspecified fields keep `base`'s values; a key of the wrong type is an
-/// error.
+/// `"interpolation":"trilinear|tetrahedral"`, `"dither":bool`. `"dataOrder":"rgb|bgr"` (default
+/// `rgb`) and `"tableOrder":"rgb|bgr"` (default `bgr`, the standard layout) say how a 3D `.cube`
+/// loaded in the same call is read (#14423); [`cube_in_order`] bakes them into the table. The
+/// table is embedded in the layer, as Photoshop does. Unspecified fields keep `base`'s values; a
+/// key of the wrong type is an error.
 pub fn lookup_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjustment> {
     const CMD: &str = "colorLookup";
     let (mut name, mut lut, mut size, mut tetrahedral, mut dither, mut source) = match base {
@@ -118,6 +120,16 @@ pub fn lookup_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjust
     if !matches!(encoding, "text" | "base64") {
         return Err(bad(CMD, "`dataEncoding` must be \"text\" or \"base64\""));
     }
+    let order = |key: &str| match opt_str(CMD, p, key)? {
+        None => Ok(None),
+        Some("rgb") => Ok(Some(false)),
+        Some("bgr") => Ok(Some(true)),
+        Some(o) => Err(bad(CMD, format!("`{key}` must be \"rgb\" or \"bgr\", not `{o}`"))),
+    };
+    // Data Order BGR reverses each table line; Table Order RGB (not the standard BGR) makes red the slowest index.
+    let (data_order, table_order) = (order("dataOrder")?, order("tableOrder")?);
+    let swap_out = data_order.unwrap_or(false);
+    let swap_in = !table_order.unwrap_or(true);
     let format = match opt_str(CMD, p, "lutFormat")? {
         None | Some("auto") => None,
         Some("cube") => Some(craft_cms::lutfile::Format::Cube),
@@ -157,7 +169,8 @@ pub fn lookup_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjust
         let f = craft_cms::lutfile::parse_as(format, &bytes).map_err(|e| bad(CMD, format!("{path}: {}", e.0)))?;
         loaded = Some((f, base_name(path), Some(lut_source(format, bytes))));
     }
-    if let Some((f, label, src)) = loaded {
+    let fresh = loaded.is_some();
+    if let Some((f, label, mut src)) = loaded {
         if !f.domain_is_default() {
             return Err(bad(
                 CMD,
@@ -169,8 +182,24 @@ pub fn lookup_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjust
         }
         name = label;
         size = f.size as u32;
-        lut = Some(std::sync::Arc::new(f.data));
+        let ordered = src.as_ref().is_some_and(|s| s.format == LutFormat::Cube && is_3d_cube(&s.bytes));
+        lut = Some(std::sync::Arc::new(if ordered && (swap_in || swap_out) { cube_in_order(&f.data, f.size, swap_in, swap_out) } else { f.data }));
+        if let Some(src) = src.as_mut().filter(|_| ordered) {
+            (src.data_order_bgr, src.table_order_rgb) = (swap_out, swap_in);
+        }
         source = src;
+    }
+    // An order given on its own re-reads the 3D `.cube` the layer keeps in the new orders (the Properties panel's Data
+    // Order and Table Order); the one not given keeps the file's current order.
+    if !fresh
+        && (data_order.is_some() || table_order.is_some())
+        && let Some(src) = source.as_mut().filter(|s| s.format == LutFormat::Cube && is_3d_cube(&s.bytes))
+    {
+        let f = craft_cms::lutfile::parse_as(craft_cms::lutfile::Format::Cube, &src.bytes).map_err(|e| bad(CMD, e.0))?;
+        let swap_out = data_order.unwrap_or(src.data_order_bgr);
+        let swap_in = table_order.map_or(src.table_order_rgb, |bgr| !bgr);
+        lut = Some(std::sync::Arc::new(if swap_in || swap_out { cube_in_order(&f.data, f.size, swap_in, swap_out) } else { f.data }));
+        (src.data_order_bgr, src.table_order_rgb) = (swap_out, swap_in);
     }
     match opt_str(CMD, p, "interpolation")? {
         None => {}
@@ -187,6 +216,86 @@ pub fn lookup_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjust
     Ok(Adjustment::ColorLookup { name, lut, size, tetrahedral, dither, source })
 }
 
+/// Reads one UTF-16 code unit from its two bytes, little- or big-endian.
+type Utf16Unit = fn([u8; 2]) -> u16;
+
+/// Whether a `.cube` file's text declares a 3D table (`LUT_3D_SIZE`, which wins over `LUT_1D_SIZE` as in the
+/// parser). Data Order and Table Order were measured on 3D tables only; a 1D `.cube` keeps its result.
+///
+/// The text is decoded as it is read and nothing of it is copied: the Properties panel asks on every draw. The scan
+/// stops at the `LUT_3D_SIZE` line, which a file normally names before its rows; like the parser, it still finds one
+/// that comes after them.
+pub fn is_3d_cube(bytes: &[u8]) -> bool {
+    let (body, wide): (&[u8], Option<Utf16Unit>) = match bytes {
+        [0xFF, 0xFE, rest @ ..] => (rest, Some(u16::from_le_bytes)),
+        [0xFE, 0xFF, rest @ ..] => (rest, Some(u16::from_be_bytes)),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => (rest, None),
+        _ => (bytes, None),
+    };
+    let chars: Box<dyn Iterator<Item = char>> = match wide {
+        Some(from) => Box::new(char::decode_utf16(body.as_chunks::<2>().0.iter().map(move |&c| from(c))).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))),
+        None => Box::new(body.iter().map(|&b| if b.is_ascii() { char::from(b) } else { char::REPLACEMENT_CHARACTER })),
+    };
+    let mut line = String::new();
+    for c in chars.chain(std::iter::once('\n')) {
+        if c != '\n' && c != '\r' {
+            line.push(c);
+            continue;
+        }
+        let first = line.split('#').next().unwrap_or("").split_whitespace().next().unwrap_or("");
+        if first == "LUT_3D_SIZE" {
+            return true;
+        }
+        line.clear();
+    }
+    false
+}
+
+/// A standard `n`³ table (red index fastest, lines R G B) re-read in the reference application's other orders:
+/// `swap_in` (Table Order RGB) reads the file with the red index slowest, `swap_out` (Data Order BGR) reads each
+/// line as B G R. Both are red/blue swaps, of the input axes and of the outputs. The same rule PR #9218 applies to a
+/// PSD's stored `tableOrder` / `dataOrder`. A short table reads its missing nodes as black (the parser has
+/// already checked the length).
+fn cube_in_order(data: &[f32], n: usize, swap_in: bool, swap_out: bool) -> Vec<f32> {
+    let mut out = Vec::with_capacity(data.len());
+    for b in 0..n {
+        for g in 0..n {
+            for r in 0..n {
+                let node = if swap_in { (r * n + g) * n + b } else { (b * n + g) * n + r };
+                let mut c: [f32; 3] = node.checked_mul(3).and_then(|at| data.get(at..at + 3)).and_then(|s| s.try_into().ok()).unwrap_or_default();
+                if swap_out {
+                    c.reverse();
+                }
+                out.extend(c);
+            }
+        }
+    }
+    out
+}
+
+/// A Color Lookup smart filter's `recorded` params with the interpolation and dither it renders with written out:
+/// a key it never recorded runs as trilinear without dither (`lookup_from_params` with no base), and the legacy
+/// `tetrahedral` flag, which wins over `interpolation`, becomes `interpolation`. Its editor opens on these rather than
+/// on Image › Adjustments' tetrahedral-and-dither defaults, so OK without an edit keeps the filter's look (#14419).
+/// Params `lookup_from_params` would refuse come back unchanged.
+pub fn lookup_filter_params(recorded: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    const CMD: &str = "colorLookup";
+    let p = Value::Object(recorded.clone());
+    let (Ok(flag), Ok(named), Ok(dither)) = (opt_bool(CMD, &p, "tetrahedral"), opt_str(CMD, &p, "interpolation"), opt_bool(CMD, &p, "dither")) else {
+        return recorded.clone();
+    };
+    // `lookup_from_params` refuses an unknown name even when the flag overrides it, so check the name first.
+    let tetrahedral = match named {
+        None | Some("trilinear" | "tetrahedral") => flag.unwrap_or(named == Some("tetrahedral")),
+        Some(_) => return recorded.clone(),
+    };
+    let mut out = recorded.clone();
+    out.remove("tetrahedral");
+    out.insert("interpolation".into(), json!(if tetrahedral { "tetrahedral" } else { "trilinear" }));
+    out.insert("dither".into(), json!(dither.unwrap_or(false)));
+    out
+}
+
 /// A loaded LUT file, tagged with the format [`craft_cms::lutfile::parse`] read it as.
 fn lut_source(format: craft_cms::lutfile::Format, bytes: Vec<u8>) -> LutSource {
     let format = match format {
@@ -194,7 +303,8 @@ fn lut_source(format: craft_cms::lutfile::Format, bytes: Vec<u8>) -> LutSource {
         craft_cms::lutfile::Format::ThreeDl => LutFormat::ThreeDl,
         craft_cms::lutfile::Format::Look => LutFormat::Look,
     };
-    LutSource { format, bytes: std::sync::Arc::new(bytes) }
+    // Read in the default orders; a `.cube` read in others says so where it is loaded.
+    LutSource { format, bytes: std::sync::Arc::new(bytes), data_order_bgr: false, table_order_rgb: false }
 }
 
 fn builtin_ids() -> String {
@@ -903,3 +1013,15 @@ fn black_white_auto(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "color_lookup_order_tests.rs"]
+mod color_lookup_order_tests;
+
+#[cfg(test)]
+#[path = "color_lookup_defaults_tests.rs"]
+mod color_lookup_defaults_tests;
+
+#[cfg(test)]
+#[path = "color_lookup_layer_order_tests.rs"]
+mod color_lookup_layer_order_tests;

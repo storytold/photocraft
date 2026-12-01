@@ -6,11 +6,12 @@ use std::ops::RangeInclusive;
 
 use craft::behavior::{EditEvents, IconId, NumberCodec};
 use craft::ui::bars::{Bar, BarHome, BarKind, BarOutput, BarTool};
-use craft::ui::buttons::ToggleButton;
+use craft::ui::buttons::{IconButton, PopupMark, ToggleButton};
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, MemoProps, MemoView, Outbox, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
+use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
 use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft::ui::text::{NumberField, RangeAlert};
@@ -100,14 +101,64 @@ pub(crate) fn edit_key(app: &PhotocraftApp) -> (Option<End>, bool) {
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let tool = app.ui.tool;
     let ending = ending(app, tool);
+    // The bar's right end stays for every tool. It reads only copies of the app's state: the body holds the app.
+    let searching = app.ui.palette.open;
+    let workspaces = crate::workspace_ui::switcher_entries(&app.workspaces.set);
+    let mut ends = Vec::new();
     let mut bar = Bar::new(tl!("Options").to_owned(), BarKind::Options);
     if let Some(ending) = &ending {
         bar = bar.commit_cancel(ending.commit.clone(), ending.cancel.clone());
     }
+    bar = bar.trailing(|ui, _| right_end(ui, searching, &workspaces, &mut ends));
     // A value control of the bar takes the wheel without a click, as the Mode dropdown and the fields did.
     let shown = bar.show(ui, |ui, _| with_env(ui, |set| set.wheel = Some(WheelScope::Free), |ui| body(app, ui)));
     if let Some(ending) = ending {
         answer(app, ui, tool, ending.end, &shown.output);
+    }
+    // The bar may run its right end more than once in a pass (it measures it first); each request runs once.
+    for end in ends {
+        match end {
+            RightEnd::Search => run_menu_command(app, ui.ctx(), "edit.search"),
+            RightEnd::Workspace(pick) => run_menu_command(app, ui.ctx(), &pick.command()),
+        }
+    }
+}
+
+/// What the bar's right end asked for this pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RightEnd {
+    /// The Search button was clicked.
+    Search,
+    /// A row of the workspace switcher's menu was picked.
+    Workspace(crate::workspace_ui::SwitcherPick),
+}
+
+/// The bar's right end: the Search button, which opens and closes the search Edit › Search opens, then the workspace
+/// switcher, whose menu runs the Window › Workspace commands (`workspaces` are its rows).
+fn right_end(ui: &mut egui::Ui, searching: bool, workspaces: &[Entry<crate::workspace_ui::SwitcherPick>], ends: &mut Vec<RightEnd>) {
+    let mut send = |end: RightEnd| {
+        if !ends.contains(&end) {
+            ends.push(end);
+        }
+    };
+    let tip = tl!("Search for tools, help, and more");
+    let search = IconButton::new(IconId::new("search")).label(tip.to_owned()).tooltip(tip).selected(searching).show(ui);
+    if search.clicked() {
+        send(RightEnd::Search);
+    }
+    // One button with its arrow: a press on either opens the menu.
+    let tip = tl!("Choose a Workspace");
+    let switcher = IconButton::new(IconId::new("app_window")).label(tip.to_owned()).tooltip(tip).popup(PopupKind::Menu).popup_mark(PopupMark::Menu).show(ui);
+    if let Some(pick) = Menu::new(tip.to_owned()).opened_by(&switcher.response, Trigger::Press).pick(ui, workspaces).picked {
+        send(RightEnd::Workspace(pick));
+    }
+}
+
+/// Runs menu command `id` as its menu item does; a refusal shows in the status line.
+fn run_menu_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
+    if let Err(e) = crate::menus::invoke(app, ctx, id, json!({})) {
+        app.ui.status = e;
+        app.ui.status_error = true;
     }
 }
 
@@ -237,18 +288,21 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The bar lead's view.
+/// The bar lead's view. Its members sit in a row of their own: a memoized view's children take no slots on the bar's
+/// line, so without the row they would stand at the top of the view, the small arrow above the icon's middle (#17946).
 fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
-    let home = BarHome::new(tl!("Home").to_owned(), Bind::given(props.home_on)).enabled(props.home_enabled).show(ui);
-    if home.events.value().is_some() {
-        props.out.send(LeadEvent::Home);
-    }
-    let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).show(ui);
-    // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
-    let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
-    if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
-        props.out.send(LeadEvent::Reset(reset));
-    }
+    let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
+        let home = BarHome::new(tl!("Home").to_owned(), Bind::given(props.home_on)).enabled(props.home_enabled).show(ui);
+        if home.events.value().is_some() {
+            props.out.send(LeadEvent::Home);
+        }
+        let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).show(ui);
+        // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
+        let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
+        if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
+            props.out.send(LeadEvent::Reset(reset));
+        }
+    });
 }
 
 /// The Mode, Opacity and Flow of the stamp tools, Healing and Art History: the tool's own brush's, kept per tool like its
@@ -262,27 +316,43 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     // Pattern Stamp's list has Behind, greyed on the Background.
     let entries = fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), threshold);
     if !entries.is_empty() {
-        let current =
-            if tool == Tool::PatternStamp && brush.behind { PaintMode::Behind } else { PaintMode::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode)) };
+        let current = if tool == Tool::Healing && app.ui.tool_options.healing_replace {
+            PaintMode::HealingReplace
+        } else if tool == Tool::PatternStamp && brush.behind {
+            PaintMode::Behind
+        } else {
+            PaintMode::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
+        };
         let picked = labelled(ui, tl!("Mode"), |ui| {
             let select = fill::mode_select(Bind::given(current), &entries);
             let select = if tool == Tool::CloneStamp { select.tooltip(tl!("Painting Mode")) } else { select };
             select.show(ui)
         });
         if let Some(mode) = picked.and_then(|shown| shown.events.value().cloned()) {
-            let mut after = brush.clone();
-            match mode {
-                PaintMode::Blend(blend) => {
-                    after.mode = blend;
-                    if tool == Tool::PatternStamp {
-                        after.behind = false;
-                    }
+            if mode == PaintMode::HealingReplace {
+                // Replace (#12101): a tool option like the painting tools' Clear, with no brush
+                // value to write: the next stroke carries mode:"replace", and picking a Mode adds
+                // no History step.
+                app.ui.tool_options.healing_replace = true;
+            } else {
+                if tool == Tool::Healing {
+                    // Any of the seven blend modes leaves Replace (#12101).
+                    app.ui.tool_options.healing_replace = false;
                 }
-                PaintMode::Behind => after.behind = true,
-                PaintMode::Clear => {}
+                let mut after = brush.clone();
+                match mode {
+                    PaintMode::Blend(blend) => {
+                        after.mode = blend;
+                        if tool == Tool::PatternStamp {
+                            after.behind = false;
+                        }
+                    }
+                    PaintMode::Behind => after.behind = true,
+                    PaintMode::Clear | PaintMode::HealingReplace => {}
+                }
+                // A pick is one step of its own.
+                crate::brush_panel::commit_keyed(app, &brush, &after, None);
             }
-            // A pick is one step of its own.
-            crate::brush_panel::commit_keyed(app, &brush, &after, None);
         }
     }
     // Both stamps use whole percents. Only Clone Stamp alerts on an out-of-range commit (#12607).
@@ -345,8 +415,8 @@ pub(super) fn labelled<R>(ui: &mut egui::Ui, label: &str, mut add: impl FnMut(&m
 }
 
 /// A check box named `label` over `value`.
-pub(super) fn check(ui: &mut egui::Ui, label: &str, value: &mut bool) {
-    Checkbox::new(Bind::bound(value)).label(label.to_owned()).show(ui);
+pub(super) fn check(ui: &mut egui::Ui, label: &str, value: Bind<'_, bool>) {
+    Checkbox::new(value).label(label.to_owned()).show(ui);
 }
 
 /// A number field named `label` over `value` (in `unit` when it is not empty), limited to `range`. The events of this
@@ -417,3 +487,15 @@ mod clone_stamp_fields_tests;
 #[cfg(test)]
 #[path = "art_history_bar_controls_tests.rs"]
 mod art_history_bar_controls_tests;
+
+#[cfg(test)]
+#[path = "../healing_mode_menu_tests.rs"]
+mod healing_mode_menu_tests;
+
+#[cfg(test)]
+#[path = "../options_bar_search_button_tests.rs"]
+mod options_bar_search_button_tests;
+
+#[cfg(test)]
+#[path = "../options_bar_workspace_switcher_tests.rs"]
+mod options_bar_workspace_switcher_tests;
