@@ -2,12 +2,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use craft::host::{AppInfo, Host};
 use craft::i18n::{Format, I18n};
-use craft::ui::runtime::{
-    access::{NodeKey, Role},
-    env::Env,
-};
-use craft::ui::testing::Fixture;
-use craft::ui::testing::focus::AccessActionKind;
+use craft::ui::runtime::{access::Role, env::Env};
+use craft::ui::testing::{Fixture, access::NodeKey, focus::AccessActionKind};
 use egui::{Key, Modifiers};
 use photocraft_engine::Session;
 use serde_json::json;
