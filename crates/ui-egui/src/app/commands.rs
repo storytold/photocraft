@@ -202,7 +202,7 @@ impl PhotocraftApp {
             "layer.vectorMask.add" | "layer.vectorMask.fromPath" | "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll" | "layer.vectorMask.currentPath"
         ) && on_active_layer;
         let r = if id == "actions.play" {
-            actions::play(self, &params).map_err(EngineError::Other)
+            actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
             actions::runner::run_view(self, id, params).map_err(EngineError::Other)
         } else {

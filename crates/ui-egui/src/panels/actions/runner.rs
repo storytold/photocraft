@@ -79,7 +79,7 @@ pub(crate) fn token_of(app: &PhotocraftApp, dialog: DialogId) -> Option<u64> {
 
 /// Replay edits synchronously, with view steps handled by the shell in the same order.
 /// Engine steps keep the headless action semantics (no dialogs or background jobs).
-pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> photocraft_engine::Result<Value> {
     // A new Play ends a Step by Step or Pause For playback that is waiting for its next step (none
     // waits while a playback runs its steps, so a Play Action step never ends its own).
     playback::stop(app);
@@ -105,7 +105,7 @@ fn conditional(app: &mut PhotocraftApp, p: &Value, budget: &mut PlaybackBudget) 
     let played = if holds { then } else { otherwise };
     let mut out = json!({"if": condition, "holds": holds, "played": played});
     if let Some(name) = played {
-        let r = play_owned(app, &json!({"action": name}), None, &[], budget)?;
+        let r = play_owned(app, &json!({"action": name}), None, &[], budget).map_err(|error| error.to_string())?;
         for key in ["failed", "paused", "stopped"] {
             if let Some(v) = r.get(key) {
                 out[key] = v.clone();
@@ -245,7 +245,7 @@ fn play_owned(
     suspended: Option<Value>,
     inner: &[(String, usize)],
     budget: &mut PlaybackBudget,
-) -> Result<Value, String> {
+) -> photocraft_engine::Result<Value> {
     // An action automation wrote plays under automation's gate even when the user starts it (its
     // key, the panel, Button Mode); nested calls, a paused step's dialog and the steps' own
     // commands see that gate too.
@@ -541,7 +541,7 @@ impl ActionRunner for ShellRunner<'_> {
         let app = &mut *self.app;
         let target = app.session.active().map(|d| d.doc.id);
         let result = match id {
-            "actions.play" => play_owned(app, &p, None, &[], budget),
+            "actions.play" => play_owned(app, &p, None, &[], budget).map_err(|error| error.to_string()),
             "actions.conditional" => conditional(app, &p, budget),
             _ if actions_cmds::saves_smart_contents(&app.session, id) => app.session.execute(actions_cmds::SAVE_CONTENTS, json!({})).map_err(|e| e.to_string()),
             _ if actions_cmds::shell_save_command(id) => {
@@ -583,8 +583,8 @@ fn play_steps(
     suspended: Option<Value>,
     inner: &[(String, usize)],
     budget: &mut PlaybackBudget,
-) -> Result<Value, String> {
-    let planned = actions_cmds::playback_plan(&app.session, params).map_err(|e| e.to_string());
+) -> photocraft_engine::Result<Value> {
+    let planned = actions_cmds::playback_plan(&app.session, params);
     let (index, action, from) = match planned {
         Ok(plan) => plan,
         Err(e) => {
@@ -598,7 +598,7 @@ fn play_steps(
         Err(e) => {
             actions_cmds::finish_pending_history(&mut app.session);
             restore_recording(app, suspended.as_ref());
-            return Err(e.to_string());
+            return Err(e);
         }
     };
     let owner = recording
@@ -618,7 +618,7 @@ fn play_steps(
         let target = app.session.active().map(|d| d.doc.id);
         let outcome = match play_owned(app, &json!({"action": name, "from": child_from}), None, rest, budget) {
             Ok(value) => called(app, &action.name, step, "actions.play", &value, target),
-            Err(error) => Called::Failed(error, None),
+            Err(error) => Called::Failed(error.to_string(), None),
         };
         match outcome {
             Called::Done => {
@@ -1241,7 +1241,7 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
     // A dialog's own step runs on its confirm; a paced wait's step already ran and was counted.
     let own = u64::from(!paused.timed);
     app.session.authorize = gate;
-    let mut played = play_owned(app, &params, owner, inner, &mut PlaybackBudget::new());
+    let mut played = play_owned(app, &params, owner, inner, &mut PlaybackBudget::new()).map_err(|error| error.to_string());
     // Paused again at a later dialog of the same call: that dialog carries the rest of the set.
     if let Ok(v) = &played
         && let Some(dialog) = v.get("paused").and_then(waiting_dialog)
