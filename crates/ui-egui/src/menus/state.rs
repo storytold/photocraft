@@ -69,6 +69,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::analysis::handles(id) {
         return true;
     }
+    if app.ui.text_edit.is_some() && matches!(id, "type.updateAllTextLayers" | "type.replaceAllMissingFonts" | "type.resolveMissingFonts") {
+        return false;
+    }
     // The view command wrapper otherwise uses the engine's document-level availability.
     if id == "type.pasteLoremIpsum" {
         return app.ui.text_edit.is_some() && app.session.is_enabled(id);
