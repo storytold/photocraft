@@ -131,13 +131,12 @@ fn delete_on_an_ordinary_pixel_layer_clears_the_selection_to_transparency() {
 #[test]
 fn background_without_selection_or_with_a_channel_target_keeps_its_existing_key_command() {
     let mut app = background();
-    let key_command = |app| super::delete_key_command(app, "edit.clear".into());
-    assert_eq!(key_command(&app), "layer.delete");
+    assert_eq!(super::delete_key_command(&app, "edit.clear".into()), "layer.delete");
     mark_pixel_selection(&mut app);
     app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-    assert_eq!(key_command(&app), "edit.clear");
+    assert_eq!(super::delete_key_command(&app, "edit.clear".into()), "edit.clear");
     app.run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     app.run("channel.new", json!({"name": "Alpha", "fill": "selection"})).unwrap();
     assert!(matches!(app.session.active().unwrap().channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Alpha(_)));
-    assert_eq!(key_command(&app), "edit.clear");
+    assert_eq!(super::delete_key_command(&app, "edit.clear".into()), "edit.clear");
 }
