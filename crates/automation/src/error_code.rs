@@ -11,6 +11,7 @@ impl AutomationError {
             Self::BadRequest(_) => Code::InvalidParameters,
             Self::PathNotAuthorized(_) => Code::PathNotAuthorized,
             Self::FileNotFound(_) => Code::FileNotFound,
+            Self::CancelledWithPartial(_) => Code::Cancelled,
             Self::BudgetExceeded(_) | Self::Import(IoError::PsdApprovalRequired { .. } | IoError::PsdImportBudget { .. }) => Code::BudgetExceeded,
             Self::ReportedApp { code, .. } => *code,
             _ => Code::InternalError,

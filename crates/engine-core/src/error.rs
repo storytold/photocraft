@@ -16,6 +16,32 @@ pub enum AutomationErrorCode {
     InternalError,
 }
 
+/// Numeric fields for an automation client to explain or handle a PSD memory refusal.
+#[derive(Clone, Copy, Debug)]
+pub struct AutomationMemoryError {
+    pub required: u64,
+    pub soft_limit: Option<u64>,
+    pub hard_limit: u64,
+    pub available_ram: Option<u64>,
+}
+
+impl AutomationMemoryError {
+    pub fn insert_into(self, value: &mut serde_json::Value) {
+        use serde_json::json;
+        value["required"] = json!(self.required);
+        value["hard"] = json!(self.hard_limit);
+        value["hardLimit"] = json!(self.hard_limit);
+        if let Some(soft) = self.soft_limit {
+            value["soft"] = json!(soft);
+            value["softLimit"] = json!(soft);
+        }
+        if let Some(available) = self.available_ram {
+            value["available"] = json!(available);
+            value["availableRam"] = json!(available);
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum EngineError {
     /// Displays with the nearest registered ids, if any ([`command_hints`], #3674).
@@ -153,6 +179,29 @@ impl EngineError {
             Self::Cancelled => Code::Cancelled,
             Self::BatchLimit(_) | Self::PsdApprovalRequired { .. } | Self::PsdHardBudget { .. } => Code::BudgetExceeded,
             _ => Code::InternalError,
+        }
+    }
+
+    pub fn automation_memory(&self) -> Option<AutomationMemoryError> {
+        match *self {
+            Self::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram, .. } => {
+                Some(AutomationMemoryError { required, soft_limit: Some(soft_limit), hard_limit, available_ram })
+            }
+            Self::PsdHardBudget { required, limit, free_memory, .. } => {
+                Some(AutomationMemoryError { required, soft_limit: None, hard_limit: limit, available_ram: free_memory })
+            }
+            _ => None,
+        }
+    }
+
+    /// Adds wire fields alongside the error message the caller already chose to display.
+    pub fn insert_automation_fields(&self, value: &mut serde_json::Value) {
+        value["errorCode"] = serde_json::json!(self.automation_code());
+        if let Self::Disabled(_, reason) = self {
+            value["reason"] = serde_json::json!(reason);
+        }
+        if let Some(memory) = self.automation_memory() {
+            memory.insert_into(value);
         }
     }
 

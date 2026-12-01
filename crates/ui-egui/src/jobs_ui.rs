@@ -616,12 +616,16 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use craft::automation::control::result_reply;
-        let reply = match &e.outcome {
-            JobOutcome::Done(v) if cancelled_batch => json!({"ok": false, "error": "cancelled", "errorCode": "cancelled", "result": v}),
+        use photocraft_engine::error::AutomationErrorCode;
+        let mut reply = match &e.outcome {
+            JobOutcome::Done(v) if cancelled_batch => json!({"ok": false, "error": "cancelled", "errorCode": AutomationErrorCode::Cancelled, "result": v}),
             JobOutcome::Done(v) => result_reply(Ok(v.clone())),
-            JobOutcome::Failed(err) => result_reply(Err(err.clone())),
-            JobOutcome::Cancelled => json!({"ok": false, "error": "cancelled", "errorCode": "cancelled"}),
+            JobOutcome::Failed(err) => json!({"ok": false, "error": err, "errorCode": AutomationErrorCode::InternalError}),
+            JobOutcome::Cancelled => json!({"ok": false, "error": "cancelled", "errorCode": AutomationErrorCode::Cancelled}),
         };
+        if let Some(error) = &e.error {
+            error.insert_automation_fields(&mut reply);
+        }
         app.reply_job(e.id, &reply);
     }
     // A Free Transform commit's session ends with its job (then reported like any job).

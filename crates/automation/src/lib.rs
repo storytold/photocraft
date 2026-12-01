@@ -53,6 +53,8 @@ pub enum AutomationError {
     FileNotFound(String),
     #[error("{0}")]
     BudgetExceeded(String),
+    #[error("cancelled; partial result: {0}")]
+    CancelledWithPartial(serde_json::Value),
     #[error("I/O: {0}")]
     Io(String),
     #[error(transparent)]
@@ -66,7 +68,13 @@ pub enum AutomationError {
     #[error("app: {0}")]
     App(String),
     #[error("app: {message}")]
-    ReportedApp { code: AutomationErrorCode, message: String, reason: Option<String>, partial_result: Option<serde_json::Value> },
+    ReportedApp {
+        code: AutomationErrorCode,
+        message: String,
+        reason: Option<String>,
+        memory: Option<photocraft_engine::error::AutomationMemoryError>,
+        partial_result: Option<serde_json::Value>,
+    },
     #[error("{0}")]
     Other(String),
 }

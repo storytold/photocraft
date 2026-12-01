@@ -69,10 +69,8 @@ fn run_waiting(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut Photoc
 fn run_waiting_command(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut PhotocraftApp) -> photocraft_engine::Result<Value>) -> Reply {
     run_waiting_reply(app, wait, |app| {
         run(app).map_err(|error| {
-            let mut reply = json!({"ok": false, "error": error.to_string(), "errorCode": error.automation_code()});
-            if let photocraft_engine::EngineError::Disabled(_, reason) = error {
-                reply["reason"] = json!(reason);
-            }
+            let mut reply = json!({"ok": false, "error": error.to_string()});
+            error.insert_automation_fields(&mut reply);
             Reply::Done(reply)
         })
     })

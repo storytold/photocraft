@@ -20,7 +20,7 @@ use crate::budgets::{BatchReplyBudget, MAX_PREVIEW_SIDE, check_png, json_bytes};
 use crate::headless::Headless;
 use crate::live::{Live, LiveConfig, Target};
 use crate::security::MAX_BATCH_STEPS;
-use crate::{AuthorizedWorkspace, AutomationError, files};
+use crate::{AuthorizedWorkspace, AutomationError, AutomationErrorCode, files};
 
 /// Where tools are executed.
 pub enum Backend {
@@ -520,19 +520,24 @@ fn bounded_tool_result(result: CallToolResult) -> CallToolResult {
 }
 
 fn fail(e: impl std::fmt::Display) -> CallToolResult {
-    let result = CallToolResult::error(vec![Content::text(e.to_string())]);
-    if json_bytes(&result).is_err() {
-        return CallToolResult::error(vec![Content::text("response budget exceeded; operation may have completed")]);
-    }
-    result
+    fail_coded(e, AutomationErrorCode::InternalError)
 }
 
-fn fail_coded(error: impl std::fmt::Display, code: crate::AutomationErrorCode) -> CallToolResult {
+fn invalid_parameters(error: impl std::fmt::Display) -> CallToolResult {
+    fail_coded(error, AutomationErrorCode::InvalidParameters)
+}
+
+fn disabled_tool(reason: String) -> CallToolResult {
+    let code = AutomationErrorCode::CommandDisabled;
+    bounded_coded_error(reason.clone(), json!({"code": code, "error": reason, "reason": reason}), code)
+}
+
+fn fail_coded(error: impl std::fmt::Display, code: AutomationErrorCode) -> CallToolResult {
     let error = error.to_string();
     bounded_coded_error(error.clone(), json!({"code": code, "error": error}), code)
 }
 
-fn bounded_coded_error(text: String, structured: Value, code: crate::AutomationErrorCode) -> CallToolResult {
+fn bounded_coded_error(text: String, structured: Value, code: AutomationErrorCode) -> CallToolResult {
     let mut result = CallToolResult::error(vec![Content::text(text)]);
     result.structured_content = Some(structured);
     if json_bytes(&result).is_ok() {
@@ -568,31 +573,21 @@ fn png_result(png: &[u8], note: String) -> CallToolResult {
 /// hard amounts, because no approval can raise that ceiling, and adds the free memory when
 /// measured memory set the limit.
 fn attach_memory_error_details(obj: &mut Value, err: &AutomationError) {
-    let Some(obj) = obj.as_object_mut() else { return };
-    match err {
-        AutomationError::Import(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram })
-        | AutomationError::Engine(photocraft_engine::EngineError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram, .. }) => {
-            obj.insert("required".into(), json!(required));
-            obj.insert("soft".into(), json!(soft_limit));
-            obj.insert("softLimit".into(), json!(soft_limit));
-            obj.insert("hard".into(), json!(hard_limit));
-            obj.insert("hardLimit".into(), json!(hard_limit));
-            if let Some(avail) = available_ram {
-                obj.insert("available".into(), json!(avail));
-                obj.insert("availableRam".into(), json!(avail));
-            }
+    use photocraft_engine::error::AutomationMemoryError;
+
+    let memory = match err {
+        AutomationError::Engine(error) => error.automation_memory(),
+        AutomationError::Import(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) => {
+            Some(AutomationMemoryError { required: *required, soft_limit: Some(*soft_limit), hard_limit: *hard_limit, available_ram: *available_ram })
         }
-        AutomationError::Import(photocraft_io::IoError::PsdImportBudget { required, limit, free_memory })
-        | AutomationError::Engine(photocraft_engine::EngineError::PsdHardBudget { required, limit, free_memory, .. }) => {
-            obj.insert("required".into(), json!(required));
-            obj.insert("hard".into(), json!(limit));
-            obj.insert("hardLimit".into(), json!(limit));
-            if let Some(free) = free_memory {
-                obj.insert("available".into(), json!(free));
-                obj.insert("availableRam".into(), json!(free));
-            }
+        AutomationError::Import(photocraft_io::IoError::PsdImportBudget { required, limit, free_memory }) => {
+            Some(AutomationMemoryError { required: *required, soft_limit: None, hard_limit: *limit, available_ram: *free_memory })
         }
-        _ => {}
+        AutomationError::ReportedApp { memory, .. } => *memory,
+        _ => None,
+    };
+    if let Some(memory) = memory {
+        memory.insert_into(obj);
     }
 }
 
@@ -603,17 +598,20 @@ fn to_result(r: Result<Value, AutomationError>) -> Result<CallToolResult, McpErr
             let mut obj = json!({"error": e.to_string()});
             attach_memory_error_details(&mut obj, &e);
             let text = serde_json::to_string(&obj).unwrap_or_else(|_| e.to_string());
-            let code = e.code();
-            obj["code"] = json!(code);
-            if let Some(reason) = e.disabled_reason() {
-                obj["reason"] = json!(reason);
-            }
-            if let AutomationError::ReportedApp { partial_result: Some(partial), .. } = e {
-                obj["partialResult"] = partial;
-            }
-            bounded_coded_error(text, obj, code)
+            append_error_code_and_result(&mut obj, &e);
+            bounded_coded_error(text, obj, e.code())
         }
     })
+}
+
+fn append_error_code_and_result(obj: &mut Value, error: &AutomationError) {
+    obj["code"] = json!(error.code());
+    if let Some(reason) = error.disabled_reason() {
+        obj["reason"] = json!(reason);
+    }
+    if let AutomationError::CancelledWithPartial(partial) | AutomationError::ReportedApp { partial_result: Some(partial), .. } = error {
+        obj["partialResult"] = partial.clone();
+    }
 }
 
 /// A `doc_place` call's command options, including the explicit high-memory approval.
@@ -635,7 +633,7 @@ fn place_options(p: &PlaceParams) -> Value {
 }
 
 fn bridge_only(name: &str) -> Result<CallToolResult, McpError> {
-    Ok(fail(format!(
+    Ok(disabled_tool(format!(
         "`{name}` drives the live GUI and needs bridge mode: start the app with \
          `photocraft --control <port> --control-token-file <path>`, then run \
          `photocraft-cli mcp --bridge 127.0.0.1:<port> --control-token-file <path>`"
@@ -750,7 +748,7 @@ impl PhotocraftMcp {
         }
         let response = match b.call_read("ui.screenshot", json!({})).await {
             Ok(response) => response,
-            Err(error) => return Ok(fail(error)),
+            Err(error) => return Ok(fail_coded(&error, error.code())),
         };
         let Some(encoded) = response.get("base64").and_then(Value::as_str) else {
             return Ok(fail("app screenshot response did not contain PNG data"));
@@ -762,7 +760,7 @@ impl PhotocraftMcp {
         let bytes = match downscale_png(&bytes, max_side.unwrap_or(0)) {
             Ok(Some(small)) => small,
             Ok(None) => bytes,
-            Err(error) => return Ok(fail(error)),
+            Err(error) => return Ok(fail_coded(&error, error.code())),
         };
         if let Err(error) = check_png(bytes.len()) {
             return Ok(fail_coded(&error, error.code()));
@@ -896,7 +894,7 @@ impl PhotocraftMcp {
         // The app's command runs on its active document: an `index` it cannot honour is refused
         // rather than dropped, or another document's contents would be replaced.
         if index.is_some() {
-            return Ok(fail("`index` is only supported in headless mode; in bridge mode select the document in the app first"));
+            return Ok(invalid_parameters("`index` is only supported in headless mode; in bridge mode select the document in the app first"));
         }
         self.run_command("layer.smartObjects.replaceContents".into(), bridge_params, true).await
     }
@@ -1011,7 +1009,7 @@ impl PhotocraftMcp {
     #[tool(description = "Export the document to another format (same as doc_save with an explicit path/format).")]
     async fn doc_export(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
         if p.path.is_none() {
-            return Ok(fail("doc_export needs `path`"));
+            return Ok(invalid_parameters("doc_export needs `path`"));
         }
         self.save_impl(p).await
     }
@@ -1060,7 +1058,7 @@ impl PhotocraftMcp {
             return Ok(no_backend());
         };
         if p.index.is_some() {
-            return Ok(fail("`index` is only supported in headless mode; bridge previews capture the app window"));
+            return Ok(invalid_parameters("`index` is only supported in headless mode; bridge previews capture the app window"));
         }
         self.screenshot(&b, Some(max)).await
     }
@@ -1101,7 +1099,7 @@ impl PhotocraftMcp {
         };
         let all = match all {
             Ok(v) => v,
-            Err(e) => return Ok(fail(e)),
+            Err(e) => return Ok(fail_coded(&e, e.code())),
         };
         let needle = p.filter.map(|f| f.to_lowercase());
         let enabled_only = p.enabled_only.unwrap_or(false);
@@ -1247,7 +1245,7 @@ fn same_target(a: Option<&Target>, b: Option<&Target>) -> bool {
 }
 
 fn bridge_only_headless(name: &str) -> Result<CallToolResult, McpError> {
-    Ok(fail(format!("`{name}` is only available in headless mode (in the GUI use the window/tab UI or control_call)")))
+    Ok(disabled_tool(format!("`{name}` is only available in headless mode (in the GUI use the window/tab UI or control_call)")))
 }
 
 impl PhotocraftMcp {
@@ -1258,13 +1256,22 @@ impl PhotocraftMcp {
     /// Run one command in either backend; `at` is its place in a batch, for progress.
     async fn step(&self, id: String, params: Value, wait: bool, waiter: &mut Waiter, at: (usize, usize)) -> Result<Value, AutomationError> {
         let none = || Err(AutomationError::Other("internal error: no headless session or app bridge".into()));
+        let reports_partial_cancellation = id == "file.automate.batch";
         // Live mode goes wherever its last resolve pointed: the app, or a headless session.
-        match (self.headless_session(), self.bridge_client()) {
+        let result = match (self.headless_session(), self.bridge_client()) {
             (Some(_), _) if wait => self.headless_wait(id, params, waiter, at).await.unwrap_or_else(none),
             (Some(_), _) => self.headless_op(move |h| h.command_start(&id, params, false)).await.unwrap_or_else(none),
             (None, Some(b)) if wait => self.bridge_wait(&b, id, params, waiter, at).await,
             (None, Some(b)) => b.call("engine.execute", json!({"command": id, "params": params, "wait": false})).await,
             (None, None) => none(),
+        };
+        if reports_partial_cancellation {
+            match result {
+                Ok(value) if value.get("cancelled").and_then(Value::as_bool) == Some(true) => Err(AutomationError::CancelledWithPartial(value)),
+                other => other,
+            }
+        } else {
+            result
         }
     }
 
@@ -1288,7 +1295,11 @@ impl PhotocraftMcp {
             }
             if !same_target(pinned.as_ref(), self.target().as_ref()) {
                 failed += 1;
-                results.push(json!({"ok": false, "error": "PhotoCraft restarted (or the session changed) during the batch; this step and the ones after it did not run"}));
+                results.push(json!({
+                    "ok": false,
+                    "error": "PhotoCraft restarted (or the session changed) during the batch; this step and the ones after it did not run",
+                    "code": crate::AutomationErrorCode::InternalError,
+                }));
                 break;
             }
             let response = self.step(s.id, s.params.unwrap_or_else(|| json!({})), s.wait.unwrap_or(true), &mut waiter, (i, total)).await;
@@ -1298,12 +1309,17 @@ impl PhotocraftMcp {
                 Err(error) => {
                     let mut obj = json!({"ok": false, "error": error.to_string()});
                     attach_memory_error_details(&mut obj, &error);
+                    append_error_code_and_result(&mut obj, &error);
                     obj
                 }
             };
             if let Err(error) = reply_budget.charge(&result) {
                 failed += 1;
-                results.push(json!({"ok": false, "error": format!("batch response budget exceeded; current step may have completed: {error}")}));
+                results.push(json!({
+                    "ok": false,
+                    "error": format!("batch response budget exceeded; current step may have completed: {error}"),
+                    "code": error.code(),
+                }));
                 break;
             }
             results.push(result);
@@ -1334,24 +1350,24 @@ impl PhotocraftMcp {
         let tga_bits = match p.tga_bits.map(|b| (b, photocraft_io::TgaBits::from_bits(u64::from(b)))) {
             None => None,
             Some((_, Some(bits))) => Some(bits),
-            Some((b, None)) => return Ok(fail(format!("`tgaBits` must be 24 or 32, got {b}"))),
+            Some((b, None)) => return Ok(invalid_parameters(format!("`tgaBits` must be 24 or 32, got {b}"))),
         };
         let dpx_bits = match p.dpx_bits.map(|b| (b, photocraft_io::DpxBits::from_bits(u64::from(b)))) {
             None => None,
             Some((_, Some(bits))) => Some(bits),
-            Some((b, None)) => return Ok(fail(format!("`dpxBits` must be 8, 10, 12 or 16, got {b}"))),
+            Some((b, None)) => return Ok(invalid_parameters(format!("`dpxBits` must be 8, 10, 12 or 16, got {b}"))),
         };
         let tiff_compression = match photocraft_engine::file_cmds::tiff_compression_param(&json!({"tiffCompression": p.tiff_compression}), "save") {
             Ok(c) => c,
-            Err(e) => return Ok(fail(e.to_string())),
+            Err(e) => return Ok(fail_coded(&e, e.automation_code())),
         };
         if let Some(q) = p.quality.filter(|q| !(1..=100).contains(q)) {
-            return Ok(fail(format!("`quality` must be a whole number from 1 to 100, got {q}")));
+            return Ok(invalid_parameters(format!("`quality` must be a whole number from 1 to 100, got {q}")));
         }
         let dds_compression = match p.dds_compression.as_deref().map(|c| (c, photocraft_io::DdsCompression::from_name(c))) {
             None => None,
             Some((_, Some(c))) => Some(c),
-            Some((c, None)) => return Ok(fail(format!("`ddsCompression` must be none, bc1, bc2 or bc3, got {c:?}"))),
+            Some((c, None)) => return Ok(invalid_parameters(format!("`ddsCompression` must be none, bc1, bc2 or bc3, got {c:?}"))),
         };
         if let Some(b) = self.bridge_client() {
             // The bridge forwards to the running app's `app.save`, which takes only an optional
@@ -1373,7 +1389,7 @@ impl PhotocraftMcp {
             .flatten()
             .collect();
             if !unsupported.is_empty() {
-                return Ok(fail(format!("bridge mode saves with the app's current settings; `{}` need headless mode", unsupported.join("`, `"))));
+                return Ok(invalid_parameters(format!("bridge mode saves with the app's current settings; `{}` need headless mode", unsupported.join("`, `"))));
             }
             let mut params = json!({});
             if let Some(path) = p.path {

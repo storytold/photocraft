@@ -19,11 +19,11 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 
-use crate::AutomationError;
 use crate::budgets::MAX_RESPONSE_BYTES;
 use crate::security::{
     AUTH_METHOD, CHALLENGE_METHOD, IO_TIMEOUT, MAX_REQUEST_BYTES, ProofRole, generate_nonce, handshake_proof, is_hex256, proof_matches, validate_token,
 };
+use crate::{AutomationError, AutomationErrorCode};
 
 type Conn = (BufReader<tokio::net::tcp::OwnedReadHalf>, tokio::net::tcp::OwnedWriteHalf);
 
@@ -279,18 +279,33 @@ fn reply_result(v: &Value) -> Result<Value, AutomationError> {
     if v.get("ok").and_then(Value::as_bool) == Some(true) {
         return Ok(v.get("result").cloned().unwrap_or(Value::Null));
     }
-    let error = v.get("error").and_then(Value::as_str).unwrap_or("unknown error");
+    Err(app_reply_error(v, None, "unknown error"))
+}
+
+/// The immediate control reply and its polled job status carry the same failure fields.
+pub(crate) fn app_reply_error(v: &Value, known_code: Option<AutomationErrorCode>, default_message: &str) -> AutomationError {
+    let error = v.get("error").and_then(Value::as_str).filter(|error| !error.is_empty()).unwrap_or(default_message);
     let partial_result = v.get("result").filter(|result| !result.is_null());
     let message = match partial_result {
         Some(result) => format!("{error}; partial result: {result}"),
         _ => error.to_owned(),
     };
-    let code = v.get("errorCode").filter(|value| value.is_string()).and_then(|value| serde_json::from_value(value.clone()).ok());
+    let code = known_code.or_else(|| v.get("errorCode").filter(|value| value.is_string()).and_then(|value| serde_json::from_value(value.clone()).ok()));
     if let Some(code) = code {
         let reason = v.get("reason").and_then(Value::as_str).map(str::to_owned);
-        return Err(AutomationError::ReportedApp { code, message, reason, partial_result: partial_result.cloned() });
+        let memory = if code == AutomationErrorCode::BudgetExceeded {
+            v["required"].as_u64().zip(v["hardLimit"].as_u64()).map(|(required, hard_limit)| photocraft_engine::error::AutomationMemoryError {
+                required,
+                soft_limit: v["softLimit"].as_u64(),
+                hard_limit,
+                available_ram: v["availableRam"].as_u64(),
+            })
+        } else {
+            None
+        };
+        return AutomationError::ReportedApp { code, message, reason, memory, partial_result: partial_result.cloned() };
     }
-    Err(AutomationError::App(message))
+    AutomationError::App(message)
 }
 
 #[cfg(test)]

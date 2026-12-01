@@ -315,6 +315,7 @@ async fn errors_are_tool_errors_not_crashes() {
     let client = connect(PhotocraftMcp::headless()).await;
     let r = call(&client, "command_run", json!({"id": "no.such.command"})).await;
     assert_eq!(r.is_error, Some(true));
+    assert_eq!(r.structured_content.as_ref().unwrap()["code"], "unknown_command");
     assert!(text(&r).contains("unknown command"));
     // #3674: the error names the nearest registered id.
     let r = call(&client, "command_run", json!({"id": "engine.commands"})).await;
@@ -326,6 +327,7 @@ async fn errors_are_tool_errors_not_crashes() {
     assert_eq!(r.is_error, Some(true));
     let r = call(&client, "doc_export", json!({})).await;
     assert_eq!(r.is_error, Some(true));
+    assert_eq!(r.structured_content.as_ref().unwrap()["code"], "invalid_parameters");
     // Quality 0 is refused, not clamped to 1 (serde already refuses 500, -1 and "85").
     let r = call(&client, "doc_save", json!({"path": "q.jpg", "quality": 0})).await;
     assert_eq!(r.is_error, Some(true));
@@ -1092,6 +1094,10 @@ async fn fake_app() -> (String, tokio::task::JoinHandle<Vec<Value>>) {
 ///
 /// [`ServerHandshake`]: photocraft_automation::security::ServerHandshake
 async fn fake_app_with_screenshot(screenshot_png: Option<Vec<u8>>) -> (String, tokio::task::JoinHandle<Vec<Value>>) {
+    fake_app_with_responses(screenshot_png, None).await
+}
+
+async fn fake_app_with_responses(screenshot_png: Option<Vec<u8>>, job: Option<Value>) -> (String, tokio::task::JoinHandle<Vec<Value>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let h = tokio::spawn(async move {
@@ -1114,6 +1120,8 @@ async fn fake_app_with_screenshot(screenshot_png: Option<Vec<u8>>) -> (String, t
                 "ui.inspect" => {
                     json!({"id": id, "ok": true, "result": {"tool": "brush", "panels": ["layers"]}})
                 }
+                "engine.execute" if job.is_some() => json!({"id": id, "ok": true, "result": {"job": 7, "pending": true}}),
+                "jobs.list" if job.is_some() => json!({"id": id, "ok": true, "result": {"jobs": [job.as_ref()]}}),
                 "engine.execute" => {
                     json!({"id": id, "ok": true, "result": {"ran": req["params"]["command"], "params": req["params"]["params"], "wait": req["params"]["wait"]}})
                 }
@@ -1140,6 +1148,31 @@ async fn fake_app_with_screenshot(screenshot_png: Option<Vec<u8>>) -> (String, t
         seen
     });
     (addr, h)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_poll_keeps_cancelled_outputs_and_typed_memory_refusals() {
+    let partial = json!({"files": ["a.png"], "cancelled": true});
+    let cases = [
+        ("file.automate.batch", json!({"id": 7, "state": "cancelled", "result": partial}), json!({"code": "cancelled", "partialResult": partial})),
+        (
+            "filter.blur.gaussianBlur",
+            json!({"id": 7, "state": "failed", "error": "Too big", "errorCode": "budget_exceeded", "required": 800, "hardLimit": 400}),
+            json!({"code": "budget_exceeded", "required": 800, "hardLimit": 400}),
+        ),
+    ];
+    for (command, job, expected) in cases {
+        let (addr, app) = fake_app_with_responses(None, Some(job)).await;
+        let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
+        let reply = call(&client, "command_run", json!({"id": command})).await;
+        assert_eq!(reply.is_error, Some(true));
+        let payload = reply.structured_content.as_ref().unwrap();
+        for (field, value) in expected.as_object().unwrap() {
+            assert_eq!(&payload[field], value, "{reply:?}");
+        }
+        client.cancel().await.unwrap();
+        app.abort();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
