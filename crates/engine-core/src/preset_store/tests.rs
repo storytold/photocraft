@@ -579,6 +579,40 @@ fn patterns_survive_a_restart() {
     assert_eq!((toner.width, toner.height), (8, 6), "its pixels and size still load");
 }
 
+/// The colour table of the Indexed document a pattern was defined from (#16726) survives a
+/// restart, and an index written before that member loads the pattern with no table.
+#[test]
+fn an_indexed_patterns_colour_table_survives_a_restart() {
+    let dir = TempDir::new("pattern-table");
+    let (mut s, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    define_pattern(&mut s, "Ink", "#c02040", 8);
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();
+    s.execute("edit.definePattern", json!({"name": "Indexed ink", "rect": [0, 0, 4, 4]})).unwrap();
+    let table = s.active().unwrap().doc.color_table.clone();
+    assert!(table.is_some());
+
+    let (t, _) = session(&dir);
+    let ink = t.patterns.items.iter().find(|p| p.name == "Indexed ink").unwrap();
+    assert_eq!(ink.source_mode, Some(photocraft_color::ColorMode::Indexed));
+    assert_eq!(ink.source_table, table, "the table comes back with the pattern");
+    let rgb = t.patterns.items.iter().find(|p| p.name == "Ink").unwrap();
+    assert_eq!(rgb.source_table, None, "an RGB source has no table");
+
+    let index = dir.0.join(PATTERNS_FILE);
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    let mut removed = 0;
+    for entry in manifest["patterns"].as_array_mut().unwrap() {
+        removed += usize::from(entry.as_object_mut().unwrap().remove("source_table").is_some());
+    }
+    assert_eq!(removed, 1, "the writer names the member only where there is a table");
+    std::fs::write(&index, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+    let (older, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let ink = older.patterns.items.iter().find(|p| p.name == "Indexed ink").unwrap();
+    assert_eq!((ink.source_mode, ink.source_table.clone()), (Some(photocraft_color::ColorMode::Indexed), None), "an older index records no table");
+}
+
 fn define_pattern(s: &mut Session, name: &str, color: &str, width: u32) {
     s.execute("file.new", json!({"width": width, "height": 6})).unwrap();
     crate::tests::fill_active(s, None, color);

@@ -139,6 +139,10 @@ pub struct PatternM {
     /// (`photocraft_doc::Pattern::source_mode`); absent in older files, which recorded no source.
     #[serde(default)]
     pub source_mode: Option<ColorMode>,
+    /// The colour table of the Indexed document it was defined from
+    /// (`photocraft_doc::Pattern::source_table`); absent for other sources and in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_table: Option<photocraft_doc::ColorTable>,
     pub surface: SurfaceM,
 }
 

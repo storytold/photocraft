@@ -6,6 +6,8 @@ use photocraft_color::{ColorMode, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::{AllocationError, Interrupt, Surface};
 
+use crate::ColorTable;
+
 /// Largest pattern edge a file may declare (the PSD reader's limit; Define Pattern stops at 8000).
 pub const MAX_EDGE: u32 = 30_000;
 
@@ -76,6 +78,12 @@ pub struct Pattern {
     /// how the library and a document dedupe, so defining pixels that are already stored keeps the
     /// source mode of the pattern that got there first.
     pub source_mode: Option<ColorMode>,
+    /// The colour table of the Indexed Color document Edit › Define Pattern took this pattern
+    /// from, alongside [`Self::source_mode`] (#16726): a Pattern Stamp stroke in an Indexed
+    /// document paints only a pattern carrying that document's own table, as the reference does.
+    /// `None` for every other source, and for patterns saved before the table was recorded. Not
+    /// part of the id, like the source mode.
+    pub source_table: Option<ColorTable>,
     pub surface: Surface,
 }
 
@@ -127,7 +135,7 @@ impl Pattern {
         ctl.check().map_err(|_| PatternBuildError::Cancelled)?;
         let h2 = fnv(h1 ^ 0x9e37_79b9_7f4a_7c15, format!("{:?}", surface.format()).as_bytes());
         let id = format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", (h1 >> 32) as u32, (h1 >> 16) as u16, h1 as u16, (h2 >> 48) as u16, h2 & 0xffff_ffff_ffff);
-        Ok(Pattern { id, name, width, height, source_mode: None, surface })
+        Ok(Pattern { id, name, width, height, source_mode: None, source_table: None, surface })
     }
 
     /// A pattern with an id derived from its name and pixels (same content → same id, so
@@ -149,7 +157,7 @@ impl Pattern {
         }
         let h2 = fnv(h1 ^ 0x9e37_79b9_7f4a_7c15, format!("{:?}", surface.format()).as_bytes());
         let id = format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", (h1 >> 32) as u32, (h1 >> 16) as u16, h1 as u16, (h2 >> 48) as u16, h2 & 0xffff_ffff_ffff);
-        Pattern { id, name, width, height, source_mode: None, surface }
+        Pattern { id, name, width, height, source_mode: None, source_table: None, surface }
     }
 
     /// The name shown in UIs: Photoshop's localisation keys (`$$$/Patterns/…=Water`) show
@@ -358,6 +366,7 @@ mod tests {
             width,
             height,
             source_mode: None,
+            source_table: None,
             surface: Surface::new(format),
         };
         let float = PixelFormat::new(photocraft_color::ColorMode::Rgb, SampleType::F32, true);
@@ -383,6 +392,7 @@ mod tests {
             width,
             height,
             source_mode: None,
+            source_table: None,
             surface: Surface::new(format),
         };
         let float = PixelFormat::new(photocraft_color::ColorMode::Rgb, SampleType::F32, true);
