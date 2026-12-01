@@ -545,6 +545,7 @@ impl ToolSet {
         let gradient_before = app.ui.tool_options.clone();
         if let Some(mode) = self.gradient_blend {
             app.ui.tool_options.gradient_blend_mode = mode;
+            app.ui.tool_options.gradient_behind = false;
         }
         if let Some(v) = &self.stroke_trace {
             app.stroke_trace.set(v);
