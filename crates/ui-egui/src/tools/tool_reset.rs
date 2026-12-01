@@ -106,11 +106,12 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
     }
 }
 
-/// Reset All Tools: every option, the selection mode and every tool's brush.
+/// Reset All Tools: every option except Zoom In/Out, the selection mode and every tool's brush.
 fn reset_all(app: &mut PhotocraftApp) {
     crate::frame_tool::clear(app);
     app.ui.frame_tool = Default::default();
-    *app.ui.tool_options = ToolOptions::default();
+    let zoom_in = app.ui.tool_options.zoom_in;
+    *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
     app.ui.artboard_tool = Default::default();
     app.ui.selection_mode = 0;
     reset_session_brush(app);
@@ -134,8 +135,8 @@ fn reset_session_brush(app: &mut PhotocraftApp) {
 
 /// The fields of [`option_keys`] that Reset Tool leaves as they are, as the reference app does
 /// (Zoom Out, #12066; Patch Structure and Color, #12127; Content-Aware Move Mode, #12183).
-/// They stay in [`option_keys`], so a tool preset still stores them, and Reset All Tools still
-/// resets them (it starts from the defaults).
+/// They stay in [`option_keys`], so a tool preset still stores them; Reset All Tools keeps
+/// `zoom_in` (#18191) and still resets the rest (not measured for Reset All Tools).
 fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
     match tool {
         Tool::Zoom => &["zoom_in"],
@@ -494,3 +495,7 @@ mod art_history_reset_keeps_pressure_tests;
 #[cfg(test)]
 #[path = "bg_eraser_reset_pressure_tests.rs"]
 mod bg_eraser_reset_pressure_tests;
+
+#[cfg(test)]
+#[path = "zoom_reset_all_keeps_mode_tests.rs"]
+mod zoom_reset_all_keeps_mode_tests;
