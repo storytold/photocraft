@@ -123,6 +123,10 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(at) = presets {
         preset_picker(app, ui, at);
     }
+    if before.fill_opacity != app.ui.tool_options.fill_opacity {
+        // The swatch painted before the Opacity field accepted the edit.
+        craft::ui::runtime::frame::request_repaint(ui.ctx());
+    }
     options_changed(app, &before);
 }
 
