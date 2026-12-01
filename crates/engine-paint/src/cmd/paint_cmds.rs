@@ -209,6 +209,16 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(step_name(p), |doc, _| {
         let sel = doc.selection.clone();
         let area = sel.as_ref().map(|m| m.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds()).intersect(&doc.bounds());
+        // The RGB 8- and 16-bit layer mask uses Normal for modes that need a colour backdrop.
+        let mode = if matches!(mode, FillMode::Blend(blend) if !blend.is_separable())
+            && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask
+            && doc.mode == photocraft_color::ColorMode::Rgb
+            && matches!(doc.depth, photocraft_color::SampleType::U8 | photocraft_color::SampleType::U16)
+        {
+            FillMode::Blend(photocraft_color::BlendMode::Normal)
+        } else {
+            mode
+        };
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
         paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
         Ok(())
@@ -316,6 +326,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "gradient_mask_greyed_modes_tests.rs"]
+mod gradient_mask_greyed_modes_tests;
 
 #[cfg(test)]
 mod bucket_no_op_history_tests;
