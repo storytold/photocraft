@@ -2,6 +2,7 @@
 //! Background) opens one alert of its own that says the nudge could not be done, instead of only a status-bar line.
 //! Layers with only a pixel lock still nudge; several layers and a selection keep today's behaviour.
 
+use craft::ui::dialog::StackDialog;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -67,7 +68,7 @@ fn history(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
 fn offset(h: &Harness<'_, Box<PhotocraftApp>>, id: LayerId) -> (i32, i32) {
     let st = h.state().session.active().unwrap();
     let b = st.doc.layer(id).unwrap().surface().unwrap().content_bounds();
-    (b.x, b.y)
+    (b.x0, b.y0)
 }
 
 fn press(h: &mut Harness<'_, Box<PhotocraftApp>>, mods: Modifiers, key: Key) {
