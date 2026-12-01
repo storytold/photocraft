@@ -13,6 +13,7 @@ pub mod eraser_cmds;
 pub mod face_cmds;
 pub mod fill_cmds;
 pub mod fill_key_cmds;
+pub mod generative_fill_cmds;
 #[cfg(test)]
 mod gradient_alpha_method_tests;
 #[cfg(test)]

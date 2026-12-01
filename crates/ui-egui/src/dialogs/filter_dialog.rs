@@ -385,6 +385,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list = super::auto_align_ui::params(app);
     }
     rows::custom_rows(app, command, &mut list);
+    crate::prefs_ui::generative_fill::dialog_rows(app, command, &mut list);
     if command == color_settings_presets::COMMAND {
         // The Settings menu: Custom, a greyed group label and the named setups in groups (#14229).
         if let Some(p) = list.iter_mut().find(|p| p.key == "preset") {
@@ -485,6 +486,7 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     if command == "view.proofSetup" {
         proof_setup_defaults(app, &mut map);
     }
+    crate::prefs_ui::generative_fill::dialog_defaults(app, command, &mut map);
     if command == "edit.colorSettings"
         && let Ok(Value::Object(current)) = serde_json::to_value(&app.session.color().settings)
     {

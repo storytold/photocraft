@@ -11,8 +11,10 @@ workspace = true
 # gradients, red eye, samplers, stamps and the Move tool's picking. Built on photocraft-engine-core.
 [dependencies]
 photocraft-engine-core = { workspace = true }
+base64 = "0.22"
 craft-cms = { workspace = true }
 photocraft-algo = { workspace = true }
+photocraft-codecs = { workspace = true }
 photocraft-color = { workspace = true }
 photocraft-compose = { workspace = true }
 photocraft-doc = { workspace = true }

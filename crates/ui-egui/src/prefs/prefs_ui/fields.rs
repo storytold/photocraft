@@ -179,7 +179,13 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
     // themes), Rendering Mode's select, the Memory Usage block and its labelled percent checkbox.
-    for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb", "performance.memoryUsagePercent"] {
+    for path in [
+        "interface.appearanceMode",
+        "performance.renderingMode",
+        "performance.memoryUsageMb",
+        "performance.memoryUsagePercent",
+        super::generative_fill::PREF_MODEL,
+    ] {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
     // The favourite fonts are the user's library, not a Type setting.
@@ -257,6 +263,8 @@ pub(super) fn choice_label(v: &str) -> String {
         "16" => "16 Bits/Channel".into(),
         "postScript" => "PostScript (72 points/inch)".into(),
         "traditional" => "Traditional (72.27 points/inch)".into(),
+        "comfyui" => "ComfyUI".into(),
+        "a1111" => "AUTOMATIC1111 / Forge / SD.Next".into(),
         "vulkan" => "Vulkan".into(),
         "dx12" => "DirectX 12".into(),
         "metal" => "Metal".into(),

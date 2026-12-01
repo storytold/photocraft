@@ -6817,7 +6817,9 @@ dependencies = [
 name = "photocraft-engine-paint"
 version = "0.23.1"
 dependencies = [
+ "base64 0.22.1",
  "craft-cms",
+ "craft-image-codecs",
  "photocraft-algo",
  "photocraft-color",
  "photocraft-compose",

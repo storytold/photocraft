@@ -10,8 +10,8 @@
 // (photocraft#15710).
 use photocraft_engine_core::{
     DocState, EngineError, Result, Session, active_layer_of, adjust_params, allocation, brush_defs, brush_preset_cmds, channel_cmds, color_channels,
-    color_cmds, commands, content_sampling, extra_cmds, fix_selection, float_cmds, history_source_cmds, jobs, layer_multi_cmds, layer_place, pattern_cmds,
-    pixel_fill, pixels_mut, preset_store, presets, sample_cmds, selection_cmds, symmetry_cmds, transform_cmds,
+    color_cmds, commands, content_sampling, edit_menu_cmds, extra_cmds, fix_selection, float_cmds, history_source_cmds, jobs, layer_multi_cmds, layer_place,
+    pattern_cmds, pixel_fill, pixels_mut, preset_store, presets, sample_cmds, selection_cmds, symmetry_cmds, transform_cmds,
 };
 #[cfg(test)]
 use photocraft_engine_core::{command_specs, hidden_target, param_schema, prefs};
@@ -27,6 +27,7 @@ pub use cmd::eraser_cmds;
 pub use cmd::face_cmds;
 pub use cmd::fill_cmds;
 pub use cmd::fill_key_cmds;
+pub use cmd::generative_fill_cmds;
 pub use cmd::paint_cmds;
 pub use cmd::pick_cmds;
 pub use cmd::redeye_cmds;

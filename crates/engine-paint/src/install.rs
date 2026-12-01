@@ -20,6 +20,7 @@ const TABLES: &[Table] = &[
     ("redeye_cmds", crate::redeye_cmds::specs),
     ("paint_cmds", crate::paint_cmds::specs),
     ("fill_key_cmds", crate::fill_key_cmds::specs),
+    ("generative_fill_cmds", crate::generative_fill_cmds::specs),
     ("face_cmds", crate::face_cmds::specs),
     ("sampler_cmds", crate::sampler_cmds::specs),
     ("brush_key_cmds", crate::brush_key_cmds::specs),
