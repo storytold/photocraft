@@ -97,19 +97,17 @@ pub fn patched(current: &LayerFilter, v: &Value) -> Result<LayerFilter, String> 
 /// Store `filter` as the Layers panel's filter; a change deselects what it hides
 /// ([`deselect_hidden`]), an unchanged filter does nothing.
 pub fn apply(app: &mut PhotocraftApp, filter: LayerFilter) {
-    let before = std::mem::replace(&mut app.ui.layer_filter, filter);
-    deselect_hidden(app, &before);
+    if filter != app.ui.layer_filter {
+        app.ui.layer_filter = filter;
+        deselect_hidden(app);
+    }
 }
 
-/// When the panel's filter is no longer `before`, deselect the layers it hides, as the panel's
-/// own filter row does (#10879): the listed ones stay selected, one of them active, and a Smart
-/// Filter row selected on its own stays so only while it is listed. Like any layer selection this
-/// is no history step.
-pub(crate) fn deselect_hidden(app: &mut PhotocraftApp, before: &LayerFilter) {
+/// After a filter change or a committed property-row edit, deselect the layers the filter hides.
+/// The listed layers and Smart Filter rows stay selected. Like any layer selection this is no
+/// history step.
+pub(crate) fn deselect_hidden(app: &mut PhotocraftApp) {
     let filter = app.ui.layer_filter.clone();
-    if filter == *before {
-        return;
-    }
     let Some(st) = app.session.active() else { return };
     let doc = st.doc.id;
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &st.doc, st.active_layer);
@@ -135,6 +133,8 @@ pub mod attribute;
 mod attribute_tests;
 #[cfg(test)]
 mod find_tests;
+#[cfg(test)]
+mod hidden_target_row_edit_tests;
 #[cfg(test)]
 mod selection_tests;
 #[cfg(test)]

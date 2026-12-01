@@ -17,6 +17,7 @@ use crate::PhotocraftApp;
 use crate::mask_thumbs_ui::MaskKind;
 
 type Action = (String, Value);
+const COMMIT_FILTERED_PROPERTIES: &str = "ui.commitFilteredLayerProperties";
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -222,7 +223,12 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             let prefix = if part == LayerPart::VectorMask { "layer.vectorMask" } else { "layer.layerMask" };
             actions.push((format!("{prefix}.linked"), json!({"layer": id.0, "linked": linked})));
         }
-        LayersEvent::Properties(edit) => properties(app, &targets, edit, actions),
+        LayersEvent::Properties(edit) => {
+            if let Some(((id, params), committed)) = properties(app, &targets, edit) {
+                let id = if committed && app.ui.layer_filter.active() { COMMIT_FILTERED_PROPERTIES.into() } else { id };
+                actions.push((id, params));
+            }
+        }
         LayersEvent::Drop(edit) => {
             let Some(drop) = landed(edit) else { return };
             app.reorder_preview = None;
@@ -445,39 +451,43 @@ fn activate(
     }
 }
 
-fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyEdit, actions: &mut Vec<Action>) {
+/// A gesture's final value can match the last live update. Compare it with the starting value.
+fn changed_commit<T: PartialEq>(edit: &EditEvent<T>) -> bool {
+    match edit {
+        EditEvent::Set { before, after, .. } | EditEvent::Commit { before, after, .. } => !matches!(before, Mixed::Same(value) if value == after),
+        _ => false,
+    }
+}
+
+fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyEdit) -> Option<(Action, bool)> {
     if targets.is_empty() {
-        return;
+        return None;
     }
     let p = targets_param(targets);
     let is_opacity = matches!(edit, LayerPropertyEdit::Opacity(_));
     match edit {
-        LayerPropertyEdit::Blend(e) => match e {
-            EditEvent::Update { value, .. } => crate::blend_preview::hover(app, targets, layers_tree::blend_of(&value)),
-            EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => {
-                crate::blend_preview::hover(app, targets, None);
-                if let Some(m) = layers_tree::blend_of(&after) {
+        LayerPropertyEdit::Blend(e) => {
+            let committed = changed_commit(&e);
+            match e {
+                EditEvent::Update { value, .. } => crate::blend_preview::hover(app, targets, layers_tree::blend_of(&value)),
+                EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => {
+                    crate::blend_preview::hover(app, targets, None);
+                    let m = layers_tree::blend_of(&after)?;
                     let mut p = p;
                     p["blend"] = json!(m.label());
-                    actions.push(("layer.setProps".into(), p));
+                    return Some((("layer.setProps".into(), p), committed));
                 }
+                EditEvent::Cancel { .. } => crate::blend_preview::hover(app, targets, None),
+                _ => {}
             }
-            EditEvent::Cancel { .. } => crate::blend_preview::hover(app, targets, None),
-            _ => {}
-        },
+            None
+        }
         LayerPropertyEdit::Opacity(e) | LayerPropertyEdit::Fill(e) => {
             let key = if is_opacity { "opacity" } else { "fill" };
             // A scrub or slider drag is one undo step: its gesture coalesces its steps.
             let coalesce = crate::history_keys::coalesce(&format!("layer-{key}-slider"), &e);
-            let value = match e {
-                EditEvent::Update { value, .. } => Some(value),
-                EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after),
-                EditEvent::Cancel { before: Some(Mixed::Same(v)), .. } => Some(v),
-                _ => None,
-            };
-            if let Some(value) = value {
-                actions.push(super::options_bar::pct_action(&p, key, value as f32, coalesce));
-            }
+            let value = *e.landed()?;
+            Some((super::options_bar::pct_action(&p, key, value as f32, coalesce), changed_commit(&e)))
         }
         LayerPropertyEdit::Lock { kind, on, .. } => {
             let key = match kind {
@@ -489,9 +499,9 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
             };
             let mut p = p;
             p["locks"] = json!({ key: on });
-            actions.push(("layer.setProps".into(), p));
+            Some((("layer.setProps".into(), p), false))
         }
-        _ => {}
+        _ => None,
     }
 }
 
@@ -648,6 +658,12 @@ fn select_param_ids(p: &Value) -> Vec<u64> {
 /// `Value::Null` params (and the fill layers that open a dialog) run as the menu item does.
 pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions: Vec<Action>) {
     for (id, p) in actions {
+        if id == COMMIT_FILTERED_PROPERTIES {
+            if app.run("layer.setProps", p).is_ok() {
+                super::layer_filter_ui::deselect_hidden(app);
+            }
+            continue;
+        }
         // A row click commits even when it selects the layer already being edited (#5584); a
         // multi-row selection that leaves the edited layer out is a layer switch (#6483).
         if id == "layer.select" && app.ui.text_edit.is_some() {
