@@ -306,6 +306,25 @@ fn majority_fit(active: &[&Guide], bounds: Rect, aspect: f64) -> Result<Homograp
     best.ok_or_else(|| "incompatible guides: no majority supports a single global perspective; disable conflicting guides".into())
 }
 
+/// Final admission of a map: optional fit to the canvas, then the safe domain and the output budget.
+/// Returns the finished map with its output extent, minimum denominator and minimum Jacobian.
+fn finalize(h: &Homography, bounds: Rect, fit_canvas: bool) -> Result<(Homography, [f64; 4], f64, f64), String> {
+    let (raw_extent, _, _) = validate_map(h, bounds)?;
+    let mut h = *h;
+    if fit_canvas {
+        let scale = (bounds.width() as f64 / (raw_extent[2] - raw_extent[0])).min(bounds.height() as f64 / (raw_extent[3] - raw_extent[1]));
+        let tx = (bounds.x0 as f64 + bounds.x1 as f64 - scale * (raw_extent[0] + raw_extent[2])) / 2.0;
+        let ty = (bounds.y0 as f64 + bounds.y1 as f64 - scale * (raw_extent[1] + raw_extent[3])) / 2.0;
+        h = Homography([scale, 0.0, tx, 0.0, scale, ty, 0.0, 0.0, 1.0]).mul(&h);
+    }
+    let (output, wmin, jmin) = validate_map(&h, bounds)?;
+    let output_pixels = (output[2].ceil() - output[0].floor() + 2.0) * (output[3].ceil() - output[1].floor() + 2.0);
+    if output_pixels > MAX_OUTPUT_PIXELS {
+        return Err("global rectification output exceeds the 64-megapixel safety budget".into());
+    }
+    Ok((h, output, wmin, jmin))
+}
+
 /// Solve globally; inconsistent guides are reported, not independently straightened.
 pub fn solve(guides: &[Guide], bounds: Rect, options: &Options) -> Result<Solution, String> {
     validate_guides(guides)?;
@@ -346,6 +365,11 @@ pub fn solve(guides: &[Guide], bounds: Rect, options: &Options) -> Result<Soluti
         if active.iter().filter(|g| residual(&refined, g) <= GUIDE_THRESHOLD_DEG).count() <= active.len() / 2 {
             break;
         }
+        // The refinement must also pass the final admission (safe domain and output
+        // budget); otherwise it would replace an admissible map and fail the solve.
+        if finalize(&refined, bounds, options.fit_canvas).is_err() {
+            break;
+        }
         h = refined;
     }
     // Classify final fit afresh. Never label an above-threshold guide as accepted.
@@ -353,18 +377,7 @@ pub fn solve(guides: &[Guide], bounds: Rect, options: &Options) -> Result<Soluti
     if used.len() <= active.len() / 2 {
         return Err("global rectification did not converge to a compatible majority".into());
     }
-    let (raw_extent, _, _) = validate_map(&h, bounds)?;
-    if options.fit_canvas {
-        let scale = (bounds.width() as f64 / (raw_extent[2] - raw_extent[0])).min(bounds.height() as f64 / (raw_extent[3] - raw_extent[1]));
-        let tx = (bounds.x0 as f64 + bounds.x1 as f64 - scale * (raw_extent[0] + raw_extent[2])) / 2.0;
-        let ty = (bounds.y0 as f64 + bounds.y1 as f64 - scale * (raw_extent[1] + raw_extent[3])) / 2.0;
-        h = Homography([scale, 0.0, tx, 0.0, scale, ty, 0.0, 0.0, 1.0]).mul(&h);
-    }
-    let (output, wmin, jmin) = validate_map(&h, bounds)?;
-    let output_pixels = (output[2].ceil() - output[0].floor() + 2.0) * (output[3].ceil() - output[1].floor() + 2.0);
-    if output_pixels > MAX_OUTPUT_PIXELS {
-        return Err("global rectification output exceeds the 64-megapixel safety budget".into());
-    }
+    let (h, output, wmin, jmin) = finalize(&h, bounds, options.fit_canvas)?;
     // An off-canvas guide could cross a projective horizon outside the image.
     // Keep user controls permissive, but never expose non-finite previews or
     // diagnostics from an unsafe extrapolation of H beyond its safe domain.
@@ -778,6 +791,35 @@ mod tests {
         let solution = solve(&guides, bounds, &options).unwrap();
         assert_eq!(solution.used_guide_ids, vec![1, 2, 3]);
         assert_eq!(solution.matrix, safe.0, "rejected refinement must keep the safe initial map");
+        guides.reverse();
+        assert_eq!(solve(&guides, bounds, &options).unwrap().matrix, solution.matrix);
+    }
+
+    #[test]
+    fn weighted_refinement_that_exceeds_the_output_budget_keeps_the_initial_fit() {
+        // The identity-like initial fit fits the 8192 x 8192 output budget of this 8188 px photo,
+        // but the slightly rotated weighted refinement pads the footprint beyond it.
+        let bounds = Rect::new(0, 0, 8188, 8188);
+        let options = Options { fit_canvas: false, ..Options::default() };
+        let centered = |id: u64, angle: f64, weight: f64| {
+            let (sn, cs) = angle.to_radians().sin_cos();
+            let corners = [[-1000.0, -1000.0], [1000.0, -1000.0], [1000.0, 1000.0], [-1000.0, 1000.0]]
+                .map(|p| [4094.0 + cs * p[0] - sn * p[1], 4094.0 + sn * p[0] + cs * p[1]]);
+            Guide { weight, ..guide(id, corners) }
+        };
+        let mut guides = vec![centered(1, -2.9, 1.05), centered(2, 2.9, 1.0), centered(3, 30.0, 1.0)];
+        let active: Vec<_> = guides.iter().collect();
+        let initial = majority_fit(&active, bounds, options.aspect).unwrap();
+        let good: Vec<_> = active.iter().copied().filter(|g| residual(&initial, g) <= GUIDE_THRESHOLD_DEG).collect();
+        assert_eq!(good.iter().map(|g| g.id).collect::<Vec<_>>(), vec![1, 2]);
+        let refined =
+            matrix_from_fits(fit_rows(&rows(&good, bounds, true)).unwrap(), fit_rows(&rows(&good, bounds, false)).unwrap(), bounds, options.aspect).unwrap();
+        assert_ne!(initial.0, refined.0, "the weights must change the proposed map");
+        assert!(finalize(&initial, bounds, false).is_ok(), "the initial fit must be admissible");
+        assert!(finalize(&refined, bounds, false).is_err(), "the weighted refinement must exceed the output budget");
+        let solution = solve(&guides, bounds, &options).unwrap();
+        assert_eq!(solution.matrix, initial.0, "the admissible initial fit survives the refused refinement");
+        assert_eq!(solution.used_guide_ids, vec![1, 2]);
         guides.reverse();
         assert_eq!(solve(&guides, bounds, &options).unwrap().matrix, solution.matrix);
     }

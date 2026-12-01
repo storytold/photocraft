@@ -118,6 +118,7 @@ pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
                 | "edit.contentAwareScale"
                 | "edit.puppetWarp"
                 | "edit.perspectiveWarp"
+                | crate::global_perspective_cmds::COMMAND
                 | "layer.smartObjects.puppetWarp"
                 | "layer.smartObjects.perspectiveWarp"
         )
