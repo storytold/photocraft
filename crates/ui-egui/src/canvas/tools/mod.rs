@@ -800,7 +800,8 @@ pub(crate) fn tool_changed(app: &mut PhotocraftApp, ctx: &egui::Context, host: C
     let id = host.canvas_id();
     let primary = host.is_primary(app);
     with_rig(app, ctx, host, &mut tools, primary, BodyShown::default(), |selected, tool_host| {
-        tool_host.cancel(ctx, id, selected, CancelReason::HostChanged);
+        // A cancel asks for nothing the app acts on: no PhotoCraft tool opens a link when its gesture is cancelled.
+        let _ = tool_host.cancel(ctx, id, selected, CancelReason::HostChanged);
     });
     app.canvas_tools = tools;
 }
