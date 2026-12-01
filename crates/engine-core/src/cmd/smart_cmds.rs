@@ -138,11 +138,20 @@ fn selected_layers(s: &Session) -> std::result::Result<Option<Vec<&Layer>>, Stri
     }
     Ok(Some(layers))
 }
-/// New Smart Object via Copy: exactly one embedded smart object selected.
+/// A smart object linked to a file outside the document. A PSD placed layer is `Linked` to the
+/// uuid of its file; when that file is embedded in the PSD (a `liFD` item) the object is an
+/// embedded one, as the inspect report says.
+fn is_linked_outside(meta: &Metadata, l: &Layer) -> bool {
+    matches!(&l.content, LayerContent::Smart(sm)
+        if matches!(&sm.source, SmartSource::Linked { path } if photocraft_io::linked::embedded_file_name(meta, path).is_none()))
+}
+/// New Smart Object via Copy: exactly one embedded smart object selected (a PSD placed layer whose
+/// file is embedded in the PSD counts as embedded).
 fn one_embedded_smart(s: &Session) -> std::result::Result<(), String> {
     let Some(layers) = selected_layers(s)? else { return has_smart(s) };
+    let meta = &s.active().ok_or("no document open")?.doc.metadata;
     match layers.as_slice() {
-        [l] if is_linked(l) => Err("the smart object is linked; New Smart Object via Copy works on an embedded smart object".into()),
+        [l] if is_linked_outside(meta, l) => Err("the smart object is linked; New Smart Object via Copy works on an embedded smart object".into()),
         [_] => has_smart(s),
         _ => Err("several layers are selected; New Smart Object via Copy works on one smart object".into()),
     }

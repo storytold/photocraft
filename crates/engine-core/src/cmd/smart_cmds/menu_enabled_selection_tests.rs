@@ -214,3 +214,35 @@ fn a_selected_group_holding_a_smart_object_keeps_todays_state() {
         assert!(!s.is_enabled(id), "{id} keeps today's state (the active layer decides)");
     }
 }
+
+/// A PSD placed layer is `Linked` to the uuid of its file; when the file is embedded in the PSD (a
+/// global `lnk2` block) the object is embedded, and New Smart Object via Copy stays enabled.
+#[test]
+fn via_copy_takes_a_psd_placed_layer_whose_file_is_embedded_in_the_psd() {
+    let mut s = session();
+    let inner = photocraft_doc::Document::with_background(
+        "in",
+        photocraft_geom::Size::new(4, 4),
+        photocraft_color::ColorMode::Rgb,
+        photocraft_color::SampleType::U8,
+        photocraft_color::Color::rgba(0.0, 1.0, 0.0, 1.0),
+    );
+    let png = photocraft_io::export(&inner, "png", &Default::default()).unwrap().bytes;
+    let lnk2 = photocraft_io::linked::encode_linked_file(&photocraft_io::linked::LinkedFile { uuid: "uuid-1".into(), file_name: "in.png".into(), bytes: png });
+    s.edit("place", |doc, active| {
+        doc.metadata.psd_global_blocks.push((*b"8BIM", *b"lnk2", std::sync::Arc::new(lnk2)));
+        let sm = photocraft_doc::SmartObject::new(SmartSource::Linked { path: "uuid-1".into() }, photocraft_geom::Affine::IDENTITY, None);
+        *active = Some(doc.insert_above(*active, Layer::new("placed", LayerContent::Smart(sm))));
+        Ok(())
+    })
+    .unwrap();
+    let placed = s.active().unwrap().active_layer.unwrap().0;
+    select(&mut s, &[placed]);
+    enabled(&s, VIA_COPY);
+    let copy = ran(&mut s, VIA_COPY);
+    assert!(is_smart(&s, copy["layer"].as_u64().unwrap()), "the placed layer copies: {copy}");
+
+    let linked = linked_object(&mut s, "via-copy-psd");
+    select(&mut s, &[linked]);
+    refused(&mut s, VIA_COPY, "linked");
+}
