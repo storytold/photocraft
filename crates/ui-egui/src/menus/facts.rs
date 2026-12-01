@@ -106,9 +106,9 @@ struct PrefFacts<'a> {
 #[derive(MemoProps)]
 struct UiRuleFacts<'a> {
     tool: u64,
-    /// The open Free Transform: its undo steps' and phase's revision, Content-Aware Scale, its layer count and a
-    /// running commit.
-    transform: Option<(u64, bool, usize, bool)>,
+    /// The open Free Transform: its undo steps' and phase's revision, Content-Aware Scale, its layer count, a
+    /// running commit and whether the Warp grid's pick is an inner anchor (Remove Warp Split, #12942).
+    transform: Option<(u64, bool, usize, bool, bool)>,
     /// The typed text being edited: Cut and Copy follow its selection, the Type menu its style.
     text_edit: Option<&'a crate::state::TextEdit>,
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
@@ -122,6 +122,7 @@ struct UiRuleFacts<'a> {
     /// a brush resize.
     modal: (usize, bool, Option<&'static str>, bool, bool),
     selected_guide: bool,
+    zoom_out_at_minimum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
     /// The locked workspace greys the panel commands that move, float or close panels.
@@ -231,10 +232,15 @@ impl<'a> RuleFacts<'a> {
             },
             ui: UiRuleFacts {
                 tool: ui.tool as u64,
-                transform: ui
-                    .transform
-                    .as_ref()
-                    .map(|t| (t.session.revision(), t.content_aware.is_some(), t.layers.len(), crate::transform_tool::committing(app).is_some())),
+                transform: ui.transform.as_ref().map(|t| {
+                    (
+                        t.session.revision(),
+                        t.content_aware.is_some(),
+                        t.layers.len(),
+                        crate::transform_tool::committing(app).is_some(),
+                        crate::transform_tool::picked_inner_anchor(app),
+                    )
+                }),
                 text_edit: ui.text_edit.as_ref(),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
@@ -248,6 +254,7 @@ impl<'a> RuleFacts<'a> {
                     app.brush_resize.active(),
                 ),
                 selected_guide: crate::guide_select::selected(app).is_some(),
+                zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len()),

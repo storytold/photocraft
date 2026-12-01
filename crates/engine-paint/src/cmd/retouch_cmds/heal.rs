@@ -3,7 +3,7 @@ use super::periodic;
 use super::sampling::{SampleLayers, composite_region, sample_all_layers, sample_layers};
 use super::{
     BlendMode, CompleteParams, Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, Session, Stroke, Surface, Value, apply_coverage, bad,
-    coverage, damage_json, flag, inpaint, json, parse_brush, poisson, reject_huge_stroke, run_stroke, string,
+    coverage, damage_json, flag, inpaint, json, parse_brush, poisson, reject_huge_stroke, restore_coverage, run_stroke, string,
 };
 
 /// Grow a stroke's coverage map by `m` pixels of zero coverage (a Dirichlet boundary for the solve).
@@ -58,6 +58,10 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let which = sample_layers(p, CMD)?;
     let source = super::clone_sampling::resolve(s, p, CMD)?;
     let mode = blend_param(p, CMD)?;
+    // The options bar's Replace row (#12101): the stroke copies the source pixels without the
+    // healing solve, composited through `mode` (Normal). It is the command's word, not a blend
+    // mode; `blend_param` already accepted it for this command alone.
+    let replace = p.get("mode").and_then(Value::as_str) == Some("replace");
     let aligned = flag(p, "aligned", true);
     let map = clone_mapping(s, p, &stroke, CMD)?;
     let off = map.offset();
@@ -69,27 +73,34 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
         let (g, cov) = pad_coverage(bounds, &cov, 2);
         let fmt = source.sample_format(surf);
         let src = clone_sample(pre, id, surf, which, &source, g, &map, wrap, CMD)?;
-        // The destination the texture is fitted to: the layer itself, or what the user sees when
-        // sampling several layers (so healing onto an empty layer matches the composite).
-        let dst = if wrap {
-            periodic::sample(pre, id, surf, which, g, CMD)?
-        } else if which == SampleLayers::Current {
-            Region::read(surf, g)
-        } else {
-            composite_region(pre, id, which, g, surf.format())
-        };
-        let dst = if fmt.alpha && !surf.format().alpha { super::clone_sampling::opaque_alpha(dst, surf.format()) } else { dst };
         // The solver can reconstruct positive alpha from the destination boundary even where
         // no source pixel exists. Keep source availability separate from the solved channels.
         let alpha = super::alpha_index(&fmt);
         let has_source = |pixel: &[f32]| alpha.is_none_or(|a| pixel.get(a).is_some_and(|value| *value > 0.0));
-        let mask: Vec<bool> = cov.iter().zip(src.data.chunks_exact(fmt.channels())).map(|(c, pixel)| *c > 0.0 && has_source(pixel)).collect();
-        let mut healed = heal_region(&fmt, &src, &dst, &mask);
-        for (pixel, sample) in healed.data.chunks_exact_mut(fmt.channels()).zip(src.data.chunks_exact(fmt.channels())) {
-            if !has_source(sample) {
-                pixel.fill(0.0);
+        let healed = if replace {
+            // Replace (#12101): the sampled source as it stands, no solve against the
+            // destination. Pixels with no source stay transparent, as they do through the solver.
+            src
+        } else {
+            // The destination the texture is fitted to: the layer itself, or what the user sees when
+            // sampling several layers (so healing onto an empty layer matches the composite).
+            let dst = if wrap {
+                periodic::sample(pre, id, surf, which, g, CMD)?
+            } else if which == SampleLayers::Current {
+                Region::read(surf, g)
+            } else {
+                composite_region(pre, id, which, g, surf.format())
+            };
+            let dst = if fmt.alpha && !surf.format().alpha { super::clone_sampling::opaque_alpha(dst, surf.format()) } else { dst };
+            let mask: Vec<bool> = cov.iter().zip(src.data.chunks_exact(fmt.channels())).map(|(c, pixel)| *c > 0.0 && has_source(pixel)).collect();
+            let mut healed = heal_region(&fmt, &src, &dst, &mask);
+            for (pixel, sample) in healed.data.chunks_exact_mut(fmt.channels()).zip(src.data.chunks_exact(fmt.channels())) {
+                if !has_source(sample) {
+                    pixel.fill(0.0);
+                }
             }
-        }
+            healed
+        };
         if wrap {
             return periodic::stroke(pre, surf, &stroke, sel, lock, mode, CMD, fmt, |_, r| {
                 let part = healed.crop(r);
@@ -105,12 +116,17 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
 /// The History Brush's source: the targeted surface (pixels, mask, channel) as it was in History
 /// panel row `state` or snapshot `snapshot` (default: the source set in the History panel,
 /// `history.setSource`, else the oldest state still held, the "Open" state unless trimmed).
-/// A layer that did not exist in that state has no pixels there, and the History Brush refuses it
-/// as Photoshop's does. `eraseToHistory` (the Eraser's Erase to History option) paints such a layer
-/// with that layer's own pixels (its opacity not applied) from a state holding a single layer,
-/// Background or not, or past its path with a shape's solid colour, else white, and refuses it
-/// from any other state: observed in Photoshop 27.11.0, where a state with a second layer, even an
-/// empty one, gives an error.
+/// A layer that did not exist in that state has no pixels there. From a state holding a single
+/// pixel layer, Background or not, the History Brush and the Art History Brush paint such a layer
+/// with that layer's pixels at the same document coordinates (#12620, observed in Photoshop
+/// 28.0.0); from any other state they refuse it as Photoshop's do. `eraseToHistory` (the Eraser's
+/// Erase to History option) paints such a layer with that layer's own pixels (its opacity not
+/// applied) from a state holding a single layer, Background or not, or past its path with a
+/// shape's solid colour, else white, and refuses it from any other state: observed in Photoshop
+/// 27.11.0, where a state with a second layer, even an empty one, gives an error. For the two
+/// brushes, a single group, type layer, shape or smart object, or a source in another colour mode
+/// or bit depth (Image › Mode › Indexed Color flattens into a new layer), wasn't measured and is
+/// refused as before.
 pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<Surface> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let source_doc = crate::history_source::paint_source(st, p, cmd)?;
@@ -123,7 +139,12 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
     match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
         Ok(surf) => Ok(surf.clone()),
         Err(_)
-            if flag(p, "eraseToHistory", false) && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && source_doc.layers.len() == 1 =>
+            if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+                && source_doc.layers.len() == 1
+                && (flag(p, "eraseToHistory", false)
+                    || (matches!(cmd, "paint.historyBrush" | "paint.artHistoryBrush")
+                        && (source_doc.mode, source_doc.depth) == (st.doc.mode, st.doc.depth)
+                        && source_doc.layers.first().is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_))))) =>
         {
             let fmt = id.and_then(|id| st.doc.layer(id)).and_then(|l| l.surface()).map(Surface::format).ok_or_else(missing)?;
             let only = source_doc.layers.first().ok_or_else(missing)?;
@@ -172,7 +193,7 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         let src = if src_surface.format() == fmt { src_surface } else { src_surface.convert(fmt) };
         let (bounds, cov) = coverage(CMD, &stroke)?;
         let paint = Region::read(&src, bounds);
-        Ok(apply_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
+        Ok(restore_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
     })?;
     let mut r = json!({ "damage": damage_json(dmg) });
     if from_live {
@@ -314,3 +335,15 @@ pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "heal_indexed_tests.rs"]
 mod heal_indexed_tests;
+
+#[cfg(test)]
+#[path = "history_brush_transparency_tests.rs"]
+mod history_brush_transparency_tests;
+
+#[cfg(test)]
+#[path = "heal_replace_tests.rs"]
+mod heal_replace_tests;
+
+#[cfg(test)]
+#[path = "history_brush_single_layer_source_tests.rs"]
+mod history_brush_single_layer_source_tests;

@@ -44,6 +44,7 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     // PLAN: R95 puts the end of a Type on a Path proposal (`type_path_placement::propose(app, None)`) in `tools::tool_changed` (canvas/tools/mod.rs), not here.
     app.ui.tool = tool;
     ended_by_tool(app);
+    crate::dialogs::canvas_input::tool_chosen(app);
 }
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets
@@ -90,7 +91,7 @@ pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
         if let Ok(now) = serde_json::to_value(tool)
             && app.session.prefs().selected_tool != now
         {
-            app.session.prefs.edit(|p| p.selected_tool = now);
+            app.session.prefs.remember(|p| p.selected_tool = now);
             // prefs_ui::tick ran before the panels; ensure it can flush this new revision.
             ctx.request_repaint();
         }
@@ -98,27 +99,28 @@ pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
     persist_colors(app, ctx);
     persist_group_tools(app, ctx, tool);
     persist_brushes(app);
-    if app.prefs_rt.tool_options.as_ref() == Some(&app.ui.tool_options) {
+    if app.prefs_rt.tool_options.as_ref() == Some(&*app.ui.tool_options) {
         return;
     }
-    app.prefs_rt.tool_options = Some(app.ui.tool_options.clone());
+    app.prefs_rt.tool_options = Some((*app.ui.tool_options).clone());
     let now = changed(&app.ui.tool_options);
     if app.session.prefs().tool_options != now {
-        app.session.prefs.edit(|p| p.tool_options = now);
+        app.session.prefs.remember(|p| p.tool_options = now);
     }
 }
 
-/// Keep pixel and mask swatches separately, even when the app exits with a mask targeted.
+/// Keep pixel and mask swatches separately, even when the app exits with a mask targeted. The
+/// Quick Mask pair is not kept (#17490): in Quick Mask the pair it put aside is stored.
 fn colors(app: &PhotocraftApp) -> [[[f32; 4]; 2]; 2] {
     let t = &app.session.tools;
-    let current = [t.foreground, t.background];
+    let current = t.outer_pair().0;
     if t.mask_targeted { [t.other_colors, current] } else { [current, t.other_colors] }
 }
 
 /// Associations in persistent order: pixel foreground/background, then mask
 /// foreground/background, regardless of the currently selected target.
 fn cmyk_roles(app: &PhotocraftApp) -> CmykRoles {
-    let roles = app.session.tools.cmyk_roles;
+    let roles = [app.session.tools.outer_pair().1, app.session.tools.cmyk_roles[1]];
     if app.session.tools.mask_targeted { [roles[1], roles[0]] } else { roles }
 }
 
@@ -138,7 +140,7 @@ fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
         photocraft_engine::prefs::stamp_tool_color_picks(&mut saved, &app.session.prefs().tool_colors);
         saved
     };
-    app.session.prefs.edit(|p| p.tool_colors = photocraft_engine::prefs::ToolColors(saved));
+    app.session.prefs.remember(|p| p.tool_colors = photocraft_engine::prefs::ToolColors(saved));
     // Panels and shortcuts can change colours after prefs_ui::tick already ran this frame.
     ctx.request_repaint();
 }
@@ -195,6 +197,8 @@ pub(crate) fn recover_legacy_cmyk_roles(saved: &Value) -> CmykRoles {
     roles
 }
 pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
+    // The stored pairs are the ones outside Quick Mask.
+    let quick_mask = app.session.tools.quick_mask(false);
     let saved = app.session.prefs().tool_colors.clone();
     let mut pairs = colors(app);
     let [[foreground, background], [mask_foreground, mask_background]] = &mut pairs;
@@ -275,6 +279,7 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
     app.prefs_rt.tool_colors = Some(pairs);
+    app.session.tools.quick_mask(quick_mask);
 }
 
 /// Remember the tools used last when the list changes, whether or not the selected tool did: a
@@ -289,7 +294,7 @@ fn persist_group_tools(app: &mut PhotocraftApp, ctx: &egui::Context, tool: Tool)
     if let Ok(now) = serde_json::to_value(&app.ui.group_tools)
         && app.session.prefs().group_tools != now
     {
-        app.session.prefs.edit(|p| p.group_tools = now);
+        app.session.prefs.remember(|p| p.group_tools = now);
         // As for the selected tool: prefs_ui::tick ran before the panels.
         ctx.request_repaint();
     }
@@ -322,7 +327,7 @@ fn persist_brushes(app: &mut PhotocraftApp) {
     };
     app.prefs_rt.tool_brushes = Some((owner, brushes.clone()));
     if app.session.prefs().tool_brushes != now {
-        app.session.prefs.edit(|p| p.tool_brushes = now);
+        app.session.prefs.remember(|p| p.tool_brushes = now);
     }
 }
 
@@ -422,12 +427,12 @@ pub fn restore(app: &mut PhotocraftApp) {
         }
         if let Ok(mut o) = serde_json::from_value(Value::Object(cur)) {
             sanitize(&mut o);
-            app.ui.tool_options = o;
+            *app.ui.tool_options = o;
         }
     } else if !saved.is_null() {
         log::warn!("Preferences: the remembered tool options are not an object; using the defaults");
     }
-    app.prefs_rt.tool_options = Some(app.ui.tool_options.clone());
+    app.prefs_rt.tool_options = Some((*app.ui.tool_options).clone());
     restore_colors(app);
     restore_brushes(app);
 }
@@ -666,6 +671,9 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.red_eye_darken, 0.0, 100.0, d.red_eye_darken);
     o.polygon_sides = o.polygon_sides.clamp(3, 100);
     fit(&mut o.polygon_corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.polygon_corner_radius);
+    if !photocraft_engine::sample_cmds::SAMPLE_SIZES.contains(&o.magic_wand_sample_size) {
+        o.magic_wand_sample_size = d.magic_wand_sample_size;
+    }
     if o.crop.guide_orientation >= o.crop.guide.orientations() {
         o.crop.guide_orientation = 0;
     }

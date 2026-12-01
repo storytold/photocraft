@@ -241,6 +241,34 @@ impl PhotocraftApp {
         self.pick_save_in(suggested, true, None, then)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pick_export_folder(&mut self, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
+        let doc = self.session.active();
+        let document_dir = doc.and_then(|st| {
+            self.save_dirs
+                .get(&st.doc.id)
+                .filter(|dir| folder_exists(dir))
+                .cloned()
+                .or_else(|| st.path.as_deref().and_then(|p| Path::new(p).parent()).map(Path::to_path_buf))
+        });
+        let doc = doc.map(|st| st.doc.id);
+        let mut request = PickRequest::folder("export");
+        if let Some(dir) = export_start_dir(Some(&self.session.prefs().export.last_folder), document_dir, folder_exists) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let path = path_strings(&picked).into_iter().next().ok_or(UNEXPECTED)?;
+            let exported = then(app, path.clone())?;
+            if let Some(doc) = doc
+                && app.session.documents().iter().any(|st| st.doc.id == doc)
+            {
+                app.save_dirs.insert(doc, PathBuf::from(&path));
+            }
+            app.session.prefs.edit(|prefs| prefs.export.last_folder = path);
+            Ok(exported)
+        })
+    }
+
     fn pick_save_in(
         &mut self,
         suggested: &str,
@@ -364,6 +392,28 @@ impl PhotocraftApp {
         })
     }
 
+    /// File › Open As: one file only, as the reference application's dialog allows (#14047). An
+    /// answer with several paths or several contents (names typed into the dialog's field) opens
+    /// only the first one.
+    pub fn open_as_dialog_file(&mut self) -> Result<Value, String> {
+        let request = open_filters(PickRequest::open("document"), &[]);
+        let request = match last_used_dir(&self.ui.recent_files) {
+            Some(dir) => request.directory(dir),
+            None => request,
+        };
+        self.ask_file(request, |app, picked| {
+            match picked {
+                Picked::Paths(paths) => {
+                    let first: Vec<String> = paths.iter().take(1).map(|p| path_string(p)).collect();
+                    app.open_paths_in_order(&first);
+                }
+                Picked::Contents(files) => app.open_contents(files.into_iter().take(1).collect()),
+                Picked::Saved { .. } | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return Err(UNEXPECTED.into()),
+            }
+            Ok(Value::Null)
+        })
+    }
+
     /// File › Open as Smart Object…: the File › Open dialog (same filters, several files); each
     /// chosen file opens as its own document holding one embedded smart object, in name order,
     /// reporting each failure as File › Open does.
@@ -379,7 +429,7 @@ impl PhotocraftApp {
             for (seq, path) in paths.iter().enumerate() {
                 let order = crate::jobs_ui::OpenOrder { batch, seq };
                 if let Err(e) = crate::jobs_ui::start_open_as_smart_object(app, path, Some(order)) {
-                    app.open_failed(&crate::file_open::display_name(path), &e);
+                    app.open_failed(path, &e);
                 }
             }
             crate::jobs_ui::end_batch(app);
@@ -594,6 +644,10 @@ fn picked_files(picked: Picked) -> Result<Vec<PickedFile>, String> {
 #[cfg(test)]
 #[path = "file_dialog/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "file_dialog/open_as_single_file_tests.rs"]
+mod open_as_single_file_tests;
 
 #[cfg(test)]
 #[path = "file_dialog/place_title_tests.rs"]

@@ -30,14 +30,15 @@ use craft::ui::runtime::install::WheelModifiers;
 use craft::ui::runtime::{InstallError, InstallSpec};
 use craft::ui::shell::embed;
 use craft::window::policy::Decision;
-// Tests run headless: the desktop pointer Windows tells is the mouse of the machine running them, not the test's
-// pointer, so tests see no desktop services on any platform, as on Linux.
+// Tests run headless: the desktop pointer and mouse buttons Windows tells are those of the machine running them, not
+// the test's, so tests see no desktop services on any platform, as on Linux.
 #[cfg(test)]
 use craft::window::system::NoWindows as Desktop;
 #[cfg(not(test))]
 use craft::window::system::SystemWindows as Desktop;
+use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
-use photocraft_engine::prefs::{AppearanceMode, Preferences};
+use photocraft_engine::prefs::{AppearanceMode, Preferences, UiDensity};
 use serde_json::Value;
 
 use super::PhotocraftApp;
@@ -69,7 +70,11 @@ pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<De
     // PhotoCraft's input always has.
     let wheel = WheelModifiers::new(egui::Modifiers::NONE, egui::Modifiers::SHIFT | egui::Modifiers::COMMAND);
     let wake = ctx.clone();
-    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), Arc::new(Desktop))
+    // Only a window the platform decided a frame for has a desktop behind it. A headless context (integration tests,
+    // benches, the web) gets none: otherwise the held buttons Windows reports (no real button is down) end every
+    // scripted press as a lost release.
+    let desktop: Arc<dyn WindowSystem> = if frame.is_some() { Arc::new(Desktop) } else { Arc::new(NoWindows) };
+    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop)
         .wheel(wheel)
         .app_id(crate::os_window::app_id())
         .system(SystemReader::start(move || wake.request_repaint()));
@@ -182,25 +187,31 @@ impl ThemeUnavailable {
     }
 }
 
-/// The preferences that choose the theme: the appearance mode and the theme id of each slot.
+/// The preferences that choose the theme: the appearance mode, the theme id of each slot and the size.
 #[derive(Clone, Debug, PartialEq)]
 struct ThemePrefs {
     mode: AppearanceMode,
     dark: String,
     light: String,
+    size: UiDensity,
 }
 
 impl ThemePrefs {
     fn of(prefs: &Preferences) -> Self {
         let i = &prefs.interface;
-        ThemePrefs { mode: i.appearance_mode, dark: i.dark_theme.clone(), light: i.light_theme.clone() }
+        ThemePrefs { mode: i.appearance_mode, dark: i.dark_theme.clone(), light: i.light_theme.clone(), size: i.density }
     }
 
     /// What the suite shows: its chosen fields, else PhotoCraft's defaults.
     fn of_suite(choice: &SuiteChoice) -> Self {
         let defaults = defaults();
         let shown = choice.with_defaults(&defaults);
-        ThemePrefs { mode: app_mode(shown.mode), dark: shown.theme.dark.as_str().to_owned(), light: shown.theme.light.as_str().to_owned() }
+        ThemePrefs {
+            mode: app_mode(shown.mode),
+            dark: shown.theme.dark.as_str().to_owned(),
+            light: shown.theme.light.as_str().to_owned(),
+            size: app_density(shown.size),
+        }
     }
 
     /// The suite fields that differ between `self` and `before`.
@@ -210,6 +221,7 @@ impl ThemePrefs {
             theme_dark: (self.dark != before.dark).then(|| id(&self.dark)).flatten(),
             theme_light: (self.light != before.light).then(|| id(&self.light)).flatten(),
             mode: (self.mode != before.mode).then(|| mode_choice(self.mode)),
+            size: (self.size != before.size).then(|| suite_size(self.size)),
             ..SelectionChange::default()
         }
     }
@@ -231,6 +243,21 @@ fn mode_choice(mode: AppearanceMode) -> ModeChoice {
     }
 }
 
+fn app_density(size: Size) -> UiDensity {
+    match size {
+        Size::Comfortable => UiDensity::Comfortable,
+        _ => UiDensity::Compact,
+    }
+}
+
+/// The suite's size for PhotoCraft's density preference; the root resolves its tokens under it.
+fn suite_size(density: UiDensity) -> Size {
+    match density {
+        UiDensity::Compact => Size::Compact,
+        UiDensity::Comfortable => Size::Comfortable,
+    }
+}
+
 /// PhotoCraft's theme in the dark mode when nobody chose one: Pro (Medium Gray).
 const DEFAULT_DARK: &str = "craft.artcraft";
 /// PhotoCraft's theme in the light mode when nobody chose one: Pro (Light).
@@ -249,7 +276,8 @@ fn defaults() -> AppDefaults {
     }
 }
 
-/// PhotoCraft's size overrides: Photoshop's panel dock width, and 12-point Label and Mono text in the compact density.
+/// PhotoCraft's size overrides: Photoshop's panel dock width, a roomier dialog margin (twice the panel padding, so
+/// short questions such as "Unsaved changes" do not look cramped), and 12-point Label and Mono text in the compact density.
 const SIZES: &[u8] = include_bytes!("sizes.json");
 
 /// The size overrides, parsed once: the root keeps one `Arc` so the runtime's token and hit-size caches, which key on
@@ -271,6 +299,8 @@ fn base_root() -> RootEnv {
     // The title bar keeps the arrow, also over the menu titles on it, as an OS title bar does: the default open hand
     // shows as Windows' four-way Move cursor (#16993).
     root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
+    // File > New's preset cards: line-art sheets on flat cards, a clipboard on the Clipboard card (#18413).
+    root.values.set(craft::ui::patterns::form_dialogs::PresetCardLook::Glyph);
     root
 }
 
@@ -378,9 +408,12 @@ impl Framework {
         let mut root = root
             .mode(if theme.is_dark() { ModeChoice::Dark } else { ModeChoice::Light })
             .scale(Scale::new(crate::prefs_ui::interface_zoom(session.prefs().interface.ui_scale, ctx)))
-            .direction(if rtl { Direction::Rtl } else { Direction::Ltr });
+            .direction(if rtl { Direction::Rtl } else { Direction::Ltr })
+            .density(suite_size(session.prefs().interface.density));
         // Read each frame, so a preference change shows at once.
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
+        // Framework tooltips do not consult the egui style delay used by legacy controls.
+        root.tooltips = session.prefs().interface.show_tooltips && session.prefs().tools.show_tooltips;
         root.values.set(craft::ui::canvas::ShowReadouts(session.prefs().tools.show_transformation_values));
         // Length fields read the Point/Pica size from the root; each passes its document's pixels
         // per inch in its own `LengthUnits`.
@@ -450,6 +483,11 @@ impl Framework {
                     None if mine.mode != blank.mode => change.mode = Some(mode_choice(mine.mode)),
                     None => {}
                 }
+                match chosen.size {
+                    Some(size) => start.size = app_density(size),
+                    None if mine.size != blank.size => change.size = Some(suite_size(mine.size)),
+                    None => {}
+                }
                 self.suite.change(change);
                 start
             }
@@ -468,6 +506,7 @@ impl Framework {
                 p.interface.appearance_mode = agreed.mode;
                 p.interface.dark_theme = agreed.dark.clone();
                 p.interface.light_theme = agreed.light.clone();
+                p.interface.density = agreed.size;
             });
         }
         let changed = moved || previous.as_ref() != Some(&agreed);
