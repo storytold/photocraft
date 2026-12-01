@@ -32,6 +32,26 @@ fn pos(s: &Session, id: LayerId) -> Option<(i32, i32)> {
 }
 
 #[test]
+fn applying_a_comp_hides_new_layers_when_it_records_visibility() {
+    for visibility in [false, true] {
+        let (mut s, existing, removed) = session(8);
+        let comp = s.execute("layerComp.new", json!({"visibility": visibility})).unwrap()["comp"].clone();
+        s.execute("layer.delete", json!({"layer": removed.0})).unwrap();
+        let added = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().map(LayerId).unwrap();
+        assert!(doc(&s).layer(added).unwrap().visible);
+
+        for _ in 0..2 {
+            s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+            assert!(doc(&s).layer(existing).unwrap().visible);
+            assert_eq!(doc(&s).layer(added).unwrap().visible, !visibility);
+        }
+
+        s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+        assert!(doc(&s).layer(added).unwrap().visible);
+    }
+}
+
+#[test]
 fn capture_apply_visibility_position_appearance_independently() {
     for depth in [8, 16, 32] {
         let (mut s, a, b) = session(depth);
@@ -121,7 +141,7 @@ fn partial_updates_preserve_saved_properties_and_live_layer_order() {
                 let expected = if what == "appearance" { (BlendMode::Multiply, 0.25, 0.5) } else { (BlendMode::Normal, 1.0, 1.0) };
                 assert_eq!((app.blend, app.opacity, app.fill_opacity), expected);
                 let added = comp.state(c).unwrap();
-                assert_eq!(added.visible, (what == "visibility").then_some(false));
+                assert_eq!(added.visible, Some(false));
                 assert_eq!(added.position, (what == "position").then_some((50, 20)));
                 assert_eq!(added.appearance.is_some(), what == "appearance");
                 if let Some(app) = &added.appearance {

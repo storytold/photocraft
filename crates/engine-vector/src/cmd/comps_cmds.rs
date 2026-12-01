@@ -65,15 +65,24 @@ fn flag(p: &Value, key: &str, default: bool) -> bool {
 }
 
 /// Restores `comp`'s recorded state (only what its options select; `all` forces everything).
-/// Layers deleted since the capture are skipped. Position-locked layers still move, as in
-/// Photoshop, because the comp is not a user drag.
+/// Applying a comp that records visibility hides layers added since capture. Restoring the
+/// last document state only updates recorded layers. Layers deleted since capture are skipped.
+/// Position-locked layers still move because the comp is not a user drag.
 pub fn apply_comp(doc: &mut Document, comp: &LayerComp, all: bool) {
     let (vis, pos, app) = if all { (true, true, true) } else { (comp.apply_visibility, comp.apply_position, comp.apply_appearance) };
     // Walk order (parents before children): a moved artboard carries its children, which are
     // then placed absolutely, so the result does not depend on how far the parent moved.
     let order: Vec<LayerId> = doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
     for id in order {
-        let Some(st) = comp.state(id) else { continue };
+        let Some(st) = comp.state(id) else {
+            if vis
+                && !all
+                && let Some(layer) = doc.layer_mut(id)
+            {
+                layer.visible = false;
+            }
+            continue;
+        };
         if pos
             && let Some((x, y)) = st.position
             && let Some((cx, cy)) = doc.layer(id).and_then(layer_position)
@@ -164,7 +173,7 @@ fn update_comp(s: &mut Session, p: &Value) -> Result<Value> {
             // One property: refresh it on every live layer, keep the others as recorded.
             let mut states: Vec<CompLayerState> = Vec::with_capacity(now.len());
             for n in &now {
-                let mut st = c.state(n.layer).cloned().unwrap_or(CompLayerState { layer: n.layer, visible: None, position: None, appearance: None });
+                let mut st = c.state(n.layer).cloned().unwrap_or(CompLayerState { layer: n.layer, visible: Some(false), position: None, appearance: None });
                 match what {
                     "visibility" => st.visible = n.visible,
                     "position" => st.position = n.position,
@@ -184,14 +193,20 @@ fn update_comp(s: &mut Session, p: &Value) -> Result<Value> {
 fn matches_last_comp(doc: &Document, now: &[CompLayerState]) -> bool {
     let Some(comp) = doc.last_applied_comp.and_then(|id| doc.comp(id)) else { return false };
     let saved: std::collections::HashMap<_, _> = comp.states.iter().map(|st| (st.layer, st)).collect();
-    now.len() == saved.len()
-        && now.iter().all(|live| {
-            saved.get(&live.layer).is_some_and(|saved| {
-                (!comp.apply_visibility || saved.visible.is_none() || saved.visible == live.visible)
-                    && (!comp.apply_position || saved.position.is_none() || saved.position == live.position)
-                    && (!comp.apply_appearance || saved.appearance.is_none() || saved.appearance == live.appearance)
+    let mut backup_layers = None;
+    now.iter().all(|live| {
+        if let Some(saved) = saved.get(&live.layer) {
+            return (!comp.apply_visibility || saved.visible.is_none() || saved.visible == live.visible)
+                && (!comp.apply_position || saved.position.is_none() || saved.position == live.position)
+                && (!comp.apply_appearance || saved.appearance.is_none() || saved.appearance == live.appearance);
+        }
+        // An earlier application can already have hidden this layer. Keep the backup that
+        // knows its original visibility. A layer missing from the backup is a new edit.
+        (!comp.apply_visibility || live.visible == Some(false))
+            && doc.last_document_state.as_ref().is_some_and(|backup| {
+                backup_layers.get_or_insert_with(|| backup.states.iter().map(|st| st.layer).collect::<std::collections::HashSet<_>>()).contains(&live.layer)
             })
-        })
+    })
 }
 
 fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
