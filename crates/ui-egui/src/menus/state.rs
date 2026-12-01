@@ -5,6 +5,10 @@ use photocraft_engine::color_cmds::ColorExt;
 use super::invoke::{panel_alias, proof_preset, workspace_id};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 
+#[cfg(test)]
+#[path = "type_paste_lorem_greyed_tests.rs"]
+mod type_paste_lorem_greyed_tests;
+
 /// Whether View › Zoom Out has stopped at a document-specific minimum.
 pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
     let Some(document) = app.session.active() else { return false };
@@ -61,6 +65,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::analysis::handles(id) {
         return true;
     }
+    // The view command wrapper otherwise uses the engine's document-level availability.
+    if id == "type.pasteLoremIpsum" {
+        return app.ui.text_edit.is_some() && app.session.is_enabled(id);
+    }
     if let Some(e) = crate::view_cmds::is_enabled(app, id) {
         return e;
     }
@@ -100,6 +108,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "window.togglePanels" => true,
         // With one document open the key stays quiet, as in Photoshop, rather than reporting why.
         "window.nextDocument" | "window.previousDocument" => app.session.active().is_some(),
+        // Home over the open documents, or back to them (the Home rail's Home row fires it, #16802). With no document
+        // open there is nothing behind Home.
+        "window.home" => !app.session.documents().is_empty(),
         i if panel_alias(i).is_some() || workspace_id(i).is_some() => true,
         i if proof_preset(i).is_some() => app.session.active().is_some(),
         // "Custom…" is the full Proof Setup dialog.
