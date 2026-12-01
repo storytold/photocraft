@@ -60,8 +60,8 @@ fn start_index(doc: &Document, layers: &[LayerId], active: Option<LayerId>) -> u
 fn end_search(s: &mut Session) {
     s.edit_state.find_cursor = None;
     s.edit_state.find_start = None;
-    if let Some((active, selected, anchor)) = s.edit_state.find_selection.take() {
-        let _ = s.restore_layer_selection(active, &selected, anchor);
+    if let Some(saved) = s.edit_state.find_selection.take() {
+        let _ = s.restore_layer_selection(saved.active, &saved.selected, saved.anchor);
     }
 }
 
@@ -84,16 +84,17 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
         (bool_or(p, "caseSensitive", false), bool_or(p, "wholeWord", false), bool_or(p, "forward", true), bool_or(p, "allLayers", true));
     let action = str_or(p, "action", "changeAll").to_string();
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    // A multi-selection that a Find Next narrowed counts only while its match is still the selection.
+    // A multi-selection that a Find Next narrowed counts only in its own document, while its match
+    // is still the selection.
     let shown = s.edit_state.find_cursor.as_ref().is_some_and(|c| st.active_layer == Some(c.layer) && st.selected_layers() == [c.layer]);
-    if !shown {
+    if !shown || s.edit_state.find_selection.as_ref().is_some_and(|saved| saved.doc != st.doc.id) {
         s.edit_state.find_selection = None;
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let active_layer = st.active_layer;
     let mut layers = type_layers(&st.doc);
     let selected = match &s.edit_state.find_selection {
-        Some((_, selected, _)) => selected.clone(),
+        Some(saved) => saved.selected.clone(),
         None => st.selected_layers().to_vec(),
     };
     // Several selected layers and no `layer` param: the selected type layers, from the lowest up.
@@ -215,7 +216,12 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                             Some(FindCursor { layer: id, start: a, end: b, find, case_sensitive: case, whole_word: whole, forward, all_layers });
                         s.edit_state.find_start = Some(origin);
                         if multi && s.edit_state.find_selection.is_none() {
-                            s.edit_state.find_selection = s.active().map(|st| (st.active_layer, st.selection().to_vec(), st.layer_anchor));
+                            s.edit_state.find_selection = s.active().map(|st| crate::state::FindSelection {
+                                doc: st.doc.id,
+                                active: st.active_layer,
+                                selected: st.selection().to_vec(),
+                                anchor: st.layer_anchor,
+                            });
                         }
                         let _ = s.select_layer(id);
                         return Ok(

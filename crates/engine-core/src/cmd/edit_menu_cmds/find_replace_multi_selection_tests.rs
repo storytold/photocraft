@@ -96,3 +96,19 @@ fn change_find_steps_through_the_selected_layers_only() {
     }
     assert_eq!(selection(&s), before);
 }
+
+#[test]
+fn a_saved_selection_does_not_widen_a_search_in_another_document() {
+    let (mut s, [_, l2, _, l4, _, _]) = doc();
+    select(&mut s, &[l2, l4]);
+    let p = |action: &str| json!({"find": "cat", "replace": "X", "action": action, "allLayers": false});
+    assert_eq!(found(&s.execute(COMMAND, p("find")).unwrap()), Some(l2));
+    // A second document whose layers carry the same ids, with only L2 selected.
+    let mut copy = (*s.active().unwrap().doc).clone();
+    copy.id = photocraft_doc::DocId::fresh();
+    s.add_document(copy, None);
+    select(&mut s, &[l2]);
+    let r = s.execute(COMMAND, p("changeAll")).unwrap();
+    assert_eq!(r["count"].as_u64(), Some(1), "only the selected layer of this document: {r}");
+    assert!(text(&s, l2).ends_with('X') && text(&s, l4).ends_with("cat"));
+}
