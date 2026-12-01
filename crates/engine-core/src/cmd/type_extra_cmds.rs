@@ -931,8 +931,14 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
     if missing.is_empty() {
         return Ok(json!({"missing": [], "replaced": 0}));
     }
+    // A map that names none of the missing families replaces nothing, and that adds no History state (#18324).
+    if !missing.iter().any(|f| pick(f).is_some()) {
+        return Ok(json!({"missing": missing, "replaced": 0}));
+    }
+    // The state is named after what ran: the fonts of a map, or all of them (#18324).
+    let name = if all { "Replace All Missing Fonts" } else { "Replace Fonts" };
     let mut n = 0;
-    s.edit("Replace Missing Fonts", |doc, _| {
+    s.edit(name, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         for id in &ids {
             if let Some(Layer { content: LayerContent::Text(t), .. }) = doc.layer_mut(*id) {
@@ -1147,6 +1153,10 @@ mod tests;
 #[cfg(test)]
 #[path = "type_anti_alias_history_tests.rs"]
 mod anti_alias_history_tests;
+
+#[cfg(test)]
+#[path = "type_missing_fonts_history_tests.rs"]
+mod missing_fonts_history_tests;
 
 #[cfg(test)]
 #[path = "type_paste_lorem_selection_tests.rs"]
