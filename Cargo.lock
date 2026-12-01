@@ -1386,7 +1386,6 @@ dependencies = [
  "craft-control",
  "craft-dialogs",
  "craft-draw",
- "craft-font-catalog",
  "craft-font-manager",
  "craft-host",
  "craft-i18n",
@@ -7084,7 +7083,8 @@ name = "photocraft-text"
 version = "0.23.1"
 dependencies = [
  "base64 0.23.1",
- "craft",
+ "craft-font-catalog",
+ "craft-font-manager",
  "craft-plist",
  "craft-psd",
  "flate2",
