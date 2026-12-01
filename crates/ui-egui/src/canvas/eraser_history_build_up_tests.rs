@@ -15,7 +15,7 @@ fn setup(build_up: bool, hardness: f32, opacity: f32) -> Box<PhotocraftApp> {
     testing::still_clock(&mut app);
     app.run("file.new", json!({"width": 232, "height": 72, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
-    let place = |app: &mut PhotocraftApp, [x, y], color: &str| {
+    let place = |app: &mut PhotocraftApp, [x, y]: [i32; 2], color: &str| {
         app.run("paint.stroke", json!({"points": [[x, y]], "brush": {"size": 64, "hardness": 1, "smoothing": {"amount": 0}}, "color": color})).unwrap();
     };
     place(&mut app, COLOUR, "#0000ff");
