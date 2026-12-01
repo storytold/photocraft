@@ -738,9 +738,6 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             };
             *slot = !*slot;
             let enabled = *slot;
-            if id == "view.show.grid" && enabled {
-                app.ui.view.extras = true;
-            }
             if id == "view.rulers" {
                 crate::prefs_ui::remember_rulers(app, enabled);
             }
@@ -900,3 +897,7 @@ fn select_layer_under_cursor(app: &mut PhotocraftApp, ctx: &egui::Context) -> Re
     }
     Ok(picked)
 }
+
+#[cfg(test)]
+#[path = "view_show_grid_extras_off_tests.rs"]
+mod view_show_grid_extras_off_tests;
