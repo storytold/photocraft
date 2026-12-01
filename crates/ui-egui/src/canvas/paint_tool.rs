@@ -107,9 +107,14 @@ pub(crate) fn stroking(app: &PhotocraftApp) -> Option<&PaintStroke> {
 /// so the stroke shows them in the same pass. Only the points not yet fed are fed, so a second
 /// pass of the same frame (which sees only its own moves) never repeats the first one's.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut PaintState, _response: &ToolHostResponse) {
-    let Some(stroke) = state.stroke.as_ref() else { return };
-    feed_live_stroke(app, stroke);
+    let Some(stroke) = state.stroke.as_mut() else { return };
     let ctx = app.ctx().clone();
+    // Erase to History clocks stationary dabs only. Wait until this pass's moves have been
+    // delivered, so a move does not get a repeat at the old position first.
+    if stroke.tool == Tool::HistoryBrush {
+        repeat_held_point(app, stroke, ctx.input(|i| i.time) * 1000.0);
+    }
+    feed_live_stroke(app, stroke);
     // The stroke is still painting what it was given: show its steps as they finish.
     if live_stroke_busy(app) {
         craft::ui::runtime::frame::request_repaint(&ctx);
@@ -140,6 +145,14 @@ fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
 /// last point's time is the pass's after it repeats, so a second pass of a frame repeats nothing.
 fn hold_due(app: &PhotocraftApp, now_ms: f64) -> bool {
     app.stylus.last_point_ms().is_some_and(|t| now_ms - t >= HOLD_REPEAT_MS) && stroke_wants_time(app)
+}
+
+fn repeat_held_point(app: &mut PhotocraftApp, stroke: &mut PaintStroke, now_ms: f64) {
+    if hold_due(app, now_ms) {
+        let at = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
+        app.stylus.repeat_point(now_ms);
+        stroke.points.push([at[0], at[1], f64::from(app.stylus.pressure())]);
+    }
 }
 
 /// Pushes a point of `stroke` at `at` with the stylus's pressure and records its pose.
@@ -374,18 +387,15 @@ impl CanvasTool for PaintTool<'_> {
             crate::brush_cursor::sync_tip(app);
             // The readout request lasts one pass: a pass without pointer input repeats it.
             app.brush_resize.hud(app, cx);
-            let Some(stroke) = state.stroke.as_ref() else { return };
+            let Some(stroke) = state.stroke.as_mut() else { return };
             let stale_mixer =
                 stroke.tool == Tool::MixerBrush && app.live_stroke.is_some() && app.session.active_index().is_none_or(|idx| live_stroke(app, idx).is_none());
             if stale_mixer {
                 drop_stroke(app, state);
                 return;
             }
-            if hold_due(app, now_ms) {
-                let Some(stroke) = state.stroke.as_mut() else { return };
-                let at = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
-                app.stylus.repeat_point(now_ms);
-                stroke.points.push([at[0], at[1], f64::from(app.stylus.pressure())]);
+            if stroke.tool != Tool::HistoryBrush {
+                repeat_held_point(app, stroke, now_ms);
             }
         });
     }
@@ -418,7 +428,7 @@ impl CanvasTool for PaintTool<'_> {
             let zoom = app.point_zoom();
             let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, stroke.start, last, at, pointer.mods.shift, zoom);
             let moved = stroke.points.last().is_none_or(|p| (p[0] - x).abs() + (p[1] - y).abs() > 0.25);
-            if moved || hold_due(app, now_ms) {
+            if moved || (stroke.tool != Tool::HistoryBrush && hold_due(app, now_ms)) {
                 push_point(app, stroke, [x, y]);
             }
             // The canvas shows a live stroke itself; a stroke without one (a retouch tool that
@@ -466,6 +476,8 @@ impl CanvasTool for PaintTool<'_> {
                     let pressure = stroke.points.last().map_or(1.0, |p| p[2]);
                     stroke.points.push([x, y, pressure]);
                     app.stylus.record_point();
+                } else if stroke.tool == Tool::HistoryBrush {
+                    repeat_held_point(app, &mut stroke, pointer.time * 1000.0);
                 }
             }
             super::strokes::finish(app, stroke);

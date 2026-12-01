@@ -159,20 +159,7 @@ pub fn stroke_brush(base: &BrushSettings, p: &Value) -> BrushSettings {
 /// Parse the shared brush params into a stroke on a layer (`None` when an alpha channel or the
 /// Quick Mask is targeted).
 fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<LayerId>)> {
-    let pts: Vec<StrokePoint> = p
-        .get("points")
-        .and_then(Value::as_array)
-        .ok_or_else(|| bad(cmd, "missing `points`"))?
-        .iter()
-        .filter_map(|v| {
-            let a = v.as_array()?;
-            Some(StrokePoint::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(1.0) as f32))
-        })
-        .collect();
-    if pts.is_empty() {
-        return Err(bad(cmd, "`points` is empty"));
-    }
-    crate::brush_cmds::check_coords(&pts, cmd)?;
+    let points = p.get("points").and_then(Value::as_array).ok_or_else(|| bad(cmd, "missing `points`"))?;
     // A History Brush stroke carries the brush it was pressed with (`"brush"`, deep-merged onto the
     // session brush as `paint.stroke`'s is): a tool key mid-stroke changes the session brush, and
     // the commit, its fallback and a replayed action must all paint what the press began.
@@ -189,12 +176,38 @@ fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<Laye
     if flag(p, "eraseToHistory", false) && (flag(p, "pencil", false) || flag(p, "block", false)) {
         brush = crate::brush_cmds::pencil_shape(brush, p)?;
     }
+    let timed = brush.build_up && history_eraser_takes_time(s, p, cmd);
+    let pts: Vec<_> = points
+        .iter()
+        .filter_map(|v| {
+            let a = v.as_array()?;
+            let mut point = StrokePoint::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(1.0) as f32);
+            if timed {
+                point.time = a.get(6).and_then(Value::as_f64).unwrap_or(0.0);
+            }
+            Some(point)
+        })
+        .collect();
+    if pts.is_empty() {
+        return Err(bad(cmd, "`points` is empty"));
+    }
+    crate::brush_cmds::check_coords(&pts, cmd)?;
     crate::brush_defs::validate_brush(&brush, cmd)?;
     if crate::channel_cmds::is_channel_target(p) {
         return Ok((Stroke { brush, points: pts }, None));
     }
     let id = crate::commands::layer_param(s, p)?;
     Ok((Stroke { brush, points: pts }, Some(id)))
+}
+
+/// #18659 was measured for Erase to History in Brush mode on RGB/8 layer pixels.
+fn history_eraser_takes_time(s: &Session, p: &Value, cmd: &str) -> bool {
+    cmd == "paint.historyBrush"
+        && flag(p, "eraseToHistory", false)
+        && !flag(p, "pencil", false)
+        && !flag(p, "block", false)
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == SampleType::U8)
 }
 
 /// Run `f` on the targeted surface (layer pixels, layer mask, alpha channel or Quick Mask: the
@@ -431,7 +444,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","state":row (a History panel row, as history.setSource: 0 = oldest state, then the current one, then the greyed redo states),"snapshot":id (a history.newSnapshot id; default: the History panel's source, else the oldest held state; a source of another canvas size is an error),"eraseToHistory":bool=false (a layer missing from a source state that holds a single layer paints that layer's own pixels, or a shape's solid colour, else white, outside its shape too, as the Eraser's Erase to History does, instead of an error),"pencil":bool=false and "block":bool=false with "zoom" (with eraseToHistory: the hard aliased tip or the square, as paint.pencil's),"brush":{…}? (BrushSettings fields, deep-merged onto the session brush as paint.stroke's: the brush the stroke was pressed with, so a tool picked mid-stroke changes nothing)"#
+                r#","state":row (a History panel row, as history.setSource: 0 = oldest state, then the current one, then the greyed redo states),"snapshot":id (a history.newSnapshot id; default: the History panel's source, else the oldest held state; a source of another canvas size is an error),"eraseToHistory":bool=false (a layer missing from a source state that holds a single layer paints that layer's own pixels, or a shape's solid colour, else white, outside its shape too, as the Eraser's Erase to History does, instead of an error),"pencil":bool=false and "block":bool=false with "zoom" (with eraseToHistory: the hard aliased tip or the square, as paint.pencil's),"brush":{…}? (BrushSettings fields, deep-merged onto the session brush as paint.stroke's: the brush the stroke was pressed with, so a tool picked mid-stroke changes nothing; with eraseToHistory and brush-mode buildUp, points may be [x,y,pressure,0,0,0,timeMs] to build up at stationary RGB/8 layer pixels)"#
             ),
             enabled: has_pixel_layer,
             run: history_brush,

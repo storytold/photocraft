@@ -154,8 +154,18 @@ pub fn stroke_coverage(stroke: &Stroke) -> (Rect, Vec<f32>) {
 /// real extent rather than an estimate from the input points. Only then is the `width × height`
 /// buffer allocated, which is what callers need bounded.
 pub fn stroke_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
-    let mut r = crate::StrokeRenderer::new(&stroke.brush, None, 1.0);
-    r.push(&stroke.points);
+    let renderer = crate::StrokeRenderer::new(&stroke.brush, None, 1.0);
+    coverage_within(renderer, &stroke.points, max_pixels)
+}
+
+/// Bounded stroke coverage with a clock that runs only while the brush is held still.
+pub fn stationary_airbrush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
+    let renderer = crate::StrokeRenderer::new(&stroke.brush, None, 1.0).with_stationary_airbrush();
+    coverage_within(renderer, &stroke.points, max_pixels)
+}
+
+fn coverage_within(mut r: crate::StrokeRenderer, points: &[crate::StrokePoint], max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
+    r.push(points);
     r.finish();
     let b = r.bounds();
     if u64::from(b.width()).saturating_mul(u64::from(b.height())) > max_pixels {
