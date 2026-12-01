@@ -720,6 +720,7 @@ impl Ctx<'_> {
         let mut sm = SmartObject {
             contents_id,
             source: SmartSource::Linked { path: id },
+            source_size: None,
             vector_preview,
             transform,
             smart_filters: stack.filters,

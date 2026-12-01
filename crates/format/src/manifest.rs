@@ -324,6 +324,8 @@ pub enum ContentM {
         contents_id: Option<u64>,
         source: SmartSourceM,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_size: Option<Size>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         vector_preview: Option<VectorPreviewM>,
         transform: Affine,
         smart_filters: Vec<SmartFilter>,

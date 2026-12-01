@@ -108,3 +108,67 @@ fn a_scaled_object_keeps_its_existing_transform_when_the_source_size_changes() {
     assert_eq!(refreshed.placement_json(), before);
     assert_eq!(refreshed.cache.as_ref().unwrap().rgba(200, 150), [0.0, 0.0, 1.0, 1.0]);
 }
+
+#[test]
+fn saved_source_geometry_centres_an_odd_sized_replacement_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.png");
+    let old = Size::new(100, 60);
+    write_png(&path, old, Rect::new(10, 10, 20, 20), [1.0, 0.0, 0.0, 1.0]);
+    let (session, _) = place(&path, 100);
+    let document = &session.active().unwrap().doc;
+    let bundle = photocraft_format::save_to_bytes(document, &Default::default()).unwrap();
+    let reopened = photocraft_format::load_from_bytes(&bundle).unwrap();
+    let mut session = crate::session();
+    let id = reopened.layers.last().unwrap().id;
+    session.add_document(reopened, None);
+
+    let odd = Size::new(81, 79);
+    assert_eq!(smart(&session, id).source_size, Some(old));
+    write_png(&path, odd, Rect::from_size(odd), [0.0, 0.0, 1.0, 1.0]);
+    session.execute(UPDATE, json!({"layer": id.0})).unwrap();
+    let refreshed = smart(&session, id);
+    assert_eq!(refreshed.source_size, Some(odd));
+    assert_eq!(refreshed.transform.m, [1.0, 0.0, 0.0, 1.0, 159.5, 110.5]);
+    assert_eq!(refreshed.cache.as_ref().unwrap().rgba(200, 150), [0.0, 0.0, 1.0, 1.0]);
+}
+
+#[test]
+fn a_legacy_object_keeps_its_origin_until_a_successful_update_seeds_the_source_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.png");
+    let old = Size::new(100, 60);
+    write_png(&path, old, Rect::from_size(old), [1.0, 0.0, 0.0, 1.0]);
+    let (mut session, id) = place(&path, 100);
+    session
+        .edit("Clear source size", |doc, _| {
+            super::smart_mut(doc, id)?.source_size = None;
+            Ok(())
+        })
+        .unwrap();
+    let first = Size::new(80, 80);
+    write_png(&path, first, Rect::from_size(first), [0.0, 0.0, 1.0, 1.0]);
+    session.execute(UPDATE, json!({"layer": id.0})).unwrap();
+    assert_eq!(smart(&session, id).source_size, Some(first));
+    assert_eq!(smart(&session, id).cache.as_ref().unwrap().content_bounds(), Rect::new(150, 120, 230, 200));
+
+    let second = Size::new(60, 60);
+    write_png(&path, second, Rect::from_size(second), [0.0, 1.0, 0.0, 1.0]);
+    session.execute(UPDATE, json!({"layer": id.0})).unwrap();
+    assert_eq!(smart(&session, id).cache.as_ref().unwrap().content_bounds(), Rect::new(160, 130, 220, 190));
+}
+
+#[test]
+fn an_unreadable_replacement_keeps_the_source_size_placement_and_pixels() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.png");
+    let old = Size::new(100, 60);
+    write_png(&path, old, Rect::from_size(old), [1.0, 0.0, 0.0, 1.0]);
+    let (mut session, id) = place(&path, 100);
+    let placed = smart(&session, id).clone();
+    let steps = session.active().unwrap().history.past_len();
+    std::fs::write(&path, b"incomplete file").unwrap();
+    assert!(session.execute(UPDATE, json!({"layer": id.0})).is_err());
+    assert_eq!(smart(&session, id), &placed);
+    assert_eq!(session.active().unwrap().history.past_len(), steps);
+}
