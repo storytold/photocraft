@@ -180,12 +180,14 @@ fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
 }
 
 /// Whether `locks` refuse `tool`: Lock All, and for the Sharpen, Sponge, Smudge and Burn tools, the
-/// Art History Brush, the Magic Eraser and the Paint Bucket (#12537) Lock Image Pixels as well
-/// (measured for them; the Brush keeps today's behaviour there).
+/// Art History Brush, the Magic Eraser, the Paint Bucket (#12537) and the Color Replacement tool (#17787)
+/// Lock Image Pixels as well (measured for them; the Brush keeps today's behaviour there).
 fn locked(locks: photocraft_doc::Locks, tool: Tool) -> bool {
     locks.all
-        || (matches!(tool, Tool::Sharpen | Tool::Sponge | Tool::Smudge | Tool::Burn | Tool::ArtHistoryBrush | Tool::MagicEraser | Tool::PaintBucket)
-            && locks.pixels)
+        || (matches!(
+            tool,
+            Tool::Sharpen | Tool::Sponge | Tool::Smudge | Tool::Burn | Tool::ArtHistoryBrush | Tool::MagicEraser | Tool::PaintBucket | Tool::ColorReplacement
+        ) && locks.pixels)
 }
 
 /// A Spot Healing press on an empty pixel layer with Sample All Layers off (#12581): when that layer is hidden, the
@@ -227,6 +229,10 @@ mod smudge_refusal_alert_tests;
 #[cfg(test)]
 #[path = "../color_replacement_refusal_alert_tests.rs"]
 mod color_replacement_refusal_alert_tests;
+
+#[cfg(test)]
+#[path = "../color_replacement_lock_pixels_alert_tests.rs"]
+mod color_replacement_lock_pixels_alert_tests;
 
 #[cfg(test)]
 #[path = "color_replacement_target_alerts_tests.rs"]
