@@ -3,6 +3,7 @@
 //! still adds only its own state.
 
 use crate::Session;
+use crate::actions_cmds::{Action, ActionStep, ActionsExt};
 use photocraft_doc::LayerId;
 use serde_json::json;
 
@@ -66,7 +67,7 @@ fn undo_restores_the_stack_and_the_selection() {
 fn a_played_action_records_create_group_from_layers() {
     let (mut s, _) = session();
     s.execute("actions.setHistory", json!({"singleState": false})).unwrap();
-    s.actions.list.push(crate::actions_cmds::Action::new("Group", vec![("layer.new.groupFromLayers".to_string(), json!({}))]));
+    s.actions_mut().list.push(Action::new("Group", vec![ActionStep::new("layer.new.groupFromLayers", json!({}))])).unwrap();
     s.execute("actions.play", json!({"action": "Group"})).unwrap();
     assert_eq!(steps(&s).last().map(String::as_str), Some("Create Group from Layers"), "{:?}", steps(&s));
 }
