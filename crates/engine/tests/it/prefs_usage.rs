@@ -18,6 +18,8 @@
 //! so they are scanned like any other source, as the scorecard's prefs audit does.
 
 use photocraft_engine::prefs::{HIDDEN_UNTIL_IMPLEMENTED, Preferences};
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 fn snake(camel: &str) -> String {
@@ -94,6 +96,27 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn sources_with_module_families(files: &[(PathBuf, String)]) -> Vec<Cow<'_, str>> {
+    let mut families: HashMap<_, Vec<&str>> = files.iter().map(|(path, _)| (path.with_extension(""), Vec::new())).collect();
+    for (path, text) in files {
+        // A module includes all descendant files in discovery order, including nested modules.
+        for ancestor in path.ancestors() {
+            if let Some(children) = families.get_mut(ancestor) {
+                children.push(text);
+            }
+        }
+    }
+
+    let mut sources: Vec<_> = files.iter().map(|(_, text)| Cow::Borrowed(text.as_str())).collect();
+    for (path, text) in files {
+        let children = &families[&path.with_extension("")];
+        if !children.is_empty() {
+            sources.push(Cow::Owned([text.as_str()].into_iter().chain(children.iter().copied()).collect::<Vec<_>>().join("\n")));
+        }
+    }
+    sources
+}
+
 /// `pub struct Name { … }` field names, and the bodies of `impl Name { … }` blocks, in prefs.rs.
 fn struct_fields(src: &str, name: &str) -> Vec<String> {
     let Some(start) = src.find(&format!("pub struct {name} {{")) else { return Vec::new() };
@@ -131,17 +154,10 @@ fn every_preference_is_read_or_hidden() {
         .filter(|p| !p.ends_with("engine-core/src/prefs.rs") && !p.starts_with(&prefs_dir))
         .filter_map(|p| std::fs::read_to_string(&p).ok().map(|t| (p, production(&t))))
         .collect();
-    let mut sources: Vec<String> = files.iter().map(|(_, t)| t.clone()).collect();
-    sources.push(inherent_impls(&production(&prefs_rs), "Session"));
     // A module split into child files (`foo.rs` + `foo/*.rs`) counts as one file too, so a section
     // named in the parent and a field read in a child still count as a read.
-    for (path, text) in &files {
-        let dir = path.with_extension("");
-        let children: Vec<&str> = files.iter().filter(|(p, _)| p.starts_with(&dir)).map(|(_, t)| t.as_str()).collect();
-        if !children.is_empty() {
-            sources.push([text.as_str()].into_iter().chain(children).collect::<Vec<_>>().join("\n"));
-        }
-    }
+    let mut sources = sources_with_module_families(&files);
+    sources.push(Cow::Owned(inherent_impls(&production(&prefs_rs), "Session")));
     assert!(sources.len() > 100, "found only {} source files under {}", sources.len(), root.display());
 
     // Section key → struct name, from `pub <field>: <Type>,` in `struct Preferences`.
@@ -175,11 +191,11 @@ fn every_preference_is_read_or_hidden() {
             Some(k) => {
                 let field = snake(k);
                 let path = format!("{section}.{k}");
+                let literal = format!("\"{path}\"");
                 let ty = section_types.iter().find(|(f, _)| *f == section_rs).map(|(_, t)| t.clone()).unwrap_or_default();
                 let in_helpers =
                     !ty.is_empty() && struct_fields(&prefs_rs, &ty).contains(&field) && has_ident(&inherent_impls(&prefs_rs, &ty), "self.", &field);
-                let read =
-                    in_helpers || sources.iter().any(|t| (has_ident(t, ".", &field) && has_ident(t, "", &section_rs)) || t.contains(&format!("\"{path}\"")));
+                let read = in_helpers || sources.iter().any(|t| (has_ident(t, ".", &field) && has_ident(t, "", &section_rs)) || t.contains(&literal));
                 (path, read)
             }
         };
@@ -202,6 +218,31 @@ fn every_preference_is_read_or_hidden() {
         "these preferences are shown in Edit › Preferences but nothing reads them: wire them up or add them to prefs::HIDDEN_UNTIL_IMPLEMENTED: {unread:#?}"
     );
     assert!(stale.is_empty(), "these preferences are read now: remove them from prefs::HIDDEN_UNTIL_IMPLEMENTED so the dialog shows them: {stale:#?}");
+}
+
+#[test]
+fn module_families_include_nested_sources_in_discovery_order() {
+    let files = [
+        ("src/panel/nested/child.rs", "settings.recent_files"),
+        ("src/panel.rs", "let settings = &prefs.file_handling;"),
+        ("src/panels/unrelated.rs", "unrelated"),
+        ("src/panel/nested.rs", "nested module"),
+        ("src/panel/other.rs", "other child"),
+    ]
+    .map(|(path, text)| (PathBuf::from(path), text.to_owned()));
+    let sources = sources_with_module_families(&files);
+    assert_eq!(
+        sources,
+        [
+            "settings.recent_files",
+            "let settings = &prefs.file_handling;",
+            "unrelated",
+            "nested module",
+            "other child",
+            "let settings = &prefs.file_handling;\nsettings.recent_files\nnested module\nother child",
+            "nested module\nsettings.recent_files",
+        ]
+    );
 }
 
 #[test]
