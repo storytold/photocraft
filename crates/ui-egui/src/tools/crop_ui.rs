@@ -207,6 +207,12 @@ pub fn pending(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::Crop && app.canvas_tools.crop.tool.session().pending()
 }
 
+/// A pending crop in default mode: the document shows the Crop Preview layer in place of its layers, as Photoshop
+/// does. Classic Mode keeps the real layers.
+pub(crate) fn previews_layer(app: &PhotocraftApp) -> bool {
+    pending(app) && app.ui.tool_options.crop.image_mode()
+}
+
 #[cfg(test)]
 /// The frame is the untouched default one, not a drawn, moved, resized or turned box.
 pub(crate) fn is_default_frame(app: &PhotocraftApp) -> bool {
