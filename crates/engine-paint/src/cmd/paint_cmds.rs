@@ -1,6 +1,7 @@
 //! Paint helpers: Paint Bucket and Gradient tool.
 
 use photocraft_algo::paint::{FillMode, GradientShape, bucket_fill_inks, bucket_fill_region_inks, paint_gradient};
+use photocraft_color::{ColorMode, SampleType};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, parse_blend};
@@ -172,7 +173,9 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     // Photoshop's interpolation (`method`, with `smoothness` 0..=100, default 100) baked into dense
     // stops, as for Gradient Overlay: Photoshop 27.11's Classic black → white is 0.037 at t = 1/16
     // where straight stops give 0.0625.
-    let stops = match p.get("method").and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name) {
+    let method_param = p.get("method");
+    let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
+    let stops = match method {
         Some(m) if stops.len() >= 2 => {
             let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
             // Smooth at 100 % Smoothness bakes the colour and opacity stops apart: the colours by
@@ -210,13 +213,24 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let reverse = b(p, "reverse", false);
     let opacity = opacity(p, "paint.gradient")?;
     let mode = fill_mode(p, "paint.gradient", false)?;
+    let target = crate::channel_cmds::target_of(p);
     // Masks and channels have no transparency to paint behind: Behind would change nothing there.
-    if mode == FillMode::Behind && crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+    if mode == FillMode::Behind && target != crate::channel_cmds::Target::Pixels {
         return Err(EngineError::BadParams { cmd: "paint.gradient".into(), msg: "mode `behind` paints only a layer's pixels, not a mask or channel".into() });
     }
     let dither = b(p, "dither", true); // Photoshop dithers gradients by default (reduces banding).
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {
+        // At the measured Classic 50% setting, deep RGB and 16-bit CMYK pixels use 8-bit source coverage.
+        let opacity = if target == crate::channel_cmds::Target::Pixels
+            && (method_param.is_none() || method == Some(photocraft_io::GradientMethod::Classic))
+            && p.get("opacity").and_then(Value::as_f64) == Some(50.0)
+            && matches!((doc.mode, doc.depth), (ColorMode::Rgb, SampleType::U16 | SampleType::F32) | (ColorMode::Cmyk, SampleType::U16))
+        {
+            128.0 / 255.0
+        } else {
+            opacity
+        };
         let sel = doc.selection.clone();
         let area = sel.as_ref().map(|m| m.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds()).intersect(&doc.bounds());
         // The RGB 8- and 16-bit layer mask uses Normal for modes that need a colour backdrop.
@@ -357,3 +371,7 @@ mod gradient_mask_smooth_transparency_tests;
 
 #[cfg(test)]
 mod bucket_behind_tests;
+
+#[cfg(test)]
+#[path = "gradient_opacity_step_tests.rs"]
+mod gradient_opacity_step_tests;
