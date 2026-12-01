@@ -1,6 +1,6 @@
 //! #18562: Merge to HDR Pro keeps a bracket's white balance at every source depth and every
 //! output mode. The bracket comes from a camera whose tone curve has more contrast than sRGB, as
-//! camera JPEGs do; the merge used to scale its radiance per channel and turned greys magenta.
+//! camera JPEGs do; the merge used to scale its radiance per channel and gave greys a colour cast.
 
 use super::*;
 
