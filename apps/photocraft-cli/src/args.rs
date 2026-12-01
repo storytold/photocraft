@@ -152,11 +152,11 @@ pub(crate) struct InfoArgs {
 
 /// Open a file (or start a new document), run engine commands in order, save the result
 ///
-/// Prints each command's JSON result. Give exactly one of <FILE> or --new, and at least one --cmd
-/// or --out. An --out that is the <FILE> is refused, as the result would replace the original;
-/// --in-place allows it.
+/// Prints each command's JSON result. Give <FILE> or --new, and at least one --cmd or --out.
+/// Photomerge and Merge to HDR Pro can start the command list with their own input paths.
+/// An --out that is the <FILE> is refused unless --in-place is given.
 #[derive(Args)]
-#[command(group(ArgGroup::new("source").args(["file", "new"]).required(true)))]
+#[command(group(ArgGroup::new("source").args(["file", "new"])))]
 #[command(group(ArgGroup::new("work").args(["cmd", "out"]).required(true).multiple(true)))]
 pub(crate) struct RunArgs {
     /// The document to open
@@ -584,8 +584,19 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
         }
         _ => {}
     }
+    if let Command::Run(run) = &cli.command
+        && run.file.is_none()
+        && run.new.is_none()
+        && !matches!(run.steps.first(), Some(Step::Cmd(id)) if matches!(id.as_str(), "file.automate.photomerge" | "file.automate.mergeToHdrPro"))
+    {
+        return Err(cmd.error(ErrorKind::MissingRequiredArgument, RunSourceRequired));
+    }
     Ok(cli)
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("give <FILE> or --new, or start with Photomerge or Merge to HDR Pro and supply its input paths")]
+struct RunSourceRequired;
 
 fn check_gpu_env(cmd: &mut clap::Command, m: &ArgMatches) -> Result<(), clap::Error> {
     if m.value_source("gpu") == Some(ValueSource::CommandLine) || m.value_source("no_gpu") == Some(ValueSource::CommandLine) {
