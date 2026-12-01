@@ -163,3 +163,18 @@ fn picker_cancel_from_foreground_fills_with_the_remembered_colour() {
     let [r, g, b, _] = pixel(&h);
     assert!(close([r, g, b], rgb(BLUE)), "Fill OK fills with the remembered colour: {:?}", pixel(&h));
 }
+
+/// Fill OK straight after picker OK, with no dialog pass between them (an agent's two requests), fills with the picked
+/// colour: the picker writes it into Fill at once.
+#[test]
+fn fill_ok_right_after_picker_ok_fills_with_the_picked_colour() {
+    let mut h = harness();
+    let fill = open_fill(&mut h);
+    let id = choose_color(&mut h).expect("the picker opens");
+    picker::set_color(h.state_mut(), id, GREEN);
+    confirm(h.state_mut(), id).unwrap();
+    confirm(h.state_mut(), fill).unwrap();
+    h.run_steps(3);
+    let [r, g, b, _] = pixel(&h);
+    assert!(close([r, g, b], rgb(GREEN)), "Fill OK fills with the picked colour: {:?}", pixel(&h));
+}
