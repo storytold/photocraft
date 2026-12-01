@@ -168,17 +168,16 @@ impl WarpRectilinear {
         (sx.is_finite() && sy.is_finite()).then_some((sx, sy))
     }
 
-    /// Warps an interleaved RGB frame (`w × h`, 3 samples a pixel) that is the part of the image
-    /// starting at `offset` of an `image`-sized (width, height) whole: the centre and the radius
-    /// belong to the whole image, as the opcode runs before the default crop. Sources outside
-    /// the frame read its nearest edge; a source that is not finite keeps the pixel in place.
-    /// `None` (nothing to warp) for an empty frame, no coefficients or a zero radius.
-    pub(crate) fn apply(&self, src: &[u16], w: usize, h: usize, offset: (usize, usize), image: (usize, usize)) -> Option<Vec<u16>> {
+    /// Warps an interleaved RGB frame of `w × h` pixels (3 samples a pixel, linear), the opcode's
+    /// whole image. Sources outside the frame read its nearest edge; a source that is not finite
+    /// keeps the pixel in place. `None` (nothing to warp) for an empty or short frame, no
+    /// coefficients or a radius that is zero or not finite.
+    pub(crate) fn apply(&self, src: &[f32], w: usize, h: usize) -> Option<Vec<f32>> {
         let len = w.checked_mul(h)?.checked_mul(3)?;
         if w == 0 || h == 0 || src.len() < len || self.planes.is_empty() {
             return None;
         }
-        let (x1, y1) = (image.0.max(1) as f64 - 1.0, image.1.max(1) as f64 - 1.0);
+        let (x1, y1) = ((w - 1) as f64, (h - 1) as f64);
         let (cx, cy) = (self.center[0] * x1, self.center[1] * y1);
         let (mx, my) = (cx.abs().max((x1 - cx).abs()), cy.abs().max((y1 - cy).abs()));
         let m = mx.hypot(my);
@@ -187,28 +186,25 @@ impl WarpRectilinear {
         }
         let ks: [&[f64; 6]; 3] = [self.coefficients(0)?, self.coefficients(1)?, self.coefficients(2)?];
         let shared = ks[0] == ks[1] && ks[1] == ks[2];
-        let (ox, oy) = (offset.0 as f64, offset.1 as f64);
-        let (wmax, hmax) = ((w - 1) as f64, (h - 1) as f64);
-        // Bilinear sample of channel `c` at frame position (`fx`, `fy`), clamped to the frame.
-        let sample = |fx: f64, fy: f64, c: usize| -> u16 {
-            let (fx, fy) = (fx.clamp(0.0, wmax), fy.clamp(0.0, hmax));
+        // Bilinear sample of channel `c` at (`fx`, `fy`), clamped to the frame.
+        let sample = |fx: f64, fy: f64, c: usize| -> f32 {
+            let (fx, fy) = (fx.clamp(0.0, x1), fy.clamp(0.0, y1));
             let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
             let (xa, ya) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-            let (tx, ty) = (fx - x0 as f64, fy - y0 as f64);
-            let at = |x: usize, y: usize| src.get((y * w + x) * 3 + c).copied().map_or(0.0, f64::from);
+            let (tx, ty) = ((fx - x0 as f64) as f32, (fy - y0 as f64) as f32);
+            let at = |x: usize, y: usize| src.get((y * w + x) * 3 + c).copied().unwrap_or(0.0);
             let top = at(x0, y0) + (at(xa, y0) - at(x0, y0)) * tx;
             let bottom = at(x0, ya) + (at(xa, ya) - at(x0, ya)) * tx;
-            (top + (bottom - top) * ty).round().clamp(0.0, 65535.0) as u16
+            top + (bottom - top) * ty
         };
-        let mut out = vec![0u16; len];
-        crate::par::chunks_mut(&mut out, crate::par::band_rows(w * 3) * w * 3, |b, chunk| {
-            let y0 = b * crate::par::band_rows(w * 3);
+        let band = crate::par::band_rows(w * 3);
+        let mut out = vec![0f32; len];
+        crate::par::chunks_mut(&mut out, band * w * 3, |b, chunk| {
             for (r, row) in chunk.chunks_exact_mut(w * 3).enumerate() {
-                let y = y0 + r;
-                let iy = oy + y as f64;
+                let y = (b * band + r) as f64;
                 for (x, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-                    let ix = ox + x as f64;
-                    let at = |k: &[f64; 6]| Self::source(k, cx, cy, m, ix, iy).map_or((x as f64, y as f64), |(sx, sy)| (sx - ox, sy - oy));
+                    let x = x as f64;
+                    let at = |k: &[f64; 6]| Self::source(k, cx, cy, m, x, y).unwrap_or((x, y));
                     if shared {
                         let (fx, fy) = at(ks[0]);
                         for (c, v) in px.iter_mut().enumerate() {
@@ -231,16 +227,21 @@ impl WarpRectilinear {
 mod warp_tests {
     use super::*;
 
+    fn near(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4)
+    }
+
     /// A frame whose red channel is the column, green the row, blue constant.
-    fn coords(w: usize, h: usize) -> Vec<u16> {
-        (0..w * h).flat_map(|i| [(i % w) as u16 * 100, (i / w) as u16 * 100, 7]).collect()
+    fn coords(w: usize, h: usize) -> Vec<f32> {
+        (0..w * h).flat_map(|i| [(i % w) as f32, (i / w) as f32, 7.0]).collect()
     }
 
     #[test]
     fn identity_keeps_every_pixel() {
         let src = coords(9, 7);
         let warp = WarpRectilinear { planes: vec![[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]], center: [0.3, 0.6] };
-        assert_eq!(warp.apply(&src, 9, 7, (0, 0), (9, 7)), Some(src));
+        let out = warp.apply(&src, 9, 7).unwrap();
+        assert!(out.iter().zip(&src).all(|(a, b)| (a - b).abs() < 1e-4), "within float rounding");
     }
 
     /// Per-plane coefficients move each channel by its own scale (lateral chromatic aberration).
@@ -251,38 +252,36 @@ mod warp_tests {
             planes: vec![[0.5, 0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
             center: [0.5, 0.5],
         };
-        let out = warp.apply(&src, 9, 9, (0, 0), (9, 9)).unwrap();
+        let out = warp.apply(&src, 9, 9).unwrap();
         // Destination (8, 4): red reads column 4 + 0.5·4 = 6, green stays at row 4.
-        let p = &out[(4 * 9 + 8) * 3..][..3];
-        assert_eq!(p, [600, 400, 7]);
+        assert!(near(&out[(4 * 9 + 8) * 3..][..3], &[6.0, 4.0, 7.0]));
+        // Between pixels the sample is bilinear: destination (7, 4) reads column 5.5.
+        assert!(near(&out[(4 * 9 + 7) * 3..][..1], &[5.5]));
     }
 
-    /// The frame is a crop of the image: centre and radius are those of the whole image.
+    /// Sources past the frame read its edge.
     #[test]
-    fn a_cropped_frame_keeps_the_image_geometry() {
-        let (w, h) = (9, 9);
-        let full = coords(w, h);
-        let warp = WarpRectilinear { planes: vec![[0.5, 0.0, 0.0, 0.0, 0.0, 0.0]], center: [0.5, 0.5] };
-        let whole = warp.apply(&full, w, h, (0, 0), (w, h)).unwrap();
-        // The crop is the right half (columns 4..9); its image column 8 reads image column 6.
-        let crop: Vec<u16> = (0..h).flat_map(|y| (4..w).flat_map(move |x| [x as u16 * 100, y as u16 * 100, 7])).collect();
-        let out = warp.apply(&crop, 5, h, (4, 0), (w, h)).unwrap();
-        assert_eq!(&out[(4 * 5 + 4) * 3..][..3], &whole[(4 * w + 8) * 3..][..3]);
+    fn sources_outside_the_frame_read_the_edge() {
+        let src = coords(9, 9);
+        let warp = WarpRectilinear { planes: vec![[2.0, 0.0, 0.0, 0.0, 0.0, 0.0]], center: [0.5, 0.5] };
+        let out = warp.apply(&src, 9, 9).unwrap();
+        assert!(near(&out[(4 * 9 + 8) * 3..][..3], &[8.0, 4.0, 7.0]));
+        assert!(near(&out[(4 * 9) * 3..][..3], &[0.0, 4.0, 7.0]));
     }
 
     #[test]
     fn degenerate_inputs_are_not_warped() {
         let warp = WarpRectilinear { planes: vec![[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]], center: [0.5, 0.5] };
-        assert_eq!(warp.apply(&[1, 2, 3], 1, 1, (0, 0), (1, 1)), None, "zero radius");
-        assert_eq!(warp.apply(&[], 0, 0, (0, 0), (4, 4)), None, "empty frame");
-        assert_eq!(warp.apply(&[1, 2], 1, 1, (0, 0), (4, 4)), None, "short buffer");
-        assert_eq!(warp.apply(&coords(4, 4), usize::MAX, 2, (0, 0), (4, 4)), None, "overflowing size");
+        assert_eq!(warp.apply(&[1.0, 2.0, 3.0], 1, 1), None, "zero radius");
+        assert_eq!(warp.apply(&[], 0, 0), None, "empty frame");
+        assert_eq!(warp.apply(&[1.0, 2.0], 4, 4), None, "short buffer");
+        assert_eq!(warp.apply(&coords(4, 4), usize::MAX, 2), None, "overflowing size");
         let empty = WarpRectilinear { planes: Vec::new(), center: [0.5, 0.5] };
-        assert_eq!(empty.apply(&coords(4, 4), 4, 4, (0, 0), (4, 4)), None);
+        assert_eq!(empty.apply(&coords(4, 4), 4, 4), None);
         let far = WarpRectilinear { planes: vec![[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]], center: [f64::MAX, 0.5] };
-        assert_eq!(far.apply(&coords(4, 4), 4, 4, (0, 0), (4, 4)), None, "infinite radius");
+        assert_eq!(far.apply(&coords(4, 4), 4, 4), None, "infinite radius");
         let wild = WarpRectilinear { planes: vec![[1e300, 1e300, 1e300, 1e300, 1e300, 1e300]], center: [0.5, 0.5] };
         let src = coords(4, 4);
-        assert_eq!(wild.apply(&src, 4, 4, (0, 0), (4, 4)).map(|o| o.len()), Some(src.len()));
+        assert_eq!(wild.apply(&src, 4, 4).map(|o| o.len()), Some(src.len()));
     }
 }

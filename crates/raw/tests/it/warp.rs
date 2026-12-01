@@ -97,6 +97,21 @@ fn the_warp_is_placed_on_the_active_area_not_the_crop() {
     assert!(grey(&d, 56, 24) > grey(&d, 0, 0) + 20_000, "the dot moved to active (64, 32)");
 }
 
+/// A crop source outside the crop but inside the active area is read from the active area, not
+/// from the crop's edge: `kr0 = 1.25` reads active column 8 (crop column 0) from `32 - 24·1.25 = 2`.
+#[test]
+fn sources_outside_the_crop_are_read_from_the_active_area() {
+    let list = warp_rectilinear_opcode_list(&[[1.25, 0.0, 0.0, 0.0, 0.0, 0.0]], [0.5, 0.5]);
+    let mut data = vec![2000u16; SIZE * SIZE];
+    data[C * SIZE + 2] = 60000;
+    let mut spec = DngSpec::monochrome(SIZE, SIZE, data);
+    spec.default_crop = Some(([8, 8], [49, 49]));
+    spec.raw_extra.push((OPCODE_LIST3, Val::Undefined(list)));
+    let d = develop(&spec.build(), &DevelopOptions::default()).unwrap();
+    assert_eq!((d.width, d.height), (49, 49));
+    assert!(grey(&d, 0, 24) > grey(&d, 10, 10) + 20_000, "active (8, 32) reads the dot at active (2, 32)");
+}
+
 /// A truncated or hostile opcode is reported or bounded, never a panic: cut parameters, a
 /// coefficient set count that does not match, coefficients that send every pixel to infinity,
 /// a far-off centre, a 1×1 image (zero radius) and a list of many warps.
@@ -149,4 +164,16 @@ fn warps_past_the_cap_are_reported_as_not_applied() {
     assert!(!few.warnings.iter().any(|w| w.contains(NOT_APPLIED)), "{:?}", few.warnings);
     let many = develop(&dot(C, C, Some(list(40))), &DevelopOptions::default()).unwrap();
     assert!(many.warnings.iter().any(|w| w.contains(NOT_APPLIED)), "{:?}", many.warnings);
+}
+
+/// A frame whose lens correction does not fit in the memory limit still opens, uncorrected, and
+/// says so (the fused develop needs far less than the warp's two RGB frames).
+#[test]
+fn a_warp_past_the_memory_limit_is_left_out_and_reported() {
+    let list = warp_rectilinear_opcode_list(&[[1.0, -0.25, 0.0, 0.0, 0.0, 0.0]], [0.5, 0.5]);
+    let limits = Limits { max_alloc: 90_000, ..Limits::default() };
+    let opts = DevelopOptions { limits, ..Default::default() };
+    let d = develop(&dot(60, C, Some(list)), &opts).unwrap();
+    assert!(d.warnings.iter().any(|w| w.contains("lens distortion correction is not applied")), "{:?}", d.warnings);
+    assert!(grey(&d, 60, C) > grey(&d, 0, 0) + 20_000, "uncorrected");
 }

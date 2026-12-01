@@ -129,6 +129,11 @@ fn warnings(image: &craft_raw::RawImage) -> Vec<String> {
     if unapplied {
         out.push("some raw correction opcodes are not applied by PhotoCraft".to_string());
     }
+    // Gain maps and polynomials run on the sensor samples, before any warp: one that OpcodeList3
+    // places after a warp is applied out of its list order.
+    if image.opcodes.list3.iter().skip_while(|op| !is_warp(op)).any(is_applied) {
+        out.push("a raw OpcodeList3 gain map or polynomial listed after the lens correction is applied before it".to_string());
+    }
     if image.notices.gain_table_omitted || image.color.profile.gain_table_map.is_some() {
         out.push("the raw camera profile's ProfileGainTableMap is not applied by PhotoCraft".to_string());
     }
@@ -296,5 +301,27 @@ mod tests {
         image.notices.assumed_cfa = false;
         image.notices.gain_table_omitted = true;
         assert!(warnings(&image).iter().any(|warning| warning.contains("ProfileGainTableMap")));
+    }
+
+    #[test]
+    fn list3_warps_are_applied_and_out_of_order_gains_are_reported() {
+        let warp = craft_raw::Opcode::WarpRectilinear { planes: vec![[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]], center: [0.5, 0.5] };
+        let gain = craft_raw::Opcode::MapPolynomial { area: Default::default(), coefficients: vec![0.0, 1.0] };
+        let mut image = raw_image();
+        image.notices = Default::default();
+        image.opcodes.list3 = vec![gain.clone(), warp.clone()];
+        assert!(warnings(&image).is_empty(), "{:?}", warnings(&image));
+        assert_eq!(adapt(image.clone()).warps.len(), 1);
+        image.opcodes.list3 = vec![warp.clone(), gain];
+        assert!(warnings(&image).iter().any(|w| w.contains("listed after the lens correction")));
+        // A warp outside OpcodeList3, an empty one and those past the cap are not applied.
+        image.opcodes.list3 = vec![warp.clone(); MAX_WARPS + 1];
+        assert_eq!(adapt(image.clone()).warps.len(), MAX_WARPS);
+        assert!(warnings(&image).iter().any(|w| w.contains("not applied")));
+        image.opcodes.list3 = vec![craft_raw::Opcode::WarpRectilinear { planes: Vec::new(), center: [0.5, 0.5] }];
+        assert!(warnings(&image).iter().any(|w| w.contains("not applied")));
+        image.opcodes.list3.clear();
+        image.opcodes.list2 = vec![warp];
+        assert!(warnings(&image).iter().any(|w| w.contains("not applied")));
     }
 }
