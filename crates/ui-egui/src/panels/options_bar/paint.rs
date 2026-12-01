@@ -305,7 +305,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
                 apply_values(app, tool, &mut brush, &before, &after);
                 crate::brush_panel::commit_keyed(app, &brush_before, &brush, key);
             }
-            PaintEvent::EraserMode(mode) => app.ui.tool_options.eraser_mode = eraser_mode_name(mode).into(),
+            PaintEvent::EraserMode(mode) => crate::canvas::strokes::set_eraser_mode(app, eraser_mode_name(mode)),
             PaintEvent::MixerLoad => {
                 let result = app.run("brush.mixer.load", json!({}));
                 report(app, result);
