@@ -1,3 +1,5 @@
+use photocraft_doc::Layer;
+
 use super::moves::{move_layers, with_links};
 use super::selection::{selected, top_level};
 use super::{Document, EngineError, LayerId, Rect, Result, Session, Value, bad, json};
@@ -113,6 +115,10 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         if target.is_empty() {
             return Err(EngineError::Other("nothing to align to".into()));
         }
+        if matches!(edge, Edge::Left | Edge::Right) && sel.iter().filter_map(|id| doc.layer(*id)).any(has_position_locked_descendant) {
+            // Left and Right Edges still record their History step when a group cannot move.
+            return Ok(0);
+        }
         let t2 = edge.value2(&target);
         // A centre can fall on a half pixel, which rounds towards +x / +y (#18282). A selection that is not a plain
         // rectangle was not measured as the reference and keeps rounding the other way.
@@ -132,6 +138,10 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         Ok(moves.iter().filter(|m| m.1 != 0 || m.2 != 0).count())
     })?;
     Ok(json!({"moved": moved}))
+}
+
+fn has_position_locked_descendant(layer: &Layer) -> bool {
+    layer.children().is_some_and(|children| children.iter().any(|child| child.locks.position || child.locks.all || has_position_locked_descendant(child)))
 }
 
 /// Whether a selection selects every pixel of its bounds fully: a rectangle with hard edges.
@@ -219,6 +229,10 @@ mod align_group_own_child_tests;
 #[cfg(test)]
 #[path = "align_history_names_tests.rs"]
 mod align_history_names_tests;
+
+#[cfg(test)]
+#[path = "align_group_locked_child_tests.rs"]
+mod align_group_locked_child_tests;
 
 #[cfg(test)]
 #[path = "align_half_pixel_tests.rs"]
