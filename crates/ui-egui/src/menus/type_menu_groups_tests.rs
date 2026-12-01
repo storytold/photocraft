@@ -12,6 +12,7 @@ fn type_submenus_keep_their_reference_groups() {
             Node::Separator => "---",
             Node::Submenu { label, .. } | Node::Heading(label) => label.as_str(),
             Node::Item(row) => row.command.id.as_str(),
+            _ => "<unknown menu node>",
         })
         .collect();
     assert!(entries.windows(6).any(|rows| rows == ["---", "Anti-Alias", "---", "Orientation", "OpenType", "---"]), "{entries:?}");
