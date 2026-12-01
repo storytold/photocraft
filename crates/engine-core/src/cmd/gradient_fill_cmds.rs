@@ -341,18 +341,23 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     Ok(l)
 }
 
+/// A refused tool draw leaves a pending floating selection and its History untouched.
+pub(crate) fn admit_target_locks(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != CREATE || p.get("respectTargetLocks").and_then(Value::as_bool) != Some(true) {
+        return Ok(());
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let selected = d.selected_layers();
+    // Artboard targets were not part of the Gradient tool's measured refusal.
+    if selected.iter().all(|&id| d.doc.artboard_of(id).is_none()) && selected.iter().any(|&id| d.doc.effective_locks(id).all) {
+        return Err(EngineError::Other(LOCK_ALL_REFUSAL.into()));
+    }
+    Ok(())
+}
+
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
-    let layer = {
-        let d = s.active().ok_or(EngineError::NoDocument)?;
-        if p.get("respectTargetLocks").and_then(Value::as_bool) == Some(true) {
-            let selected = d.selected_layers();
-            // Artboard targets were not part of the Gradient tool's measured refusal.
-            if selected.iter().all(|&id| d.doc.artboard_of(id).is_none()) && selected.iter().any(|&id| d.doc.effective_locks(id).all) {
-                return Err(EngineError::Other(LOCK_ALL_REFUSAL.into()));
-            }
-        }
-        new_layer(s, &d.doc, p)?
-    };
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let layer = new_layer(s, doc, p)?;
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
         doc.selection = None;
         let id = crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::AutoEditable);

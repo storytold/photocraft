@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::gradient_live_lock_all_tests::{app, drag, lock_all, new_layer, refused, select, snapshot};
+use super::gradient_live_lock_all_tests::{ALERT, END, START, app, drag, lock_all, new_layer, refused, select, snapshot};
 use crate::tools::brush_refusal::brush_refusal_alert_tests::alerts;
 
 #[test]
@@ -59,4 +59,27 @@ fn a_vector_mask_keeps_its_contents_and_live_gradient_refuses_only_lock_all() {
     assert!(alerts(&app).is_empty());
     assert_eq!(snapshot(&app), (before.0 + 1, before.1 + 1));
     assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().vector_mask.as_ref(), Some(&mask));
+}
+
+#[test]
+fn refusing_live_gradient_does_not_drop_a_floating_selection() {
+    let mut app = app();
+    let locked = new_layer(&mut app, "layer.new.layer", json!({}));
+    let editable = new_layer(&mut app, "layer.new.layer", json!({}));
+    app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    lock_all(&mut app, locked);
+    select(&mut app, &[locked, editable]);
+    app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.session.execute("select.float", json!({"dx": 12, "dy": 0})).unwrap();
+    let floating_offset = |app: &crate::PhotocraftApp| photocraft_engine::float_cmds::floating(app.session.active().unwrap()).map(|f| f.offset);
+    let before = snapshot(&app);
+    let doc = app.session.active().unwrap().doc.clone();
+    assert_eq!(floating_offset(&app), Some((12, 0)));
+    assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+
+    let error = app.session.execute("gradient.fill.create", json!({"from": START, "to": END, "respectTargetLocks": true})).unwrap_err();
+    assert_eq!(error.to_string(), ALERT);
+    assert_eq!(snapshot(&app), before);
+    assert_eq!(floating_offset(&app), Some((12, 0)));
+    assert_eq!(app.session.active().unwrap().doc, doc);
 }
