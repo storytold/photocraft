@@ -49,7 +49,7 @@ pub(crate) use preview::solo_layer;
 use preview::{Above, composite_image, show_only};
 #[cfg(test)]
 use preview::{covering, preview_image};
-pub use warp::{edit_session_warp, split};
+pub use warp::{edit_session_warp, picked_inner_anchor, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
 type FinishPrepared = Box<dyn FnOnce(&mut PhotocraftApp, begin::Prepared) -> Result<(), String>>;
@@ -123,6 +123,7 @@ pub struct OpenPreview {
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.
     split: Option<WarpSplit>,
+    warp_grid: warp::GridSelection,
     /// The tool the session began with: picking another one applies the transform.
     tool: Tool,
     /// Free Transform Path: the path as it was, drawn through the box instead of pixels.
@@ -155,6 +156,7 @@ impl OpenPreview {
             above: None,
             styled: None,
             split: None,
+            warp_grid: warp::GridSelection::default(),
             tool,
             path: None,
             follow: None,

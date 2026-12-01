@@ -1,7 +1,7 @@
 use crate::{EngineError, Result};
 
 use super::history::fix_selection;
-use super::{DocState, Document, LayerId, Session, channel_cmds, smart_cmds};
+use super::{DocState, Document, LayerId, Session, channel_cmds};
 
 /// Move item `i` of `v` to position `to`, clamped to the end. Returns where it went; `None` when
 /// `i` is out of range.
@@ -134,6 +134,7 @@ impl Session {
             self.active = Some(index);
             self.note_active_change();
             self.sync_tools_mask_target();
+            self.sync_tools_quick_mask();
             true
         } else {
             false
@@ -164,6 +165,13 @@ impl Session {
     pub fn sync_tools_mask_target(&mut self) {
         let mask = self.active().is_some_and(|st| st.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask);
         self.tools.target_mask(mask);
+    }
+
+    /// Switch the swatches to the Quick Mask pair while the active document is in Quick Mask and
+    /// back otherwise ([`ToolState::quick_mask`](crate::ToolState::quick_mask)).
+    pub fn sync_tools_quick_mask(&mut self) {
+        let on = self.active().is_some_and(|st| st.doc.quick_mask.is_some());
+        self.tools.quick_mask(on);
     }
 
     /// Move the document at `from` to tab position `to` (clamped to the last), keeping the active
@@ -216,7 +224,7 @@ impl Session {
         // A saved copy can reuse a closed source's persisted ID. Give the new tab another ID so
         // a closed clone source stays invalid until the user explicitly picks a new source.
         // Persisted IDs can overlap the allocator, so check every replacement too.
-        while self.docs.iter().any(|st| st.doc.id == doc.id) || self.presets.clone.slots.iter().any(|slot| slot.document == Some(doc.id)) {
+        while self.docs.iter().any(|st| st.doc.id == doc.id) || crate::registry::hooks().doc_id_reserved.iter().any(|reserved| reserved(self, doc.id)) {
             doc.id = photocraft_doc::DocId::fresh();
         }
         self.open_document_order.push(doc.id);
@@ -225,9 +233,11 @@ impl Session {
         st.history.max_bytes = self.prefs.get().performance.history_cap_bytes();
         st.history.non_linear = self.prefs.get().history_options.allow_non_linear_history;
         // History Options › Automatically Create First Snapshot off: no snapshot of the document
-        // as opened, so the History panel starts at the opening state (#2966).
+        // as opened, so the History panel starts at the opening state (#2966) and the History
+        // Brush's default stays the oldest state held (#12845).
         if !self.prefs.get().history_options.automatically_create_first_snapshot {
             st.snapshots_mut().clear();
+            st.open_snapshot = None;
         }
         self.pcraft_caches.insert(st.doc.id, Default::default());
         self.docs.push(craft_tracked::Tracked::new(st));
@@ -235,6 +245,8 @@ impl Session {
         let i = self.docs.len() - 1;
         self.active = Some(i);
         self.note_active_change();
+        // A new document opens outside Quick Mask (#17490).
+        self.sync_tools_quick_mask();
         i
     }
 
@@ -262,12 +274,11 @@ impl Session {
         if index >= self.docs.len() {
             return None;
         }
-        smart_cmds::on_close(self, index);
+        for closing in &crate::registry::hooks().document_closing {
+            closing(self, index);
+        }
         if let Some(id) = self.docs.get(index).map(|d| d.doc.id) {
             self.cancel_jobs_on(id);
-            self.subject_cache.forget_doc(id);
-            self.object_finder.forget_doc(id);
-            self.presets.clone.forget_doc(id);
             if self.link_missing.iter().any(|(d, _)| *d == id.0) {
                 self.link_missing.retain(|(d, _)| *d != id.0);
             }
@@ -287,6 +298,8 @@ impl Session {
             })
         };
         self.note_active_change();
+        // The swatches follow the document now active, in or out of Quick Mask (#17490).
+        self.sync_tools_quick_mask();
         Some(d)
     }
 }

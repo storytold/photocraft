@@ -2112,7 +2112,7 @@ fn mcp_session(args: &[&str], env: &[(&str, &std::ffi::OsStr)], calls: &[(&str, 
 }
 
 /// Plain `mcp` without the person's consent works headless, as it always did: commands run, UI
-/// tools say they need the open app. `--headless` too, and it doesn't read a PHOTOCRAFT_CONTROL_PORT
+/// tools are not offered. `--headless` too, and it doesn't read a PHOTOCRAFT_CONTROL_PORT
 /// exported for another tool (here not even a port).
 #[test]
 fn mcp_without_consent_works_headless() {
@@ -2124,8 +2124,8 @@ fn mcp_without_consent_works_headless() {
     let calls = [("command_list", json!({})), ("ui_inspect", json!({}))];
     let r = mcp_session(&["mcp", "--when-closed", "error"], &env, &calls);
     assert_ne!(r[0]["isError"], true, "headless commands run: {}", r[0]);
-    assert_eq!(r[1]["isError"], true, "{}", r[1]);
-    assert!(r[1]["content"][0]["text"].as_str().unwrap().contains("bridge"), "{}", r[1]);
+    // An unknown tool is a protocol error, so the reply has no `result`.
+    assert!(r[1].is_null(), "headless mcp offers no ui_* tools: {}", r[1]);
     let mut env = env.to_vec();
     env.push(("PHOTOCRAFT_CONTROL_PORT", std::ffi::OsStr::new("not-a-port")));
     let r = mcp_session(&["mcp", "--headless"], &env, &calls[..1]);
