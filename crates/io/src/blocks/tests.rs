@@ -545,8 +545,11 @@ fn gradient_fill_keeps_translucent_stop_colours_on_save() {
     use photocraft_compose::gradient_fill::Ramp;
     use photocraft_doc::effects::GradientInterpolation;
     // Linear and Perceptual bake opacity stops differently from the colours' alpha, so they need the render stops.
-    for method in ["classic", "linear", "perceptual"] {
-        let src = GradientInterpolation::new(method, 100.0, vec![(0.0, Color::rgba(1.0, 0.0, 0.0, 0.25)), (1.0, Color::rgba(0.0, 0.0, 1.0, 0.25))]);
+    // Smooth renders the nearest stop's alpha, which linear opacity stops don't give back, so it does too; Classic at
+    // Smoothness 0 keeps the record.
+    let cases = [("classic", 100.0, 0.25), ("linear", 100.0, 0.25), ("perceptual", 100.0, 0.25), ("smooth", 0.0, 0.75), ("classic", 0.0, 0.75)];
+    for (method, smoothness, end) in cases {
+        let src = GradientInterpolation::new(method, smoothness, vec![(0.0, Color::rgba(1.0, 0.0, 0.0, 0.25)), (1.0, Color::rgba(0.0, 0.0, 1.0, end))]);
         let mut f = Fill::gradient(crate::gradient_bake::bake_interpolation(&src), 90.0, 1.0, GradientStyle::Linear, false);
         if let Fill::Gradient { interpolation, .. } = &mut f {
             *interpolation = Some(Box::new(src));
@@ -555,7 +558,7 @@ fn gradient_fill_keeps_translucent_stop_colours_on_save() {
         let (a, b) = (Ramp::new(&f).unwrap(), Ramp::new(&back).unwrap());
         for k in 0..=10 {
             let t = k as f32 / 10.0;
-            assert!((a.sample(t)[3] - b.sample(t)[3]).abs() < 1e-3, "{method} at {t}: {:?} before, {:?} after the save", a.sample(t), b.sample(t));
+            assert!((a.sample(t)[3] - b.sample(t)[3]).abs() < 1e-3, "{method} {smoothness} at {t}: {:?} before, {:?} after the save", a.sample(t), b.sample(t));
         }
     }
 }

@@ -244,7 +244,9 @@ pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolatio
 
 /// Whether the alpha of `src`'s stop colours survives a save under the kept record: without opacity stops of its own,
 /// a writer stores that alpha as opacity stops, which the next read bakes with the record's method and Smoothness.
-/// Linear and Perceptual bend it (0.25 comes back near 0.14), so such a gradient is saved as its render stops instead.
+/// The rendered alpha is what [`bake_interpolation`] gives (the nearest stop's for a baked gradient, linear between
+/// the stops otherwise); Linear and Perceptual bend the read-back opacity (0.25 comes back near 0.14) and Smooth reads
+/// it back linearly, so such a gradient is saved as its render stops instead.
 fn colour_alpha_round_trips(src: &photocraft_doc::effects::GradientInterpolation) -> bool {
     if !src.opacity_stops.is_empty() || src.stops.iter().all(|(_, c)| c.alpha >= 1.0 - 1e-4) {
         return true;
@@ -252,18 +254,19 @@ fn colour_alpha_round_trips(src: &photocraft_doc::effects::GradientInterpolation
     let mut alphas: Vec<(f32, f32)> = src.stops.iter().map(|(t, c)| (unit(*t), unit(c.alpha))).collect();
     alphas.sort_by(|a, b| a.0.total_cmp(&b.0));
     let smooth = if src.smoothness.is_finite() { src.smoothness.clamp(0.0, 100.0) / 100.0 } else { 0.0 };
-    let baked = bake_opacity(alphas.clone(), &[], smooth, interpolation_method(src).unwrap_or(Method::Classic));
-    // The alpha written, read back linearly between the stops.
-    let linear = |t: f32| -> f32 {
-        let i = alphas.partition_point(|a| a.0 < t);
-        match (i.checked_sub(1).and_then(|k| alphas.get(k)), alphas.get(i)) {
+    let read_back = bake_opacity(alphas, &[], smooth, interpolation_method(src).unwrap_or(Method::Classic));
+    let rendered: Vec<(f32, f32)> = bake_interpolation(src).iter().map(|(t, c)| (*t, c.alpha)).collect();
+    // Both are read linearly between their points; compare them at every point of either.
+    let at = |stops: &[(f32, f32)], t: f32| -> f32 {
+        let i = stops.partition_point(|a| a.0 < t);
+        match (i.checked_sub(1).and_then(|k| stops.get(k)), stops.get(i)) {
             (Some(a), Some(b)) if b.0 > a.0 => a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0),
             (_, Some(b)) => b.1,
             (Some(a), None) => a.1,
             (None, None) => 1.0,
         }
     };
-    baked.iter().all(|(t, o)| (o - linear(*t)).abs() < 1e-3)
+    read_back.iter().chain(&rendered).all(|(t, _)| (at(&read_back, *t) - at(&rendered, *t)).abs() < 1e-3)
 }
 
 /// Dense linear stops reproducing Photoshop's interpolation. Returns the input unchanged when it
