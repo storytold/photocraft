@@ -6,6 +6,10 @@ use super::invoke::{panel_alias, proof_preset, workspace_id};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 
 #[cfg(test)]
+#[path = "type_menu_editing_greyed_tests.rs"]
+mod type_menu_editing_greyed_tests;
+
+#[cfg(test)]
 #[path = "type_paste_lorem_greyed_tests.rs"]
 mod type_paste_lorem_greyed_tests;
 
