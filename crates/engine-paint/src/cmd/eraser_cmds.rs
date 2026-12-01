@@ -133,12 +133,30 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(damage(s, Rect::EMPTY, false));
         }
     }
+    /// The bounding rectangle of a selection whose pixels are all fully selected or not selected, on the canvas.
+    /// `None` for one with partly selected pixels (feathered, anti-aliased), and for an empty one.
+    fn hard_bounds(selection: &photocraft_raster::Surface, canvas: Rect) -> Option<Rect> {
+        let bounds = selection.content_bounds();
+        if bounds.is_empty() || selection.default_pixel().first().is_some_and(|v| *v > 0.0) {
+            return None;
+        }
+        let channels = selection.channels().max(1);
+        let hard = (bounds.y0..bounds.y1).step_by(64).all(|y| {
+            let rows = Rect::new(bounds.x0, y, bounds.x1, y.saturating_add(64).min(bounds.y1));
+            selection.read_region(rows).chunks_exact(channels).all(|px| px[0] <= 0.0 || px[0] >= 1.0)
+        });
+        hard.then(|| bounds.intersect(&canvas))
+    }
     let (area, img) = if sample_all {
         crate::selection_cmds::sample_rgba8(s, true)?
     } else {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
-        (d.doc.bounds(), sel::rgba8_image(surf, d.doc.bounds()))
+        // #18068: with a selection, a contiguous fill runs inside the selection's bounding rectangle, over selected
+        // and unselected pixels alike, and a seed outside that rectangle finds nothing. A selection with partly
+        // selected pixels and Sample All Layers were not measured and keep the whole canvas.
+        let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
+        (area, sel::rgba8_image(surf, area))
     };
     // The reference's colour distance is measured for 8-bit RGB only (#11995).
     let rgb8 = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8);
@@ -337,6 +355,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod magic_eraser_contiguous_selection_bounds_tests;
 #[cfg(test)]
 mod magic_eraser_mode_refusal_tests;
 #[cfg(test)]

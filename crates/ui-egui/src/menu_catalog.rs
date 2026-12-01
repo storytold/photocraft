@@ -468,6 +468,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Type", "Anti-Alias"], "---", None, "---"),
     (&["Type", "Anti-Alias"], "Windows LCD", None, "type.antiAlias.windowsLcd"),
     (&["Type", "Anti-Alias"], "Windows", None, "type.antiAlias.windows"),
+    (&["Type"], "---", None, "---"),
     (&["Type", "Orientation"], "Horizontal", None, "type.orientation.horizontal"),
     (&["Type", "Orientation"], "Vertical", None, "type.orientation.vertical"),
     (&["Type", "OpenType"], "Standard Ligatures", None, "type.openType.standardLigatures"),
@@ -524,6 +525,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Type", "Font Preview Size"], "Large", None, "type.fontPreviewSize.large"),
     (&["Type", "Font Preview Size"], "Extra Large", None, "type.fontPreviewSize.extraLarge"),
     (&["Type", "Font Preview Size"], "Huge", None, "type.fontPreviewSize.huge"),
+    (&["Type"], "---", None, "---"),
     (&["Type", "Language Options"], "Default Features", None, "type.languageOptions.defaultFeatures"),
     (&["Type", "Language Options"], "East Asian Features", None, "type.languageOptions.eastAsianFeatures"),
     (&["Type", "Language Options"], "Middle Eastern Features", None, "type.languageOptions.middleEasternFeatures"),
@@ -828,3 +830,7 @@ pub const ARRANGE_ICONS: &[(&str, &str)] = &[
     ("window.arrange.sixUp", "arrange-six-up"),
     ("window.arrange.consolidateAllToTabs", "arrange-consolidate-all-to-tabs"),
 ];
+
+#[cfg(test)]
+#[path = "menus/type_menu_groups_tests.rs"]
+mod type_menu_groups_tests;
