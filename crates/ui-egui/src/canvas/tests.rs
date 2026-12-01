@@ -1189,10 +1189,12 @@ fn display_image_preserves_zero_coverage_emission() {
     let mut color = photocraft_engine::color_cmds::ColorState::default();
     color.settings.monitor_profile = "srgb".into();
     let display = color.canvas_display(&doc).unwrap();
+    assert!(!display.is_identity());
     for d in [None, Some(display.as_ref())] {
         let expected = d.map_or_else(|| buf.to_rgba8(), |d| d.to_rgba8(&buf));
         let [r, g, b, _] = expected.pixels[..4].try_into().unwrap();
         let actual = super::display_image(d, &buf);
+        assert!(actual.pixels[0].r() > 0);
         assert_eq!(actual.pixels[0], egui::Color32::from_rgba_premultiplied(r, g, b, 0));
         assert_eq!(actual.pixels[1], egui::Color32::TRANSPARENT);
     }
