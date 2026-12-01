@@ -13,6 +13,9 @@ pub const HIDDEN: &str = "Could not complete your request because the target lay
 
 /// The Art History Brush's own alert text (#12638).
 pub const ART_HISTORY_HIDDEN: &str = "Could not use the art history brush because the target layer is hidden.";
+/// Layered 16-bit documents take this instead of [`ART_HISTORY_HIDDEN`] (#18505).
+pub const ART_HISTORY_BITS16: &str =
+    "Could not use the art history brush because it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).";
 
 /// The Color Replacement tool's alerts for a target it can't recolour (#17782): a pixel layer's
 /// mask, an adjustment layer (its mask or its content), a group's mask, an alpha channel or the
@@ -79,9 +82,18 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         return None;
     }
     let layer = crate::commands::layer_param(s, &params).ok()?;
-    // The Art History Brush's text was measured on a layer's pixels only.
+    // The Art History Brush's text was measured on a layer's pixels only. In a layered 16-bit
+    // document the 16-bit alert outranks the hidden alert (#18505).
     let pixels = crate::channel_cmds::target_of(&params) == crate::channel_cmds::Target::Pixels;
-    let why = if id == "paint.artHistoryBrush" && pixels { ART_HISTORY_HIDDEN } else { HIDDEN };
+    let why = if id == "paint.artHistoryBrush" && pixels {
+        if st.doc.depth == photocraft_color::SampleType::U16 && st.doc.layer_count() > 1 {
+            ART_HISTORY_BITS16
+        } else {
+            ART_HISTORY_HIDDEN
+        }
+    } else {
+        HIDDEN
+    };
     (st.doc.layer(layer).is_some() && !shown(&st.doc, layer)).then_some(why)
 }
 
