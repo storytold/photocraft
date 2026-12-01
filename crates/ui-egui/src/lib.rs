@@ -889,6 +889,8 @@ mod lock_layers_shortcut_tests;
 mod pencil_field_range_alerts_tests;
 #[cfg(test)]
 mod pencil_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod quick_mask_exit_target_tests;
 #[cfg(test)]
 mod smart_objects_menu_tests;
 #[cfg(test)]
@@ -915,6 +917,8 @@ mod transform_drag_start_tests;
 
 #[cfg(test)]
 mod artboard_from_group_label_tests;
+#[cfg(test)]
+mod free_transform_smart_object_unchanged_commit_tests;
 #[cfg(test)]
 mod layer_props_ui_tests;
 #[cfg(test)]
@@ -967,6 +971,8 @@ mod move_history_names_tests;
 #[cfg(test)]
 mod move_shift_diagonal_tests;
 
+#[cfg(test)]
+mod layer_reveal_automation_tests;
 #[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
@@ -1028,6 +1034,9 @@ mod hidden_layer_tests;
 
 #[cfg(test)]
 mod warp_text_dialog_tests;
+
+#[cfg(test)]
+mod options_bar_brush_size_tests;
 
 #[cfg(test)]
 mod options_bar_lead_centred_tests;
@@ -1111,6 +1120,8 @@ mod saved_path_edit_tests;
 mod pen_path_ownership_tests;
 
 #[cfg(test)]
+mod artboard_from_layers_tool_tests;
+#[cfg(test)]
 mod artboard_options_bar_tests;
 #[cfg(test)]
 mod artboards_include_name_dialog_tests;
@@ -1149,3 +1160,6 @@ mod place_visible_centre_tests;
 
 #[cfg(test)]
 mod file_info_categories_tests;
+
+#[cfg(test)]
+mod quick_mask_exit_alert_tests;

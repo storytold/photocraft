@@ -12,29 +12,37 @@ use craft::ui::contract::{Bind, Props as _, Show as _};
 #[allow(unused_imports)]
 use super::{Color32, LayerContent, Pos2, Rect, Stroke, Vec2, vec2};
 
-/// View › Show › Layer Edges: the active layer's content bounds (cached per tile) where the canvas
-/// shows them, as a closed path. During a Move drag that is at the offset the image is drawn
-/// with, so the outline moves in lockstep with the layer's pixels (#2413). `None` with Layer Edges off.
+/// View › Show › Layer Edges: a closed subpath for each targeted layer's content bounds.
+/// During a Move drag the outline follows the offset of the displayed pixels (#2413).
 pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
     if !app.ui.view.shows(app.ui.view.show.layer_edges) {
         return None;
     }
     let st = app.session.documents().get(idx)?;
-    let id = st.active_layer?;
-    let b = st.doc.layer(id)?.surface().map(photocraft_compose::bounds::content_bounds)?;
-    if b.is_empty() {
-        return None;
-    }
-    let (dx, dy) = crate::move_ui::shown_layer_offset(app, st.doc.id, st.revision, id).unwrap_or((0, 0));
-    let b = b.translate(dx, dy);
-    let (x0, y0, x1, y1) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
     let mut path = BezPath::new();
-    path.move_to((x0, y0));
-    path.line_to((x1, y0));
-    path.line_to((x1, y1));
-    path.line_to((x0, y1));
-    path.close_path();
-    Some(path)
+    for &id in st.selected_layers() {
+        if st.doc.is_background(id) {
+            continue;
+        }
+        let Some(layer) = st.doc.layer(id) else { continue };
+        let bounds = match layer.surface() {
+            Some(surface) => photocraft_compose::bounds::content_bounds(surface),
+            None if layer.visible => photocraft_compose::layer_bounds(layer, st.doc.bounds()),
+            None => continue,
+        };
+        if bounds.is_empty() {
+            continue;
+        }
+        let (dx, dy) = crate::move_ui::shown_layer_offset(app, st.doc.id, st.revision, id).unwrap_or((0, 0));
+        let b = bounds.translate(dx, dy);
+        let (x0, y0, x1, y1) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
+        path.move_to((x0, y0));
+        path.line_to((x1, y0));
+        path.line_to((x1, y1));
+        path.line_to((x0, y1));
+        path.close_path();
+    }
+    (!path.elements().is_empty()).then_some(path)
 }
 
 #[cfg(test)]
