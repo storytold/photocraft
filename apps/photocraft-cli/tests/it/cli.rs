@@ -269,6 +269,16 @@ fn info_prints_layer_tree_json() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// A generated 1×1 GIF with three frames.
+fn three_frame_gif() -> Vec<u8> {
+    let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xFF\xFF\xFF".to_vec();
+    for _ in 0..3 {
+        gif.extend_from_slice(b"\x2C\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0");
+    }
+    gif.push(0x3B);
+    gif
+}
+
 /// #518, #523: a truncated JPEG and an animated GIF open, but `info` lists why the image is
 /// incomplete and `convert` prints it on stderr (and still succeeds); complete files stay quiet.
 #[test]
@@ -277,12 +287,7 @@ fn info_and_convert_report_decode_warnings() {
     let noise: Vec<u8> = (0..64 * 48 * 3).map(|i: u32| (i.wrapping_mul(7919) % 251) as u8).collect();
     let img = photocraft_codecs::Image::from_u8(64, 48, photocraft_codecs::ChannelLayout::Rgb, noise).unwrap();
     let jpeg = photocraft_codecs::encode(&img, photocraft_codecs::Format::Jpeg, &Default::default()).unwrap();
-    // Three 1x1 frames.
-    let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xFF\xFF\xFF".to_vec();
-    for _ in 0..3 {
-        gif.extend_from_slice(b"\x2C\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0");
-    }
-    gif.push(0x3B);
+    let gif = three_frame_gif();
     // A GIF opens in Indexed Color (#7886), so `convert` to PNG also notes the palette PNG it
     // writes, after the decode warning.
     let cases = [
@@ -1336,6 +1341,29 @@ fn droplet_reports_per_file_export_warnings_without_failing() {
     assert!(result.stdout.lines().any(|line| line.starts_with("ok")), "{}", result.stdout);
     assert_eq!(photocraft_codecs::decode(&std::fs::read(&jpeg).unwrap()).unwrap().dimensions(), (4, 8));
     assert!(result.stderr.contains(&format!("warning: {}: transparency composited over white", jpeg.display())), "{}", result.stderr);
+}
+
+#[test]
+fn droplet_reports_import_warnings_for_same_named_files_by_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let sources = [dir.path().join("a/frame.gif"), dir.path().join("b/frame.gif")];
+    let gif = three_frame_gif();
+    for source in &sources {
+        std::fs::create_dir(source.parent().unwrap()).unwrap();
+        std::fs::write(source, &gif).unwrap();
+    }
+    let droplet = dir.path().join("quiet.pcdroplet");
+    std::fs::write(
+        &droplet,
+        json!({"photocraftDroplet": 1, "action": {"steps": []}, "options": {"destination": "folder", "format": "png", "suppressWarnings": true}}).to_string(),
+    )
+    .unwrap();
+    let result = ok(bin().arg("droplet").arg(droplet).args(&sources).arg("--out").arg(dir.path().join("copies")));
+    let warning = "only the first of 3 frames was imported";
+    let actual: Vec<_> = result.stderr.lines().filter(|line| line.contains(warning)).collect();
+    let expected = sources.map(|source| format!("warning: {}: {warning}", source.display()));
+    assert_eq!(actual, expected.each_ref().map(String::as_str));
+    assert_eq!(result.stdout.lines().filter(|line| line.starts_with("ok")).count(), 2, "{}", result.stdout);
 }
 
 #[test]
