@@ -270,6 +270,10 @@ mod layer_edges_tests;
 mod move_readout_arrows_tests;
 
 #[cfg(test)]
+#[path = "canvas/move_autonest_option_tests.rs"]
+mod move_autonest_option_tests;
+
+#[cfg(test)]
 mod live_frame_tests;
 
 #[cfg(test)]

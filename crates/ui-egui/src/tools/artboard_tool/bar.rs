@@ -52,8 +52,9 @@ impl Gear {
         }
     }
 
-    /// Only Auto-nest Layers does something yet (the Move tool's auto-nesting, #10512); the others
-    /// are drawn checked and disabled until their behaviour is measured.
+    /// Only Auto-nest Layers can be switched; the others are drawn checked and disabled until their
+    /// behaviour is measured. The Move tool nests layers into and out of boards whatever Auto-nest
+    /// Layers says, as the reference application does (#18155).
     pub fn enabled(self) -> bool {
         self == Gear::AutoNest
     }
