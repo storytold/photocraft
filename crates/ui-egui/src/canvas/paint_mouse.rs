@@ -85,7 +85,13 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             // Blur's Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
             // (CodeRabbit on #16117).
             let pressure_size = if tool == Tool::Blur { false } else { current.pressure_size };
-            BrushSettings { smoothing: first_smoothing(), mode: photocraft_color::BlendMode::Normal, opacity, flow, size, pressure_size, ..current }
+            let mut b =
+                BrushSettings { smoothing: first_smoothing(), mode: photocraft_color::BlendMode::Normal, opacity, flow, size, pressure_size, ..current };
+            // Color Replacement's size follows pen pressure from its first use, as after Reset Tool (#17785).
+            if tool == Tool::ColorReplacement {
+                crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
+            }
+            b
         }
     };
     // The picked preset was the outgoing tool's brush: forget it, so Update Brush can't overwrite
@@ -174,7 +180,11 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
         Tool::Pencil => (brush.size, brush.hardness, brush.spacing) = PENCIL_TOOL_TIP,
         Tool::Burn | Tool::Dodge | Tool::Sponge => (brush.size, brush.hardness, brush.spacing) = TONING_TOOL_TIP,
         Tool::Smudge => (brush.size, brush.hardness, brush.spacing) = SMUDGE_TOOL_TIP,
-        Tool::ColorReplacement => (brush.size, brush.hardness, brush.spacing) = COLOR_REPLACEMENT_TIP,
+        Tool::ColorReplacement => {
+            (brush.size, brush.hardness, brush.spacing) = COLOR_REPLACEMENT_TIP;
+            // Its popup's "Size:" starts at Pen Pressure, so strokes thin with lighter pressure (#11931, #17785).
+            crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
+        }
         Tool::CloneStamp => {
             (brush.size, brush.hardness, brush.spacing) = CLONE_STAMP_TIP;
             brush.smoothing.amount = 0.0;
