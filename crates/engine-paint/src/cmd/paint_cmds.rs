@@ -41,18 +41,20 @@ fn opacity(p: &Value, cmd: &str) -> Result<f32> {
     Ok(crate::eraser_cmds::number(p, cmd, "opacity", 100.0, 1.0..=100.0)? as f32 / 100.0)
 }
 
-/// The Paint Bucket's `mode`: a blend mode (not Pass Through, a group's), `behind` or `clear`.
-fn fill_mode(p: &Value) -> Result<FillMode> {
-    let bad = |msg: String| EngineError::BadParams { cmd: "paint.bucket".into(), msg };
+/// The `mode` of `cmd`: a blend mode (not Pass Through, a group's), `behind`, or `clear` where
+/// `clear` is true (the Paint Bucket's; the Classic gradient's list has no Clear, #12011).
+fn fill_mode(p: &Value, cmd: &str, clear: bool) -> Result<FillMode> {
+    let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
     match p.get("mode") {
         None | Some(Value::Null) => Ok(FillMode::Blend(photocraft_color::BlendMode::Normal)),
-        Some(Value::String(m)) if m.eq_ignore_ascii_case("clear") => Ok(FillMode::Clear),
+        Some(Value::String(m)) if clear && m.eq_ignore_ascii_case("clear") => Ok(FillMode::Clear),
         Some(Value::String(m)) if m.eq_ignore_ascii_case("behind") => Ok(FillMode::Behind),
         Some(Value::String(m)) => parse_blend(m)
             .filter(|m| *m != photocraft_color::BlendMode::PassThrough)
             .map(FillMode::Blend)
             .ok_or_else(|| bad(format!("unknown blend mode `{m}`"))),
-        Some(v) => Err(bad(format!("`mode` must be a blend mode name, `behind` or `clear`, not {v}"))),
+        Some(v) if clear => Err(bad(format!("`mode` must be a blend mode name, `behind` or `clear`, not {v}"))),
+        Some(v) => Err(bad(format!("`mode` must be a blend mode name or `behind`, not {v}"))),
     }
 }
 
@@ -65,7 +67,7 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     let (x, y) = (f(p, "x", 0.0).floor() as i32, f(p, "y", 0.0).floor() as i32);
     let (tol, contiguous, aa) = (f(p, "tolerance", 32.0), b(p, "contiguous", true), b(p, "antiAlias", true));
     let opacity = opacity(p, "paint.bucket")?;
-    let mode = fill_mode(p)?;
+    let mode = fill_mode(p, "paint.bucket", true)?;
     let all = b(p, "sampleAllLayers", false) && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
     // Before the region, the target and the document copy: a Bitmap click changes nothing.
     if s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Bitmap) {
@@ -197,14 +199,18 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let reverse = b(p, "reverse", false);
     let opacity = opacity(p, "paint.gradient")?;
-    let blend = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(photocraft_color::BlendMode::Normal);
+    let mode = fill_mode(p, "paint.gradient", false)?;
+    // Masks and channels have no transparency to paint behind: Behind would change nothing there.
+    if mode == FillMode::Behind && crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Err(EngineError::BadParams { cmd: "paint.gradient".into(), msg: "mode `behind` paints only a layer's pixels, not a mask or channel".into() });
+    }
     let dither = b(p, "dither", true); // Photoshop dithers gradients by default (reduces banding).
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {
         let sel = doc.selection.clone();
         let area = sel.as_ref().map(|m| m.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds()).intersect(&doc.bounds());
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
-        paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, blend, dither, sel.as_ref(), lock);
+        paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
         Ok(())
     })?;
     Ok(Value::Null)
@@ -300,7 +306,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient",
             menu: &[],
             shortcut: None,
-            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth"? (Photoshop's interpolation; omitted: straight stops),"smoothness":0..100=100,"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth"? (Photoshop's interpolation; omitted: straight stops),"smoothness":0..100=100,"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
             enabled: crate::cmd::has_paintable,
             run: gradient,
             journal: true,
