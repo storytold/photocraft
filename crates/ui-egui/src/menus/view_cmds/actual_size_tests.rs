@@ -1,0 +1,77 @@
+use super::actual_size::{apply, physical_ppi};
+use crate::{PhotocraftApp, Services};
+use photocraft_engine::Session;
+use serde_json::json;
+
+#[test]
+fn actual_size_uses_whole_physical_ppi_and_keeps_the_document() {
+    let mut app = PhotocraftApp::new(Session::new(), Services::default());
+    app.run("file.new", json!({"width": 3000, "height": 2000})).unwrap();
+    app.sync_views();
+    for (document_ppi, expected) in [(72.0, 95.0 / 72.0), (300.0, 95.0 / 300.0), (150.0, 95.0 / 150.0), (96.0, 95.0 / 96.0), (36.0, 95.0 / 36.0)] {
+        app.run("image.imageSize", json!({"resolution": document_ppi, "resample": "none"})).unwrap();
+        for screen_ppi in [72.0, 96.0] {
+            app.run("prefs.set", json!({"path": "unitsAndRulers.screenResolution", "value": screen_ppi})).unwrap();
+            app.ui.views[0].center = [126.75, 636.25];
+            let before = app.session.active().unwrap().doc.clone();
+            let history = app.session.active().unwrap().history.entries().len();
+            let dirty = app.session.active().unwrap().is_dirty();
+            let result = apply(&mut app, physical_ppi(1920.0, 509.0), &json!({})).unwrap();
+            assert!((app.ui.views[0].zoom - expected).abs() < 1e-6);
+            assert_eq!(app.ui.views[0].center, [126.75, 636.25]);
+            assert_eq!(result["fallback"], false);
+            assert_eq!(result["screenPpi"], 95.0);
+            assert_eq!(app.session.active().unwrap().doc, before);
+            assert_eq!(app.session.active().unwrap().history.entries().len(), history);
+            assert_eq!(app.session.active().unwrap().is_dirty(), dirty);
+        }
+    }
+}
+
+#[test]
+fn actual_size_fallback_is_reported_by_menu_and_automation() {
+    let mut app = PhotocraftApp::new(Session::new(), Services::default());
+    let ctx = app.ctx().clone();
+    assert!(!crate::menus::is_enabled(&app, "view.actualSize"));
+    assert!(crate::menus::invoke(&mut app, &ctx, "view.actualSize", json!({})).is_err());
+    app.run("file.new", json!({"width": 320, "height": 240})).unwrap();
+    app.run("prefs.set", json!({"path": "unitsAndRulers.screenResolution", "value": 96.5})).unwrap();
+    assert!(crate::menus::is_live("view.actualSize"));
+    assert!(crate::menus::is_enabled(&app, "view.actualSize"));
+    assert_eq!(super::checked(&app, "view.actualSize"), None);
+    let result = crate::menus::invoke(&mut app, &ctx, "view.actualSize", json!({})).unwrap();
+    assert_eq!(result["fallback"], true, "a headless context has no physical monitor");
+    assert_eq!(result["screenPpi"], 96.0);
+    assert!((app.ui.views[0].zoom - 96.0 / 72.0).abs() < 1e-6);
+    assert_eq!(result["status"], app.ui.status);
+    assert!(app.ui.status.contains("Screen Resolution"));
+    let (request, _receiver) = crate::control::ControlRequest::new("engine.execute", json!({"command": "view.actualSize", "params": {}}));
+    match crate::control::handle(&mut app, &ctx, &request) {
+        crate::control::Reply::Done(reply) => {
+            assert_eq!(reply["result"]["fallback"], true);
+            assert_eq!(reply["result"]["status"], app.ui.status);
+        }
+        _ => panic!("Actual Size should return its fallback result immediately"),
+    }
+    let rows = crate::menus::menu_rows(&app);
+    let positions: Vec<_> =
+        ["view.printSize", "view.actualSize", "view.flipHorizontal"].map(|id| rows.iter().position(|row| row.command.id == id).unwrap()).into();
+    assert!(positions[0] < positions[1] && positions[1] < positions[2]);
+    let registration = crate::menus::UI_COMMANDS.iter().find(|row| row.0 == "view.actualSize").unwrap();
+    assert_eq!(registration.3, None);
+}
+
+#[test]
+fn actual_size_rejects_bad_parameters_and_unusable_metrics() {
+    let mut app = PhotocraftApp::new(Session::new(), Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    for params in [json!(null), json!([]), json!({"ppi": 95})] {
+        assert!(apply(&mut app, Some(95.0), &params).is_err());
+    }
+    for (pixels, mm) in [(0.0, 509.0), (1920.0, 0.0), (f64::NAN, 509.0), (1920.0, f64::INFINITY), (1920.0, 0.001)] {
+        assert_eq!(physical_ppi(pixels, mm), None);
+    }
+    for ppi in [None, Some(f64::NAN), Some(-1.0)] {
+        assert_eq!(apply(&mut app, ppi, &json!({})).unwrap()["fallback"], true);
+    }
+}

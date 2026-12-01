@@ -71,7 +71,13 @@ pub fn handles(id: &str) -> bool {
         || is_context_task_bar(id)
         || matches!(
             id,
-            "view.extras" | "view.flipHorizontal" | "view.pixelAspectRatioCorrection" | "view.patternPreview" | "view.pixelArtPreview" | "view.rotateView"
+            "view.extras"
+                | "view.flipHorizontal"
+                | "view.pixelAspectRatioCorrection"
+                | "view.patternPreview"
+                | "view.pixelArtPreview"
+                | "view.rotateView"
+                | "view.actualSize"
         )
 }
 
@@ -91,7 +97,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         // Standard again before the next pass (`leave_full_screen_without_document`).
         "view.screenMode.cycle" | "view.screenMode.cycleBack" => app.ui.text_edit.is_none() && doc,
         "view.screenMode.fullScreen" | "view.screenMode.fullScreenWithMenuBar" => doc,
-        "view.rotateView" => doc,
+        "view.rotateView" | "view.actualSize" => doc,
         i if i.starts_with("window.arrange.") => arrange_command(&i["window.arrange.".len()..]).is_some_and(|command| {
             let windows = &app.ui.document_windows;
             command.arrangement().enabled(app.session.documents().len(), windows.docked.len(), windows.floating.len())
@@ -264,6 +270,9 @@ pub(super) fn no_params(p: &Value) -> bool {
 /// Run a View/Window/Type shell command, or front an engine command with its dialog. `None` when
 /// `id` isn't ours.
 pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if id == "view.actualSize" {
+        return Some(super::actual_size::invoke(app, ctx, params));
+    }
     if let Some(result) = crate::panel_docking::command(app, id, params) {
         return Some(result);
     }
