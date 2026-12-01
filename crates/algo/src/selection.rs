@@ -1242,6 +1242,8 @@ pub fn tone_range(px: &[[f32; 4]], lo: f32, hi: f32, falloff: f32) -> Vec<f32> {
 mod distance;
 #[cfg(test)]
 mod ellipse_aa_edge_tests;
+#[cfg(test)]
+mod feather_subpixel_radius_tests;
 
 mod inverse;
 mod lasso;
@@ -1285,14 +1287,14 @@ pub fn smooth(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     crate::selection_blur::smooth(m, w, h, r)
 }
 
-/// Feather: Gaussian blur of the mask with sigma = radius, as in Photoshop (kernel truncated at 3σ, zero
-/// beyond the canvas). Parallel, confined to the selection's bounds, and independent of the
-/// radius (#211).
+/// Feather: Gaussian blur of the mask (kernel truncated at 3σ, zero beyond the canvas).
+/// Subpixel radii use the measured edge response. The work is parallel and confined to the
+/// selection bounds plus the kernel's reach.
 pub fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
     crate::selection_blur::feather(m, w, h, radius)
 }
 
-/// How far [`feather`] spreads, in pixels (`⌈3σ⌉` with σ = `radius`, 0 when it changes nothing).
+/// How far [`feather`] spreads, in pixels (`⌈3σ⌉`, or 0 when it changes nothing).
 /// Samples farther than this from every nonzero sample stay 0, so a working window grown by this
 /// much gives the same result as the whole canvas.
 pub fn feather_reach(radius: f32) -> usize {
