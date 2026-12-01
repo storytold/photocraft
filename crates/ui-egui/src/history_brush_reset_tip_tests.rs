@@ -1,6 +1,7 @@
 //! #12847: History Brush starts and resets with a 21 px soft round, 25 % spacing and no smoothing.
 
-use photocraft_engine::BrushSettings;
+use egui_kittest::Harness;
+use photocraft_engine::{BrushSettings, Session};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -85,28 +86,25 @@ fn reset_tool_restores_the_history_brush_tip_and_options() {
 /// Render the options bar to check its 21 px chip label and absence of a Smoothing field.
 #[test]
 fn the_options_bar_draws_21_on_the_brush_chip_without_a_smoothing_field() {
-    let mut app = app();
-    pick(&mut app, Tool::HistoryBrush);
-    scramble(&mut app);
-    invoke(&mut app, "tool.reset", json!({}));
-    let ctx = app.ctx().clone();
-    PhotocraftApp::setup_context(&ctx, Default::default());
-    let mut output = egui::FullOutput::default();
-    for _ in 0..3 {
-        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 300.0)));
-        output = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| crate::panels::options_bar(&mut app, ui));
-        output.textures_delta.clear();
-    }
-    let mut shapes: Vec<_> = output.shapes.iter().map(|s| &s.shape).collect();
-    let mut text = Vec::new();
-    while let Some(shape) = shapes.pop() {
-        match shape {
-            egui::Shape::Text(t) => text.push(t.galley.text()),
-            egui::Shape::Vec(children) => shapes.extend(children),
-            _ => {}
-        }
-    }
-    assert!(text.contains(&"21"), "{text:?}");
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default())
+    });
+    h.run_steps(6);
+    invoke(h.state_mut(), "tools.select.historyBrush", json!({}));
+    h.state_mut().run("tools.setBrush", json!({"brush": {"size": 57}})).unwrap();
+    h.run_steps(4);
+    let text = crate::paint_test_support::drawn_text(&h);
+    assert!(text.iter().any(|t| t == "57"), "the chip paints the changed size: {text:?}");
+
+    invoke(h.state_mut(), "tool.reset", json!({}));
+    h.run_steps(4);
+
+    let text = crate::paint_test_support::drawn_text(&h);
+    assert!(text.iter().any(|t| t == "21"), "the chip paints the reset size: {text:?}");
+    assert!(!text.iter().any(|t| t == "57"), "the old size goes away: {text:?}");
     assert!(!text.iter().any(|t| t.contains("Smoothing")), "{text:?}");
 }
 
