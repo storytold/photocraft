@@ -9,10 +9,11 @@ use serde_json::json;
 
 /// A 32 x 32 document with the Background and the pixel layers "A" and "B", both selected.
 fn session() -> (Session, [LayerId; 2]) {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
     let ids = ["A", "B"].map(|name| LayerId(s.execute("layer.new.layer", json!({"name": name})).unwrap()["layer"].as_u64().unwrap()));
-    s.active_mut().unwrap().selected_layers = ids.to_vec();
+    s.execute("layer.select", json!({"layer": ids[0].0})).unwrap();
+    s.execute("layer.select", json!({"layer": ids[1].0, "mode": "add"})).unwrap();
     (s, ids)
 }
 
