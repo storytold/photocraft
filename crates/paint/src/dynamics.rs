@@ -204,6 +204,19 @@ impl Smoother {
         self.pos = Some(cur);
     }
 
+    /// Follow the pen pressure of a held airbrush without moving the smoothed brush or switching
+    /// the rest of the path to timed smoothing.
+    fn hold_pressure(&mut self, point: StrokePoint, dt: f64) -> StrokePoint {
+        self.last_input = Some(StrokePoint { time: 0.0, ..point });
+        let Some(brush) = &mut self.pos else { return point };
+        let per_step = smoothing_pull(f64::from(self.cfg.amount));
+        let steps = (dt / SMOOTHING_STEP_MS).min(64.0);
+        let fraction = (1.0 - (1.0 - per_step).powf(steps)) as f32;
+        brush.pressure += (point.pressure - brush.pressure) * fraction;
+        brush.pressure_present |= point.pressure_present;
+        *brush
+    }
+
     /// Is Stroke Catch-Up still pulling the brush towards a pointer that has stopped? Then the
     /// stroke needs time to keep passing (repeats of the last point) while the pointer is held.
     pub fn lagging(&self) -> bool {
@@ -936,7 +949,7 @@ impl DabGenerator {
                 clock.elapsed = elapsed;
                 // A stationary dab advances the walker at the smoothed brush. The timestamp
                 // never enters the smoother, which can therefore still accept untimed moves.
-                let brush = self.smoother.pos.unwrap_or(point);
+                let brush = self.smoother.hold_pressure(point, delta);
                 out.push(StrokePoint { time: elapsed, ..brush });
                 return;
             }
