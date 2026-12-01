@@ -14,7 +14,7 @@ use craft::draw::ui::brush_presets::{
 use craft::draw::ui::brush_settings::TipAngle;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, SaveKey, Show as _, Tracked, bind_tracked};
+use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, SaveKey, Show as _, TooltipSpec, Tracked, bind_tracked, tooltip};
 use craft::ui::patterns::presets::PresetSource;
 use craft::ui::runtime::env::Env;
 use photocraft_engine::BrushSettings;
@@ -72,7 +72,7 @@ impl<'a> PickerInput<'a> {
             .import()
             .gear_rows(gear_rows)
             .resizable(SaveKey::new("photocraft.brush_picker"))
-            .tip(Arc::new(tip_paint(self.tip, (self.face.hardness, self.face.angle, self.face.roundness))))
+            .tip(tip_paint(self.tip, (self.face.hardness, self.face.angle, self.face.roundness)))
     }
 }
 
@@ -98,9 +98,10 @@ fn commit_edits<T>(app: &mut PhotocraftApp, events: &EditEvents<T>, set: impl Fn
     }
 }
 
-/// Runs what the picker reported: the head's edits, Escape's revert, the saved view and the picks.
-/// `keys` are every row's key in list order (a reorder pick is placed by them).
-pub(crate) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[BrushKey], out: BrushPresetPickerOutput<BrushKey>) {
+/// Runs what the picker reported: the head's edits, Escape's revert, the range alert for a Size or Hardness typed out
+/// of range (the picker stays open under it, #11817), the saved view and the picks. `keys` are every row's key in list
+/// order (a reorder pick is placed by them); `ui` words the alert's range.
+pub(crate) fn apply(app: &mut PhotocraftApp, ui: &egui::Ui, keys: &[BrushKey], out: BrushPresetPickerOutput<BrushKey>) {
     commit_edits(app, &out.diameter, |b, v| b.size = *v as f32);
     commit_edits(app, &out.hardness, |b, v| b.hardness = *v as f32);
     commit_edits(app, &out.tip, |b, v| {
@@ -121,12 +122,15 @@ pub(crate) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[BrushK
         // One command and no history step: `tools.setBrush` without a coalesce key is a tool setting.
         commit_keyed(app, &now, &after, None);
     }
+    if let Some(alert) = &out.out_of_range {
+        crate::tools::option_cells::range_alert(app, ui, alert);
+    }
     if let Some(settings) = &out.settings {
         save(app, settings);
     }
     for pick in out.picks {
         match pick {
-            BrushPick::OpenSettings => open_settings(app, ctx),
+            BrushPick::OpenSettings => open_settings(app, ui.ctx()),
             other => run_picks(app, vec![other], keys),
         }
     }
@@ -157,7 +161,7 @@ pub(crate) fn show_at(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     };
     let _ = MemoView::new("brush-preset-canvas", props, canvas_view).show(ui);
     for CanvasEvent { out, keys, eraser, closed } in sent {
-        apply(app, ui.ctx(), &keys, out);
+        apply(app, ui, &keys, out);
         if let Some(rows) = eraser {
             commit_keyed(app, &rows.before, &rows.brush, rows.key);
             if app.ui.tool_options.bg_tolerance_control != rows.tolerance {
@@ -223,6 +227,7 @@ struct FieldProps<'a> {
     face: BrushFace,
     current: Option<BrushKey>,
     enabled: bool,
+    clone_stamp: bool,
     state: &'a mut Tracked<BrushPickerState<BrushKey>>,
     out: Outbox<'a, FieldEvent>,
 }
@@ -242,12 +247,13 @@ pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bo
         face: BrushFace::of(&tools.brush),
         current: current_key(tools),
         enabled,
+        clone_stamp: app.ui.tool == Tool::CloneStamp,
         state: &mut app.ui.brush_picker_state,
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("brush-preset-field", props, field_view).show(ui);
     for FieldEvent(out, keys) in sent {
-        apply(app, ui.ctx(), &keys, out);
+        apply(app, ui, &keys, out);
     }
 }
 
@@ -255,6 +261,13 @@ pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bo
 fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
     let mut input = PickerInput::new(props.presets, props.tip, props.face, props.current.clone(), props.state.parts);
     let out = input.picker(bind_tracked!(props.state)).enabled(props.enabled).show(ui);
+    if props.clone_stamp && !out.open {
+        let face = &out.response;
+        let at = face.hover_pos().or_else(|| face.has_focus().then(|| face.rect.center()));
+        // The picker already owns a tooltip stage for its response id.
+        let tip_id = face.id.with("clone-stamp-tip");
+        tooltip::at_pointer(ui, tip_id, Some(&TooltipSpec::new(tl!("Open the Brush Preset picker")).into()), at, face.is_pointer_button_down_on());
+    }
     let keys = if out.picks.is_empty() { Vec::new() } else { input.keys(ui) };
     props.out.send(FieldEvent(out, keys));
 }
@@ -384,3 +397,7 @@ fn toggle_view(props: &mut ToggleProps<'_>, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "../brush_picker_gear_menu_tests.rs"]
 mod gear_menu_tests;
+
+#[cfg(test)]
+#[path = "../brush_picker_range_alert_tests.rs"]
+mod range_alert_tests;

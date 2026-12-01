@@ -38,6 +38,17 @@ pub enum Fold<'a> {
     Stack(&'a (dyn Fn(f64, f64) -> (f64, f64) + Sync)),
 }
 
+/// How the warped picture's outline meets the transparency around it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outline {
+    /// Pixels the outline crosses blend with the transparency (partial alpha).
+    Antialiased,
+    /// Each pixel whose centre the warp covers takes the picture's value, the others stay
+    /// transparent: sampling reads the edge pixels in place of what lies past them. Inside the
+    /// picture the result is the same as [`Outline::Antialiased`]'s.
+    Hard,
+}
+
 impl Fold<'_> {
     /// [`Fold::Stack`] about the identity: a warp of a layer where it is.
     pub const IN_PLACE: Fold<'static> = Fold::Stack(&|x: f64, y: f64| (x, y));
@@ -112,7 +123,20 @@ pub fn warp_mesh_surface_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Option<Surface> {
-    let out = mesh(src, src_rect, f, fold, interp, ctl);
+    warp_mesh_surface_outline(src, src_rect, f, fold, interp, Outline::Antialiased, ctl)
+}
+
+/// [`warp_mesh_surface_with`] with the outline drawn as `outline` says.
+pub fn warp_mesh_surface_outline(
+    src: &Surface,
+    src_rect: Rect,
+    f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync),
+    fold: Fold,
+    interp: Interp,
+    outline: Outline,
+    ctl: &Interrupt,
+) -> Option<Surface> {
+    let out = mesh_outline(src, src_rect, f, fold, interp, outline, ctl);
     (!ctl.cancelled()).then_some(out)
 }
 
@@ -158,6 +182,19 @@ pub fn cell_order(pos: &[[f64; 2]], rest: &[[f64; 2]], row: usize) -> Vec<usize>
 
 /// Folds stack as `fold` says.
 fn mesh(src: &Surface, src_rect: Rect, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Surface {
+    mesh_outline(src, src_rect, f, fold, interp, Outline::Antialiased, ctl)
+}
+
+/// [`mesh`] with the outline drawn as `outline` says.
+fn mesh_outline(
+    src: &Surface,
+    src_rect: Rect,
+    f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync),
+    fold: Fold,
+    interp: Interp,
+    outline: Outline,
+    ctl: &Interrupt,
+) -> Surface {
     if src_rect.is_empty() {
         let fmt = src.format();
         return Surface::new(PixelFormat::new(fmt.mode, fmt.sample, true));
@@ -211,7 +248,7 @@ fn mesh(src: &Surface, src_rect: Rect, f: &(dyn Fn(f64, f64) -> (f64, f64) + Syn
         rank
     };
     let stack: Option<&(dyn Fn() -> Vec<u32> + Sync)> = matches!(fold, Fold::Stack(_)).then_some(&rank);
-    triangles(src, src_rect, &verts, &tris, interp, ctl, stack)
+    triangles(src, src_rect, &verts, &tris, (interp, outline), ctl, stack)
 }
 
 /// Probe lines per axis [`mapped_lengths`] follows through the map.
@@ -256,7 +293,7 @@ fn mapped_lengths(src_rect: Rect, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync)) -
 /// interpolation of its source positions. Later triangles in `tris` draw over earlier ones (the
 /// order is the depth order). Output has `src`'s format with alpha added.
 pub fn warp_triangles(src: &Surface, src_rect: Rect, verts: &[([f64; 2], [f64; 2])], tris: &[[usize; 3]], interp: Interp) -> Surface {
-    triangles(src, src_rect, verts, tris, interp, &Interrupt::NONE, None)
+    triangles(src, src_rect, verts, tris, (interp, Outline::Antialiased), &Interrupt::NONE, None)
 }
 
 /// [`warp_triangles`], reporting progress per destination tile to `ctl`. A cancelled `ctl` skips
@@ -405,7 +442,7 @@ fn triangles(
     src_rect: Rect,
     verts: &[([f64; 2], [f64; 2])],
     tris: &[[usize; 3]],
-    interp: Interp,
+    (interp, outline): (Interp, Outline),
     ctl: &Interrupt,
     stack: Option<&(dyn Fn() -> Vec<u32> + Sync)>,
 ) -> Surface {
@@ -684,6 +721,12 @@ fn triangles(
         let top_win = |q: [f64; 2]| top_regions.of(q).and_then(|r| top.get(r)).and_then(Option::as_ref);
         let below_win = |q: [f64; 2]| below_regions.of(q).and_then(|r| below.get(r)).and_then(Option::as_ref);
         let at = |win: &Win, x: i32, y: i32, c: usize| -> f64 {
+            // A hard outline reads the picture's edge pixels past its edge, so a pixel the warp
+            // covers takes no transparency in (the windows lie inside `src_rect`).
+            let (x, y) = match outline {
+                Outline::Hard => (x.clamp(src_rect.x0, src_rect.x1 - 1), y.clamp(src_rect.y0, src_rect.y1 - 1)),
+                Outline::Antialiased => (x, y),
+            };
             let foot = win.foot;
             if x < foot.x0 || y < foot.y0 || x >= foot.x1 || y >= foot.y1 {
                 0.0
