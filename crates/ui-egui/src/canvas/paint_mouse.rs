@@ -171,7 +171,11 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
         Tool::Pencil => (brush.size, brush.hardness, brush.spacing) = PENCIL_TOOL_TIP,
         Tool::Burn | Tool::Dodge | Tool::Sponge => (brush.size, brush.hardness, brush.spacing) = TONING_TOOL_TIP,
         Tool::Smudge => (brush.size, brush.hardness, brush.spacing) = SMUDGE_TOOL_TIP,
-        Tool::ColorReplacement => (brush.size, brush.hardness, brush.spacing) = COLOR_REPLACEMENT_TIP,
+        Tool::ColorReplacement => {
+            (brush.size, brush.hardness, brush.spacing) = COLOR_REPLACEMENT_TIP;
+            // Its popup's "Size:" starts at Pen Pressure (#11931).
+            brush.pressure_size = true;
+        }
         Tool::CloneStamp => {
             (brush.size, brush.hardness, brush.spacing) = CLONE_STAMP_TIP;
             brush.smoothing.amount = 0.0;

@@ -55,7 +55,8 @@ fn reset_tool_gives_color_replacement_a_13_px_hard_tip() {
     scramble(&mut app);
     control(&mut app, "ui.menu.invoke", json!({"id": "tool.reset"}));
     assert_eq!(tip(&mut app), COLOR_REPLACEMENT_TIP);
-    assert!(!app.session.tools.brush.pressure_size, "Pressure for Size off, as Reset Tool leaves it");
+    // The compact popup's "Size:" reads Pen Pressure after a reset, as measured (#11931).
+    assert!(app.session.tools.brush.pressure_size, "Pressure for Size on, as Reset Tool leaves it");
     // The options-bar brush chip paints the live brush's `size.round()` as plain text (no
     // accessibility label carries it), so this is the number it reads.
     assert_eq!(app.session.tools.brush.size.round(), 13.0);
