@@ -99,6 +99,36 @@ fn control_channel_applies_legacy_crop_options_and_refits_the_frame() {
 }
 
 #[test]
+fn a_crop_preset_with_a_brush_keeps_the_erasers_brush() {
+    let mut app = eraser_with_brush_preset();
+    app.run(
+        "tool.presets.new",
+        json!({
+            "name": "Square with Brush",
+            "tool": "crop",
+            "options": {"brush": {"size": 37, "opacity": 0.5}, "toolOptions": {"crop_ratio": "1:1"}, "foreground": [0, 1, 0]},
+        }),
+    )
+    .unwrap();
+    let original = (*app.session.tools.brush).clone();
+    let tracked_revision = app.session.tools.brush.revision();
+    let brush_revision = app.session.tools.brush_rev;
+
+    let reply = execute(&mut app, "tool.presets.select", json!({"preset": "Square with Brush"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(app.ui.tool, Tool::Crop);
+    assert_eq!(app.session.tools.foreground, [0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(*app.session.tools.brush, original, "Crop must leave the Eraser's live brush alone");
+    assert_eq!(app.session.tools.brush.revision(), tracked_revision);
+    assert_eq!(app.session.tools.brush_rev, brush_revision);
+    crate::canvas::testing::frame(&mut app);
+    assert_eq!(crate::crop_ui::frame(&app).and_then(|frame| frame.crop_size()), Some((48.0, 48.0)));
+
+    choose_tool(&mut app, Tool::Eraser);
+    assert_eq!(*app.session.tools.brush, original);
+}
+
+#[test]
 fn an_unknown_or_invalid_preset_preserves_tool_brushes_options_and_foreground() {
     let mut app = eraser_with_brush_preset();
     app.run("tool.presets.new", json!({"name": "Invalid", "tool": "brush", "options": {"brush": {"size": "invalid"}, "foreground": [1, 0, 0]}})).unwrap();
