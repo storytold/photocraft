@@ -240,3 +240,17 @@ fn random_fill_runs_in_every_mode_and_depth() {
         assert_eq!(undo_label(&s).as_deref(), Some("Fill"), "{mode}/{depth}");
     }
 }
+
+#[test]
+fn a_long_subpath_off_the_canvas_takes_no_tiles_from_the_one_on_it() {
+    let mut alone = session();
+    alone.execute("edit.fill", random(json!({"path": "Line", "seed": 9}))).unwrap();
+    // The same line after a subpath a billion pixels long, far left of the canvas.
+    let mut s = session();
+    let far = json!({"closed": false, "knots": [[-2e9, 200], [-1e9, 200]]});
+    let line = json!({"closed": false, "knots": [[50, 200], [550, 200]]});
+    s.execute("path.set", json!({"name": "Line", "path": {"subpaths": [far, line]}})).unwrap();
+    s.execute("edit.fill", random(json!({"path": "Line", "seed": 9}))).unwrap();
+    assert!(!painted(&alone).is_empty());
+    assert_eq!(painted(&s), painted(&alone), "the line is filled as thickly as on its own");
+}

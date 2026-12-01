@@ -595,6 +595,41 @@ fn segments(lines: &[Polyline]) -> Vec<Segment> {
     out
 }
 
+/// The part of `piece` inside the box `(x0, y0, x1, y1)`, if it has a length there.
+fn clip(piece: Segment, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> Option<Segment> {
+    let ((px, py), (qx, qy), _) = piece;
+    let (dx, dy) = (qx - px, qy - py);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [(-dx, px - x0), (dx, x1 - px), (-dy, py - y0), (dy, y1 - py)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else if p < 0.0 {
+            t0 = t0.max(q / p);
+        } else {
+            t1 = t1.min(q / p);
+        }
+    }
+    if t0.is_nan() || t1.is_nan() || t0 >= t1 {
+        return None;
+    }
+    // Kept inside the box: far from it the blend loses the box edge's digits.
+    let at = |t: f64| {
+        let (x, y) = if t <= 0.0 {
+            (px, py)
+        } else if t >= 1.0 {
+            (qx, qy)
+        } else {
+            (px + dx * t, py + dy * t)
+        };
+        (x.clamp(x0, x1), y.clamp(y0, y1))
+    };
+    let (a, b) = (at(t0), at(t1));
+    let len = (b.0 - a.0).hypot(b.1 - a.1);
+    (len.is_finite() && len > 0.0).then_some((a, b, len))
+}
+
 impl RandomFill {
     /// The tiles of the `size` (width, height) pattern `tile` scattered over `rect` (row-major straight RGBA,
     /// transparent where no tile lies), or near `path` when there is one (none for a path without length). Later tiles
@@ -625,12 +660,16 @@ impl RandomFill {
         let mean_sq = if hi - lo > 1e-12 { (hi.powi(3) - lo.powi(3)) / (3.0 * (hi - lo)) } else { lo * lo };
         let mean_area = w * h * mean_sq;
         let mut rng = Rng(self.jitter.seed ^ 0xA076_1D64_78BD_642F);
-        let pieces = segments(path.unwrap_or_default());
+        // Half the largest tile's diagonal: how far a tile reaches from its centre.
+        let margin = 0.5 * w.hypot(h) * hi;
+        // The path's pieces near enough the area for their tiles to reach it: the rest would only take tiles from it.
+        let pad = distance + margin;
+        let near = (f64::from(rect.x0) - pad, f64::from(rect.y0) - pad, f64::from(rect.x1) + pad, f64::from(rect.y1) + pad);
+        let pieces: Vec<Segment> = segments(path.unwrap_or_default()).into_iter().filter_map(|s| clip(s, near)).collect();
         let length: f64 = pieces.iter().map(|s| s.2).sum();
         let on_path = path.is_some();
         // The region the centres spread over: a band along the path (none for a path without length), or the area with
-        // a margin of half the largest tile's diagonal, so tiles reach its edges as thickly as its middle.
-        let margin = 0.5 * w.hypot(h) * hi;
+        // a margin of `margin`, so tiles reach its edges as thickly as its middle.
         let (rw, rh) = (f64::from(rect.width()) + 2.0 * margin, f64::from(rect.height()) + 2.0 * margin);
         let region = if on_path { length * (2.0 * distance + mean_area.sqrt()) } else { rw * rh };
         let region = if pieces.is_empty() && on_path { 0.0 } else { region };
