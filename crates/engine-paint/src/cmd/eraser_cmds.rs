@@ -158,9 +158,9 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
         let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
         (area, sel::rgba8_image(surf, area))
     };
-    // The reference's colour distance is measured for 8-bit RGB only (#11995).
-    let rgb8 = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8);
-    let distance = if rgb8 { sel::ColorDistance::Spread } else { sel::ColorDistance::LargestChannel };
+    // The reference's colour rule is measured for 8- and 16-bit RGB, both compared as 8-bit levels (#18064).
+    let rgb = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && matches!(d.doc.depth, SampleType::U8 | SampleType::U16));
+    let distance = if rgb { sel::ColorDistance::HalvedPairs } else { sel::ColorDistance::LargestChannel };
     let region = sel::wand_region_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance);
     drop(img);
     let Some(region) = region else { return Ok(damage(s, Rect::EMPTY, false)) };
@@ -357,6 +357,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod magic_eraser_contiguous_selection_bounds_tests;
+#[cfg(test)]
+mod magic_eraser_halved_rule_tests;
 #[cfg(test)]
 mod magic_eraser_mode_refusal_tests;
 #[cfg(test)]

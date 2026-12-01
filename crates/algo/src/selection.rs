@@ -382,18 +382,25 @@ fn wand_max_diff(tolerance: f32, bound: WandBound) -> i32 {
 pub enum ColorDistance {
     /// The largest difference in any one of R, G and B.
     LargestChannel,
-    /// The spread of `{0, dR, dG, dB}`: changes in the same direction count once, opposite
-    /// changes add up. Only opaque colours were measured, so a partly transparent seed or pixel
-    /// uses [`Self::LargestChannel`].
-    Spread,
+    /// The largest channel difference, or twice the largest change in a halved channel pair
+    /// `⌊(R − G)/2⌋`, `⌊(G − B)/2⌋`, `⌊(B − R)/2⌋`, whichever is larger. Against a whole-number
+    /// Tolerance T this is the reference's rule: every channel within T and every halved pair
+    /// within ⌊T/2⌋ (#18064). Only opaque colours were measured, so a partly transparent seed or
+    /// pixel uses [`Self::LargestChannel`].
+    HalvedPairs,
 }
 
 impl ColorDistance {
     fn rgb(self, p: [u8; 4], seed: [u8; 4]) -> i32 {
         let d = [0, 1, 2].map(|c| p[c] as i32 - seed[c] as i32);
+        let largest = d.iter().fold(0, |m, v| m.max(v.abs()));
         match self {
-            Self::Spread if p[3] == 255 && seed[3] == 255 => d.iter().fold(0, |m, v| m.max(*v)) - d.iter().fold(0, |m, v| m.min(*v)),
-            Self::LargestChannel | Self::Spread => d.iter().fold(0, |m, v| m.max(v.abs())),
+            Self::HalvedPairs if p[3] == 255 && seed[3] == 255 => {
+                let half = |c: [u8; 4], i: usize, j: usize| (c[i] as i32 - c[j] as i32).div_euclid(2);
+                let pairs = [(0, 1), (1, 2), (2, 0)].iter().fold(0, |m, &(i, j)| m.max((half(p, i, j) - half(seed, i, j)).abs()));
+                largest.max(2 * pairs)
+            }
+            Self::LargestChannel | Self::HalvedPairs => largest,
         }
     }
 }
