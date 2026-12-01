@@ -53,18 +53,35 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let sel = selected(s);
     let to = p.get("to").and_then(Value::as_str).unwrap_or("auto").to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    let moved = s.edit("Align", |doc, _| {
+    // The History state is named after the entry (#18283).
+    let name = match edge {
+        Edge::Top => "Align Top Edges",
+        Edge::VCenter => "Align Vertical Centers",
+        Edge::Bottom => "Align Bottom Edges",
+        Edge::Left => "Align Left Edges",
+        Edge::HCenter => "Align Horizontal Centers",
+        Edge::Right => "Align Right Edges",
+    };
+    let moved = s.edit(name, |doc, _| {
         let items = bounded_selection(doc, &sel);
         if items.is_empty() {
             return Err(EngineError::Other("the selected layers have no content to align".into()));
         }
+        // The selection, when the layers align to it.
+        let mut reference = None;
         let target = match to.as_str() {
             "canvas" => doc.bounds(),
-            "selection" => doc.selection.as_ref().map(|m| m.content_bounds()).ok_or_else(|| EngineError::Other("there is no selection to align to".into()))?,
+            "selection" => {
+                reference = doc.selection.as_ref();
+                reference.map(|m| m.content_bounds()).ok_or_else(|| EngineError::Other("there is no selection to align to".into()))?
+            }
             "auto" | "layers" => match (&doc.selection, sel.len()) {
                 // Photoshop: with an active selection, the layers align to its bounds (Layer › Align
                 // Layers to Selection), however many are selected.
-                (Some(m), _) if to == "auto" && !m.content_bounds().is_empty() => m.content_bounds(),
+                (Some(m), _) if to == "auto" && !m.content_bounds().is_empty() => {
+                    reference = Some(m);
+                    m.content_bounds()
+                }
                 // One layer with no selection aligns to the canvas (otherwise it would align to
                 // itself), or to the artboard it sits in, as in Photoshop (#7945).
                 (None, 1) if to == "auto" => items.first().map_or_else(|| doc.bounds(), |(id, _)| board_or_canvas(doc, *id)),
@@ -76,10 +93,14 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
             return Err(EngineError::Other("nothing to align to".into()));
         }
         let t2 = edge.value2(&target);
+        // A centre can fall on a half pixel, which rounds towards +x / +y (#18282). A selection that is not a plain
+        // rectangle was not measured as the reference and keeps rounding the other way.
+        let half_pixel = items.iter().any(|(_, r)| (t2 - edge.value2(r)) % 2 != 0);
+        let round_up = !(half_pixel && reference.is_some_and(|m| !plain_rectangle(m, target)));
         let moves: Vec<(LayerId, i32, i32)> = items
             .iter()
             .flat_map(|(id, r)| {
-                let d = (t2 - edge.value2(r)).div_euclid(2) as i32;
+                let d = (t2 - edge.value2(r) + i64::from(round_up)).div_euclid(2) as i32;
                 let (dx, dy) = edge.delta(d);
                 // Linked layers travel with the layer they are linked to.
                 with_links(doc, &[*id]).into_iter().map(move |l| (l, dx, dy))
@@ -90,6 +111,15 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         Ok(moves.iter().filter(|m| m.1 != 0 || m.2 != 0).count())
     })?;
     Ok(json!({"moved": moved}))
+}
+
+/// Whether a selection selects every pixel of its bounds fully: a rectangle with hard edges.
+fn plain_rectangle(mask: &photocraft_raster::Surface, bounds: Rect) -> bool {
+    let mut row = vec![0.0; bounds.width() as usize];
+    (bounds.y0..bounds.y1).all(|y| {
+        mask.sample_row_strided(y, bounds.x0, 1, 0, &mut row);
+        row.iter().all(|v| *v >= 1.0)
+    })
 }
 
 /// The bounds a lone layer aligns to: the artboard holding it, else the canvas. An artboard
@@ -160,3 +190,11 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     })?;
     Ok(json!({"moved": moved}))
 }
+
+#[cfg(test)]
+#[path = "align_history_names_tests.rs"]
+mod align_history_names_tests;
+
+#[cfg(test)]
+#[path = "align_half_pixel_tests.rs"]
+mod align_half_pixel_tests;
