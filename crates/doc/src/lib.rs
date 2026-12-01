@@ -991,6 +991,11 @@ pub struct Document {
     pub mode: ColorMode,
     pub depth: SampleType,
     pub icc_profile: Option<Arc<Vec<u8>>>,
+    /// The RGB space an SVG Smart Object's colours are read in when it is (re)drawn, as ICC bytes;
+    /// `None` = sRGB, the SVG default. Photoshop reads untagged SVG content in its RGB working space
+    /// (Color Settings), not in sRGB. Runtime only, never saved: the session keeps it in step with
+    /// its Color Settings (`Session::sync_svg_working_rgb`).
+    pub svg_working_rgb: Option<Arc<Vec<u8>>>,
     /// Bottom-to-top.
     pub layers: layer_tree::LayerTree,
     pub channels: Vec<AlphaChannel>,
@@ -1099,6 +1104,7 @@ impl Document {
             mode,
             depth,
             icc_profile: None,
+            svg_working_rgb: None,
             layers: Default::default(),
             channels: Vec::new(),
             guides: Guides::default(),
