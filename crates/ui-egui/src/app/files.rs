@@ -265,8 +265,8 @@ impl PhotocraftApp {
                 std::path::Path::new(source).with_extension(ext).to_string_lossy().into_owned()
             }
         };
-        let doc = st.doc.id;
-        self.pick_save(&suggested, move |app, path| {
+        let (doc, depth) = (st.doc.id, st.doc.depth);
+        self.pick_save_as(&suggested, depth, move |app, path| {
             app.with_document(doc, |app| {
                 let own = app.session.active().and_then(|st| st.path.clone());
                 // Confirming the document's own file: ask first if another app changed it (#6596).
@@ -290,6 +290,10 @@ impl PhotocraftApp {
     pub(crate) fn save_to(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
         if self.smart_svg.modal_open() {
             return Err("Answer Edit SVG Contents before starting a save".into());
+        }
+        // OpenEXR is a Save As format of 32-bit documents only.
+        if self.session.active().is_some_and(|st| photocraft_engine::file_cmds::exr_needs_32_bit(&st.doc, &path)) {
+            return Err(tl!("Choose a file type that supports this document's colour mode and bit depth.").to_string());
         }
         // An RGB Targa asks for its bits per pixel, a DDS texture for its compression, and a JPEG
         // for its quality and format, unless the caller chose them; the save continues from the

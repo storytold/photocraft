@@ -1268,6 +1268,10 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
 /// path and saved state are untouched. `choices` are the Targa, DDS and JPEG answers, when there
 /// are any.
 pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, path: &str, choices: crate::FormatChoices) -> Result<Value, String> {
+    // OpenEXR is a Save a Copy format of 32-bit documents only.
+    if photocraft_engine::file_cmds::exr_needs_32_bit(doc, path) {
+        return Err(tl!("Choose a file type that supports this document's colour mode and bit depth.").to_string());
+    }
     let settings = choices.apply(app.save_settings());
     crate::app::ensure_memory_to_save(doc, path)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;

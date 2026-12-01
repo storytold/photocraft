@@ -1885,6 +1885,11 @@ pub fn export_flat_with_renderer(
     if format == Format::Png && streams_png(doc) {
         return export_png_streamed_with_renderer(doc, opts, ctl, 0, renderer);
     }
+    // Save As offers OpenEXR for RGB 32-bit documents; their file is written a band of rows at a
+    // time. A custom renderer keeps the whole-image path below.
+    if format == Format::OpenExr && renderer.is_none() && exr_stream::streams(doc) {
+        return exr_stream::export(doc, opts, ctl, 0);
+    }
 
     if let Some(r) = renderer {
         let mut warnings = Vec::new();
@@ -3326,6 +3331,8 @@ mod fused_tile_tests {
         }
     }
 }
+
+mod exr_stream;
 
 #[cfg(test)]
 mod png_stream_tests;

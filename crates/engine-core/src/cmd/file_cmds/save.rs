@@ -317,6 +317,13 @@ pub(crate) fn save_doc_as(doc: &Document, path: &str, format: &str, save: impl I
     Ok(warnings)
 }
 
+/// Whether saving `doc` to `path` asks for OpenEXR from a document that isn't 32-bit: Save As and
+/// Save a Copy offer OpenEXR only for 32-bit documents, as the reference application does, and
+/// write it as one flat composite.
+pub fn exr_needs_32_bit(doc: &Document, path: &str) -> bool {
+    doc.depth != photocraft_color::SampleType::F32 && super::paths::extension(path).as_deref() == Some("exr")
+}
+
 pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path", "file.saveACopy")?.to_string();
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -327,6 +334,12 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::BadParams {
             cmd: "file.saveACopy".into(),
             msg: "`path` is the document's own file, so the copy would replace it: choose another path, or pass \"overwrite\": true".into(),
+        });
+    }
+    if exr_needs_32_bit(&d.doc, &path) {
+        return Err(EngineError::BadParams {
+            cmd: "file.saveACopy".into(),
+            msg: "OpenEXR needs a 32-bit document: convert it with Image > Mode > 32 Bits/Channel, or choose another format".into(),
         });
     }
     let mut doc = (*d.doc).clone();

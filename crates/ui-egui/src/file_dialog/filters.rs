@@ -165,8 +165,15 @@ fn netpbm_as_pnm(suggested: &str) -> String {
     if subtype { path.with_extension("pnm").to_string_lossy().into_owned() } else { suggested.to_string() }
 }
 
+/// Whether a document's Save As and Save a Copy list OpenEXR: only for a 32-bit document, as the
+/// reference application does. Other save dialogs list it.
+pub(super) fn offers_exr(depth: Option<SampleType>) -> bool {
+    depth.is_none_or(|depth| depth == SampleType::F32)
+}
+
 /// Lists the save dialog's file types with the `suggested` type first (added if unlisted), so the dialog keeps that extension instead of .psd.
-fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>) -> Vec<(String, Vec<String>)> {
+/// `exr`: whether OpenEXR is listed ([`offers_exr`]).
+fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>, exr: bool) -> Vec<(String, Vec<String>)> {
     let ext = suggested.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     // A Netpbm subtype's name (an opened .pgm) starts on the Netpbm type as .pnm: the encoder picks
     // the subtype from the image, so the old name could describe other data (CodeRabbit on #9775).
@@ -176,7 +183,7 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>) -> Vec<(String,
     }
     let mut v: Vec<(String, Vec<String>)> = SAVE_FILTERS
         .iter()
-        .filter(|(_, exts)| copy.is_none_or(|formats| formats.includes(exts[0])))
+        .filter(|(_, exts)| (exr || exts[0] != "exr") && copy.is_none_or(|formats| formats.includes(exts[0])))
         .map(|(name, exts)| (name.to_string(), exts.iter().map(|e| e.to_string()).collect()))
         .collect();
     // The type the extension is first for (`.psb` starts on PSB, not on PSD's second extension),
@@ -199,13 +206,13 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>) -> Vec<(String,
 
 /// The Save picker for `purpose`, suggesting the file `suggested` (a name, or a path whose folder
 /// the picker starts in) with the types of [`save_filters`]. A name with an extension suggests it
-/// for an answer typed without one.
-pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>) -> PickRequest {
+/// for an answer typed without one. `exr`: whether OpenEXR is listed ([`offers_exr`]).
+pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>, exr: bool) -> PickRequest {
     let suggested = netpbm_as_pnm(suggested);
     let mut path = PathBuf::from(suggested);
-    if let Some(formats) = copy
-        && !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| formats.lists_extension(ext))
-    {
+    let ext = path.extension().and_then(|ext| ext.to_str()).map(str::to_owned);
+    let unlisted = !exr && ext.as_deref().is_some_and(|ext| ext.eq_ignore_ascii_case("exr"));
+    if unlisted || copy.is_some_and(|formats| !ext.as_deref().is_some_and(|ext| formats.lists_extension(ext))) {
         path.set_extension("psd");
     }
     let mut req = PickRequest::save(purpose);
@@ -218,7 +225,7 @@ pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopy
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         req = req.directory(dir);
     }
-    for (name, exts) in save_filters(&path, copy) {
+    for (name, exts) in save_filters(&path, copy, exr) {
         let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
         req = req.filter(name, &exts);
     }
