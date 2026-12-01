@@ -500,14 +500,19 @@ fn a_canvas_over_the_texture_budget_records_its_reason() {
     assert_eq!(g.harness.state().render_path.history().filter(|c| c.doc == doc).count(), 1, "once, not every frame");
 }
 
-/// Frames until the active document's viewport pages are all rendered and uploaded.
+/// Frames until the active document's viewport pages are all available for drawing.
 fn settle_pages(g: &mut Gpu) {
+    wait_for_pages(g, |app| {
+        let id = app.session.active().expect("document").doc.id;
+        app.streams.get(&id).is_some_and(|s| !s.busy() && s.stats.wanted > 0 && s.stats.ready == s.stats.wanted)
+    });
+}
+
+fn wait_for_pages(g: &mut Gpu, ready: impl Fn(&PhotocraftApp) -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         g.harness.step();
-        let app = g.harness.state();
-        let id = app.session.active().expect("document").doc.id;
-        if app.streams.get(&id).is_some_and(|s| !s.busy() && s.stats.wanted > 0 && s.stats.ready == s.stats.wanted) {
+        if ready(g.harness.state()) {
             return;
         }
         assert!(std::time::Instant::now() < deadline, "the viewport pages didn't finish");
@@ -631,17 +636,26 @@ fn open_documents_share_one_texture_budget_with_the_shown_ones_first() {
     arrange(&mut g, "window.arrange.twoUpVertical");
     assert_eq!(gpu.canvas_fit(&a), Some((set, budget / 2)));
     assert_eq!(gpu.canvas_fit(&b), Some((set, budget - budget / 2)));
-    settle_pages(&mut g);
+    let shown = [a.id, b.id];
+    let exact_pages = |app: &PhotocraftApp| shown.iter().all(|id| app.streams.get(id).is_some_and(|s| s.visible_pages_settled()));
+    wait_for_pages(&mut g, &exact_pages);
     assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
     let streams = &g.harness.state().streams;
     assert!(streams.contains_key(&a.id) && streams.contains_key(&b.id), "both on pages");
     assert!(gpu.texture_info(a.id.0).is_none() && gpu.texture_info(b.id.0).is_none());
-    // Switching between them re-splits nothing: no page set is dropped.
-    let held = gpu.pages(crate::canvas::viewport_pages::stream_key(a.id.0)).0;
+    // Once both documents have exact pages, focus alone must not replace or re-upload them.
+    let resident = |g: &Gpu| {
+        shown.map(|id| {
+            let key = crate::canvas::viewport_pages::stream_key(id.0);
+            (gpu.pages(key), g.harness.state().streams[&id].stats.uploads)
+        })
+    };
+    let held = resident(&g);
     g.harness.state_mut().session.set_active(1);
     g.harness.run_steps(3);
+    wait_for_pages(&mut g, exact_pages);
     assert_eq!(gpu.canvas_fit(&a), Some((set, budget / 2)));
-    assert_eq!(gpu.pages(crate::canvas::viewport_pages::stream_key(a.id.0)).0, held, "no churn on a switch");
+    assert_eq!(resident(&g), held, "no churn in either document on a switch");
     // Back to tabs: the shown document has the whole budget, and its texture set, again.
     arrange(&mut g, "window.arrange.consolidateAllToTabs");
     assert_eq!(gpu.canvas_fit(&b), Some((set, budget)));

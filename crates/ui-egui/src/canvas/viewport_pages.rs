@@ -431,6 +431,16 @@ impl Stream {
         !self.jobs.is_empty() || !self.ready.is_empty()
     }
 
+    /// Whether every visible page is exact, current and uploaded. A preview can
+    /// still be waiting for a worker without any work queued in this stream.
+    #[cfg(test)]
+    pub(crate) fn visible_pages_settled(&self) -> bool {
+        self.stats.wanted > 0
+            && !self.busy()
+            && !self.views.is_empty()
+            && self.views.values().all(|(_, pages)| pages.iter().all(|p| self.pages.get(p).is_some_and(|page| page.exact && !page.dirty)))
+    }
+
     /// The finished pages to upload this frame: at most [`UPLOADS_PER_FRAME`], and
     /// [`UPLOAD_BYTES_PER_FRAME`] of texels (`texel_bytes` each), the first always.
     pub fn take_uploads(&mut self, wanted: &[PageId], texel_bytes: u64) -> Vec<Done> {
@@ -763,6 +773,38 @@ mod tests {
             log.push((p, e, x, c));
             true
         }
+    }
+
+    #[test]
+    fn a_preview_waiting_for_a_worker_is_not_settled() {
+        let mut stream = holding(&[]);
+        let wanted = [page(4, 0, 0)];
+        let id = wanted[0];
+        let epoch = stream.epoch(id);
+        stream.uploaded(&done(id, epoch, false, 4), 100, true);
+
+        stream.view(1, &wanted);
+        stream.update(&wanted, true, |_, _, exact, _, _| {
+            assert!(exact, "the preview needs its exact replacement");
+            false
+        });
+        assert!(!stream.busy());
+        assert_eq!(stream.stats.ready, stream.stats.wanted);
+        assert!(!stream.visible_pages_settled());
+
+        let mut started = Vec::new();
+        stream.view(1, &wanted);
+        stream.update(&wanted, true, recorder(&mut started));
+        assert_eq!(started.len(), 1);
+        assert_eq!((started[0].0, started[0].1, started[0].2), (id, epoch, true));
+        stream.tx.send(done(id, epoch, true, 4)).unwrap();
+        stream.view(1, &wanted);
+        stream.update(&wanted, true, |_, _, _, _, _| panic!("nothing left to render"));
+        assert!(!stream.visible_pages_settled(), "the exact result has not been uploaded yet");
+        let uploads = stream.take_uploads(&wanted, 16);
+        assert_eq!(uploads.len(), 1);
+        stream.uploaded(&uploads[0], 100, true);
+        assert!(stream.visible_pages_settled());
     }
 
     #[test]
