@@ -358,6 +358,29 @@ async fn agent_play_refuses_a_recorded_file_open() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_play_reports_an_unknown_recorded_file_command() {
+    use photocraft_engine::actions_cmds::{Action, ActionStep};
+
+    let dir = tmp("actions-unknown-file-command");
+    let workspace = AuthorizedWorkspace::new(Some(&dir), Some(&dir)).expect("test workspace");
+    let mut headless = photocraft_automation::Headless::with_workspace(workspace);
+    let command = "file.noSuchRecordedCommand";
+    headless
+        .session
+        .actions_mut()
+        .list
+        .push(Action { name: "Unknown".into(), steps: vec![ActionStep::new(command, json!({}))], ..Default::default() })
+        .unwrap();
+    let (c, server) = connect_headless(headless).await;
+    let played = run(&c, "actions.play", json!({"action": "Unknown"})).await;
+    assert_eq!(played["ran"], 0, "{played}");
+    assert_eq!(played["failed"]["id"], command, "{played}");
+    assert_eq!(played["failed"]["errorCode"], "unknown_command", "{played}");
+    shutdown(c, server).await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The next ten acceptance tasks (11–20): strokes, inverse fills, duplication, merges,
 /// flattening, adjustments, feathering, expand, renaming/deleting and an export/reopen round
 /// trip — all through MCP tools and checked from outside the engine.

@@ -109,16 +109,16 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
 }
 
 /// Layer › New › Convert to Frame without params: asks for the frame's name and size first.
-fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, String> {
-    let st = app.session.active().ok_or("no document")?;
-    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or("select a shape or type layer")?;
+fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> EngineResult<Value> {
+    let st = app.session.active().ok_or_else(|| no_document("no document"))?;
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or_else(|| EngineError::Other("select a shape or type layer".into()))?;
     let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, layer);
     let mut fixed = serde_json::Map::new();
     fixed.insert("layer".into(), json!(layer.id.0));
     let dialog = crate::filter_dialog::open_with_spec(app, id, tl!("New Frame"), r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
     let ctx = app.ctx().clone();
     for (field, value) in [("__preview", json!(false)), ("name", json!("Frame")), ("width", json!(b.width().max(1))), ("height", json!(b.height().max(1)))] {
-        app.framework.dialogs.set_json_field(&ctx, dialog, field, value).map_err(|e| e.to_string())?;
+        app.framework.dialogs.set_json_field(&ctx, dialog, field, value).map_err(|e| EngineError::Other(e.to_string()))?;
     }
     Ok(dialog_reply(dialog))
 }
@@ -131,9 +131,6 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         // it: a first Pencil pick its 1 px tip (#12200), any other tool its remembered brush.
         crate::paint_mouse::sync_tool_brush(app);
         return Some(Ok(json!({"tool": tool})));
-    }
-    if id == "layer.frame.convert" && params.as_object().is_none_or(|o| o.is_empty()) {
-        return Some(frame_convert_dialog(app, id));
     }
     if id == crate::panels::QUICK_MASK {
         return Some(crate::panels::run_quick_mask(app, params.clone()));
@@ -440,6 +437,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     }
     if id == "layer.selectUnderCursor" {
         return select_layer_under_cursor(app, ctx).map_err(EngineError::Other);
+    }
+    if id == "layer.frame.convert" && params.as_object().is_none_or(|o| o.is_empty()) {
+        return frame_convert_dialog(app, id);
     }
     if let Some(result) = invoke_early_commands(app, ctx, id, &params) {
         return result.map_err(EngineError::Other);

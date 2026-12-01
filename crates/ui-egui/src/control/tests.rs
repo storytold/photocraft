@@ -109,7 +109,7 @@ fn engine_execute_keeps_the_command_error_and_disable_reason() {
         let reply = call(&mut app, &ctx, "engine.execute", json!({"command": command, "params": params}));
         assert_eq!(reply["errorCode"], "no_document", "{reply}");
     }
-    for id in ["layer.renameLayer", "window.newWindowForDocument"] {
+    for id in ["layer.renameLayer", "window.newWindowForDocument", "layer.frame.convert"] {
         let reply = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": id}));
         assert_eq!(reply, json!({"ok": false, "error": "no document", "errorCode": "no_document"}), "{id}");
     }

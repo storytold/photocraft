@@ -664,7 +664,7 @@ pub fn saves_smart_contents(s: &Session, id: &str) -> bool {
 
 fn recorded_step_error(step: usize, id: &str, error: &EngineError) -> Value {
     let mut failure = json!({"step": step, "id": id, "error": error.to_string()});
-    if error.automation_code() == AutomationErrorCode::PathNotAuthorized {
+    if matches!(error.automation_code(), AutomationErrorCode::PathNotAuthorized | AutomationErrorCode::UnknownCommand) {
         error.insert_automation_fields(&mut failure);
     }
     failure
@@ -691,7 +691,7 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
         let effective = crate::file_cmds::batch_open_params(s, id, params);
         let params = effective.as_ref().unwrap_or(params);
         if let Some(auth) = s.authorize
-            && let Err(e) = auth(id, params)
+            && let Err(e) = crate::registry::spec(id).and_then(|_| auth(id, params))
         {
             failed = Some(recorded_step_error(i, id, &e));
             break;
