@@ -74,6 +74,8 @@ fn refusing_live_gradient_does_not_drop_a_floating_selection() {
     let floating_offset = |app: &crate::PhotocraftApp| photocraft_engine::float_cmds::floating(app.session.active().unwrap()).map(|f| f.offset);
     let before = snapshot(&app);
     let doc = app.session.active().unwrap().doc.clone();
+    let displayed = |app: &crate::PhotocraftApp| photocraft_engine::float_cmds::displayed(app.session.active().unwrap(), (0, 0));
+    let preview = displayed(&app).expect("the moved floating selection has a preview");
     assert_eq!(floating_offset(&app), Some((12, 0)));
     assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
 
@@ -85,6 +87,7 @@ fn refusing_live_gradient_does_not_drop_a_floating_selection() {
     assert_eq!(snapshot(&app), before);
     assert_eq!(floating_offset(&app), Some((12, 0)));
     assert_eq!(app.session.active().unwrap().doc, doc);
+    assert_eq!(displayed(&app).as_ref(), Some(&preview), "the floating appearance stays unchanged");
 
     let fill = new_layer(&mut app, "gradient.fill.create", json!({"from": START, "to": END}));
     assert_eq!(floating_offset(&app), None, "ordinary automation still drops the floating selection");
