@@ -302,11 +302,16 @@ fn set_content(s: &mut Session, p: &Value) -> Result<Value> {
     let id = frame_id(s, p)?;
     let source = LayerId(p.get("content").and_then(Value::as_u64).ok_or_else(|| bad("content must name an image layer"))?);
     let copy = p.get("copy").map_or(Some(false), Value::as_bool).ok_or_else(|| bad("copy must be a boolean"))?;
+    let replace = p.get("replace").map_or(Some(false), Value::as_bool).ok_or_else(|| bad("replace must be a boolean"))?;
     let child_id = s.edit("Replace Frame Content", |doc, active| {
         check_lock(doc, source)?;
         let src = doc.layer(source).ok_or(EngineError::NoLayer(source))?;
         if !matches!(src.content, LayerContent::Raster(_) | LayerContent::Smart(_)) || frame_of(doc, source) == Some(source) {
             return Err(bad("content must be a pixel or smart object layer"));
+        }
+        // A frame's content is thrown away only when the caller asks (#17321).
+        if !replace && doc.layer(id).and_then(Layer::children).is_some_and(|c| !c.is_empty()) {
+            return Err(bad("the frame already has content; pass replace: true to replace it"));
         }
         let mut child = if matches!(src.content, LayerContent::Smart(_)) { src.clone() } else { crate::smart_cmds::layer_to_smart(doc, src)? };
         if copy {
@@ -416,7 +421,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "layer.frame.setContent",
             "Replace Frame Content",
-            r#"{"layer":id?,"content":id,"copy":bool=false}: a layer dragged into a frame keeps its original size"#,
+            r#"{"layer":id?,"content":id,"copy":bool=false,"replace":bool=false}: a layer dragged into a frame keeps its original size; a frame that has content keeps it unless replace is true"#,
             has_doc,
             set_content,
         ),
