@@ -303,7 +303,7 @@ pub(crate) fn app_reply_error(v: &Value, known_code: Option<AutomationErrorCode>
         } else {
             None
         };
-        return AutomationError::ReportedApp { code, message, reason, memory, partial_result: partial_result.cloned() };
+        return AutomationError::ReportedApp { code, message, reason, memory: memory.map(Box::new), partial_result: partial_result.cloned() };
     }
     AutomationError::App(message)
 }

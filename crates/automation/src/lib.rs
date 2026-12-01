@@ -72,7 +72,7 @@ pub enum AutomationError {
         code: AutomationErrorCode,
         message: String,
         reason: Option<String>,
-        memory: Option<photocraft_engine::error::AutomationMemoryError>,
+        memory: Option<Box<photocraft_engine::error::AutomationMemoryError>>,
         partial_result: Option<serde_json::Value>,
     },
     #[error("{0}")]

@@ -49,7 +49,7 @@ impl AutomationError {
             Self::Import(IoError::PsdImportBudget { required, limit, free_memory }) => {
                 Some(AutomationMemoryError { required: *required, soft_limit: None, hard_limit: *limit, available_ram: *free_memory })
             }
-            Self::ReportedApp { memory, .. } => *memory,
+            Self::ReportedApp { memory, .. } => memory.as_deref().copied(),
             _ => None,
         }
     }
