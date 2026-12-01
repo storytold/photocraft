@@ -1,6 +1,7 @@
-//! #17321: a layer row dropped onto a frame that already has content leaves the frame, its content
-//! and the dragged layer as they were, with no history step; `layer.frame.setContent` replaces
-//! that content only when the caller passes `replace: true`.
+//! #17321: a pixel layer row dropped onto a frame that already has content leaves the frame, its
+//! content and the dragged layer as they were, with no history step; `layer.frame.setContent`
+//! replaces that content only when the caller passes `replace: true`. A smart object (not measured
+//! in the issue) still replaces it from the panel, as before.
 
 use craft::behavior::{EditEvent, Mixed};
 use craft::layers::ui::panel::{LayerDrop, LayerMove, LayerPosition, LayersEvent};
@@ -45,14 +46,19 @@ fn history(app: &PhotocraftApp) -> Vec<String> {
     app.session.active().unwrap().history.entries()
 }
 
+/// A Layers panel drop of row `id` into the frame row `frame`.
+fn drop_into(app: &mut PhotocraftApp, frame: u64, id: u64) {
+    let mv = LayerMove::new(vec![LayerId(id)], LayerId(frame), LayerPosition::Into, false);
+    let ctx = app.ctx().clone();
+    apply_layers_events(app, &ctx, vec![LayersEvent::Drop(EditEvent::set(Mixed::Mixed, LayerDrop::Layers(mv), "test".into(), None))]);
+}
+
 #[test]
-fn a_layer_dropped_onto_a_filled_frame_changes_nothing() {
+fn a_pixel_layer_dropped_onto_a_filled_frame_changes_nothing() {
     let (mut app, frame, old, new) = filled_frame();
     let (content, dragged, entries) = (content_ids(&app, frame), layer(&app, new), history(&app));
     assert_eq!(content, [LayerId(old)], "the frame holds Old");
-    let mv = LayerMove::new(vec![LayerId(new)], LayerId(frame), LayerPosition::Into, false);
-    let ctx = app.ctx().clone();
-    apply_layers_events(&mut app, &ctx, vec![LayersEvent::Drop(EditEvent::set(Mixed::Mixed, LayerDrop::Layers(mv), "test".into(), None))]);
+    drop_into(&mut app, frame, new);
     assert_eq!(content_ids(&app, frame), content, "the frame keeps its content");
     assert_eq!(layer(&app, new), dragged, "the dragged layer stays as it was");
     assert_eq!(history(&app), entries, "no history step");
@@ -70,4 +76,14 @@ fn set_content_on_a_filled_frame_replaces_only_when_asked() {
     app.session.execute("layer.frame.setContent", json!({"layer": frame, "content": new, "replace": true})).unwrap();
     assert_eq!(content_ids(&app, frame), [LayerId(new)], "replace: true swaps the content");
     assert!(layer(&app, old).is_none(), "and the old content is gone, as asked");
+}
+
+#[test]
+fn a_smart_object_dropped_onto_a_filled_frame_still_replaces_its_content() {
+    let (mut app, frame, old, new) = filled_frame();
+    app.session.execute("layer.select", json!({"layer": new})).unwrap();
+    let smart = app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap()["layer"].as_u64().unwrap();
+    drop_into(&mut app, frame, smart);
+    assert_eq!(content_ids(&app, frame), [LayerId(smart)], "the smart object is the content");
+    assert!(layer(&app, old).is_none(), "the old content is replaced, as before #17321");
 }
