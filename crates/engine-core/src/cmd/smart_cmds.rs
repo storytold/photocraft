@@ -116,6 +116,72 @@ fn has_linked(s: &Session) -> std::result::Result<(), String> {
         _ => Err("the smart object is embedded".into()),
     }
 }
+fn is_smart(l: &Layer) -> bool {
+    matches!(l.content, LayerContent::Smart(_))
+}
+fn is_linked(l: &Layer) -> bool {
+    matches!(&l.content, LayerContent::Smart(sm) if matches!(sm.source, SmartSource::Linked { .. }))
+}
+/// The selected layers, bottom to top, for the Smart Objects items that follow the whole layer
+/// selection (#18459). `None` when a selected group holds a smart object at any depth: that
+/// selection was not measured, so the active layer alone decides there, as before.
+fn selected_layers(s: &Session) -> std::result::Result<Option<Vec<&Layer>>, String> {
+    let d = s.active().ok_or("no document open")?;
+    let selected = d.selected_layers();
+    let layers: Vec<&Layer> = selected.iter().filter_map(|id| d.doc.layer(*id)).collect();
+    if layers.iter().any(|l| l.is_group()) {
+        let all = d.doc.walk();
+        let groups: Vec<&[usize]> = all.iter().filter(|(_, _, l)| l.is_group() && selected.contains(&l.id)).map(|(p, _, _)| p.as_slice()).collect();
+        if all.iter().any(|(p, _, l)| is_smart(l) && groups.iter().any(|g| p.len() > g.len() && p.starts_with(g))) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(layers))
+}
+/// New Smart Object via Copy: exactly one embedded smart object selected.
+fn one_embedded_smart(s: &Session) -> std::result::Result<(), String> {
+    let Some(layers) = selected_layers(s)? else { return has_smart(s) };
+    match layers.as_slice() {
+        [l] if is_linked(l) => Err("the smart object is linked; New Smart Object via Copy works on an embedded smart object".into()),
+        [_] => has_smart(s),
+        _ => Err("several layers are selected; New Smart Object via Copy works on one smart object".into()),
+    }
+}
+/// Edit Contents and Convert to Layers: some selected layer is a smart object, whichever is active.
+fn any_selected_smart(s: &Session) -> std::result::Result<(), String> {
+    let Some(layers) = selected_layers(s)? else { return has_smart(s) };
+    if layers.iter().any(|l| is_smart(l)) { Ok(()) } else { has_smart(s) }
+}
+/// Rasterize: one or more smart objects selected and nothing else.
+fn only_smart_selected(s: &Session) -> std::result::Result<(), String> {
+    let Some(layers) = selected_layers(s)? else { return has_smart(s) };
+    match (layers.iter().any(|l| is_smart(l)), layers.iter().all(|l| is_smart(l))) {
+        (true, true) => Ok(()),
+        (true, false) => Err("the selection mixes smart objects with other layers; Rasterize works on smart objects only".into()),
+        _ => has_smart(s),
+    }
+}
+/// Embed Linked: some selected layer is a linked smart object.
+fn any_selected_linked(s: &Session) -> std::result::Result<(), String> {
+    let Some(layers) = selected_layers(s)? else { return has_linked(s) };
+    if layers.iter().any(|l| is_linked(l)) { Ok(()) } else { has_linked(s) }
+}
+/// The layer a command that is enabled by the selection runs on when `layer` is not given: the
+/// active layer when it is one (`fits`), else the top-most selected layer that is.
+fn selected_target(s: &Session, p: &Value, fits: fn(&Layer) -> bool) -> Value {
+    if p.get("layer").is_some_and(|v| !v.is_null()) {
+        return p.clone();
+    }
+    let Some(d) = s.active() else { return p.clone() };
+    if d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(fits) {
+        return p.clone();
+    }
+    let Ok(Some(layers)) = selected_layers(s) else { return p.clone() };
+    let Some(target) = layers.iter().rev().find(|l| fits(l)) else { return p.clone() };
+    let mut p = p.as_object().cloned().unwrap_or_default();
+    p.insert("layer".into(), json!(target.id.0));
+    Value::Object(p)
+}
 fn linked_layers(doc: &Document) -> Vec<LayerId> {
     doc.walk()
         .into_iter()
@@ -246,14 +312,15 @@ pub fn specs() -> Vec<CommandSpec> {
             not_smart,
             convert
         ),
-        spec!("layer.smartObjects.newSmartObjectViaCopy", "New Smart Object via Copy", SO, r##"{"layer":id?}"##, has_smart, via_copy),
-        spec!("layer.smartObjects.rasterize", "Rasterize", SO, r##"{"layer":id?}"##, has_smart, |s, p| s.execute("layer.rasterize.smartObject", p.clone())),
+        spec!("layer.smartObjects.newSmartObjectViaCopy", "New Smart Object via Copy", SO, r##"{"layer":id?}"##, one_embedded_smart, via_copy),
+        spec!("layer.smartObjects.rasterize", "Rasterize", SO, r##"{"layer":id?}"##, only_smart_selected, |s, p| s
+            .execute("layer.rasterize.smartObject", p.clone())),
         spec!(
             "layer.smartObjects.editContents",
             "Edit Contents",
             SO,
             r##"{"layer":id?} → opens the contents as a new document; saving (layer.smartObjects.saveContents) or closing it updates the smart object"##,
-            has_smart,
+            any_selected_smart,
             edit_contents
         ),
         spec!(
@@ -306,16 +373,24 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLayers",
             "Convert to Layers",
             SO,
-            r##"{"layer":id?} (contents unpacked at the placement: one layer, or a group named after the smart object; smart filters are discarded)"##,
-            has_smart,
-            unpack::convert_to_layers
+            r##"{"layer":id?} (default: the active layer when it is a smart object, else the top-most selected one; contents unpacked at the placement: one layer, or a group named after the smart object; smart filters are discarded)"##,
+            any_selected_smart,
+            |s, p| unpack::convert_to_layers(s, &selected_target(s, p, is_smart))
         ),
-        spec!("layer.smartObjects.convertToEmbedded", "Embed Linked", SO, r##"{"layer":id?}"##, has_linked, |s, p| {
-            set_source(s, p, "Convert to Embedded", true, |meta, src| {
-                let (file_name, bytes) = source_bytes(meta, src).ok_or_else(|| other("the linked file can't be read"))?;
-                Ok(SmartSource::Embedded { file_name, bytes })
-            })
-        }),
+        spec!(
+            "layer.smartObjects.convertToEmbedded",
+            "Embed Linked",
+            SO,
+            r##"{"layer":id?} (default: the active layer when it is a linked smart object, else the top-most selected one)"##,
+            any_selected_linked,
+            |s, p| {
+                let p = &selected_target(s, p, is_linked);
+                set_source(s, p, "Convert to Embedded", true, |meta, src| {
+                    let (file_name, bytes) = source_bytes(meta, src).ok_or_else(|| other("the linked file can't be read"))?;
+                    Ok(SmartSource::Embedded { file_name, bytes })
+                })
+            }
+        ),
         spec!(
             "layer.smartObjects.embedAllLinked",
             "Embed All Linked",
@@ -434,6 +509,8 @@ pub fn specs() -> Vec<CommandSpec> {
 mod stack_cache;
 mod unpack;
 
+#[cfg(test)]
+mod menu_enabled_selection_tests;
 #[cfg(test)]
 mod reset_transform_enabled_tests;
 #[cfg(test)]
