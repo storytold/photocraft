@@ -317,6 +317,9 @@ async fn errors_are_tool_errors_not_crashes() {
     assert_eq!(r.is_error, Some(true));
     assert_eq!(r.structured_content.as_ref().unwrap()["code"], "unknown_command");
     assert!(text(&r).contains("unknown command"));
+    let r = call(&client, "command_run", json!({"id": "file.__missing_command__"})).await;
+    assert_eq!(r.is_error, Some(true));
+    assert_eq!(r.structured_content.as_ref().unwrap()["code"], "unknown_command");
     // #3674: the error names the nearest registered id.
     let r = call(&client, "command_run", json!({"id": "engine.commands"})).await;
     assert_eq!(r.is_error, Some(true));
@@ -1680,6 +1683,26 @@ async fn convention_unknown_arguments_name_the_key_without_side_effects() {
     }
     assert_eq!(json_of(&call(&client, "session_list", json!({})).await)["documents"], json!([]));
     client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_tool_does_not_resolve_the_live_backend() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static CONSULTED: AtomicBool = AtomicBool::new(false);
+    let dir = tmp("unknown-tool-live");
+    let mut config = photocraft_automation::live::LiveConfig::new(dir.clone());
+    config.default_folder = None;
+    config.allowed = |_| {
+        CONSULTED.store(true, Ordering::Relaxed);
+        false
+    };
+    let client = connect(PhotocraftMcp::live(config)).await;
+    let result = client.call_tool(CallToolRequestParams::new("not_a_photocraft_tool")).await;
+    assert!(result.is_err(), "an unknown tool must return a protocol error");
+    assert!(!CONSULTED.load(Ordering::Relaxed));
+    client.cancel().await.unwrap();
+    cleanup(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]

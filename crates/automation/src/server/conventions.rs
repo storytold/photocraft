@@ -70,7 +70,7 @@ impl ServerHandler for PhotocraftMcp {
             let args = Value::Object(request.arguments.clone().unwrap_or_default());
             let _: BatchParams = serde_json::from_value(args).map_err(|e| invalid_tool_parameters(e.to_string()))?;
         }
-        if let Err(error) = self.ready().await {
+        if known_tool && let Err(error) = self.ready().await {
             return Ok(fail(error).into());
         }
         if request.name == "command_run" && self.headless_session().is_some() {

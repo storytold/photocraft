@@ -609,6 +609,7 @@ impl Headless {
             if id == "file.export.renderVideo" {
                 return self.render_video(params, |_, _| true).map(Admitted::Done);
             }
+            photocraft_engine::registry::spec(id)?;
             authorize_engine_command(id, &params)?;
         }
         // Background jobs that finished since the last request (or batch step) are applied first.

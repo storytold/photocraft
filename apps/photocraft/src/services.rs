@@ -186,8 +186,13 @@ fn save_through(
     let cancelled = || ctl.check().is_err();
     let progress = |f: f32| ctl.progress(f * ENCODE_SHARE, "");
     let interrupt = photocraft_raster::Interrupt::new(&cancelled, &progress);
-    let r = crate::crash_guard::guard("Save", || photocraft_io::encode_with(doc, path, &opts, &interrupt).map_err(|e| e.to_string()))
-        .map_err(EngineError::Other)?;
+    let r = crate::crash_guard::guard("Save", || Ok(photocraft_io::encode_with(doc, path, &opts, &interrupt))).map_err(EngineError::Other)?;
+    let r = r.map_err(|error| match error {
+        photocraft_io::IoError::Unsupported(_) | photocraft_io::IoError::UnknownFormat(_) => {
+            photocraft_automation::AutomationError::from(error).into_engine_error()
+        }
+        _ => EngineError::Other(error.to_string()),
+    })?;
     ctl.commit().map_err(EngineError::Other)?;
     ctl.progress(ENCODE_SHARE, "Writing");
     // The last bit is the flush and rename after the last chunk: 100% only once they're done.

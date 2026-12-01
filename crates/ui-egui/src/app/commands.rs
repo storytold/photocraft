@@ -2,6 +2,7 @@ use super::{
     DocId, PhotocraftApp, Value, actions, canvas, delete_layer_prompt, gpu_canvas, jobs_ui, json, mask_trash_prompt, notices, panel_docking, smart_svg_ui,
     state, transform_tool, type_transform, vector_ui,
 };
+use photocraft_engine::error::AutomationErrorCode;
 use photocraft_engine::{EngineError, Result as EngineResult};
 
 impl PhotocraftApp {
@@ -139,7 +140,12 @@ impl PhotocraftApp {
                     None => None,
                     Some(value) => match value.as_str() {
                         Some(mode @ ("pixels" | "path" | "shape")) => Some(mode),
-                        _ => return Err(EngineError::Other("`as` must be pixels, path or shape".into())),
+                        _ => {
+                            return Err(EngineError::Automation {
+                                code: AutomationErrorCode::InvalidParameters,
+                                message: "`as` must be pixels, path or shape".into(),
+                            });
+                        }
                     },
                 }
             } else {
