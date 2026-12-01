@@ -9,7 +9,7 @@
 use crate::preset_store::PresetStoreExt;
 use photocraft_geom::Rect;
 use photocraft_paint::mixer::MixerSettings;
-use photocraft_paint::replace::{Limits, ReplaceMode, ReplaceSettings, Sampling, apply_color_replacement, color_replacement_effect};
+use photocraft_paint::replace::{Limits, ReplaceMode, ReplaceSettings, Sampling, ToleranceControl, apply_color_replacement, color_replacement_effect};
 use photocraft_paint::tile::PREVIEW_SIDE;
 use photocraft_paint::{BrushPreset, BrushSettings, Pattern, PresetCaptures, StoredTile, Stroke, StrokePoint, StrokeRenderer, TipShape, render_stroke_clipped};
 // The sampled-tip tile type, which the tests build tips from.
@@ -991,6 +991,8 @@ fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSet
         limits: parse(p, cmd, "limits")?.unwrap_or(Limits::Contiguous),
         // 1..100 %, as the reference's field takes it: 0 and below run as 1 (#11930).
         tolerance: pct(p, "tolerance", 30.0).max(0.01),
+        // The popup's "Tolerance:" control (#17786): `penPressure` scales it by each dab's pressure.
+        tolerance_control: parse(p, cmd, "toleranceControl")?.unwrap_or(ToleranceControl::Off),
         anti_alias: flag(p, "antiAlias", true),
         color: brush.color,
         // The inks the foreground was picked as, when it was picked as CMYK (the same pair a Brush
@@ -1575,7 +1577,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "paint.colorReplacement",
             "Color Replacement Tool",
-            r##"{"points":[…],"brush":{…}?,"size":px?,"mode":"hue|saturation|color|luminosity"="color","sampling":"continuous|once|backgroundSwatch"="continuous","limits":"contiguous|discontiguous|findEdges"="contiguous","tolerance":1..100=30,"antiAlias":bool=true,"color":"#rrggbb"?=foreground,"target":"pixels"="pixels","seed":u64?}"##,
+            r##"{"points":[…],"brush":{…}?,"size":px?,"mode":"hue|saturation|color|luminosity"="color","sampling":"continuous|once|backgroundSwatch"="continuous","limits":"contiguous|discontiguous|findEdges"="contiguous","tolerance":1..100=30,"toleranceControl":"off|penPressure|stylusWheel"="off" (penPressure: each dab uses tolerance x its pen pressure),"antiAlias":bool=true,"color":"#rrggbb"?=foreground,"target":"pixels"="pixels","seed":u64?}"##,
             crate::cmd::has_paintable,
             color_replacement,
             true

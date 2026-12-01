@@ -44,6 +44,19 @@ pub enum Limits {
     FindEdges,
 }
 
+/// What the Tolerance follows during a stroke (the brush popup's "Tolerance:" control, #17786).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToleranceControl {
+    /// The full Tolerance at every dab.
+    #[default]
+    Off,
+    /// Each dab uses Tolerance x the pen pressure at that dab.
+    PenPressure,
+    /// Kept at the full Tolerance: only measured without wheel data, where it does that.
+    StylusWheel,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ReplaceSettings {
@@ -52,6 +65,8 @@ pub struct ReplaceSettings {
     pub limits: Limits,
     /// 0..1 (max per-channel RGB distance).
     pub tolerance: f32,
+    /// Whether [`ReplaceSettings::tolerance`] follows the pen pressure, dab by dab.
+    pub tolerance_control: ToleranceControl,
     pub anti_alias: bool,
     /// Replacement (foreground) colour, straight RGBA.
     pub color: [f32; 4],
@@ -70,6 +85,7 @@ impl Default for ReplaceSettings {
             sampling: Sampling::Continuous,
             limits: Limits::Contiguous,
             tolerance: 0.3,
+            tolerance_control: ToleranceControl::Off,
             anti_alias: true,
             color: [1.0, 0.0, 0.0, 1.0],
             color_inks: None,
@@ -81,6 +97,10 @@ impl Default for ReplaceSettings {
 #[cfg(test)]
 #[path = "replace_tolerance_falloff_tests.rs"]
 mod replace_tolerance_falloff_tests;
+
+#[cfg(test)]
+#[path = "replace_tolerance_pressure_tests.rs"]
+mod replace_tolerance_pressure_tests;
 
 fn dist(a: &[f32; 4], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).abs().max((a[1] - b[1]).abs()).max((a[2] - b[2]).abs())
@@ -141,10 +161,16 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
         let l = photocraft_color::convert::srgb_to_lab(fg);
         [(l[1] + 128.0) / 255.0, (l[2] + 128.0) / 255.0]
     };
-    let tol = rs.tolerance.clamp(0.0, 1.0);
+    let full_tol = rs.tolerance.clamp(0.0, 1.0);
     let soft = rs.anti_alias && rs.limits != Limits::FindEdges;
     let mut once: Option<[f32; 3]> = None;
-    let match_w = move |d: f32| -> f32 {
+    // The dab's own tolerance: on Pen Pressure the Tolerance times the pen pressure at the dab, as
+    // the reference measures (#17786); a mouse reports full pressure, so it keeps the whole Tolerance.
+    let dab_tol = move |fp: &Footprint| match rs.tolerance_control {
+        ToleranceControl::PenPressure => full_tol * fp.dab.pressure.clamp(0.0, 1.0),
+        ToleranceControl::Off | ToleranceControl::StylusWheel => full_tol,
+    };
+    let match_w = move |d: f32, tol: f32| -> f32 {
         if d > tol {
             0.0
         } else if soft && tol > 0.0 {
@@ -178,6 +204,7 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
         if r.is_empty() {
             return;
         }
+        let tol = dab_tol(fp);
         let (w, h) = (r.width() as usize, r.height() as usize);
         let mut pre_px = vec![[0.0f32; 4]; w * h];
         pre.read_rgba_into(r, &mut pre_px);
@@ -194,7 +221,7 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
                 if c[3] <= 0.0 {
                     continue;
                 }
-                weight[(y - r.y0) as usize * w + (x - r.x0) as usize] = match_w(dist(&c, sampled));
+                weight[(y - r.y0) as usize * w + (x - r.x0) as usize] = match_w(dist(&c, sampled), tol);
             }
         }
         if rs.limits != Limits::Discontiguous {
