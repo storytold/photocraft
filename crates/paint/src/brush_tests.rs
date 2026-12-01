@@ -2118,12 +2118,25 @@ fn sharpest_turn(dabs: &[Dab]) -> f64 {
 
 /// A fast circle the pointer reported only 12 times (8 ms apart, 30° per sample).
 fn fast_circle() -> Vec<StrokePoint> {
+    sparse_circle(8.0)
+}
+
+/// A circle the pointer reported only 12 times, `ms` apart (30°, 41 px per sample).
+fn sparse_circle(ms: f64) -> Vec<StrokePoint> {
     (0..=12)
         .map(|i| {
             let a = f64::from(i) * std::f64::consts::TAU / 12.0;
-            StrokePoint { time: f64::from(i) * 8.0, ..StrokePoint::new(100.0 + 80.0 * a.cos(), 100.0 + 80.0 * a.sin(), 1.0) }
+            StrokePoint { time: f64::from(i) * ms, ..StrokePoint::new(100.0 + 80.0 * a.cos(), 100.0 + 80.0 * a.sin(), 1.0) }
         })
         .collect()
+}
+
+/// `pts`, then the pointer held still at the last one for a second (the canvas repeats a held
+/// pointer's point every frame), so Stroke Catch-Up can bring the lagging brush in (#11888).
+fn held(mut pts: Vec<StrokePoint>) -> Vec<StrokePoint> {
+    let last = *pts.last().expect("a point");
+    pts.extend((1..=60).map(|i| StrokePoint { time: last.time + f64::from(i) * 16.0, ..last }));
+    pts
 }
 
 #[test]
@@ -2139,8 +2152,11 @@ fn smoothing_rounds_the_corners_of_a_fast_stroke() {
     let polygon = sharpest_turn(&dabs_of(&b(false, 0.0, true), &fast_circle()));
     assert!(polygon > 25.0, "smoothing off keeps the corners ({polygon:.1}°)");
     for amount in [0.0, 0.05, 0.2, 0.5] {
-        // Without the end catch-up, which jumps straight to the last pointer position.
-        let d = dabs_of(&b(true, amount, false), &fast_circle());
+        // Without the end catch-up, which jumps straight to the last pointer position. Samples
+        // still 41 px apart, but 50 ms: drawn in 96 ms, the circle is gone inside Smoothing's
+        // own lag at 20 % and up (#11888), which shrinks it to a loop that never goes round the
+        // centre. Then the pointer holds still and the brush catches up along its own path.
+        let d = dabs_of(&b(true, amount, false), &held(sparse_circle(50.0)));
         // Net angle about the circle centre (100, 100), unwrapped per step.
         let swept: f64 = d
             .windows(2)
@@ -2169,12 +2185,55 @@ fn smoothing_rounds_the_corners_of_a_fast_stroke() {
 #[test]
 fn rounded_corners_keep_a_straight_stroke_straight_and_evenly_spaced() {
     let pts: Vec<_> = (0..=10).map(|i| StrokePoint { time: f64::from(i) * 8.0, ..StrokePoint::new(f64::from(i) * 20.0, 50.0, 1.0) }).collect();
-    let on = BrushSettings { size: 10.0, spacing: 0.25, smoothing: Smoothing { amount: 0.5, ..Default::default() }, ..brush() };
+    // Catch-Up On Stroke End, so the brush lagging at 50 % (#11888) still reaches the end.
+    let on = BrushSettings { size: 10.0, spacing: 0.25, smoothing: Smoothing { amount: 0.5, catch_up_on_end: true, ..Default::default() }, ..brush() };
     let d = dabs_of(&on, &pts);
     assert!(d.iter().all(|d| (d.center.y - 50.0).abs() < 1e-4), "dabs stay on the line");
     let gaps: Vec<f64> = d.windows(2).map(|w| w[1].center.x - w[0].center.x).collect();
     assert!(gaps.iter().all(|g| (g - 2.5).abs() < 1e-6), "spacing is kept: {gaps:?}");
     assert!((d.last().map_or(0.0, |d| d.center.x) - 200.0).abs() < 2.5, "reaches the end");
+}
+
+#[test]
+fn rounded_corners_run_one_sample_behind_a_moving_pointer_and_catch_up_when_it_holds_or_lifts() {
+    // The arc into the newest sample waits for the sample after it, which decides its heading
+    // (#2138). While the pointer moves, the stroke is drawn one sample behind it, on top of
+    // Smoothing's own lag (none here, at 0 %). The brush tools hide that by previewing the
+    // waiting arc as their tail; the tools that can't preview a tail (Dodge, Burn, Sponge, Blur,
+    // Sharpen, Smudge) show it. A held pointer (its point repeated) and lifting the pen (finish)
+    // each draw the waiting arc at once. The three are checked apart.
+    let b = BrushSettings { size: 10.0, spacing: 0.1, smoothing: Smoothing { amount: 0.0, ..Default::default() }, ..brush() };
+    let pts = fast_circle();
+    let reaches = |d: &[Dab], p: &StrokePoint| d.iter().any(|d| (d.center.x - p.x).hypot(d.center.y - p.y) < 1.5);
+    let new = || (crate::dynamics::DabGenerator::new(&b, 1.0), Vec::new(), Vec::new());
+
+    // Moving: each new sample draws up to the one before it, not to itself (the 12th closes the
+    // circle on the first, which is drawn already).
+    let (mut g, mut d, mut dual) = new();
+    for (k, p) in pts.iter().enumerate() {
+        g.push(std::slice::from_ref(p), &mut d, &mut dual);
+        if (2..12).contains(&k) {
+            assert!(reaches(&d, &pts[k - 1]), "moving: sample {} is drawn once sample {k} arrives", k - 1);
+            assert!(!reaches(&d, p), "moving: sample {k} waits for the next one");
+        }
+    }
+
+    // Held: the same point again, later, draws the waiting arc.
+    let (mut g, mut d, mut dual) = new();
+    g.push(&pts[..=6], &mut d, &mut dual);
+    assert!(!reaches(&d, &pts[6]), "held: not drawn before the pointer holds");
+    g.push(&[StrokePoint { time: pts[6].time + 16.0, ..pts[6] }], &mut d, &mut dual);
+    assert!(reaches(&d, &pts[6]), "held: a repeated point draws the arc into it");
+
+    // Lifted: finish draws the last arc, and the stroke is the one the commit paints. (Up to
+    // sample 11: the 12th lands on the first, which is drawn already.)
+    let part = &pts[..12];
+    let (mut g, mut d, mut dual) = new();
+    g.push(part, &mut d, &mut dual);
+    assert!(!reaches(&d, &part[11]), "lifted: the last arc waits until the pen lifts");
+    g.finish(&mut d, &mut dual);
+    assert!(reaches(&d, &part[11]), "lifted: finish draws the last arc");
+    assert_eq!(d, dabs_of(&b, part), "lifted: live and committed dabs are the same");
 }
 
 #[test]
@@ -2251,11 +2310,13 @@ fn rounded_corners_survive_hostile_points() {
 #[test]
 fn rounded_corners_settle_back_onto_a_straight_line() {
     // A sharp corner, then a long straight run sampled every 20 px: the arc's overshoot past the
-    // corner dies out instead of swinging the line from side to side.
+    // corner dies out instead of swinging the line from side to side. At 0 % the corners are
+    // still rounded but nothing lags, so this measures the curve alone: with any lag (#11888)
+    // the brush cuts the corner and needs its own time to come back onto the line.
     let mut pts = vec![StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(60.0, 0.0, 1.0)];
     pts.extend((1..=10).map(|i| StrokePoint::new(60.0, f64::from(i) * 20.0, 1.0)));
     let pts: Vec<_> = pts.into_iter().enumerate().map(|(i, p)| StrokePoint { time: i as f64 * 8.0, ..p }).collect();
-    let b = BrushSettings { size: 10.0, spacing: 0.1, smoothing: Smoothing { amount: 0.05, ..Default::default() }, ..brush() };
+    let b = BrushSettings { size: 10.0, spacing: 0.1, smoothing: Smoothing { amount: 0.0, ..Default::default() }, ..brush() };
     let d = dabs_of(&b, &pts);
     assert!(d.iter().any(|d| d.center.y >= 120.0), "the stroke reaches the straight tail");
     let off = |from: f64| d.iter().filter(|d| d.center.y >= from).map(|d| (d.center.x - 60.0).abs()).fold(0.0, f64::max);
