@@ -185,7 +185,7 @@ fn actions() -> Vec<Action> {
             "type.create",
             "Type",
             "Create editable point text at a document position, with font, size in points and hex color.",
-            json!({"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string"},"font":{"type":"string"},"size":{"type":"number","minimum":1,"maximum":2000},"color":{"type":"string"},"align":{"type":"string","enum":["left","center","right"]}}),
+            json!({"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string"},"font":{"type":"string"},"size":{"type":"number","minimum":photocraft_engine::type_cmds::TYPE_SIZE_MIN_PT,"maximum":photocraft_engine::type_cmds::TYPE_SIZE_MAX_PT},"color":{"type":"string"},"align":{"type":"string","enum":["left","center","right"]}}),
             &["x", "y", "text"],
         ),
         action(

@@ -299,6 +299,10 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let fired = std::mem::take(&mut app.framework.fired);
     #[cfg(not(target_arch = "wasm32"))]
     if app.wingman_open && app.wingman.composer_focused(ctx) {
+        let mut releases = fired;
+        releases.retain(|f| f.phase == craft::ui::runtime::commands::FirePhase::Release);
+        crate::shortcut_dispatch::run_fired(app, ctx, &releases);
+        crate::spring_tools::tick(app, ctx);
         return;
     }
     if crate::screen_picker::busy(app) {
