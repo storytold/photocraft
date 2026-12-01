@@ -795,7 +795,7 @@ fn nudge_bundling_preferences() {
     assert_eq!(s.prefs().tools.nudge_bundle_pause_ms, 10_000, "a rejected value changes nothing");
     s.execute("prefs.reset", json!({"path": "tools"})).unwrap();
     assert!(s.prefs().tools.bundle_nudges);
-    assert_eq!(s.prefs().tools.nudge_bundle_pause_ms, 1000);
+    assert_eq!(s.prefs().tools.nudge_bundle_pause_ms, 5000);
 }
 
 /// #3665: Photoshop's second default keys (F2/F3/F4, Shift+F7, Cmd++) are a command's
