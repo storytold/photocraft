@@ -4,7 +4,7 @@ use std::path::Path;
 use photocraft_automation::{Headless, files};
 use serde_json::{Value, json};
 
-use photocraft_engine::type_extra_cmds::missing_font_warnings;
+use photocraft_engine::{photo_cmds, type_extra_cmds::missing_font_warnings};
 use photocraft_io::ExportOptions;
 
 use crate::{
@@ -136,7 +136,12 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
             && !a.in_place
             && is_photo_merge(&id)
         {
-            let inputs = photocraft_engine::photo_cmds::input_files(&params).map_err(|source| CliError::Command { id: id.clone(), source: source.into() })?;
+            if photo_cmds::uses_open_documents(&params) {
+                for input in h.session.documents().iter().filter_map(|doc| doc.path.as_deref()) {
+                    refuse_overwriting_input(false, Path::new(input), output)?;
+                }
+            }
+            let inputs = photo_cmds::input_files(&params).map_err(|source| CliError::Command { id: id.clone(), source: source.into() })?;
             for input in inputs {
                 refuse_overwriting_input(false, Path::new(&input), output)?;
             }

@@ -173,7 +173,7 @@ pub(crate) struct RunArgs {
     /// Save the result to this file
     #[arg(long, value_name = "FILE")]
     pub(crate) out: Option<PathBuf>,
-    /// Allow an --out that is the <FILE>, replacing the original
+    /// Allow --out to replace an input file
     #[arg(long)]
     pub(crate) in_place: bool,
     /// Explicitly approve high-memory PSD/PSB imports within the hard memory budget

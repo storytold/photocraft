@@ -523,6 +523,33 @@ fn run_does_not_overwrite_photos_named_by_an_automation_step() {
 }
 
 #[test]
+fn run_does_not_overwrite_an_open_photo_used_by_a_merge() {
+    let d = tempfile::tempdir().unwrap();
+    let first = d.path().join("first.png");
+    let second = d.path().join("second.png");
+    write_png(&first, 16, 16, 1);
+    write_png(&second, 16, 16, 2);
+    let original = std::fs::read(&second).unwrap();
+    let open = json!({"path": &second, "as": "png"}).to_string();
+
+    for id in ["file.automate.photomerge", "file.automate.mergeToHdrPro"] {
+        let output = bin()
+            .arg("run")
+            .arg(&first)
+            .args(["--cmd", "file.openAs", "--params", &open, "--cmd", id, "--params", r#"{"useOpenDocuments":true}"#, "--out"])
+            .arg(d.path().join(".").join("second.png"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains(r#""command":"file.openAs""#), "{id}: {stdout}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("pass --in-place to overwrite it"), "{id}: {stderr}");
+        assert_eq!(std::fs::read(&second).unwrap(), original);
+    }
+}
+
+#[test]
 fn run_errors() {
     let o = bin().args(["run", "--new", "{}", "--cmd", "no.such"]).output().unwrap();
     assert_eq!(o.status.code(), Some(1));
