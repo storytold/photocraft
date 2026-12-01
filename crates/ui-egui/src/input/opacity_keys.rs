@@ -124,13 +124,13 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         (Target::Layer, _) => {
             let Some(st) = app.session.active() else { return };
             // The locked Background has no opacity or fill. Batch the other layers into one undo step.
-            let ids: Vec<u64> = st.selected_layers().iter().copied().filter(|id| !st.doc.is_background(*id)).map(|id| id.0).collect();
             let key = if shift { "fill" } else { "opacity" };
-            let params = match ids.as_slice() {
+            let params = match st.selected_layers() {
                 [] => return,
-                // The recorder can make the single-layer target portable.
-                [id] => json!({ "layer": id, key: v }),
-                _ => json!({ "layers": ids, key: v }),
+                [id] if st.doc.is_background(*id) => return,
+                [id] => json!({ "layer": id.0, key: v }),
+                // Actions must resolve the selection on the document where the step plays.
+                _ => json!({ "layers": "selectedNonBackground", key: v }),
             };
             let _ = app.run("layer.setProps", params);
         }
@@ -325,6 +325,36 @@ mod tests {
 
         let action = a.run("actions.get", json!({ "action": "Set layer opacity" })).unwrap();
         assert_eq!(action["steps"], json!([["layer.setProps", { "opacity": 0.5 }]]));
+    }
+
+    #[test]
+    fn a_recorded_opacity_shortcut_uses_the_new_documents_selection() {
+        let mut a = app(Tool::Move);
+        let select_layers = |a: &mut PhotocraftApp| {
+            let background = a.session.active().unwrap().doc.layers[0].id;
+            let [unselected, first, second] = ["Other", "First", "Second"].map(|name| {
+                a.run("layer.new.layer", json!({ "name": name })).unwrap();
+                a.session.active().unwrap().active_layer.unwrap()
+            });
+            a.run("layer.select", json!({ "layer": first.0 })).unwrap();
+            for id in [second, background] {
+                a.run("layer.select", json!({ "layer": id.0, "mode": "add" })).unwrap();
+            }
+            [unselected, first, second, background]
+        };
+        let original = select_layers(&mut a);
+        a.run("actions.record", json!({ "name": "Set selection opacity" })).unwrap();
+        assert!(fire(&mut a, D::OpacityFour, 0.0));
+        a.run("actions.stop", json!({})).unwrap();
+
+        a.run("file.new", json!({ "width": 8, "height": 8 })).unwrap();
+        let targets = select_layers(&mut a);
+        assert_ne!(original, targets);
+        let played = a.run("actions.play", json!({ "action": "Set selection opacity" })).unwrap();
+        assert_eq!(played["ran"], 1, "{played}");
+        let doc = &a.session.active().unwrap().doc;
+        assert_eq!(targets.map(|id| doc.layer(id).unwrap().opacity), [1.0, 0.4, 0.4, 1.0]);
+        assert!(doc.is_background(targets[3]));
     }
 
     #[test]

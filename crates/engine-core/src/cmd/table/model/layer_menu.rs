@@ -162,7 +162,7 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
             "Layer Properties",
             [],
             None,
-            r##"{"layer":id?,"layers":[id,…]? (the same change to each, one step: the Layers panel's controls with several layers selected),"name":str? (one layer only),"visible":bool?,"opacity":0..1?,"fill":0..1?,"blend":"Multiply|…"?,"clipped":bool?,"locked":bool?,"locks":{"transparency","pixels","position","artboard","all":bool}?,"channels":[bool,…]? (Advanced Blending: which colour channels blend, R G B / C M Y K / L a b)}"##,
+            r##"{"layer":id?,"layers":[id,…]|"selectedNonBackground"? (the current selection except the Background, or the listed ids; the same change to each, one step: the Layers panel's controls with several layers selected),"name":str? (one layer only),"visible":bool?,"opacity":0..1?,"fill":0..1?,"blend":"Multiply|…"?,"clipped":bool?,"locked":bool?,"locks":{"transparency","pixels","position","artboard","all":bool}?,"channels":[bool,…]? (Advanced Blending: which colour channels blend, R G B / C M Y K / L a b)}"##,
             has_layer,
             set_props
         ),
@@ -402,6 +402,9 @@ fn placement() -> Vec<CommandSpec> {
 /// Applies layer.setProps to its target layers as one history step.
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = prop_targets(s, p)?;
+    if ids.is_empty() {
+        return Ok(Value::Null);
+    }
     if ids.len() > 1 && p.get("name").is_some() {
         return Err(bad("layer.setProps", "`name` renames one layer, not several"));
     }
@@ -440,6 +443,10 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
 fn prop_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     match p.get("layers") {
         None | Some(Value::Null) => Ok(vec![layer_param(s, p)?]),
+        Some(Value::String(target)) if target == "selectedNonBackground" => {
+            let st = s.active().ok_or(EngineError::NoDocument)?;
+            Ok(st.selected_layers().iter().copied().filter(|id| !st.doc.is_background(*id)).collect())
+        }
         Some(Value::Array(a)) if !a.is_empty() => {
             let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
             // Keep the allowance for scripted calls with repeated ids and let large documents
@@ -461,7 +468,7 @@ fn prop_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
             }
             Ok(ids)
         }
-        Some(v) => Err(bad("layer.setProps", format!("`layers` is a non-empty list of layer ids, got {v}"))),
+        Some(v) => Err(bad("layer.setProps", format!("`layers` must be selectedNonBackground or a non-empty list of layer ids, got {v}"))),
     }
 }
 
