@@ -492,6 +492,14 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
         let cmd = if st.doc.selection.is_some() { "edit.fillBackground" } else { "layer.layerMask.delete" };
         return cmd.into();
     }
+    // Selection on the Background opens Fill (Content-Aware) instead of clearing at once (#18438).
+    // Edit › Clear keeps `edit.clear` because it never goes through this remapping.
+    if st.doc.selection.is_some()
+        && composite
+        && st.active_layer.and_then(|lid| st.doc.layer(lid)).is_some_and(|l| crate::doc_props_ui::is_background(&st.doc, l))
+    {
+        return crate::fill_ui::COMMAND.into();
+    }
     if st.doc.selection.is_some() || !composite {
         return id;
     }
@@ -830,6 +838,10 @@ fn record(ctx: &egui::Context, id: &str, outcome: Outcome) {
 /// The whole-app key harness the key tests of this module share (`app_harness`, `tap`).
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "delete_key_background_fill_tests.rs"]
+mod delete_key_background_fill_tests;
 
 #[cfg(test)]
 #[path = "quick_mask_free_transform_tests.rs"]

@@ -48,8 +48,20 @@ fn has_selection(app: &PhotocraftApp) -> bool {
 /// The Contents the dialog opens on when nothing is remembered, which Alt+Reset also restores: without a selection
 /// Foreground Color, whatever the default is (#17461). A remembered Content-Aware is dropped there too, as the entry is
 /// greyed; neither is saved, so the next open with a selection shows the remembered or default Contents again.
+/// Delete on the Background opens Fill with Content-Aware (#18438).
 fn opening_contents(app: &PhotocraftApp) -> &'static str {
-    if has_selection(app) { DEFAULT_CONTENTS } else { NO_SELECTION_CONTENTS }
+    if !has_selection(app) {
+        return NO_SELECTION_CONTENTS;
+    }
+    if app.session.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| crate::doc_props_ui::is_background(&st.doc, l))) {
+        return "contentAware";
+    }
+    DEFAULT_CONTENTS
+}
+
+#[cfg(test)]
+pub(crate) fn opening_contents_for_test(app: &PhotocraftApp) -> &'static str {
+    opening_contents(app)
 }
 
 /// `#rrggbb` of an sRGB colour: the form the engine's colour params take.
