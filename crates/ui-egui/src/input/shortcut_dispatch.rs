@@ -320,6 +320,11 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         def.defaults.extend(shortcut.and_then(binding));
         push_row(&mut rows, &mut index, def);
     }
+    // Keep these commands in the Keyboard Shortcuts dialog and in imports of existing sets.
+    for &(id, label) in crate::view_cmds::OVERLAY_COMMANDS_WITHOUT_MENU_ROWS {
+        let def = app_row(id, label).with_path(vec!["View".into(), "Show".into(), label.into()]);
+        push_row(&mut rows, &mut index, def);
+    }
     // Recorded actions run on their own key (the user's assignment is an override).
     for action in app.session.actions().list.actions() {
         let id = crate::actions::shortcut_id(&action.name);
@@ -536,6 +541,7 @@ fn label(id: &str) -> String {
         .find(|c| c.3 == id)
         .map(|c| c.1)
         .or_else(|| crate::menus::UI_COMMANDS.iter().find(|c| c.0 == id).map(|c| c.1))
+        .or_else(|| crate::view_cmds::OVERLAY_COMMANDS_WITHOUT_MENU_ROWS.iter().find(|c| c.0 == id).map(|c| c.1))
         .or_else(|| photocraft_engine::commands::find(id).map(|c| c.label))
         .or_else(|| crate::tool_shortcuts::tool(id).map(|tool| tool.label()))
         .unwrap_or(id)
