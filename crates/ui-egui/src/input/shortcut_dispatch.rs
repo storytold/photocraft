@@ -10,6 +10,7 @@
 //! shortcut whose command is disabled in the current state reports why on the status bar instead
 //! of doing nothing silently, as the greyed menu item shows.
 
+use photocraft_engine::actions_cmds::ActionsExt;
 use std::collections::HashMap;
 
 use rustc_hash::FxHashMap;
@@ -320,7 +321,7 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         push_row(&mut rows, &mut index, def);
     }
     // Recorded actions run on their own key (the user's assignment is an override).
-    for action in app.session.actions.list.actions() {
+    for action in app.session.actions().list.actions() {
         let id = crate::actions::shortcut_id(&action.name);
         push_row(&mut rows, &mut index, app_row(&id, &action.name).with_path(vec!["Actions".into(), action.name.clone()]));
     }
@@ -344,6 +345,12 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
     // Edit in Quick Mask Mode is a button in the tool rail's footer, which shows its command's icon.
     if let Some(&at) = index.get(crate::panels::QUICK_MASK) {
         rows[at].icon = Some("square-dashed".into());
+    }
+    // Window › Arrange's layout entries show their layout (#16889); the menu rows draw their command's icon.
+    for &(id, icon) in crate::menu_catalog::ARRANGE_ICONS {
+        if let Some(&at) = index.get(id) {
+            rows[at].icon = Some(icon.into());
+        }
     }
     // Smart Objects › Reveal in Finder names this platform's file manager, in the list as in the menu.
     if let Some(&at) = index.get("layer.smartObjects.revealInFinder") {
@@ -583,12 +590,14 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
     // Artboard, Slice and panel commands) change what a settled region shows without going through `invoke`. A key's
     // repeats change only what has a revision or a tool option (brush size, a nudge, a mode step), so a held key
     // doesn't run every region at the repeat rate.
-    if fired.iter().any(|f| f.target.is_none() && f.phase != FirePhase::Repeat) {
+    // A view command (the canvas runs it) changes only what the view's regions hold in their versions.
+    let counts = |f: &&Fired| bridge_of(&f.command).is_none_or(|(id, _)| !crate::panels::region_versions::changes_only_the_view(app, id));
+    if fired.iter().filter(|f| f.target.is_none() && f.phase != FirePhase::Repeat).any(|f| counts(&f)) {
         app.commands_run += 1;
         ctx.request_repaint();
     }
     for f in fired {
-        if f.target.is_some() {
+        if f.target.is_some() || held_by_perspective_crop(app, f) {
             continue;
         }
         // The chrome toggles come back as the framework's command; the canvas runs its view commands itself.
@@ -642,6 +651,22 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
 /// whose tools share the letter.
 fn tool_step(app: &PhotocraftApp, fired: &Fired) -> PickStep {
     if app.session.prefs().tools.use_shift_key_for_tool_switch { PickStep::Last } else { PickStep::of(fired) }
+}
+
+/// A pending Perspective Crop quad takes Undo's key and the tool letters (plain or with their Shift step) and runs
+/// nothing for them, as in Photoshop (#11807): the history and the tool stay until the quad is applied or cancelled.
+/// Only a finished quad does, not corners still being clicked; Redo, the menus and a key the user gave a tool run as
+/// before.
+fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
+    if f.source != FireSource::Key || app.ui.tool != Tool::PerspectiveCrop || crate::perspective_crop_ui::quad(app).is_none() {
+        return false;
+    }
+    let id = bridge_of(&f.command).map_or(f.command.id.as_str(), |(id, _)| id);
+    if id == "edit.undo" || next_in_group_letter(id).is_some() {
+        return true;
+    }
+    let keyed = crate::panels::tool_commands::ToolCommand::from_ref(&f.command).map(crate::panels::tool_commands::tool_of);
+    crate::tool_shortcuts::tool(id).or(keyed).is_some_and(|tool| crate::tool_shortcuts::uses_default(app, tool))
 }
 
 /// Selects the tool the key `letter` picks. The group is the tools of that letter the user has not remapped, in the
@@ -726,22 +751,34 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     let action = id.strip_prefix(crate::actions::SHORTCUT_PREFIX);
     let command_id = if action.is_some() { "actions.play" } else { id };
     // A key saved for an action that was since deleted or renamed names no action.
-    let missing = action.is_some_and(|name| !app.session.actions.list.actions().iter().any(|a| a.name == name));
+    let missing = action.is_some_and(|name| !app.session.actions().list.actions().iter().any(|a| a.name == name));
     let outcome = if missing || !crate::menus::is_enabled(app, command_id) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
         let template = "{label} is not available: {reason}";
-        app.ui.status = crate::i18n::fmt(tl!(template), &[("label", crate::i18n::tr_id(crate::i18n::current(), id, &label(id))), ("reason", tl!(&why))]);
+        app.ui.status = crate::i18n::fmt(
+            tl!(template),
+            &[
+                ("label", crate::i18n::tr_id(crate::i18n::current(), id, &label(id))),
+                ("reason", &crate::app::translated_refusal(&why).unwrap_or_else(|| tl!(&why).to_string())),
+            ],
+        );
         app.ui.status_error = true;
         Outcome::Disabled(why)
     } else if ctx.data(|d| d.get_temp::<bool>(dry_run_id())).unwrap_or(false) {
         Outcome::Ran
     } else {
+        let reported = std::cell::Cell::new(false);
         let r = if let Some(name) = action {
             // Use the normal command path: synthetic input and every nested action
             // step must still pass the automation authorizer.
             crate::menus::invoke(app, ctx, "actions.play", json!({"action": name})).and_then(|v| {
                 crate::actions::report_play(app, &v);
-                if v.get("failed").is_some_and(|f| f.is_object()) { Err(app.ui.status.clone()) } else { Ok(v) }
+                if v.get("failed").is_some_and(|f| f.is_object()) {
+                    reported.set(true);
+                    Err(app.ui.status.clone())
+                } else {
+                    Ok(v)
+                }
             })
         } else if last && id == crate::new_layer_ui::COMMAND {
             // The plain shortcut asks with the New Layer dialog first, like the menu item; ⌥ makes the layer at once
@@ -757,7 +794,9 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
         match r {
             Ok(_) => Outcome::Ran,
             Err(e) => {
-                app.ui.status = e.clone();
+                // A played action's failed step is already in the status (`report_play`), as its "Step N (id) failed" line;
+                // any other error (a refusal, the automation gate) is shown in the interface language.
+                app.ui.status = if reported.get() { e.clone() } else { crate::app::refusal_status(&e) };
                 app.ui.status_error = true;
                 Outcome::Failed(e)
             }
