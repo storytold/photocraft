@@ -127,6 +127,7 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
         let ext = format.map_or_else(|| photocraft_engine::file_cmds::batch_same_format(&input.to_string_lossy()), str::to_owned);
         let mut h = Headless::trusted_local();
         h.set_renderer(renderer.take());
+        let mut import_warnings = Vec::<String>::new();
         let r = (|| -> Result<Vec<String>> {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -134,7 +135,11 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             // Steps that play another action find it in the set; the session's playback stack
             // stops an action that calls itself.
             h.session.actions_mut().list = ActionList::from_file(ActionsFile::new(set.clone(), Vec::new()));
-            h.open_with_approval(input, a.approve_high_memory)?;
+            let opened = h.open_with_approval(input, a.approve_high_memory)?;
+            import_warnings = serde_json::from_value(opened["warnings"].clone()).unwrap_or_default();
+            for warning in &import_warnings {
+                let _ = writeln!(err, "warning: {}: {warning}", input.display());
+            }
             for (id, p) in &actions {
                 if photocraft_engine::actions_cmds::shell_view_command(id)
                     || photocraft_engine::actions_cmds::shell_save_command(id)
@@ -151,7 +156,8 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             let r = h.save(None, Some(&target), Some(&ext), &opts)?;
             Ok(serde_json::from_value(r["warnings"].clone()).unwrap_or_default())
         })();
-        let diags = h.drain_diagnostics();
+        let mut diags = h.drain_diagnostics();
+        diags.retain(|warning| !import_warnings.contains(warning));
         // Release the item's GPU caches before the renderer moves on to the next file.
         if h.session.active_index().is_some() {
             let _ = h.close(None);
@@ -160,11 +166,12 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             renderer = Some(recovered);
         }
         match r {
-            Ok(ws) => {
+            Ok(mut ws) => {
                 ok += 1;
                 let _ = writeln!(out, "ok    {} -> {}", input.display(), target.display());
                 // Each file's own export warnings (e.g. transparency composited over white) are
                 // reported for that file, even when an earlier file had the same warning.
+                ws.retain(|warning| !import_warnings.contains(warning));
                 warn_all(err, &ws);
                 // A fallback diagnostic can also be in this file's export warnings; report it
                 // once, through the per-file warnings above, not twice.
