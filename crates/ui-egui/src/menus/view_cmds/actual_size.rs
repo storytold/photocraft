@@ -152,7 +152,7 @@ pub(super) fn edid_width(edid: &[u8]) -> Option<f64> {
         return None;
     }
     // EDID detailed timing descriptors carry millimetres, with the high bits shared at byte 14.
-    for timing in base.get(54..126)?.chunks_exact(18) {
+    for timing in base.get(54..126)?.as_chunks::<18>().0.iter() {
         if timing.get(..2)? == [0, 0] {
             continue;
         }
