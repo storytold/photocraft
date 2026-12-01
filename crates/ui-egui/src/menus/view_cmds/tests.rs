@@ -7,6 +7,9 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamKind};
 use photocraft_engine::actions_cmds::ActionsExt;
 
+#[path = "print_size_whole_ppi_tests.rs"]
+mod print_size_whole_ppi_tests;
+
 fn app_with(n: usize) -> (Box<PhotocraftApp>, egui::Context) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     for i in 0..n {

@@ -19,10 +19,9 @@ pub(crate) use artboard_name_options::strip as strip_artboard_name_options;
 
 /// The command ids whose dialog is a hosted parameter form built by [`params_for`] (Open EXR Parts included).
 /// The dialogs area's `PARAM_FAMILIES` row owns exactly these.
-const FORM_COMMANDS: [&str; 21] = [
+const FORM_COMMANDS: [&str; 20] = [
     "file.openExrParts",
     "layer.videoLayers.interpretFootage",
-    "file.fileInfo",
     "file.automate.fitImage",
     "file.automate.conditionalModeChange",
     "file.export.layersToFiles",
@@ -56,6 +55,11 @@ fn opened(id: DialogId) -> Value {
 /// Opens the hosted parameter form of command `id`. `fixed` holds values the command needs that no row edits.
 fn open_form(app: &mut PhotocraftApp, id: &str, title: &str, params: Vec<Param>, fields: DialogFields, fixed: Value) -> DialogId {
     let title = crate::dialogs::filter_dialog::title_of(title);
+    open_form_label(app, id, title, params, fields, fixed)
+}
+
+/// [`open_form`] with its title already built (File Info's document name, #13824).
+fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<Param>, fields: DialogFields, fixed: Value) -> DialogId {
     let key = id.to_owned();
     let image_processor = id == image_processor_ui::COMMAND;
     let calculations = id == crate::dialogs::calculations_ui::COMMAND;
@@ -84,6 +88,10 @@ fn derive(id: &str, fields: &mut DialogFields) {
     }
     if id == artboard_name_options::COMMAND {
         artboard_name_options::derive(fields);
+    }
+    if id == "image.applyImage" {
+        apply_image_source_derive(fields);
+        apply_image_mask_derive(fields);
     }
 }
 
@@ -281,7 +289,6 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let fps = st.doc.layer(layer).and_then(|l| l.video.as_ref()).map_or(30.0, |v| f64::from(v.fps));
             plain(vec![Param::new("fps", tl!("Frame Rate"), ParamKind::number(Some(0.01), Some(1000.0), fps, 1.0, 2))])
         }
-        "file.fileInfo" => file_info_form(app),
         "file.automate.fitImage" => {
             let (w, h, _) = doc?;
             // The values Fit Image last ran with, else the document's size (#13853). A stored value that isn't a
@@ -305,6 +312,8 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("visibleOnly", tl!("Visible Layers Only"), ParamKind::bool(true)),
                 choice("format", tl!("File Type"), export_formats(), "png"),
                 export_quality(),
+                // Shown for every file type (#13973).
+                Param::new("iccProfile", tl!("Include ICC Profile"), ParamKind::bool(true)),
                 Param::new("trim", tl!("Trim Layers"), ParamKind::bool(false)),
             ])
         }
@@ -365,7 +374,8 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 ),
                 // Ticked on first open (#13648).
                 Param::new("includeBackground", tl!("Include Background in Export"), ParamKind::bool(true)),
-                Param::new("quality", tl!("Quality"), ParamKind::int(Some(0), Some(12), 10)),
+                Param::new("encoding", tl!("Encoding"), ParamKind::radio(opts(&[("zip", tl!("ZIP")), ("jpeg", tl!("JPEG"))]), Some("jpeg".to_owned()))),
+                Param::new("quality", tl!("Quality"), ParamKind::int(Some(0), Some(12), 10)).enabled_when("encoding", "jpeg"),
                 // The page mode, a radio pair with no caption, Multi-Page Document first and selected (#13649).
                 Param::new(
                     "mode",
@@ -507,51 +517,6 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
     }
 }
 
-/// File › File Info…: the document's metadata in Photoshop's order and labels, then its read-only Camera Data.
-fn file_info_form(app: &mut PhotocraftApp) -> Option<(Vec<Param>, DialogFields)> {
-    let info = app.session.execute("file.fileInfo", json!({})).ok()?;
-    let text = |key: &str| info[key].as_str().unwrap_or_default().to_owned();
-    let keywords = info["keywords"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")).unwrap_or_default();
-    let mut rows = vec![
-        Param::new("title", tl!("Document Title"), ParamKind::text("")),
-        Param::new("author", tl!("Author"), ParamKind::text("")),
-        Param::new("authorTitle", tl!("Author Title"), ParamKind::text("")),
-        Param::new("description", tl!("Description"), ParamKind::text("")).multiline(3),
-        Param::new("keywords", tl!("Keywords"), ParamKind::text("")).multiline(3),
-        choice(
-            "copyrightStatus",
-            tl!("Copyright Status"),
-            opts(&[("unknown", tl!("Unknown")), ("copyrighted", tl!("Copyrighted")), ("publicDomain", tl!("Public Domain"))]),
-            "unknown",
-        ),
-        Param::new("copyright", tl!("Copyright Notice"), ParamKind::text("")).multiline(3),
-        Param::new("copyrightUrl", tl!("Copyright Info URL"), ParamKind::text("")),
-    ];
-    let camera: Vec<(&'static str, String)> = photocraft_engine::file_cmds::CAMERA_FIELDS
-        .iter()
-        .filter_map(|(key, label)| info["camera"].get(*key).and_then(Value::as_str).map(|v| (*label, v.to_owned())))
-        .collect();
-    if !camera.is_empty() {
-        rows.push(Param::section(tl!("Camera Data")));
-        let lang = crate::i18n::current();
-        for (label, value) in camera {
-            rows.push(Param::read_only_text(format!("camera/{label}"), crate::i18n::tr_ctx(lang, "cameraData", label), value));
-        }
-    }
-    let status = info["copyrightStatus"].as_str().unwrap_or("unknown").to_owned();
-    let fields = DialogFields::from_pairs([
-        ("title", text("title")),
-        ("author", text("author")),
-        ("authorTitle", text("authorTitle")),
-        ("description", text("description")),
-        ("keywords", keywords),
-        ("copyrightStatus", status),
-        ("copyright", text("copyright")),
-        ("copyrightUrl", text("copyrightUrl")),
-    ]);
-    Some((rows, fields))
-}
-
 /// File › Automate › Batch…: the selected action and its set, and where the files come from and go.
 fn batch_form(app: &PhotocraftApp, dir: &str) -> Option<(Vec<Param>, DialogFields)> {
     let action = crate::actions::selected_action(app)?;
@@ -636,28 +601,27 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             ]
         }
         "image.applyImage" => {
-            let mut masks = vec!["none".to_string()];
-            masks.extend(load.iter().cloned());
-            // Source layer: Merged, then the pixel layers top to bottom (the engine takes
-            // the topmost layer of a name), shown by their own names.
-            let mut layers = vec!["merged".to_string()];
-            for (_, _, l) in d.walk().into_iter().rev() {
-                if l.surface().is_some() && !layers.contains(&l.name) {
-                    layers.push(l.name.clone());
-                }
-            }
+            // The target's own Layer and Channel rows; another source document has its own pair (#14480).
+            let (layers, layer) = apply_image_layers(d);
+            let on_target = |row: Param| row.visible_when(SOURCE_IS_TARGET, true);
+            let mut rows = apply_image_source_rows(app);
             // Scale and Offset only affect Add and Subtract.
-            vec![
-                choice("sourceLayer", tl!("Layer"), channels(&layers), "merged"),
-                choice("sourceChannel", tl!("Source Channel"), channels(&load), &chans[0]),
+            rows.extend([
+                on_target(choice("sourceLayer", tl!("Layer"), layers, &layer)),
+                on_target(choice("sourceChannel", tl!("Channel"), apply_image_target_channels(d, &load, chans.len()), &chans[0])),
+            ]);
+            rows.extend(apply_image_other_source_rows(app));
+            rows.extend([
                 Param::new("sourceInvert", tl!("Invert"), ParamKind::bool(false)),
+                Param::read_only_text("__target", tl!("Target"), d.name.clone()),
                 choice("blending", tl!("Blending"), blend_modes(), "multiply"),
                 Param::new("opacity", tl!("Opacity"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)),
                 Param::new("scale", tl!("Scale"), ParamKind::number(Some(0.001), Some(2.0), 1.0, 0.1, 3)),
                 Param::new("offset", tl!("Offset"), ParamKind::int(Some(-255), Some(255), 0)),
                 Param::new("preserveTransparency", tl!("Preserve Transparency"), ParamKind::bool(false)),
-                choice("maskChannel", tl!("Mask Channel"), channels(&masks), "none"),
-            ]
+            ]);
+            rows.extend(apply_image_mask_rows(app));
+            rows
         }
         "image.calculations" => {
             // Image ▸ Calculations lists the channels of the source it reads (#14521), not the shared
@@ -690,6 +654,302 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
     };
     Some((rows, DialogFields::new()))
 }
+
+/// Apply Image's Source (#14480): the index of one of [`apply_image_documents`], the target by default.
+const SOURCE_DOCUMENT: &str = "__sourceDocument";
+/// Shows the target's own Layer and Channel rows (`sourceLayer`, `sourceChannel`): the target is the chosen Source.
+const SOURCE_IS_TARGET: &str = "__sourceIsTarget";
+
+/// The Layer row of source document `index` when it is not the target.
+fn source_layer_key(index: usize) -> String {
+    format!("__sourceLayer/{index}")
+}
+
+/// The Channel row of source document `index` when it is not the target.
+fn source_channel_key(index: usize) -> String {
+    format!("__sourceChannel/{index}")
+}
+
+/// Shows the Layer and Channel rows of source document `index`.
+fn source_shown_key(index: usize) -> String {
+    format!("__sourceShown/{index}")
+}
+
+/// Apply Image's Source row (#14480): the documents of [`apply_image_documents`], the target first chosen at every
+/// opening (the row is not remembered).
+fn apply_image_source_rows(app: &PhotocraftApp) -> Vec<Param> {
+    let names: Vec<(String, Label)> = apply_image_documents(app).iter().map(|(i, d)| (i.to_string(), Label::from(d.name.clone()))).collect();
+    let target = app.session.active_index().map(|i| i.to_string()).unwrap_or_default();
+    vec![choice(SOURCE_DOCUMENT, tl!("Source"), names, &target).not_remembered()]
+}
+
+/// The target's own Channel options: `load` (the Load Selection list: its first `chans` entries the composite, the
+/// colours and the alphas, then transparency, mask and selection) with the alpha channels as
+/// [`apply_image_alpha_options`], so an alpha named as a built-in channel keeps its own option.
+fn apply_image_target_channels(doc: &photocraft_doc::Document, load: &[String], chans: usize) -> Vec<(String, Label)> {
+    let builtins = chans.saturating_sub(doc.channels.len());
+    let mut list = channels(load.get(..builtins).unwrap_or_default());
+    list.extend(apply_image_alpha_options(doc));
+    list.extend(channels(load.get(chans..).unwrap_or_default()));
+    list
+}
+
+/// The Layer and Channel rows of each source document other than the target (#14480): its Layer list (as the
+/// target's) and its channels (the composite, the colour channels of a colour document, the alpha channels).
+fn apply_image_other_source_rows(app: &PhotocraftApp) -> Vec<Param> {
+    let target = app.session.active_index();
+    let mut rows = Vec::new();
+    for (i, doc) in apply_image_documents(app).into_iter().filter(|(i, _)| Some(*i) != target) {
+        let (layers, layer) = apply_image_layers(doc);
+        let mode = doc.pixel_format().mode;
+        let mut names = vec![photocraft_engine::channel_cmds::composite_name(mode).to_string()];
+        if mode.color_channels() > 1 {
+            names.extend(photocraft_engine::channel_cmds::color_names(mode).iter().map(|n| n.to_string()));
+        }
+        let composite = names.first().cloned().unwrap_or_default();
+        let mut list = channels(&names);
+        list.extend(apply_image_alpha_options(doc));
+        rows.push(choice(&source_layer_key(i), tl!("Layer"), layers, &layer).visible_when(source_shown_key(i), true));
+        rows.push(choice(&source_channel_key(i), tl!("Channel"), list, &composite).visible_when(source_shown_key(i), true));
+    }
+    rows
+}
+
+/// Brings the Source group's shell keys and the source parameter up to date: the target as Source shows its own
+/// Layer and Channel rows, which send the flat `sourceLayer` / `sourceChannel` / `sourceInvert` as before; another
+/// document shows its own pair and sends `source: {document, layer, channel, invert}`, which the command reads before
+/// the flat keys.
+fn apply_image_source_derive(fields: &mut DialogFields) {
+    let chosen = fields.text(SOURCE_DOCUMENT).and_then(|s| s.parse::<usize>().ok());
+    let others: Vec<usize> = fields.iter().filter_map(|(k, _)| k.strip_prefix("__sourceLayer/").and_then(|i| i.parse().ok())).collect();
+    for &i in &others {
+        fields.set(source_shown_key(i), chosen == Some(i));
+    }
+    fields.remove("source");
+    let other = chosen.filter(|i| others.contains(i));
+    fields.set(SOURCE_IS_TARGET, other.is_none());
+    let invert = fields.bool("sourceInvert") == Some(true);
+    let Some(i) = other else {
+        // The target's flat keys carry plain names; an alpha or layer the engine would read as something else by its
+        // name goes as an explicit selector in `source`, which the command reads before them.
+        let layer = apply_image_layer_selector(fields.text("sourceLayer").unwrap_or("merged"));
+        let channel = fields.text("sourceChannel").map(apply_image_channel_selector);
+        if !layer.is_string() || channel.as_ref().is_some_and(Value::is_object) {
+            let mut source = json!({"layer": layer, "invert": invert});
+            if let (Some(channel), Some(map)) = (channel, source.as_object_mut()) {
+                map.insert("channel".into(), channel);
+            }
+            fields.set("source", FieldValue::Json(source));
+        }
+        return;
+    };
+    let (Some(layer), Some(channel)) =
+        (fields.text(&source_layer_key(i)).map(apply_image_layer_selector), fields.text(&source_channel_key(i)).map(apply_image_channel_selector))
+    else {
+        return;
+    };
+    fields.set("source", FieldValue::Json(json!({"document": i, "layer": layer, "channel": channel, "invert": invert})));
+}
+
+#[cfg(test)]
+#[path = "../../dialogs/apply_image_source_document_tests.rs"]
+mod apply_image_source_document_tests;
+
+/// Apply Image's Mask... checkbox (#14489): off by default; ticked, it shows the mask group below it.
+const MASK_ON: &str = "__mask";
+/// The mask group's Source: the index of one of [`apply_image_documents`].
+const MASK_SOURCE: &str = "__maskSource";
+/// The mask group's Invert.
+const MASK_INVERT: &str = "__maskInvert";
+
+/// The mask Layer row of the source document `index`: each candidate document has its own Layer and Channel rows,
+/// as their lists are that document's, and only the chosen document's pair is shown.
+fn mask_layer_key(index: usize) -> String {
+    format!("__maskLayer/{index}")
+}
+
+/// The mask Channel row of the source document `index`.
+fn mask_channel_key(index: usize) -> String {
+    format!("__maskChannel/{index}")
+}
+
+/// The shell key that shows the Layer and Channel rows of document `index`: the mask ticked and that document chosen
+/// (a row takes one `visible_when` condition).
+fn mask_shown_key(index: usize) -> String {
+    format!("__maskShown/{index}")
+}
+
+/// The open documents Apply Image can read from (#14480, #14489): those with the target's pixel size and bit depth,
+/// whatever their colour mode, in the order they were opened, as `(index, document)`. The target is among them.
+pub(crate) fn apply_image_documents(app: &PhotocraftApp) -> Vec<(usize, &photocraft_doc::Document)> {
+    let Some(target) = app.session.active() else { return Vec::new() };
+    let (size, depth) = (target.doc.size, target.doc.depth);
+    let mut documents: Vec<(usize, &photocraft_doc::Document)> =
+        app.session.documents().iter().enumerate().filter(|(_, st)| st.doc.size == size && st.doc.depth == depth).map(|(i, st)| (i, &*st.doc)).collect();
+    // Document ids are handed out as documents open, so they keep the opening order when tabs are dragged.
+    documents.sort_by_key(|(_, d)| d.id.0);
+    documents
+}
+
+/// The option id prefix of a layer the engine would not read by its plain name: one named "merged" (the composite) or
+/// with no name, and so that no plain name is mistaken for one, any name with this prefix. The rest of the id is the
+/// name, sent as `{"name": …}` ([`apply_image_layer_selector`]).
+const LAYER_NAMED: &str = "layer#";
+/// The option id prefix of a layer below another of the same name, which the engine would read as that upper layer by
+/// name. The rest of the id is the layer's id, sent as the number itself ([`apply_image_layer_selector`]).
+const LAYER_ID: &str = "layer@";
+/// The option id prefix of an alpha channel the engine would not read by its plain name: one named as a built-in
+/// channel ("Red", "RGB", "selection"…), a later one of a repeated name, one named as a channel value the source and
+/// mask paths read as no channel ([`NO_CHANNEL`]), or one with this prefix. The rest of the id is its index, sent as
+/// `{"alpha": index}` ([`apply_image_channel_selector`]).
+const ALPHA_AT: &str = "alpha#";
+/// Channel values the engine reads as no channel: a mask channel "none" is no mask, and an empty channel is dropped
+/// from a flat source or mask (the source then reads the composite, the mask is off).
+const NO_CHANNEL: [&str; 2] = ["", "none"];
+
+/// The option id of the layer `name`: the name itself, unless the engine would read it as something else or the
+/// dialog as one of its prefixed ids.
+fn apply_image_layer_option(name: &str) -> String {
+    if name.is_empty() || name == "merged" || name.starts_with(LAYER_NAMED) || name.starts_with(LAYER_ID) {
+        format!("{LAYER_NAMED}{name}")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The layer selector an Apply Image Layer option sends: `{"name": …}` for a [`LAYER_NAMED`] id, the layer id as a
+/// number for a [`LAYER_ID`] id, else the id.
+fn apply_image_layer_selector(id: &str) -> Value {
+    if let Some(layer) = id.strip_prefix(LAYER_ID).and_then(|n| n.parse::<u64>().ok()) {
+        return json!(layer);
+    }
+    id.strip_prefix(LAYER_NAMED).map_or_else(|| json!(id), |name| json!({"name": name}))
+}
+
+/// The channel selector an Apply Image Channel option sends: `{"alpha": index}` for an [`ALPHA_AT`] id, else the id.
+fn apply_image_channel_selector(id: &str) -> Value {
+    id.strip_prefix(ALPHA_AT).and_then(|i| i.parse::<u64>().ok()).map_or_else(|| json!(id), |i| json!({"alpha": i}))
+}
+
+/// A selector as a dialog field: a plain id as text, an explicit selector as JSON.
+fn selector_field(selector: Value) -> FieldValue {
+    match selector {
+        Value::String(id) => FieldValue::Text(id),
+        other => FieldValue::Json(other),
+    }
+}
+
+/// The alpha channel options of a source document, labelled by name: an alpha whose name the engine reads as itself
+/// keeps it as its id, any other is [`ALPHA_AT`] and its index, so no option shares an id with a built-in channel or
+/// another alpha.
+fn apply_image_alpha_options(doc: &photocraft_doc::Document) -> Vec<(String, Label)> {
+    use photocraft_engine::channel_cmds::{ChanRef, parse_ref};
+    doc.channels
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let plain = !c.name.starts_with(ALPHA_AT) && !NO_CHANNEL.contains(&c.name.as_str()) && parse_ref(&json!(c.name), doc) == Some(ChanRef::Alpha(i));
+            (if plain { c.name.clone() } else { format!("{ALPHA_AT}{i}") }, Label::from(c.name.clone()))
+        })
+        .collect()
+}
+
+/// The Layer list of a source document and its default: Merged, then its pixel layers top to bottom, Merged first; a
+/// single-layer document lists only that layer. A layer keeps its own option beside Merged whatever its name
+/// ([`apply_image_layer_option`]); the engine reads a name as the topmost layer of that name, so a layer below another
+/// of its name is offered by its id ([`LAYER_ID`]).
+fn apply_image_layers(doc: &photocraft_doc::Document) -> (Vec<(String, Label)>, String) {
+    let all = doc.walk();
+    if let [(_, _, only)] = all.as_slice() {
+        let id = apply_image_layer_option(&only.name);
+        return (vec![(id.clone(), Label::from(only.name.clone()))], id);
+    }
+    let mut names: Vec<&str> = Vec::new();
+    let mut layers = vec![("merged".to_string(), Label::from(tl!("Merged")))];
+    for (_, _, l) in all.iter().rev() {
+        if l.surface().is_none() {
+            continue;
+        }
+        let id = if names.contains(&l.name.as_str()) { format!("{LAYER_ID}{}", l.id.0) } else { apply_image_layer_option(&l.name) };
+        names.push(&l.name);
+        layers.push((id, Label::from(l.name.clone())));
+    }
+    (layers, "merged".to_string())
+}
+
+/// The mask Channel list of a source document and its default (#14489): its composite, read as luminosity and so named
+/// Gray, the colour channels of a colour document, then its alpha channels (and Selection while it has one). A colour
+/// document starts at its first colour channel and separates the alpha channels with a rule. A one-channel document
+/// starts at Gray.
+fn apply_image_mask_channel_row(key: &str, doc: &photocraft_doc::Document) -> Param {
+    let mode = doc.pixel_format().mode;
+    let colour = mode.color_channels() > 1;
+    let composite = photocraft_engine::channel_cmds::composite_name(mode).to_string();
+    let mut list = vec![(composite.clone(), Label::from(tl!("Gray")))];
+    let mut default = composite;
+    if colour {
+        let colors = photocraft_engine::channel_cmds::color_names(mode);
+        if let Some(first) = colors.first() {
+            default = (*first).to_string();
+        }
+        list.extend(colors.iter().map(|n| (n.to_string(), Label::from(n.to_string()))));
+    }
+    let alpha_start = list.len();
+    let alphas = apply_image_alpha_options(doc);
+    let separate_alpha = colour && !alphas.is_empty();
+    list.extend(alphas);
+    if doc.selection.is_some() {
+        list.extend(channels(&["selection".to_string()]));
+    }
+    let row = choice(key, tl!("Channel"), list, &default);
+    if separate_alpha { row.separated_at(alpha_start) } else { row }
+}
+
+/// Apply Image's Mask... checkbox and the group it opens (#14489): Source (the documents of [`apply_image_documents`],
+/// the first by default), then that document's Layer and Channel, and Invert.
+fn apply_image_mask_rows(app: &PhotocraftApp) -> Vec<Param> {
+    let documents = apply_image_documents(app);
+    let shown = |row: Param| row.visible_when(MASK_ON, true);
+    let names: Vec<(String, Label)> = documents.iter().map(|(i, d)| (i.to_string(), Label::from(d.name.clone()))).collect();
+    let first = names.first().map(|(id, _)| id.clone()).unwrap_or_default();
+    let mut rows = vec![Param::new(MASK_ON, tl!("Mask…"), ParamKind::bool(false)), shown(choice(MASK_SOURCE, tl!("Source"), names, &first))];
+    for (i, doc) in documents {
+        let (layers, layer) = apply_image_layers(doc);
+        rows.push(choice(&mask_layer_key(i), tl!("Layer"), layers, &layer).separated_at(1).visible_when(mask_shown_key(i), true));
+        rows.push(apply_image_mask_channel_row(&mask_channel_key(i), doc).visible_when(mask_shown_key(i), true));
+    }
+    rows.push(shown(Param::new(MASK_INVERT, tl!("Invert"), ParamKind::bool(false))));
+    rows
+}
+
+/// Brings the mask group's shell keys and the `mask*` parameters of `image.applyImage` up to date: the chosen
+/// document's Layer and Channel rows are shown, and OK sends `maskDocument`, `maskLayer`, `maskChannel` and, only when
+/// Invert is ticked, `maskInvert`. With Mask unticked it sends no mask at all. A layer or alpha the engine would read as
+/// something else by its name goes as an explicit selector.
+fn apply_image_mask_derive(fields: &mut DialogFields) {
+    let on = fields.bool(MASK_ON) == Some(true);
+    let source = fields.text(MASK_SOURCE).and_then(|s| s.parse::<usize>().ok());
+    let documents: Vec<usize> = fields.iter().filter_map(|(k, _)| k.strip_prefix("__maskLayer/").and_then(|i| i.parse().ok())).collect();
+    for i in documents {
+        fields.set(mask_shown_key(i), on && source == Some(i));
+    }
+    for key in ["maskDocument", "maskLayer", "maskChannel", "maskInvert"] {
+        fields.remove(key);
+    }
+    let Some(i) = source.filter(|_| on) else { return };
+    let Some(channel) = fields.text(&mask_channel_key(i)).map(apply_image_channel_selector) else { return };
+    let layer = apply_image_layer_selector(fields.text(&mask_layer_key(i)).unwrap_or("merged"));
+    fields.set("maskDocument", FieldValue::Int(i64::try_from(i).unwrap_or(i64::MAX)));
+    fields.set("maskLayer", selector_field(layer));
+    fields.set("maskChannel", selector_field(channel));
+    if fields.bool(MASK_INVERT) == Some(true) {
+        fields.set("maskInvert", true);
+    }
+}
+
+#[cfg(test)]
+#[path = "../../dialogs/apply_image_mask_group_tests.rs"]
+mod apply_image_mask_group_tests;
 
 /// The Channel options of one Image ▸ Calculations source (#14521), in the reference application's
 /// order: the composite read as "Gray", the mode's colour channels, then the source layer's Layer
@@ -795,9 +1055,10 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         return Some(r);
     }
     if id == "type.pasteLoremIpsum" && no_params(params) {
-        // While typing, paste at the caret.
+        // While typing, replace the selected characters, or insert at the caret.
         if let Some(te) = app.ui.text_edit.clone() {
-            let r = app.run(id, json!({"layer": te.layer, "at": te.caret, "coalesce": te.session}));
+            let [start, end] = crate::type_tool::selected_range(app).unwrap_or([te.caret; 2]);
+            let r = app.run(id, json!({"layer": te.layer, "at": start, "end": end, "coalesce": te.session}));
             if let (Ok(v), Some(te)) = (&r, app.ui.text_edit.as_mut())
                 && let Some(c) = v.get("caret").and_then(Value::as_u64)
             {
@@ -826,7 +1087,8 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
     }
     let label = photocraft_engine::commands::find(id).map_or(id, |c| c.label);
     match id {
-        "file.openAs" => Some(app.open_dialog_file()),
+        "file.fileInfo" => Some(crate::file_info_ui::open(app).map(opened)),
+        "file.openAs" => Some(app.open_as_dialog_file()),
         "file.openAsSmartObject" => Some(app.open_dialog_as_smart_object()),
         "file.saveACopy" => Some(save_a_copy(app)),
         "file.placeEmbedded" | "file.placeLinked" => {
@@ -855,20 +1117,22 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             if linked {
                 return Some(app.pick_file_bytes(place));
             }
-            // Place Embedded takes several files (#14107); one file is placed as before.
-            Some(app.pick_files_bytes(move |app, files| match <[crate::file_dialog::PickedFile; 1]>::try_from(files) {
-                Ok([file]) => {
-                    let (name, bytes) = file.read()?;
-                    place(app, name, bytes)
-                }
-                Err(files) => {
-                    if app.ui.transform.is_some() {
-                        return Err("Commit or cancel the transform first".into());
+            // Place Embedded takes several files (#14107) and names its picker (#14110); one file is placed as before.
+            Some(app.pick_files_bytes(Some(tl!("Place Embedded").to_string()), move |app, files| {
+                match <[crate::file_dialog::PickedFile; 1]>::try_from(files) {
+                    Ok([file]) => {
+                        let (name, bytes) = file.read()?;
+                        place(app, name, bytes)
                     }
-                    app.refocus(doc)?;
-                    let count = files.len();
-                    app.place_picked(&queue_ctx, doc, files);
-                    Ok(json!({ "files": count }))
+                    Err(files) => {
+                        if app.ui.transform.is_some() {
+                            return Err("Commit or cancel the transform first".into());
+                        }
+                        app.refocus(doc)?;
+                        let count = files.len();
+                        app.place_picked(&queue_ctx, doc, files);
+                        Ok(json!({ "files": count }))
+                    }
                 }
             }))
         }
@@ -936,7 +1200,13 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         "file.automate.batch" if crate::actions::selected_action(app).is_none() => Some(Err("record an action in the Actions panel first".into())),
         _ if is_form(id) => {
             let (rows, fields) = params_for(app, id)?;
-            Some(Ok(opened(open_form(app, id, label, rows, fields, Value::Null))))
+            if id == "file.fileInfo" {
+                let doc = app.session.active()?.doc.id;
+                let title = Label::from(crate::dialogs::file_info_title(app));
+                Some(Ok(opened(open_form_label(app, id, title, rows, fields, json!({"document": doc.0})))))
+            } else {
+                Some(Ok(opened(open_form(app, id, label, rows, fields, Value::Null))))
+            }
         }
         _ => None,
     }
