@@ -184,6 +184,11 @@ pub fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64, duplicate_first: bool) {
         crate::move_ui::float_selected(app, duplicate_first, dx, dy);
         return;
     }
+    // A group holding a locked layer: nothing moves, the alert says why (#18138).
+    if crate::move_lock::refused_for_group_child(app) {
+        crate::move_lock::prompt(app);
+        return;
+    }
     let from = if duplicate_first { duplicate(app) } else { None };
     let revision = app.session.active().map(|st| st.revision);
     let moved = if duplicate_first {
