@@ -56,3 +56,18 @@ fn the_hole_growth_never_reaches_into_a_subtracted_footprint() {
     // Add strokes' footprint where no Subtract stroke cuts it.
     assert!(in_hole(&m, win, 274, 280), "the hole still grows {} px past the Add strokes", GROW);
 }
+
+/// A Subtract stroke far from every Add stroke cuts nothing, so it neither widens the window nor makes a small removal
+/// too large; Subtract strokes alone have nothing to remove.
+#[test]
+fn a_distant_subtract_stroke_neither_widens_nor_refuses_the_removal() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 6000, "height": 4000})).unwrap();
+    let add = json!({"points": [[100, 100]], "size": 12.0});
+    let far = json!({"points": [[5900, 3900]], "size": 12.0, "subtract": true});
+    let alone = super::plan(&s, &json!({"strokes": [add.clone()]})).unwrap();
+    let with_far = super::plan(&s, &json!({"strokes": [add, far.clone()]})).expect("the distant Subtract stroke does not make it too large");
+    assert_eq!(with_far.window, alone.window, "nor does it widen the window");
+    let err = super::plan(&s, &json!({"strokes": [far]})).err().expect("Subtract strokes alone remove nothing").to_string();
+    assert!(err.contains("nothing to remove"), "{err}");
+}

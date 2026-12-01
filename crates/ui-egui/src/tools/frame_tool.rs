@@ -1036,9 +1036,13 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
         if let Some(alert) = out.out_of_range {
             crate::option_cells::range_alert(app, ui, &alert);
         }
-        let mut smooth = app.ui.frame_tool.smooth_indents;
-        Checkbox::new(Bind::bound(&mut smooth)).label(tl!("Smooth Star Indents")).show(ui);
-        app.ui.frame_tool.smooth_indents = smooth;
+        // Shown where the reference has it, but greyed: no frame outline rounds its indents yet, so a tick would
+        // change nothing.
+        Checkbox::new(Bind::given(app.ui.frame_tool.smooth_indents))
+            .label(tl!("Smooth Star Indents"))
+            .tooltip(tl!("Not available yet: frames keep sharp star indents"))
+            .enabled(false)
+            .show(ui);
     }
     if app.ui.frame_tool.shape == "custom" {
         crate::preset_panels::shape_picker(app, ui);

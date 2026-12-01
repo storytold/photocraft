@@ -159,7 +159,12 @@ fn plan(s: &Session, p: &Value) -> Result<Plan> {
     let (strokes, subtracts, id) = parse_strokes(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
-    let bounds = strokes.iter().chain(subtracts.iter()).map(stroke_bounds).reduce(|a, b| a.union(&b)).ok_or_else(|| bad(CMD, "`strokes` is empty"))?;
+    // The Add strokes span the work: a Subtract footprint only cuts into theirs (stamped inside the window, `hole`), so
+    // one far away neither widens the window nor makes the removal too large.
+    if strokes.is_empty() {
+        return Err(bad(CMD, "nothing to remove: every stroke subtracts"));
+    }
+    let bounds = strokes.iter().map(stroke_bounds).reduce(|a, b| a.union(&b)).ok_or_else(|| bad(CMD, "`strokes` is empty"))?;
     let pixels = u64::from(bounds.width()) * u64::from(bounds.height());
     if pixels > MAX_PIXELS {
         return Err(bad(CMD, format!("the stroke is too large to remove ({pixels} pixels, at most {MAX_PIXELS})")));

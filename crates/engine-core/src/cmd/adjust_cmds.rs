@@ -549,7 +549,7 @@ pub(crate) fn channel_mixer_refusal(s: &Session, p: &Value) -> Result<()> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     if let LayerContent::Raster(surface) = &layer.content
-        && !has_visible_pixels(surface)?
+        && !has_visible_pixels(surface, d.doc.bounds())?
     {
         return Err(EngineError::Other(CHANNEL_MIXER_EMPTY.into()));
     }
@@ -559,12 +559,31 @@ pub(crate) fn channel_mixer_refusal(s: &Session, p: &Value) -> Result<()> {
 /// Whether `s` has a pixel the layer shows, as the reference application's "the active layer is
 /// empty" counts it: alpha above 0, so pixels the Eraser cleared (it keeps their colour bytes) are
 /// empty. A tile that can't be read from scratch storage is an error, not an empty layer.
-fn has_visible_pixels(s: &Surface) -> Result<bool> {
+fn has_visible_pixels(s: &Surface, canvas: Rect) -> Result<bool> {
     let fmt = s.format();
-    if !fmt.alpha || s.default_pixel().last().is_none_or(|a| *a > 0.0) {
+    if !fmt.alpha {
         return Ok(!s.content_bounds().is_empty());
     }
     let (alpha, bpp) = (fmt.channels() - 1, fmt.bytes_per_pixel());
+    // An opaque default shows wherever the canvas holds no tile; a stored tile shows only its
+    // pixels with alpha above 0, which an erased one has none of.
+    if s.default_pixel().last().is_some_and(|a| *a > 0.0) {
+        let side = photocraft_geom::TILE_SIZE;
+        for tc in canvas.tiles() {
+            let Some(tile) = s.tile(tc) else { return Ok(true) };
+            let bytes = tile.try_bytes().map_err(photocraft_raster::AllocationError::ScratchRead)?;
+            let (at, inside) = (tc.rect(), tc.rect().intersect(&canvas));
+            for y in inside.y0..inside.y1 {
+                for x in inside.x0..inside.x1 {
+                    let i = ((y - at.y0) * side + (x - at.x0)) as usize * bpp;
+                    if bytes.get(i..i + bpp).is_some_and(|px| photocraft_color::read_sample(px, fmt.sample, alpha) > 0.0) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        return Ok(false);
+    }
     for (_, tile) in s.tiles() {
         let bytes = tile.try_bytes().map_err(photocraft_raster::AllocationError::ScratchRead)?;
         if bytes.chunks_exact(bpp).any(|px| photocraft_color::read_sample(px, fmt.sample, alpha) > 0.0) {

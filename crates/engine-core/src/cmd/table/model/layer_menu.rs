@@ -150,6 +150,14 @@ fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
             let siblings =
                 if parent.is_empty() { &mut doc.layers } else { doc.layer_at_mut(parent).and_then(Layer::children_mut).ok_or(EngineError::NoLayer(id))? };
             top = children.last().map(|l| l.id);
+            // The group's bottom clipped run has no base inside it and draws unclipped; promoted as it is, it would
+            // clip to the layer below the group. Clipped children above an unclipped one keep their base.
+            for child in children.iter_mut() {
+                if !child.clipped {
+                    break;
+                }
+                child.clipped = false;
+            }
             for (k, child) in std::mem::take(children).into_iter().enumerate() {
                 siblings.insert(index + k, child);
             }
@@ -587,3 +595,7 @@ fn set_locks(l: &mut Layer, m: &serde_json::Map<String, Value>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "delete_group_only_clip_tests.rs"]
+mod delete_group_only_clip_tests;

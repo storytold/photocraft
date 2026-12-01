@@ -108,11 +108,13 @@ fn the_star_ratio_takes_whole_percents_and_clamps_past_its_range() {
 }
 
 #[test]
-fn smooth_star_indents_is_off_and_toggles() {
+fn smooth_star_indents_is_off_and_greyed_until_frames_round_their_indents() {
     let mut h = bar();
     shape(&mut h, "polygon");
     assert!(!h.state().ui.frame_tool.smooth_indents);
-    h.get_by_role_and_label(Role::CheckBox, "Smooth Star Indents").click();
+    let check = h.get_by_role_and_label(Role::CheckBox, "Smooth Star Indents");
+    assert!(check.accesskit_node().is_disabled(), "it would change nothing, so it can't be ticked");
+    check.click();
     h.run_steps(3);
-    assert!(h.state().ui.frame_tool.smooth_indents);
+    assert!(!h.state().ui.frame_tool.smooth_indents);
 }

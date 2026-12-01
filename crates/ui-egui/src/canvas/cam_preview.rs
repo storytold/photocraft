@@ -164,11 +164,13 @@ fn drag_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u64)> {
         return None;
     }
     let now_s = app.ctx().input(|i| i.time);
+    // The surface release edits: the layer's pixels, or its mask or a channel when one is targeted.
+    let target = target_params(app);
     let d = app.cam_drag.as_mut()?;
     if d.shown.as_ref().is_none_or(|s| s.0 != offset) {
         let (area, pixels) = d.copy.as_ref()?;
         let st = app.session.active()?;
-        let (doc, changed) = with_copy(&st.doc, st.active_layer?, *area, pixels, offset)?;
+        let (doc, changed) = with_copy(&st.doc, st.active_layer?, &target, *area, pixels, offset)?;
         // Duotone documents display through their inks.
         let doc = photocraft_engine::mode_cmds::display_document(&doc).unwrap_or(doc);
         let settings = settings_hash(&[b"drag", &offset[0].to_le_bytes(), &offset[1].to_le_bytes()]);
@@ -179,7 +181,13 @@ fn drag_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u64)> {
     Some((doc.clone(), key.raw()))
 }
 
-/// The active layer's pixels under the selection, alpha scaled by its coverage, and their area.
+/// `paint.contentAwareMove`'s target for the active layer, as release sends it.
+fn target_params(app: &PhotocraftApp) -> Value {
+    serde_json::json!({"target": crate::canvas::paint_target(app)})
+}
+
+/// The pixels release moves, under the selection, alpha scaled by its coverage, and their area: the targeted surface
+/// (the layer's pixels, mask or a channel), or with Sample All Layers on a pixel target the visible composite.
 fn drag_copy(app: &mut PhotocraftApp) -> Option<(Rect, Vec<[f32; 4]>)> {
     let st = app.session.active()?;
     let (key, sel, canvas) = (u64::MAX - st.doc.id.0, st.doc.selection.clone()?, st.doc.bounds());
@@ -187,11 +195,19 @@ fn drag_copy(app: &mut PhotocraftApp) -> Option<(Rect, Vec<[f32; 4]>)> {
     if area.is_empty() || u64::from(area.width()) * u64::from(area.height()) > DRAG_COPY_LIMIT {
         return None;
     }
+    let target = target_params(app);
+    let all_layers = app.ui.tool_options.sample_all.content_aware_move
+        && photocraft_engine::channel_cmds::target_of(&target) == photocraft_engine::channel_cmds::Target::Pixels;
     let st = app.session.active()?;
-    let surf = st.active_layer.and_then(|id| st.doc.layer(id))?.surface()?;
     let w = area.width() as usize;
-    let mut pixels = vec![[0.0f32; 4]; w * area.height() as usize];
-    surf.read_rgba_into(area, &mut pixels);
+    let mut pixels = if all_layers {
+        photocraft_compose::render(&st.doc, area).into_px()
+    } else {
+        let surf = photocraft_engine::channel_cmds::read_target_surface(&st.doc, st.active_layer, &target).ok()?;
+        let mut pixels = vec![[0.0f32; 4]; w * area.height() as usize];
+        surf.read_rgba_into(area, &mut pixels);
+        pixels
+    };
     let mut cover = vec![0.0f32; w];
     for (row, y) in pixels.chunks_exact_mut(w).zip(area.y0..area.y1) {
         sel.sample_row_strided(y, area.x0, 1, 0, &mut cover);
@@ -202,15 +218,15 @@ fn drag_copy(app: &mut PhotocraftApp) -> Option<(Rect, Vec<[f32; 4]>)> {
     Some((area, pixels))
 }
 
-/// `doc` with `pixels` (of `area`, straight RGBA) composited over layer `layer` at `offset`, and
-/// the area that changed. `None` when the copy lands off the canvas or the layer has no pixels.
-fn with_copy(doc: &Document, layer: LayerId, area: Rect, pixels: &[[f32; 4]], offset: [i32; 2]) -> Option<(Document, Rect)> {
+/// `doc` with `pixels` (of `area`, straight RGBA) composited over layer `layer`'s surface that `target` names at
+/// `offset`, and the area that changed. `None` when the copy lands off the canvas or there is no such surface.
+fn with_copy(doc: &Document, layer: LayerId, target: &Value, area: Rect, pixels: &[[f32; 4]], offset: [i32; 2]) -> Option<(Document, Rect)> {
     let to = area.translate(offset[0], offset[1]).intersect(&doc.bounds());
     if to.is_empty() {
         return None;
     }
     let mut doc = doc.clone();
-    let surf = doc.layer_mut(layer)?.surface_mut()?;
+    let (surf, _) = photocraft_engine::channel_cmds::target_surface(&mut doc, Some(layer), target).ok()?;
     let fmt = surf.format();
     let (w, h, aw) = (to.width() as usize, to.height() as usize, area.width() as usize);
     let (sx0, sy0) = (usize::try_from(to.x0 - offset[0] - area.x0).ok()?, usize::try_from(to.y0 - offset[1] - area.y0).ok()?);

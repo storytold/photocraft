@@ -163,7 +163,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     }
     end_for_other_tool(app);
     if presses.press.is_some() {
-        state.press_mods = craft::ui::runtime::pointer::mods(app.ctx());
+        // The modifiers the press carried: a key let go before this pass ran still counts for the drag.
+        let frame = craft::ui::runtime::pointer::frame(app.ctx());
+        state.press_mods = frame.press_mods.unwrap_or(frame.mods);
     }
     for event in state.shapes.take_events() {
         match event {

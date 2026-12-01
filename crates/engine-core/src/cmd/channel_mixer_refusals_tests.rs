@@ -179,6 +179,29 @@ fn an_erased_layer_refuses_channel_mixer_with_the_empty_layer_message() {
     refused(&mut s, swap(), CHANNEL_MIXER_EMPTY, "erased layer");
 }
 
+/// A layer whose surface is opaque wherever it holds no tile (as a converted Background's can be) is
+/// empty once every canvas pixel is erased, and still has pixels while part of the canvas keeps the
+/// default.
+#[test]
+fn an_erased_layer_with_an_opaque_default_is_empty_only_when_the_whole_canvas_is_erased() {
+    for (erased, empty) in [(photocraft_geom::Rect::new(0, 0, 16, 16), true), (photocraft_geom::Rect::new(0, 0, 8, 16), false)] {
+        let mut s = session(8, "rgb");
+        s.edit("opaque default, erased", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let fmt = surf.format();
+            *surf = photocraft_raster::Surface::with_default(fmt, &photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 1.0, 1.0]));
+            surf.fill_rect(erased, &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 0.0]));
+            Ok(())
+        })
+        .unwrap();
+        if empty {
+            refused(&mut s, swap(), CHANNEL_MIXER_EMPTY, "the whole canvas erased");
+        } else {
+            works(&mut s, swap(), "half the canvas keeps the opaque default");
+        }
+    }
+}
+
 /// A refused Channel Mixer leaves a floating selection floating: the mode refusal is checked
 /// before the piece drops, so nothing moves and no History state is added.
 #[test]

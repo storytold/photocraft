@@ -853,7 +853,10 @@ fn ask_to_delete_tool_preset(app: &mut PhotocraftApp, name: &str) {
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .tag(PendingToolPresetDelete(preset));
-    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+    // One question at a time: with another one open, say why nothing happened rather than drop the request.
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then delete the tool preset again."));
+    }
 }
 
 /// Handles the hosted prompt even if the Tool Presets panel is no longer being drawn.

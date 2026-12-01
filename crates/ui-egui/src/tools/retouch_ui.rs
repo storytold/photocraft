@@ -472,8 +472,7 @@ pub fn remove_pending_commit(app: &mut PhotocraftApp) -> bool {
         return false;
     }
     let strokes = std::mem::take(&mut app.remove_pending);
-    app.remove_trail = None;
-    app.remove_pending_target = None;
+    let (trail, target) = (app.remove_trail.take(), app.remove_pending_target.take());
     // Taken before the run: a removal that writes to a new layer above a Smart Object makes that
     // layer the active one (#12555).
     let smart_object = remove_on_smart_object(app);
@@ -487,6 +486,9 @@ pub fn remove_pending_commit(app: &mut PhotocraftApp) -> bool {
         Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
         Ok(_) => {}
         Err(e) => {
+            // A refused removal changed nothing: the strokes keep waiting, to be changed or applied again.
+            app.remove_pending = strokes;
+            (app.remove_trail, app.remove_pending_target) = (trail, target);
             app.ui.status = e;
             app.ui.status_error = true;
         }
