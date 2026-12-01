@@ -96,3 +96,16 @@ fn one_selected_smart_object_keeps_them_enabled() {
     s.execute(&command("median"), json!({})).unwrap();
     assert!(stack_mode_is_set(&s, smart), "a mode still applies");
 }
+
+/// A call that names a layer is checked on that layer, so a smart object outside the selection counts alone.
+#[test]
+fn a_call_naming_a_smart_object_outside_the_selection_still_runs() {
+    let mut s = document();
+    let first = pixel_layer(&mut s);
+    let second = pixel_layer(&mut s);
+    let smart = smart_object(&mut s);
+    select(&mut s, &[first, second]);
+    s.execute(&command("median"), json!({"layer": smart.0})).unwrap();
+    assert!(stack_mode_is_set(&s, smart), "the named smart object takes the mode");
+    assert_eq!(s.active().unwrap().selected_layers(), [first, second], "the selection is as it was");
+}
