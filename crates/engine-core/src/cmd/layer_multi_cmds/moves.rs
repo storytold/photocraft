@@ -214,11 +214,28 @@ fn board_under(boards: &[(LayerId, photocraft_geom::Rect)], bounds: photocraft_g
     boards.iter().find(|(_, r)| r.contains(cx, cy)).map(|(id, _)| *id)
 }
 
-/// The artboard a moved layer at `bounds` belongs to, as in Photoshop (#18140): the board under its
-/// centre ([`board_under`]); with its centre on no board, its own board `from` while it still
-/// overlaps it, else none (the top level).
+/// The artboard holding more than a tenth of the area of a layer at `bounds` (#18152): the one
+/// holding the most of it, the topmost on a tie. `boards` are top to bottom.
+fn board_by_area(boards: &[(LayerId, photocraft_geom::Rect)], bounds: photocraft_geom::Rect) -> Option<LayerId> {
+    let area = u128::from(bounds.size().area());
+    let mut best: Option<(LayerId, u128)> = None;
+    for (id, r) in boards {
+        let on = u128::from(r.intersect(&bounds).size().area());
+        if on * 10 > area && best.is_none_or(|(_, b)| on > b) {
+            best = Some((*id, on));
+        }
+    }
+    best.map(|(id, _)| id)
+}
+
+/// The artboard a moved layer at `bounds` belongs to, as in Photoshop: the board under its centre
+/// ([`board_under`]); with its centre on no board, its own board `from` while it still overlaps it
+/// (#18140), else a board holding more than a tenth of its area ([`board_by_area`], #18152), else
+/// none (the top level).
 fn board_after_move(boards: &[(LayerId, photocraft_geom::Rect)], from: Option<LayerId>, bounds: photocraft_geom::Rect) -> Option<LayerId> {
-    board_under(boards, bounds).or_else(|| from.filter(|f| boards.iter().any(|(id, r)| id == f && !r.intersect(&bounds).is_empty())))
+    board_under(boards, bounds)
+        .or_else(|| from.filter(|f| boards.iter().any(|(id, r)| id == f && !r.intersect(&bounds).is_empty())))
+        .or_else(|| board_by_area(boards, bounds))
 }
 
 /// One planned auto-nest move: its order (walk order, then its place above a clip base), the
@@ -228,7 +245,8 @@ type Nest = ((usize, usize), LayerId, Option<LayerId>, Option<LayerId>);
 /// Move-tool auto-nesting, as in Photoshop: after a Move drag, a layer now on another artboard
 /// joins that board, on top of its stack, and a layer moved off every board leaves its board for
 /// the top level, directly above the board it left. A layer whose centre is on no board but that
-/// still overlaps its own board stays in it ([`board_after_move`]). Artboards share one canvas, so without this a
+/// still overlaps its own board stays in it, and one off its board joins a board holding more than a tenth of
+/// its area ([`board_after_move`]). Artboards share one canvas, so without this a
 /// layer dragged onto another board stayed in its old board and was clipped away by it.
 ///
 /// A clipping group moves as one: a base that changes board takes the layers clipped to it along,

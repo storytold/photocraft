@@ -199,3 +199,6 @@ mod group_from_layers_one_layer_expanded_tests;
 
 #[cfg(test)]
 mod move_artboard_overlap_tests;
+
+#[cfg(test)]
+mod move_join_board_by_area_tests;
