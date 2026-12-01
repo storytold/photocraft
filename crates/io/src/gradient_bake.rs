@@ -366,19 +366,35 @@ const SMOOTH_OPACITY_GAMMA: f32 = 2.2;
 /// in the Gradient tool at 100 % Smoothness with 50 % midpoints, the only case that uses it.
 /// Constant opacity comes back as it is, clamped to 0..=1.
 pub fn bake_smooth_opacity(stops: Vec<(f32, f32)>, midpoints: &[f32]) -> Vec<(f32, f32)> {
+    bake_smooth_opacity_with(stops, midpoints, |o| o.powf(SMOOTH_OPACITY_GAMMA).cbrt(), |l| l.powi(3).powf(1.0 / SMOOTH_OPACITY_GAMMA))
+}
+
+/// Smooth's opacity response for the Gradient tool on an 8- or 16-bit layer mask. The same
+/// Smooth easing with a lightness response of `L^1.75` fits the measured mask fade (#18670).
+pub fn bake_smooth_mask_opacity(stops: Vec<(f32, f32)>, midpoints: &[f32]) -> Vec<(f32, f32)> {
+    const MASK_POWER: f32 = 1.75;
+    bake_smooth_opacity_with(stops, midpoints, |o| o.powf(1.0 / MASK_POWER), |l| l.powf(MASK_POWER))
+}
+
+fn bake_smooth_opacity_with(
+    stops: Vec<(f32, f32)>,
+    midpoints: &[f32],
+    to_lightness: impl Fn(f32) -> f32,
+    from_lightness: impl Fn(f32) -> f32,
+) -> Vec<(f32, f32)> {
     let clamp = |o: f32| if o.is_finite() { o.clamp(0.0, 1.0) } else { 1.0 };
     if stops.len() < 2 || stops.windows(2).all(|w| w[0].1 == w[1].1) {
         return stops.into_iter().map(|(t, o)| (t, clamp(o))).collect();
     }
     let mut s = stops;
     s.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let pts: Vec<(f32, [f32; 3])> = s.iter().map(|(t, o)| (*t, [clamp(*o).powf(SMOOTH_OPACITY_GAMMA).cbrt(); 3])).collect();
+    let pts: Vec<(f32, [f32; 3])> = s.iter().map(|(t, o)| (*t, [to_lightness(clamp(*o)); 3])).collect();
     const N: usize = 96;
     let mut baked: Vec<(f32, f32)> = (0..=N)
         .map(|k| {
             let t = k as f32 / N as f32;
             let l = eval(&pts, midpoints, 0.0, t, Method::Smooth)[0];
-            (t, if l.is_finite() { l.clamp(0.0, 1.0).powi(3).powf(1.0 / SMOOTH_OPACITY_GAMMA) } else { 1.0 })
+            (t, if l.is_finite() { from_lightness(l.clamp(0.0, 1.0)) } else { 1.0 })
         })
         .collect();
     baked.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
