@@ -644,5 +644,9 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+#[path = "../gradient_live_collapsed_artboard_tests.rs"]
+mod gradient_live_collapsed_artboard_tests;
+
+#[cfg(test)]
 #[path = "gradient_fill_selection_tests.rs"]
 mod gradient_fill_selection_tests;
