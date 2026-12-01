@@ -178,7 +178,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     let p = params(script_of(&result.key), &result.fields, held.get("fill").unwrap_or(&Value::Null));
     match app.run(super::fill_ui::COMMAND, p) {
         Ok(_) => result.remember(ctx),
-        Err(e) => crate::notices::error(app, e),
+        Err(e) => super::fill_ui::report_error(app, e),
     }
 }
 
