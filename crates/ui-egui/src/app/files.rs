@@ -291,8 +291,9 @@ impl PhotocraftApp {
         if self.smart_svg.modal_open() {
             return Err("Answer Edit SVG Contents before starting a save".into());
         }
-        // OpenEXR is a Save As format of 32-bit documents only.
-        if self.session.active().is_some_and(|st| photocraft_engine::file_cmds::exr_needs_32_bit(&st.doc, &path)) {
+        // OpenEXR is a Save As format of 32-bit documents only; saving back to the document's own
+        // file is File › Save, which this doesn't change.
+        if self.session.active().is_some_and(|st| st.path.as_deref() != Some(path.as_str()) && photocraft_engine::file_cmds::exr_needs_32_bit(&st.doc, &path)) {
             return Err(tl!("Choose a file type that supports this document's colour mode and bit depth.").to_string());
         }
         // An RGB Targa asks for its bits per pixel, a DDS texture for its compression, and a JPEG

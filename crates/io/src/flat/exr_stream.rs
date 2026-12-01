@@ -136,14 +136,23 @@ fn render(
         }
     } else {
         let mut translucent = false;
+        let channels = layout.channels();
         photocraft_compose::render_bands(doc, rect, rect.height() as i32, |band| -> Result<(), IoError> {
-            for p in band.into_px() {
-                translucent |= p[3] < 1.0 || p[3].is_nan();
-                let color = if alpha { &p[..] } else { &p[..3] };
-                for v in color {
-                    // As the whole-image composite stores it.
-                    data.extend_from_slice(&(if v.is_nan() { 0.0 } else { *v }).to_ne_bytes());
+            let px = band.into_px();
+            translucent |= px.iter().any(|p| p[3] < 1.0 || p[3].is_nan());
+            let parts = crate::pixels::par_map(crate::pixels::bands(px.len()), |range| {
+                let mut out = Vec::with_capacity(range.len() * channels * 4);
+                for p in px.get(range).unwrap_or_default() {
+                    for v in &p[..channels] {
+                        // As the whole-image composite stores it.
+                        out.extend_from_slice(&(if v.is_nan() { 0.0 } else { *v }).to_ne_bytes());
+                    }
                 }
+                out
+            });
+            data.reserve(parts.iter().map(Vec::len).sum());
+            for part in parts {
+                data.extend_from_slice(&part);
             }
             Ok(())
         })?;
