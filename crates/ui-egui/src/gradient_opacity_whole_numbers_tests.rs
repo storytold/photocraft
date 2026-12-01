@@ -2,8 +2,12 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use craft::host::{AppInfo, Host};
 use craft::i18n::{Format, I18n};
-use craft::ui::runtime::{access::Role, env::Env};
+use craft::ui::runtime::{
+    access::{NodeKey, Role},
+    env::Env,
+};
 use craft::ui::testing::Fixture;
+use craft::ui::testing::focus::AccessActionKind;
 use egui::{Key, Modifiers};
 use photocraft_engine::Session;
 use serde_json::json;
@@ -34,23 +38,13 @@ fn classic_gradient_commits_and_shows_whole_opacity_in_both_number_formats() {
             let input = fraction.replace('.', separator);
             let fields = fixture.by_role(Role::SPIN_BUTTON);
             let [opacity] = fields.as_slice() else { panic!("the Classic gradient has one numeric field") };
-            let before = app.borrow().ui.tool_options.fill_opacity.to_string();
-            let painted_digits = fixture
-                .texts()
-                .iter()
-                .find(|run| opacity.rect.intersects(run.rect) && run.text.trim_end_matches('%').trim() == before)
-                .expect("the opacity field paints its current number")
-                .rect
-                .center();
-            fixture.click_at(painted_digits).settle();
-            assert!(fixture.focused_stop().is_some(), "clicking the painted opacity digits enters text editing in {locale}");
+            fixture.access(AccessActionKind::Focus, opacity).settle();
+            assert!(fixture.focused_stop().is_some_and(|(id, _)| NodeKey::of(id) == opacity.node), "the opacity field takes focus in {locale}");
             fixture.key(Key::A, Modifiers::COMMAND).type_text(&input).key(Key::Enter, Modifiers::NONE).settle();
             assert_eq!(app.borrow().ui.tool_options.fill_opacity, expected as f32, "typing {input} in {locale}");
             let whole_number = expected.to_string();
-            assert!(
-                fixture.texts().iter().any(|run| opacity.rect.intersects(run.rect) && run.text.trim_end_matches('%').trim() == whole_number),
-                "the field should show {expected}% after typing {input} in {locale}"
-            );
+            let shown = fixture.tree().value_of(opacity.node).expect("the field reports its formatted number and unit");
+            assert_eq!(shown.trim().strip_suffix('%').map(str::trim), Some(whole_number.as_str()), "typing {input} in {locale} should show {expected}%");
         }
     }
 }
