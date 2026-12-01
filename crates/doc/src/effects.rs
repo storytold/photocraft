@@ -10,8 +10,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::adjust::CurvePoint;
 
+/// The range of a style's pattern scale as a fraction (1 = 100 %): Pattern Overlay, a pattern
+/// Stroke and the Bevel & Emboss Texture all take 1..1000 % in the Layer Style dialog.
+pub const PATTERN_SCALE_RANGE: (f32, f32) = (0.01, 10.0);
+
 /// Gradient geometry (fill layers, gradient overlays, gradient strokes).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum GradientStyle {
     #[default]
     Linear,
@@ -22,7 +26,7 @@ pub enum GradientStyle {
 }
 
 /// A gradient: colour stops plus transparency stops (both at `0..=1`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Gradient {
     pub stops: Vec<(f32, Color)>,
     /// Opacity stops; empty means fully opaque.
@@ -37,14 +41,38 @@ pub struct Gradient {
     pub offset: (f32, f32),
 }
 
-/// Editable colour stops behind a Gradient Overlay's baked render stops.
+/// A gradient as Photoshop's Gradient Editor holds it, behind the dense stops baked from it for
+/// the compositors: a Gradient Overlay's or a Gradient Fill layer's (#13557) editable stops,
+/// midpoints, Smoothness and interpolation method.
 /// Older documents have no interpolation record and keep their existing appearance.
-/// Writers must rebake `gradient.stops` from this record, or clear it when replacing the curve.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Writers must rebake the render stops from this record, or clear it when replacing the curve.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct GradientInterpolation {
+    /// `classic`, `perceptual`, `linear` or `smooth`.
     pub method: String,
+    /// Photoshop's Smoothness, `0..=100`.
     pub smoothness: f32,
+    /// Colour stops (location `0..=1`), in location order.
     pub stops: Vec<(f32, Color)>,
+    /// Where each colour segment's halfway colour sits (`0.05..=0.95` of it), one per segment
+    /// between consecutive stops; missing entries (an empty list) are halfway (#13557).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub midpoints: Vec<f32>,
+    /// Opacity stops `(location, opacity)` (both `0..=1`) as Photoshop holds them, when baking
+    /// changed them; empty = the render opacity stops are Photoshop's own (#13557).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opacity_stops: Vec<(f32, f32)>,
+    /// Midpoints of the opacity segments, as `midpoints` (empty = halfway).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opacity_midpoints: Vec<f32>,
+}
+
+impl GradientInterpolation {
+    /// A record with `method`, `smoothness` (`0..=100`) and colour stops, midpoints halfway and
+    /// no opacity record.
+    pub fn new(method: impl Into<String>, smoothness: f32, stops: Vec<(f32, Color)>) -> GradientInterpolation {
+        GradientInterpolation { method: method.into(), smoothness, stops, midpoints: Vec::new(), opacity_stops: Vec::new(), opacity_midpoints: Vec::new() }
+    }
 }
 
 impl Default for Gradient {
@@ -63,7 +91,7 @@ impl Default for Gradient {
 }
 
 /// Effect contour (transfer curve applied to the effect's coverage).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum Contour {
     #[default]
     Linear,
@@ -89,7 +117,7 @@ impl Contour {
 }
 
 /// Paint used by strokes and glows.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum FxPaint {
     Color(Color),
     Gradient(Gradient),
@@ -102,7 +130,7 @@ pub enum FxPaint {
 }
 
 /// Blend mode + opacity + enabled, shared by every effect.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct FxCommon {
     pub enabled: bool,
     pub blend: BlendMode,
@@ -115,7 +143,7 @@ impl FxCommon {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Shadow {
     pub common: FxCommon,
     pub color: Color,
@@ -132,21 +160,21 @@ pub struct Shadow {
     pub knocks_out: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum GlowTechnique {
     #[default]
     Softer,
     Precise,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum GlowSource {
     Center,
     #[default]
     Edge,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Glow {
     pub common: FxCommon,
     pub paint: FxPaint,
@@ -163,14 +191,14 @@ pub struct Glow {
     pub source: GlowSource,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum StrokePosition {
     Outside,
     Inside,
     Center,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct StrokeFx {
     pub common: FxCommon,
     pub size: f32,
@@ -181,7 +209,7 @@ pub struct StrokeFx {
     pub overprint: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Satin {
     pub common: FxCommon,
     pub color: Color,
@@ -193,7 +221,7 @@ pub struct Satin {
     pub invert: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum BevelStyle {
     OuterBevel,
     #[default]
@@ -203,7 +231,7 @@ pub enum BevelStyle {
     StrokeEmboss,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum BevelTechnique {
     #[default]
     Smooth,
@@ -211,7 +239,7 @@ pub enum BevelTechnique {
     ChiselSoft,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Bevel {
     pub enabled: bool,
     pub style: BevelStyle,
@@ -242,7 +270,7 @@ pub struct Bevel {
 }
 
 /// The Contour element of Bevel & Emboss.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct BevelContour {
     pub contour: Contour,
     /// Range `0..=1` (Photoshop's default 50 %): the part of the bevel the contour spans.
@@ -257,7 +285,7 @@ impl Default for BevelContour {
 }
 
 /// The Texture element of Bevel & Emboss.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct BevelTexture {
     pub name: String,
     pub id: String,
@@ -273,7 +301,7 @@ pub struct BevelTexture {
 
 /// One layer effect. Several instances of the same kind are allowed
 /// (Photoshop's multiple strokes/shadows/overlays).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum Effect {
     DropShadow(Shadow),
     InnerShadow(Shadow),
@@ -405,7 +433,7 @@ pub fn yes() -> bool {
 }
 
 /// Document-wide light used by effects with `use_global_light`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct GlobalLight {
     pub angle: f32,
     pub altitude: f32,

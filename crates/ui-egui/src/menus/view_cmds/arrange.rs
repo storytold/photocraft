@@ -1,174 +1,197 @@
-use super::{LAYOUTS, PhotocraftApp, Value, json};
+use craft::behavior::canvas::ZoomScheme;
+use craft::ui::docking::{ArrangeCommands, ArrangeSpace, Arranged, arrange as run_arrange};
+use photocraft_doc::DocId;
 
-/// View › Fit Layer(s) on Screen: zoom and centre on the selected layers' bounds.
-pub(super) fn fit_layers(app: &mut PhotocraftApp) -> Result<Value, String> {
-    let i = app.session.active_index().ok_or("no document")?;
-    let st = app.session.active().ok_or("no document")?;
-    let mut b = photocraft_geom::Rect::EMPTY;
-    for id in st.selected_layers() {
-        if let Some(r) = st.doc.layer(id).and_then(|l| l.surface()).map(|s| s.content_bounds()) {
-            b = if b.is_empty() { r } else { b.union(&r) };
-        }
-    }
-    if b.is_empty() {
-        b = st.doc.bounds();
-    }
-    let size = [st.doc.size.width, st.doc.size.height];
-    let area = app.last_canvas_rect.size();
-    let area = if area.x > 50.0 { area } else { egui::vec2(1200.0, 800.0) };
-    // The area is in egui points; the stored zoom is device pixels per document pixel.
-    let ppp = app.canvas_ppp();
-    let points = ((area.x - 40.0) / b.width().max(1) as f32).min((area.y - 40.0) / b.height().max(1) as f32);
-    let v = &mut app.ui.views[i];
-    v.zoom = crate::zoom_levels::clamp(points * ppp, size);
-    v.center = [(b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0];
-    v.fit_pending = false;
-    v.request_zoom_animation(app.session.prefs().general.animated_zoom);
-    v.zoom_anchor = None;
-    Ok(json!({"zoom": v.zoom, "bounds": [b.x0, b.y0, b.x1, b.y1]}))
+use super::{PhotocraftApp, Value, json};
+
+/// Window › Arrange ids (`window.arrange.<name>`) and the framework command each runs: the one table that says which
+/// ids exist.
+const COMMANDS: [(&str, ArrangeCommands); 19] = [
+    ("tileAllVertically", ArrangeCommands::TileAllVertically),
+    ("tileAllHorizontally", ArrangeCommands::TileAllHorizontally),
+    ("twoUpVertical", ArrangeCommands::TwoUpVertical),
+    ("twoUpHorizontal", ArrangeCommands::TwoUpHorizontal),
+    ("threeUpVertical", ArrangeCommands::ThreeUpVertical),
+    ("threeUpHorizontal", ArrangeCommands::ThreeUpHorizontal),
+    ("threeUpStacked", ArrangeCommands::ThreeUpStacked),
+    ("fourUp", ArrangeCommands::FourUp),
+    ("sixUp", ArrangeCommands::SixUp),
+    ("consolidateAllToTabs", ArrangeCommands::ConsolidateAllToTabs),
+    ("cascade", ArrangeCommands::Cascade),
+    ("tile", ArrangeCommands::Tile),
+    ("floatInWindow", ArrangeCommands::FloatInWindow),
+    ("floatAllInWindows", ArrangeCommands::FloatAllInWindows),
+    ("newWindowForDocument", ArrangeCommands::NewWindowForDocument),
+    ("matchZoom", ArrangeCommands::MatchZoom),
+    ("matchLocation", ArrangeCommands::MatchLocation),
+    ("matchRotation", ArrangeCommands::MatchRotation),
+    ("matchAll", ArrangeCommands::MatchAll),
+];
+
+/// The n-up layouts: the entries that show a check mark while the document area is arranged that way.
+const N_UP: [&str; 7] = ["twoUpVertical", "twoUpHorizontal", "threeUpVertical", "threeUpHorizontal", "threeUpStacked", "fourUp", "sixUp"];
+
+/// The command of the id's last part (`"fourUp"`), if there is one.
+pub(super) fn command(k: &str) -> Option<ArrangeCommands> {
+    COMMANDS.iter().find(|(name, _)| *name == k).map(|(_, command)| *command)
 }
 
-/// A finite `[x, y]` screen position within a sane range (window systems reject wild values).
-fn screen_position(v: &Value) -> Option<[f32; 2]> {
+/// The check mark of an n-up entry: whether the document area shows that layout. `None` for the other entries.
+pub(super) fn layout_checked(app: &PhotocraftApp, k: &str) -> Option<bool> {
+    let arrangement = command(k)?.arrangement();
+    N_UP.contains(&k).then(|| app.ui.document_windows.arrangement == Some(arrangement))
+}
+
+/// Where the app window stands on the desktop, in desktop points. The app's own rects (the document area's) are in
+/// the app window's points, while a document window that opens as an OS window opens at a desktop rect
+/// (`DocumentWindow::first_placed` takes the outer rect in desktop points, and `follow_os_window` reads one back once
+/// the user moved the window): this is the offset between the two.
+/// Zero where the app shows its document windows on the fallback layer inside its own window, and where the host has
+/// not reported the app window's rect yet (before its first pass): both keep today's placement.
+/// One fallback this gate does not read: the framework also shows the layer inside the app window while OS windows are
+/// available, when the app window itself is full screen or (on Wayland) maximized — `opens_over` in craft-libs
+/// `ui-contract/src/runtime/windows.rs`. `WindowHost::opens_windows()` answers for the viewport of the running pass,
+/// not for the app window, so a command run from the menu cannot decide that here; the offset is still added, and the
+/// epic's #16846 is where full-screen modes with floating document windows are worked.
+fn desktop_origin(app: &PhotocraftApp) -> egui::Pos2 {
+    let host = craft::ui::runtime::windows::WindowHost::of(app.ctx());
+    if !host.viewports_available() {
+        return egui::Pos2::ZERO;
+    }
+    host.facts(egui::ViewportId::ROOT).map_or(egui::Pos2::ZERO, |facts| facts.inner.min)
+}
+
+/// A finite `[x, y]` screen position within a sane range (window systems reject wild values). The point is one of the
+/// app window's own points, where a torn-off tab was released, so it takes the same offset as the document area.
+fn screen_position(v: &Value, app: &PhotocraftApp) -> Option<[f32; 2]> {
     const LIMIT: f64 = 1.0e6;
     let a = v.as_array().filter(|a| a.len() == 2)?;
     let n = |i: usize| a.get(i).and_then(Value::as_f64).filter(|x| x.is_finite() && x.abs() <= LIMIT).map(|x| x as f32);
-    Some([n(0)?, n(1)?])
+    let (x, y) = (n(0)?, n(1)?);
+    let origin = desktop_origin(app);
+    Some([x + origin.x, y + origin.y])
 }
 
-pub(crate) fn float_window(app: &mut PhotocraftApp, doc: usize, offset: usize, floating: bool) -> u64 {
-    let wid = app.ui.alloc_id();
-    let mut view = app.ui.views.get(doc).cloned().unwrap_or_default();
-    view.zoom_animating = false;
-    view.zoom_anchor = None;
-    view.zoom_transition = None;
-    view.display_camera = None;
-    view.fit_pending = offset > 0 || view.fit_pending;
-    app.ui.windows.push(crate::state::DocWindow { id: wid, document: doc, view, open: true, floating, focused: false, position: None });
-    wid
+/// The area and sizes the framework's arrangements work in: the document area, not the app's whole content. New
+/// windows take half of it; a window that follows its document's size is resized by `DocumentWindow` afterwards.
+pub(super) fn space(app: &PhotocraftApp) -> ArrangeSpace<DocId> {
+    // The framework places a new window on the desktop and cascades within this area, while the document area is a
+    // rect of the app window's own points: move it across by where the app window stands.
+    let area = app.last_canvas_rect.translate(desktop_origin(app).to_vec2());
+    let step = craft::ui::style::StyleCx::with_root(app.ctx(), |cx| cx.tokens.size.window.cascade);
+    ArrangeSpace::new(area, area.size() * 0.5, step, app.session.active().map(|st| st.doc.id))
 }
 
+/// The Window › Arrange items: the framework's layouts and window commands over `app.ui.document_windows`, and the
+/// Match commands over the document views.
 pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Value, String> {
-    if LAYOUTS.contains(&k) {
-        app.ui.view.arrange = k.to_string();
-        // Each document fits its new cell.
-        app.ui.views.iter_mut().for_each(|v| v.fit_pending = true);
-        return Ok(json!({"arrange": k}));
+    let command = command(k).ok_or_else(|| format!("unknown arrangement {k}"))?;
+    let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
+    if matches!(command, ArrangeCommands::FloatInWindow) && (given("document") || given("position")) {
+        return float_in_window(app, p);
     }
-    match k {
-        "consolidateAllToTabs" => {
-            app.ui.view.arrange = "tabs".into();
-            app.ui.windows.clear();
-            Ok(json!({"arrange": "tabs"}))
-        }
-        "newWindowForDocument" => {
-            let doc = app.session.active_index().ok_or("no document")?;
-            Ok(json!({"window": float_window(app, doc, 0, false)}))
-        }
-        // Optional `document` (index; default the active one) and `position` (`[x, y]`, the
-        // window's screen position in points): dragging a tab off the tab strip uses both (#3733).
-        "floatInWindow" => {
-            let doc = match p.get("document") {
-                None | Some(Value::Null) => app.session.active_index().ok_or("no document")?,
-                Some(v) => {
-                    let i = v.as_u64().ok_or("document must be a document index")?;
-                    usize::try_from(i).ok().filter(|&i| i < app.session.documents().len()).ok_or(format!("no document {i}"))?
-                }
-            };
-            let position = match p.get("position") {
-                None | Some(Value::Null) => None,
-                Some(v) => Some(screen_position(v).ok_or("position must be [x, y] in points")?),
-            };
-            // Tearing off the same tab again must not create another viewport for the
-            // same document. Keep its existing view and position if it is already open.
-            if let Some(w) = app.ui.windows.iter().find(|w| w.open && w.floating && w.document == doc) {
-                let wid = w.id;
-                app.session.set_active(doc);
-                return Ok(json!({"window": wid}));
-            }
-            let wid = float_window(app, doc, 0, true);
-            if let Some(w) = app.ui.windows.iter_mut().find(|w| w.id == wid) {
-                w.position = position;
-            }
-            app.session.set_active(doc);
-            Ok(json!({"window": wid}))
-        }
-        "floatAllInWindows" | "cascade" => {
-            let n = app.session.documents().len();
-            let ids: Vec<u64> = (0..n).map(|d| float_window(app, d, d, true)).collect();
-            Ok(json!({"windows": ids}))
-        }
-        "matchZoom" | "matchLocation" | "matchRotation" | "matchAll" => {
-            let i = app.session.active_index().ok_or("no document")?;
-            let src = app.ui.views.get(i).cloned().ok_or("no document")?;
-            let (zoom, loc, rot) =
-                (matches!(k, "matchZoom" | "matchAll"), matches!(k, "matchLocation" | "matchAll"), matches!(k, "matchRotation" | "matchAll"));
-            let animated_zoom = app.session.prefs().general.animated_zoom;
-            // Each view stays within its own document's zoom range (a view not drawn yet has no
-            // `doc_size`, so the size comes from the document).
-            let sizes: Vec<[u32; 2]> = app.session.documents().iter().map(|d| [d.doc.size.width, d.doc.size.height]).collect();
-            let apply = |v: &mut crate::state::View, doc: usize| {
-                if zoom {
-                    v.zoom = crate::zoom_levels::clamp(src.zoom, sizes.get(doc).copied().unwrap_or(v.doc_size));
-                    v.request_zoom_animation(animated_zoom);
-                }
-                if loc {
-                    v.center = src.center;
-                }
-                if rot {
-                    v.rotation = src.rotation;
-                }
-                v.fit_pending = false;
-            };
-            app.ui.views.iter_mut().enumerate().for_each(|(d, v)| apply(v, d));
-            app.ui.windows.iter_mut().for_each(|w| apply(&mut w.view, w.document));
-            Ok(json!({"zoom": src.zoom, "center": src.center, "rotation": src.rotation}))
-        }
-        _ => Err(format!("unknown arrangement {k}")),
+    let space = space(app);
+    let arranged = run_arrange(&mut app.ui.document_windows, command, &space);
+    crate::canvas::document_area::apply_arranged(app, arranged);
+    if matches!(command, ArrangeCommands::NewWindowForDocument) {
+        keep_own_view(app);
+    }
+    match arranged {
+        Arranged::Views { zoom, location, rotation, .. } => match_views(app, zoom, location, rotation),
+        _ => Ok(json!({"arrange": k})),
     }
 }
 
-pub(crate) fn document_is_floating(app: &PhotocraftApp, doc: usize) -> bool {
-    app.ui.windows.iter().any(|w| w.open && w.floating && w.document == doc)
-}
-
-/// Screen rectangles for `n` documents in an arrangement (`None` = tabs). The active document
-/// always gets a cell; n-up layouts show that many documents starting from the active one.
-pub fn cells(layout: &str, rect: egui::Rect, n: usize) -> Option<Vec<egui::Rect>> {
-    use craft_ui::layout::{SplitAxis, SplitSize, split_rect};
-
-    if n < 2 || !LAYOUTS.contains(&layout) {
-        return None;
-    }
-    let grid = |cols: usize, rows: usize, count: usize| -> Vec<egui::Rect> {
-        let (w, h) = (rect.width() / cols as f32, rect.height() / rows as f32);
-        (0..count.min(cols * rows))
-            .map(|i| egui::Rect::from_min_size(rect.min + egui::vec2((i % cols) as f32 * w, (i / cols) as f32 * h), egui::vec2(w, h)))
-            .collect()
+/// Gives the window New Window for Document just opened its own copy of its document's view, so the two scroll and
+/// zoom apart.
+fn keep_own_view(app: &mut PhotocraftApp) {
+    let Some((group, _)) = app.ui.document_windows.floating.last() else { return };
+    let Some(view) = group.documents.first().and_then(|doc| crate::canvas::tabs::document_index(app, *doc)).and_then(|doc| app.ui.views.get(doc)).cloned()
+    else {
+        return;
     };
-    Some(match layout {
-        "tileAllVertically" => grid(n, 1, n),
-        "tileAllHorizontally" => grid(1, n, n),
-        "twoUpVertical" => {
-            let panes = split_rect(rect, SplitAxis::Horizontal, SplitSize::Ratio(0.5), 0.0, 0.0)?;
-            vec![panes.first, panes.second]
+    app.ui.window_views.insert(group.id, view);
+}
+
+/// Float in Window for a given document (default the active one) and screen position (`[x, y]` in points, default the
+/// next cascade slot): dragging a tab off the tab strip uses both. A document alone in a floating window keeps it.
+fn float_in_window(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
+    let doc = match p.get("document") {
+        None | Some(Value::Null) => app.session.active().ok_or("no document")?.doc.id,
+
+        Some(v) => serde_json::from_value::<DocId>(v.clone())
+            .ok()
+            .filter(|id| app.session.documents().iter().any(|st| st.doc.id == *id))
+            .ok_or("document must be the id of an open document")?,
+    };
+    let position = match p.get("position") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(screen_position(v, app).ok_or("position must be [x, y] in points")?),
+    };
+    let space = space(app);
+    // A document alone in a floating window keeps the window where it is.
+    let kept = app.ui.document_windows.floating.iter().find(|(group, _)| group.documents == [doc]).map(|(_, rect)| rect.min);
+    let min = match (position, kept) {
+        (Some([x, y]), _) => egui::pos2(x, y),
+        (None, Some(min)) => min,
+        (None, None) => craft::behavior::placement::cascade_rects(space.area, space.size, app.ui.document_windows.floating.len() + 1, space.step)
+            .pop()
+            .map_or(space.area.min, |r| r.min),
+    };
+    let window = app.ui.document_windows.float(&doc, egui::Rect::from_min_size(min, space.size)).ok_or("the document is in no window")?;
+    if let Some(i) = app.session.documents().iter().position(|st| st.doc.id == doc) {
+        app.session.set_active(i);
+    }
+    Ok(json!({"window": window}))
+}
+
+/// Match Zoom, Location and Rotation: every view takes the active view's values, each zoom within its own
+/// document's range.
+fn match_views(app: &mut PhotocraftApp, zoom: bool, loc: bool, rot: bool) -> Result<Value, String> {
+    let i = app.session.active_index().ok_or("no document")?;
+    let src = app.ui.views.get(i).cloned().ok_or("no document")?;
+    let animated_zoom = app.session.prefs().general.animated_zoom;
+    // A view not drawn yet has no `doc_size`, so the size comes from the document.
+    let sizes: Vec<[u32; 2]> = app.session.documents().iter().map(|d| [d.doc.size.width, d.doc.size.height]).collect();
+    // A default-mode crop turns the active view's camera; that turn is the crop's, not the view's own rotation
+    // (which picking the Crop tool made 0), so it isn't copied (#9308).
+    let crop = crate::crop_ui::turns_view(app);
+    let rotation = if crop { 0.0 } else { src.rotation };
+    let take = |d: usize, v: &mut crate::state::View| {
+        if zoom {
+            let [w, h] = sizes.get(d).copied().unwrap_or(v.doc_size);
+            v.request_zoom_animation(animated_zoom);
+            v.zoom = ZoomScheme::PHOTOSHOP.clamp(f64::from(src.zoom), craft::behavior::kurbo::Size::new(f64::from(w), f64::from(h))) as f32;
         }
-        "twoUpHorizontal" => {
-            let panes = split_rect(rect, SplitAxis::Vertical, SplitSize::Ratio(0.5), 0.0, 0.0)?;
-            vec![panes.first, panes.second]
+        if loc {
+            v.center = src.center;
         }
-        "threeUpVertical" => grid(3, 1, 3),
-        "threeUpHorizontal" => grid(1, 3, 3),
-        "threeUpStacked" => {
-            let columns = split_rect(rect, SplitAxis::Horizontal, SplitSize::Ratio(0.5), 0.0, 0.0)?;
-            let rows = split_rect(columns.second, SplitAxis::Vertical, SplitSize::Ratio(0.5), 0.0, 0.0)?;
-            vec![columns.first, rows.first, rows.second]
+        if rot && !(crop && d == i) {
+            v.rotation = rotation;
         }
-        "fourUp" => grid(2, 2, 4),
-        "sixUp" => grid(3, 2, 6),
-        _ => {
-            let cols = (n as f32).sqrt().ceil() as usize;
-            grid(cols, n.div_ceil(cols), n)
+        v.clear_pending();
+    };
+    for (d, v) in app.ui.views.iter_mut().enumerate() {
+        take(d, v);
+    }
+    // The windows with a view of their own (New Window for Document) match too, each within its document's range.
+    let owners: Vec<(u64, usize)> = app
+        .ui
+        .document_windows
+        .floating
+        .iter()
+        .filter_map(|(group, _)| Some((group.id, crate::canvas::tabs::document_index(app, group.shown.or_else(|| group.documents.first().copied())?)?)))
+        .collect();
+    for (window, d) in owners {
+        if let Some(v) = app.ui.window_views.get_mut(&window) {
+            take(d, v);
         }
-    })
+    }
+    // Match Zoom and Match Location copy no rotation: they report the camera's as it is.
+    Ok(json!({"zoom": src.zoom, "center": src.center, "rotation": if rot { rotation } else { src.rotation }}))
+}
+
+/// Whether `doc` shows in a floating window.
+pub(crate) fn document_is_floating(app: &PhotocraftApp, doc: DocId) -> bool {
+    app.ui.document_windows.floating.iter().any(|(group, _)| group.documents.contains(&doc))
 }
