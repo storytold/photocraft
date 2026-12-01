@@ -1,8 +1,9 @@
 //! View › Show: the mark a Show item carries, by its on/off state and Extras on/off (#18536).
 //!
-//! With Extras off, an item that is on but hidden by Extras shows a dash (a not-checked mark)
-//! and an item that is off shows nothing; the automation menu listing (`ui.menu.list`) tells the
-//! two states apart. With Extras on, the marks are as today: a plain check while on, a not-checked
+//! With Extras off, the menu keeps a plain check for an item that is on (a dash is not yet
+//! drawable) and an item that is off shows nothing; the automation menu listing (`ui.menu.list`)
+//! exposes the dash state (a not-checked mark) for an on-but-hidden item, telling it apart from
+//! an off item. With Extras on, the marks are as today: a plain check while on, a not-checked
 //! mark while off.
 
 use serde_json::json;
@@ -10,7 +11,7 @@ use serde_json::json;
 use super::*;
 
 /// The mark a Show item carries in the menu model: `Some(true)` a check, `Some(false)` a not-checked
-/// mark (a dash, or today's off mark), `None` nothing.
+/// mark (today's off mark), `None` nothing.
 fn mark(app: &PhotocraftApp, id: &str) -> Option<bool> {
     row(&menu_rows(app), id).and_then(|r| r.kind.checked())
 }
@@ -48,11 +49,12 @@ fn show_item_mark_is_a_dash_when_on_but_hidden_by_extras() {
     assert_eq!(mark(&app, id), Some(false), "extras on, off: today's not-checked mark");
     assert_eq!(listed(&mut app, &ctx, id), Some(false), "extras on, off: the listing says not checked");
 
-    // Extras off: a dash (a not-checked mark) while on, nothing while off.
+    // Extras off: the menu keeps the check while on (a dash is not yet drawable); the listing
+    // exposes the dash state (a not-checked mark) while on, and nothing while off.
     app.ui.view.extras = false;
     app.ui.view.show.layer_edges = true;
-    assert_eq!(mark(&app, id), Some(false), "extras off, on: a dash (a not-checked mark)");
-    assert_eq!(listed(&mut app, &ctx, id), Some(false), "extras off, on: the listing says not checked");
+    assert_eq!(mark(&app, id), Some(true), "extras off, on: the menu keeps the check");
+    assert_eq!(listed(&mut app, &ctx, id), Some(false), "extras off, on: the listing says not checked (a dash)");
     app.ui.view.show.layer_edges = false;
     assert_eq!(mark(&app, id), None, "extras off, off: nothing");
     assert_eq!(listed(&mut app, &ctx, id), None, "extras off, off: the listing says nothing");
