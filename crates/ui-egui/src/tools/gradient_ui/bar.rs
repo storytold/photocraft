@@ -97,8 +97,11 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             labelled(ui, tl!("Opacity"), |ui| {
-                let field =
-                    NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity)))).range(1.0..=100.0).unit("%").scrub_by_label();
+                let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
+                    .range(1.0..=100.0)
+                    .commit_decimals(0)
+                    .unit("%")
+                    .scrub_by_label();
                 if let Some(next) = field.show(ui).value().copied().flatten() {
                     app.ui.tool_options.fill_opacity = next as f32;
                 }
@@ -171,3 +174,7 @@ fn preset_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Pos2) {
         keep_popup(ui, PresetPopup { open: false, ..popup });
     }
 }
+
+#[cfg(test)]
+#[path = "../../gradient_opacity_whole_numbers_tests.rs"]
+mod gradient_opacity_whole_numbers_tests;
