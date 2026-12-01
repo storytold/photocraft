@@ -7,7 +7,7 @@ use serde_json::json;
 
 /// A 32 x 32 document with the Background and three empty pixel layers "A", "B" and "C".
 fn session() -> (Session, [LayerId; 3]) {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
     let ids = ["A", "B", "C"].map(|name| {
         let id = s.execute("layer.new.layer", json!({"name": name})).unwrap()["layer"].as_u64().unwrap();
