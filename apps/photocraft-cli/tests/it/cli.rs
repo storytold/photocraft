@@ -1340,7 +1340,11 @@ fn droplet_reports_per_file_export_warnings_without_failing() {
     let jpeg = output.join("alpha.jpg");
     assert!(result.stdout.lines().any(|line| line.starts_with("ok")), "{}", result.stdout);
     assert_eq!(photocraft_codecs::decode(&std::fs::read(&jpeg).unwrap()).unwrap().dimensions(), (4, 8));
-    assert!(result.stderr.contains(&format!("warning: {}: transparency composited over white", jpeg.display())), "{}", result.stderr);
+    let warned_output = result.stderr.lines().find_map(|line| {
+        let (path, _) = line.strip_prefix("warning: ")?.split_once(": transparency composited over white")?;
+        Some(Path::new(path))
+    });
+    assert_eq!(warned_output, Some(jpeg.as_path()), "{}", result.stderr);
 }
 
 #[test]
