@@ -19,7 +19,7 @@
 
 use photocraft_engine::prefs::{HIDDEN_UNTIL_IMPLEMENTED, Preferences};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 fn snake(camel: &str) -> String {
@@ -117,6 +117,31 @@ fn sources_with_module_families(files: &[(PathBuf, String)]) -> Vec<Cow<'_, str>
     sources
 }
 
+fn quoted_preference_reads<'a>(sources: &[Cow<'_, str>], paths: &'a HashSet<String>) -> HashSet<&'a str> {
+    let max_len = paths.iter().map(String::len).max().unwrap_or(0);
+    let mut reads = HashSet::new();
+    for source in sources {
+        // This is a textual search for surrounding quotes, like str::contains, even in comments.
+        let mut chunks = source.split('"').skip(1).peekable();
+        while let Some(chunk) = chunks.next() {
+            if chunk.len() <= max_len
+                && chunks.peek().is_some()
+                && let Some(path) = paths.get(chunk)
+            {
+                reads.insert(path.as_str());
+            }
+        }
+    }
+    // A path containing a quote can span multiple chunks.
+    for path in paths.iter().filter(|path| path.contains('"')) {
+        let literal = format!("\"{path}\"");
+        if sources.iter().any(|source| source.contains(&literal)) {
+            reads.insert(path.as_str());
+        }
+    }
+    reads
+}
+
 /// `pub struct Name { … }` field names, and the bodies of `impl Name { … }` blocks, in prefs.rs.
 fn struct_fields(src: &str, name: &str) -> Vec<String> {
     let Some(start) = src.find(&format!("pub struct {name} {{")) else { return Vec::new() };
@@ -182,6 +207,9 @@ fn every_preference_is_read_or_hidden() {
         }
     }
 
+    let quoted_paths = paths.iter().filter_map(|(section, key)| key.as_ref().map(|k| format!("{section}.{k}"))).collect();
+    let quoted_reads = quoted_preference_reads(&sources, &quoted_paths);
+    let mut sources_by_section = HashMap::new();
     let mut unread = Vec::new();
     let mut stale = Vec::new();
     for (section, key) in &paths {
@@ -191,11 +219,16 @@ fn every_preference_is_read_or_hidden() {
             Some(k) => {
                 let field = snake(k);
                 let path = format!("{section}.{k}");
-                let literal = format!("\"{path}\"");
                 let ty = section_types.iter().find(|(f, _)| *f == section_rs).map(|(_, t)| t.clone()).unwrap_or_default();
                 let in_helpers =
                     !ty.is_empty() && struct_fields(&prefs_rs, &ty).contains(&field) && has_ident(&inherent_impls(&prefs_rs, &ty), "self.", &field);
-                let read = in_helpers || sources.iter().any(|t| (has_ident(t, ".", &field) && has_ident(t, "", &section_rs)) || t.contains(&literal));
+                let read = in_helpers
+                    || quoted_reads.contains(path.as_str())
+                    || sources_by_section
+                        .entry(section)
+                        .or_insert_with(|| sources.iter().filter(|source| has_ident(source, "", &section_rs)).collect::<Vec<_>>())
+                        .iter()
+                        .any(|source| has_ident(source, ".", &field));
                 (path, read)
             }
         };
@@ -218,6 +251,19 @@ fn every_preference_is_read_or_hidden() {
         "these preferences are shown in Edit › Preferences but nothing reads them: wire them up or add them to prefs::HIDDEN_UNTIL_IMPLEMENTED: {unread:#?}"
     );
     assert!(stale.is_empty(), "these preferences are read now: remove them from prefs::HIDDEN_UNTIL_IMPLEMENTED so the dialog shows them: {stale:#?}");
+}
+
+#[test]
+fn quoted_preference_paths_match_the_literal_search() {
+    let sources = [
+        Cow::Borrowed(r#"bare.path "ordinary.path" "ordinary.path.more" "longer.path.more" \"escaped.path" "with"quote.path""#),
+        Cow::Borrowed("\"unterminated.path"),
+    ];
+    let paths = ["bare.path", "ordinary.path", "ordinary.path.more", "longer.path", "escaped.path", "with\"quote.path", "unterminated.path"]
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
+    assert_eq!(quoted_preference_reads(&sources, &paths), HashSet::from(["ordinary.path", "ordinary.path.more", "escaped.path", "with\"quote.path"]));
 }
 
 #[test]
