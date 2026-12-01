@@ -1319,6 +1319,26 @@ fn batch_later_input_replaces_a_same_named_output() {
 }
 
 #[test]
+fn droplet_reports_per_file_export_warnings_without_failing() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("alpha.png");
+    write_png(&input, 8, 4, 3);
+    let droplet = dir.path().join("rotate.pcdroplet");
+    let output = dir.path().join("copies");
+    std::fs::write(
+        &droplet,
+        json!({"photocraftDroplet": 1, "action": {"steps": [["image.imageRotation.90cw", {}]]}, "options": {"destination": "folder", "format": "jpg"}})
+            .to_string(),
+    )
+    .unwrap();
+    let result = ok(bin().arg("droplet").arg(droplet).arg(input).arg("--out").arg(&output));
+    let jpeg = output.join("alpha.jpg");
+    assert!(result.stdout.lines().any(|line| line.starts_with("ok")), "{}", result.stdout);
+    assert_eq!(photocraft_codecs::decode(&std::fs::read(&jpeg).unwrap()).unwrap().dimensions(), (4, 8));
+    assert!(result.stderr.contains(&format!("warning: {}: transparency composited over white", jpeg.display())), "{}", result.stderr);
+}
+
+#[test]
 fn droplet_runs_an_action_on_files() {
     let d = tmp("droplet");
     write_png(&d.join("a.png"), 8, 4, 3);
