@@ -258,7 +258,7 @@ fn a_tile_larger_than_the_canvas_packed_tightest_still_covers_every_pixel() {
         s.execute("select.rect", json!({"x": 596, "y": 196, "width": 4, "height": 8})).unwrap();
         let p = json!({"pattern": "big", "ringSpacing": -1022, "patternSpacing": -1022, "keepUpright": upright});
         s.execute("edit.fill", spiral(p)).unwrap();
-        for (x, y) in [(599, 199), (596, 196), (599, 203)] {
+        for (x, y) in (596..600).flat_map(|x| (196..204).map(move |y| (x, y))) {
             assert!(pixel(&s, x, y)[3] > 0.99, "upright {upright}: ({x}, {y}) {:?}", pixel(&s, x, y));
         }
     }
