@@ -127,3 +127,47 @@ fn failure_on_one_selected_smart_object_leaves_document_and_history_unchanged() 
     assert_eq!(history_len(&s), before, "no history step on refusal");
     assert!(s.active().unwrap().doc == doc_before, "neither smart object was modified");
 }
+
+/// A smart object and a copy of it. Both hold the same contents, so their layers decode to the same stored ids.
+fn smart_object_and_copy(two_layers: bool) -> (Session, LayerId, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 30})).unwrap();
+    let rect = Rect::new(2, 2, 12, 12);
+    let so = if two_layers { make_two_layer_smart(&mut s, "SO", rect) } else { make_one_layer_smart(&mut s, "SO", rect, [1.0, 0.0, 0.0, 1.0]) };
+    crate::layer_multi_cmds::set_selection(&mut s, vec![so], Some(so), None).unwrap();
+    s.execute("layer.duplicate", json!({})).unwrap();
+    let copy = s.active().unwrap().active_layer.unwrap();
+    (s, so, copy)
+}
+
+fn assert_distinct(ids: &[LayerId], case: &str) {
+    let distinct: std::collections::HashSet<_> = ids.iter().collect();
+    assert_eq!(distinct.len(), ids.len(), "{case}: every layer has its own id, {ids:?}");
+}
+
+fn layer_ids(s: &Session) -> Vec<LayerId> {
+    s.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l.id).collect()
+}
+
+#[test]
+fn copies_of_one_smart_object_unpack_to_layers_with_their_own_ids() {
+    for two_layers in [true, false] {
+        let case = if two_layers { "two layers inside" } else { "one layer inside" };
+
+        let (mut s, so, copy) = smart_object_and_copy(two_layers);
+        crate::layer_multi_cmds::set_selection(&mut s, vec![so, copy], Some(copy), None).unwrap();
+        let reply = s.execute(CONVERT, json!({})).unwrap();
+        assert_eq!(smart_count(&s), 0, "{case}: both copies are converted");
+        assert_distinct(&layer_ids(&s), case);
+        let reported: Vec<LayerId> = reply["layers"].as_array().unwrap().iter().map(|id| LayerId(id.as_u64().unwrap())).collect();
+        assert_eq!(reported.len(), 2, "{case}: one result per copy");
+        assert_distinct(&reported, &format!("{case}, the reported results"));
+
+        // One copy at a time, each named by `layer`.
+        let (mut s, so, copy) = smart_object_and_copy(two_layers);
+        s.execute(CONVERT, json!({"layer": so.0})).unwrap();
+        s.execute(CONVERT, json!({"layer": copy.0})).unwrap();
+        assert_eq!(smart_count(&s), 0, "{case}: both copies are converted, one at a time");
+        assert_distinct(&layer_ids(&s), &format!("{case}, one at a time"));
+    }
+}

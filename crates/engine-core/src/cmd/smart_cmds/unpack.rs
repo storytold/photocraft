@@ -196,13 +196,22 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &st.doc;
     let mut unpacked_layers = Vec::with_capacity(ids.len());
     let mut discarded = 0usize;
+    // Contents keep their stored layer ids, and copies of one smart object hold the same contents: an unpacked
+    // layer whose id the document or an earlier result already uses gets a new one.
+    let mut used: std::collections::HashSet<LayerId> = doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
     for &id in &ids {
         let so = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let sm = smart(doc, id)?;
         let mut layers = contents(s, doc, sm, intent, bpc)?;
         place(s, doc, sm, &mut layers)?;
         discarded += sm.smart_filters.len();
-        unpacked_layers.push((id, unpacked(so, layers)));
+        let mut out = unpacked(so, layers);
+        crate::image_cmds::for_each_layer(std::slice::from_mut(&mut out), &mut |l| {
+            while !used.insert(l.id) {
+                l.id = LayerId::fresh();
+            }
+        });
+        unpacked_layers.push((id, out));
     }
     let Some((_, last)) = unpacked_layers.last() else {
         return Err(other("no smart object selected"));
