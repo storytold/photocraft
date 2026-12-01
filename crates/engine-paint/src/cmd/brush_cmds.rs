@@ -956,7 +956,7 @@ fn mixer_load_pixel(s: &mut Session, p: &Value) -> Result<Value> {
 fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSettings, photocraft_doc::LayerId)> {
     let cmd = "paint.colorReplacement";
     // A mask, adjustment layer, group mask or channel target is refused first, with the
-    // reference application's words (#17782).
+    // reference application's words (#17782), as are some but not all colour channels (#17783).
     if let Some(why) = photocraft_engine_core::hidden_target::color_replacement_target(s, p) {
         return Err(EngineError::Other(why.into()));
     }
@@ -1685,6 +1685,10 @@ mod mixer_live_tests;
 #[cfg(test)]
 #[path = "color_replacement_history_name_tests.rs"]
 mod color_replacement_history_name_tests;
+
+#[cfg(test)]
+#[path = "color_replacement_channel_target_tests.rs"]
+mod color_replacement_channel_target_tests;
 
 #[cfg(test)]
 mod define_brush_merged_source_tests;

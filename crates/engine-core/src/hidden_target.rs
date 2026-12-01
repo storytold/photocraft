@@ -21,6 +21,9 @@ pub const COLOR_REPLACEMENT_MASK: &str = "Could not use the Color Replacement to
 pub const COLOR_REPLACEMENT_ADJUSTMENT: &str = "Could not use the Color Replacement tool because the target is an adjustment layer.";
 pub const COLOR_REPLACEMENT_GROUP: &str = "Could not use the Color Replacement tool because the target is a group.";
 pub const COLOR_REPLACEMENT_ALPHA: &str = "Could not use the Color Replacement tool because it does not work with alpha channels.";
+/// Its alert for some but not all colour channels targeted (#17783); one channel alone gets
+/// [`COLOR_REPLACEMENT_MASK`].
+pub const COLOR_REPLACEMENT_COMPOSITE: &str = "Could not use the Color Replacement tool because the target channels do not cover the composite.";
 
 /// Commands that paint on, or move, the target layer.
 const GATED: &[&str] = &[
@@ -75,7 +78,8 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
 }
 
 /// Why `paint.colorReplacement` with `params` (its `target` filled in) can't recolour its target
-/// (#17782): the tool works on a pixel layer's full colour composite only. The target decides
+/// (#17782): the tool works on a pixel layer's full colour composite only, not on some of its
+/// colour channels (#17783). The target decides
 /// before the colour mode, depth, hidden and locked checks. Measured in RGB documents only: other
 /// modes, a smart object's filter mask and the masks of type, shape, fill and smart object layers
 /// keep the command's generic refusal.
@@ -95,6 +99,16 @@ pub fn color_replacement_target(s: &Session, params: &Value) -> Option<&'static 
         (photocraft_doc::LayerContent::Adjustment(_), Target::Mask | Target::Pixels) => Some(COLOR_REPLACEMENT_ADJUSTMENT),
         (photocraft_doc::LayerContent::Group(_), Target::Mask) => Some(COLOR_REPLACEMENT_GROUP),
         (photocraft_doc::LayerContent::Raster(_), Target::Mask) => Some(COLOR_REPLACEMENT_MASK),
+        // Some colour channels of a pixel layer, not all (#17783): one alone is "full color modes",
+        // two the composite they don't cover. All of them are the composite and paint.
+        (photocraft_doc::LayerContent::Raster(_), Target::Pixels) => {
+            let colors = crate::color_channels::target(s, params).ok()??;
+            (colors.len() < crate::channel_cmds::color_count(&st.doc)).then_some(if colors.len() == 1 {
+                COLOR_REPLACEMENT_MASK
+            } else {
+                COLOR_REPLACEMENT_COMPOSITE
+            })
+        }
         _ => None,
     }
 }
