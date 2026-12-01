@@ -1055,9 +1055,10 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         return Some(r);
     }
     if id == "type.pasteLoremIpsum" && no_params(params) {
-        // While typing, paste at the caret.
+        // While typing, replace the selected characters, or insert at the caret.
         if let Some(te) = app.ui.text_edit.clone() {
-            let r = app.run(id, json!({"layer": te.layer, "at": te.caret, "coalesce": te.session}));
+            let [start, end] = crate::type_tool::selected_range(app).unwrap_or([te.caret; 2]);
+            let r = app.run(id, json!({"layer": te.layer, "at": start, "end": end, "coalesce": te.session}));
             if let (Ok(v), Some(te)) = (&r, app.ui.text_edit.as_mut())
                 && let Some(c) = v.get("caret").and_then(Value::as_u64)
             {

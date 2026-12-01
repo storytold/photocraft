@@ -109,17 +109,18 @@ pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Keep pixel and mask swatches separately, even when the app exits with a mask targeted.
+/// Keep pixel and mask swatches separately, even when the app exits with a mask targeted. The
+/// Quick Mask pair is not kept (#17490): in Quick Mask the pair it put aside is stored.
 fn colors(app: &PhotocraftApp) -> [[[f32; 4]; 2]; 2] {
     let t = &app.session.tools;
-    let current = [t.foreground, t.background];
+    let current = t.outer_pair().0;
     if t.mask_targeted { [t.other_colors, current] } else { [current, t.other_colors] }
 }
 
 /// Associations in persistent order: pixel foreground/background, then mask
 /// foreground/background, regardless of the currently selected target.
 fn cmyk_roles(app: &PhotocraftApp) -> CmykRoles {
-    let roles = app.session.tools.cmyk_roles;
+    let roles = [app.session.tools.outer_pair().1, app.session.tools.cmyk_roles[1]];
     if app.session.tools.mask_targeted { [roles[1], roles[0]] } else { roles }
 }
 
@@ -196,6 +197,8 @@ pub(crate) fn recover_legacy_cmyk_roles(saved: &Value) -> CmykRoles {
     roles
 }
 pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
+    // The stored pairs are the ones outside Quick Mask.
+    let quick_mask = app.session.tools.quick_mask(false);
     let saved = app.session.prefs().tool_colors.clone();
     let mut pairs = colors(app);
     let [[foreground, background], [mask_foreground, mask_background]] = &mut pairs;
@@ -276,6 +279,7 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
     app.prefs_rt.tool_colors = Some(pairs);
+    app.session.tools.quick_mask(quick_mask);
 }
 
 /// Remember the tools used last when the list changes, whether or not the selected tool did: a

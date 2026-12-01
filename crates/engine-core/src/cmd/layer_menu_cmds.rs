@@ -393,8 +393,9 @@ fn color_decontaminate(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn stack_mode(s: &mut Session, p: &Value, mode: Option<StackMode>) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let label = mode.map_or("None", StackMode::label);
-    s.edit(&format!("Stack Mode: {label}"), |doc, _| {
+    // The History state of a mode is named after the rendering, with the entry's label; None keeps its own (#18295).
+    let name = mode.map_or_else(|| "Stack Mode: None".to_string(), |mode| format!("Rendering Image Stack {}", mode.label()));
+    s.edit(&name, |doc, _| {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         let LayerContent::Smart(sm) = &mut l.content else {
             return Err(other("the active layer is not a smart object"));
@@ -1167,5 +1168,7 @@ mod global_light_background_only_tests;
 #[cfg(test)]
 #[path = "scale_effects_noop_tests.rs"]
 mod scale_effects_noop_tests;
+#[cfg(test)]
+mod stack_mode_history_tests;
 #[cfg(test)]
 mod tests;
