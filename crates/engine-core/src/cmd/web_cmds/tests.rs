@@ -2,6 +2,9 @@ use super::*;
 use crate::color_cmds::ColorExt;
 use photocraft_doc::{Layer, LayerContent};
 
+#[path = "layered_tiff_tests.rs"]
+mod layered_tiff_tests;
+
 fn tmp(name: &str) -> String {
     let d = std::env::temp_dir().join(format!("photocraft-web-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);

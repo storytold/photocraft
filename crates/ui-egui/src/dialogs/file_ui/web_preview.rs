@@ -56,7 +56,7 @@ pub fn prepare_table(app: &PhotocraftApp, p: &mut Value) -> Result<(), String> {
         m.insert("height".into(), json!((h * scale).round().max(1.0)));
         m.insert("resample".into(), json!(proxy_resample(&source, scale)));
     }
-    let (doc, _, _) = web_cmds::web_document(&st.doc, &proxy, &settings).map_err(|e| e.to_string())?;
+    let (doc, _, _) = web_cmds::save_for_web_document(&st.doc, &proxy, &settings).map_err(|e| e.to_string())?;
     let buf = photocraft_compose::flatten(&doc);
     let mut optimized = web_cmds::optimize(&buf.px, doc.size.width as usize, doc.bounds(), &settings, None, None, None, doc.resolution_dpi, false)
         .map_err(|e| e.to_string())?;

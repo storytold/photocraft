@@ -30,7 +30,7 @@ mod settings;
 
 use assets::image_assets;
 pub use assets::{AssetDefault, AssetSpec, assets_dir, generate_assets, parse_asset_name, parse_defaults};
-pub use optimizer::{Optimized, optimize, web_document, web_exif, web_xmp};
+pub use optimizer::{Optimized, optimize, save_for_web_document, web_document, web_exif, web_xmp};
 use quick::{export_preferences, quick_export};
 pub use quick::{quick_export_target, quick_export_target_is_own_file};
 use save_web::save_for_web;

@@ -1,5 +1,5 @@
 use super::assets::{asset_output_path, asset_path_components};
-use super::optimizer::{optimize, web_document, web_exif, web_warnings, web_xmp};
+use super::optimizer::{optimize, save_for_web_document, web_exif, web_warnings, web_xmp};
 use super::settings::{WebSettings, rgb_hex};
 use super::{EngineError, Rect, ResolvedSlice, Result, Session, SliceKind, Value, bad, join, json, other, portable_device_name, slices, stem, write_file};
 
@@ -244,7 +244,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
         // Tag the post-move copy, never the open document.
         std::sync::Arc::make_mut(&mut doc).icc_profile = Some(profile.to_bytes());
     }
-    let (wdoc, sx, sy) = web_document(&doc, p, &st)?;
+    let (wdoc, sx, sy) = save_for_web_document(&doc, p, &st)?;
     let buf = photocraft_compose::flatten(&wdoc);
     let bw = wdoc.size.width as usize;
     // Copies that retain the working space are tagged above. Keep the default sRGB tag for
