@@ -132,6 +132,16 @@ pub(super) fn mask_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_
     Some(p)
 }
 
+/// The same keys for new text the Type tool starts with a click (#17913): measured only with a
+/// horizontal point text layer active outside any group, so a paragraph or path text layer, or
+/// one inside a group, gives `None` and the tool's options apply.
+pub(super) fn type_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_json::Value> {
+    let st = app.session.active()?;
+    let id = st.active_layer?;
+    let point = matches!(text_layer(&st.doc, id)?.shape, photocraft_doc::text::TextShape::Point);
+    (point && st.doc.layers.index().parent(id).is_none()).then(|| mask_style_from_active_layer(app)).flatten()
+}
+
 /// Style numbers become f32 in the engine. JSON itself permits finite f64 values too large
 /// for that conversion; a hand-edited setting must not inject infinity into a new layer.
 /// Style collections (features, axes, colour) contain only scalar values, so no recursion.
