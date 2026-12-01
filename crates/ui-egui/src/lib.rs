@@ -884,6 +884,8 @@ mod pen_variants_tests;
 #[cfg(test)]
 mod color_replacement_digit_keys_tests;
 #[cfg(test)]
+mod color_replacement_size_pressure_default_tests;
+#[cfg(test)]
 mod color_replacement_tests;
 #[cfg(test)]
 mod eyedropper_shift_sampler_tests;
@@ -1055,6 +1057,9 @@ mod options_bar_lead_centred_tests;
 mod options_bar_mode_wheel_tests;
 
 #[cfg(test)]
+mod gradient_behind_mode_bar_tests;
+
+#[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;
 
 #[cfg(test)]
@@ -1147,6 +1152,8 @@ mod vertical_type_icon_tests;
 #[cfg(test)]
 mod view_guides_submenu_tests;
 
+#[cfg(test)]
+mod home_screen_way_back_tests;
 #[cfg(test)]
 mod lasso_click_tests;
 #[cfg(test)]

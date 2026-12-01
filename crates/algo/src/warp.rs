@@ -4,7 +4,8 @@
 //! The source rectangle is subdivided into a fine grid whose vertices are mapped forward; each
 //! cell's two triangles are rasterized in destination space with the source position
 //! interpolated barycentrically, then the source is sampled there (premultiplied, nearest /
-//! bilinear / Photoshop's Keys bicubic, like Free Transform). Cells are a few pixels across in
+//! bilinear / Keys bicubic; Edit › Transform › Warp and smart objects pick theirs with
+//! [`warp_interp`]). Cells are a few pixels across in
 //! both the source and the destination (a thin layer stretched far gets as many cells as its
 //! warped size needs), so the piecewise-affine inverse is within a small fraction of a pixel of
 //! the true one; affine
@@ -15,7 +16,7 @@
 //! the layers composite; for other mesh maps (lens corrections, distortions) the later
 //! (lower-right) cell wins. Work is split per destination tile (parallel on native).
 
-use photocraft_color::PixelFormat;
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::{Rect, TileCoord};
 use photocraft_raster::{Interrupt, Surface, Tile};
 use std::sync::Arc;
@@ -60,10 +61,25 @@ const MAX_SS: f64 = 8.0;
 /// Bounding-box pixels scanned per destination pixel of a tile, across all its triangles.
 const MAX_SCAN_PER_PIXEL: usize = 256;
 
+/// The kernel Edit › Transform › Warp samples with for an interpolation choice on a surface of
+/// format `fmt`. The reference application's Warp knows two: Nearest Neighbor, and one smooth
+/// kernel that does not ring next to an edge, which Bilinear and every Bicubic give alike (Free
+/// Transform without warp honours each choice and keeps its own kernels). That was measured on RGB
+/// at 8 and 16 bits; other modes and 32 bits keep the choice as it is.
+pub fn warp_interp(choice: Interp, fmt: PixelFormat) -> Interp {
+    let measured = fmt.mode == ColorMode::Rgb && matches!(fmt.sample, SampleType::U8 | SampleType::U16);
+    match choice {
+        Interp::Nearest => Interp::Nearest,
+        _ if measured => Interp::Bilinear,
+        other => other,
+    }
+}
+
 /// Places a smart object's source image (`src`, its pixels in `src_rect`) in the document:
 /// through `warp` (source space) and then the affine `t` (source → document) in one resampling
 /// pass, an exact shift for whole-pixel translations (so conversions and re-renders are
-/// lossless), bicubic otherwise. Shared by the engine's re-render and PSD export's filter cache.
+/// lossless), bicubic otherwise. A warp ignores the interpolation choice and always samples with
+/// the smooth kernel of [`warp_interp`], as the reference application's smart-object warps do. Shared by the engine's re-render and PSD export's filter cache.
 pub fn place_source(
     src: &Surface,
     src_rect: Rect,
@@ -78,7 +94,7 @@ pub fn place_source(
         };
         // A fold's layers are ordered by how far the warp moved them, not the placement.
         let rest = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
-        return Ok(mesh(src, src_rect, &map, Fold::Stack(&rest), Interp::Bicubic, &Interrupt::NONE));
+        return Ok(mesh(src, src_rect, &map, Fold::Stack(&rest), warp_interp(Interp::Bicubic, src.format()), &Interrupt::NONE));
     }
     let near = |x: f64, y: f64| (x - y).abs() < 1e-9;
     if near(a, 1.0) && near(b, 0.0) && near(c, 0.0) && near(d, 1.0) && near(e, e.round()) && near(f, f.round()) {
@@ -101,7 +117,7 @@ pub fn place_source_projective(
             h.apply(u, v)
         };
         let rest = |x: f64, y: f64| h.apply(x, y);
-        return Ok(mesh(src, src_rect, &map, Fold::Stack(&rest), Interp::Bicubic, &Interrupt::NONE));
+        return Ok(mesh(src, src_rect, &map, Fold::Stack(&rest), warp_interp(Interp::Bicubic, src.format()), &Interrupt::NONE));
     }
     crate::transform::warp_surface(src, src_rect, h, Interp::Bicubic)
 }
@@ -942,6 +958,10 @@ pub fn warp_mesh_gray_with(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sy
     out.prune();
     out
 }
+
+#[cfg(test)]
+#[path = "warp_smooth_kernel_tests.rs"]
+mod smooth_kernel_tests;
 
 #[cfg(test)]
 mod tests {

@@ -9,11 +9,77 @@ use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use crate::{EngineError, Result};
 
 /// The blend modes the reference application greys in its Fill, Stroke and Fade Mode lists for a document of `mode`
-/// at `depth` (#13806, #14647, #17477); Duotone and Multichannel 8-bit grey the same as Grayscale 8-bit. Combinations
-/// it wasn't measured in (Grayscale 16/32, Lab 16, CMYK 16, Duotone and Multichannel 16…) grey none.
+/// at `depth` (#13806, #14647, #17477); Duotone and Multichannel 8-bit grey the same as Grayscale 8-bit. Indexed keeps
+/// only Normal (listed as Threshold there) and Dissolve, Bitmap also Darken and Lighten (#17476); the Paint.NET modes,
+/// which those lists never show, are refused there too. Combinations it wasn't measured in (Grayscale 16/32, Lab 16,
+/// CMYK 16, Duotone and Multichannel 16…) grey none.
 pub fn greyed_modes(mode: ColorMode, depth: SampleType) -> &'static [BlendMode] {
     use BlendMode::*;
     match (mode, depth) {
+        (ColorMode::Indexed, _) => &[
+            Darken,
+            Multiply,
+            ColorBurn,
+            LinearBurn,
+            DarkerColor,
+            Lighten,
+            Screen,
+            ColorDodge,
+            LinearDodge,
+            LighterColor,
+            Overlay,
+            SoftLight,
+            HardLight,
+            VividLight,
+            LinearLight,
+            PinLight,
+            HardMix,
+            Difference,
+            Exclusion,
+            Subtract,
+            Divide,
+            Hue,
+            Saturation,
+            Color,
+            Luminosity,
+            Reflect,
+            Glow,
+            Negation,
+            Xor,
+            PaintNetColorBurn,
+            PaintNetColorDodge,
+        ],
+        (ColorMode::Bitmap, _) => &[
+            Multiply,
+            ColorBurn,
+            LinearBurn,
+            DarkerColor,
+            Screen,
+            ColorDodge,
+            LinearDodge,
+            LighterColor,
+            Overlay,
+            SoftLight,
+            HardLight,
+            VividLight,
+            LinearLight,
+            PinLight,
+            HardMix,
+            Difference,
+            Exclusion,
+            Subtract,
+            Divide,
+            Hue,
+            Saturation,
+            Color,
+            Luminosity,
+            Reflect,
+            Glow,
+            Negation,
+            Xor,
+            PaintNetColorBurn,
+            PaintNetColorDodge,
+        ],
         (ColorMode::Grayscale | ColorMode::Duotone | ColorMode::Multichannel, SampleType::U8) => {
             &[DarkerColor, LighterColor, Hue, Saturation, Color, Luminosity]
         }
@@ -33,6 +99,11 @@ pub fn check_mode_available(cmd: &str, doc: &Document, blend: BlendMode) -> Resu
     let model = match doc.mode {
         ColorMode::Rgb => "RGB".to_string(),
         ColorMode::Cmyk => "CMYK".to_string(),
+        // Their greyed modes hold at every depth, so the depth is not named.
+        ColorMode::Indexed => {
+            return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available in Indexed Color documents", blend.label()) });
+        }
+        ColorMode::Bitmap => return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available in Bitmap documents", blend.label()) }),
         other => format!("{other:?}"),
     };
     Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available in {model} {}-bit documents", blend.label(), doc.depth.bits()) })
