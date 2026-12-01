@@ -180,7 +180,7 @@ fn magic_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
 
 /// The brush tip's whole-degree angle control in a tool's options bar.
 pub(crate) fn brush_angle_field(angle: &mut f32) -> option_cells::NumberCell<'_> {
-    option_cells::number(tl!("Angle"), angle, -180.0..=180.0)
+    option_cells::number(tl!("Angle"), Bind::bound(angle), -180.0..=180.0)
         .whole()
         .unit("°")
         .icon(IconSpec::svg(IconId::new("rotate_cw")))
