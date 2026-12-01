@@ -5,14 +5,14 @@ use photocraft_doc::vector::PathOp;
 // ------------------------------------------------------------------ Define Brush / Custom Shape
 
 pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = match p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()) {
-        Some(n) => n.to_string(),
-        None => {
-            let n = s.tools.presets.iter().filter(|b| b.name.starts_with("Sampled Brush")).count() + 1;
-            format!("Sampled Brush {n}")
-        }
-    };
-    s.execute("brush.defineFromSelection", json!({"name": name}))
+    let typed = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
+    // The default counts the defaults stored this session; presets that merely share the name don't count (#18228).
+    let name = typed.map_or_else(|| format!("Sampled Brush {}", s.tools.sampled_brushes.saturating_add(1)), str::to_string);
+    let defined = s.execute("brush.defineFromSelection", json!({"name": name}))?;
+    if typed.is_none() {
+        s.tools.sampled_brushes = s.tools.sampled_brushes.saturating_add(1);
+    }
+    Ok(defined)
 }
 
 /// The path Define Custom Shape uses: `"work"`, a saved path name, else the work path, the
