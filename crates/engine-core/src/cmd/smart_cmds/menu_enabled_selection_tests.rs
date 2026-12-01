@@ -1,13 +1,14 @@
 //! #18459: the Layer ▸ Smart Objects items follow the whole layer selection, not only the active
 //! layer, as observed in the reference application. A selection that mixes smart objects with
-//! other layers, in either order, enables only Convert to Smart Object, Update All Modified
-//! Content, Embed All Linked, Convert to Linked… and Convert to Layers and greys every other item
-//! (Edit Contents, New Smart Object via Copy and Rasterize included). New Smart Object via Copy
-//! wants exactly one embedded smart object; Rasterize takes one or more smart objects alone; Embed
-//! Linked takes any selected linked smart object when nothing else is selected. Automation refuses
+//! other layers, in either order, enables Convert to Smart Object, Update All Modified Content,
+//! Embed All Linked, Convert to Linked… and Convert to Layers and greys every other item (New Smart
+//! Object via Copy and Rasterize included), except two that follow the TOP-MOST selected layer in
+//! the Layers stack, whichever layer was clicked last: Edit Contents (enabled when it is a smart
+//! object) and Embed Linked (enabled when it is a linked smart object; it then embeds every linked
+//! smart object in the selection and skips other layers). New Smart Object via Copy wants exactly
+//! one embedded smart object; Rasterize takes one or more smart objects alone. Automation refuses
 //! the greyed cases with the reason and changes nothing. A selected group that holds a smart object
 //! was not measured: the active layer decides there, as before.
-
 use photocraft_doc::{Layer, LayerContent, LayerId, SmartSource};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
@@ -23,17 +24,16 @@ const TO_SMART: &str = "layer.smartObjects.convertToSmartObject";
 const UPDATE_ALL: &str = "layer.smartObjects.updateAllModifiedContent";
 const EMBED_ALL: &str = "layer.smartObjects.embedAllLinked";
 const TO_LINKED: &str = "layer.smartObjects.convertToLinked";
-/// The Smart Objects items a mixed selection greys, with the reason each gives.
+/// The Smart Objects items a mixed selection greys in both stack orders, with the reason each
+/// gives (Edit Contents and Embed Linked follow the top-most layer instead).
 const GREYED_WHEN_MIXED: &[(&str, &str)] = &[
     (VIA_COPY, "several layers are selected"),
     ("layer.smartObjects.revealInFinder", "mixes smart objects with other layers"),
     ("layer.smartObjects.updateModifiedContent", "mixes smart objects with other layers"),
-    (EDIT, "mixes smart objects with other layers"),
     ("layer.smartObjects.resetTransform", "several layers are selected"),
     ("layer.smartObjects.relinkToFile", "mixes smart objects with other layers"),
     ("layer.smartObjects.replaceContents", "mixes smart objects with other layers"),
     ("layer.smartObjects.exportContents", "mixes smart objects with other layers"),
-    (EMBED, "mixes smart objects with other layers"),
     ("layer.smartObjects.stackMode.entropy", "mixes smart objects with other layers"),
     ("layer.smartObjects.stackMode.kurtosis", "mixes smart objects with other layers"),
     ("layer.smartObjects.stackMode.maximum", "mixes smart objects with other layers"),
@@ -150,47 +150,63 @@ fn via_copy_wants_exactly_one_embedded_smart_object() {
     assert!(is_smart(&s, copy["layer"].as_u64().unwrap()), "one embedded smart object still copies: {copy}");
 }
 
-/// Either order, so whichever layer is active: the five items stay enabled, everything else in
-/// the submenu is greyed (each with its reason, and refused over automation).
+/// Both stack orders and both click orders: the five items stay enabled, everything else in the
+/// submenu but Edit Contents is greyed (each with its reason, and refused over automation); Edit
+/// Contents is enabled only with the smart object on top. An embedded smart object never enables
+/// Embed Linked.
 #[test]
 fn a_mixed_selection_enables_five_items_and_greys_the_rest() {
-    let mut s = session();
-    let smart = smart_object(&mut s);
-    let pixel = pixel_layer(&mut s);
-    for order in [[smart, pixel], [pixel, smart]] {
-        select(&mut s, &order);
-        for id in [TO_SMART, UPDATE_ALL, EMBED_ALL, TO_LINKED, TO_LAYERS] {
-            enabled(&s, id);
+    for smart_on_top in [false, true] {
+        let mut s = session();
+        let (smart, pixel) = if smart_on_top {
+            let pixel = pixel_layer(&mut s);
+            (smart_object(&mut s), pixel)
+        } else {
+            let smart = smart_object(&mut s);
+            (smart, pixel_layer(&mut s))
+        };
+        for order in [[smart, pixel], [pixel, smart]] {
+            select(&mut s, &order);
+            for id in [TO_SMART, UPDATE_ALL, EMBED_ALL, TO_LINKED, TO_LAYERS] {
+                enabled(&s, id);
+            }
+            for (id, why) in GREYED_WHEN_MIXED {
+                refused(&mut s, id, why);
+            }
+            if smart_on_top {
+                enabled(&s, EDIT);
+                refused(&mut s, EMBED, "the top-most selected layer is an embedded smart object, not a linked smart object");
+            } else {
+                refused(&mut s, EDIT, "the top-most selected layer is a Pixel layer, not a smart object");
+                refused(&mut s, EMBED, "the top-most selected layer is a Pixel layer, not a linked smart object");
+            }
         }
-        for (id, why) in GREYED_WHEN_MIXED {
-            refused(&mut s, id, why);
-        }
-    }
-    // A linked smart object in the mix greys Embed Linked and Update Modified Content too.
-    let linked = linked_object(&mut s, "mixed");
-    for order in [[linked, pixel], [pixel, linked]] {
-        select(&mut s, &order);
-        refused(&mut s, EMBED, "mixes smart objects with other layers");
-        refused(&mut s, "layer.smartObjects.updateModifiedContent", "mixes smart objects with other layers");
-        enabled(&s, EMBED_ALL);
     }
 }
 
+/// Edit Contents follows the top-most selected layer in the stack, not the click order: enabled
+/// with a smart object on top (and opens it), greyed with a pixel layer on top.
 #[test]
-fn edit_contents_is_greyed_for_a_mixed_selection_in_either_order() {
+fn edit_contents_follows_the_top_most_selected_layer() {
     let mut s = session();
-    let a = smart_object(&mut s);
-    let b = smart_object(&mut s);
+    let low = smart_object(&mut s);
     let pixel = pixel_layer(&mut s);
-    select(&mut s, &[a, pixel]);
-    refused(&mut s, EDIT, "mixes smart objects with other layers");
-    select(&mut s, &[pixel, a]);
-    refused(&mut s, EDIT, "mixes smart objects with other layers");
-
-    select(&mut s, &[b, a]);
+    let high = smart_object(&mut s);
+    // Pixel layer on top of the smart object, clicked in either order.
+    for order in [[low, pixel], [pixel, low]] {
+        select(&mut s, &order);
+        refused(&mut s, EDIT, "the top-most selected layer is a Pixel layer, not a smart object");
+    }
+    // Smart object on top of the pixel layer, clicked in either order: it is the one opened.
+    for order in [[pixel, high], [high, pixel]] {
+        select(&mut s, &order);
+        enabled(&s, EDIT);
+    }
+    // Two smart objects with a pixel layer between them: the top-most one opens.
+    select(&mut s, &[high, pixel, low]);
     enabled(&s, EDIT);
     let opened = ran(&mut s, EDIT);
-    assert_eq!(opened["parentLayer"], b, "Edit Contents opens the top-most selected smart object (#18464)");
+    assert_eq!(opened["parentLayer"], high, "Edit Contents opens the top-most selected smart object (#18464)");
 }
 
 #[test]
@@ -298,33 +314,71 @@ fn rasterize_is_greyed_for_a_mixed_selection() {
     assert!(!is_smart(&s, a) && !is_smart(&s, b), "both selected smart objects are rasterized");
 }
 
+/// Embed Linked follows the top-most selected layer in the stack, not the click order: enabled when
+/// it is a linked smart object, greyed when it is a pixel layer or an embedded smart object.
 #[test]
-fn embed_linked_wants_linked_smart_objects_only() {
+fn embed_linked_follows_the_top_most_selected_layer() {
     let mut s = session();
-    let embedded = smart_object(&mut s);
-    let linked = linked_object(&mut s, "embed");
-    let other = linked_object(&mut s, "embed-other");
-    let pixel = pixel_layer(&mut s);
+    let embedded_low = smart_object(&mut s);
+    let pixel_low = pixel_layer(&mut s);
+    let linked = linked_object(&mut s, "embed-top");
+    let pixel_high = pixel_layer(&mut s);
+    let embedded_high = smart_object(&mut s);
 
-    select(&mut s, &[pixel, embedded]);
-    refused(&mut s, EMBED, "mixes smart objects with other layers");
-    select(&mut s, &[embedded]);
+    select(&mut s, &[embedded_low]);
     refused(&mut s, EMBED, "embedded");
-
-    select(&mut s, &[linked, pixel]);
-    refused(&mut s, EMBED, "mixes smart objects with other layers");
-    // A linked and an embedded smart object, either one active.
-    select(&mut s, &[linked, embedded]);
-    refused(&mut s, EMBED, "not linked");
-    select(&mut s, &[embedded, linked]);
-    refused(&mut s, EMBED, "not linked");
-
     select(&mut s, &[linked]);
     enabled(&s, EMBED);
-    select(&mut s, &[other, linked]);
-    enabled(&s, EMBED);
+    // A linked smart object on top of a pixel layer or an embedded smart object: enabled.
+    for order in [[pixel_low, linked], [linked, pixel_low], [embedded_low, linked], [linked, embedded_low]] {
+        select(&mut s, &order);
+        enabled(&s, EMBED);
+    }
+    // A pixel layer or an embedded smart object on top of the linked one: greyed.
+    for order in [[pixel_high, linked], [linked, pixel_high]] {
+        select(&mut s, &order);
+        refused(&mut s, EMBED, "the top-most selected layer is a Pixel layer, not a linked smart object");
+    }
+    for order in [[embedded_high, linked], [linked, embedded_high]] {
+        select(&mut s, &order);
+        refused(&mut s, EMBED, "the top-most selected layer is an embedded smart object, not a linked smart object");
+    }
+
+    // Run with a pixel layer active: the linked smart object on top is embedded, nothing else changes.
+    select(&mut s, &[linked, pixel_low]);
+    let states = s.active().unwrap().history.entries().len();
     ran(&mut s, EMBED);
-    assert!(is_smart(&s, linked) && !is_linked(&s, linked), "the active linked smart object is embedded");
+    assert!(is_smart(&s, linked) && !is_linked(&s, linked), "the linked smart object is embedded");
+    assert!(layer(&s, pixel_low).is_some_and(|l| matches!(l.content, LayerContent::Raster(_))), "the pixel layer is untouched");
+    assert_eq!(s.active().unwrap().history.entries().len(), states + 1, "one step");
+}
+
+/// Two linked smart objects with a pixel layer and an embedded smart object between them, the
+/// top-most linked: Embed Linked embeds both in one step and skips the other layers.
+#[test]
+fn embed_linked_embeds_every_selected_linked_smart_object() {
+    let mut s = session();
+    let low = linked_object(&mut s, "embed-low");
+    let embedded = smart_object(&mut s);
+    let pixel = pixel_layer(&mut s);
+    let high = linked_object(&mut s, "embed-high");
+    for order in [[low, embedded, pixel, high], [high, pixel, embedded, low]] {
+        select(&mut s, &order);
+        enabled(&s, EMBED);
+    }
+    select(&mut s, &[high, low]);
+    enabled(&s, EMBED);
+    select(&mut s, &[low, embedded, pixel, high]);
+    let (states, before_embedded, before_pixel) = (s.active().unwrap().history.entries().len(), layer(&s, embedded), layer(&s, pixel));
+    let out = ran(&mut s, EMBED);
+    for id in [low, high] {
+        assert!(is_smart(&s, id) && !is_linked(&s, id), "{id} is embedded: {out}");
+    }
+    assert!(layer(&s, embedded) == before_embedded && layer(&s, pixel) == before_pixel, "the other layers are skipped");
+    assert_eq!(s.active().unwrap().history.entries().len(), states + 1, "one step");
+    assert_eq!(out["layer"], high, "the top-most first: {out}");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(is_linked(&s, low) && is_linked(&s, high), "Undo leaves both linked again");
 }
 
 #[test]

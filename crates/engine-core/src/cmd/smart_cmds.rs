@@ -157,9 +157,10 @@ fn one_embedded_smart(s: &Session) -> std::result::Result<(), String> {
     }
 }
 /// Several layers selected that mix smart objects with other layers (#18459, observed in the
-/// reference with a smart object and a pixel layer, in either order): only Convert to Smart Object,
+/// reference with a smart object and a pixel layer, in either order): Convert to Smart Object,
 /// Update All Modified Content, Embed All Linked, Convert to Linked… and Convert to Layers stay
-/// enabled, whichever layer is active; every other Smart Objects item is greyed.
+/// enabled, whichever layer is active; Edit Contents and Embed Linked follow the top-most selected
+/// layer (`top_selected_is`); every other Smart Objects item is greyed.
 pub(crate) fn mixed_selection(s: &Session) -> bool {
     matches!(selected_layers(s), Ok(Some(l)) if l.len() > 1 && l.iter().any(|l| is_smart(l)) && l.iter().any(|l| !is_smart(l)))
 }
@@ -181,14 +182,45 @@ fn only_smart_selected(s: &Session) -> std::result::Result<(), String> {
         _ => has_smart(s),
     }
 }
-/// Embed Linked: the selection is linked smart objects only (one or several).
-fn only_linked_selected(s: &Session) -> std::result::Result<(), String> {
-    let Some(layers) = selected_layers(s)? else { return has_linked(s) };
-    match (layers.iter().any(|l| is_linked(l)), layers.iter().all(|l| is_linked(l))) {
-        (true, true) => Ok(()),
-        (true, false) => Err("some selected smart objects are not linked; Embed Linked works on linked smart objects only".into()),
-        _ => has_linked(s),
+/// Edit Contents and Embed Linked with several layers selected (#18459, observed in the reference):
+/// enabled when the TOP-MOST selected layer in the Layers stack is a smart object (`what` = "a
+/// smart object") or a linked one, whatever else is selected and whichever layer was clicked last.
+/// One layer selected, or a selected group holding a smart object (not measured), keeps the
+/// active-layer check `alone`.
+fn top_selected_is(
+    s: &Session,
+    fits: fn(&Layer) -> bool,
+    what: &str,
+    alone: fn(&Session) -> std::result::Result<(), String>,
+) -> std::result::Result<(), String> {
+    match selected_layers(s)?.as_deref() {
+        Some([.., top]) if fits(top) => Ok(()),
+        Some([_, .., top]) => match &top.content {
+            LayerContent::Smart(_) => Err(format!("the top-most selected layer is an embedded smart object, not {what}")),
+            other => Err(format!("the top-most selected layer is {} {} layer, not {what}", other.article(), other.kind_name())),
+        },
+        _ => alone(s),
     }
+}
+fn top_selected_smart(s: &Session) -> std::result::Result<(), String> {
+    top_selected_is(s, is_smart, "a smart object", has_smart)
+}
+fn top_selected_linked(s: &Session) -> std::result::Result<(), String> {
+    top_selected_is(s, is_linked, "a linked smart object", has_linked)
+}
+/// Embed Linked without `layer` and with several layers selected: every selected linked smart
+/// object, top-most first, other layer kinds skipped (#18459). `None` runs it on one layer.
+fn selected_linked(s: &Session, p: &Value) -> Option<Vec<LayerId>> {
+    if p.get("layer").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let layers = selected_layers(s).ok()??;
+    let ids: Vec<LayerId> = layers.iter().rev().filter(|l| is_linked(l)).map(|l| l.id).collect();
+    (layers.len() > 1 && !ids.is_empty()).then_some(ids)
+}
+fn embed_source(meta: &Metadata, src: &SmartSource) -> Result<SmartSource> {
+    let (file_name, bytes) = source_bytes(meta, src).ok_or_else(|| other("the linked file can't be read"))?;
+    Ok(SmartSource::Embedded { file_name, bytes })
 }
 /// The layer a command that is enabled by the selection runs on when `layer` is not given: the
 /// active layer when it is one (`fits`), else the top-most selected layer that is.
@@ -293,7 +325,7 @@ mod source;
 
 pub(crate) use contents::on_close;
 pub use contents::{commit_child, contents_of, replace_contents_bytes, replace_contents_from_bytes};
-use contents::{edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all};
+use contents::{edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, set_sources, update_all};
 use filters::smart_mut;
 pub(crate) use filters::{add_smart_filter, add_smart_filter_in, filter_mask_paintable, filter_mask_surface, refresh_after_filter_mask_edit};
 use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
@@ -345,7 +377,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Contents",
             SO,
             r##"{"layer":id?} → opens the contents as a new document; saving (layer.smartObjects.saveContents) or closing it updates the smart object"##,
-            |s| unmixed(s).and_then(|_| any_selected_smart(s)),
+            top_selected_smart,
             edit_contents
         ),
         spec!(
@@ -427,14 +459,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToEmbedded",
             "Embed Linked",
             SO,
-            r##"{"layer":id?} (default: the active layer when it is a linked smart object, else the top-most selected one)"##,
-            |s| unmixed(s).and_then(|_| only_linked_selected(s)),
-            |s, p| {
-                let p = &selected_target(s, p, is_linked);
-                set_source(s, p, "Convert to Embedded", true, |meta, src| {
-                    let (file_name, bytes) = source_bytes(meta, src).ok_or_else(|| other("the linked file can't be read"))?;
-                    Ok(SmartSource::Embedded { file_name, bytes })
-                })
+            r##"{"layer":id?} (default: with several layers selected, every selected linked smart object in one step, other layers skipped; else the active layer)"##,
+            top_selected_linked,
+            |s, p| match selected_linked(s, p) {
+                Some(ids) => set_sources(s, &ids, "Convert to Embedded", true, embed_source),
+                None => set_source(s, &selected_target(s, p, is_linked), "Convert to Embedded", true, embed_source),
             }
         ),
         spec!(

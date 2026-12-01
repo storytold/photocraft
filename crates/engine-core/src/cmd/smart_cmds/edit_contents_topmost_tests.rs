@@ -66,9 +66,9 @@ fn a_smart_object_selected_with_other_layers_is_the_one_opened() {
     let smart = smart_object(&mut s);
     let above = pixel_layer(&mut s);
     select(&mut s, &[below, above, smart]);
-    // #18459: the menu greys Edit Contents for a selection that mixes smart objects with other layers;
+    // #18459: the menu greys Edit Contents when the top-most selected layer is not a smart object;
     // the command itself still opens the selected smart object.
-    assert!(!s.is_enabled(EDIT), "greyed for a mixed selection");
+    assert!(!s.is_enabled(EDIT), "greyed with a pixel layer on top");
     assert_eq!(super::edit_contents(&mut s, &json!({})).unwrap()["parentLayer"], smart);
     let mut s = session();
     let smart = smart_object(&mut s);

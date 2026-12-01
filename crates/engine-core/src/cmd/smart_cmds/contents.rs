@@ -27,32 +27,57 @@ pub(super) fn set_source(
     let id = layer_param(s, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let new = make(&doc.metadata, &smart(doc, id)?.source)?;
-    set_shared_source(s, id, label, keep_psd, new)
+    set_shared_sources(s, vec![(id, new)], label, keep_psd)
+}
+
+/// `set_source` for several smart objects in one history step (Embed Linked on a selection,
+/// #18459). Every source is made first, so one that fails refuses the whole step. The output's
+/// `layer` is the first of `ids`.
+pub(super) fn set_sources(
+    s: &mut Session,
+    ids: &[LayerId],
+    label: &str,
+    keep_psd: bool,
+    make: impl Fn(&Metadata, &SmartSource) -> Result<SmartSource>,
+) -> Result<Value> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let changes = ids.iter().map(|&id| Ok((id, make(&doc.metadata, &smart(doc, id)?.source)?))).collect::<Result<Vec<_>>>()?;
+    set_shared_sources(s, changes, label, keep_psd)
 }
 
 // Keep the shared-instance transaction out of the per-command source-builder instantiations.
-fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource) -> Result<Value> {
-    let (parent, contents_id, changed, warnings) = s.edit(label, |doc, _| {
-        let contents_id = smart(doc, id)?.contents_id;
-        let changed = instances(doc, contents_id);
+fn set_shared_sources(s: &mut Session, changes: Vec<(LayerId, SmartSource)>, label: &str, keep_psd: bool) -> Result<Value> {
+    let first = changes.first().map(|(id, _)| *id).ok_or_else(|| other("no smart object to change"))?;
+    let (parent, contents_ids, changed, warnings) = s.edit(label, |doc, _| {
+        let mut contents_ids = Vec::with_capacity(changes.len());
+        let mut changed: Vec<LayerId> = Vec::new();
         let mut warnings = std::collections::BTreeSet::new();
-        for &instance in &changed {
-            smart_mut(doc, instance)?.source = new.clone();
-            if !keep_psd {
-                detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
+        for (id, new) in &changes {
+            let contents_id = smart(doc, *id)?.contents_id;
+            if contents_ids.contains(&contents_id) {
+                continue;
             }
-            warnings
-                .extend(unapplied_filters(smart(doc, instance)?).into_iter().map(|n| format!("the {n} smart filter is not supported, so it was not applied")));
-            refresh_or_fail(doc, instance)?;
+            contents_ids.push(contents_id);
+            for instance in instances(doc, contents_id) {
+                smart_mut(doc, instance)?.source = new.clone();
+                if !keep_psd {
+                    detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
+                }
+                warnings.extend(
+                    unapplied_filters(smart(doc, instance)?).into_iter().map(|n| format!("the {n} smart filter is not supported, so it was not applied")),
+                );
+                refresh_or_fail(doc, instance)?;
+                changed.push(instance);
+            }
         }
-        Ok((doc.id, contents_id, changed, warnings))
+        Ok((doc.id, contents_ids, changed, warnings))
     })?;
     // An old editor must not overwrite newly replaced/relinked contents on close. Keep its
     // document open, but the next Edit Contents opens the replacement source.
-    s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
+    s.smart_links.retain(|l| l.parent != parent || !contents_ids.contains(&l.contents_id));
     // Every instance changed, not only `layer`: list them, so a caller doesn't repeat the
     // command once per copy (#4075).
-    Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
+    Ok(json!({"layer": first.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }
 
 pub(super) fn replace_contents(s: &mut Session, p: &Value) -> Result<Value> {
@@ -72,7 +97,7 @@ pub fn replace_contents_from_bytes(s: &mut Session, p: &Value, file_name: &str, 
 /// Replace Contents from a file's name and bytes: what the desktop and web file pickers hand over.
 pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
     decode_source(file_name, &bytes)?; // fail before touching the document
-    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) })
+    set_shared_sources(s, vec![(id, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) })], "Replace Contents", false)
 }
 
 /// The file name and bytes of smart object `id`'s contents.
