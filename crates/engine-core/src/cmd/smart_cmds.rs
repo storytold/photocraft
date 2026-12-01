@@ -444,3 +444,5 @@ mod indexed_bitmap_tests;
 mod reset_transform_enabled_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod update_modified_size_tests;

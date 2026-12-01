@@ -1,0 +1,110 @@
+use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
+
+use photocraft_doc::{ColorMode, Document, Layer, LayerContent, LayerId, SampleType, SmartObject};
+use photocraft_geom::{Rect, Size};
+use serde_json::json;
+
+use crate::Session;
+
+const UPDATE: &str = "layer.smartObjects.updateModifiedContent";
+const UPDATE_ALL: &str = "layer.smartObjects.updateAllModifiedContent";
+const WATCH: &str = "layer.smartObjects.updateChanged";
+const BEFORE: Rect = Rect::new(150, 120, 250, 180);
+
+/// A synthetic PNG with known canvas and opaque pixel bounds.
+fn write_png(path: &Path, size: Size, opaque: Rect, color: [f32; 4]) {
+    let mut source = Document::new("source", size, ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Pixels", source.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(opaque, &color);
+    source.layers.push(layer);
+    let png = photocraft_io::export(&source, "source.png", &Default::default()).unwrap();
+    std::fs::write(path, png.bytes).unwrap();
+}
+
+fn place(path: &Path, scale: u32) -> (Session, LayerId) {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    let placed = session.execute("file.placeLinked", json!({"path": path, "center": [200, 150], "scale": scale})).unwrap();
+    (session, LayerId(placed["layer"].as_u64().unwrap()))
+}
+
+fn smart(session: &Session, id: LayerId) -> &SmartObject {
+    let LayerContent::Smart(smart) = &session.active().unwrap().doc.layer(id).unwrap().content else { panic!("expected a linked smart object") };
+    smart
+}
+
+fn check_changed_size(command: &str, size: Size, expected: Rect) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.png");
+    write_png(&path, Size::new(100, 60), Rect::new(0, 0, 100, 60), [1.0, 0.0, 0.0, 1.0]);
+    let (mut session, id) = place(&path, 100);
+    assert_eq!(smart(&session, id).cache.as_ref().unwrap().content_bounds(), BEFORE);
+    if command == WATCH {
+        assert_eq!(session.execute(WATCH, json!({})).unwrap()["updated"], json!([]));
+    }
+    let steps = session.active().unwrap().history.past_len();
+    write_png(&path, size, Rect::from_size(size), [0.0, 0.0, 1.0, 1.0]);
+    // The watcher must see the file change on coarse timestamp file systems too.
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+    let result = session.execute(command, if command == UPDATE { json!({"layer": id.0}) } else { json!({}) }).unwrap();
+    if command == UPDATE {
+        assert_eq!(result["layer"], id.0);
+    } else {
+        assert_eq!(result["updated"], json!([id.0]));
+    }
+
+    let refreshed = smart(&session, id);
+    let cache = refreshed.cache.as_ref().unwrap();
+    assert_eq!(cache.content_bounds(), expected, "{command}");
+    assert_eq!(cache.rgba(200, 150), [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(session.active().unwrap().history.past_len(), steps + 1);
+    assert!(session.undo());
+    let restored = smart(&session, id).cache.as_ref().unwrap();
+    assert_eq!(restored.content_bounds(), BEFORE);
+    assert_eq!(restored.rgba(200, 150), [1.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn update_modified_content_centres_a_smaller_source() {
+    check_changed_size(UPDATE, Size::new(80, 80), Rect::new(160, 110, 240, 190));
+}
+
+#[test]
+fn update_all_centres_an_oversize_source_without_fitting_to_the_document() {
+    check_changed_size(UPDATE_ALL, Size::new(1000, 800), Rect::new(-300, -250, 700, 550));
+}
+
+#[test]
+fn watcher_centres_a_changed_source() {
+    check_changed_size(WATCH, Size::new(80, 80), Rect::new(160, 110, 240, 190));
+}
+
+#[test]
+fn same_size_update_keeps_placement_when_the_visible_bounds_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.png");
+    let size = Size::new(100, 60);
+    write_png(&path, size, Rect::new(10, 10, 20, 20), [1.0, 0.0, 0.0, 1.0]);
+    let (mut session, id) = place(&path, 100);
+    let before = smart(&session, id).placement_json();
+    write_png(&path, size, Rect::new(30, 20, 50, 30), [0.0, 0.0, 1.0, 1.0]);
+    session.execute(UPDATE, json!({"layer": id.0})).unwrap();
+    let refreshed = smart(&session, id);
+    assert_eq!(refreshed.placement_json(), before);
+    assert_eq!(refreshed.cache.as_ref().unwrap().content_bounds(), Rect::new(180, 140, 200, 150));
+}
+
+#[test]
+fn a_scaled_object_keeps_its_existing_transform_when_the_source_size_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.png");
+    write_png(&path, Size::new(100, 60), Rect::new(0, 0, 100, 60), [1.0, 0.0, 0.0, 1.0]);
+    let (mut session, id) = place(&path, 50);
+    let before = smart(&session, id).placement_json();
+    write_png(&path, Size::new(80, 80), Rect::new(0, 0, 80, 80), [0.0, 0.0, 1.0, 1.0]);
+    session.execute(UPDATE, json!({"layer": id.0})).unwrap();
+    let refreshed = smart(&session, id);
+    assert_eq!(refreshed.placement_json(), before);
+    assert_eq!(refreshed.cache.as_ref().unwrap().rgba(200, 150), [0.0, 0.0, 1.0, 1.0]);
+}
