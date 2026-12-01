@@ -6,6 +6,7 @@ use egui::Modifiers;
 use super::*;
 use crate::canvas::testing::{self, ToolEvent};
 use crate::state::Tool;
+use photocraft_engine::color_cmds::ColorExt;
 
 /// Document points per hit radius used by the session tests that call the pointer functions directly (zoom 1).
 const TOL: f64 = HIT_POINTS;
@@ -682,8 +683,8 @@ fn each_canvas_gates_the_raw_preview_on_its_actual_monitor() {
             icc: Some(Arc::new(profile.profile().to_bytes().to_vec())),
         })
         .collect();
-    a.session.color.set_displays(Ok(displays));
-    a.session.color.main_display = Some(1);
+    a.session.color_mut().set_displays(Ok(displays));
+    a.session.color_mut().main_display = Some(1);
     let ctx = a.ctx().clone();
     begin(&mut a, &ctx).unwrap();
     let idx = a.session.active_index().unwrap();

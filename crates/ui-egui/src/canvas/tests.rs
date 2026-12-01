@@ -57,7 +57,7 @@ fn global_warp_fallback_keeps_the_source_pixels_on_an_incompatible_display_or_re
     app.run("file.new", json!({"width":16,"height":16,"depth":8,"background":"transparent"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("edit.fill", json!({"color":"#cc8040"})).unwrap();
-    app.session.color.main_display = Some(1);
+    app.session.color_mut().main_display = Some(1);
     app.sync_views();
     let idx = app.session.active_index().unwrap();
     let ctx = app.ctx().clone();
