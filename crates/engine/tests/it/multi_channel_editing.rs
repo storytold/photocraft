@@ -331,7 +331,9 @@ fn explicit_layer_restriction_protects_the_layer_actually_edited() {
 }
 
 #[test]
-fn background_eraser_on_an_opaque_background_edits_only_selected_channels() {
+fn background_eraser_refuses_a_partial_channel_target_on_an_opaque_background() {
+    // A channel target short of the composite refuses the tool (#18096), the opaque Background
+    // included: the preview and the command both fail and nothing is written.
     for depth in [8, 16, 32] {
         let mut s = Session::new();
         s.execute("file.new", json!({"width":32,"height":24,"depth":depth})).unwrap();
@@ -339,15 +341,14 @@ fn background_eraser_on_an_opaque_background_edits_only_selected_channels() {
         subset(&mut s);
         let before = surface(&s);
         let id = s.active().unwrap().active_layer.unwrap();
+        let steps = s.active().unwrap().history.past_len();
         let p = json!({"points":[[12,12]],"size":12,"hardness":1,"tolerance":100});
-        let live = photocraft_engine::eraser_cmds::live_background_eraser(&s, &p).unwrap();
-        let shown = live.doc.layer(id).unwrap().surface().unwrap().clone();
-        s.execute("paint.backgroundEraser", p).unwrap();
-        let after = surface(&s);
-        unchanged(&before, &after);
-        assert!(before != after, "depth {depth}");
-        assert!(shown == after, "preview depth {depth}");
-        assert_eq!(before.format(), after.format());
+        assert!(photocraft_engine::eraser_cmds::live_background_eraser(&s, &p).is_err(), "preview depth {depth}");
+        let err = s.execute("paint.backgroundEraser", p).unwrap_err().to_string();
+        assert!(err.contains("target channels do not cover the composite"), "depth {depth}: {err}");
+        assert!(before == surface(&s), "depth {depth}: nothing erased");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "depth {depth}: no History step");
+        assert_eq!(before.format(), surface(&s).format());
         assert!(s.active().unwrap().doc.is_background(id));
     }
 }
@@ -1029,7 +1030,8 @@ fn named_layers_resolve_identically_for_painting_and_component_restoration() {
         ("image.adjustments.shadowsHighlights", json!({"shadowAmount":50})),
         ("filter.lensCorrection", json!({"distortion":20})),
         ("paint.magicEraser", json!({"x":10,"y":10,"tolerance":255})),
-        ("paint.backgroundEraser", json!({"points":[[8,8],[22,12]],"size":9,"tolerance":100})),
+        // The Background Eraser refuses a partial colour-channel target (#18096); it resolves a
+        // named layer with the composite in its own test below.
         ("path.fill", json!({"color":"#ffffff"})),
         ("path.stroke", json!({"size":9,"color":"#ffffff"})),
     ] {
@@ -1049,6 +1051,21 @@ fn named_layers_resolve_identically_for_painting_and_component_restoration() {
         unchanged(&before, changed);
         assert!(&before != changed, "{command} must change the named layer");
     }
+}
+
+#[test]
+fn the_background_eraser_resolves_a_named_layer_on_the_composite() {
+    let mut s = setup("rgb", 32);
+    let id = s.active().unwrap().active_layer.unwrap();
+    let name = s.active().unwrap().doc.layer(id).unwrap().name.clone();
+    let before = surface(&s);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"color":"#333333"})).unwrap();
+    let active = surface(&s);
+    s.execute("paint.backgroundEraser", json!({"points":[[8,8],[22,12]],"size":9,"tolerance":100,"layer":name})).unwrap();
+    assert!(surface(&s) == active, "the active layer is untouched");
+    let changed = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+    assert!(&before != changed, "the named layer is edited");
 }
 
 #[test]

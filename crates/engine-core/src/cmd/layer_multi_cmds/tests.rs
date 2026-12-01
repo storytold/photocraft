@@ -665,8 +665,8 @@ fn align_each_edge() {
         let cases: [(&str, [Rect; 2]); 6] = [
             ("topEdges", [Rect::new(10, 5, 20, 15), Rect::new(40, 5, 50, 25)]),
             ("bottomEdges", [Rect::new(10, 20, 20, 30), Rect::new(40, 10, 50, 30)]),
-            // Union 5..30: centre 17.5; half-pixel offsets round towards the top.
-            ("verticalCenters", [Rect::new(10, 12, 20, 22), Rect::new(40, 7, 50, 27)]),
+            // Union 5..30: centre 17.5; half-pixel offsets round towards the bottom (#18282).
+            ("verticalCenters", [Rect::new(10, 13, 20, 23), Rect::new(40, 8, 50, 28)]),
             ("leftEdges", [Rect::new(10, 5, 20, 15), Rect::new(10, 10, 50, 30)]),
             ("rightEdges", [Rect::new(40, 5, 50, 15), Rect::new(10, 10, 50, 30)]),
             ("horizontalCenters", [Rect::new(25, 5, 35, 15), Rect::new(10, 10, 50, 30)]),

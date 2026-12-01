@@ -95,6 +95,21 @@ fn active_smart(s: &Session) -> std::result::Result<&SmartObject, String> {
 fn has_smart(s: &Session) -> std::result::Result<(), String> {
     active_smart(s).map(|_| ())
 }
+/// Layer ▸ Smart Objects ▸ Reset Transform: one smart object on its own, not fully locked. Measured
+/// in the reference application (#18287): greyed with Lock All on the object and with two or more
+/// layers selected, whatever their kinds. Lock Position or Lock Image Pixels alone, and a smart
+/// object inside a locked group, were not measured: they keep the transform's own refusal.
+fn can_reset_transform(s: &Session) -> std::result::Result<(), String> {
+    active_smart(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() > 1 {
+        return Err("several layers are selected; Reset Transform works on one smart object".into());
+    }
+    if d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| l.locks.all) {
+        return Err("the smart object is locked (Lock All)".into());
+    }
+    Ok(())
+}
 fn has_linked(s: &Session) -> std::result::Result<(), String> {
     match active_smart(s)?.source {
         SmartSource::Linked { .. } => Ok(()),
@@ -246,7 +261,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reset Transform",
             SO,
             r##"{"layer":id?} (the placement returns to 100 % of the current contents' own size with rotation, skew, Distort, Perspective and the Warp cleared, centred on the average of the placement's four corners; the smart filters stay; refused with nothing changed when the object can't be re-rendered (a visible filter PhotoCraft doesn't have, or contents that can't be read); one undo step)"##,
-            has_smart,
+            can_reset_transform,
             reset_transform
         ),
         spec!("layer.smartObjects.saveContents", "Save Contents", &[], "{} (in an Edit Contents document)", is_smart_child, |s, _| {
@@ -419,5 +434,7 @@ pub fn specs() -> Vec<CommandSpec> {
 mod stack_cache;
 mod unpack;
 
+#[cfg(test)]
+mod reset_transform_enabled_tests;
 #[cfg(test)]
 mod tests;
