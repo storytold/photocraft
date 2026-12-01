@@ -93,3 +93,17 @@ fn every_colour_channel_is_the_composite_and_paints() {
 fn a_cmyk_channel_keeps_painting() {
     paints(&mut session_in(ColorMode::Cmyk), stroke(Some(json!({"color": 0}))));
 }
+
+/// A refused target is refused before a floating selection drops: the piece stays floating, and
+/// neither the pixels nor History change.
+#[test]
+fn a_refused_target_leaves_a_floating_selection_floating() {
+    let mut s = session();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("select.float", json!({"dx": 8, "dy": 0, "copy": true})).unwrap();
+    let before = snapshot(&s);
+    let err = s.execute("paint.colorReplacement", stroke(Some(json!({"color": 0})))).unwrap_err().to_string();
+    assert_eq!(err, COLOR_REPLACEMENT_MASK);
+    assert!(snapshot(&s) == before, "nothing dropped or painted, no History state");
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+}

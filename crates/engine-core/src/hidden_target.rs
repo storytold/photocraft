@@ -55,8 +55,9 @@ fn shown(doc: &Document, id: LayerId) -> bool {
     doc.path_of(id).is_some_and(|path| (1..=path.len()).all(|n| path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(|l| l.visible)))
 }
 
-/// Why command `id` with `params` must not run: its target layer is hidden. `None` for other
-/// commands, channel targets, and visible layers.
+/// Why command `id` with `params` must not run: its target layer is hidden, or a Color Replacement
+/// target it can't recolour ([`color_replacement_target`]). `None` for other commands, channel
+/// targets, and visible layers.
 pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if !GATED.contains(&id) {
         return None;
@@ -66,8 +67,11 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         return None;
     }
     // The Color Replacement tool's target refusals come first: a hidden layer's mask gets them (#17782).
-    if id == "paint.colorReplacement" && color_replacement_target(s, &params).is_some() {
-        return None;
+    // Admission returns them, so a refused stroke leaves a floating selection floating, with no History step.
+    if id == "paint.colorReplacement"
+        && let Some(why) = color_replacement_target(s, &params)
+    {
+        return Some(why);
     }
     let st = s.active()?;
     if id == "layer.translate" && matches!(crate::commands::explicit_layer(s, &params), Ok(None)) && st.selected_layers().len() > 1 {
