@@ -112,6 +112,18 @@ pub fn parse_legacy_prefs(bytes: &[u8]) -> std::result::Result<(SavedPrefs, Vec<
     Ok((saved, invalid.iter().map(reset_value).collect()))
 }
 
+/// [`parse_legacy_prefs`] over the store's read of the one legacy path ([`store_options`] names only
+/// [`LEGACY_PREFS_FILE`]): a missing file or a failed read is no import.
+pub fn parse_legacy_slots(
+    reads: &[std::result::Result<Option<&[u8]>, &std::io::Error>],
+) -> std::result::Result<(SavedPrefs, Vec<craft::settings::SectionError>), String> {
+    match reads.first() {
+        Some(Ok(Some(bytes))) => parse_legacy_prefs(bytes),
+        Some(Ok(None)) | None => Err(format!("{LEGACY_PREFS_FILE} is missing")),
+        Some(Err(e)) => Err(format!("{LEGACY_PREFS_FILE}: {e}")),
+    }
+}
+
 /// The file the preferences lived in before `config.toml`, in the same folder. The settings store imports it while
 /// there is no `config.toml` and never writes or removes it, so an older build still finds it.
 pub const LEGACY_PREFS_FILE: &str = "preferences.json";
@@ -121,7 +133,7 @@ pub const LEGACY_PREFS_FILE: &str = "preferences.json";
 #[cfg(not(target_arch = "wasm32"))]
 pub fn store_options(dir: Option<&std::path::Path>) -> craft::settings::OpenOptions<SavedPrefs> {
     let location = dir.map_or(craft::settings::Location::Memory, |dir| craft::settings::Location::Dir(dir.to_path_buf()));
-    let legacy = dir.map(|dir| craft::settings::LegacyFile { path: dir.join(LEGACY_PREFS_FILE), parse: parse_legacy_prefs }).into_iter().collect();
+    let legacy = dir.map(|dir| craft::settings::LegacyFile { paths: vec![dir.join(LEGACY_PREFS_FILE)], parse: parse_legacy_slots }).into_iter().collect();
     craft::settings::OpenOptions::new(location).legacy(legacy)
 }
 

@@ -2,6 +2,9 @@ use serde_json::json;
 
 use super::*;
 
+#[path = "combine_shapes_hidden_top_layer_tests.rs"]
+mod combine_shapes_hidden_top_layer_tests;
+
 /// Rejected strokes roll back earlier geometry edits without adding history.
 #[test]
 fn stroke_validation_rejects_hostile_values_without_editing_history() {

@@ -157,6 +157,20 @@ pub(crate) fn cells(app: &PhotocraftApp) -> usize {
 /// The Edit in Quick Mask Mode command, which the rail's footer shows as a rail button.
 pub(crate) const QUICK_MASK: &str = "select.editInQuickMaskMode";
 
+/// The Quick Mask "Don't show again" for [`run_quick_mask`]'s warning.
+pub(crate) const QUICK_MASK_NO_PIXELS_PREF: &str = "quickMask.noPixelsSelected";
+
+/// Edit in Quick Mask Mode as the button, Q and the menu run it: leaving with a mask that selects nothing, after
+/// entering with a selection, warns "No pixels are selected." with OK and "Don't show again", as the reference
+/// application does (#17492). The command channel's `engine.execute` doesn't come here and stays non-modal.
+pub(crate) fn run_quick_mask(app: &mut PhotocraftApp, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    let reply = app.run(QUICK_MASK, params)?;
+    if reply.get("noPixels").and_then(serde_json::Value::as_bool) == Some(true) {
+        let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), QUICK_MASK_NO_PIXELS_PREF);
+    }
+    Ok(reply)
+}
+
 /// Quick Mask as a rail button, the size of the tool buttons: a click runs Edit in Quick Mask Mode, and the button shows
 /// on while the active document is in Quick Mask.
 fn quick_mask_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
