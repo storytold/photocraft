@@ -1134,6 +1134,14 @@ impl StrokeRenderer {
         self.generator.wants_time()
     }
 
+    /// Use the airbrush clock only while the pointer rests. Moving samples retain the untimed
+    /// smoothing and distance spacing of an Erase to History drag.
+    #[must_use]
+    pub fn with_stationary_airbrush(mut self) -> Self {
+        self.generator.use_stationary_airbrush();
+        self
+    }
+
     /// The string between the brush and the pointer while smoothing lags (see
     /// [`Smoother::string`](crate::dynamics::Smoother::string)).
     pub fn smoothing_string(&self) -> Option<([f64; 2], [f64; 2])> {

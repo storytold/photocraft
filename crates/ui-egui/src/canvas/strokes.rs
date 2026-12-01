@@ -264,12 +264,13 @@ pub(super) enum EngineStroke {
 
 impl EngineStroke {
     /// The brush engine's strokes can change while the pointer is held still (see
-    /// `LiveStroke::wants_time`); the retouch strokes don't.
+    /// `LiveStroke::wants_time`), including Erase to History with Airbrush enabled.
     pub(super) fn wants_time(&self) -> bool {
         match self {
             EngineStroke::Brush(l) => l.wants_time(),
             EngineStroke::Mixer(l) => l.wants_time(),
-            EngineStroke::Retouch(_) | EngineStroke::Dab(_) => false,
+            EngineStroke::Retouch(l) => l.wants_time(),
+            EngineStroke::Dab(_) => false,
         }
     }
 
@@ -622,11 +623,17 @@ pub(super) fn offer_live_retouch(app: &mut PhotocraftApp, d: &PaintStroke) {
     if steps.iter().any(Result::is_err) {
         return;
     }
-    let rest: Vec<_> = d.points.get(fed..).unwrap_or_default().iter().map(|q| photocraft_engine::paint::StrokePoint::new(q[0], q[1], q[2] as f32)).collect();
+    let rest = d.points.get(fed..).unwrap_or_default();
     // A refused offer (the brush changed mid-stroke, say) leaves the commit to render the stroke.
     match stroke {
-        EngineStroke::Retouch(live) if !dab => offer_retouch(app, live, &rest),
-        EngineStroke::Dab(live) if dab => offer_dab(app, live, &rest),
+        EngineStroke::Retouch(live) if !dab => {
+            let rest: Vec<_> = rest.iter().enumerate().map(|(i, point)| app.stylus.stroke_point(fed + i, point)).collect();
+            offer_retouch(app, live, &rest);
+        }
+        EngineStroke::Dab(live) if dab => {
+            let rest: Vec<_> = rest.iter().map(|q| photocraft_engine::paint::StrokePoint::new(q[0], q[1], q[2] as f32)).collect();
+            offer_dab(app, live, &rest);
+        }
         _ => {}
     }
 }
@@ -867,3 +874,7 @@ pub(crate) fn multiple_color_target(app: &PhotocraftApp) -> bool {
         && photocraft_engine::mask_view_cmds::current(st).is_none()
         && photocraft_engine::color_channels::selected(&app.session).is_some_and(|colors| colors.len() > 1)
 }
+
+#[cfg(test)]
+#[path = "eraser_history_build_up_tests.rs"]
+mod eraser_history_build_up_tests;

@@ -872,6 +872,14 @@ pub struct DabGenerator {
     /// The brush the step length is read from, apart from the builder so the walker can read it
     /// while its callback has the builder.
     step_brush: std::sync::Arc<BrushSettings>,
+    stationary_airbrush: Option<StationaryAirbrush>,
+}
+
+/// The airbrush's elapsed time while the input rests. Smoothing keeps its untimed input path.
+#[derive(Clone, Debug, Default)]
+struct StationaryAirbrush {
+    previous: Option<StrokePoint>,
+    elapsed: f64,
 }
 
 impl DabGenerator {
@@ -903,6 +911,40 @@ impl DabGenerator {
             dual: dual_on.then(|| DualBuilder::new(&brush)),
             scratch: Vec::new(),
             step_brush: std::sync::Arc::new(brush),
+            stationary_airbrush: None,
+        }
+    }
+
+    pub(crate) fn use_stationary_airbrush(&mut self) {
+        self.stationary_airbrush = Some(StationaryAirbrush::default());
+    }
+
+    fn smooth_point(&mut self, point: StrokePoint, out: &mut Vec<StrokePoint>) {
+        let Some(clock) = &mut self.stationary_airbrush else {
+            self.smoother.push(point, out);
+            return;
+        };
+        if !(point.x.is_finite() && point.y.is_finite()) {
+            return;
+        }
+        if let Some(previous) = clock.previous.replace(point)
+            && (point.x, point.y) == (previous.x, previous.y)
+        {
+            let delta = point.time - previous.time;
+            let elapsed = clock.elapsed + delta;
+            if delta > 0.0 && elapsed.is_finite() {
+                clock.elapsed = elapsed;
+                // A stationary dab advances the walker at the smoothed brush. The timestamp
+                // never enters the smoother, which can therefore still accept untimed moves.
+                let brush = self.smoother.pos.unwrap_or(point);
+                out.push(StrokePoint { time: elapsed, ..brush });
+                return;
+            }
+        }
+        let start = out.len();
+        self.smoother.push(StrokePoint { time: 0.0, ..point }, out);
+        for p in &mut out[start..] {
+            p.time = clock.elapsed;
         }
     }
 
@@ -934,7 +976,7 @@ impl DabGenerator {
                 p.pressure = posed.pressure;
                 p.pressure_present = posed.pressure_present;
             }
-            self.smoother.push(p, &mut sm);
+            self.smooth_point(p, &mut sm);
         }
         self.walk(&sm, dabs, dual);
         self.scratch = sm;
@@ -944,6 +986,11 @@ impl DabGenerator {
     pub fn finish(&mut self, dabs: &mut Vec<Dab>, dual: &mut Vec<Dab>) {
         let mut sm = Vec::new();
         self.smoother.finish(&mut sm);
+        if let Some(clock) = &self.stationary_airbrush {
+            for p in &mut sm {
+                p.time = clock.elapsed;
+            }
+        }
         self.walk(&sm, dabs, dual);
         self.walker.finish(&mut |s| self.builder.build_step(s, dabs));
         if let (Some(w), Some(db)) = (self.dual_walker.as_mut(), self.dual.as_mut()) {

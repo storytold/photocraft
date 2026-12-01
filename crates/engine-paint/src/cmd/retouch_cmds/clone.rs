@@ -3,8 +3,8 @@ use super::heal::history_source;
 use super::sampling::{SampleLayers, sample_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, SampleType, Session, Stroke, StrokePoint, Surface, Value,
-    alpha_index, apply_coverage, bad, coverage, damage_json, flag, has_pixel_layer, json, parse_blend, parse_brush, pattern_stamp, periodic, point,
-    reject_huge_stroke, restore_coverage, run_stroke, to_rgba,
+    alpha_index, apply_coverage, bad, coverage, damage_json, flag, has_pixel_layer, history_eraser_takes_time, json, parse_blend, parse_brush, pattern_stamp,
+    periodic, point, reject_huge_stroke, restore_coverage, run_stroke, to_rgba,
 };
 
 /// Where a clone stroke samples: `offset` / `source` params, else the active Clone Source slot,
@@ -315,6 +315,8 @@ pub struct LiveRetouch {
     brush: Box<BrushSettings>,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
+    /// Whether this Erase to History stroke lays timed airbrush dabs at rest.
+    timed_history_eraser: bool,
 }
 
 impl LiveRetouch {
@@ -360,7 +362,9 @@ impl LiveRetouch {
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, id, p)?;
         let pre_surf = surf.clone();
         // As `stroke_coverage`, which the commit uses.
+        let timed_history_eraser = stroke.brush.build_up && history_eraser_takes_time(s, p, cmd);
         let renderer = photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0);
+        let renderer = if timed_history_eraser { renderer.with_stationary_airbrush() } else { renderer };
         let opacity = stroke.brush.opacity;
         let brush = Box::new(stroke.brush.clone());
         let paint = match paint {
@@ -385,6 +389,7 @@ impl LiveRetouch {
             base,
             brush,
             points: Vec::new(),
+            timed_history_eraser,
         };
         live.push(&stroke.points)?;
         Ok(live)
@@ -406,6 +411,11 @@ impl LiveRetouch {
     /// Every point rendered so far, in order.
     pub fn points(&self) -> &[StrokePoint] {
         &self.points
+    }
+
+    /// Whether the canvas should keep feeding the position of a held pointer.
+    pub fn wants_time(&self) -> bool {
+        self.timed_history_eraser
     }
 
     /// The finished stroke as its commit would take it over ([`Session::offer_live_retouch`]).
@@ -438,7 +448,8 @@ impl LiveRetouch {
     /// the stroke now would add is drawn too (a lone first dab shows on the press), and redrawn on
     /// every step.
     /// Invalid coordinates reject the whole batch without changing the preview.
-    /// Only the position and pressure of `pts` are used: the commands take no tilt or times.
+    /// Position and pressure are always used. An Erase to History Airbrush stroke also uses the
+    /// sample times while the pointer is still.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -450,7 +461,16 @@ impl LiveRetouch {
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
-        let pts: Vec<_> = pts.iter().map(|q| StrokePoint::new(q.x, q.y, q.pressure)).collect();
+        let pts: Vec<_> = pts
+            .iter()
+            .map(|q| {
+                let mut point = StrokePoint::new(q.x, q.y, q.pressure);
+                if self.timed_history_eraser {
+                    point.time = q.time;
+                }
+                point
+            })
+            .collect();
         self.points.extend_from_slice(&pts);
         self.renderer.push(&pts);
         if self.wraps() {
