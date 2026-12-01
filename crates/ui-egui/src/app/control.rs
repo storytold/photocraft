@@ -81,14 +81,19 @@ impl PhotocraftApp {
             let mut write_error = None;
             let mut reply = match capture.result {
                 Ok(image) => screenshot_reply(capture.token, image, capture.region, capture.geometry, capture.path.as_deref(), &mut |path, bytes| {
-                    let Some(write) = self.services.automation_write.as_mut() else {
-                        return Err("automation write authority is not configured".into());
-                    };
-                    write(path, bytes).map_err(|error| {
-                        let message = error.to_string();
-                        write_error = Some(error);
-                        message
-                    })
+                    self.services
+                        .automation_write
+                        .as_mut()
+                        .ok_or_else(|| photocraft_engine::EngineError::Automation {
+                            code: AutomationErrorCode::PathNotAuthorized,
+                            message: "automation write authority is not configured".into(),
+                        })
+                        .and_then(|write| write(path, bytes))
+                        .map_err(|error| {
+                            let message = error.to_string();
+                            write_error = Some(error);
+                            message
+                        })
                 }),
                 Err(error) => {
                     let mut reply = serde_json::json!({"ok": false, "error": error});

@@ -664,19 +664,13 @@ pub fn saves_smart_contents(s: &Session, id: &str) -> bool {
 
 fn recorded_step_error(step: usize, id: &str, error: &EngineError) -> Value {
     let mut failure = json!({"step": step, "id": id, "error": error.to_string()});
-    if matches!(error.automation_code(), AutomationErrorCode::PathNotAuthorized | AutomationErrorCode::UnknownCommand) {
-        error.insert_automation_fields(&mut failure);
-    }
+    error.insert_automation_fields(&mut failure);
     failure
 }
 
 fn nested_step_failure(step: usize, id: &str, error: String, result: Value) -> Value {
-    let mut failure = json!({"step": step, "id": id, "error": error});
-    if action_path_refused(&result) {
-        failure["errorCode"] = json!(AutomationErrorCode::PathNotAuthorized);
-    }
-    failure["result"] = result;
-    failure
+    let code = result.pointer("/failed/errorCode").filter(|code| code.is_string()).cloned().unwrap_or_else(|| json!(AutomationErrorCode::InternalError));
+    json!({"step": step, "id": id, "error": error, "errorCode": code, "result": result})
 }
 
 /// Run enabled steps from `from`, retaining child results when nested work fails.
@@ -685,7 +679,10 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
     let mut failed = None;
     for (i, ActionStep { command: id, params }) in action.enabled_steps().skip_while(|(i, _)| *i < from) {
         if !consume_playback_step(s) {
-            failed = Some(json!({"step": i, "id": id, "error": format!("action playback exceeded the {}-step limit", MAX_PLAYBACK_STEPS), "limit": true}));
+            failed = Some(json!({
+                "step": i, "id": id, "error": format!("action playback exceeded the {}-step limit", MAX_PLAYBACK_STEPS),
+                "errorCode": AutomationErrorCode::BudgetExceeded, "limit": true
+            }));
             break;
         }
         let effective = crate::file_cmds::batch_open_params(s, id, params);
@@ -705,7 +702,7 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
                 // A nested batch or action that stopped at a limit stops this action too.
                 if let Some(error) = limit_stop(&value) {
                     // The child result stays, so the files a nested batch wrote before the stop are visible.
-                    let mut failure = json!({"step": i, "id": id, "error": error, "limit": true});
+                    let mut failure = json!({"step": i, "id": id, "error": error, "errorCode": AutomationErrorCode::BudgetExceeded, "limit": true});
                     failure["result"] = value;
                     failed = Some(failure);
                     break;
