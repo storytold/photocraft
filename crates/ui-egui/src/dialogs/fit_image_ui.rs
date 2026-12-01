@@ -12,8 +12,8 @@ use crate::PhotocraftApp;
 
 pub(crate) const COMMAND: &str = "file.automate.fitImage";
 const LIMIT: f64 = 300_000.0;
-const INVALID: &str = "Invalid numeric entry. A value between 1 and 300000 is required. Previous value inserted.";
-const RANGE: &str = "A value between 1 and 300000 is required. Closest value inserted.";
+const INVALID: &str = "Enter a dimension from 1 to 300000 pixels. The last valid dimension was kept.";
+const RANGE: &str = "Dimensions must be from 1 to 300000 pixels. The value was adjusted to the nearest limit.";
 
 #[derive(Clone, Copy)]
 struct Side {
