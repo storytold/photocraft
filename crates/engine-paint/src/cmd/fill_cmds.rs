@@ -217,7 +217,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                 // A symmetry turns about the selection's own centre (also where it reaches past the canvas), the canvas
                 // centre without one.
                 let centre = sel.as_ref().map_or(doc_bounds, |m| m.content_bounds());
-                let centre = (f64::from(centre.x0 + centre.x1) / 2.0, f64::from(centre.y0 + centre.y1) / 2.0);
+                let centre = ((f64::from(centre.x0) + f64::from(centre.x1)) / 2.0, (f64::from(centre.y0) + f64::from(centre.y1)) / 2.0);
                 let place = photocraft_compose::scripted_pattern::Area { rect: area, canvas: doc_bounds, centre, path: path.as_deref() };
                 Source::Pixels(area, scripted(p, script, &tile, &pat, place)?)
             } else {

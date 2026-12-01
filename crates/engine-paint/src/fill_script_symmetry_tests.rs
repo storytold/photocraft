@@ -143,6 +143,21 @@ fn a_selection_moves_the_centre_to_its_own() {
 }
 
 #[test]
+fn a_selection_past_the_canvas_edge_keeps_its_own_centre() {
+    let mut s = session();
+    // A selection from x -100 to 200 (left of the canvas too): its centre is x 50, not the 100 of its visible part.
+    s.edit("selection", |doc, _| {
+        let mut sel = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+        sel.fill_rect(photocraft_geom::Rect::new(-100, 0, 200, 150), &[1.0]);
+        doc.selection = Some(sel);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.fill", symmetry(json!({"symmetryType": 1}))).unwrap();
+    assert_eq!(painted_bounds(&s, 600, 400), Some((0, 82, 100, 112)), "mirrored about x 50");
+}
+
+#[test]
 fn fill_mode_and_opacity_apply_to_the_copies() {
     let mut s = session();
     s.execute("edit.fill", symmetry(json!({"symmetryType": 1, "opacity": 50}))).unwrap();
