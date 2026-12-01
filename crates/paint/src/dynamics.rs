@@ -120,12 +120,15 @@ pub struct Smoother {
     /// Has time passed between two input points? Then the stroke is timed, and a later point
     /// with no time since the last one moves the brush no further (not by the untimed pull).
     timed: bool,
+    /// Untimed input: the brush, and how far it trailed the path, where the arc being fed in
+    /// pieces (see [`Self::push_piece`]) began.
+    untimed_arc: Option<(StrokePoint, (f64, f64))>,
 }
 
 impl Smoother {
     /// `zoom` is the view zoom (only used with `adjust_for_zoom`).
     pub fn new(cfg: &Smoothing, zoom: f32) -> Self {
-        Self { cfg: cfg.clone(), zoom: f64::from(zoom.max(0.01)), pos: None, last_input: None, timed: false }
+        Self { cfg: cfg.clone(), zoom: f64::from(zoom.max(0.01)), pos: None, last_input: None, timed: false, untimed_arc: None }
     }
 
     fn active(&self) -> bool {
@@ -134,14 +137,17 @@ impl Smoother {
 
     /// Feed one input point; returns the brush positions to paint through.
     pub fn push(&mut self, p: StrokePoint, out: &mut Vec<StrokePoint>) {
-        self.push_part(p, 1.0, out);
+        self.push_piece(p, 1.0, p, out);
     }
 
-    /// [`Self::push`] for a point that is only `part` (0..=1) of a pointer sample: a piece of the
-    /// arc a [`CornerCurve`] lays between two samples. Input without timestamps takes one step per
-    /// sample, so a piece takes that part of a step, and how many pieces an arc is split into
-    /// doesn't change how strongly it is smoothed. Timed input steps by time and ignores `part`.
-    fn push_part(&mut self, p: StrokePoint, part: f64, out: &mut Vec<StrokePoint>) {
+    /// [`Self::push`] for a piece of the arc a [`CornerCurve`] lays between two pointer samples:
+    /// `along` (0..=1) of the way along the arc to the sample `end`. Timed input steps by time
+    /// and ignores both. Input without timestamps takes one step per sample, and the arc keeps
+    /// that: the brush reaches `end`'s smoothed position exactly where a straight segment would
+    /// have put it, and in between follows the arc, trailing it by a lag that runs evenly from
+    /// the arc's start to its end. Pulled a step's share at a time, the brush chased the moving
+    /// arc and fell far behind it (#2138).
+    fn push_piece(&mut self, p: StrokePoint, along: f64, end: StrokePoint, out: &mut Vec<StrokePoint>) {
         // A point without a position is dropped: kept, it would make every later smoothed position NaN.
         if !(p.x.is_finite() && p.y.is_finite()) {
             return;
@@ -188,15 +194,29 @@ impl Smoother {
             // No time passed (two reports in one millisecond): the brush stays where it is.
             return;
         }
-        let (iters, step) = if has_time {
-            let steps = dt / SMOOTHING_STEP_MS;
-            let iters = steps.ceil().clamp(1.0, 64.0);
-            // Each of `iters` moves covers `steps / iters` steps' worth of pull.
-            (iters as usize, 1.0 - (1.0 - a).powf(steps.min(64.0) / iters))
-        } else {
-            // Untimed input keeps its per-point pull; a piece of an arc takes `part` of it.
-            (1, 1.0 - amount.min(0.95).powf(part.clamp(0.0, 1.0)))
-        };
+        if !has_time {
+            // Untimed input keeps its per-sample pull, which takes the brush to `to`.
+            let (from, lag) = *self.untimed_arc.get_or_insert_with(|| {
+                let a = prev_input.unwrap_or(p);
+                (pos, (a.x - pos.x, a.y - pos.y))
+            });
+            let to = pull(&from, &end, 1.0 - amount.min(0.95));
+            let along = if along.is_finite() { along.clamp(0.0, 1.0) } else { 1.0 };
+            let cur = if along >= 1.0 {
+                self.untimed_arc = None;
+                to
+            } else {
+                let (lx, ly) = (lag.0 + (end.x - to.x - lag.0) * along, lag.1 + (end.y - to.y - lag.1) * along);
+                StrokePoint { x: p.x - lx, y: p.y - ly, time: p.time, ..pull(&from, &to, along) }
+            };
+            out.push(cur);
+            self.pos = Some(cur);
+            return;
+        }
+        let steps = dt / SMOOTHING_STEP_MS;
+        let iters = steps.ceil().clamp(1.0, 64.0);
+        // Each of `iters` moves covers `steps / iters` steps' worth of pull.
+        let (iters, step) = (iters as usize, 1.0 - (1.0 - a).powf(steps.min(64.0) / iters));
         let mut cur = pos;
         for _ in 0..iters {
             cur = pull(&cur, &p, step);
@@ -255,12 +275,19 @@ pub fn smooth_points(cfg: &Smoothing, zoom: f32, pts: &[StrokePoint]) -> Vec<Str
     out
 }
 
+/// A point on a [`CornerCurve`] path: the point, how far (0..=1) along its arc, and the pointer
+/// sample that arc ends at.
+type Piece = (StrokePoint, f64, StrokePoint);
+
 /// Longest straight piece, in pixels, a [`CornerCurve`] arc is split into.
 const CURVE_STEP_PX: f64 = 2.0;
 /// Most pieces one [`CornerCurve`] arc is split into.
 const MAX_CURVE_STEPS: usize = 64;
-/// Longest arc handle, as a multiple of its chord. Centripetal Catmull-Rom handles can outgrow a
-/// short chord between two long ones; capped, the short arc can't swing out into a loop.
+/// Longest arc handle, as a multiple of the shorter chord at its point. Centripetal Catmull-Rom
+/// handles can outgrow a short chord between two long ones, and a long chord's handle can swing
+/// far out to meet the heading a short chord next to it sets. Capped by both chords at the point,
+/// a short arc can't loop, and a corner is rounded only within its shorter leg: a small turn at
+/// the end of a long, fast move bends the move's last few pixels, not hundreds of them.
 const MAX_HANDLE_PER_CHORD: f64 = 1.5;
 
 /// Rounds the corners of the pointer's path (#2138). Pointer samples arrive far apart on a fast
@@ -285,6 +312,9 @@ struct CornerCurve {
     /// The path's velocity (per unit of centripetal knot) at the start of the next arc, when it
     /// is already fixed: by the arc drawn into that point. `None` starts along the chord.
     start_vel: Option<(f64, f64)>,
+    /// Length of the chord that ends where the next arc starts, which caps that arc's start
+    /// handle (see [`MAX_HANDLE_PER_CHORD`]). `None`: no chord before it.
+    start_chord: Option<f64>,
     /// The arc `prev` → `last` is not drawn yet.
     pending: bool,
     /// Longest leg time, in ms, that is still split into an arc. A longer leg stays one straight
@@ -303,11 +333,12 @@ impl CornerCurve {
     }
 
     /// Feed one point; appends the path points up to the newest one whose heading is known, each
-    /// with the part of a pointer sample it stands for (see [`Smoother::push_part`]).
-    fn push(&mut self, p: StrokePoint, out: &mut Vec<(StrokePoint, f64)>) {
+    /// with how far along its arc it is and the sample the arc ends at (see
+    /// [`Smoother::push_piece`]).
+    fn push(&mut self, p: StrokePoint, out: &mut Vec<Piece>) {
         let Some(b) = self.last else {
             self.last = Some(p);
-            out.push((p, 1.0));
+            out.push((p, 1.0, p));
             return;
         };
         let len = (p.x - b.x).hypot(p.y - b.y);
@@ -316,9 +347,10 @@ impl CornerCurve {
             self.finish(out);
             if !len.is_finite() {
                 self.start_vel = None;
+                self.start_chord = None;
             }
             self.last = Some(p);
-            out.push((p, 1.0));
+            out.push((p, 1.0, p));
             return;
         }
         if self.max_gap_ms.is_some_and(|g| p.time - b.time > g) {
@@ -326,15 +358,17 @@ impl CornerCurve {
             self.finish(out);
             let h = knot(&b, &p);
             self.start_vel = Some(((p.x - b.x) / h, (p.y - b.y) / h));
+            self.start_chord = Some(len);
             self.last = Some(p);
-            out.push((p, 1.0));
+            out.push((p, 1.0, p));
             return;
         }
         if let (true, Some(a)) = (self.pending, self.prev) {
             // Now the heading at `b` is known: along `a` → `p`, with centripetal weights.
             let (h0, h1) = (knot(&a, &b), knot(&b, &p));
             let v = |k: fn(&StrokePoint) -> f64| (k(&b) - k(&a)) / h0 - (k(&p) - k(&a)) / (h0 + h1) + (k(&p) - k(&b)) / h1;
-            self.start_vel = Some(self.arc(a, b, Some((v(|q| q.x), v(|q| q.y))), out));
+            self.start_vel = Some(self.arc(a, b, Some(((v(|q| q.x), v(|q| q.y)), len)), out));
+            self.start_chord = Some((b.x - a.x).hypot(b.y - a.y));
         }
         self.prev = Some(b);
         self.last = Some(p);
@@ -342,32 +376,35 @@ impl CornerCurve {
     }
 
     /// Draws the waiting arc, with a natural end (see [`Self::arc`]).
-    fn finish(&mut self, out: &mut Vec<(StrokePoint, f64)>) {
+    fn finish(&mut self, out: &mut Vec<Piece>) {
         if let (true, Some(a), Some(b)) = (self.pending, self.prev, self.last) {
             self.start_vel = Some(self.arc(a, b, None, out));
+            self.start_chord = Some((b.x - a.x).hypot(b.y - a.y));
         }
         self.pending = false;
     }
 
-    /// The arc `a` → `b` leaving `a` at `start_vel` and arriving at velocity `end_vel`, as path
-    /// points after `a` up to and including `b`; returns the velocity it arrives with. An end
-    /// without a velocity (the stroke's first point, the newest one) is natural: it bends as the
-    /// other end does, not straight along the chord, which put a slight S into the first arc.
-    fn arc(&self, a: StrokePoint, b: StrokePoint, end_vel: Option<(f64, f64)>, out: &mut Vec<(StrokePoint, f64)>) -> (f64, f64) {
+    /// The arc `a` → `b` leaving `a` at `start_vel` and arriving at velocity `end_vel` (with the
+    /// length of the chord after `b`), as path points after `a` up to and including `b`; returns
+    /// the velocity it arrives with. An end without a velocity (the stroke's first point, the
+    /// newest one) is natural: it bends as the other end does, not straight along the chord,
+    /// which put a slight S into the first arc.
+    fn arc(&self, a: StrokePoint, b: StrokePoint, end_vel: Option<((f64, f64), f64)>, out: &mut Vec<Piece>) -> (f64, f64) {
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let len = dx.hypot(dy);
         let h = len.sqrt();
-        // Bézier handles: a third of each end's derivative over this knot interval, capped.
-        let handle = |v: (f64, f64)| {
+        // Bézier handles: a third of each end's derivative over this knot interval, capped by the
+        // shorter chord at that end (this one, or its neighbour).
+        let handle = |v: (f64, f64), other: Option<f64>| {
             let (x, y) = (v.0 * h / 3.0, v.1 * h / 3.0);
             let m = x.hypot(y);
-            let cap = len * MAX_HANDLE_PER_CHORD / 3.0;
+            let cap = other.map_or(len, |o| len.min(o)) * MAX_HANDLE_PER_CHORD / 3.0;
             if m > cap && m.is_finite() { (x * cap / m, y * cap / m) } else { (x, y) }
         };
         // A natural end's derivative is (3·chord − m)/2, m the other end's, so the curve's second
         // derivative is zero there: as handles (a third of each), (chord − other handle)/2.
         let natural = |other: (f64, f64)| ((dx - other.0) / 2.0, (dy - other.1) / 2.0);
-        let (s, e) = match (self.start_vel.map(handle), end_vel.map(handle)) {
+        let (s, e) = match (self.start_vel.map(|v| handle(v, self.start_chord)), end_vel.map(|(v, next)| handle(v, Some(next)))) {
             (Some(s), Some(e)) => (s, e),
             (Some(s), None) => (s, natural(s)),
             (None, Some(e)) => (natural(e), e),
@@ -382,10 +419,9 @@ impl CornerCurve {
         let n = ((reach / CURVE_STEP_PX).ceil() as usize).clamp(1, MAX_CURVE_STEPS);
         let arrive = (e.0 * 3.0 / h, e.1 * 3.0 / h);
         if bend.is_nan() || bend <= 0.05 || n == 1 {
-            out.push((b, 1.0));
+            out.push((b, 1.0, b));
             return arrive;
         }
-        let part = 1.0 / n as f64;
         for i in 1..n {
             let f = i as f64 / n as f64;
             let g = 1.0 - f;
@@ -396,9 +432,9 @@ impl CornerCurve {
             let y = w0 * a.y + w1 * c1.1 + w2 * c2.1 + w3 * b.y;
             let dr = (b.rotation - a.rotation + 540.0).rem_euclid(360.0) - 180.0;
             let rotation = (a.rotation + dr * f as f32).rem_euclid(360.0);
-            out.push((StrokePoint { x, y, rotation, ..lerp_pt(&a, &b, f) }, part));
+            out.push((StrokePoint { x, y, rotation, ..lerp_pt(&a, &b, f) }, f, b));
         }
-        out.push((b, part));
+        out.push((b, 1.0, b));
         arrive
     }
 }
@@ -995,15 +1031,16 @@ pub struct DabGenerator {
     /// The brush the step length is read from, apart from the builder so the walker can read it
     /// while its callback has the builder.
     step_brush: std::sync::Arc<BrushSettings>,
-    curve_buf: Vec<(StrokePoint, f64)>,
+    curve_buf: Vec<Piece>,
 }
 
 impl DabGenerator {
     /// Does the stroke change with time while the pointer is held still (airbrush Build-up, or
-    /// smoothing still catching up)? The canvas then keeps feeding it the held point.
-    /// A held pointer also finishes the arc the [`CornerCurve`] keeps waiting for the next point.
+    /// smoothing still catching up)? The canvas then keeps feeding it the held point. Not for the
+    /// arc the [`CornerCurve`] waits to draw: the live stroke's tail preview shows it already,
+    /// and feeding the held point only for that would add it to the stroke's recorded points.
     pub fn wants_time(&self) -> bool {
-        self.walker.interval.is_some() || self.smoother.lagging() || self.curve.as_ref().is_some_and(|c| c.pending)
+        self.walker.interval.is_some() || self.smoother.lagging()
     }
 
     /// See [`Smoother::string`]; it ends at the pointer itself, not at the newest point the
@@ -1071,8 +1108,8 @@ impl DabGenerator {
         let mut cv = std::mem::take(&mut self.curve_buf);
         cv.clear();
         curve.push(p, &mut cv);
-        for &(q, part) in &cv {
-            self.smoother.push_part(q, part, sm);
+        for &(q, along, end) in &cv {
+            self.smoother.push_piece(q, along, end, sm);
         }
         self.curve_buf = cv;
     }
@@ -1095,8 +1132,8 @@ impl DabGenerator {
         if let Some(curve) = self.curve.as_mut() {
             curve.finish(&mut cv);
         }
-        for &(q, part) in &cv {
-            self.smoother.push_part(q, part, &mut sm);
+        for &(q, along, end) in &cv {
+            self.smoother.push_piece(q, along, end, &mut sm);
         }
         self.smoother.finish(&mut sm);
         self.walk(&sm, dabs, dual);
@@ -1168,17 +1205,28 @@ mod streaming_tests {
     use super::*;
 
     /// The step-by-step walk before the steps were streamed: every step of a point is collected
-    /// first, then built. The streamed walk must produce the same dabs.
+    /// first, then built. The streamed walk must produce the same dabs. Points go through the
+    /// smoothing pipeline whole first: Smoothing's rounded corners (#2138), then the smoother.
     fn buffered(brush: &BrushSettings, pts: &[StrokePoint]) -> (Vec<Dab>, Vec<Dab>) {
         let brush = brush.bounded_for_render();
         let mut smoother = Smoother::new(&brush.smoothing, 1.0);
-        let mut walker = DabGenerator::new(&brush, 1.0).walker;
+        let DabGenerator { mut walker, mut curve, .. } = DabGenerator::new(&brush, 1.0);
         let mut dual_walker = brush.dual_brush.enabled.then(|| PathWalker::new(None));
         let (mut builder, mut dual_builder) = (DabBuilder::new(&brush), brush.dual_brush.enabled.then(|| DualBuilder::new(&brush)));
         let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+        let mut cv = Vec::new();
+        match curve.as_mut() {
+            Some(c) => {
+                for p in pts {
+                    c.push(*p, &mut cv);
+                }
+                c.finish(&mut cv);
+            }
+            None => cv.extend(pts.iter().map(|p| (*p, 1.0, *p))),
+        }
         let mut sm = Vec::new();
-        for p in pts {
-            smoother.push(*p, &mut sm);
+        for (p, along, end) in cv {
+            smoother.push_piece(p, along, end, &mut sm);
         }
         smoother.finish(&mut sm);
         for p in sm {
@@ -1339,25 +1387,42 @@ mod corner_curve_tests {
         c.push(StrokePoint { rotation: 10.0, ..StrokePoint::new(100.0, 0.0, 1.0) }, &mut out);
         c.push(StrokePoint { rotation: 10.0, ..StrokePoint::new(100.0, 100.0, 1.0) }, &mut out);
         assert!(out.len() > 3, "the corner is an arc of several pieces: {}", out.len());
-        for (p, _) in &out {
+        for (p, _, _) in &out {
             assert!(p.rotation >= 350.0 || p.rotation <= 10.0, "rotation {} goes the long way round", p.rotation);
         }
     }
 
     #[test]
-    fn untimed_arc_pieces_add_up_to_one_smoothing_step() {
+    fn an_untimed_stroke_ends_where_plain_smoothing_ends_it() {
+        // Commands, actions and scripts send points without timestamps, and each one is a
+        // smoothing step. Rounded corners bend the path between the points but keep those steps:
+        // the brush ends where it would without the arcs. Pulled a share of a step per arc piece,
+        // it chased the moving arc and ended a quarter of a segment short (the Pattern Stamp
+        // left the end of its stroke unpainted).
         let cfg = Smoothing { amount: 0.6, ..Default::default() };
-        let (a, b) = (StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(100.0, 0.0, 1.0));
-        let (mut whole, mut pieces) = (Smoother::new(&cfg, 1.0), Smoother::new(&cfg, 1.0));
+        let pts = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0), (30.0, 40.0)].map(|(x, y)| StrokePoint::new(x, y, 1.0));
+        let mut plain = Smoother::new(&cfg, 1.0);
         let mut out = Vec::new();
-        whole.push(a, &mut out);
-        whole.push(b, &mut out);
-        pieces.push(a, &mut out);
-        for _ in 0..4 {
-            pieces.push_part(b, 0.25, &mut out);
+        for p in pts {
+            plain.push(p, &mut out);
         }
-        let (w, p) = (whole.pos.unwrap(), pieces.pos.unwrap());
-        assert!((w.x - p.x).abs() < 1e-9, "one step {} vs four quarter steps {}", w.x, p.x);
+        let (mut curve, mut curved) = (CornerCurve::new(None), Smoother::new(&cfg, 1.0));
+        let (mut pieces, mut drawn) = (Vec::new(), Vec::new());
+        for p in pts {
+            curve.push(p, &mut pieces);
+        }
+        curve.finish(&mut pieces);
+        for &(q, along, end) in &pieces {
+            curved.push_piece(q, along, end, &mut drawn);
+        }
+        assert!(drawn.len() > 2 * pts.len(), "the corners are arcs: {} points", drawn.len());
+        let (want, got) = (plain.pos.unwrap(), curved.pos.unwrap());
+        assert!((want.x - got.x).abs() < 1e-9 && (want.y - got.y).abs() < 1e-9, "ends at {got:?}, plain smoothing at {want:?}");
+        // Every sample's step lands where plain smoothing's does, not only the last.
+        let landed: Vec<_> = pieces.iter().zip(&drawn).filter(|((_, along, _), _)| *along >= 1.0).map(|(_, d)| (d.x, d.y)).collect();
+        let steps: Vec<_> = out.iter().map(|d| (d.x, d.y)).collect();
+        assert_eq!(landed.len(), steps.len());
+        assert!(landed.iter().zip(&steps).all(|(a, b)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9), "{landed:?} vs {steps:?}");
     }
 
     #[test]
