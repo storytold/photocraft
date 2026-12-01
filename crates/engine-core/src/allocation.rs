@@ -200,13 +200,19 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn read_file_within_reads_a_path_that_is_not_utf8() {
+    fn read_file_within_reads_a_path_that_is_not_utf8() -> std::io::Result<()> {
         use std::os::unix::ffi::OsStrExt;
-        let dir = std::env::temp_dir().join(format!("pc-read-within-nonutf8-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(std::ffi::OsStr::from_bytes(b"frame-\xff.png"));
-        std::fs::write(&path, [3u8; 4]).unwrap();
-        assert_eq!(read_file_within(&path, 10).unwrap(), vec![3u8; 4]);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(std::ffi::OsStr::from_bytes(b"frame-\xff.png"));
+        match std::fs::write(&path, [3u8; 4]) {
+            Ok(()) => assert_eq!(read_file_within(&path, 10)?, vec![3u8; 4]),
+            // Darwin's EILSEQ means this filesystem cannot represent the raw filename.
+            // Other setup failures must still fail the test.
+            Err(error) if cfg!(target_os = "macos") && error.raw_os_error() == Some(92) => {
+                eprintln!("Filesystem rejected the non-UTF-8 filename ({error}), skipping its read assertion");
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
     }
 }
