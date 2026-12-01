@@ -11,26 +11,15 @@ use serde_json::json;
 
 use super::{MESSAGE, NUDGE_MESSAGE};
 use crate::PhotocraftApp;
-use crate::state::Tool;
 
 /// A name and the locks it sets.
 type LockCase = (&'static str, fn(&mut Locks));
 
-/// A document of a Background and one red-filled layer, the Move tool picked and the layer selected.
+/// A document of a Background and one red-filled layer, the Move tool picked with Auto-Select off and the layer
+/// selected.
 fn harness() -> Harness<'static, Box<PhotocraftApp>> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
-        app.run("layer.new.layer", json!({})).unwrap();
-        app.run("select.rect", json!({"x": 40, "y": 40, "width": 20, "height": 20})).unwrap();
-        app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        app.run("select.deselect", json!({})).unwrap();
-        app.ui.tool = Tool::Move;
-        app.ui.tool_options.move_auto_select = false;
-        app
-    });
-    h.run_steps(6);
+    let mut h = crate::nudge_bundle_tests::harness();
+    h.state_mut().ui.tool_options.move_auto_select = false;
     h
 }
 

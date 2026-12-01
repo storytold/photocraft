@@ -6,18 +6,13 @@ use egui::Modifiers;
 use photocraft_doc::{Group, Layer, LayerContent, LayerId};
 use serde_json::json;
 
+use super::move_lock_test_util::{alerts, move_app, set_locks};
 use super::{GROUP_MESSAGE, MESSAGE};
 use crate::PhotocraftApp;
-use crate::state::Tool;
 
 /// A document with a Background and a group G of two layers, G1 and G2, the Move tool picked and G selected.
 fn group_of_two() -> (Box<PhotocraftApp>, LayerId, LayerId) {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
-    app.sync_views();
-    app.ui.tool = Tool::Move;
-    app.ui.tool_options.move_auto_select = false;
-    app.ui.extras.snap = false;
+    let mut app = move_app(json!({"width": 80, "height": 60}));
     let new_layer = |app: &mut PhotocraftApp| {
         app.run("layer.new.layer", json!({})).unwrap();
         app.session.active().unwrap().active_layer.unwrap()
@@ -33,29 +28,6 @@ fn group_of_two() -> (Box<PhotocraftApp>, LayerId, LayerId) {
     let group = app.session.active().unwrap().doc.layers.last().unwrap().id;
     app.run("layer.select", json!({"layer": group})).unwrap();
     (app, group, g2)
-}
-
-fn set_locks(app: &mut PhotocraftApp, id: LayerId, f: impl Fn(&mut photocraft_doc::Locks)) {
-    app.session
-        .edit("lock", |doc, _| {
-            f(&mut doc.layer_mut(id).unwrap().locks);
-            Ok(())
-        })
-        .unwrap();
-}
-
-/// The messages of the alerts left open, which are then closed.
-fn alerts(app: &mut PhotocraftApp) -> Vec<String> {
-    use craft::ui::dialog::StackDialog;
-    let ctx = app.ctx().clone();
-    let dialogs = &mut app.framework.dialogs;
-    let ids: Vec<_> = dialogs.stack().ids().collect();
-    let alert = |id| dialogs.get_by_id::<craft::ui::dialog::HostedAlert>(id)?.json_fields()?.get("message")?.as_str().map(String::from);
-    let messages = ids.iter().copied().filter_map(alert).collect();
-    for id in ids {
-        dialogs.cancel_by_id(&ctx, id);
-    }
-    messages
 }
 
 /// A Move-tool drag across the canvas and the alerts it opens.

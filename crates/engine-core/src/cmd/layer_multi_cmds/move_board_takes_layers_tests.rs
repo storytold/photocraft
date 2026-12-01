@@ -3,35 +3,8 @@
 //! A lock against auto-nesting on the board or on the layer keeps the layer loose, and layers of
 //! other boards are never taken.
 
+use super::move_board_test_util::{add_named_rect, children, doc, into, select, two_boards};
 use super::*;
-
-fn doc(s: &Session) -> &Document {
-    &s.active().unwrap().doc
-}
-
-fn add_rect(s: &mut Session, r: Rect, name: &str) -> LayerId {
-    s.edit("rect", |doc, active| {
-        let fmt = doc.pixel_format();
-        let mut l = Layer::raster(name.to_string(), fmt);
-        l.surface_mut().unwrap().fill_rect(r, &photocraft_raster::from_rgba(&fmt, [0.5, 0.5, 0.5, 1.0]));
-        let id = doc.insert_above(None, l);
-        *active = Some(id);
-        Ok(id)
-    })
-    .unwrap()
-}
-
-fn board(s: &mut Session, rect: [i32; 4], name: &str) -> LayerId {
-    LayerId(s.execute("layer.new.artboard", json!({"rect": rect, "name": name})).unwrap()["layer"].as_u64().unwrap())
-}
-
-fn into(s: &mut Session, id: LayerId, parent: LayerId) {
-    s.execute("layer.moveTo", json!({"layer": id.0, "target": parent.0, "position": "into"})).unwrap();
-}
-
-fn select(s: &mut Session, id: LayerId) {
-    s.execute("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
-}
 
 struct Doc {
     s: Session,
@@ -44,13 +17,10 @@ struct Doc {
 /// The issue's test document: Board1 (50,50-450,450) holds A, B and group G with G1; Board2
 /// (550,50-950,450) holds C; D (100,550-200,630) is a loose top-level layer.
 fn setup() -> Doc {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 1000, "height": 700})).unwrap();
-    let b1 = board(&mut s, [50, 50, 400, 400], "Board1");
-    let b2 = board(&mut s, [550, 50, 400, 400], "Board2");
-    let a = add_rect(&mut s, Rect::new(100, 100, 200, 200), "A");
+    let (mut s, b1, b2) = two_boards();
+    let a = add_named_rect(&mut s, Rect::new(100, 100, 200, 200), "A");
     into(&mut s, a, b1);
-    let b = add_rect(&mut s, Rect::new(250, 250, 350, 350), "B");
+    let b = add_named_rect(&mut s, Rect::new(250, 250, 350, 350), "B");
     into(&mut s, b, b1);
     let g = s
         .edit("group", |doc, _| {
@@ -61,19 +31,15 @@ fn setup() -> Doc {
         })
         .unwrap();
     into(&mut s, g, b1);
-    let c = add_rect(&mut s, Rect::new(600, 100, 700, 200), "C");
+    let c = add_named_rect(&mut s, Rect::new(600, 100, 700, 200), "C");
     into(&mut s, c, b2);
-    let d = add_rect(&mut s, Rect::new(100, 550, 200, 630), "D");
+    let d = add_named_rect(&mut s, Rect::new(100, 550, 200, 630), "D");
     Doc { s, b1, b2, c, d }
 }
 
 /// Drags the selected layers by `dx`,`dy` with the Move tool, auto-nesting on.
 fn drag(s: &mut Session, dx: i32, dy: i32) {
     s.execute("layer.translate", json!({"dx": dx, "dy": dy, "nest": true})).unwrap();
-}
-
-fn children(s: &Session, board: LayerId) -> Vec<LayerId> {
-    doc(s).layer(board).unwrap().children().unwrap().iter().map(|l| l.id).collect()
 }
 
 #[test]

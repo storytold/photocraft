@@ -198,6 +198,9 @@ mod merge_layers_history_match_tests;
 mod group_from_layers_one_layer_expanded_tests;
 
 #[cfg(test)]
+mod move_board_test_util;
+
+#[cfg(test)]
 mod move_artboard_overlap_tests;
 
 #[cfg(test)]

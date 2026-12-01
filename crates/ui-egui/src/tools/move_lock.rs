@@ -132,6 +132,10 @@ pub fn prompt(app: &mut PhotocraftApp) {
 }
 
 #[cfg(test)]
+#[path = "move_lock_test_util.rs"]
+mod move_lock_test_util;
+
+#[cfg(test)]
 #[path = "move_locked_nudge_alert_tests.rs"]
 mod move_locked_nudge_alert_tests;
 

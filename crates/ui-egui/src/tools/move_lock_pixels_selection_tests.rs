@@ -8,18 +8,13 @@ use photocraft_geom::Rect;
 use serde_json::json;
 
 use super::MESSAGE;
+use super::move_lock_test_util::{alerts, move_app, set_locks};
 use crate::PhotocraftApp;
-use crate::state::Tool;
 
 /// An 80×60 transparent document with one layer painted over (10..30)², (10..30)² selected, the Move tool picked
 /// with Auto-Select and snapping off.
 fn painted() -> (Box<PhotocraftApp>, LayerId) {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 80, "height": 60, "background": "transparent"})).unwrap();
-    app.sync_views();
-    app.ui.tool = Tool::Move;
-    app.ui.tool_options.move_auto_select = false;
-    app.ui.extras.snap = false;
+    let mut app = move_app(json!({"width": 80, "height": 60, "background": "transparent"}));
     let id = app.session.active().unwrap().active_layer.unwrap();
     app.session
         .edit("paint", |doc, _| {
@@ -29,29 +24,6 @@ fn painted() -> (Box<PhotocraftApp>, LayerId) {
         .unwrap();
     app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
     (app, id)
-}
-
-fn set_locks(app: &mut PhotocraftApp, id: LayerId, f: impl Fn(&mut photocraft_doc::Locks)) {
-    app.session
-        .edit("lock", |doc, _| {
-            f(&mut doc.layer_mut(id).unwrap().locks);
-            Ok(())
-        })
-        .unwrap();
-}
-
-/// The messages of the alerts left open, which are then closed.
-fn alerts(app: &mut PhotocraftApp) -> Vec<String> {
-    use craft::ui::dialog::StackDialog;
-    let ctx = app.ctx().clone();
-    let dialogs = &mut app.framework.dialogs;
-    let ids: Vec<_> = dialogs.stack().ids().collect();
-    let alert = |id| dialogs.get_by_id::<craft::ui::dialog::HostedAlert>(id)?.json_fields()?.get("message")?.as_str().map(String::from);
-    let messages = ids.iter().copied().filter_map(alert).collect();
-    for id in ids {
-        dialogs.cancel_by_id(&ctx, id);
-    }
-    messages
 }
 
 /// A Move-tool press inside the selection, a release at `to`, and the alerts it opens.
