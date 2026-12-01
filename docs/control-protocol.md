@@ -813,9 +813,12 @@ else}` is Photoshop's Insert Conditional as a step: it tests the document or act
 (`always`, `landscape`, `modeIsRGB`, `hasLayers`, `isBackground`, `hasPixelMask`… see its params)
 and plays the matching action by name, failing the caller when that action fails.
 
-Layer-panel **Quick Export as PNG** exports every selected layer as a separate PNG. A single
-Save dialog chooses the first filename; remaining files are numbered siblings with sanitized
-layer names. Selection is captured before opening the dialog; an unselected layer is excluded.
+Layer-panel **Quick Export as PNG** exports each selected layer or group with exportable pixels
+as a separate PNG. Each PNG uses its source name with unsafe filename characters replaced.
+For several outputs, desktop asks for one folder and the web downloads each file. Duplicate
+names get numbered alternatives, as do occupied filenames on desktop. A single output uses
+a Save dialog that lets you confirm replacing an existing file.
+Multiple selected sources are captured before opening the picker.
 
 ## Shared panel docking
 
