@@ -5,6 +5,7 @@ use egui::{Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
+use std::ops::RangeInclusive;
 
 use crate::PhotocraftApp;
 use crate::app::framework::BuildApp as _;
@@ -27,13 +28,23 @@ fn document(mode: &str) -> Box<PhotocraftApp> {
     app.ui.tool = Tool::Eraser;
     app.ui.tool_options.eraser_mode = mode.into();
     app.sync_views();
-    app.ui.views[0].zoom = 1.0;
+    testing::shown(&mut app);
+    let scale = app.canvas_ppp();
+    let view = &mut app.ui.views[0];
+    view.zoom = scale;
+    view.clear_pending();
+    testing::shown(&mut app);
+    assert_eq!(app.point_zoom(), 1.0, "the Block tests use one canvas point per image pixel");
     app
 }
 
 fn alpha(app: &PhotocraftApp, x: i32, y: i32) -> f32 {
     let st = app.session.active().unwrap();
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)[3]
+}
+
+fn block_pixels(app: &PhotocraftApp, xs: RangeInclusive<i32>) -> Vec<f32> {
+    (280..=320).flat_map(|y| xs.clone().map(move |x| alpha(app, x, y))).collect()
 }
 
 fn mode_dropdown(mode: &str) -> Harness<'static, Box<PhotocraftApp>> {
@@ -52,6 +63,21 @@ fn choose_mode(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
 
 #[test]
 fn changing_eraser_mode_in_the_dropdown_starts_a_separate_mark() {
+    let mut control = document("block");
+    testing::click(&mut control, END, Modifiers::NONE);
+    let block = block_pixels(&control, 280..=320);
+    let erased_x: Vec<_> = (280..=320).filter(|&x| alpha(&control, x, 300) == 0.0).collect();
+    let erased_y: Vec<_> = (280..=320).filter(|&y| alpha(&control, 300, y) == 0.0).collect();
+    assert_eq!((erased_x.len(), erased_y.len()), (16, 16));
+    assert_eq!(erased_x[15] - erased_x[0], 15);
+    assert_eq!(erased_y[15] - erased_y[0], 15);
+    for y in 280..=320 {
+        for x in 280..=320 {
+            let want = if erased_x.contains(&x) && erased_y.contains(&y) { 0.0 } else { 1.0 };
+            assert_eq!(alpha(&control, x, y), want, "the ordinary Block dab at ({x}, {y})");
+        }
+    }
+
     let modes = [("brush", "Brush"), ("pencil", "Pencil"), ("block", "Block")];
     for (from, _) in modes {
         for (to, label) in modes.into_iter().filter(|(to, _)| *to != from) {
@@ -67,12 +93,7 @@ fn changing_eraser_mode_in_the_dropdown_starts_a_separate_mark() {
             assert!(alpha(h.state(), 300, 300) < 0.1, "{from} to {to} marks the second click");
             assert!((110..=290).all(|x| alpha(h.state(), x, 300) == 1.0), "{from} to {to} leaves the gap opaque");
             if to == "block" {
-                for y in 292..=309 {
-                    for x in 292..=309 {
-                        let want = if (293..=308).contains(&x) && (293..=308).contains(&y) { 0.0 } else { 1.0 };
-                        assert_eq!(alpha(h.state(), x, y), want, "the Block dab at ({x}, {y})");
-                    }
-                }
+                assert!(block_pixels(h.state(), 280..=320) == block, "{from} to {to} matches the ordinary Block dab exactly");
             }
         }
     }
@@ -80,6 +101,7 @@ fn changing_eraser_mode_in_the_dropdown_starts_a_separate_mark() {
 
 #[test]
 fn picking_the_current_eraser_mode_or_leaving_it_alone_keeps_the_line() {
+    let mut ordinary = None;
     for pick_current_mode in [false, true] {
         let mut h = mode_dropdown("block");
         testing::click(h.state_mut(), START, Modifiers::NONE);
@@ -87,9 +109,16 @@ fn picking_the_current_eraser_mode_or_leaving_it_alone_keeps_the_line() {
             choose_mode(&mut h, "Block");
         }
         testing::click(h.state_mut(), END, Modifiers::SHIFT);
-        assert!((93..=308).all(|x| alpha(h.state(), x, 300) == 0.0), "the same Block mode keeps the whole horizontal line");
-        assert_eq!(alpha(h.state(), 200, 292), 1.0);
-        assert_eq!(alpha(h.state(), 200, 309), 1.0);
+        let erased_rows: Vec<_> = (280..=320).filter(|&y| alpha(h.state(), 200, y) == 0.0).collect();
+        assert_eq!(erased_rows.len(), 16);
+        assert_eq!(erased_rows[15] - erased_rows[0], 15);
+        assert!(erased_rows.iter().all(|&y| (100..=300).all(|x| alpha(h.state(), x, y) == 0.0)), "the same mode keeps the whole line");
+        let band = block_pixels(h.state(), 80..=320);
+        if let Some(ordinary) = &ordinary {
+            assert!(&band == ordinary, "reselecting Block preserves every pixel of the ordinary line");
+        } else {
+            ordinary = Some(band);
+        }
     }
 }
 
