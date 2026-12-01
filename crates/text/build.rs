@@ -2,10 +2,11 @@
 //! `docs/integration.md`).
 //!
 //! With `CRAFT_FONTS_DIR=<craft-fonts checkout>`, every font in its `fonts/manifest.txt` is
-//! embedded and exposed as `photocraft_text::CRAFT_FONTS`; unset, `CRAFT_FONTS` is empty and the
-//! build is exactly as before (an empty value counts as unset). Use an absolute path: build
-//! scripts run in the crate's directory, so a relative one resolves from `crates/text`. A bad
-//! checkout is a warning, or an error with `CRAFT_FONTS_REQUIRED=1` (release builds).
+//! staged under `OUT_DIR/craft_fonts/` and embedded via `OUT_DIR`-relative `include_bytes!` as
+//! `photocraft_text::CRAFT_FONTS`; unset, `CRAFT_FONTS` is empty and the build is exactly as
+//! before (an empty value counts as unset). Use an absolute path: build scripts run in the
+//! crate's directory, so a relative one resolves from `crates/text`. A bad checkout is a warning,
+//! or an error with `CRAFT_FONTS_REQUIRED=1` (release builds).
 //!
 //! PhotoCraft difference from the recipe: the web build (wasm32) embeds nothing. The wasm must
 //! stay under the 24 MiB gate in `packaging/web/package.sh` (#237; Cloudflare's per-file cap is
@@ -23,9 +24,10 @@ fn main() {
     println!("cargo::rerun-if-env-changed=CRAFT_FONTS_DIR");
     println!("cargo::rerun-if-env-changed=CRAFT_FONTS_REQUIRED");
     let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "wasm32");
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
     let mut src = String::from("pub static CRAFT_FONTS: &[CraftFont] = &[\n");
     if let Some(dir) = std::env::var_os("CRAFT_FONTS_DIR").filter(|d| !d.is_empty() && !wasm).map(PathBuf::from) {
-        match craft_fonts(&dir) {
+        match craft_fonts(&dir, &out_dir) {
             Ok(entries) => src.push_str(&entries),
             Err(e) if std::env::var_os("CRAFT_FONTS_REQUIRED").is_some() => {
                 println!("cargo::error=CRAFT_FONTS_DIR={}: {e}", dir.display());
@@ -34,7 +36,7 @@ fn main() {
         }
     }
     src.push_str("];\n");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("craft_fonts.rs");
+    let out = out_dir.join("craft_fonts.rs");
     if let Err(e) = std::fs::write(&out, src) {
         println!("cargo::error=writing {}: {e}", out.display());
     }
@@ -63,25 +65,61 @@ fn deflate_bundled_fonts() {
     }
 }
 
-/// One `CraftFont { .. }` initialiser per manifest line.
-fn craft_fonts(dir: &std::path::Path) -> Result<String, String> {
+/// Normalize a manifest-relative font path to forward-slash segments without `.`, `..`, or drives.
+fn normalize_rel_path(file: &str) -> Result<String, String> {
+    if file.starts_with('/') || file.starts_with('\\') || std::path::Path::new(file).is_absolute() {
+        return Err(format!("manifest path must be relative: {file}"));
+    }
+    let mut parts = Vec::new();
+    for raw in file.split(['/', '\\']) {
+        match raw {
+            "" | "." => continue,
+            ".." => return Err(format!("invalid manifest path (parent dir): {file}")),
+            part if part.contains(':') => return Err(format!("invalid manifest path (drive/colon): {file}")),
+            part => parts.push(part),
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!("empty manifest path: {file}"));
+    }
+    Ok(parts.join("/"))
+}
+
+/// Stage each manifest font under `OUT_DIR/craft_fonts/` and emit one `CraftFont { .. }` entry.
+fn craft_fonts(dir: &std::path::Path, out_dir: &std::path::Path) -> Result<String, String> {
     let manifest = dir.join("fonts/manifest.txt");
     println!("cargo::rerun-if-changed={}", manifest.display());
     let text = std::fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let stage_root = out_dir.join("craft_fonts");
     let mut out = String::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let f: Vec<&str> = line.split(" | ").map(str::trim).collect();
         let [family, style, file, scripts, ..] = f.as_slice() else {
             return Err(format!("malformed manifest line: {line}"));
         };
-        let path = dir.join(file).canonicalize().map_err(|e| format!("{file}: {e}"))?;
-        println!("cargo::rerun-if-changed={}", path.display());
+        let rel = normalize_rel_path(file)?;
+        let mut src_path = dir.to_path_buf();
+        for part in rel.split('/') {
+            src_path.push(part);
+        }
+        let src_path = src_path.canonicalize().map_err(|e| format!("{file}: {e}"))?;
+        println!("cargo::rerun-if-changed={}", src_path.display());
+
+        let mut dst_path = stage_root.clone();
+        for part in rel.split('/') {
+            dst_path.push(part);
+        }
+        if let Some(parent) = dst_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("creating {}: {e}", parent.display()))?;
+        }
+        std::fs::copy(&src_path, &dst_path).map_err(|e| format!("staging {rel}: {e}"))?;
+
+        let include_rel = format!("/craft_fonts/{rel}");
         let scripts: Vec<String> = scripts.split(',').map(|s| format!("{:?}", s.trim())).collect();
         let _ = writeln!(
             out,
-            "    CraftFont {{ family: {family:?}, style: {style:?}, scripts: &[{}], bytes: include_bytes!({:?}) }},",
+            "    CraftFont {{ family: {family:?}, style: {style:?}, scripts: &[{}], bytes: include_bytes!(concat!(env!(\"OUT_DIR\"), {include_rel:?})) }},",
             scripts.join(", "),
-            path.display().to_string(),
         );
     }
     Ok(out)
