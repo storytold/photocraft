@@ -74,7 +74,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             app.ui.tool_options.gradient_classic = classic;
         }
         let opacity = if classic { app.ui.tool_options.fill_opacity.clamp(0.0, 100.0) / 100.0 } else { 1.0 };
-        let sampler = |stops: &GradientStops, at| {
+        let sampler = move |stops: &GradientStops, at| {
             let color = sample(stops, at);
             color.with_alpha(color.a * opacity)
         };
