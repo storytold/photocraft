@@ -33,8 +33,8 @@ pub mod server;
 pub mod workspace;
 
 pub use bridge::BridgeClient;
-pub use error_code::AutomationErrorCode;
 pub use headless::Headless;
+pub use photocraft_engine::error::AutomationErrorCode;
 pub use server::{Backend, PhotocraftMcp};
 pub use workspace::AuthorizedWorkspace;
 
@@ -47,6 +47,12 @@ pub use gpu::GpuRenderer;
 pub enum AutomationError {
     #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
+    PathNotAuthorized(String),
+    #[error("I/O: {0}")]
+    FileNotFound(String),
+    #[error("{0}")]
+    BudgetExceeded(String),
     #[error("I/O: {0}")]
     Io(String),
     #[error(transparent)]

@@ -202,13 +202,17 @@ pub(crate) fn open_failure_id(app: &mut PhotocraftApp) -> craft::ui::dialog::Dia
 /// (the result is then `{"job": id, "pending": true}` and the edit lands when [`tick`] applies
 /// it), else synchronously like [`photocraft_engine::Session::execute`].
 pub fn run(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, String> {
+    run_typed(app, id, params).map_err(|error| error.to_string())
+}
+
+pub(crate) fn run_typed(app: &mut PhotocraftApp, id: &str, params: Value) -> photocraft_engine::Result<Value> {
     // A place is also a job where there are no threads (the web build): the session steps it a
     // slice per frame, and every other command stays synchronous there.
     let place = matches!(id, "file.placeEmbedded" | "file.placeLinked") && place_in_background(app);
     if !app.background_jobs && !place {
-        return app.session.execute(id, params).map_err(|e| e.to_string());
+        return app.session.execute(id, params);
     }
-    match app.session.start(id, params).map_err(|e| e.to_string())? {
+    match app.session.start(id, params)? {
         Started::Done(v) => Ok(v),
         Started::Job(job) => {
             app.jobs.last_started = Some(job);

@@ -81,6 +81,22 @@ fn unknown_names_suggest_the_right_method_or_command() {
 }
 
 #[test]
+fn engine_execute_keeps_the_command_error_and_disable_reason() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    let command = "select.all";
+    let expected = app.session.execute(command, json!({})).unwrap_err();
+    let photocraft_engine::EngineError::Disabled(_, reason) = &expected else { panic!("{expected}") };
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": command}));
+    assert_eq!(reply, json!({"ok": false, "error": expected.to_string(), "errorCode": "command_disabled", "reason": reason}));
+
+    let reply = call(&mut app, &ctx, "engine.execute", json!({"command": "file.new", "params": 7}));
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["errorCode"], "invalid_parameters");
+    assert!(reply["error"].as_str().is_some_and(|error| error.contains("params must be a JSON object")), "{reply}");
+}
+
+#[test]
 fn shift_right_brush_does_not_open_presets_or_paint() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();

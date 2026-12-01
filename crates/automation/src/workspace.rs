@@ -117,7 +117,7 @@ impl AuthorizedWorkspace {
 
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
         if self.read.is_empty() {
-            return Err(AutomationError::BadRequest(format!("{DENIED}: read authority is absent")));
+            return Err(AutomationError::PathNotAuthorized(format!("{DENIED}: read authority is absent")));
         }
         let mut not_found = None;
         for root in &self.read {
@@ -140,7 +140,7 @@ impl AuthorizedWorkspace {
     /// path is reported as `Ok(None)` for the caller to fall back to.
     pub fn open_pcraft(&self, path: &str) -> Result<Option<photocraft_doc::Document>, AutomationError> {
         if self.read.is_empty() {
-            return Err(AutomationError::BadRequest(format!("{DENIED}: read authority is absent")));
+            return Err(AutomationError::PathNotAuthorized(format!("{DENIED}: read authority is absent")));
         }
         let mut not_found = None;
         for root in &self.read {
@@ -193,7 +193,7 @@ impl AuthorizedWorkspace {
     /// whole (#5333). The same refusals, the same atomic replace.
     pub fn write_stream(&self, path: &str, write: &mut photocraft_format::atomic::StreamWriter<'_>) -> Result<(), AutomationError> {
         let relative = request_path(path, self.write.as_ref())?;
-        let root = self.write.as_ref().ok_or_else(|| AutomationError::BadRequest(format!("{DENIED}: write authority is absent")))?;
+        let root = self.write.as_ref().ok_or_else(|| AutomationError::PathNotAuthorized(format!("{DENIED}: write authority is absent")))?;
         let leaf = relative.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // The bytes are an image or document whatever the name says (`format` picks them), so
         // only a file of a kind PhotoCraft writes is replaced: never source, settings or notes
@@ -615,7 +615,7 @@ fn is_windows_device_name(component: &str) -> bool {
 }
 
 fn path_error(path: &str, reason: &str) -> AutomationError {
-    AutomationError::BadRequest(format!("automation path rejected: {reason}: `{path}`"))
+    AutomationError::PathNotAuthorized(format!("automation path rejected: {reason}: `{path}`"))
 }
 
 /// A `.pcraft` directory behind the read-root capability: bounded reads, no ambient paths.
@@ -638,7 +638,11 @@ impl photocraft_format::ByteSource for DirHandle {
 
 fn file_error(operation: &str, path: &str, error: std::io::Error) -> AutomationError {
     let kind = error.kind();
-    AutomationError::Io(format!("automation {operation} `{path}` failed ({kind:?}): {error}"))
+    let message = format!("automation {operation} `{path}` failed ({kind:?}): {error}");
+    match kind {
+        std::io::ErrorKind::NotFound => AutomationError::FileNotFound(message),
+        _ => AutomationError::Io(message),
+    }
 }
 
 /// Filesystem-bearing engine commands have not yet been converted to consume
@@ -821,7 +825,9 @@ fn looks_like_path(value: &str) -> bool {
 }
 
 fn command_error(id: &str) -> AutomationError {
-    AutomationError::BadRequest(format!("automation command `{id}` uses ambient filesystem paths and is disabled; use capability-scoped document methods"))
+    AutomationError::PathNotAuthorized(format!(
+        "automation command `{id}` uses ambient filesystem paths and is disabled; use capability-scoped document methods"
+    ))
 }
 
 /// An export owns only files it created through this held directory capability. Refuse
@@ -837,7 +843,7 @@ impl AuthorizedWorkspace {
     /// writes or removes goes through that held directory handle.
     pub(crate) fn export_sequence(&self, path: &str) -> Result<ExportSequence, AutomationError> {
         let relative = request_path(path, self.write.as_ref())?;
-        let root = self.write.as_ref().ok_or_else(|| AutomationError::BadRequest(format!("{DENIED}: write authority is absent")))?;
+        let root = self.write.as_ref().ok_or_else(|| AutomationError::PathNotAuthorized(format!("{DENIED}: write authority is absent")))?;
         ensure_export_dir(root, &relative).map_err(|e| file_error("mkdir", path, e))?;
         let dir = root.dir.open_dir(&relative).map_err(|e| file_error("open export directory", path, e))?;
         Ok(ExportSequence { dir, created: Vec::new() })

@@ -1,35 +1,17 @@
 use photocraft_engine::EngineError;
 use photocraft_io::IoError;
-use serde::{Deserialize, Serialize};
 
-use crate::AutomationError;
-
-/// Stable categories used by MCP callers. Display text may change independently.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AutomationErrorCode {
-    UnknownCommand,
-    CommandDisabled,
-    NoDocument,
-    InvalidParameters,
-    PathNotAuthorized,
-    FileNotFound,
-    Cancelled,
-    BudgetExceeded,
-    InternalError,
-}
+use crate::{AutomationError, AutomationErrorCode};
 
 impl AutomationError {
     pub(crate) fn code(&self) -> AutomationErrorCode {
         use AutomationErrorCode as Code;
         match self {
-            Self::Engine(EngineError::UnknownCommand(_)) => Code::UnknownCommand,
-            Self::Engine(EngineError::Disabled(..)) => Code::CommandDisabled,
-            Self::Engine(EngineError::NoDocument) => Code::NoDocument,
-            Self::BadRequest(_) | Self::Engine(EngineError::BadParams { .. }) => Code::InvalidParameters,
-            Self::Engine(EngineError::Cancelled) => Code::Cancelled,
-            Self::Engine(EngineError::BatchLimit(_) | EngineError::PsdApprovalRequired { .. } | EngineError::PsdHardBudget { .. })
-            | Self::Import(IoError::PsdApprovalRequired { .. } | IoError::PsdImportBudget { .. }) => Code::BudgetExceeded,
+            Self::Engine(error) => error.automation_code(),
+            Self::BadRequest(_) => Code::InvalidParameters,
+            Self::PathNotAuthorized(_) => Code::PathNotAuthorized,
+            Self::FileNotFound(_) => Code::FileNotFound,
+            Self::BudgetExceeded(_) | Self::Import(IoError::PsdApprovalRequired { .. } | IoError::PsdImportBudget { .. }) => Code::BudgetExceeded,
             Self::ReportedApp { code, .. } => *code,
             _ => Code::InternalError,
         }

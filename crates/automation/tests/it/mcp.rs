@@ -342,6 +342,7 @@ async fn preview_budget_failure_preserves_the_mcp_session() {
     for side in [0, 2049] {
         let reply = call(&client, "doc_render_preview", json!({"max_side": side})).await;
         assert_eq!(reply.is_error, Some(true));
+        assert_eq!(reply.structured_content.as_ref().unwrap()["code"], "budget_exceeded");
         assert!(text(&reply).contains("preview side exceeds"));
     }
     let preview = call(&client, "doc_render_preview", json!({"max_side": 32})).await;
@@ -811,6 +812,10 @@ async fn filesystem_policy_rejects_absolute_and_escaping_paths_before_effects() 
     let client = connect(headless_in(&root)).await;
 
     assert_ne!(call(&client, "doc_open", json!({"path": "inside.png"})).await.is_error, Some(true));
+    let missing = call(&client, "doc_open", json!({"path": "missing.png"})).await;
+    assert_eq!(missing.is_error, Some(true));
+    assert_eq!(missing.structured_content.as_ref().unwrap()["code"], "file_not_found");
+    assert!(text(&missing).contains("missing.png"));
     // An absolute path beneath the root is the same file (#2176).
     let inside = call(&client, "doc_open", json!({"path": root.join("inside.png").to_string_lossy()})).await;
     assert_ne!(inside.is_error, Some(true), "{}", text(&inside));
@@ -818,6 +823,7 @@ async fn filesystem_policy_rejects_absolute_and_escaping_paths_before_effects() 
     let response = call(&client, "doc_save", json!({"path": absolute.to_string_lossy()})).await;
     assert_eq!(response.is_error, Some(true));
     assert!(text(&response).contains("automation path rejected"), "{}", text(&response));
+    assert_eq!(response.structured_content.as_ref().unwrap()["code"], "path_not_authorized");
     assert!(!absolute.exists());
 
     for path in ["../outside/traversal.png", "..\\outside\\mixed.png", "C:/outside/prefix.png", ""] {

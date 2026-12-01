@@ -507,7 +507,7 @@ fn into_command_rows(mut reply: Value) -> Vec<Value> {
 fn ok_json(v: &Value) -> CallToolResult {
     let text = match json_bytes(v).and_then(|bytes| String::from_utf8(bytes).map_err(|error| AutomationError::Other(error.to_string()))) {
         Ok(text) => text,
-        Err(error) => return fail(format!("{error}; operation may have completed")),
+        Err(error) => return fail_coded(format!("{error}; operation may have completed"), error.code()),
     };
     bounded_tool_result(CallToolResult::success(vec![Content::text(text)]))
 }
@@ -515,7 +515,7 @@ fn ok_json(v: &Value) -> CallToolResult {
 fn bounded_tool_result(result: CallToolResult) -> CallToolResult {
     match json_bytes(&result) {
         Ok(_) => result,
-        Err(error) => fail(format!("{error}; operation may have completed")),
+        Err(error) => fail_coded(format!("{error}; operation may have completed"), error.code()),
     }
 }
 
@@ -527,6 +527,28 @@ fn fail(e: impl std::fmt::Display) -> CallToolResult {
     result
 }
 
+fn fail_coded(error: impl std::fmt::Display, code: crate::AutomationErrorCode) -> CallToolResult {
+    let error = error.to_string();
+    bounded_coded_error(error.clone(), json!({"code": code, "error": error}), code)
+}
+
+fn bounded_coded_error(text: String, structured: Value, code: crate::AutomationErrorCode) -> CallToolResult {
+    let mut result = CallToolResult::error(vec![Content::text(text)]);
+    result.structured_content = Some(structured);
+    if json_bytes(&result).is_ok() {
+        return result;
+    }
+    // The text still contains the full legacy details if only the structured copy was too large.
+    result.structured_content = Some(json!({"code": code}));
+    if json_bytes(&result).is_ok() {
+        return result;
+    }
+    let error = "response budget exceeded; operation may have completed";
+    let mut result = CallToolResult::error(vec![Content::text(error)]);
+    result.structured_content = Some(json!({"code": crate::AutomationErrorCode::BudgetExceeded, "error": error}));
+    result
+}
+
 /// Neither backend took the call. The backend is always headless or a bridge, so this only
 /// guards against a future backend kind.
 fn no_backend() -> CallToolResult {
@@ -535,7 +557,7 @@ fn no_backend() -> CallToolResult {
 
 fn png_result(png: &[u8], note: String) -> CallToolResult {
     if let Err(error) = check_png(png.len()) {
-        return fail(error);
+        return fail_coded(&error, error.code());
     }
     let b64 = base64::engine::general_purpose::STANDARD.encode(png);
     bounded_tool_result(CallToolResult::success(vec![Content::image(b64, "image/png"), Content::text(note)]))
@@ -589,20 +611,7 @@ fn to_result(r: Result<Value, AutomationError>) -> Result<CallToolResult, McpErr
             if let AutomationError::ReportedApp { partial_result: Some(partial), .. } = e {
                 obj["partialResult"] = partial;
             }
-            let mut result = CallToolResult::error(vec![Content::text(text)]);
-            result.structured_content = Some(obj);
-            if json_bytes(&result).is_ok() {
-                return Ok(result);
-            }
-            // Keep legacy text and partial outputs if only the duplicate structured data is too large.
-            result.structured_content = Some(json!({"code": code}));
-            if json_bytes(&result).is_ok() {
-                return Ok(result);
-            }
-            let error = "response budget exceeded; operation may have completed";
-            let mut result = CallToolResult::error(vec![Content::text(error)]);
-            result.structured_content = Some(json!({"code": crate::AutomationErrorCode::BudgetExceeded, "error": error}));
-            result
+            bounded_coded_error(text, obj, code)
         }
     })
 }
@@ -737,7 +746,7 @@ impl PhotocraftMcp {
 
     async fn screenshot(&self, b: &BridgeClient, max_side: Option<u32>) -> Result<CallToolResult, McpError> {
         if max_side.is_some_and(|side| side > MAX_PREVIEW_SIDE) {
-            return Ok(fail(format!("automation preview side exceeds {MAX_PREVIEW_SIDE} pixels")));
+            return Ok(fail_coded(format!("automation preview side exceeds {MAX_PREVIEW_SIDE} pixels"), crate::AutomationErrorCode::BudgetExceeded));
         }
         let response = match b.call_read("ui.screenshot", json!({})).await {
             Ok(response) => response,
@@ -756,7 +765,7 @@ impl PhotocraftMcp {
             Err(error) => return Ok(fail(error)),
         };
         if let Err(error) = check_png(bytes.len()) {
-            return Ok(fail(error));
+            return Ok(fail_coded(&error, error.code()));
         }
         Ok(png_result(&bytes, "screenshot of the live app window".into()))
     }
@@ -1044,7 +1053,7 @@ impl PhotocraftMcp {
         {
             return Ok(match r {
                 Ok(png) => png_result(&png, format!("flattened preview (max side {max})")),
-                Err(e) => fail(e),
+                Err(e) => fail_coded(&e, e.code()),
             });
         }
         let Some(b) = self.bridge_client() else {
@@ -1261,7 +1270,7 @@ impl PhotocraftMcp {
 
     async fn batch(&self, p: BatchParams, mut waiter: Waiter) -> Result<CallToolResult, McpError> {
         if p.steps.len() > MAX_BATCH_STEPS {
-            return Ok(fail(format!("batch contains {} steps; maximum is {MAX_BATCH_STEPS}", p.steps.len())));
+            return Ok(fail_coded(format!("batch contains {} steps; maximum is {MAX_BATCH_STEPS}", p.steps.len()), crate::AutomationErrorCode::BudgetExceeded));
         }
         let stop = p.stop_on_error.unwrap_or(true);
         let total = p.steps.len();

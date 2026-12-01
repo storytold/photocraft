@@ -1,6 +1,21 @@
 use super::LayerId;
 use crate::command_hints;
 
+/// Stable categories shared by the desktop control channel and headless automation.
+#[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomationErrorCode {
+    UnknownCommand,
+    CommandDisabled,
+    NoDocument,
+    InvalidParameters,
+    PathNotAuthorized,
+    FileNotFound,
+    Cancelled,
+    BudgetExceeded,
+    InternalError,
+}
+
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum EngineError {
     /// Displays with the nearest registered ids, if any ([`command_hints`], #3674).
@@ -126,6 +141,21 @@ fn bytes_text(bytes: &u64) -> String {
 pub type Result<T> = std::result::Result<T, EngineError>;
 
 impl EngineError {
+    /// Classifies an error before displaying it, so localization and suggestions cannot
+    /// change how automation callers interpret a failure.
+    pub fn automation_code(&self) -> AutomationErrorCode {
+        use AutomationErrorCode as Code;
+        match self {
+            Self::UnknownCommand(_) => Code::UnknownCommand,
+            Self::Disabled(..) => Code::CommandDisabled,
+            Self::NoDocument => Code::NoDocument,
+            Self::BadParams { .. } => Code::InvalidParameters,
+            Self::Cancelled => Code::Cancelled,
+            Self::BatchLimit(_) | Self::PsdApprovalRequired { .. } | Self::PsdHardBudget { .. } => Code::BudgetExceeded,
+            _ => Code::InternalError,
+        }
+    }
+
     /// Whether an approval-required error also carries the unknown-capacity warning: capacity was
     /// unknown when the estimate was made and the estimate is above the warning threshold. A
     /// fresh measurement or a known capacity never sets it, and no number is invented for a

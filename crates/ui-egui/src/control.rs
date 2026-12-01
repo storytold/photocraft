@@ -62,10 +62,26 @@ pub use params::UI_SET_FIELDS;
 #[cfg(test)]
 use params::screen_point;
 
+fn run_waiting(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut PhotocraftApp) -> Result<Value, String>) -> Reply {
+    run_waiting_reply(app, wait, |app| run(app).map_err(|error| Reply::from_result(Err(error))))
+}
+
+fn run_waiting_command(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut PhotocraftApp) -> photocraft_engine::Result<Value>) -> Reply {
+    run_waiting_reply(app, wait, |app| {
+        run(app).map_err(|error| {
+            let mut reply = json!({"ok": false, "error": error.to_string(), "errorCode": error.automation_code()});
+            if let photocraft_engine::EngineError::Disabled(_, reason) = error {
+                reply["reason"] = json!(reason);
+            }
+            Reply::Done(reply)
+        })
+    })
+}
+
 /// Run a command the way automation does (script events off). Long commands may run as
 /// background jobs: by default the reply waits for the job's result (backward compatible); with
 /// `wait` false it is `{job, pending: true}` at once.
-fn run_waiting(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut PhotocraftApp) -> Result<Value, String>) -> Reply {
+fn run_waiting_reply(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut PhotocraftApp) -> Result<Value, Reply>) -> Reply {
     let events_enabled = app.session.prefs().script_events.enabled;
     if events_enabled {
         app.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
@@ -79,7 +95,8 @@ fn run_waiting(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut Photoc
         (Ok(_), Some(job)) if wait => Reply::AfterJob(job.0),
         // A dialog's confirm has no value of its own: the job it started is its reply.
         (Ok(Value::Null), Some(job)) => Reply::from_result(Ok(json!({"job": job.0, "pending": true}))),
-        (result, _) => Reply::from_result(result),
+        (Ok(result), _) => Reply::from_result(Ok(result)),
+        (Err(reply), _) => reply,
     }
 }
 

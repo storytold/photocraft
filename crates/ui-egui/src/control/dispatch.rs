@@ -4,7 +4,7 @@ use super::params::{
     BUTTONS, POINTER_MODIFIERS, UI_SET_FIELDS, bool_field, err, f32_field, f32_range, input_choice, input_modifiers, input_number, input_object, merged_object,
     modifiers_from, num_field, ok, uint_field,
 };
-use super::{ControlRequest, PhotocraftApp, Reply, Tool, Value, json, run_waiting};
+use super::{ControlRequest, PhotocraftApp, Reply, Tool, Value, json, run_waiting, run_waiting_command};
 use craft::behavior::dock::Action;
 use craft::behavior::geometry::CropGuide;
 use craft::behavior::geometry::crop::normalized_angle;
@@ -174,12 +174,12 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     // params and never open a dialog (an agent would otherwise get a modal instead of a
     // result). `ui.menu.invoke` behaves like a menu click, so it may open the dialog.
     if req.method == "engine.execute" && photocraft_engine::commands::find(id).is_some() {
-        return run_waiting(app, wait, |app| {
+        return run_waiting_command(app, wait, |app| {
             // These bypass `menus::invoke`: a Type box drag in progress applies its box first.
             crate::type_box_preview::end_drag(app);
             let revealed = (id == "layer.select").then(|| crate::layer_reveal::mark(app));
             let previous = std::mem::replace(&mut app.programmatic_playback, true);
-            let result = app.run(id, params);
+            let result = app.run_typed(id, params);
             app.programmatic_playback = previous;
             if let Some(revealed) = revealed {
                 crate::layer_reveal::file(app, revealed);
