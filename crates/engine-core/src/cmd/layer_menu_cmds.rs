@@ -437,15 +437,27 @@ fn stack_mode(s: &mut Session, p: &Value, cmd: &str, mode: Option<StackMode>) ->
     Ok(json!({"stackMode": mode.map(StackMode::id)}))
 }
 
+/// Stack Mode ▸ None needs a smart object that currently has a stack mode (#18291).
+fn has_stack_mode(s: &Session) -> Enabled {
+    has_smart(s)?;
+    match &active_layer(s)?.content {
+        LayerContent::Smart(sm) if sm.stack_mode.is_some() => Ok(()),
+        _ => Err("the smart object has no stack mode".into()),
+    }
+}
+
 macro_rules! stack_spec {
     ($id:literal, $label:literal, $mode:expr) => {
+        stack_spec!($id, $label, $mode, has_smart)
+    };
+    ($id:literal, $label:literal, $mode:expr, $enabled:expr) => {
         CommandSpec {
             id: concat!("layer.smartObjects.stackMode.", $id),
             label: $label,
             menu: &["Layer", "Smart Objects", "Stack Mode"],
             shortcut: None,
             params: r##"{"layer":id?}"##,
-            enabled: has_smart,
+            enabled: $enabled,
             run: |s, p| stack_mode(s, p, concat!("layer.smartObjects.stackMode.", $id), $mode),
             journal: true,
         }
@@ -1142,7 +1154,7 @@ pub fn specs() -> Vec<CommandSpec> {
         stack_spec!("standardDeviation", "Standard Deviation", Some(StackMode::StandardDeviation)),
         stack_spec!("summation", "Summation", Some(StackMode::Summation)),
         stack_spec!("variance", "Variance", Some(StackMode::Variance)),
-        stack_spec!("none", "None", None),
+        stack_spec!("none", "None", None, has_stack_mode),
         spec!(
             "layer.smartObjects.revealInFinder",
             "Reveal in Finder",
@@ -1223,6 +1235,8 @@ mod scale_effects_multi_select_tests;
 mod scale_effects_noop_tests;
 #[cfg(test)]
 mod stack_mode_history_tests;
+#[cfg(test)]
+mod stack_mode_none_enabled_tests;
 #[cfg(test)]
 mod tests;
 
