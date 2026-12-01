@@ -42,3 +42,16 @@ fn paste_lorem_replaces_a_new_layers_placeholder_in_its_creation_step() {
     assert!(session.undo());
     assert!(session.active().unwrap().doc.layer(id).is_none());
 }
+
+#[test]
+fn paste_lorem_clamps_both_oversized_character_offsets() {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": 300, "height": 120})).unwrap();
+    let layer = session.execute("type.create", json!({"x": 20, "y": 70, "text": "é猫Ω"})).unwrap()["layer"].as_u64().unwrap();
+    let beyond_wasm32 = u64::from(u32::MAX) + 1;
+
+    let result = session.execute("type.pasteLoremIpsum", json!({"layer": layer, "at": beyond_wasm32, "end": beyond_wasm32})).unwrap();
+
+    assert_eq!(result["caret"], 3 + LOREM_IPSUM.chars().count());
+    assert_eq!(session.execute("type.info", json!({"layer": layer})).unwrap()["text"], format!("é猫Ω{LOREM_IPSUM}"));
+}

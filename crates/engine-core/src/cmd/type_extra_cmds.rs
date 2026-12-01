@@ -805,8 +805,9 @@ fn paste_lorem(s: &mut Session, p: &Value) -> Result<Value> {
         // existing creation step; the first edit of an existing layer gets the type-edit label.
         let label = if range_end.is_some() && p.get("coalesce").and_then(Value::as_str).is_some() { "Edit Type Layer" } else { "Paste Lorem Ipsum" };
         let caret = with_text(s, p, label, |t, _| {
-            let at = p.get("at").and_then(Value::as_u64).map_or(t.text.len(), |c| byte_index(&t.text, c as usize));
-            let end = range_end.map_or(at, |c| byte_index(&t.text, usize::try_from(c).unwrap_or(usize::MAX)));
+            let to_byte = |c| byte_index(&t.text, usize::try_from(c).unwrap_or(usize::MAX));
+            let at = p.get("at").and_then(Value::as_u64).map_or(t.text.len(), to_byte);
+            let end = range_end.map_or(at, to_byte);
             let start = at.min(end);
             replace_text(t, start, at.max(end), LOREM_IPSUM);
             Ok(char_index(&t.text, start + LOREM_IPSUM.len()))
