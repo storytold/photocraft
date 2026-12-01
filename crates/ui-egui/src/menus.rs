@@ -137,6 +137,9 @@ mod arrange_menu_order_tests;
 mod arrange_menu_icons_tests;
 
 #[cfg(test)]
+mod combine_shapes_menu_entries_tests;
+
+#[cfg(test)]
 mod bar_cursor_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
