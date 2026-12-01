@@ -16,7 +16,7 @@ use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 
-use super::cursor_policy::{alt_loads_mixer, alt_samples, click_tool_cursor, mixer_target_locked, sample_target};
+use super::cursor_policy::{alt_loads_mixer, alt_samples, click_tool_cursor, paint_cursor_blocked, sample_target};
 use super::document_display::CanvasHost;
 
 use super::PhotocraftApp;
@@ -82,6 +82,8 @@ impl PaintStroke {
 pub(crate) struct PaintState {
     /// The stroke being drawn, from the press to the release.
     pub(crate) stroke: Option<PaintStroke>,
+    /// Where the Paint Bucket was pressed: it fills there on the release (#17744).
+    pub(crate) bucket: Option<[f64; 2]>,
 }
 
 /// The paint tool for one pass.
@@ -110,12 +112,12 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut PaintState, _response: 
     let ctx = app.ctx().clone();
     // The stroke is still painting what it was given: show its steps as they finish.
     if live_stroke_busy(app) {
-        ctx.request_repaint();
+        craft::ui::runtime::frame::request_repaint(&ctx);
     }
     // A held pen keeps the clock running for airbrush build-up and smoothing catch-up (asked
     // after the feed, which brings in what the stroke's thread last painted).
     if stroke_wants_time(app) {
-        ctx.request_repaint_after(Duration::from_millis(HOLD_REPEAT_MS as u64));
+        craft::ui::runtime::frame::request_repaint_after(&ctx, Duration::from_millis(HOLD_REPEAT_MS as u64).as_secs_f64());
     }
 }
 
@@ -162,6 +164,11 @@ fn clear_off_on_background(app: &mut PhotocraftApp, tool: Tool) {
     if tool == Tool::Brush && app.ui.tool_options.brush_clear && !app.held_erase && on_background && paint_target(app) == json!("pixels") {
         app.ui.tool_options.brush_clear = false;
     }
+    // The Paint Bucket's Behind is greyed on the Background (#12531), so a bucket click there
+    // turns it off the same way and the fill goes with the bucket's blend mode.
+    if tool == Tool::PaintBucket && app.ui.tool_options.bucket_behind && on_background && paint_target(app) == json!("pixels") {
+        app.ui.tool_options.bucket_behind = false;
+    }
 }
 
 /// Reports why a Mixer Brush press could not start: the two refusals every press would meet get
@@ -187,13 +194,23 @@ fn with_resize<R>(app: &mut PhotocraftApp, f: impl FnOnce(&mut crate::brush_resi
 
 /// A press the paint tool takes: the resize chord, the HUD Color Picker, a Mixer Brush load (a click
 /// that is done at once), or a stroke.
-/// A Paint Bucket or Magic Eraser press: the fill or the erase runs at the clicked pixel. Returns false for any other tool.
+/// A Paint Bucket click (run on its release, #17744) or a Magic Eraser press: the fill or the erase runs at the clicked
+/// pixel. Returns false for any other tool.
 fn click_tool(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2]) -> bool {
     match tool {
         Tool::PaintBucket => {
+            // The press path returns before the stroke paths clear-off call, so the buckets
+            // own clear-off on the Background (#12531) happens here, before the options are read.
+            clear_off_on_background(app, Tool::PaintBucket);
             let o = app.ui.tool_options.clone();
             let contents = if o.bucket_fill_pattern { "pattern" } else { "foreground" };
-            let mode = if o.bucket_clear { "clear" } else { o.bucket_blend_mode.label() };
+            let mode = if o.bucket_clear {
+                "clear"
+            } else if o.bucket_behind {
+                "behind"
+            } else {
+                o.bucket_blend_mode.label()
+            };
             let params = json!({
                 "x": at[0].floor(),
                 "y": at[1].floor(),
@@ -223,6 +240,33 @@ fn click_tool(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2]) -> bool {
         Tool::MagicEraser => crate::eraser_ui::click(app, tool, at[0], at[1]),
         _ => false,
     }
+}
+
+fn bucket_targets_pasteboard(app: &PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
+    let plain_shift = mods.shift && !mods.alt && !mods.ctrl && !mods.cmd;
+    let Some(st) = app.session.active() else { return false };
+    let (w, h) = (f64::from(st.doc.size.width), f64::from(st.doc.size.height));
+    let (x, y) = (at[0], at[1]);
+    let outside = x.is_finite() && y.is_finite() && (x < 0.0 || y < 0.0 || x >= w || y >= h);
+    plain_shift && outside && st.doc.selection.is_none()
+}
+
+/// Paint Bucket ⇧-click on the pasteboard sets the pasteboard colour to the foreground colour, as
+/// in the reference application (#12534): the custom colour, and use it, as the pasteboard menu's
+/// Select Custom Color… does. It is a preference, so no history state and no document change.
+/// Only a plain ⇧ with no selection: other modifiers and an active selection were not measured and
+/// keep today's fill. True when it handled the click.
+pub(crate) fn bucket_pasteboard_click(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
+    if !bucket_targets_pasteboard(app, at, mods) {
+        return false;
+    }
+    let [r, g, b, _] = app.session.tools.foreground;
+    let color = crate::color_picker_ui::hex([r, g, b]);
+    if let Err(e) = app.run("prefs.set", json!({"values": {"interface.canvasColor": "custom", "interface.canvasCustomColor": color}})) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+    true
 }
 
 fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer, at: [f64; 2], cx: &mut ToolContext<'_>) -> ToolAction {
@@ -256,7 +300,13 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
         }
         return ToolAction::Done;
     }
-    // The Paint Bucket and the Magic Eraser act on the click: no stroke, no drag.
+    // The Paint Bucket fills on the release, at the press point (#17744): nothing changes while
+    // the button is held, and the drag is ignored.
+    if button == PointerButton::Primary && tool == Tool::PaintBucket {
+        state.bucket = Some(at);
+        return ToolAction::Claimed;
+    }
+    // The Magic Eraser acts on the press: no stroke, no drag.
     if button == PointerButton::Primary && click_tool(app, tool, at) {
         return ToolAction::Done;
     }
@@ -323,7 +373,7 @@ impl CanvasTool for PaintTool<'_> {
         scope.with_app(|app| {
             crate::brush_cursor::sync_tip(app);
             // The readout request lasts one pass: a pass without pointer input repeats it.
-            app.brush_resize.hud(cx);
+            app.brush_resize.hud(app, cx);
             let Some(stroke) = state.stroke.as_ref() else { return };
             let stale_mixer =
                 stroke.tool == Tool::MixerBrush && app.live_stroke.is_some() && app.session.active_index().is_none_or(|idx| live_stroke(app, idx).is_none());
@@ -392,6 +442,10 @@ impl CanvasTool for PaintTool<'_> {
             }) {
                 return;
             }
+            if let Some(at) = state.bucket.take() {
+                click_tool(app, Tool::PaintBucket, at);
+                return;
+            }
             let Some(mut stroke) = state.stroke.take() else {
                 // The HUD Color Picker gesture: a control-channel one closes here.
                 crate::color_hud::release(&mut app.ui);
@@ -423,6 +477,7 @@ impl CanvasTool for PaintTool<'_> {
         let Self { scope, state } = self;
         scope.with_app(|app| {
             drop_stroke(app, state);
+            state.bucket = None;
             with_resize(app, |r, app| r.cancel(app, cx));
             // A cancelled right-press (Escape) ends the HUD whoever opened it; the held button's release is then no gesture.
             crate::color_hud::close(&mut app.ui);
@@ -466,8 +521,10 @@ impl CanvasTool for PaintTool<'_> {
             if alt_loads_mixer(tool, cx.mods) && !cx.mods.cmd {
                 return if cx.precise() { Cursor::Painted(PaintedCursor::Crosshair) } else { sample_target() };
             }
-            // Over a layer it can't paint (Lock All), the Mixer Brush shows a no-entry sign (#11957).
-            if tool == Tool::MixerBrush && mixer_target_locked(app) {
+            let sets_pasteboard = tool == Tool::PaintBucket
+                && cx.mods.shift
+                && cx.pointer.as_ref().and_then(|pointer| doc_point(cx, pointer.pos)).is_some_and(|at| bucket_targets_pasteboard(app, at, cx.mods));
+            if !sets_pasteboard && paint_cursor_blocked(app) {
                 return Cursor::System(CursorIcon::NotAllowed);
             }
             // The Paint Bucket and the Magic Eraser act on a click: their own pointers, no brush tip.
@@ -510,3 +567,7 @@ impl CanvasTool for PaintTool<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "paint_bucket_release_tests.rs"]
+mod paint_bucket_release_tests;

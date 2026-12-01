@@ -195,7 +195,7 @@ pub(super) fn convert(doc: &mut Document, dst: &Profile, intent: Intent, bpc: bo
     });
     result?;
     for layer in &mut doc.layers {
-        convert_layer_colors(layer, &mut |c| convert_color(c, from, to_mode, &t));
+        convert_layer_colors(layer, from, &mut |c| convert_color(c, from, to_mode, &t));
     }
     convert_style_colors(&mut doc.text_styles, &mut |c| convert_color(c, from, to_mode, &t));
     doc.mode = to_mode;

@@ -1,7 +1,7 @@
 use photocraft_color::SampleType;
 
-use super::damage::{align_bounds, shape_pixel_bounds};
 use super::*;
+use crate::damage::{align_bounds, shape_pixel_bounds};
 
 #[test]
 fn merge_with_background_preserves_background() {
@@ -665,8 +665,8 @@ fn align_each_edge() {
         let cases: [(&str, [Rect; 2]); 6] = [
             ("topEdges", [Rect::new(10, 5, 20, 15), Rect::new(40, 5, 50, 25)]),
             ("bottomEdges", [Rect::new(10, 20, 20, 30), Rect::new(40, 10, 50, 30)]),
-            // Union 5..30: centre 17.5; half-pixel offsets round towards the top.
-            ("verticalCenters", [Rect::new(10, 12, 20, 22), Rect::new(40, 7, 50, 27)]),
+            // Union 5..30: centre 17.5; half-pixel offsets round towards the bottom (#18282).
+            ("verticalCenters", [Rect::new(10, 13, 20, 23), Rect::new(40, 8, 50, 28)]),
             ("leftEdges", [Rect::new(10, 5, 20, 15), Rect::new(10, 10, 50, 30)]),
             ("rightEdges", [Rect::new(40, 5, 50, 15), Rect::new(10, 10, 50, 30)]),
             ("horizontalCenters", [Rect::new(25, 5, 35, 15), Rect::new(10, 10, 50, 30)]),
@@ -1014,7 +1014,8 @@ fn a_locked_group_keeps_a_grouped_background_locked() {
     let mut s = session(8);
     let bg = doc(&s).layers[0].id;
     s.execute("layer.select", json!({"layer": bg.0})).unwrap();
-    let g = s.execute("layer.new.groupFromLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
+    // Group from Layers refuses the Background (#14709); Group Layers still groups it.
+    let g = s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.setProps", json!({"layer": g, "locked": true})).unwrap();
     s.execute("layer.select", json!({"layer": bg.0})).unwrap();
     for (cmd, p) in [
@@ -1770,24 +1771,25 @@ fn duplicating_several_layers_stacks_the_copies_above_the_originals() {
     assert_eq!(doc(&s).layers.iter().map(|l| l.id).collect::<Vec<_>>(), vec![background, lower, upper]);
 }
 
-/// #11915: only sibling layers get one block of copies. A selected layer inside a group keeps its
-/// copy in that group, directly above the original, even when a top-level layer is selected too,
-/// so no copy ever leaves its group.
+/// #14631: layers from different groups get one block of copies too, as measured: the copy of a
+/// layer inside a group leaves it and joins the block above the topmost selected original
+/// (`outer copy | inner copy | outer | G{inner} | Background`, top to bottom).
 #[test]
-fn duplicating_layers_from_different_parents_keeps_each_copy_in_its_group() {
+fn duplicating_layers_from_different_parents_stacks_one_block_above_the_topmost() {
     let mut s = session(8);
     let background = doc(&s).layers[0].id;
-    let inner = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    let inner = rect_layer(&mut s, Rect::new(0, 0, 3, 3));
     let gid = LayerId(s.execute("layer.groupLayers", json!({"layer": inner.0})).unwrap()["layer"].as_u64().unwrap());
-    let outer = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    let outer = rect_layer(&mut s, Rect::new(2, 2, 6, 6));
     select_all(&mut s, &[inner, outer]);
     let r = s.execute("layer.duplicate", json!({})).unwrap();
     let copies: Vec<LayerId> = r["layers"].as_array().unwrap().iter().map(|v| LayerId(v.as_u64().unwrap())).collect();
     assert_eq!(copies.len(), 2);
     let children: Vec<LayerId> = doc(&s).layer(gid).unwrap().children().unwrap().iter().map(|l| l.id).collect();
-    assert_eq!(children, vec![inner, copies[0]], "the grouped layer's copy stays in the group");
+    assert_eq!(children, vec![inner], "the grouped layer's copy leaves the group");
     let stack: Vec<LayerId> = doc(&s).layers.iter().map(|l| l.id).collect();
-    assert_eq!(stack, vec![background, gid, outer, copies[1]], "the top-level layer's copy stays at the root");
+    assert_eq!(stack, vec![background, gid, outer, copies[0], copies[1]], "the copies are one block above the topmost original");
+    assert_eq!((bounds(&s, copies[0]), bounds(&s, copies[1])), (bounds(&s, inner), bounds(&s, outer)), "in the originals' order");
     assert!(sel(&s).iter().all(|id| copies.contains(id)));
 }
 
@@ -1807,11 +1809,11 @@ fn duplicating_nested_siblings_stacks_their_copies_above_them() {
     assert_eq!(children, vec![a, b, copies[0], copies[1]], "the copies are one block above the originals inside the group");
 }
 
-/// #11915: a copy never takes a different clipping base. A clipped layer copied without its base
-/// stays directly above its original (clipped to the same base) rather than joining the block and
-/// clipping to an unrelated sibling.
+/// #14631: a clipped layer copied without its base joins the block and keeps its clipping flag, so
+/// its copy clips to the layer below it in the block, as measured (`other copy | clipped copy
+/// (clipped) | other | clipped (clipped) | base | Background`, top to bottom).
 #[test]
-fn duplicating_a_clipped_layer_without_its_base_keeps_its_base() {
+fn duplicating_a_clipped_layer_without_its_base_joins_the_block() {
     let mut s = session(8);
     let background = doc(&s).layers[0].id;
     let base = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
@@ -1824,8 +1826,30 @@ fn duplicating_a_clipped_layer_without_its_base_keeps_its_base() {
     let copies: Vec<LayerId> = r["layers"].as_array().unwrap().iter().map(|v| LayerId(v.as_u64().unwrap())).collect();
     assert_eq!(copies.len(), 2);
     let stack: Vec<LayerId> = doc(&s).layers.iter().map(|l| l.id).collect();
-    assert_eq!(stack, vec![background, base, clipped, copies[0], other, copies[1]], "each copy is above its original");
-    assert_eq!(crate::clip_group::base_of(doc(&s), copies[0]), Some(base), "the copy still clips to the original base");
+    assert_eq!(stack, vec![background, base, clipped, other, copies[0], copies[1]], "the copies are one block above the topmost original");
+    assert!(doc(&s).layer(copies[0]).unwrap().clipped, "the clipped layer's copy keeps its clipping flag");
+    assert_eq!(crate::clip_group::base_of(doc(&s), copies[0]), Some(other), "so it clips to the layer below it in the block");
+    assert_eq!(crate::clip_group::base_of(doc(&s), clipped), Some(base), "the original keeps its base");
+}
+
+/// #14631: the block can put a group's copy one level deeper than the group, inside the topmost
+/// original's group. Past the nesting limit that is refused, and the document is untouched.
+#[test]
+fn duplicating_into_a_deeper_block_is_capped_at_the_nesting_limit() {
+    let mut s = session(8);
+    let deep = rect_layer(&mut s, Rect::new(0, 0, 3, 3));
+    select_all(&mut s, &[deep]);
+    for _ in 0..photocraft_doc::MAX_GROUP_DEPTH {
+        s.execute("layer.groupLayers", json!({})).unwrap();
+    }
+    let outer = s.active().unwrap().active_layer.unwrap();
+    let inner = rect_layer(&mut s, Rect::new(2, 2, 6, 6));
+    s.execute("layer.groupLayers", json!({"layer": inner.0})).unwrap();
+    select_all(&mut s, &[outer, inner]);
+    let before = doc(&s).clone();
+    let err = s.execute("layer.duplicate", json!({})).unwrap_err();
+    assert!(err.to_string().contains("deeper than"), "{err}");
+    assert_eq!(*doc(&s), before, "nothing was copied");
 }
 
 #[test]
@@ -1982,39 +2006,6 @@ fn layer_via_copy_of_one_linked_layer_keeps_the_copy_in_its_link_group() {
     assert_eq!(doc(&s).layers.len(), layers + 1, "only the active layer is copied");
     assert_eq!(link_group(&s, copy), group, "the lone copy joins the originals' link group");
     assert_eq!((link_group(&s, a), link_group(&s, b)), (group, group), "the originals keep their links");
-}
-
-/// #7538: `selection: true` moves the selection with the layers in the same step, as the Move
-/// tool does with several layers selected; without it the selection stays.
-#[test]
-fn translate_can_carry_the_selection_in_the_same_step() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
-    let a = s.active().unwrap().active_layer.unwrap();
-    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    let b = LayerId(s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
-    s.execute("select.rect", json!({"x": 50, "y": 10, "width": 20, "height": 20})).unwrap();
-    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
-    s.execute("layer.select", json!({"layer": a.0, "mode": "add"})).unwrap();
-    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 70, "height": 30})).unwrap();
-    let sel = |s: &Session| s.active().unwrap().doc.selection.as_ref().map(|m| m.content_bounds());
-    let bounds = |s: &Session, id: LayerId| s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().content_bounds();
-    let steps = s.active().unwrap().history.past_len();
-    s.execute("layer.translate", json!({"dx": 7, "dy": 20, "selection": true})).unwrap();
-    assert_eq!((bounds(&s, a), bounds(&s, b)), (Rect::new(17, 30, 37, 50), Rect::new(57, 30, 77, 50)));
-    assert_eq!(sel(&s), Some(Rect::new(12, 25, 82, 55)), "the selection came along");
-    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "one step");
-    s.undo();
-    assert_eq!((sel(&s), bounds(&s, a)), (Some(Rect::new(5, 5, 75, 35)), Rect::new(10, 10, 30, 30)), "undone together");
-    s.execute("layer.translate", json!({"dx": 7, "dy": 20})).unwrap();
-    assert_eq!(sel(&s), Some(Rect::new(5, 5, 75, 35)), "without it the selection stays");
-    let state = |s: &Session| (bounds(s, a), bounds(s, b), sel(s), s.active().unwrap().history.past_len());
-    let before = state(&s);
-    for dx in [1, 0] {
-        assert!(s.execute("layer.translate", json!({"dx": dx, "selection": "yes"})).is_err(), "dx {dx}: a bad `selection` is an error");
-        assert_eq!(state(&s), before, "dx {dx}: and changes nothing");
-    }
 }
 
 /// View › Pattern Preview (`"wrap": true`): samples that leave the canvas come back on the

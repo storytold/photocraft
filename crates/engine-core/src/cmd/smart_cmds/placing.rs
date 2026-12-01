@@ -103,7 +103,8 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     if ![dx, dy, cx, cy].iter().all(|v| v.is_finite()) || !rel.0.iter().all(|v| v.is_finite()) {
         return Err(other("the smart object's placement is not a usable transform"));
     }
-    s.edit("Reset Transform", |doc, _| {
+    // The History state is plural, the entry is not (#18285).
+    s.edit("Reset Transforms", |doc, _| {
         // The Warp is part of what the reference takes back, so the re-render below starts from the
         // unwarped contents. How far a painted Smart Filter mask should follow a cleared warp is
         // unmeasured: here it follows the placement, as it does under Free Transform.
@@ -128,7 +129,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Forget PSD placed-layer data that no longer describes the smart object (its source changed):
 /// PSD export then writes fresh placed-layer blocks and embeds the new source.
-pub(crate) fn detach_psd(l: &mut Layer) {
+pub fn detach_psd(l: &mut Layer) {
     if let LayerContent::Smart(sm) = &mut l.content {
         sm.psd_raw = None;
     }
@@ -342,3 +343,7 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(json!({"layer": new_id.0}))
     })
 }
+
+#[cfg(test)]
+#[path = "reset_transform_history_name_tests.rs"]
+mod reset_transform_history_name_tests;
