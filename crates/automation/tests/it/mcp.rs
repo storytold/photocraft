@@ -1157,8 +1157,14 @@ async fn bridge_forwards_to_control_protocol() {
     let e = call(&client, "control_call", json!({"method": "bogus.method"})).await;
     assert_eq!(e.is_error, Some(true));
     assert!(text(&e).contains("unknown tool"));
-    let r = call(&client, "doc_select", json!({"index": 0})).await;
-    assert_eq!(r.is_error, Some(true));
+    let selected = json_of(&call(&client, "doc_select", json!({"index": 2})).await);
+    assert_eq!(selected["ran"], "document.activate");
+    assert_eq!(selected["params"], json!({"document": 2}));
+    for (args, index) in [(json!({"index": 1}), json!(1)), (json!({}), Value::Null)] {
+        let closed = json_of(&call(&client, "doc_close", args).await);
+        assert_eq!(closed["ran"], "file.close");
+        assert_eq!(closed["params"], json!({"document": index, "save": "discard"}));
+    }
 
     client.cancel().await.unwrap();
     app.abort();

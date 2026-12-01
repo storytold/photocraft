@@ -1042,18 +1042,20 @@ impl PhotocraftMcp {
 
     #[tool(description = "Make the document at `index` active.")]
     async fn doc_select(&self, Parameters(p): Parameters<SelectParams>) -> Result<CallToolResult, McpError> {
-        match self.headless_op(move |h| h.select(p.index)).await {
-            Some(r) => to_result(r),
-            None => bridge_only_headless("doc_select"),
+        if let Some(r) = self.headless_op(move |h| h.select(p.index)).await {
+            return to_result(r);
         }
+        let Some(b) = self.bridge_client() else { return Ok(no_backend()) };
+        to_result(b.call("engine.execute", json!({"command": "document.activate", "params": {"document": p.index}})).await)
     }
 
     #[tool(description = "Close a document (default: the active one) without saving.")]
     async fn doc_close(&self, Parameters(p): Parameters<DocIndex>) -> Result<CallToolResult, McpError> {
-        match self.headless_op(move |h| h.close(p.index)).await {
-            Some(r) => to_result(r),
-            None => bridge_only_headless("doc_close"),
+        if let Some(r) = self.headless_op(move |h| h.close(p.index)).await {
+            return to_result(r);
         }
+        let Some(b) = self.bridge_client() else { return Ok(no_backend()) };
+        to_result(b.call("engine.execute", json!({"command": "file.close", "params": {"document": p.index, "save": "discard"}})).await)
     }
 
     #[tool(description = "List engine commands. Returns a JSON array (no wrapper object) of {id, label, menu: [path], \
@@ -1214,10 +1216,6 @@ fn same_target(a: Option<&Target>, b: Option<&Target>) -> bool {
         (None, None) => true,
         _ => false,
     }
-}
-
-fn bridge_only_headless(name: &str) -> Result<CallToolResult, McpError> {
-    Ok(fail(format!("`{name}` is only available in headless mode (in the GUI use the window/tab UI or control_call)")))
 }
 
 impl PhotocraftMcp {
