@@ -69,9 +69,11 @@ fn typing_opacity_edits_a_hidden_target_then_disables_the_property_row() {
 }
 
 #[test]
-fn a_scrub_keeps_the_hidden_target_during_live_updates_then_deselects_on_release() {
-    let (mut h, drawing, _) = panel(json!({"by": "name", "name": "Guide"}));
-    select(&mut h, drawing, "replace");
+fn a_scrub_back_to_the_active_value_still_commits_a_change_to_other_targets() {
+    let (mut h, drawing, guide) = panel(json!({"by": "name", "name": "Guide"}));
+    h.state_mut().run("layer.setProps", json!({"layer": guide.0, "opacity": 0.5})).unwrap();
+    select(&mut h, guide, "replace");
+    select(&mut h, drawing, "add");
     let steps = h.state().session.active().unwrap().history.past_len();
     let start = h
         .query_all_by_role(Role::Label)
@@ -88,17 +90,23 @@ fn a_scrub_keeps_the_hidden_target_during_live_updates_then_deselects_on_release
         h.run_steps(1);
     }
     let st = h.state().session.active().unwrap();
-    let scrubbed = st.doc.layer(drawing).unwrap().opacity;
-    assert!(scrubbed < 1.0, "the scrub changes opacity before release");
-    assert_eq!(st.selected_layers(), &[drawing]);
+    assert!(st.doc.layer(drawing).unwrap().opacity < 1.0, "the scrub changes opacity before release");
+    assert!(st.selected_layers().contains(&drawing), "the hidden target stays selected while scrubbing");
 
-    h.event(Event::PointerButton { pos: start - vec2(36.0, 0.0), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    let end = start + vec2(24.0, 0.0);
+    h.hover_at(end);
+    h.run_steps(2);
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.doc.layer(drawing).unwrap().opacity, 1.0, "the active layer is back at its starting value");
+    assert!(st.selected_layers().contains(&drawing));
+
+    h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(4);
 
     let st = h.state().session.active().unwrap();
-    assert_eq!(st.doc.layer(drawing).unwrap().opacity, scrubbed);
+    assert_eq!(st.doc.layer(guide).unwrap().opacity, 1.0, "the other layer's opacity changed");
     assert_eq!(st.history.past_len(), steps + 1);
-    assert!(st.selected_layers().is_empty());
+    assert_eq!(st.selected_layers(), &[guide], "the committed edit drops the hidden target");
 }
 
 #[test]

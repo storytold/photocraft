@@ -451,14 +451,6 @@ fn activate(
     }
 }
 
-/// A gesture's final value can match the last live update. Compare it with the starting value.
-fn changed_commit<T: PartialEq>(edit: &EditEvent<T>) -> bool {
-    match edit {
-        EditEvent::Set { before, after, .. } | EditEvent::Commit { before, after, .. } => !matches!(before, Mixed::Same(value) if value == after),
-        _ => false,
-    }
-}
-
 fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyEdit) -> Option<(Action, bool)> {
     if targets.is_empty() {
         return None;
@@ -467,7 +459,6 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
     let is_opacity = matches!(edit, LayerPropertyEdit::Opacity(_));
     match edit {
         LayerPropertyEdit::Blend(e) => {
-            let committed = changed_commit(&e);
             match e {
                 EditEvent::Update { value, .. } => crate::blend_preview::hover(app, targets, layers_tree::blend_of(&value)),
                 EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => {
@@ -475,7 +466,7 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
                     let m = layers_tree::blend_of(&after)?;
                     let mut p = p;
                     p["blend"] = json!(m.label());
-                    return Some((("layer.setProps".into(), p), committed));
+                    return Some((("layer.setProps".into(), p), true));
                 }
                 EditEvent::Cancel { .. } => crate::blend_preview::hover(app, targets, None),
                 _ => {}
@@ -487,7 +478,8 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
             // A scrub or slider drag is one undo step: its gesture coalesces its steps.
             let coalesce = crate::history_keys::coalesce(&format!("layer-{key}-slider"), &e);
             let value = *e.landed()?;
-            Some((super::options_bar::pct_action(&p, key, value as f32, coalesce), changed_commit(&e)))
+            let committed = matches!(e, EditEvent::Set { .. } | EditEvent::Commit { .. });
+            Some((super::options_bar::pct_action(&p, key, value as f32, coalesce), committed))
         }
         LayerPropertyEdit::Lock { kind, on, .. } => {
             let key = match kind {
@@ -645,13 +637,31 @@ pub(crate) fn selection_actions(change: SelectionChange<LayerId>, selected: &[La
     }
 }
 
-/// The layer ids a `layer.select` payload names: the single `layer`, or every id of the `layers`
-/// list a multi-row selection carries.
-fn select_param_ids(p: &Value) -> Vec<u64> {
+/// The layer ids in the single `layer` or multiple `layers` parameters.
+fn param_layer_ids(p: &Value) -> Vec<u64> {
     match p.get("layer").and_then(Value::as_u64) {
         Some(id) => vec![id],
         None => p.get("layers").and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_u64).collect()).unwrap_or_default(),
     }
+}
+
+/// Compare a committed edit with the affected layers before it began. The percent controls show
+/// only the active layer's value, and live updates may already have changed the other targets.
+fn changes_layer_properties(app: &PhotocraftApp, p: &Value) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let previous = p["coalesce"]
+        .as_str()
+        .filter(|key| st.coalesce.as_deref() == Some(*key))
+        .and_then(|_| st.history.past_len().checked_sub(1))
+        .and_then(|i| st.history.state(i));
+    let before = previous.as_deref().unwrap_or(&st.doc);
+    let opacity = p["opacity"].as_f64().map(|v| v as f32);
+    let fill = p["fill"].as_f64().map(|v| v as f32);
+    let blend = p["blend"].as_str().and_then(layers_tree::blend_of);
+    param_layer_ids(p)
+        .into_iter()
+        .filter_map(|id| before.layer(LayerId(id)))
+        .any(|layer| opacity.is_some_and(|v| v != layer.opacity) || fill.is_some_and(|v| v != layer.fill_opacity) || blend.is_some_and(|v| v != layer.blend))
 }
 
 /// Runs the actions in order: a type session commits before a select, the mask targets switch,
@@ -659,7 +669,8 @@ fn select_param_ids(p: &Value) -> Vec<u64> {
 pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions: Vec<Action>) {
     for (id, p) in actions {
         if id == COMMIT_FILTERED_PROPERTIES {
-            if app.run("layer.setProps", p).is_ok() {
+            let changed = changes_layer_properties(app, &p);
+            if app.run("layer.setProps", p).is_ok() && changed {
                 super::layer_filter_ui::deselect_hidden(app);
             }
             continue;
@@ -667,7 +678,7 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
         // A row click commits even when it selects the layer already being edited (#5584); a
         // multi-row selection that leaves the edited layer out is a layer switch (#6483).
         if id == "layer.select" && app.ui.text_edit.is_some() {
-            crate::type_tool::commit_before_selecting(app, &select_param_ids(&p));
+            crate::type_tool::commit_before_selecting(app, &param_layer_ids(&p));
         }
         if id == "ui.maskTarget" {
             app.end_filter_mask_view();
