@@ -16,7 +16,7 @@ use craft::ui::patterns::presets::{
     PresetFooterOptions, PresetMenuAction, PresetPanelMenu, PresetPicker, PresetReorder, PresetRow, PresetSource, PresetState, PresetView, ThumbFn, ThumbInfo,
 };
 use craft::ui::primitives::textures::TextureCache;
-use craft::ui::primitives::{ContentPainterCx, FacePaint};
+use craft::ui::primitives::{ContentPainterCx, FacePaint, IconSpec};
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::{CommandSet as _, CommandState};
 use craft::ui::runtime::env::Env;
@@ -834,8 +834,19 @@ fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<PresetRow<Pre
     presets
         .iter()
         .map(|(name, tool)| {
-            let icon = Tool::from_name(tool).map_or_else(|| craft::behavior::IconId::new("settings"), crate::icons::tool_icon);
-            PresetRow::item(PresetKey::Item(name.clone()), name.clone(), 0).icon(icon)
+            let tool = Tool::from_name(tool);
+            let icon = tool.map_or_else(|| IconId::new("settings"), crate::icons::tool_icon);
+            let mut key = DefaultHasher::new();
+            icon.hash(&mut key);
+            let face = FacePaint::new(key.finish(), move |cx, rect| {
+                cx.with_draw(|draw| draw.icon(rect.shrink(rect.height() * 0.18), &IconSpec::svg(icon.clone())));
+            });
+            // The preset browser draws list thumbnails from their preview face.
+            let row = PresetRow::item(PresetKey::Item(name.clone()), name.clone(), 0).preview_face(ThumbAspect::SQUARE, face);
+            match tool {
+                Some(tool) => row.accessible_name(crate::i18n::fmt(tl!("{preset}, {tool}"), &[("preset", name), ("tool", tl!(tool.label()))])),
+                None => row,
+            }
         })
         .collect()
 }
@@ -1141,3 +1152,7 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "tool_presets_row_icon_tests.rs"]
+mod tool_presets_row_icon_tests;
