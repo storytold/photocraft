@@ -275,13 +275,71 @@ fn report(app: &mut PhotocraftApp, error: String) {
 
 /// The selected slice as a command target.
 fn selected_target(app: &PhotocraftApp) -> Option<SliceTarget> {
-    let n = app.ui.slices.selected?;
+    target_of(app, app.ui.slices.selected?)
+}
+
+/// The command target for display number `n`: a stored slice by id, or an auto slice by its number.
+fn target_of(app: &PhotocraftApp, n: usize) -> Option<SliceTarget> {
     let r = resolved(app, n)?;
     Some(r.id.map_or(SliceTarget::Auto(n), SliceTarget::Stored))
 }
 
 fn resolved(app: &PhotocraftApp, number: usize) -> Option<ResolvedSlice> {
     slices::resolve(&app.session.active()?.doc).into_iter().find(|r| r.number == number)
+}
+
+/// The display number of the slice under document point `at`: the topmost stored slice, else the topmost auto slice.
+/// Edges are inclusive on the low side and exclusive on the high side, as the Slice tool picks. `None` off the canvas,
+/// for a point that is not finite, or on an auto slice while Hide Auto Slices is on.
+pub(crate) fn slice_at(app: &PhotocraftApp, at: [f64; 2]) -> Option<u32> {
+    if !at.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let doc = &app.session.active()?.doc;
+    let resolved = slices::resolve(doc);
+    let contains = |r: &ResolvedSlice| {
+        let rect = r.rect;
+        f64::from(rect.x0) <= at[0] && at[0] < f64::from(rect.x1) && f64::from(rect.y0) <= at[1] && at[1] < f64::from(rect.y1)
+    };
+    let stored = resolved.iter().rev().filter(|r| r.origin != SliceOrigin::Auto).find(|r| contains(r));
+    let hit = stored.or_else(|| resolved.iter().rev().find(|r| contains(r)))?;
+    if app.ui.slices.hide_auto && hit.origin == SliceOrigin::Auto {
+        return None;
+    }
+    u32::try_from(hit.number).ok()
+}
+
+/// Selects display number `number` for the Slice tools: the options bar's selection and the framework `SliceTool`.
+/// `false` when that number does not resolve, and the selection is left as it was.
+pub(crate) fn select_for_menu(app: &mut PhotocraftApp, number: u32) -> bool {
+    let Ok(n) = usize::try_from(number) else { return false };
+    if resolved(app, n).is_none() {
+        return false;
+    }
+    app.ui.slices.selected = Some(n);
+    app.canvas_tools.slice.selected(Some(n));
+    true
+}
+
+/// The engine params that address display number `number`: its stored id, or `{"number": n}` for an auto slice.
+/// `{}` when the number does not resolve.
+pub(crate) fn menu_params(app: &PhotocraftApp, number: u32) -> Value {
+    usize::try_from(number).ok().and_then(|n| target_of(app, n)).map_or_else(|| json!({}), SliceTarget::params)
+}
+
+/// Whether a slice-menu row is live for display number `number`, by the options bar's predicate: Promote for an auto
+/// or layer-based slice, Delete for a stored slice, Options and Divide whenever one is selected. Lock Slices greys
+/// every row. A number that does not resolve, or a command this menu does not offer, is off.
+pub(crate) fn row_enabled(app: &PhotocraftApp, number: Option<u32>, command: &str) -> bool {
+    let command = match command {
+        "slice.promote" => SliceCommand::Promote,
+        "slice.divide" => SliceCommand::Divide,
+        "slice.set" => SliceCommand::Options,
+        "slice.delete" => SliceCommand::Delete,
+        _ => return false,
+    };
+    let origin = number.and_then(|n| usize::try_from(n).ok()).and_then(|n| resolved(app, n)).map(|r| origin_of(r.origin));
+    command.enabled(origin, app.session.file_menu.slices_locked, app.session.active().is_some())
 }
 
 /// Runs a slice command of the bar, the keyboard or a double click.
