@@ -116,6 +116,11 @@ fn current_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<[f64; 4]> {
 /// `edit.transform`, an X or Y change one `layer.translate`. A commit that left the box where it was
 /// (a click with no change, a value the field rounds back to the shown one) changes nothing.
 fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f32, f32), events: &EditEvents<TransformRow>) {
+    // While a transform box is open the section is a read-out ([`transform_section`]): an edit here would change the
+    // layer under the box, which holds its own copy, and Done or Cancel would then mix the two.
+    if app.ui.transform.is_some() {
+        return;
+    }
     for event in events.iter() {
         let (EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. }) = event else {
             continue;
@@ -152,6 +157,10 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 ///
 /// The edits are the ones the fields report in this pass, applied once after the section has shown. A
 /// pass that reruns inside the frame gets no input events, so it applies nothing a second time.
+///
+/// While a transform box is open (Free Transform, Edit › Transform, the Move tool's handles) the section only reads:
+/// the fields take no caret and no edit, so Enter and Escape stay the transform's. A live shape's fields are greyed
+/// as well; the others keep their look.
 fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4]) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
@@ -165,14 +174,40 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     let rect = Rect::new(bb[0], bb[1], bb[2], bb[3]);
     let corners = [Point::new(bb[0], bb[1]), Point::new(bb[2], bb[1]), Point::new(bb[2], bb[3]), Point::new(bb[0], bb[3])];
     let row = TransformRow::new(BoxState::new(corners, corners[0]), 0.0);
-    let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
-        TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
-            .groups(groups)
-            .document(Size::new(dw, dh))
-            .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
-            .size_unit(SizeUnit::length(x_text, y_text))
-            .show(ui)
-    });
+    let show = |app: &mut PhotocraftApp, ui: &mut egui::Ui| {
+        Section::new(tl!("Transform")).show(ui, |ui, _| {
+            TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
+                .groups(groups)
+                .document(Size::new(dw, dh))
+                .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
+                .size_unit(SizeUnit::length(x_text, y_text))
+                .show(ui)
+        })
+    };
+    if app.ui.transform.is_some() {
+        let greyed = matches!(layer.content, LayerContent::Shape(_));
+        let area = ui
+            .scope(|ui| {
+                if greyed {
+                    ui.add_enabled_ui(false, |ui| show(app, ui));
+                } else {
+                    craft::ui::runtime::env::with_env(ui, |set| set.read_only = Some(true), |ui| show(app, ui));
+                }
+            })
+            .response
+            .rect;
+        // A click puts no caret in them, and a caret they held when the box opened goes: with one, Enter and Escape
+        // would be the field's and not the transform's. A field's frame may stand half a point past the section's
+        // edge, so its centre decides.
+        let ctx = ui.ctx();
+        if let Some(id) = ctx.memory(|m| m.focused())
+            && ctx.read_response(id).is_some_and(|r| area.contains(r.rect.center()))
+        {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        return;
+    }
+    let shown = show(app, ui);
     let Some(out) = shown.inner else { return };
     // The bound link already holds this pass's toggle; a toggle carries no edit.
     let linked = app.ui.properties_linked;

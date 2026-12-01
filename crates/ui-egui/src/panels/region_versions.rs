@@ -114,7 +114,8 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// Background stops, the adjustment editors' swatches) and Character (the colour of new type is the foreground).
 /// Character and Paragraph show the type defaults, and they and Properties the values at the caret or selection of the
 /// type being edited, which Glyphs inserts at; Character, Properties and Glyphs list the font families
-/// ([`families_key`](crate::type_tool::families_key)). Every other panel shows only what every version holds.
+/// ([`families_key`](crate::type_tool::families_key)). Properties also shows whether a transform box is open: its
+/// Transform fields only read while one is (#17887), and a box applied or cancelled without a change runs no command. Every other panel shows only what every version holds.
 pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     match id {
         "navigator" => version(app, (view(app), adjustment_preview(app))),
@@ -131,7 +132,13 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "modifierKeys" => version(app, app.ui.shell.latched),
         "properties" => version(
             app,
-            (crate::color_picker_ui::window_picker_state(app, PickWindow::Properties), colours(app), text_target(app), crate::type_tool::families_key()),
+            (
+                crate::color_picker_ui::window_picker_state(app, PickWindow::Properties),
+                colours(app),
+                text_target(app),
+                crate::type_tool::families_key(),
+                app.ui.transform.is_some(),
+            ),
         ),
         "brushSettings" | "brushes" => version(app, brush(app)),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
