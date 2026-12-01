@@ -661,13 +661,9 @@ fn changes_layer_properties(doc: &photocraft_doc::Document, p: &Value) -> bool {
 
 fn commit_filtered_properties(app: &mut PhotocraftApp, p: Value) {
     let Some(st) = app.session.active() else { return };
-    // A coalesced scrub can already have changed its layers. The prior document says whether the
-    // whole gesture changed anything, and the live document says whether it still needs a write.
-    let previous = p["coalesce"]
-        .as_str()
-        .filter(|key| st.coalesce.as_deref() == Some(*key))
-        .and_then(|_| st.history.past_len().checked_sub(1))
-        .and_then(|i| st.history.state(i));
+    // Compare with the document the scrub began on, which can differ from its predecessor in
+    // non-linear History. The live document says whether the scrub still needs a write.
+    let previous = p["coalesce"].as_str().filter(|key| st.coalesce.as_deref() == Some(*key)).and_then(|_| st.history.recorded_before());
     let changed = changes_layer_properties(previous.as_deref().unwrap_or(&st.doc), &p);
     let needs_apply = changed || (previous.is_some() && changes_layer_properties(&st.doc, &p));
     if needs_apply && app.run("layer.setProps", p).is_ok() && changed {

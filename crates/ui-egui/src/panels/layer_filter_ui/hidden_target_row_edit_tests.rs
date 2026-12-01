@@ -70,11 +70,28 @@ fn typing_opacity_edits_a_hidden_target_then_disables_the_property_row() {
 
 #[test]
 fn a_scrub_back_to_the_active_value_still_commits_a_change_to_other_targets() {
+    check_mixed_opacity_scrub(false);
+}
+
+#[test]
+fn an_opacity_scrub_after_undo_uses_its_start_even_when_redo_is_kept() {
+    check_mixed_opacity_scrub(true);
+}
+
+fn check_mixed_opacity_scrub(non_linear: bool) {
     let (mut h, drawing, guide) = panel(json!({"by": "name", "name": "Guide"}));
     h.state_mut().run("layer.setProps", json!({"layer": guide.0, "opacity": 0.5})).unwrap();
+    if non_linear {
+        h.state_mut().run("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+        h.state_mut().run("layer.setProps", json!({"layer": guide.0, "opacity": 1.0})).unwrap();
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        let st = h.state().session.active().unwrap();
+        assert_eq!(st.doc.layer(guide).unwrap().opacity, 0.5);
+        assert!(st.history.can_redo(), "redo holds the same values the scrub will commit");
+    }
     select(&mut h, guide, "replace");
     select(&mut h, drawing, "add");
-    let steps = h.state().session.active().unwrap().history.past_len();
+    let steps = h.state().session.active().unwrap().history.row_ids().count();
     let start = h
         .query_all_by_role(Role::Label)
         .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Opacity"))
@@ -105,7 +122,7 @@ fn a_scrub_back_to_the_active_value_still_commits_a_change_to_other_targets() {
 
     let st = h.state().session.active().unwrap();
     assert_eq!(st.doc.layer(guide).unwrap().opacity, 1.0, "the other layer's opacity changed");
-    assert_eq!(st.history.past_len(), steps + 1);
+    assert_eq!(st.history.row_ids().count(), steps + 1);
     assert_eq!(st.selected_layers(), &[guide], "the committed edit drops the hidden target");
 }
 
