@@ -322,9 +322,9 @@ pub fn resize_surface_in_canvas(s: &Surface, sx: f64, sy: f64, filter: Resample,
     resize(s, sx, sy, filter, Some(canvas))
 }
 
-/// Resize only the source rectangle, repeating its edge samples during filtering.
-pub(crate) fn resize_surface_in_source_rect(s: &Surface, scale: f64, filter: Resample, source: Rect, ctl: &photocraft_raster::Interrupt) -> Surface {
-    resize_controlled(s, scale, scale, filter, Bounds::Source(source), READ_BUDGET, ctl)
+/// Reduce the source frame for a bicubic transform, repeating its edge samples during filtering.
+pub(crate) fn prefilter_transform(s: &Surface, scale: f64, source: Rect, ctl: &photocraft_raster::Interrupt) -> Surface {
+    resize_controlled(s, scale, scale, Resample::Bicubic, Bounds::Source(source), READ_BUDGET, ctl)
 }
 
 #[derive(Clone, Copy)]
