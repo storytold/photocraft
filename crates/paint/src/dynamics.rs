@@ -131,12 +131,15 @@ pub struct Smoother {
     /// Untimed input: the brush, and how far it trailed the path, where the arc being fed in
     /// pieces (see [`Self::push_piece`]) began.
     untimed_arc: Option<(StrokePoint, (f64, f64))>,
+    /// Untimed input: how fast the lag changed (per arc) where the last arc ended, so the next
+    /// arc's lag sets off at that rate and the brush leaves the shared sample the way it came in.
+    untimed_lag_rate: Option<(f64, f64)>,
 }
 
 impl Smoother {
     /// `zoom` is the view zoom (only used with `adjust_for_zoom`).
     pub fn new(cfg: &Smoothing, zoom: f32) -> Self {
-        Self { cfg: cfg.clone(), zoom: f64::from(zoom.max(0.01)), pos: None, last_input: None, timed: false, untimed_arc: None }
+        Self { cfg: cfg.clone(), zoom: f64::from(zoom.max(0.01)), pos: None, last_input: None, timed: false, untimed_arc: None, untimed_lag_rate: None }
     }
 
     fn active(&self) -> bool {
@@ -210,11 +213,21 @@ impl Smoother {
             });
             let to = pull(&from, &end, 1.0 - amount.min(0.95));
             let along = if along.is_finite() { along.clamp(0.0, 1.0) } else { 1.0 };
+            // The lag runs from `lag` to the one the pull leaves at `end`. A Hermite blend starts it
+            // at the rate the last arc ended with and ends it at this arc's own rate, so the brush
+            // keeps its direction across each smoothed sample instead of turning against the path.
+            let rate = (end.x - to.x - lag.0, end.y - to.y - lag.1);
             let cur = if along >= 1.0 {
                 self.untimed_arc = None;
+                self.untimed_lag_rate = Some(rate);
                 to
             } else {
-                let (lx, ly) = (lag.0 + (end.x - to.x - lag.0) * along, lag.1 + (end.y - to.y - lag.1) * along);
+                let start_rate = self.untimed_lag_rate.unwrap_or(rate);
+                let t = along;
+                // Cubic Hermite from lag `l` (leaving at rate `s`) to `l + r` (arriving at rate `r`).
+                let (h01, h10, h11) = (t * t * (3.0 - 2.0 * t), t * (1.0 - t) * (1.0 - t), t * t * (t - 1.0));
+                let lerp = |l: f64, r: f64, s: f64| l + r * (h01 + h11) + s * h10;
+                let (lx, ly) = (lerp(lag.0, rate.0, start_rate.0), lerp(lag.1, rate.1, start_rate.1));
                 StrokePoint { x: p.x - lx, y: p.y - ly, time: p.time, ..pull(&from, &to, along) }
             };
             out.push(cur);
@@ -1440,6 +1453,37 @@ mod corner_curve_tests {
         assert!(out.len() > 3, "the corner is an arc of several pieces: {}", out.len());
         for (p, _, _) in &out {
             assert!(p.rotation >= 350.0 || p.rotation <= 10.0, "rotation {} goes the long way round", p.rotation);
+        }
+    }
+
+    #[test]
+    fn an_untimed_smoothed_brush_keeps_its_heading_across_each_sample() {
+        // Without timestamps the brush trails the arc by a lag that runs from one smoothed sample
+        // to the next. Each arc set its own rate of change for that lag, so at the sample two arcs
+        // share the brush came in one way and left another: ~86° on this square, turning against
+        // the path (#2138).
+        let cfg = Smoothing { amount: 0.5, ..Default::default() };
+        let (mut curve, mut s) = (CornerCurve::new(None), Smoother::new(&cfg, 1.0));
+        let mut pieces = Vec::new();
+        for (x, y) in [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)] {
+            curve.push(StrokePoint::new(x, y, 1.0), &mut pieces);
+        }
+        curve.finish(&mut pieces);
+        let (mut brush, mut at_sample) = (Vec::new(), Vec::new());
+        for &(q, along, end) in &pieces {
+            s.push_piece(q, along, end, &mut brush);
+            if along >= 1.0 {
+                at_sample.push(brush.len() - 1);
+            }
+        }
+        let heading = |a: &StrokePoint, b: &StrokePoint| (b.y - a.y).atan2(b.x - a.x);
+        let inner: Vec<_> = at_sample.iter().copied().filter(|&i| i > 0 && i + 1 < brush.len()).collect();
+        assert!(inner.len() >= 2, "two samples are shared by arcs: {inner:?}");
+        for i in inner {
+            let turn = heading(&brush[i], &brush[i + 1]) - heading(&brush[i - 1], &brush[i]);
+            let turn = (turn + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+            let (x, y) = (brush[i].x, brush[i].y);
+            assert!(turn.abs().to_degrees() < 20.0, "the brush turns {:.0}° at ({x:.1}, {y:.1})", turn.to_degrees());
         }
     }
 
