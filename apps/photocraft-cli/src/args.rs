@@ -529,8 +529,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     let from_env = |m: &ArgMatches, id: &str| m.value_source(id) == Some(ValueSource::EnvVariable);
     match (&mut cli.command, matches.subcommand()) {
         (Command::Run(r), Some((name, m))) => {
-            let sub = cmd.find_subcommand_mut(name).expect("matched run subcommand");
-            r.steps = steps(m, sub)?;
+            r.steps = if let Some(sub) = cmd.find_subcommand_mut(name) { steps(m, sub)? } else { steps(m, &mut cmd)? };
             check_gpu_env(&mut cmd, m)?;
         }
         (Command::Mcp(a), Some((name, m))) => {
