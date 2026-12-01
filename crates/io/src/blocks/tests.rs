@@ -544,15 +544,18 @@ fn oversized_tysh_preserves_fallback_geometry_without_decoding_text() {
 fn gradient_fill_keeps_translucent_stop_colours_on_save() {
     use photocraft_compose::gradient_fill::Ramp;
     use photocraft_doc::effects::GradientInterpolation;
-    let src = GradientInterpolation::new("classic", 100.0, vec![(0.0, Color::rgba(1.0, 0.0, 0.0, 0.25)), (1.0, Color::rgba(0.0, 0.0, 1.0, 0.25))]);
-    let mut f = Fill::gradient(crate::gradient_bake::bake_interpolation(&src), 90.0, 1.0, GradientStyle::Linear, false);
-    if let Fill::Gradient { interpolation, .. } = &mut f {
-        *interpolation = Some(Box::new(src));
-    }
-    let back = rewritten(&f);
-    let (a, b) = (Ramp::new(&f).unwrap(), Ramp::new(&back).unwrap());
-    for k in 0..=10 {
-        let t = k as f32 / 10.0;
-        assert!((a.sample(t)[3] - b.sample(t)[3]).abs() < 1e-3, "at {t}: {:?} before, {:?} after the save", a.sample(t), b.sample(t));
+    // Linear and Perceptual bake opacity stops differently from the colours' alpha, so they need the render stops.
+    for method in ["classic", "linear", "perceptual"] {
+        let src = GradientInterpolation::new(method, 100.0, vec![(0.0, Color::rgba(1.0, 0.0, 0.0, 0.25)), (1.0, Color::rgba(0.0, 0.0, 1.0, 0.25))]);
+        let mut f = Fill::gradient(crate::gradient_bake::bake_interpolation(&src), 90.0, 1.0, GradientStyle::Linear, false);
+        if let Fill::Gradient { interpolation, .. } = &mut f {
+            *interpolation = Some(Box::new(src));
+        }
+        let back = rewritten(&f);
+        let (a, b) = (Ramp::new(&f).unwrap(), Ramp::new(&back).unwrap());
+        for k in 0..=10 {
+            let t = k as f32 / 10.0;
+            assert!((a.sample(t)[3] - b.sample(t)[3]).abs() < 1e-3, "{method} at {t}: {:?} before, {:?} after the save", a.sample(t), b.sample(t));
+        }
     }
 }

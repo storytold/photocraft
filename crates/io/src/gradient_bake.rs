@@ -239,6 +239,31 @@ pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolatio
         && interpolation_method(src).is_some()
         && bake_interpolation(src) == stops
         && bake_interpolation_opacity(src).map_or(opaque(opacity), |o| o == opacity || (opaque(&o) && opaque(opacity)))
+        && colour_alpha_round_trips(src)
+}
+
+/// Whether the alpha of `src`'s stop colours survives a save under the kept record: without opacity stops of its own,
+/// a writer stores that alpha as opacity stops, which the next read bakes with the record's method and Smoothness.
+/// Linear and Perceptual bend it (0.25 comes back near 0.14), so such a gradient is saved as its render stops instead.
+fn colour_alpha_round_trips(src: &photocraft_doc::effects::GradientInterpolation) -> bool {
+    if !src.opacity_stops.is_empty() || src.stops.iter().all(|(_, c)| c.alpha >= 1.0 - 1e-4) {
+        return true;
+    }
+    let mut alphas: Vec<(f32, f32)> = src.stops.iter().map(|(t, c)| (unit(*t), unit(c.alpha))).collect();
+    alphas.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let smooth = if src.smoothness.is_finite() { src.smoothness.clamp(0.0, 100.0) / 100.0 } else { 0.0 };
+    let baked = bake_opacity(alphas.clone(), &[], smooth, interpolation_method(src).unwrap_or(Method::Classic));
+    // The alpha written, read back linearly between the stops.
+    let linear = |t: f32| -> f32 {
+        let i = alphas.partition_point(|a| a.0 < t);
+        match (i.checked_sub(1).and_then(|k| alphas.get(k)), alphas.get(i)) {
+            (Some(a), Some(b)) if b.0 > a.0 => a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0),
+            (_, Some(b)) => b.1,
+            (Some(a), None) => a.1,
+            (None, None) => 1.0,
+        }
+    };
+    baked.iter().all(|(t, o)| (o - linear(*t)).abs() < 1e-3)
 }
 
 /// Dense linear stops reproducing Photoshop's interpolation. Returns the input unchanged when it
