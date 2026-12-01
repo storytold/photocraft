@@ -197,3 +197,29 @@ fn pulled_string_history_eraser_builds_up_at_rest() {
     release(&mut app, COLOUR, Modifiers::NONE);
     assert!(app.retouch_from_live);
 }
+
+#[test]
+fn a_smoothed_history_eraser_uses_pressure_changes_while_stationary() {
+    let mut app = setup(true, 1.0, 1.0);
+    app.run("tools.setBrush", json!({"brush": {"pressureSize": true, "smoothing": {"amount": 0.35, "catchUp": true, "catchUpOnEnd": false}}})).unwrap();
+    let edge = [COLOUR[0] + 10, COLOUR[1]];
+    let [x, y] = COLOUR.map(f64::from);
+    tool_event(&mut app, ToolEvent::Down { x, y, pressure: 0.2 }, Modifiers::NONE);
+    hold(&mut app, 5);
+    assert_eq!(shown(&mut app, edge)[2], 0.0, "a lightly pressed tip does not reach the edge");
+    tool_event(&mut app, ToolEvent::Move { x, y, pressure: 0.8 }, Modifiers::NONE);
+    hold(&mut app, 6);
+    assert!(shown(&mut app, edge)[2] > 0.0, "pressing harder without moving widens the restored area");
+
+    let end = [65, COLOUR[1]];
+    tool_event(&mut app, ToolEvent::Move { x: f64::from(end[0]), y, pressure: 0.2 }, Modifiers::NONE);
+    assert!(shown(&mut app, [60, COLOUR[1]])[2] > 0.0, "movement smooths from the pressure reached during the hold");
+    release(&mut app, end, Modifiers::NONE);
+    assert!(app.retouch_from_live);
+
+    let committed = app.session.active().unwrap().doc.clone();
+    let params = app.session.journal.iter().rev().find(|(id, _)| id == "paint.historyBrush").unwrap().1.clone();
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("paint.historyBrush", params).unwrap();
+    assert!(*app.session.active().unwrap().doc == *committed, "direct replay preserves pressure changes");
+}
