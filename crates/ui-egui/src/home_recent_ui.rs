@@ -559,6 +559,10 @@ mod tests {
         assert_ne!(before, revision_of(&app, &path_string), "invalidation must change the real source's revision");
         // Check invalidation with unchanged metadata first, then make stale and fresh decoder pixels distinct.
         std::fs::write(&path_string, flat_png([20, 100, 60, 255])).unwrap();
+        // The revision read above statted the old file. Let that stat expire and read the new file now, so no
+        // stat between the passes below changes the revision under the replacement decoder (#18011).
+        std::thread::sleep(RECHECK_INTERVAL);
+        revision_of(&app, &path_string);
 
         // The former picture may be a stand-in, but it cannot satisfy the invalidated revision as Ready.
         assert!(

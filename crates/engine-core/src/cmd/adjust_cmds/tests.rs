@@ -271,7 +271,7 @@ fn color_lookup_file_round_trips_psd_in_its_own_format() {
         let mut s = session(8, "rgb");
         let r = s.execute("layer.newAdjustmentLayer.colorLookup", json!({"data": text, "fileName": file_name})).unwrap();
         let id = photocraft_doc::LayerId(r["layer"].as_u64().unwrap());
-        let want = LutSource { format, bytes: std::sync::Arc::new(text.as_bytes().to_vec()) };
+        let want = LutSource { format, bytes: std::sync::Arc::new(text.as_bytes().to_vec()), data_order_bgr: false, table_order_rgb: false };
         let source_of = |s: &Session| match adjustment_of(s, id) {
             Adjustment::ColorLookup { source, .. } => source,
             other => panic!("{other:?}"),

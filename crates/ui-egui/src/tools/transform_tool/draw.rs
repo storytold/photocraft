@@ -227,17 +227,17 @@ fn show_warp(t: &FreeTransform, pv: &OpenPreview, w: &SessionWarp, ui: &mut egui
         }
         return;
     }
+    // No mesh over type (#12499): Warp Text takes only the styles, so nothing is drawn over it.
+    if w.on_type {
+        return;
+    }
     // A preset style fitted as one patch: a split cuts it as it is.
     let one_patch = w.mesh.us.len() == 2 && w.mesh.vs.len() == 2;
     let preset = one_patch && !matches!(w.warp.style, WarpStyle::None | WarpStyle::Custom);
-    // No splits on type (#3004).
-    let split = pv.split.filter(|_| !w.on_type);
+    let split = pv.split;
     let mut grid = WarpGrid::new("Warp grid", Bind::given(w.mesh.clone()), t.session.rect()).id_salt((pv.session, pv.warp_grid.generation));
     if preset {
         grid = grid.preset();
-    }
-    if w.on_type {
-        grid = grid.lines_only();
     }
     if let Some(split) = split {
         grid = grid.split(split);
@@ -419,3 +419,7 @@ pub(crate) fn selection_map(app: &PhotocraftApp, document: DocId) -> Option<Poin
         None => PointMap::new(|_| None),
     })
 }
+
+#[cfg(test)]
+#[path = "warp_grid_type_tests.rs"]
+mod warp_grid_type_tests;

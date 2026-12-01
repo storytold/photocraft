@@ -168,6 +168,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["performance.gpuAdapter", "tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
+    // RAW Defaults › Resolution drops a typed comma and alerts when it clamps (#18027), which the window's own
+    // whole-number row does not.
+    tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
     // themes), Rendering Mode's select, the Memory Usage block and its labelled percent checkbox.
     for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb", "performance.memoryUsagePercent"] {
