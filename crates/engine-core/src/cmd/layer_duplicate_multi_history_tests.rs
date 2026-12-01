@@ -29,7 +29,8 @@ fn assert_one_duplicate_layer_step(before: &[String], after: &[String]) {
 fn duplicating_several_selected_layers_is_one_duplicate_layer_step() {
     let (mut s, [a, _, c]) = session();
     // Two non-adjacent layers, as measured.
-    s.active_mut().unwrap().selected_layers = vec![a, c];
+    s.execute("layer.select", json!({"layer": a.0})).unwrap();
+    s.execute("layer.select", json!({"layer": c.0, "mode": "add"})).unwrap();
     let before = steps(&s);
     s.execute("layer.duplicate", json!({})).unwrap();
     assert_one_duplicate_layer_step(&before, &steps(&s));
@@ -42,7 +43,7 @@ fn duplicating_one_layer_or_a_group_stays_one_duplicate_layer_step() {
     s.execute("layer.duplicate", json!({"layer": a.0})).unwrap();
     assert_one_duplicate_layer_step(&before, &steps(&s));
 
-    s.active_mut().unwrap().selected_layers = vec![b];
+    s.execute("layer.select", json!({"layer": b.0})).unwrap();
     s.execute("layer.groupLayers", json!({})).unwrap();
     let group = s.active().unwrap().active_layer.unwrap();
     assert!(s.active().unwrap().doc.layer(group).unwrap().children().is_some(), "a group is active");
