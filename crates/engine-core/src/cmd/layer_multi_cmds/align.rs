@@ -47,12 +47,29 @@ fn bounded_selection(doc: &Document, sel: &[LayerId]) -> Vec<(LayerId, Rect)> {
     top_level(doc, sel).into_iter().filter_map(|id| Some((id, align_bounds(doc.layer(id)?, doc.bounds(), doc.pixel_format().sample)?))).collect()
 }
 
+/// The refusal for a selected layer whose position is locked, naming it (#18443). `lock_all` counts Lock All as well:
+/// the command refuses it, while its menu state was not measured. The Background is locked in place by construction
+/// and still takes part. A locked layer together with a pixel selection was not measured either: there only
+/// `move_layers` refuses, when the layer would have to move.
+pub(super) fn position_locked(doc: &Document, sel: &[LayerId], lock_all: bool) -> Option<String> {
+    let held = sel.iter().filter_map(|id| doc.layer(*id)).find(|l| {
+        let locks = doc.effective_locks(l.id);
+        (locks.position || (lock_all && locks.all)) && !doc.is_background(l.id)
+    })?;
+    let pixel_selection = doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty());
+    (!pixel_selection).then(|| format!("layer \"{}\" is position-locked", held.name))
+}
+
 pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let cmd = format!("layer.align.{kind}");
     let edge = Edge::parse(kind).ok_or_else(|| bad(&cmd, "unknown edge"))?;
     let sel = selected(s);
     let to = p.get("to").and_then(Value::as_str).unwrap_or("auto").to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    // Refused before anything moves, also when the locked layer would stay where it is.
+    if let Some(refusal) = position_locked(&before, &sel, true) {
+        return Err(EngineError::Other(refusal));
+    }
     // The History state is named after the entry (#18283).
     let name = match edge {
         Edge::Top => "Align Top Edges",
@@ -198,3 +215,7 @@ mod align_history_names_tests;
 #[cfg(test)]
 #[path = "align_half_pixel_tests.rs"]
 mod align_half_pixel_tests;
+
+#[cfg(test)]
+#[path = "align_position_lock_enabled_tests.rs"]
+mod align_position_lock_enabled_tests;
