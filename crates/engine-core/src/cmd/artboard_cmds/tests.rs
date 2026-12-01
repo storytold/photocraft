@@ -1144,15 +1144,15 @@ fn a_layer_straddling_two_boards_joins_the_one_under_its_middle() {
 /// -0.5, left of a board starting at x = 0, so it stays off the board. Truncating toward zero put
 /// its middle at 0, inside the board.
 #[test]
-fn a_layer_centred_just_left_of_a_board_at_negative_coordinates_stays_off_it() {
+fn a_layer_a_tenth_on_a_board_at_negative_coordinates_stays_off_it() {
     let mut s = session(8);
     let b = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 20, 20], "name": "B"})).unwrap()["layer"].as_u64().unwrap());
-    let id = add_square(&mut s, Rect::new(-24, 5, -17, 10), [1.0, 0.0, 0.0, 1.0]);
+    let id = add_square(&mut s, Rect::new(-24, 5, -14, 10), [1.0, 0.0, 0.0, 1.0]);
     assert_eq!(doc(&s).artboard_of(id), None);
-    s.execute("layer.translate", json!({"layer": id.0, "dx": 20, "dy": 0, "nest": true})).unwrap();
-    assert_eq!(pixel_bounds(&s, id), Rect::new(-4, 5, 3, 10));
-    assert_eq!(doc(&s).artboard_of(id), None, "centred at -0.5, left of B");
-    // One pixel further right (-3..4, middle 0.5) is on the board.
+    s.execute("layer.translate", json!({"layer": id.0, "dx": 15, "dy": 0, "nest": true})).unwrap();
+    assert_eq!(pixel_bounds(&s, id), Rect::new(-9, 5, 1, 10));
+    assert_eq!(doc(&s).artboard_of(id), None, "1 of 10 columns on B is not more than a tenth");
+    // One pixel further right (-8..2) puts two tenths on the board, its centre still left of it (#18152).
     s.execute("layer.translate", json!({"layer": id.0, "dx": 1, "dy": 0, "nest": true})).unwrap();
     assert_eq!(doc(&s).artboard_of(id), Some(b));
 }
