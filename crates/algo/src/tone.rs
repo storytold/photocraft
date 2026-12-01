@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn hue_arcs_wrap_and_preserve_shading_alpha_and_unmatched_pixels() {
-        let shade = |degrees, light| {
+        let shade = |degrees: f32, light: f32| {
             let [r, g, b] = hsl_to_rgb([degrees / 360.0, 0.7, light]);
             [r, g, b, 0.6]
         };
