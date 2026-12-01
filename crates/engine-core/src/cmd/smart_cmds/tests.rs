@@ -1115,7 +1115,7 @@ fn convert_to_layers_unpacks_several_layers_into_a_group_with_the_smart_layers_p
     let r = convert_to_layers(&mut s);
     assert_eq!((r["group"].as_bool(), r["discardedSmartFilters"].as_u64()), (Some(true), Some(2)));
     let g = active_layer(&s);
-    assert_eq!((g.name.as_str(), g.blend), ("Placed", BlendMode::Normal), "named after the smart object, isolated");
+    assert_eq!((g.name.as_str(), g.blend), ("Placed - Smart Object Group", BlendMode::Normal), "named after the smart object, isolated");
     assert!((g.opacity - 0.5).abs() < 1e-6);
     let names: Vec<_> = g.children().unwrap().iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names.last(), Some(&"Top"));
@@ -1125,15 +1125,15 @@ fn convert_to_layers_unpacks_several_layers_into_a_group_with_the_smart_layers_p
 }
 
 #[test]
-fn convert_to_layers_keeps_a_smart_layer_mask_on_a_group() {
+fn convert_to_layers_moves_a_smart_layer_mask_onto_its_one_layer() {
     let mut s = session(16);
     paint(&mut s);
     convert(&mut s);
     s.execute("layer.layerMask.hideAll", json!({})).unwrap();
     let before = flat(&s);
-    assert!(convert_to_layers(&mut s)["group"].as_bool().unwrap(), "the mask can't fold into the layer");
-    let g = active_layer(&s);
-    assert!(g.mask.is_some() && g.children().unwrap()[0].mask.is_none());
+    assert!(!convert_to_layers(&mut s)["group"].as_bool().unwrap(), "the mask folds into the one pixel layer (#18467)");
+    let l = active_layer(&s);
+    assert!(l.mask.is_some() && matches!(l.content, LayerContent::Raster(_)));
     assert_eq!(max_diff(&flat(&s), &before), 0.0);
 }
 

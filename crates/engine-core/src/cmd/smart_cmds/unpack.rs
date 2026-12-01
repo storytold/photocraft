@@ -1,6 +1,6 @@
 //! Layer › Smart Objects › Convert to Layers: unpacks a smart object's contents back into layers
-//! at its placement, as Photoshop does. Several layers land in a group named after the smart
-//! object, which carries its opacity, blend mode, masks and style; a single layer replaces the
+//! at its placement, as Photoshop does. Several layers land in a group named "<name> - Smart Object
+//! Group", which carries its opacity, blend mode, masks and style; a single layer replaces the
 //! smart object directly when those fold into it without changing the look. Smart filters are
 //! discarded (the result reports how many).
 
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use craft_cms::Intent;
 use photocraft_algo::transform::Interp;
 use photocraft_color::BlendMode;
-use photocraft_doc::{Document, Group, Knockout, Layer, LayerContent, LayerId, Metadata, SmartObject, SmartSource};
+use photocraft_doc::{AdvancedBlending, Document, Group, Knockout, Layer, LayerContent, LayerId, Metadata, SmartObject, SmartSource};
 use serde_json::{Value, json};
 
 use super::{authorize_source, authorized_source_bytes, decode_source, detach_psd, other, placement, shift_layer, smart};
@@ -130,26 +130,46 @@ fn released(l: &mut Layer, f: impl FnOnce(&mut Layer) -> Result<()>) -> Result<(
 }
 
 /// Whether the smart layer's own properties fold into its one unpacked layer `c` without
-/// changing the look: nothing on the smart layer acts on `c`'s composite (masks, style, fill
-/// opacity, Blend If, channel exclusions), and `c` blends normally and doesn't look at what's
-/// beneath it (alone in the smart object, it lands on transparency; a knockout there stops at
-/// the smart object's bottom instead of punching through to the Background, #9753).
+/// changing the look: `c` blends normally and doesn't look at what's beneath it (alone in the
+/// smart object, it lands on transparency; a knockout there stops at the smart object's bottom
+/// instead of punching through to the Background, #9753), and nothing on the smart layer acts on
+/// `c`'s composite in a way `c` can't carry (Blend If, channel exclusions). The smart layer's
+/// masks, style and fill opacity move onto `c` when `c` is a pixel layer with none of its own
+/// (#18467, measured in the reference application); other contents keep their group. The smart
+/// layer's Advanced Blending (its knockout, and how its style, masks and clipped layers combine)
+/// must be the default: the folded layer keeps `c`'s own, while the group carries the smart
+/// layer's.
 fn foldable(so: &Layer, c: &Layer) -> bool {
-    so.mask.is_none()
-        && so.vector_mask.is_none()
-        && (!so.effects.enabled || so.effects.items.is_empty())
-        && so.fill_opacity >= 1.0
-        && so.blend_if.is_default()
+    let carries = so.mask.is_some() || so.vector_mask.is_some() || has_style(so) || so.fill_opacity < 1.0;
+    so.blend_if.is_default()
         && so.excluded_channels == 0
+        && so.advanced == AdvancedBlending::default()
         && !c.clipped
         && matches!(c.blend, BlendMode::Normal | BlendMode::PassThrough)
         && c.blend_if.is_default()
         && c.excluded_channels == 0
         && c.advanced.knockout == Knockout::None
+        && (!carries || takes_smart_properties(so, c))
+}
+
+fn has_style(l: &Layer) -> bool {
+    l.effects.enabled && !l.effects.items.is_empty()
+}
+
+/// `c` can hold the smart layer's masks, style and fill opacity with the same look: a pixel layer
+/// without masks or a style of its own. A style reads the smart object's composite, so `c` must
+/// then be at full opacity and fill, as that composite is `c` itself.
+fn takes_smart_properties(so: &Layer, c: &Layer) -> bool {
+    matches!(c.content, LayerContent::Raster(_))
+        && c.mask.is_none()
+        && c.vector_mask.is_none()
+        && c.effects.items.is_empty()
+        && (!has_style(so) || (c.opacity >= 1.0 && c.fill_opacity >= 1.0))
 }
 
 /// What replaces smart layer `so`: its one unpacked layer with `so`'s properties folded in, or a
-/// group named after it that carries them (isolated like the smart object, never pass-through).
+/// group named "<name> - Smart Object Group" that carries them (isolated like the smart object,
+/// never pass-through), as the reference application names it (#18467).
 fn unpacked(so: &Layer, mut layers: Vec<Layer>) -> Layer {
     let blend = if so.blend == BlendMode::PassThrough { BlendMode::Normal } else { so.blend };
     if let [c] = layers.as_slice()
@@ -159,16 +179,27 @@ fn unpacked(so: &Layer, mut layers: Vec<Layer>) -> Layer {
         l.name = so.name.clone();
         l.visible &= so.visible;
         l.opacity *= so.opacity;
+        l.fill_opacity *= so.fill_opacity;
         l.blend = blend;
         l.clipped = so.clipped;
         l.locks = so.locks;
         l.label = so.label;
         l.link_group = so.link_group;
+        if so.mask.is_some() {
+            l.mask = so.mask.clone();
+        }
+        if so.vector_mask.is_some() {
+            l.vector_mask = so.vector_mask.clone();
+        }
+        if !so.effects.items.is_empty() && l.effects.items.is_empty() {
+            l.effects = so.effects.clone();
+        }
         return l;
     }
     let mut g = so.clone();
     g.id = LayerId::fresh();
     g.psd_id = None;
+    g.name = format!("{} - Smart Object Group", so.name);
     g.blend = blend;
     g.content = LayerContent::Group(Group { children: layers, expanded: true, artboard: None, frame_stroke: None });
     detach_psd(&mut g);
@@ -224,3 +255,7 @@ fn check_destination_shapes(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "convert_to_layers_group_name_tests.rs"]
+mod convert_to_layers_group_name_tests;
