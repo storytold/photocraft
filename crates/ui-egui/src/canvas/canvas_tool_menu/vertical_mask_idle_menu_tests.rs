@@ -252,9 +252,10 @@ fn the_other_type_tools_keep_their_routes() {
     right_click(&mut app, 42.0, 32.0);
     assert_eq!(labels(rows(&open_menu(&app))), labels(MEASURED_SELECTION_MENU), "Type: the measured selection menu with one");
     // The selection tools, Count and the Brush are untouched.
-    let (mut app, _ctx) = selected_mask_app(Tool::MagicWand);
+    // The Magic Wand has its own menu now (#11783): the Lasso stands for the selection tools.
+    let (mut app, _ctx) = selected_mask_app(Tool::Lasso);
     right_click(&mut app, 42.0, 32.0);
-    assert_eq!(labels(rows(&open_menu(&app))), labels(SELECTION_MENU), "the wand keeps the selection tools' menu");
+    assert_eq!(labels(rows(&open_menu(&app))), labels(SELECTION_MENU), "the Lasso keeps the selection tools' menu");
     let (mut app, ctx) = mask_app(Tool::Count);
     right_click(&mut app, OFF_TEXT.0, OFF_TEXT.1);
     assert_eq!(labels(rows(&open_menu(&app))), labels(COUNT_MENU), "Count keeps its menu");

@@ -44,6 +44,7 @@ fn type_width(h: &mut Harness<'static, Box<PhotocraftApp>>, text: &str) {
 
 fn draw(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
     let m = egui::Modifiers::NONE;
+    crate::canvas::testing::frame(app);
     tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, m);
     tool_event(app, ToolEvent::Move { x: (from[0] + to[0]) / 2.0, y: (from[1] + to[1]) / 2.0, pressure: 1.0 }, m);
     tool_event(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, m);
@@ -58,7 +59,7 @@ fn last_frame_stroke(app: &PhotocraftApp) -> Option<photocraft_doc::ShapeStroke>
 #[test]
 fn swatch_width_and_alignment_are_always_shown_with_the_defaults() {
     let h = bar(app());
-    assert!(h.query_by_label("Set Frame stroke type").is_some(), "the swatch");
+    assert!(h.query_by_label("Stroke Color").is_some(), "the swatch");
     assert!(h.query_by_role_and_label(Role::CheckBox, "Stroke").is_none(), "no Stroke check box");
     assert!(h.query_all_by_role(Role::SpinButton).any(|n| n.accesskit_node().label().as_deref() == Some(WIDTH)), "the width");
     assert!(h.query_by_label("Set align type for stroke").is_some(), "the alignment");

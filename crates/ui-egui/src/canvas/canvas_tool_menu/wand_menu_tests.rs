@@ -175,8 +175,8 @@ fn grow_and_similar_follow_the_wands_sample_all_layers() {
 
 #[test]
 fn the_other_selection_tools_keep_their_menus() {
-    // Object Selection has its own measured menus on main (#12866).
-    for tool in [Tool::RectMarquee, Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso, Tool::QuickSelection] {
+    // Object Selection (#12866) and Quick Selection (#12935) have their own measured menus on main.
+    for tool in [Tool::RectMarquee, Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso] {
         for selected in [false, true] {
             let mut app = app();
             if selected {

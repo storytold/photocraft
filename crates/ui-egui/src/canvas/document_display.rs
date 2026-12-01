@@ -597,14 +597,17 @@ fn canvas_controls(
     }
     // One contextual task bar per window: the active document's tile carries it, not the tile drawn last.
     if app.session.active_index() == Some(host.idx) {
-        crate::crop_task_bar::show(app, ui, bar_area);
+        let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);
         if primary {
-            crate::transform_task_bar::show(app, ui, bar_area);
-            crate::shape_task_bar::show(app, ui, bar_area);
-            crate::tools::type_tool::task_bar::show(app, ui, bar_area);
+            drawn |= crate::transform_task_bar::show(app, ui, bar_area);
+            drawn |= crate::shape_task_bar::show(app, ui, bar_area);
+            drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
         }
-        crate::frame_tool::task_bar::show(ui, app, bar_area);
-        crate::tools::place_action_bar::draw(app, ui, bar_area);
+        drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
+        // The image bar is the fallback: a pass where another bar drew (one that ended in it, say) shows none.
+        if !drawn {
+            crate::tools::place_action_bar::draw(app, ui, bar_area);
+        }
     }
     crate::vector_ui::shapes::show_preview(app, ui, rect, &space.view);
     crate::tools::brush_feedback::show(ui, app, rect, pointer);

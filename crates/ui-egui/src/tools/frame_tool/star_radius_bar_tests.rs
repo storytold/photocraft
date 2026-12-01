@@ -55,6 +55,7 @@ fn alerts(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
 fn drawn_anchors(app: &mut PhotocraftApp, at: [f64; 2]) -> usize {
     let m = egui::Modifiers::NONE;
     let [x, y] = at;
+    crate::canvas::testing::frame(app);
     tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, m);
     tool_event(app, ToolEvent::Move { x: x + 90.0, y: y + 65.0, pressure: 1.0 }, m);
     tool_event(app, ToolEvent::Move { x: x + 180.0, y: y + 130.0, pressure: 1.0 }, m);

@@ -60,11 +60,11 @@ pub(crate) fn shown_rect(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f3
 }
 
 /// Called on the document's primary canvas, where the framework shows its transform.
-pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
+pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     // The canvas run that shows the bar records where; a replay of that run shows it there still.
     let Some(transform) = open_box(app) else {
         ui.ctx().data_mut(|data| data.remove::<ShownRect>(shown_id()));
-        return;
+        return false;
     };
     let (session, corners) = (transform.id, transform.session.quad());
     if let Some(doc) = app.session.active().map(|d| d.doc.id.0) {
@@ -117,4 +117,5 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     } else {
         ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
     }
+    true
 }

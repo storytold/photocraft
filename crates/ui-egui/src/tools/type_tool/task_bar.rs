@@ -81,11 +81,11 @@ fn text_anchor(app: &mut PhotocraftApp) -> Option<[Point; 4]> {
 }
 
 /// Shows the bar under the active text layer inside `area` (the canvas rect).
-pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
+pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     if !wanted(app) {
-        return;
+        return false;
     }
-    let Some(corners) = text_anchor(app) else { return };
+    let Some(corners) = text_anchor(app) else { return false };
     // Another text layer or document is a new context: an unpinned bar goes back to automatic placement.
     if let (Some(doc), Some(ed)) = (app.session.active().map(|d| d.doc.id.0), app.ui.text_edit.as_ref()) {
         let layer = ed.layer;
@@ -98,10 +98,11 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     app.ui.panels.task_bar = place;
     if output.output.hide {
         app.ui.panels.context_task_bar = false;
-        return;
+        return true;
     }
     let r = output.output.rect;
     app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+    true
 }
 
 fn label(text: &str) -> Label {

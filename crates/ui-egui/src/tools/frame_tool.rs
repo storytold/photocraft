@@ -961,7 +961,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect)
             // The box is rebuilt from the frame each pass, so no box state outlives it.
             let state = frame_box(&f.transform);
             let start = KRect::from_points(state.quad[0], state.quad[2]);
-            let rules = BoxRules::default().with_scale(ScaleRule::Free).with_allow(BoxAllow::new(true, false, false));
+            let rules = BoxRules::default().with_scale(ScaleRule::Free).with_allow(BoxAllow::new(false, false, false));
             let shown = TransformBox::new("Frame", Bind::given(state), start, 0.0).reference_point(false).inside_moves(false).rules(rules).show_at(ui, rect);
             let events: Vec<_> = shown.edit.events.iter().cloned().collect();
             for event in events {

@@ -30,6 +30,7 @@ fn frames(app: &PhotocraftApp) -> Vec<[i32; 4]> {
 
 fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
     let m = egui::Modifiers::NONE;
+    crate::canvas::testing::frame(app);
     tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, m);
     let mid = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
     tool_event(app, ToolEvent::Move { x: mid[0], y: mid[1], pressure: 1.0 }, m);
@@ -40,6 +41,7 @@ fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
 /// A move from `from` that goes out 40 px first, past any click distance, and ends at `to`.
 fn move_frame(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
     let m = egui::Modifiers::NONE;
+    crate::canvas::testing::frame(app);
     tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, m);
     tool_event(app, ToolEvent::Move { x: from[0] + 40.0, y: from[1] + 40.0, pressure: 1.0 }, m);
     tool_event(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, m);
@@ -85,6 +87,7 @@ fn with_snap_off_a_moved_frame_goes_where_the_pointer_does() {
 
 fn click(app: &mut PhotocraftApp, at: [f64; 2]) {
     let m = egui::Modifiers::NONE;
+    crate::canvas::testing::frame(app);
     tool_event(app, ToolEvent::Down { x: at[0], y: at[1], pressure: 1.0 }, m);
     tool_event(app, ToolEvent::Up { x: at[0], y: at[1] }, m);
 }
@@ -113,6 +116,7 @@ fn a_moved_frame_does_not_snap_its_centre_to_an_edge() {
 fn a_shift_moved_frame_keeps_its_direction() {
     let mut app = frame_at_rect([140.0, 100.0, 190.0, 130.0], true);
     let m = egui::Modifiers { shift: true, ..Default::default() };
+    crate::canvas::testing::frame(&mut app);
     tool_event(&mut app, ToolEvent::Down { x: 150.0, y: 110.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Move { x: 150.0, y: 150.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Move { x: 151.0, y: 120.0, pressure: 1.0 }, m);

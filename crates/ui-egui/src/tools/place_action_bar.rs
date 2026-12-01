@@ -202,7 +202,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         }
 
         // 2. Select Subject icon
-        if IconButton::new(IconId::new("quick-selection")).label(tl!("Select Subject")).tooltip(tl!("Select Subject")).enabled(can_cutout).show(ui).clicked() {
+        if IconButton::new(IconId::new("quick_selection")).label(tl!("Select Subject")).tooltip(tl!("Select Subject")).enabled(can_cutout).show(ui).clicked() {
             set_active(app);
             if let Err(e) = app.run("select.subject", json!({})) {
                 crate::notices::error(app, e);
