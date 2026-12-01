@@ -645,23 +645,30 @@ fn param_layer_ids(p: &Value) -> Vec<u64> {
     }
 }
 
-/// Compare a committed edit with the affected layers before it began. The percent controls show
-/// only the active layer's value, and live updates may already have changed the other targets.
-fn changes_layer_properties(app: &PhotocraftApp, p: &Value) -> bool {
-    let Some(st) = app.session.active() else { return false };
-    let previous = p["coalesce"]
-        .as_str()
-        .filter(|key| st.coalesce.as_deref() == Some(*key))
-        .and_then(|_| st.history.past_len().checked_sub(1))
-        .and_then(|i| st.history.state(i));
-    let before = previous.as_deref().unwrap_or(&st.doc);
+fn changes_layer_properties(doc: &photocraft_doc::Document, p: &Value) -> bool {
     let opacity = p["opacity"].as_f64().map(|v| v as f32);
     let fill = p["fill"].as_f64().map(|v| v as f32);
     let blend = p["blend"].as_str().and_then(layers_tree::blend_of);
     param_layer_ids(p)
         .into_iter()
-        .filter_map(|id| before.layer(LayerId(id)))
+        .filter_map(|id| doc.layer(LayerId(id)))
         .any(|layer| opacity.is_some_and(|v| v != layer.opacity) || fill.is_some_and(|v| v != layer.fill_opacity) || blend.is_some_and(|v| v != layer.blend))
+}
+
+fn commit_filtered_properties(app: &mut PhotocraftApp, p: Value) {
+    let Some(st) = app.session.active() else { return };
+    // A coalesced scrub can already have changed its layers. The prior document says whether the
+    // whole gesture changed anything, and the live document says whether it still needs a write.
+    let previous = p["coalesce"]
+        .as_str()
+        .filter(|key| st.coalesce.as_deref() == Some(*key))
+        .and_then(|_| st.history.past_len().checked_sub(1))
+        .and_then(|i| st.history.state(i));
+    let changed = changes_layer_properties(previous.as_deref().unwrap_or(&st.doc), &p);
+    let needs_apply = changed || (previous.is_some() && changes_layer_properties(&st.doc, &p));
+    if needs_apply && app.run("layer.setProps", p).is_ok() && changed {
+        super::layer_filter_ui::deselect_hidden(app);
+    }
 }
 
 /// Runs the actions in order: a type session commits before a select, the mask targets switch,
@@ -669,10 +676,7 @@ fn changes_layer_properties(app: &PhotocraftApp, p: &Value) -> bool {
 pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions: Vec<Action>) {
     for (id, p) in actions {
         if id == COMMIT_FILTERED_PROPERTIES {
-            let changed = changes_layer_properties(app, &p);
-            if app.run("layer.setProps", p).is_ok() && changed {
-                super::layer_filter_ui::deselect_hidden(app);
-            }
+            commit_filtered_properties(app, p);
             continue;
         }
         // A row click commits even when it selects the layer already being edited (#5584); a
