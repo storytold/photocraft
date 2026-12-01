@@ -4,12 +4,17 @@
 //! (`pick_cmds::move_auto_select_target`), so a type layer is outlined anywhere inside its text, as it
 //! is picked there (#2591). The answer is cached per document revision and pointer pixel: a
 //! pointer resting on the canvas costs nothing per frame. The active layer itself is never outlined.
+//!
+//! Show Previous / Next Layer Boundary (`]` / `[` with the Move tool, #18432) step the outline
+//! through the layers under the pointer ([`step`]); a plain Auto-Select click then picks the layer
+//! the outline shows ([`cycled_layer`]).
 
 use craft::behavior::kurbo;
 use craft::ui::canvas_controls::{HoverOutline, HoverShape};
 use craft::ui::contract::Show as _;
 use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
+use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
@@ -22,6 +27,97 @@ pub(crate) struct Hover {
     group: bool,
     target_layer: Option<LayerId>,
     bounds: Option<Rect>,
+}
+
+/// Show Previous Layer Boundary: one layer up the stack (`]`).
+pub(crate) const PREVIOUS_BOUNDARY: &str = "move.showPreviousLayerBoundary";
+/// Show Next Layer Boundary: one layer down the stack (`[`).
+pub(crate) const NEXT_BOUNDARY: &str = "move.showNextLayerBoundary";
+
+/// Where the boundary keys left the outline at a pointer pixel. `shown` is `None` once the cycle
+/// reached the active layer: no outline, and the keys do nothing, until the pointer moves.
+pub(crate) struct Cycle {
+    doc: DocId,
+    revision: u64,
+    at: [i32; 2],
+    shown: Option<LayerId>,
+}
+
+/// A pointer move of this many document pixels (on either axis) ends a cycle: in the reference a
+/// 1 px move kept it and a 4 px move ended it.
+const CYCLE_SLACK: i32 = 2;
+
+/// The cycle still in force with the pointer at `at` on revision `revision` of `doc`: `Some(shown)`.
+/// A cycle of another document or revision, or one the pointer moved away from, ends here.
+fn live_cycle(app: &mut PhotocraftApp, doc: DocId, revision: u64, at: [i32; 2]) -> Option<Option<LayerId>> {
+    let c = app.move_boundary.as_ref()?;
+    if c.doc == doc && c.revision == revision && (c.at[0] - at[0]).abs() < CYCLE_SLACK && (c.at[1] - at[1]).abs() < CYCLE_SLACK {
+        return Some(c.shown);
+    }
+    app.move_boundary = None;
+    None
+}
+
+/// Whether `id` is one of the two boundary commands; `Some(true)` for Show Previous Layer Boundary.
+pub(crate) fn boundary_command(id: &str) -> Option<bool> {
+    match id {
+        PREVIOUS_BOUNDARY => Some(true),
+        NEXT_BOUNDARY => Some(false),
+        _ => None,
+    }
+}
+
+/// The boundary command the fired brush-size key `id` runs instead: with the Move tool picking
+/// layers, `]` and `[` step the outline (Photoshop's Tools shortcuts share the keys). Auto-Select:
+/// Group keeps the brush-size keys, as do the other tools.
+pub(crate) fn bracket_command(app: &PhotocraftApp, id: &str) -> Option<&'static str> {
+    if app.ui.tool != Tool::Move || app.ui.tool_options.move_target == "group" {
+        return None;
+    }
+    match id {
+        "tools.increaseBrushSize" => Some(PREVIOUS_BOUNDARY),
+        "tools.decreaseBrushSize" => Some(NEXT_BOUNDARY),
+        _ => None,
+    }
+}
+
+/// Runs Show Previous (`up`) or Show Next Layer Boundary with the pointer at `at` (document px):
+/// the outline moves to the next layer with pixels there, or goes away when that is the active
+/// layer. Changes no layer and adds no history state. `{"layer": null}` with no pointer on the
+/// canvas, or after the cycle ended until the pointer moves.
+pub(crate) fn step(app: &mut PhotocraftApp, at: Option<[f64; 2]>, up: bool) -> Result<Value, String> {
+    let id = if up { PREVIOUS_BOUNDARY } else { NEXT_BOUNDARY };
+    let Some(at) = at.filter(|p| p[0].is_finite() && p[1].is_finite()) else { return Ok(json!({"layer": null})) };
+    let Some(st) = app.session.active() else { return app.run(id, json!({"x": at[0], "y": at[1]})) };
+    let (doc, revision) = (st.doc.id, st.revision);
+    let px = [at[0].floor() as i32, at[1].floor() as i32];
+    let from = match live_cycle(app, doc, revision, px) {
+        Some(None) => return Ok(json!({"layer": null})),
+        Some(shown) => shown,
+        None => None,
+    };
+    let out = app.run(id, json!({"x": at[0], "y": at[1], "from": from.map(|l| l.0)}))?;
+    if out["layers"].as_array().is_some_and(|l| !l.is_empty()) {
+        let shown = out["layer"].as_u64().map(LayerId);
+        // A cycle already in force keeps its pixel, so steps of a resting pointer never drift.
+        let at = app.move_boundary.as_ref().map_or(px, |c| c.at);
+        app.move_boundary = Some(Cycle { doc, revision, at, shown });
+    }
+    Ok(out)
+}
+
+/// The layer the boundary keys show with the pointer at `p` (document px), when it has pixels
+/// there: a plain Auto-Select click picks it instead of the topmost layer.
+pub(crate) fn cycled_layer(app: &mut PhotocraftApp, p: [f64; 2]) -> Option<LayerId> {
+    if !(p[0].is_finite() && p[1].is_finite()) {
+        return None;
+    }
+    let st = app.session.active()?;
+    let (doc, revision) = (st.doc.id, st.revision);
+    let at = [p[0].floor() as i32, p[1].floor() as i32];
+    let shown = live_cycle(app, doc, revision, at)??;
+    let st = app.session.active()?;
+    photocraft_engine::pick_cmds::boundary_candidates(&st.doc, at[0], at[1]).contains(&shown).then_some(shown)
 }
 
 /// The document-space bounds to outline with the pointer at `at` (document px), or `None` when
@@ -58,6 +154,15 @@ pub(crate) fn target(app: &mut PhotocraftApp, at: Option<[f64; 2]>, command: boo
             app.move_hover = Some(Hover { doc, revision, at, group, target_layer, bounds });
             (target_layer, bounds)
         }
+    };
+    // The boundary keys' layer replaces the topmost one while the pointer stays (#18432).
+    let (target_layer, bounds) = match if group { None } else { live_cycle(app, doc, revision, at) } {
+        Some(shown) => {
+            let st = app.session.active()?;
+            let bounds = shown.and_then(|id| outline(&st.doc, id));
+            (shown.filter(|_| bounds.is_some()), bounds)
+        }
+        None => (target_layer, bounds),
     };
     // The active layer is never outlined (#18433). Checked after the cache: picking another layer
     // doesn't change the document revision.
@@ -138,6 +243,10 @@ mod move_hover_auto_select_off_tests;
 #[cfg(test)]
 #[path = "../move_hover_active_layer_tests.rs"]
 mod move_hover_active_layer_tests;
+
+#[cfg(test)]
+#[path = "../move_layer_boundary_cycle_tests.rs"]
+mod move_layer_boundary_cycle_tests;
 
 #[cfg(test)]
 mod tests {
