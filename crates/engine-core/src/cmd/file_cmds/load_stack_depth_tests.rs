@@ -1,6 +1,7 @@
 //! #13997: Load Files into Stack raises an 8-bit stack to 16 bits/channel when a 16-bit file is
 //! in the list, keeping that file's 16-bit values; a 32-bit file doesn't raise it, and a 16- or
 //! 32-bit bottom file keeps its depth.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
 use photocraft_color::SampleType;

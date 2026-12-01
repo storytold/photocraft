@@ -179,7 +179,9 @@ fn drag_doc(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u64)> {
         let (doc, changed) = with_copy(&st.doc, st.active_layer?, &target, colors, *area, pixels, offset)?;
         // Duotone documents display through their inks.
         let doc = photocraft_engine::mode_cmds::display_document(&doc).unwrap_or(doc);
-        let settings = settings_hash(&[b"drag", &offset[0].to_le_bytes(), &offset[1].to_le_bytes()]);
+        // What the copy was taken for is part of the key: a copy taken again at the same offset redraws.
+        let source_key = d.source.to_string();
+        let settings = settings_hash(&[b"drag", source_key.as_bytes(), &offset[0].to_le_bytes(), &offset[1].to_le_bytes()]);
         let key = d.live.key_in(settings, now_s, PixelRect::new(changed.x0, changed.y0, changed.x1, changed.y1));
         d.shown = Some((offset, key, Arc::new(doc)));
     }

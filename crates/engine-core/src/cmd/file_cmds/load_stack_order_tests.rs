@@ -2,6 +2,7 @@
 //! bottom; the last file gives the stack its mode, depth, resolution and profile. The order holds
 //! inside the smart object (with auto-align: `vector_in_file_cmds` in the engine's tests, Auto-Align
 //! is an engine-vector command).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::processing::align_reference;
 use super::*;
