@@ -593,12 +593,12 @@ fn channel_mixer_preset_dialog_previews_and_resets() {
     assert_eq!(shown(&h).as_deref(), Some("Default"));
 
     let presets = [
-        ("Black & White Infrared (RGB)", [-70.0, 200.0, -30.0, 0.0]),
-        ("Black & White with Blue Filter", [0.0, 0.0, 100.0, 0.0]),
-        ("Black & White with Green Filter", [0.0, 100.0, 0.0, 0.0]),
-        ("Black & White with Orange Filter", [50.0, 50.0, 0.0, 0.0]),
-        ("Black & White with Red Filter", [100.0, 0.0, 0.0, 0.0]),
-        ("Black & White with Yellow Filter", [34.0, 66.0, 0.0, 0.0]),
+        ("Infrared Mix", [-20.0, 155.0, -35.0, 0.0]),
+        ("Blue Mix", [8.0, 12.0, 80.0, 0.0]),
+        ("Green Mix", [15.0, 75.0, 10.0, 0.0]),
+        ("Orange Mix", [68.0, 27.0, 5.0, 0.0]),
+        ("Red Mix", [80.0, 16.0, 4.0, 0.0]),
+        ("Yellow Mix", [40.0, 55.0, 5.0, 0.0]),
     ];
     h.get_by_role_and_label(Role::ComboBox, "Preset").click();
     h.run_steps(4);
