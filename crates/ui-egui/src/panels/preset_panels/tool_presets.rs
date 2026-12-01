@@ -103,7 +103,7 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
 #[path = "gradient_preset_classic_mode_tests.rs"]
 mod gradient_preset_classic_mode_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "tool_presets_select_command_tests.rs"]
 mod tool_presets_select_command_tests;
 
