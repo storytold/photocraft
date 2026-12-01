@@ -687,11 +687,20 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
         }
         let effective = crate::file_cmds::batch_open_params(s, id, params);
         let params = effective.as_ref().unwrap_or(params);
-        if let Some(auth) = s.authorize
-            && let Err(e) = crate::registry::spec(id).and_then(|_| auth(id, params))
-        {
-            failed = Some(recorded_step_error(i, id, &e));
-            break;
+        if let Some(auth) = s.authorize {
+            // Recorded actions can name shell commands such as File Open. They still go through
+            // the authorization hook, while an unknown id fails before the hook's file rules.
+            let known = crate::registry::spec(id).map(|_| ()).or_else(|error| {
+                if matches!(error, EngineError::UnknownCommand(_)) && crate::shell_commands::SHELL_COMMANDS.iter().any(|row| row.0 == id.as_str()) {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            });
+            if let Err(e) = known.and_then(|()| auth(id, params)) {
+                failed = Some(recorded_step_error(i, id, &e));
+                break;
+            }
         }
         if noop_step(s, id, params) {
             ran += 1;

@@ -177,7 +177,10 @@ mod tests {
         captures.admit(ScreenshotRequest::new(1, viewport, tx), motion::now()).unwrap();
 
         app.close_control();
-        assert_eq!(reply.try_recv().unwrap(), serde_json::json!({"ok": false, "error": "the application is closing", "errorCode": "cancelled"}));
+        assert_eq!(
+            reply.try_recv().unwrap(),
+            serde_json::json!({"ok": false, "error": "screenshot 1 cancelled: the application is closing", "errorCode": "cancelled"})
+        );
         assert!(app.control.is_none());
     }
 }
