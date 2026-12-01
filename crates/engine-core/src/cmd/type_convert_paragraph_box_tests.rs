@@ -18,7 +18,7 @@ fn convert(text: &str, size: u32) -> (f32, f64) {
     let (point, before_ink) = text_and_ink(&s, id);
     let before = super::layout_at(72.0, point);
     let before_baseline = point.transform.m[5] + f64::from(before.lines[0].baseline);
-    let [x0, _, x1, _] = before.bounds().unwrap();
+    let [x0, top, x1, bottom] = before.bounds().unwrap();
     let expected_width = (x1 - x0).max(1.0) + (size as f32 * 0.5).max(4.0);
 
     s.execute("type.convertToParagraphText", json!({})).unwrap();
@@ -29,6 +29,10 @@ fn convert(text: &str, size: u32) -> (f32, f64) {
     assert_eq!(after.lines.len(), before.lines.len());
     assert!(!after.overflows(text), "the new box must keep every line");
     assert!((width - expected_width).abs() < 1e-4);
+    if before.lines.len() == 1 {
+        let expected_height = (bottom - top).max(size as f32 * 1.2).max(after.lines[0].baseline);
+        assert!((height - expected_height).abs() < 1e-4, "expected {expected_height}, got {height}");
+    }
     let after_baseline = paragraph.transform.m[5] + f64::from(after.lines[0].baseline);
     assert!((after_baseline - before_baseline).abs() < 1e-4);
     assert_eq!(after_ink, before_ink);

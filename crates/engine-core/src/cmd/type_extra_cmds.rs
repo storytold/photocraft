@@ -1155,13 +1155,13 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "type_convert_paragraph_box_tests.rs"]
+mod type_convert_paragraph_box_tests;
+
+#[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]
 mod tests;
 
 #[cfg(test)]
 #[path = "type_anti_alias_history_tests.rs"]
 mod anti_alias_history_tests;
-
-#[cfg(test)]
-#[path = "type_convert_paragraph_box_tests.rs"]
-mod type_convert_paragraph_box_tests;
