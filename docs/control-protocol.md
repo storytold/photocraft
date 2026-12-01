@@ -470,7 +470,7 @@ The five headless file tools are omitted from bridge catalogs and from plain MCP
 it resolves to a headless session. Listing tools never starts the app or selects a session. Plain
 MCP sends `notifications/tools/list_changed` when session resolution changes which tools are listed.
 
-`doc_select` and `doc_close` work only in headless mode. The `ui_*` tools and `control_call` work only in bridge mode; in headless mode they return a tool error that explains how to start bridge mode.
+`doc_select` and `doc_close` work only in headless mode. The `ui_*` tools and `control_call` work only in bridge mode. A headless server (`--headless`, or plain `mcp` without the suite's `AI-MCP` flag) does not list them, and calling one is a protocol error for an unknown tool. Plain `mcp` with the flag lists them; while it runs headless because the app is closed, they return a tool error that explains how to start bridge mode.
 
 **Security note:** TCP control uses a bearer token, not client identity or general per-method
 authorization. A client that possesses the token receives the non-filesystem control surface,

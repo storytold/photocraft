@@ -51,6 +51,22 @@ pub fn checked_source(st: &DocState, p: &Value, cmd: &str) -> Result<std::result
     Ok(Ok(doc))
 }
 
+/// Whether Fill › History has a source to paint from: the History panel's source, set, of this canvas size and of
+/// the document's colour mode and bit depth. The Fill dialog greys History in Contents when not (#17464); asking the
+/// checks `edit.fill` runs ([`checked_source`], [`same_mode_and_depth`]) keeps the dropdown and the command from
+/// disagreeing.
+pub fn fill_source_usable(st: &DocState) -> bool {
+    matches!(checked_source(st, &Value::Null, "edit.fill"), Ok(Ok(source)) if same_mode_and_depth(st, &source))
+}
+
+/// Fill › History's rule beyond the canvas size: the source must have the document's colour mode
+/// and bit depth, whatever happened in between (8 to 16 to 8 bit fills again). Document modes are
+/// compared, so an Indexed document refuses its RGB source. Unlike [`refuse_other_format`], every
+/// pair was measured for Fill.
+pub fn same_mode_and_depth(st: &DocState, source: &Document) -> bool {
+    source.mode == st.doc.mode && source.depth == st.doc.depth
+}
+
 /// The History Brush's refusals after Image › Mode, with Photoshop's alert texts (#12842): only
 /// the History Brush's pairs were measured (RGB to Grayscale, a depth change, and any other mode
 /// in an Indexed Color or Bitmap document, #17841), so any other change, or both at once,
@@ -73,6 +89,10 @@ pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
 #[cfg(test)]
 #[path = "history_brush_format_mismatch_tests.rs"]
 mod history_brush_format_mismatch_tests;
+
+#[cfg(test)]
+#[path = "fill_history_mode_depth_tests.rs"]
+mod fill_history_mode_depth_tests;
 
 #[cfg(test)]
 #[path = "history_brush_indexed_bitmap_mode_alert_tests.rs"]
