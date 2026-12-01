@@ -161,7 +161,6 @@ pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
     values
 }
 
-/// The values the Paragraph controls show for `style`.
 /// The engine's `digits` name of a digit style.
 pub(crate) fn digit_name(d: Digits) -> &'static str {
     match d {
@@ -180,6 +179,7 @@ pub(crate) fn digit_name(d: Digits) -> &'static str {
     }
 }
 
+/// The values the Paragraph controls show for `style`.
 pub(crate) fn paragraph_values(style: &ParagraphStyle) -> ParagraphValues {
     use photocraft_doc::text::TextDirection as D;
     let mut values = ParagraphValues::default();
