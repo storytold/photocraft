@@ -44,25 +44,28 @@ fn pen_entries() -> [Entry<String>; 3] {
     ]
 }
 
-/// What the brush's "Size:" control is: Pen Pressure is the brush's pressure-for-size switch,
-/// Stylus Wheel its Shape Dynamics size control.
+/// What the brush's "Size:" control is: its Shape Dynamics size control. The options bar's
+/// "Always use pressure for size" switch (`pressure_size`) is a separate override, as in the
+/// reference, where it stays off while "Size:" reads Pen Pressure (#11931).
 pub fn size_control(b: &BrushSettings) -> &'static str {
-    if b.pressure_size {
-        PEN_PRESSURE
-    } else if b.shape_dynamics.enabled && b.shape_dynamics.size.control == Control::StylusWheel {
-        STYLUS_WHEEL
-    } else {
-        OFF
+    match (b.shape_dynamics.enabled, b.shape_dynamics.size.control) {
+        (true, Control::PenPressure) => PEN_PRESSURE,
+        (true, Control::StylusWheel) => STYLUS_WHEEL,
+        _ => OFF,
     }
 }
 
 /// Set the brush's "Size:" control.
 pub fn set_size_control(b: &mut BrushSettings, control: &str) {
-    b.pressure_size = control == PEN_PRESSURE;
-    if control == STYLUS_WHEEL {
+    let to = match control {
+        PEN_PRESSURE => Control::PenPressure,
+        STYLUS_WHEEL => Control::StylusWheel,
+        _ => Control::Off,
+    };
+    if to != Control::Off {
         b.shape_dynamics.enabled = true;
-        b.shape_dynamics.size.control = Control::StylusWheel;
-    } else if b.shape_dynamics.size.control == Control::StylusWheel {
+        b.shape_dynamics.size.control = to;
+    } else if matches!(b.shape_dynamics.size.control, Control::PenPressure | Control::StylusWheel) {
         b.shape_dynamics.size.control = Control::Off;
     }
 }

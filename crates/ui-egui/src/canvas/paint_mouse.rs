@@ -174,7 +174,7 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
         Tool::ColorReplacement => {
             (brush.size, brush.hardness, brush.spacing) = COLOR_REPLACEMENT_TIP;
             // Its popup's "Size:" starts at Pen Pressure (#11931).
-            brush.pressure_size = true;
+            crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
         }
         Tool::CloneStamp => {
             (brush.size, brush.hardness, brush.spacing) = CLONE_STAMP_TIP;

@@ -11,6 +11,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::bg_eraser_popup::size_control;
 use crate::state::Tool;
 
 /// Where the picker opens: on the canvas by a right-click, or from the options bar's field.
@@ -109,7 +110,8 @@ fn both_ways_open_the_compact_popup_in_the_measured_order_with_its_defaults() {
             assert_eq!(number(&h, label), want, "{how:?}: {label}");
         }
         let app = h.state();
-        assert!(app.session.tools.brush.pressure_size, "{how:?}: \"Size:\" is on Pen Pressure");
+        assert_eq!(size_control(&app.session.tools.brush), crate::bg_eraser_popup::PEN_PRESSURE, "{how:?}: \"Size:\" is on Pen Pressure");
+        assert!(!app.session.tools.brush.pressure_size, "{how:?}: the bar's pressure override stays off");
         assert_eq!(app.ui.tool_options.cr_tolerance_control, crate::bg_eraser_popup::OFF, "{how:?}: \"Tolerance:\" is Off");
         // One triangle: "Size:" is on Pen Pressure and "Tolerance:" is Off.
         let warnings: Vec<_> = h.query_all_by_label(crate::bg_eraser_popup::PRESSURE_WARNING).collect();
@@ -175,19 +177,19 @@ fn the_tolerance_control_is_stored_with_the_tool_and_size_with_its_brush() {
     h.run_steps(3);
     h.get_by_label("Off").click();
     h.run_steps(3);
-    assert!(!h.state().session.tools.brush.pressure_size, "\"Size:\" Off is the brush's");
+    assert_eq!(size_control(&h.state().session.tools.brush), crate::bg_eraser_popup::OFF, "\"Size:\" Off is the brush's");
     // The tool's brush and options travel with it: another tool and back keeps them.
     h.state_mut().ui.tool = Tool::Brush;
     crate::paint_mouse::sync_tool_brush(h.state_mut());
     h.state_mut().ui.tool = Tool::ColorReplacement;
     crate::paint_mouse::sync_tool_brush(h.state_mut());
-    assert!(!h.state().session.tools.brush.pressure_size, "the Color Replacement brush keeps \"Size:\" Off");
+    assert_eq!(size_control(&h.state().session.tools.brush), crate::bg_eraser_popup::OFF, "the Color Replacement brush keeps \"Size:\" Off");
     assert_eq!(h.state().ui.tool_options.cr_tolerance_control, crate::bg_eraser_popup::STYLUS_WHEEL);
     // Reset Tool gives the measured defaults back.
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, crate::tools::tool_reset::RESET, json!({})).unwrap();
     assert_eq!(h.state().ui.tool_options.cr_tolerance_control, crate::bg_eraser_popup::OFF);
-    assert!(h.state().session.tools.brush.pressure_size);
+    assert_eq!(size_control(&h.state().session.tools.brush), crate::bg_eraser_popup::PEN_PRESSURE);
 }
 
 #[test]
