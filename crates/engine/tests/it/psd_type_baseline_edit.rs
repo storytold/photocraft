@@ -138,6 +138,38 @@ fn editing_vertical_metrics_invalidates_the_imported_baseline() {
     }
 }
 
+/// A PSD save and reopen must keep the new baseline after changing vertical font metrics.
+#[test]
+fn vertical_metric_edits_keep_the_new_baseline_when_reopening_psd() {
+    let imported = photocraft_io::import("baseline.psd", &synthetic_psd()).unwrap().document;
+    let id = imported.layers[0].id;
+    let mut engine = photocraft_text::TextEngine::new();
+    for params in [json!({"layer": id.0, "verticalScale": 150}), json!({"layer": id.0, "baselineShift": 5})] {
+        let mut session = Session::new();
+        session.add_document(imported.clone(), None);
+        let original_baseline = engine.layout(text(&session, id), 72.0).lines[0].baseline;
+        session.execute("type.setStyle", params.clone()).unwrap();
+        let edited = text(&session, id);
+        let edited_baseline = engine.layout(edited, 72.0).lines[0].baseline;
+        let edited_ink = edited.cache.as_ref().unwrap().content_bounds();
+        assert!((edited_baseline - original_baseline).abs() > 1.0, "{params}");
+        assert!(edited_ink.height() > 0, "{params}");
+
+        let saved = photocraft_io::export(&session.active().unwrap().doc, "baseline.psd", &Default::default()).unwrap().bytes;
+        let reopened = photocraft_io::import("baseline.psd", &saved).unwrap().document;
+        let reopened_id = reopened.layers[0].id;
+        let mut session = Session::new();
+        session.add_document(reopened, None);
+        let layer = text(&session, reopened_id);
+        assert_eq!(layer.cache.as_ref().unwrap().content_bounds(), edited_ink, "{params}");
+        let reopened_baseline = engine.layout(layer, 72.0).lines[0].baseline;
+        assert!((reopened_baseline - edited_baseline).abs() <= 0.001, "{params}: {reopened_baseline} vs {edited_baseline}");
+        session.execute("type.edit", json!({"layer": reopened_id.0})).unwrap();
+        let redrawn = text(&session, reopened_id).cache.as_ref().unwrap().content_bounds();
+        assert!((redrawn.y0 - edited_ink.y0).abs() <= 1, "{params}: {redrawn:?} vs {edited_ink:?}");
+    }
+}
+
 /// Tracking and kerning change horizontal advances without moving the imported baseline.
 #[test]
 fn spacing_edits_keep_the_imported_baseline_while_changing_width() {
