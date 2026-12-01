@@ -15,6 +15,8 @@ impl Session {
         let before = self.active_layer_stamp();
         let result = self.dispatch(id, params, false);
         self.note_layer_change(before);
+        // Undo, a document switch or a close can enter or leave Quick Mask too.
+        self.sync_tools_quick_mask();
         match result? {
             jobs::Started::Done(v) => Ok(v),
             // Not reached: inline dispatch never starts a job. Waiting is still correct.

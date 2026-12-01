@@ -90,11 +90,12 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         // The session brush is the options bar's tool's: make sure it is `tool`'s before resetting.
         crate::paint_mouse::sync_tool_brush(app);
         app.ui.tool_brushes.retain(|(t, _)| *t != tool);
-        // The Eraser's Reset Tool resets the tip but keeps Pressure for Size and Pressure for
-        // Opacity as they were (#17700). The Background Eraser's keeps Pressure for Size (#18058).
+        // Reset the tip but keep Pressure for Size and Pressure for Opacity for the Eraser
+        // (#17700) and Art History Brush (#18335). Background Eraser keeps only Size (#18058).
         let brush = &app.session.tools.brush;
-        let size = matches!(tool, Tool::Eraser | Tool::BackgroundEraser).then_some(brush.pressure_size);
-        let opacity = (tool == Tool::Eraser).then_some(brush.pressure_opacity);
+        let keep_opacity = matches!(tool, Tool::Eraser | Tool::ArtHistoryBrush);
+        let size = (keep_opacity || tool == Tool::BackgroundEraser).then_some(brush.pressure_size);
+        let opacity = keep_opacity.then_some(brush.pressure_opacity);
         reset_session_brush(app);
         if size.is_some() || opacity.is_some() {
             let brush = &mut app.session.tools.brush;
@@ -105,11 +106,12 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
     }
 }
 
-/// Reset All Tools: every option, the selection mode and every tool's brush.
+/// Reset All Tools: every option except Zoom In/Out, the selection mode and every tool's brush.
 fn reset_all(app: &mut PhotocraftApp) {
     crate::frame_tool::clear(app);
     app.ui.frame_tool = Default::default();
-    *app.ui.tool_options = ToolOptions::default();
+    let zoom_in = app.ui.tool_options.zoom_in;
+    *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
     app.ui.artboard_tool = Default::default();
     app.ui.selection_mode = 0;
     reset_session_brush(app);
@@ -133,8 +135,8 @@ fn reset_session_brush(app: &mut PhotocraftApp) {
 
 /// The fields of [`option_keys`] that Reset Tool leaves as they are, as the reference app does
 /// (Zoom Out, #12066; Patch Structure and Color, #12127; Content-Aware Move Mode, #12183).
-/// They stay in [`option_keys`], so a tool preset still stores them, and Reset All Tools still
-/// resets them (it starts from the defaults).
+/// They stay in [`option_keys`], so a tool preset still stores them; Reset All Tools keeps
+/// `zoom_in` (#18191) and still resets the rest (not measured for Reset All Tools).
 fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
     match tool {
         Tool::Zoom => &["zoom_in"],
@@ -235,9 +237,9 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke),
         Tool::AdjustmentBrush => reset!(adjustment_brush_kind, adjustment_brush_subtract, adjustment_brush_overlay),
         Tool::BackgroundEraser => reset!(bg_sampling, bg_limits, bg_tolerance, bg_protect_fg, bg_tolerance_control),
-        Tool::ColorReplacement => reset!(cr_mode, cr_sampling, cr_limits, cr_tolerance, cr_anti_alias),
+        Tool::ColorReplacement => reset!(cr_mode, cr_sampling, cr_limits, cr_tolerance, cr_anti_alias, cr_tolerance_control),
         Tool::MagicEraser => reset!(tolerance, anti_alias, contiguous, magic_eraser_opacity),
-        Tool::Gradient => reset!(gradient_style, gradient_reverse, gradient_dither, gradient_classic, gradient_blend_mode, fill_opacity),
+        Tool::Gradient => reset!(gradient_style, gradient_reverse, gradient_dither, gradient_classic, gradient_blend_mode, gradient_behind, fill_opacity),
         Tool::PaintBucket => reset!(bucket_fill_pattern, bucket_blend_mode, bucket_clear, bucket_behind, fill_opacity, tolerance, anti_alias, contiguous),
         Tool::Type | Tool::VerticalType | Tool::HorizontalTypeMask | Tool::VerticalTypeMask => {
             reset!(type_font, type_style, type_size, type_aa, type_align, type_direction, type_style_defaults)
@@ -487,5 +489,13 @@ mod patch_sample_all_default_tests;
 mod eraser_reset_keeps_pressure_tests;
 
 #[cfg(test)]
+#[path = "art_history_reset_keeps_pressure_tests.rs"]
+mod art_history_reset_keeps_pressure_tests;
+
+#[cfg(test)]
 #[path = "bg_eraser_reset_pressure_tests.rs"]
 mod bg_eraser_reset_pressure_tests;
+
+#[cfg(test)]
+#[path = "zoom_reset_all_keeps_mode_tests.rs"]
+mod zoom_reset_all_keeps_mode_tests;

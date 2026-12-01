@@ -159,17 +159,61 @@ pub(crate) fn alt_loads_mixer(tool: Tool, mods: craft::keymap::Mods) -> bool {
     mods.alt && !mods.ctrl && tool == Tool::MixerBrush
 }
 
-/// Whether the painting tool shows the not-allowed cursor for its current target.
+/// Whether the painting tool shows the not-allowed cursor for its current target. The Color
+/// Replacement tool shows it on a locked layer, group or artboard (#17761, #17788) and on a target
+/// it refuses (#17784).
 pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     use photocraft_doc::LayerContent;
 
     let tool = app.ui.tool;
-    if !matches!(tool, Tool::Brush | Tool::Eraser | Tool::PaintBucket | Tool::MixerBrush) {
+    if tool == Tool::ArtHistoryBrush {
+        return app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap));
+    }
+    // The Background Eraser refuses a layer mask and the composite of a 32-bit document, and shows
+    // the not-allowed cursor over both (#18097). The targets the issue left unmeasured (an alpha
+    // channel, Quick Mask, an adjustment layer, colour channels) keep the tip cursor.
+    if tool == Tool::BackgroundEraser {
+        let Some(state) = app.session.active() else { return false };
+        let target = super::paint_target(app);
+        let mask = target.as_str() == Some("mask") && !crate::adjustment_layer_active(state);
+        let wide = target.as_str() == Some("pixels") && state.doc.depth == photocraft_color::SampleType::F32;
+        return mask || wide;
+    }
+    if !matches!(tool, Tool::Brush | Tool::Eraser | Tool::PaintBucket | Tool::MixerBrush | Tool::ColorReplacement) {
         return false;
     }
     let Some(state) = app.session.active() else { return false };
     let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id)) else { return false };
     let Some(layer) = state.doc.layer_at(path) else { return false };
+    // The Color Replacement tool's refused targets, measured in RGB documents (#17784): a pixel or
+    // adjustment layer's mask, an alpha channel, the Quick Mask, one colour channel alone and a
+    // smart object. Two colour channels, a group's mask, a disabled mask and a hidden or locked
+    // layer were not measured and keep the tip; a vector-mask-only layer paints its pixels.
+    if tool == Tool::ColorReplacement && state.doc.mode == photocraft_doc::ColorMode::Rgb {
+        let locks = state.doc.locks_at(path);
+        let settled = state.doc.shown_at(path) && !locks.all && !locks.pixels;
+        let target = super::paint_target(app);
+        let refused = match target.as_str() {
+            Some("quickMask") => true,
+            Some("mask") => {
+                settled && layer.mask.as_ref().is_some_and(|m| m.enabled) && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_))
+            }
+            Some(name) => settled && name == "pixels" && matches!(layer.content, LayerContent::Smart(_)),
+            None if target.get("channel").is_some() => true,
+            None => settled && photocraft_engine::color_channels::selected(&app.session).is_some_and(|colors| colors.len() == 1),
+        };
+        if refused {
+            return true;
+        }
+    }
+    if tool == Tool::ColorReplacement && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Group(_)) {
+        // #17788: Lock All on the layer or anything around it, also on a hidden layer, and Lock
+        // Image Pixels on the shown layer or a group around it (an artboard's was not measured).
+        // The active group or artboard itself counts as the layer.
+        let chain = (1..=path.len()).filter_map(|n| state.doc.layer_at(path.get(..n)?));
+        let (all, pixels) = chain.fold((false, false), |(all, pixels), l| (all || l.locks.all, pixels || (l.locks.pixels && l.artboard().is_none())));
+        return (all || (pixels && state.doc.shown_at(path))) && crate::brush_refusal::pixels_target(&super::paint_target(app));
+    }
     if tool == Tool::MixerBrush {
         // #11957 checks the active layer's own Lock All for the Mixer Brush.
         return layer.locks.all;
@@ -257,3 +301,23 @@ mod magic_eraser_cursor_tests;
 #[cfg(test)]
 #[path = "locked_layer_cursor_tests.rs"]
 mod locked_layer_cursor_tests;
+
+#[cfg(test)]
+#[path = "color_replacement_locked_cursor_tests.rs"]
+mod color_replacement_locked_cursor_tests;
+
+#[cfg(test)]
+#[path = "color_replacement_target_cursor_tests.rs"]
+mod color_replacement_target_cursor_tests;
+
+#[cfg(test)]
+#[path = "color_replacement_pixel_lock_cursor_tests.rs"]
+mod color_replacement_pixel_lock_cursor_tests;
+
+#[cfg(test)]
+#[path = "art_history_mode_cursor_tests.rs"]
+mod art_history_mode_cursor_tests;
+
+#[cfg(test)]
+#[path = "background_eraser_target_cursor_tests.rs"]
+mod background_eraser_target_cursor_tests;
