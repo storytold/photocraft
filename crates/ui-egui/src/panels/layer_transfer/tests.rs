@@ -726,7 +726,7 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
-    super::drop(h.state_mut(), &ctx, 1, super::DropTarget::Tab);
+    super::drop(h.state_mut(), &ctx, 1, super::DropTarget::Tab, false);
     assert_eq!(h.state().jobs.focus, None, "jobs.focus should be cleared after cross-doc drop even when dest is already active");
 
     // 2. Same-document drop with dest already active:
@@ -743,7 +743,7 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t_same));
 
-    super::drop(h.state_mut(), &ctx, 0, super::DropTarget::Canvas([10.0, 10.0]));
+    super::drop(h.state_mut(), &ctx, 0, super::DropTarget::Canvas([10.0, 10.0]), false);
     assert_eq!(h.state().jobs.focus, None, "jobs.focus should be cleared after same-doc drop when dest is already active");
 }
 
@@ -847,7 +847,7 @@ fn frame_drop_always_centres_layer_even_on_same_size_documents() {
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
-    super::drop(h.state_mut(), &ctx, 1, super::DropTarget::Frame);
+    super::drop(h.state_mut(), &ctx, 1, super::DropTarget::Frame, false);
 
     let (name, r) = copy(&h);
     assert_eq!(name, "paint");
@@ -868,7 +868,7 @@ fn tab_drop_preserves_position_on_same_size_documents() {
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
-    super::drop(h.state_mut(), &ctx, 1, super::DropTarget::Tab);
+    super::drop(h.state_mut(), &ctx, 1, super::DropTarget::Tab, false);
 
     let (name, r) = copy(&h);
     assert_eq!(name, "paint");
@@ -891,7 +891,7 @@ fn shift_canvas_drop_preserves_position_on_same_size_documents() {
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
-    super::drop(h.state_mut(), &ctx, 1, super::DropTarget::Canvas([30.0, 20.0]));
+    super::drop(h.state_mut(), &ctx, 1, super::DropTarget::Canvas([30.0, 20.0]), true);
 
     let (name, r) = copy(&h);
     assert_eq!(name, "paint");
@@ -970,8 +970,8 @@ fn stale_release_in_inactive_floating_viewport_does_not_fire_on_new_root_drag() 
 
     // An idle `prepare` / `finish` pass must retire the stale release in `vp` while `vp` still holds it.
     super::prepare(h.state_mut(), &ctx);
-    assert!(ctx.input_for(vp, |i| i.pointer.any_released()), "vp still retains raw any_released()");
-    assert!(!super::pointer_status(h.state(), &ctx).1, "retired release in vp must not report as a new release");
+    assert!(ctx.input_for(vp, |i| i.pointer.primary_released()), "vp still retains raw primary_released()");
+    assert!(!super::pointer_status(h.state(), &ctx).released, "retired release in vp must not report as a new release");
 
     // Even if a transfer arms on ROOT in the same pass before `vp` advances, `finish` must not drop into `vp`.
     let source_doc = h.state().session.documents()[0].doc.id;

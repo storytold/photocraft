@@ -119,14 +119,34 @@ fn retired_releases_key() -> egui::Id {
     egui::Id::unique("pc-layer-transfer-retired-releases")
 }
 
-/// Records any floating viewport whose `any_released()` flag is currently set alongside its pass
+/// Cross-viewport pointer snapshot for layer transfers.
+struct PointerStatus {
+    pos: Option<egui::Pos2>,
+    released: bool,
+    down: bool,
+    shift: bool,
+    release_vp: Option<egui::ViewportId>,
+}
+
+fn release_info(i: &egui::InputState) -> Option<(Option<egui::Pos2>, bool)> {
+    if !i.pointer.primary_released() {
+        return None;
+    }
+    let from_event = i.raw.events.iter().rev().find_map(|ev| match ev {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers } => Some((Some(*pos), modifiers.shift)),
+        _ => None,
+    });
+    Some(from_event.unwrap_or_else(|| (i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()), i.modifiers.shift)))
+}
+
+/// Records any floating viewport whose `primary_released()` flag is currently set alongside its pass
 /// number so an un-repainted viewport's stale release cannot fire on a later drag.
 fn retire_released_viewports(app: &PhotocraftApp, ctx: &egui::Context) {
     let mut retired = Vec::new();
     for (group, _) in &app.ui.document_windows.floating {
         let key = egui::Id::unique(("floating document viewport", group.id));
         let Some(vp) = ctx.data(|d| d.get_temp::<egui::ViewportId>(key)) else { continue };
-        if ctx.input_for(vp, |i| i.pointer.any_released()) {
+        if ctx.input_for(vp, |i| i.pointer.primary_released()) {
             retired.push((vp, ctx.cumulative_pass_nr_for(vp)));
         }
     }
@@ -137,21 +157,23 @@ fn retire_released_viewports(app: &PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The latest pointer position (in root window coordinates), whether released this frame,
-/// and whether the primary button is held, checked across the root window and all floating
+/// The latest pointer position (in root window coordinates), whether primary was released this
+/// frame, and whether the primary button is held, checked across the root window and all floating
 /// document viewports.
-fn pointer_status(app: &PhotocraftApp, ctx: &egui::Context) -> (Option<egui::Pos2>, bool, bool) {
+fn pointer_status(app: &PhotocraftApp, ctx: &egui::Context) -> PointerStatus {
     let host = WindowHost::of(ctx);
     let main_facts = host.facts(egui::ViewportId::ROOT);
     let retired = ctx.data(|d| d.get_temp::<Vec<(egui::ViewportId, u64)>>(retired_releases_key())).unwrap_or_default();
 
-    let (root_pos, root_released, root_down) =
-        ctx.input_for(egui::ViewportId::ROOT, |i| (i.pointer.latest_pos(), i.pointer.any_released(), i.pointer.primary_down()));
+    let (root_pos, root_release, root_down, root_shift) =
+        ctx.input_for(egui::ViewportId::ROOT, |i| (i.pointer.latest_pos(), release_info(i), i.pointer.primary_down(), i.modifiers.shift));
 
     let mut pos = root_pos;
-    let mut released = root_released;
+    let mut released = root_release.is_some();
     let mut down = root_down;
-    let mut release_vp = root_released.then_some(egui::ViewportId::ROOT);
+    let mut shift = root_release.map_or(root_shift, |(_, s)| s);
+    let mut release_vp = root_release.map(|_| egui::ViewportId::ROOT);
+    let mut release_pos = root_release.and_then(|(p, _)| p);
 
     for (group, window_rect) in &app.ui.document_windows.floating {
         if crate::canvas::document_windows::is_minimized(ctx, group.id) {
@@ -159,13 +181,15 @@ fn pointer_status(app: &PhotocraftApp, ctx: &egui::Context) -> (Option<egui::Pos
         }
         let key = egui::Id::unique(("floating document viewport", group.id));
         let Some(vp) = ctx.data(|d| d.get_temp::<egui::ViewportId>(key)) else { continue };
-        let (vp_pos, mut vp_released, vp_down) = ctx.input_for(vp, |i| (i.pointer.latest_pos(), i.pointer.any_released(), i.pointer.primary_down()));
-        if vp_released && retired.contains(&(vp, ctx.cumulative_pass_nr_for(vp))) {
-            vp_released = false;
+        let (vp_pos, mut vp_release, vp_down) = ctx.input_for(vp, |i| (i.pointer.latest_pos(), release_info(i), i.pointer.primary_down()));
+        if vp_release.is_some() && retired.contains(&(vp, ctx.cumulative_pass_nr_for(vp))) {
+            vp_release = None;
         }
-        if vp_released {
+        if let Some((rel_p, rel_shift)) = vp_release {
             released = true;
             release_vp = Some(vp);
+            release_pos = rel_p;
+            shift = rel_shift;
         }
         if vp_down {
             down = true;
@@ -174,7 +198,7 @@ fn pointer_status(app: &PhotocraftApp, ctx: &egui::Context) -> (Option<egui::Pos
         if let Some(p) = vp_pos {
             let desktop_p = p + vp_rect.min.to_vec2();
             let root_p = main_facts.map_or(desktop_p, |main| desktop_p - main.inner.min.to_vec2());
-            if vp_released || (release_vp.is_none() && (vp_down || pos.is_none())) {
+            if vp_release.is_some() || (release_vp.is_none() && (vp_down || pos.is_none())) {
                 pos = Some(root_p);
             }
         }
@@ -182,7 +206,9 @@ fn pointer_status(app: &PhotocraftApp, ctx: &egui::Context) -> (Option<egui::Pos
 
     if let Some(rel_vp) = release_vp {
         if rel_vp == egui::ViewportId::ROOT {
-            pos = root_pos;
+            if let Some(rel_p) = release_pos {
+                pos = Some(rel_p);
+            }
         } else {
             let rel_rect = host.facts(rel_vp).map(|f| f.inner).or_else(|| ctx.input_for(rel_vp, |i| i.viewport().inner_rect)).or_else(|| {
                 app.ui
@@ -196,7 +222,7 @@ fn pointer_status(app: &PhotocraftApp, ctx: &egui::Context) -> (Option<egui::Pos
                     .map(|(_, r)| *r)
             });
             if let Some(rect) = rel_rect
-                && let Some(p) = ctx.input_for(rel_vp, |i| i.pointer.latest_pos())
+                && let Some(p) = release_pos
             {
                 let desktop_p = p + rect.min.to_vec2();
                 let root_p = main_facts.map_or(desktop_p, |main| desktop_p - main.inner.min.to_vec2());
@@ -205,7 +231,7 @@ fn pointer_status(app: &PhotocraftApp, ctx: &egui::Context) -> (Option<egui::Pos
         }
     }
 
-    (pos, released, down)
+    PointerStatus { pos, released, down, shift, release_vp }
 }
 
 /// The pointer, while layers are dragged (or a Move drag could become a transfer): tabs only
@@ -214,7 +240,7 @@ pub fn pointer_if_armed(app: &PhotocraftApp, ctx: &egui::Context) -> Option<egui
     if transfer(app, ctx).is_none() && move_drag(app, ctx).is_none() {
         return None;
     }
-    pointer_status(app, ctx).0
+    pointer_status(app, ctx).pos
 }
 
 /// The pointer is over document tab `index` while layers are dragged: a Move drag becomes a
@@ -276,9 +302,9 @@ pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize) {
         app.session.set_active(index);
     }
     app.jobs.focus = None;
-    let (_, released, _) = pointer_status(app, ctx);
-    if released {
-        drop(app, ctx, index, DropTarget::Tab);
+    let status = pointer_status(app, ctx);
+    if status.released && status.release_vp == Some(egui::ViewportId::ROOT) {
+        drop(app, ctx, index, DropTarget::Tab, status.shift);
     }
 }
 
@@ -295,13 +321,13 @@ pub fn finish(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         return;
     };
-    let (pos, released, down) = pointer_status(app, ctx);
-    let target = pos.and_then(|p| target_at(app, p));
-    if !released {
-        if !down {
+    let status = pointer_status(app, ctx);
+    let target = status.pos.and_then(|p| target_at(app, p));
+    if !status.released {
+        if !status.down {
             clear(ctx);
             retire_released_viewports(app, ctx);
-        } else if let Some(p) = pos
+        } else if let Some(p) = status.pos
             && let Some((dest, _)) = target
             && app.session.documents().get(dest).is_some_and(|st| st.doc.id != t.source)
         {
@@ -313,7 +339,7 @@ pub fn finish(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     if let Some((dest, at)) = target {
-        drop(app, ctx, dest, at.map_or(DropTarget::Frame, DropTarget::Canvas));
+        drop(app, ctx, dest, at.map_or(DropTarget::Frame, DropTarget::Canvas), status.shift);
     }
     clear(ctx);
     retire_released_viewports(app, ctx);
@@ -332,11 +358,11 @@ pub(crate) fn prepare(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Do not consume a source drag merely because it passes over another tile. On release this
     // runs before canvas input, so a destination can take ownership without the source committing;
     // returning to the source still releases as the original move.
-    let (pos, released, _) = pointer_status(app, ctx);
-    if !released {
+    let status = pointer_status(app, ctx);
+    if !status.released {
         return;
     }
-    let Some(pos) = pos else { return };
+    let Some(pos) = status.pos else { return };
     let Some((dest, _)) = target_at(app, pos) else { return };
     if arm_move_transfer(app, ctx, dest) {
         if app.session.active_index() != Some(dest) {
@@ -386,7 +412,7 @@ fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 
             }
         }
     }
-    if !app.last_canvas_rect.contains(p) {
+    if crate::jobs_ui::batch_preview_key(app).is_some() || !app.last_canvas_rect.contains(p) {
         return None;
     }
     // The document point under `p` in the view document `d`'s main canvas showed last, rulers' inset included.
@@ -416,7 +442,7 @@ pub(crate) enum DropTarget {
 }
 
 /// Copy the dragged layers into document `dest`, at target `target` (see the module docs).
-pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, target: DropTarget) {
+pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, target: DropTarget, shift: bool) {
     let Some(t) = transfer(app, ctx) else { return };
     clear(ctx);
     let docs = app.session.documents();
@@ -446,7 +472,7 @@ pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, ta
     let mut p = json!({"document": dest, "source": src, "layers": t.layers});
     p["selectionOnly"] = json!(t.selection_only);
     match target {
-        DropTarget::Canvas(at) if !ctx.input(|i| i.modifiers.shift) => match t.grab {
+        DropTarget::Canvas(at) if !shift => match t.grab {
             Some(g) => p["offset"] = json!([(at[0] - g[0]).round(), (at[1] - g[1]).round()]),
             None => p["at"] = json!(at),
         },
