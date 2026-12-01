@@ -827,6 +827,7 @@ fn grow_duration_never_shrinks_and_keeps_the_work_area_valid() {
 #[test]
 fn render_video_rejects_a_loaded_timeline_past_the_frame_cap() {
     let mut s = session();
+    s.execute("layer.new.layer", json!({})).unwrap();
     let mut doc = (*s.active().unwrap().doc).clone();
     doc.timeline = Some(Timeline::new(usize::MAX, 30.0));
     {
@@ -841,7 +842,7 @@ fn render_video_rejects_a_loaded_timeline_past_the_frame_cap() {
 #[test]
 fn render_video_rejects_gif_frames_too_large_to_stage() {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 9000, "height": 8000})).unwrap();
+    s.execute("file.new", json!({"width": 9000, "height": 8000, "background": "transparent"})).unwrap();
     let err = s.execute("file.export.renderVideo", json!({"dir": tmpdir("large-gif"), "format": "gif"})).unwrap_err();
     assert!(err.to_string().contains("too large"), "{err}");
 }
@@ -850,7 +851,7 @@ fn render_video_rejects_gif_frames_too_large_to_stage() {
 fn render_video_rejects_a_gif_whose_frames_together_are_too_large() {
     // Each 4000 x 4000 frame is under the per-frame cap, but 100,000 of them keep ~1.6 TB staged.
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 4000, "height": 4000})).unwrap();
+    s.execute("file.new", json!({"width": 4000, "height": 4000, "background": "transparent"})).unwrap();
     s.execute("timeline.create", json!({"duration": 100_000, "fps": 30})).unwrap();
     let err = s.execute("file.export.renderVideo", json!({"dir": tmpdir("many-gif"), "format": "gif"})).unwrap_err();
     assert!(err.to_string().contains("staged in total"), "{err}");
