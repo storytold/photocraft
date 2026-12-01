@@ -42,9 +42,9 @@ impl Edge {
     }
 }
 
-/// Selected top-level layers that have content bounds, bottom-to-top.
-fn bounded_selection(doc: &Document, sel: &[LayerId]) -> Vec<(LayerId, Rect)> {
-    top_level(doc, sel).into_iter().filter_map(|id| Some((id, align_bounds(doc.layer(id)?, doc.bounds(), doc.pixel_format().sample)?))).collect()
+/// Keep layers that have content bounds, in the given order.
+fn bounded_layers(doc: &Document, layers: Vec<LayerId>) -> Vec<(LayerId, Rect)> {
+    layers.into_iter().filter_map(|id| Some((id, align_bounds(doc.layer(id)?, doc.bounds(), doc.pixel_format().sample)?))).collect()
 }
 
 /// The refusal for a selected layer whose position is locked, naming it (#18443). `lock_all` counts Lock All as well:
@@ -80,7 +80,11 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         Edge::Right => "Align Right Edges",
     };
     let moved = s.edit(name, |doc, _| {
-        let items = bounded_selection(doc, &sel);
+        let roots = top_level(doc, &sel);
+        if roots.len() != sel.len() {
+            return Err(EngineError::Other("a group cannot be aligned together with one of its own descendants".into()));
+        }
+        let items = bounded_layers(doc, roots);
         if items.is_empty() {
             return Err(EngineError::Other("the selected layers have no content to align".into()));
         }
@@ -164,7 +168,7 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     let kind = kind.to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let moved = s.edit("Distribute", |doc, _| {
-        let mut items = bounded_selection(doc, &sel);
+        let mut items = bounded_layers(doc, top_level(doc, &sel));
         if items.len() < 3 {
             return Err(EngineError::Other("distributing needs three or more layers with content".into()));
         }
@@ -207,6 +211,10 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     })?;
     Ok(json!({"moved": moved}))
 }
+
+#[cfg(test)]
+#[path = "align_group_own_child_tests.rs"]
+mod align_group_own_child_tests;
 
 #[cfg(test)]
 #[path = "align_history_names_tests.rs"]
