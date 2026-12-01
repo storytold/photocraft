@@ -1182,6 +1182,34 @@ async fn bridge_poll_keeps_cancelled_outputs_and_typed_memory_refusals() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn action_path_refusals_keep_the_code_and_partial_report_in_both_backends() {
+    use photocraft_automation::{Backend, Headless};
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+    use std::sync::{Arc, Mutex};
+
+    let mut headless = Headless::new();
+    let blocked = Action::new("Blocked", vec![ActionStep::new("file.open", json!({"path": "blocked.png"}))]);
+    headless.session.actions_mut().list.push(blocked).unwrap();
+    let client = connect(PhotocraftMcp::with_backend(Backend::Headless(Arc::new(Mutex::new(headless))))).await;
+    let args = json!({"id": "actions.play", "params": {"action": "Blocked"}});
+    let actual = call(&client, "command_run", args.clone()).await;
+    assert_eq!(actual.is_error, Some(true));
+    let actual = actual.structured_content.unwrap();
+    assert_eq!(actual["code"], "path_not_authorized");
+    assert_eq!(actual["partialResult"]["ran"], 0);
+    assert_eq!(actual["partialResult"]["failed"]["id"], "file.open");
+    client.cancel().await.unwrap();
+
+    let (addr, app) = fake_app_with_responses(None, Some(json!({"id": 7, "state": "done", "result": actual["partialResult"]}))).await;
+    let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
+    let bridged = call(&client, "command_run", args).await;
+    assert_eq!(bridged.is_error, Some(true));
+    assert_eq!(bridged.structured_content.unwrap(), actual);
+    client.cancel().await.unwrap();
+    app.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bridge_forwards_to_control_protocol() {
     let (addr, app) = fake_app().await;
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;

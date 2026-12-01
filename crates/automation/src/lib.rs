@@ -49,6 +49,8 @@ pub enum AutomationError {
     BadRequest(String),
     #[error("{0}")]
     PathNotAuthorized(String),
+    #[error("{message}")]
+    PathNotAuthorizedWithPartial { message: String, partial_result: serde_json::Value },
     #[error("I/O: {0}")]
     FileNotFound(String),
     #[error("{0}")]

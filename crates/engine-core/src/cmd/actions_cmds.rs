@@ -21,6 +21,7 @@ use craft::automation::actions::ActionListError;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
+use crate::error::AutomationErrorCode;
 use crate::{EngineError, Result, Session};
 
 /// The action model is craft-automation's: one list type for the engine, the CLI and the panel.
@@ -661,6 +662,23 @@ pub fn saves_smart_contents(s: &Session, id: &str) -> bool {
     id == "file.save" && s.is_enabled(SAVE_CONTENTS)
 }
 
+fn recorded_step_error(step: usize, id: &str, error: &EngineError) -> Value {
+    let mut failure = json!({"step": step, "id": id, "error": error.to_string()});
+    if error.automation_code() == AutomationErrorCode::PathNotAuthorized {
+        error.insert_automation_fields(&mut failure);
+    }
+    failure
+}
+
+fn nested_step_failure(step: usize, id: &str, error: String, result: Value) -> Value {
+    let mut failure = json!({"step": step, "id": id, "error": error});
+    if action_path_refused(&result) {
+        failure["errorCode"] = json!(AutomationErrorCode::PathNotAuthorized);
+    }
+    failure["result"] = result;
+    failure
+}
+
 /// Run enabled steps from `from`, retaining child results when nested work fails.
 fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<Value>) {
     let mut ran = 0u64;
@@ -675,7 +693,7 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
         if let Some(auth) = s.authorize
             && let Err(e) = auth(id, params)
         {
-            failed = Some(json!({"step": i, "id": id, "error": e.to_string()}));
+            failed = Some(recorded_step_error(i, id, &e));
             break;
         }
         if noop_step(s, id, params) {
@@ -694,25 +712,27 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
                 }
                 if let Some(error) = nested_failure(id, &value) {
                     // Like Scripts, retain the child result so partial Batch outputs remain visible.
-                    let mut failure = json!({"step": i, "id": id, "error": error});
-                    failure["result"] = value;
-                    failed = Some(failure);
+                    failed = Some(nested_step_failure(i, id, error, value));
                     break;
                 }
                 ran += 1;
             }
             Err(e) => {
-                failed = Some(json!({"step": i, "id": id, "error": e.to_string()}));
-                if matches!(e, EngineError::BatchLimit(_))
-                    && let Some(f) = failed.as_mut()
-                {
-                    f["limit"] = json!(true);
+                let mut failure = recorded_step_error(i, id, &e);
+                if matches!(e, EngineError::BatchLimit(_)) {
+                    failure["limit"] = json!(true);
                 }
+                failed = Some(failure);
                 break;
             }
         }
     }
     (ran, failed)
+}
+
+/// A playback report carries a typed path refusal even though some earlier steps may have run.
+pub fn action_path_refused(value: &Value) -> bool {
+    value["failed"]["errorCode"] == "path_not_authorized"
 }
 
 /// Suspend recording while a called action executes. Keep its commands in the journal

@@ -10,7 +10,7 @@ impl AutomationError {
         match self {
             Self::Engine(error) => error.automation_code(),
             Self::BadRequest(_) => Code::InvalidParameters,
-            Self::PathNotAuthorized(_) => Code::PathNotAuthorized,
+            Self::PathNotAuthorized(_) | Self::PathNotAuthorizedWithPartial { .. } => Code::PathNotAuthorized,
             Self::FileNotFound(_) => Code::FileNotFound,
             Self::CancelledWithPartial(_) => Code::Cancelled,
             Self::Import(IoError::Unsupported(_) | IoError::UnknownFormat(_)) => Code::InvalidParameters,

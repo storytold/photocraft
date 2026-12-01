@@ -596,7 +596,10 @@ fn append_error_code_and_result(obj: &mut Value, error: &AutomationError) {
     if let Some(reason) = error.disabled_reason() {
         obj["reason"] = json!(reason);
     }
-    if let AutomationError::CancelledWithPartial(partial) | AutomationError::ReportedApp { partial_result: Some(partial), .. } = error {
+    if let AutomationError::CancelledWithPartial(partial)
+    | AutomationError::PathNotAuthorizedWithPartial { partial_result: partial, .. }
+    | AutomationError::ReportedApp { partial_result: Some(partial), .. } = error
+    {
         obj["partialResult"] = partial.clone();
     }
 }
@@ -1244,6 +1247,7 @@ impl PhotocraftMcp {
     async fn step(&self, id: String, params: Value, wait: bool, waiter: &mut Waiter, at: (usize, usize)) -> Result<Value, AutomationError> {
         let none = || Err(AutomationError::Other("internal error: no headless session or app bridge".into()));
         let reports_partial_cancellation = id == "file.automate.batch";
+        let reports_action_refusal = matches!(id.as_str(), "actions.play" | "actions.conditional");
         // Live mode goes wherever its last resolve pointed: the app, or a headless session.
         let result = match (self.headless_session(), self.bridge_client()) {
             (Some(_), _) if wait => self.headless_wait(id, params, waiter, at).await.unwrap_or_else(none),
@@ -1252,14 +1256,16 @@ impl PhotocraftMcp {
             (None, Some(b)) => b.call("engine.execute", json!({"command": id, "params": params, "wait": false})).await,
             (None, None) => none(),
         };
-        if reports_partial_cancellation {
-            match result {
-                Ok(value) if value.get("cancelled").and_then(Value::as_bool) == Some(true) => Err(AutomationError::CancelledWithPartial(value)),
-                other => other,
+        result.and_then(|value| {
+            if reports_partial_cancellation && value.get("cancelled").and_then(Value::as_bool) == Some(true) {
+                return Err(AutomationError::CancelledWithPartial(value));
             }
-        } else {
-            result
-        }
+            if reports_action_refusal && photocraft_engine::actions_cmds::action_path_refused(&value) {
+                let message = value["failed"]["error"].as_str().unwrap_or("action step was denied").to_owned();
+                return Err(AutomationError::PathNotAuthorizedWithPartial { message, partial_result: value });
+            }
+            Ok(value)
+        })
     }
 
     async fn batch(&self, p: BatchParams, mut waiter: Waiter) -> Result<CallToolResult, McpError> {

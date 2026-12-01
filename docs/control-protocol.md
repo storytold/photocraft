@@ -484,7 +484,7 @@ include the application code in `error.data.code`.
 | `command_disabled` | The command cannot run in the current state. The `reason` field explains a known refusal. |
 | `no_document` | The operation requires an open document. |
 | `invalid_parameters` | The arguments are missing, invalid, or unsupported in the active mode. |
-| `path_not_authorized` | The session does not grant the requested file access. |
+| `path_not_authorized` | The session does not grant the requested file access. For a refused action step, `partialResult` contains the playback report and the number of steps that ran. |
 | `file_not_found` | An authorized file or required directory was not found. |
 | `cancelled` | A job was cancelled. A cancelled Batch can include completed output in `partialResult`. |
 | `budget_exceeded` | An operation or its response exceeds a limit. PSD memory refusals retain their byte counts. |
