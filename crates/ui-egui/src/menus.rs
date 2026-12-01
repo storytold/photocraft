@@ -143,6 +143,9 @@ mod bar_cursor_tests;
 mod zoom_out_at_minimum_tests;
 
 #[cfg(test)]
+mod type_convert_editing_greyed_tests;
+
+#[cfg(test)]
 mod open_recent_tests {
     use super::*;
     use serde_json::json;
