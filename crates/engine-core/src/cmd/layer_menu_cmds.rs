@@ -415,7 +415,7 @@ macro_rules! stack_spec {
             menu: &["Layer", "Smart Objects", "Stack Mode"],
             shortcut: None,
             params: r##"{"layer":id?}"##,
-            enabled: has_smart,
+            enabled: |s| crate::smart_cmds::unmixed(s).and_then(|_| has_smart(s)),
             run: |s, p| stack_mode(s, p, $mode),
             journal: true,
         }
@@ -1098,7 +1098,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reveal in Finder",
             ["Layer", "Smart Objects"],
             r##"{"dryRun":bool=false}"##,
-            |s| native(s).and_then(|_| has_linked_smart(s)),
+            |s| crate::smart_cmds::unmixed(s).and_then(|_| native(s)).and_then(|_| has_linked_smart(s)),
             reveal_in_finder
         ),
         spec!(

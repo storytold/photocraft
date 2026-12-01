@@ -1,10 +1,12 @@
 //! #18459: the Layer ▸ Smart Objects items follow the whole layer selection, not only the active
-//! layer, as measured in the reference application. New Smart Object via Copy wants exactly one
-//! embedded smart object; Edit Contents and Convert to Layers take any selected smart object,
-//! whichever layer is active; Rasterize is greyed when the selection mixes a smart object with
-//! other layers; Embed Linked takes any selected linked smart object. Automation refuses the greyed
-//! cases with the reason and changes nothing. A selected group that holds a smart object was not
-//! measured: the active layer decides there, as before.
+//! layer, as observed in the reference application. A selection that mixes smart objects with
+//! other layers, in either order, enables only Convert to Smart Object, Update All Modified
+//! Content, Embed All Linked, Convert to Linked… and Convert to Layers and greys every other item
+//! (Edit Contents, New Smart Object via Copy and Rasterize included). New Smart Object via Copy
+//! wants exactly one embedded smart object; Rasterize takes one or more smart objects alone; Embed
+//! Linked takes any selected linked smart object when nothing else is selected. Automation refuses
+//! the greyed cases with the reason and changes nothing. A selected group that holds a smart object
+//! was not measured: the active layer decides there, as before.
 
 use photocraft_doc::{Layer, LayerContent, LayerId, SmartSource};
 use photocraft_geom::Rect;
@@ -17,6 +19,34 @@ const EDIT: &str = "layer.smartObjects.editContents";
 const TO_LAYERS: &str = "layer.smartObjects.convertToLayers";
 const RASTERIZE: &str = "layer.smartObjects.rasterize";
 const EMBED: &str = "layer.smartObjects.convertToEmbedded";
+const TO_SMART: &str = "layer.smartObjects.convertToSmartObject";
+const UPDATE_ALL: &str = "layer.smartObjects.updateAllModifiedContent";
+const EMBED_ALL: &str = "layer.smartObjects.embedAllLinked";
+const TO_LINKED: &str = "layer.smartObjects.convertToLinked";
+/// The Smart Objects items a mixed selection greys, with the reason each gives.
+const GREYED_WHEN_MIXED: &[(&str, &str)] = &[
+    (VIA_COPY, "several layers are selected"),
+    ("layer.smartObjects.revealInFinder", "mixes smart objects with other layers"),
+    ("layer.smartObjects.updateModifiedContent", "mixes smart objects with other layers"),
+    (EDIT, "mixes smart objects with other layers"),
+    ("layer.smartObjects.resetTransform", "several layers are selected"),
+    ("layer.smartObjects.relinkToFile", "mixes smart objects with other layers"),
+    ("layer.smartObjects.replaceContents", "mixes smart objects with other layers"),
+    ("layer.smartObjects.exportContents", "mixes smart objects with other layers"),
+    (EMBED, "mixes smart objects with other layers"),
+    ("layer.smartObjects.stackMode.entropy", "mixes smart objects with other layers"),
+    ("layer.smartObjects.stackMode.kurtosis", "mixes smart objects with other layers"),
+    ("layer.smartObjects.stackMode.maximum", "mixes smart objects with other layers"),
+    ("layer.smartObjects.stackMode.mean", "mixes smart objects with other layers"),
+    ("layer.smartObjects.stackMode.median", "mixes smart objects with other layers"),
+    ("layer.smartObjects.stackMode.minimum", "mixes smart objects with other layers"),
+    ("layer.smartObjects.stackMode.range", "mixes smart objects with other layers"),
+    ("layer.smartObjects.stackMode.skewness", "mixes smart objects with other layers"),
+    ("layer.smartObjects.stackMode.standardDeviation", "mixes smart objects with other layers"),
+    ("layer.smartObjects.stackMode.summation", "mixes smart objects with other layers"),
+    ("layer.smartObjects.stackMode.variance", "mixes smart objects with other layers"),
+    (RASTERIZE, "mixes smart objects with other layers"),
+];
 
 fn session() -> Session {
     let mut s = crate::session();
@@ -120,26 +150,111 @@ fn via_copy_wants_exactly_one_embedded_smart_object() {
     assert!(is_smart(&s, copy["layer"].as_u64().unwrap()), "one embedded smart object still copies: {copy}");
 }
 
+/// Either order, so whichever layer is active: the five items stay enabled, everything else in
+/// the submenu is greyed (each with its reason, and refused over automation).
 #[test]
-fn edit_contents_and_convert_to_layers_take_any_selected_smart_object() {
+fn a_mixed_selection_enables_five_items_and_greys_the_rest() {
+    let mut s = session();
+    let smart = smart_object(&mut s);
+    let pixel = pixel_layer(&mut s);
+    for order in [[smart, pixel], [pixel, smart]] {
+        select(&mut s, &order);
+        for id in [TO_SMART, UPDATE_ALL, EMBED_ALL, TO_LINKED, TO_LAYERS] {
+            enabled(&s, id);
+        }
+        for (id, why) in GREYED_WHEN_MIXED {
+            refused(&mut s, id, why);
+        }
+    }
+    // A linked smart object in the mix greys Embed Linked and Update Modified Content too.
+    let linked = linked_object(&mut s, "mixed");
+    for order in [[linked, pixel], [pixel, linked]] {
+        select(&mut s, &order);
+        refused(&mut s, EMBED, "mixes smart objects with other layers");
+        refused(&mut s, "layer.smartObjects.updateModifiedContent", "mixes smart objects with other layers");
+        enabled(&s, EMBED_ALL);
+    }
+}
+
+#[test]
+fn edit_contents_is_greyed_for_a_mixed_selection_in_either_order() {
+    let mut s = session();
+    let a = smart_object(&mut s);
+    let b = smart_object(&mut s);
+    let pixel = pixel_layer(&mut s);
+    select(&mut s, &[a, pixel]);
+    refused(&mut s, EDIT, "mixes smart objects with other layers");
+    select(&mut s, &[pixel, a]);
+    refused(&mut s, EDIT, "mixes smart objects with other layers");
+
+    select(&mut s, &[b, a]);
+    enabled(&s, EDIT);
+    let opened = ran(&mut s, EDIT);
+    assert_eq!(opened["parentLayer"], b, "Edit Contents opens the top-most selected smart object (#18464)");
+}
+
+#[test]
+fn convert_to_layers_takes_the_selected_smart_object_with_a_pixel_layer_active() {
     let mut s = session();
     let smart = smart_object(&mut s);
     let pixel = pixel_layer(&mut s);
     select(&mut s, &[smart, pixel]);
-    enabled(&s, EDIT);
     enabled(&s, TO_LAYERS);
-
-    let opened = ran(&mut s, EDIT);
-    assert_eq!(opened["parentLayer"], smart, "Edit Contents opens the selected smart object");
-    let parent = s.documents().iter().position(|d| d.doc.layer(LayerId(smart)).is_some()).unwrap();
-    s.set_active(parent);
-    select(&mut s, &[smart, pixel]);
-
     let states = s.active().unwrap().history.entries().len();
     ran(&mut s, TO_LAYERS);
     assert!(!is_smart(&s, smart), "Convert to Layers converted the selected smart object, not the active pixel layer");
     assert!(layer(&s, pixel).is_some_and(|l| matches!(l.content, LayerContent::Raster(_))), "the pixel layer is untouched");
     assert_eq!(s.active().unwrap().history.entries().len(), states + 1, "one step");
+}
+
+#[test]
+fn convert_to_linked_takes_the_selected_smart_object_with_a_pixel_layer_active() {
+    let mut s = session();
+    let smart = smart_object(&mut s);
+    let pixel = pixel_layer(&mut s);
+    select(&mut s, &[smart, pixel]);
+    enabled(&s, TO_LINKED);
+    let path = std::env::temp_dir().join(format!("pcraft-18459-{}-mixed-linked.pcraft", std::process::id()));
+    s.execute(TO_LINKED, json!({"path": path.to_str().unwrap()})).unwrap();
+    assert!(is_linked(&s, smart), "the selected smart object is linked");
+    assert!(layer(&s, pixel).is_some_and(|l| matches!(l.content, LayerContent::Raster(_))), "the pixel layer is untouched");
+}
+
+#[test]
+fn embed_all_linked_and_update_all_run_for_a_mixed_selection() {
+    let mut s = session();
+    let smart = smart_object(&mut s);
+    let pixel = pixel_layer(&mut s);
+    select(&mut s, &[smart, pixel]);
+    // No linked smart object in the document: enabled, and running it changes nothing.
+    let (states, doc) = (s.active().unwrap().history.entries().len(), s.active().unwrap().doc.clone());
+    assert_eq!(ran(&mut s, EMBED_ALL)["embedded"], json!([]));
+    assert_eq!(s.active().unwrap().history.entries().len(), states, "no history state");
+    assert!(s.active().unwrap().doc == doc, "nothing changed");
+    ran(&mut s, UPDATE_ALL);
+
+    // Without the mix, a document without linked smart objects keeps Embed All Linked greyed.
+    select(&mut s, &[smart]);
+    refused(&mut s, EMBED_ALL, "no linked smart object");
+
+    let linked = linked_object(&mut s, "embed-all");
+    select(&mut s, &[pixel, smart]);
+    ran(&mut s, EMBED_ALL);
+    assert!(is_smart(&s, linked) && !is_linked(&s, linked), "the linked smart object is embedded");
+}
+
+#[test]
+fn convert_to_smart_object_combines_a_mixed_selection_in_either_order() {
+    for first_pixel in [false, true] {
+        let mut s = session();
+        let smart = smart_object(&mut s);
+        let pixel = pixel_layer(&mut s);
+        let order = if first_pixel { [pixel, smart] } else { [smart, pixel] };
+        select(&mut s, &order);
+        enabled(&s, TO_SMART);
+        let made = ran(&mut s, TO_SMART)["layer"].as_u64().unwrap();
+        assert!(is_smart(&s, made) && layer(&s, smart).is_none() && layer(&s, pixel).is_none(), "both layers went into one smart object");
+    }
 }
 
 #[test]
@@ -184,17 +299,19 @@ fn rasterize_is_greyed_for_a_mixed_selection() {
 }
 
 #[test]
-fn embed_linked_takes_any_selected_linked_smart_object() {
+fn embed_linked_takes_any_selected_linked_smart_object_without_other_layers() {
     let mut s = session();
     let embedded = smart_object(&mut s);
     let linked = linked_object(&mut s, "embed");
     let pixel = pixel_layer(&mut s);
 
     select(&mut s, &[pixel, embedded]);
+    refused(&mut s, EMBED, "mixes smart objects with other layers");
+    select(&mut s, &[embedded]);
     refused(&mut s, EMBED, "embedded");
 
     select(&mut s, &[linked, pixel]);
-    enabled(&s, EMBED);
+    refused(&mut s, EMBED, "mixes smart objects with other layers");
     select(&mut s, &[linked, embedded]);
     enabled(&s, EMBED);
     ran(&mut s, EMBED);

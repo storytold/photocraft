@@ -66,8 +66,10 @@ fn a_smart_object_selected_with_other_layers_is_the_one_opened() {
     let smart = smart_object(&mut s);
     let above = pixel_layer(&mut s);
     select(&mut s, &[below, above, smart]);
-    assert_eq!(opened(&mut s, json!({})), smart);
-    // With a pixel layer active the entry is greyed until #18459; the command itself already opens the smart object.
+    // #18459: the menu greys Edit Contents for a selection that mixes smart objects with other layers;
+    // the command itself still opens the selected smart object.
+    assert!(!s.is_enabled(EDIT), "greyed for a mixed selection");
+    assert_eq!(super::edit_contents(&mut s, &json!({})).unwrap()["parentLayer"], smart);
     let mut s = session();
     let smart = smart_object(&mut s);
     let above = pixel_layer(&mut s);

@@ -100,11 +100,11 @@ fn has_smart(s: &Session) -> std::result::Result<(), String> {
 /// layers selected, whatever their kinds. Lock Position or Lock Image Pixels alone, and a smart
 /// object inside a locked group, were not measured: they keep the transform's own refusal.
 fn can_reset_transform(s: &Session) -> std::result::Result<(), String> {
-    active_smart(s)?;
     let d = s.active().ok_or("no document open")?;
     if d.selected_layers().len() > 1 {
         return Err("several layers are selected; Reset Transform works on one smart object".into());
     }
+    active_smart(s)?;
     if d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| l.locks.all) {
         return Err("the smart object is locked (Lock All)".into());
     }
@@ -156,7 +156,18 @@ fn one_embedded_smart(s: &Session) -> std::result::Result<(), String> {
         _ => Err("several layers are selected; New Smart Object via Copy works on one smart object".into()),
     }
 }
-/// Edit Contents and Convert to Layers: some selected layer is a smart object, whichever is active.
+/// Several layers selected that mix smart objects with other layers (#18459, observed in the
+/// reference with a smart object and a pixel layer, in either order): only Convert to Smart Object,
+/// Update All Modified Content, Embed All Linked, Convert to Linked… and Convert to Layers stay
+/// enabled, whichever layer is active; every other Smart Objects item is greyed.
+pub(crate) fn mixed_selection(s: &Session) -> bool {
+    matches!(selected_layers(s), Ok(Some(l)) if l.len() > 1 && l.iter().any(|l| is_smart(l)) && l.iter().any(|l| !is_smart(l)))
+}
+/// Refuses the Smart Objects items that a mixed selection greys (see `mixed_selection`).
+pub(crate) fn unmixed(s: &Session) -> std::result::Result<(), String> {
+    if mixed_selection(s) { Err("the selection mixes smart objects with other layers".into()) } else { Ok(()) }
+}
+/// Convert to Layers: some selected layer is a smart object, whichever is active.
 fn any_selected_smart(s: &Session) -> std::result::Result<(), String> {
     let Some(layers) = selected_layers(s)? else { return has_smart(s) };
     if layers.iter().any(|l| is_smart(l)) { Ok(()) } else { has_smart(s) }
@@ -207,7 +218,8 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let ids = linked_layers(doc);
     if ids.is_empty() {
-        return Err(other("the document has no linked smart object"));
+        // Enabled only for a mixed selection (`mixed_selection`): nothing to embed, no step.
+        return Ok(json!({"embedded": []}));
     }
     let mut sources = Vec::with_capacity(ids.len());
     for id in &ids {
@@ -329,7 +341,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Contents",
             SO,
             r##"{"layer":id?} → opens the contents as a new document; saving (layer.smartObjects.saveContents) or closing it updates the smart object"##,
-            any_selected_smart,
+            |s| unmixed(s).and_then(|_| any_selected_smart(s)),
             edit_contents
         ),
         spec!(
@@ -344,24 +356,45 @@ pub fn specs() -> Vec<CommandSpec> {
             let i = s.active_index().ok_or(EngineError::NoDocument)?;
             Ok(json!({"updated": commit_child(s, i)?}))
         }),
-        spec!("layer.smartObjects.replaceContents", "Replace Contents…", SO, r##"{"layer":id?,"path":str}"##, has_smart, replace_contents),
+        spec!(
+            "layer.smartObjects.replaceContents",
+            "Replace Contents…",
+            SO,
+            r##"{"layer":id?,"path":str}"##,
+            |s| unmixed(s).and_then(|_| has_smart(s)),
+            replace_contents
+        ),
         spec!(
             "layer.smartObjects.exportContents",
             "Export Contents…",
             SO,
             r##"{"layer":id?,"path":str (another extension than the contents' own exports them in that format)}"##,
-            has_smart,
+            |s| unmixed(s).and_then(|_| has_smart(s)),
             export_contents
         ),
-        spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, has_smart, |s, p| {
-            let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
-            set_source(s, p, "Relink to File", false, |_, _| Ok(SmartSource::Linked { path }))
-        }),
-        spec!("layer.smartObjects.updateModifiedContent", "Update Modified Content", SO, r##"{"layer":id?}"##, has_linked, |s, p| {
-            let id = layer_param(s, p)?;
-            s.edit("Update Modified Content", |doc, _| refresh_or_fail(doc, id))?;
-            Ok(json!({"layer": id.0}))
-        }),
+        spec!(
+            "layer.smartObjects.relinkToFile",
+            "Relink to File…",
+            SO,
+            r##"{"layer":id?,"path":str}"##,
+            |s| unmixed(s).and_then(|_| has_smart(s)),
+            |s, p| {
+                let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
+                set_source(s, p, "Relink to File", false, |_, _| Ok(SmartSource::Linked { path }))
+            }
+        ),
+        spec!(
+            "layer.smartObjects.updateModifiedContent",
+            "Update Modified Content",
+            SO,
+            r##"{"layer":id?}"##,
+            |s| unmixed(s).and_then(|_| has_linked(s)),
+            |s, p| {
+                let id = layer_param(s, p)?;
+                s.edit("Update Modified Content", |doc, _| refresh_or_fail(doc, id))?;
+                Ok(json!({"layer": id.0}))
+            }
+        ),
         spec!(
             "layer.smartObjects.updateChanged",
             "Update Changed Linked Content",
@@ -391,7 +424,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Embed Linked",
             SO,
             r##"{"layer":id?} (default: the active layer when it is a linked smart object, else the top-most selected one)"##,
-            any_selected_linked,
+            |s| unmixed(s).and_then(|_| any_selected_linked(s)),
             |s, p| {
                 let p = &selected_target(s, p, is_linked);
                 set_source(s, p, "Convert to Embedded", true, |meta, src| {
@@ -404,18 +437,19 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.embedAllLinked",
             "Embed All Linked",
             SO,
-            "{} (every linked smart object of the active document becomes embedded in one history step; a linked file that can't be read refuses the whole step and the error names it) -> {embedded: [layer ids]}",
-            has_any_linked,
+            "{} (every linked smart object of the active document becomes embedded in one history step; a linked file that can't be read refuses the whole step and the error names it; enabled for a selection that mixes smart objects with other layers, where a document without linked smart objects is left as it is) -> {embedded: [layer ids]}",
+            |s| if mixed_selection(s) { has_doc(s) } else { has_any_linked(s) },
             embed_all_linked
         ),
         spec!(
             "layer.smartObjects.convertToLinked",
             "Convert to Linked…",
             SO,
-            r##"{"layer":id?,"path":str} (writes the contents there)"##,
-            has_smart,
+            r##"{"layer":id?,"path":str} (writes the contents there; default: the active layer when it is a smart object, else the top-most selected one)"##,
+            |s| if mixed_selection(s) { Ok(()) } else { has_smart(s) },
             |s, p| {
                 let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
+                let p = &selected_target(s, p, is_smart);
                 set_source(s, p, "Convert to Linked", false, |meta, src| {
                     let (_, bytes) = source_bytes(meta, src).ok_or_else(|| other("the smart object's contents are unavailable"))?;
                     crate::file_cmds::write_file(&path, &bytes)?;
