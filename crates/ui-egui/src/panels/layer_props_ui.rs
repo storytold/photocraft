@@ -174,40 +174,48 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     let rect = Rect::new(bb[0], bb[1], bb[2], bb[3]);
     let corners = [Point::new(bb[0], bb[1]), Point::new(bb[2], bb[1]), Point::new(bb[2], bb[3]), Point::new(bb[0], bb[3])];
     let row = TransformRow::new(BoxState::new(corners, corners[0]), 0.0);
-    let show = |app: &mut PhotocraftApp, ui: &mut egui::Ui| {
-        Section::new(tl!("Transform")).show(ui, |ui, _| {
-            TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
-                .groups(groups)
-                .document(Size::new(dw, dh))
-                .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
-                .size_unit(SizeUnit::length(x_text, y_text))
-                .show(ui)
-        })
-    };
-    if app.ui.transform.is_some() {
-        let greyed = matches!(layer.content, LayerContent::Shape(_));
-        let area = ui
-            .scope(|ui| {
-                if greyed {
-                    ui.add_enabled_ui(false, |ui| show(app, ui));
-                } else {
-                    craft::ui::runtime::env::with_env(ui, |set| set.read_only = Some(true), |ui| show(app, ui));
-                }
+    let boxed = app.ui.transform.is_some();
+    let greyed = boxed && matches!(layer.content, LayerContent::Shape(_));
+    // One nesting with or without a box, so the section and its header keep their ids when a box opens or closes: a
+    // closed section stays closed and a focused header toggle keeps its focus.
+    let mut body = None;
+    let shown = craft::ui::runtime::env::with_env(
+        ui,
+        |set| {
+            if greyed {
+                set.enabled = Some(false);
+            } else if boxed {
+                set.read_only = Some(true);
+            }
+        },
+        |ui| {
+            Section::new(tl!("Transform")).show(ui, |ui, _| {
+                let fields = TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
+                    .groups(groups)
+                    .document(Size::new(dw, dh))
+                    .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
+                    .size_unit(SizeUnit::length(x_text, y_text))
+                    .show(ui);
+                // Where the section's body (the fields, not the header) stands; a closed section shows none.
+                body = Some(ui.min_rect());
+                fields
             })
-            .response
-            .rect;
-        // A click puts no caret in them, and a caret they held when the box opened goes: with one, Enter and Escape
-        // would be the field's and not the transform's. A field's frame may stand half a point past the section's
-        // edge, so its centre decides.
+        },
+    );
+    if boxed {
+        // A click puts no caret in the fields, and a caret they held when the box opened goes: with one, Enter and
+        // Escape would be the field's and not the transform's. Only the body's fields: the section's header (its open
+        // and close toggle) keeps the focus a keyboard user gave it. A field's frame may stand half a point past the
+        // body's edge, so its centre decides.
         let ctx = ui.ctx();
-        if let Some(id) = ctx.memory(|m| m.focused())
-            && ctx.read_response(id).is_some_and(|r| area.contains(r.rect.center()))
+        if let Some(body) = body
+            && let Some(id) = ctx.memory(|m| m.focused())
+            && ctx.read_response(id).is_some_and(|r| body.contains(r.rect.center()))
         {
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
         return;
     }
-    let shown = show(app, ui);
     let Some(out) = shown.inner else { return };
     // The bound link already holds this pass's toggle; a toggle carries no edit.
     let linked = app.ui.properties_linked;

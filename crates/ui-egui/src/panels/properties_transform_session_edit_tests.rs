@@ -303,3 +303,47 @@ fn without_a_box_the_panel_edits_the_layer() {
     type_in_panel(&mut h, "Height", "150");
     assert_eq!(history(&h).len(), steps + 3, "the panel edits again after the box closed");
 }
+
+/// The section's header toggle keeps keyboard focus while the box is open: only the number fields give theirs up, so
+/// a keyboard user who reaches the toggle can still open and close the section.
+#[test]
+fn the_transform_headers_toggle_keeps_focus_under_the_box() {
+    fn toggle_focused(h: &H) -> bool {
+        h.query_all_by_role_and_label(Role::Button, "Transform").find(|node| node.rect().min.y > 100.0).expect("the Transform section's toggle").is_focused()
+    }
+    fn focus_toggle(h: &mut H) {
+        h.query_all_by_role_and_label(Role::Button, "Transform").find(|node| node.rect().min.y > 100.0).expect("the Transform section's toggle").focus();
+        h.run_steps(4);
+    }
+    let mut h = harness(Kind::Pixels);
+    focus_toggle(&mut h);
+    assert!(toggle_focused(&h), "without a box the toggle takes focus");
+    open(&mut h);
+    assert!(toggle_focused(&h), "the toggle keeps the focus it had when the box opened");
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    assert!(!caret(&h), "the fields still take no caret");
+    focus_toggle(&mut h);
+    assert!(toggle_focused(&h), "the toggle takes focus under the box");
+    assert!(is_open(&h), "the box stays open");
+}
+
+/// A Transform section the user closed stays closed while a box is open and after it closes: the section is the same
+/// one with or without a box.
+#[test]
+fn a_closed_transform_section_stays_closed_under_the_box() {
+    fn panel_fields(h: &H) -> usize {
+        h.query_all_by_role_and_label(Role::SpinButton, "Width").filter(|node| node.rect().min.y > 100.0).count()
+    }
+    let mut h = harness(Kind::Pixels);
+    assert_eq!(panel_fields(&h), 1, "the section starts open");
+    h.query_all_by_role_and_label(Role::Button, "Transform").find(|node| node.rect().min.y > 100.0).expect("the Transform section's toggle").click();
+    h.run_steps(4);
+    assert_eq!(panel_fields(&h), 0, "closed by its toggle");
+    open(&mut h);
+    assert_eq!(panel_fields(&h), 0, "still closed under the box");
+    crate::transform_tool::cancel(h.state_mut());
+    h.run_steps(4);
+    assert!(!is_open(&h));
+    assert_eq!(panel_fields(&h), 0, "still closed after the box");
+}
