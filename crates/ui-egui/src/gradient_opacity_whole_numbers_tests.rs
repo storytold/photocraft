@@ -34,13 +34,22 @@ fn classic_gradient_commits_and_shows_whole_opacity_in_both_number_formats() {
             let input = fraction.replace('.', separator);
             let fields = fixture.by_role(Role::SPIN_BUTTON);
             let [opacity] = fields.as_slice() else { panic!("the Classic gradient has one numeric field") };
-            fixture.click(opacity).settle().key(Key::A, Modifiers::COMMAND).type_text(&input).key(Key::Enter, Modifiers::NONE).settle();
+            let before = app.borrow().ui.tool_options.fill_opacity.to_string();
+            let painted_digits = fixture
+                .texts()
+                .iter()
+                .find(|run| opacity.rect.intersects(run.rect) && run.text.trim_end_matches('%').trim() == before)
+                .expect("the opacity field paints its current number")
+                .rect
+                .center();
+            fixture.click_at(painted_digits).settle();
+            assert!(fixture.focused_stop().is_some(), "clicking the painted opacity digits enters text editing in {locale}");
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(&input).key(Key::Enter, Modifiers::NONE).settle();
             assert_eq!(app.borrow().ui.tool_options.fill_opacity, expected as f32, "typing {input} in {locale}");
             let whole_number = expected.to_string();
-            let whole_percent = format!("{expected}%");
             assert!(
-                fixture.texts().iter().any(|run| run.text == whole_number || run.text == whole_percent),
-                "the field should show {whole_percent} after typing {input} in {locale}"
+                fixture.texts().iter().any(|run| opacity.rect.intersects(run.rect) && run.text.trim_end_matches('%').trim() == whole_number),
+                "the field should show {expected}% after typing {input} in {locale}"
             );
         }
     }
