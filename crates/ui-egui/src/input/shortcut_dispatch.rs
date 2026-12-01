@@ -583,7 +583,8 @@ pub(crate) fn record_chrome_toggles(ctx: &egui::Context, toggles: &[(egui::Viewp
 /// one frame applies no command twice.
 ///
 /// Per command: the held erase key; the opacity and blend keys (their own rules); a tool letter picks its
-/// group's tool on the press and releases the spring on the key-up; every other command runs on its press only.
+/// group's tool on the press and releases the spring on the key-up; every other command runs on its press, and again at
+/// each repeat of a held key only where [`steps_while_held`].
 /// A framework command goes to [`crate::app::framework::run_command`], a PhotoCraft id to [`dispatch_as`].
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[Fired]) {
     // A fired command is a command run, as `menus::invoke` counts one: many of these (the opacity and blend keys, the
@@ -597,7 +598,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         ctx.request_repaint();
     }
     for f in fired {
-        if f.target.is_some() || held_by_perspective_crop(app, f) {
+        if f.target.is_some() || held_by_perspective_crop(app, f) || (f.phase == FirePhase::Repeat && !steps_while_held(&f.command.id)) {
             continue;
         }
         // The chrome toggles come back as the framework's command; the canvas runs its view commands itself.
@@ -639,11 +640,17 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             }
             continue;
         }
-        if f.phase != FirePhase::Press {
+        if f.phase == FirePhase::Release {
             continue;
         }
         run_pressed(app, ctx, f);
     }
+}
+
+/// The commands a held key runs again at each repeat, as in Photoshop: the bracket keys keep stepping the brush's size
+/// and hardness. Every other key acts once per press.
+fn steps_while_held(id: &str) -> bool {
+    matches!(id, "tools.decreaseBrushSize" | "tools.increaseBrushSize" | "tools.decreaseBrushHardness" | "tools.increaseBrushHardness")
 }
 
 /// The step a tool letter takes: with Preferences › Tools › Use Shift Key for Tool Switch the plain letter keeps the

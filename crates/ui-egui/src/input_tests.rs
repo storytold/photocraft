@@ -1001,3 +1001,36 @@ fn ctrl_shift_alt_angle_bracket_takes_the_character_it_types_too() {
     assert_eq!(typed, ["a"], "the \"<\" went with the key; later typing is kept: {:?}", raw.events);
     assert!(!raw.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })), "the press was used");
 }
+
+/// Holding ] keeps growing the brush at the key's repeats, as a held key does in Photoshop; a held X still swaps the
+/// colours once, since only the bracket keys step while held.
+#[test]
+fn a_held_bracket_keeps_growing_the_brush_and_a_held_swap_acts_once() {
+    let mut h = harness();
+    h.state_mut().ui.tool = crate::state::Tool::Brush;
+    h.run_steps(2);
+    let hold = |h: &mut Harness<'static, Box<PhotocraftApp>>, key: Key, repeats: usize| {
+        let event = |pressed, repeat| egui::Event::Key { key, physical_key: Some(key), pressed, repeat, modifiers: Modifiers::NONE };
+        h.event(event(true, false));
+        h.run_steps(2);
+        let after_press = h.state().session.tools.brush.size;
+        for _ in 0..repeats {
+            h.event(event(true, true));
+            h.run_steps(2);
+        }
+        h.event(event(false, false));
+        h.run_steps(2);
+        after_press
+    };
+
+    let start = h.state().session.tools.brush.size;
+    let pressed = hold(&mut h, Key::CloseBracket, 3);
+    assert!(pressed > start, "the press grows the brush: {start} → {pressed}");
+    let held = h.state().session.tools.brush.size;
+    assert!(held > pressed, "the repeats keep growing it: {pressed} → {held}; status {}", h.state().ui.status);
+
+    let colours = |h: &Harness<'static, Box<PhotocraftApp>>| (h.state().session.tools.foreground, h.state().session.tools.background);
+    let before = colours(&h);
+    hold(&mut h, Key::X, 1);
+    assert_eq!(colours(&h), (before.1, before.0), "a held X swaps once, its repeat does not swap back");
+}
