@@ -6,11 +6,16 @@ use photocraft_doc::vector::PathOp;
 
 pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let typed = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
-    // The default counts the defaults stored this session; presets that merely share the name don't count (#18228).
-    let name = typed.map_or_else(|| format!("Sampled Brush {}", s.tools.sampled_brushes.saturating_add(1)), str::to_string);
+    // The default counts the defaults stored this session; presets that merely share the name don't raise it (#18228). A
+    // number a preset already uses is skipped, since storing under that name would replace that preset.
+    let mut number = s.tools.sampled_brushes.saturating_add(1);
+    while typed.is_none() && s.tools.presets.iter().any(|b| b.name == format!("Sampled Brush {number}")) {
+        number = number.saturating_add(1);
+    }
+    let name = typed.map_or_else(|| format!("Sampled Brush {number}"), str::to_string);
     let defined = s.execute("brush.defineFromSelection", json!({"name": name}))?;
     if typed.is_none() {
-        s.tools.sampled_brushes = s.tools.sampled_brushes.saturating_add(1);
+        s.tools.sampled_brushes = number;
     }
     Ok(defined)
 }

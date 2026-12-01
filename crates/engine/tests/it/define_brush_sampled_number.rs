@@ -1,6 +1,7 @@
 //! #18228 (Edit › Define Brush Preset runs the brush command of `photocraft-engine-paint`, so this runs here): Define Brush Preset's "Sampled Brush N" default counts the defaults stored in this session. Deleting or
 //! renaming presets does not lower N, and a preset with such a name from elsewhere (a typed name, an imported set) does
-//! not raise it. A call that stores nothing leaves N as it is.
+//! not raise it, but N skips a number such a preset already uses instead of replacing that preset. A call that stores
+//! nothing leaves N as it is.
 
 use serde_json::{Value, json};
 
@@ -57,13 +58,26 @@ fn deleting_or_renaming_the_presets_does_not_lower_it() {
     assert_eq!(define(&mut s, json!({})), "Sampled Brush 2", "after renaming preset 1");
 }
 
-/// A preset named "Sampled Brush …" that the default did not make, such as a typed name, does not count.
+/// A preset named "Sampled Brush …" that the default did not make, such as a typed name, does not raise the number.
 #[test]
-fn a_typed_sampled_brush_name_does_not_move_it() {
+fn a_typed_sampled_brush_name_does_not_raise_it() {
     let mut s = session();
     assert_eq!(define(&mut s, json!({"name": "Sampled Brush 7"})), "Sampled Brush 7");
-    assert_eq!(define(&mut s, json!({"name": "Sampled Brush 1"})), "Sampled Brush 1");
     assert_eq!(define(&mut s, json!({})), "Sampled Brush 1", "the first default");
+}
+
+/// The default never takes a name a preset already has: storing under it would replace that preset's tip.
+#[test]
+fn a_taken_number_is_skipped_and_the_preset_is_kept() {
+    let mut s = session();
+    let user_presets = |s: &Session| s.tools.presets.iter().filter(|b| !b.builtin).map(|b| b.name.clone()).collect::<Vec<_>>();
+    define(&mut s, json!({"name": "Sampled Brush 1"}));
+    let first = define(&mut s, json!({}));
+    assert_ne!(first, "Sampled Brush 1", "the typed preset's name");
+    assert_eq!(user_presets(&s).len(), 2, "both presets are kept: {:?}", user_presets(&s));
+    let second = define(&mut s, json!({}));
+    assert!(![first.as_str(), "Sampled Brush 1"].contains(&second.as_str()), "{second}");
+    assert_eq!(user_presets(&s).len(), 3, "{:?}", user_presets(&s));
 }
 
 /// A call that stores no preset leaves the number as it is.
