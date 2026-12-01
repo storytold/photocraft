@@ -216,19 +216,21 @@ fn source_surface(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -
     } else {
         paint_source(st, p, CMD)?
     };
-    refuse_format(&st.doc, &doc)?;
+    refuse_format(&st.doc, &doc, pixels)?;
     super::history_source(s, id, p, CMD)
         .map_err(|e| if pixels && crate::channel_cmds::read_target_surface(&doc, id, p).is_err() { EngineError::Other(LACKS_LAYER.into()) } else { e })
 }
 
-/// A source of another colour mode, then any document but an 8-bit one, refused with the reference
-/// application's alert texts (#12637). The 16-bit text was seen with one layer only; two layers,
-/// or a depth change after the source, showed "not directly editable", so that text covers every
-/// other 16-bit case.
-fn refuse_format(doc: &photocraft_doc::Document, source: &photocraft_doc::Document) -> Result<()> {
-    use photocraft_color::SampleType;
-    let why = if source.mode != doc.mode {
+/// A Bitmap pixel stroke refuses before the source-mode comparison. An Indexed Color pixel stroke
+/// checks the source mode first (#18506). Other mode and depth refusals keep their order (#12637).
+fn refuse_format(doc: &photocraft_doc::Document, source: &photocraft_doc::Document, pixels: bool) -> Result<()> {
+    use photocraft_color::{ColorMode, SampleType};
+    let why = if pixels && doc.mode == ColorMode::Bitmap {
+        "it does not work with Bitmap images (convert image to Grayscale mode to edit)."
+    } else if source.mode != doc.mode {
         "the current color mode does not match that of the history state."
+    } else if pixels && doc.mode == ColorMode::Indexed {
+        "it cannot paint in the current color mode."
     } else {
         match doc.depth {
             SampleType::U8 => return Ok(()),
@@ -623,6 +625,10 @@ mod art_history_mode_mismatch_tests;
 #[cfg(test)]
 #[path = "art_history_depth_tests.rs"]
 mod art_history_depth_tests;
+
+#[cfg(test)]
+#[path = "art_history_indexed_bitmap_tests.rs"]
+mod art_history_indexed_bitmap_tests;
 
 #[cfg(test)]
 #[path = "art_history_refusal_tests.rs"]
