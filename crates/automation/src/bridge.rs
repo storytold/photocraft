@@ -280,10 +280,17 @@ fn reply_result(v: &Value) -> Result<Value, AutomationError> {
         return Ok(v.get("result").cloned().unwrap_or(Value::Null));
     }
     let error = v.get("error").and_then(Value::as_str).unwrap_or("unknown error");
-    Err(AutomationError::App(match v.get("result") {
-        Some(result) if !result.is_null() => format!("{error}; partial result: {result}"),
+    let partial_result = v.get("result").filter(|result| !result.is_null());
+    let message = match partial_result {
+        Some(result) => format!("{error}; partial result: {result}"),
         _ => error.to_owned(),
-    }))
+    };
+    let code = v.get("errorCode").filter(|value| value.is_string()).and_then(|value| serde_json::from_value(value.clone()).ok());
+    if let Some(code) = code {
+        let reason = v.get("reason").and_then(Value::as_str).map(str::to_owned);
+        return Err(AutomationError::ReportedApp { code, message, reason, partial_result: partial_result.cloned() });
+    }
+    Err(AutomationError::App(message))
 }
 
 #[cfg(test)]
@@ -300,6 +307,25 @@ mod tests {
         assert!(message.starts_with("cancelled; partial result: ") && message.contains("a.png"), "{message}");
         let Err(AutomationError::App(message)) = reply_result(&json!({"ok": false, "error": "cancelled"})) else { panic!("a failed reply is an app error") };
         assert_eq!(message, "cancelled");
+    }
+
+    #[test]
+    fn a_coded_reply_keeps_its_type_independently_of_the_message() {
+        use crate::AutomationErrorCode;
+
+        let partial = json!({"files": ["a.png"], "cancelled": true});
+        let error = reply_result(&json!({"ok": false, "errorCode": "cancelled", "error": "Annulé", "result": partial})).unwrap_err();
+        assert_eq!(error.to_string(), format!("app: Annulé; partial result: {partial}"));
+        assert!(matches!(error, AutomationError::ReportedApp {
+            code: AutomationErrorCode::Cancelled, partial_result: Some(result), ..
+        } if result == partial));
+
+        let old = reply_result(&json!({"ok": false, "error": "cancelled"})).unwrap_err();
+        let future = reply_result(&json!({"ok": false, "errorCode": "future_code", "error": "cancelled"})).unwrap_err();
+        for error in [old, future] {
+            assert_eq!(error.code(), AutomationErrorCode::InternalError);
+            assert_eq!(error.to_string(), "app: cancelled");
+        }
     }
 
     #[test]

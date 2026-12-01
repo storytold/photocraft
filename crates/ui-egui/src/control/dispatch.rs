@@ -138,9 +138,12 @@ fn mode_menu_choose(app: &mut PhotocraftApp, label: &str) -> Reply {
 /// `engine.execute` and `ui.menu.invoke`: run command `command` (or `id`) with `params`, as the menu would or, for `engine.execute`, directly.
 fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
     let p = &req.params;
-    let Some(id) = str_param(p, "command").or(str_param(p, "id")) else { return err("missing `command`") };
+    let Some(id) = str_param(p, "command").or(str_param(p, "id")) else {
+        return Reply::Done(json!({"ok": false, "error": "missing `command`", "errorCode": "invalid_parameters"}));
+    };
     if req.method == "engine.execute" && METHODS.contains(&id) && photocraft_engine::commands::find(id).is_none() {
-        return err(photocraft_engine::command_hints::protocol_method_as_command(id));
+        let error = photocraft_engine::command_hints::protocol_method_as_command(id);
+        return Reply::Done(json!({"ok": false, "error": error, "errorCode": "unknown_command"}));
     }
     let params = p.get("params").cloned().unwrap_or(json!({}));
     let wait = wait_param(p);
@@ -154,7 +157,10 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         && app.framework.dialogs.open_dialogs().last().is_some_and(|dialog| dialog.key.as_deref() == Some(id))
         && !crate::crop_ui::blocks(app, id);
     if !continuation && !crate::menus::allows(app, &CommandRef::new(id)) {
-        return err("command is unavailable while a modal dialog is open");
+        let reason = "a modal dialog is open";
+        return Reply::Done(json!({
+            "ok": false, "error": "command is unavailable while a modal dialog is open", "errorCode": "command_disabled", "reason": reason,
+        }));
     }
     if req.method == "ui.menu.invoke" && id == "view.zoomOut" && crate::menus::zoom_out_at_minimum(app) {
         return err("Zoom Out is unavailable at the document's minimum zoom");

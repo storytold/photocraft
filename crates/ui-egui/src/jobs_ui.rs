@@ -613,10 +613,10 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     {
         use craft::automation::control::result_reply;
         let reply = match &e.outcome {
-            JobOutcome::Done(v) if cancelled_batch => json!({"ok": false, "error": "cancelled", "result": v}),
+            JobOutcome::Done(v) if cancelled_batch => json!({"ok": false, "error": "cancelled", "errorCode": "cancelled", "result": v}),
             JobOutcome::Done(v) => result_reply(Ok(v.clone())),
             JobOutcome::Failed(err) => result_reply(Err(err.clone())),
-            JobOutcome::Cancelled => result_reply(Err("cancelled".into())),
+            JobOutcome::Cancelled => json!({"ok": false, "error": "cancelled", "errorCode": "cancelled"}),
         };
         app.reply_job(e.id, &reply);
     }

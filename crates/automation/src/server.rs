@@ -581,7 +581,28 @@ fn to_result(r: Result<Value, AutomationError>) -> Result<CallToolResult, McpErr
             let mut obj = json!({"error": e.to_string()});
             attach_memory_error_details(&mut obj, &e);
             let text = serde_json::to_string(&obj).unwrap_or_else(|_| e.to_string());
-            CallToolResult::error(vec![Content::text(text)])
+            let code = e.code();
+            obj["code"] = json!(code);
+            if let Some(reason) = e.disabled_reason() {
+                obj["reason"] = json!(reason);
+            }
+            if let AutomationError::ReportedApp { partial_result: Some(partial), .. } = e {
+                obj["partialResult"] = partial;
+            }
+            let mut result = CallToolResult::error(vec![Content::text(text)]);
+            result.structured_content = Some(obj);
+            if json_bytes(&result).is_ok() {
+                return Ok(result);
+            }
+            // Keep legacy text and partial outputs if only the duplicate structured data is too large.
+            result.structured_content = Some(json!({"code": code}));
+            if json_bytes(&result).is_ok() {
+                return Ok(result);
+            }
+            let error = "response budget exceeded; operation may have completed";
+            let mut result = CallToolResult::error(vec![Content::text(error)]);
+            result.structured_content = Some(json!({"code": crate::AutomationErrorCode::BudgetExceeded, "error": error}));
+            result
         }
     })
 }
@@ -1484,6 +1505,32 @@ mod tests {
         let error = fail("x".repeat(crate::budgets::MAX_RESPONSE_BYTES));
         assert_eq!(error.is_error, Some(true));
         assert!(json_bytes(&error).is_ok());
+    }
+
+    #[test]
+    fn mcp_typed_errors_keep_the_existing_text_and_engine_details() {
+        use photocraft_engine::EngineError;
+
+        let error = EngineError::Disabled("filter.example".into(), "Select a layer first".into());
+        let message = error.to_string();
+        let result = to_result(Err(error.into())).unwrap();
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(serde_json::to_value(&result.content).unwrap()[0]["text"], json!({"error": message}).to_string());
+        assert_eq!(
+            result.structured_content,
+            Some(json!({
+                "code": "command_disabled", "error": message, "reason": "Select a layer first",
+            }))
+        );
+
+        let memory = EngineError::PsdApprovalRequired { name: "large.psd".into(), required: 300, soft_limit: 200, hard_limit: 400, available_ram: None };
+        let result = to_result(Err(memory.into())).unwrap();
+        let structured = result.structured_content.unwrap();
+        assert_eq!(structured["code"], "budget_exceeded");
+        assert_eq!(structured["required"], 300);
+        assert_eq!(structured["softLimit"], 200);
+        assert_eq!(structured["hardLimit"], 400);
+        assert!(structured.get("availableRam").is_none());
     }
 
     #[test]

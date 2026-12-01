@@ -23,6 +23,7 @@ pub mod app_dirs;
 pub mod args;
 pub mod bridge;
 pub mod budgets;
+mod error_code;
 pub mod files;
 pub mod headless;
 pub mod live;
@@ -32,6 +33,7 @@ pub mod server;
 pub mod workspace;
 
 pub use bridge::BridgeClient;
+pub use error_code::AutomationErrorCode;
 pub use headless::Headless;
 pub use server::{Backend, PhotocraftMcp};
 pub use workspace::AuthorizedWorkspace;
@@ -57,6 +59,8 @@ pub enum AutomationError {
     Bridge(String),
     #[error("app: {0}")]
     App(String),
+    #[error("app: {message}")]
+    ReportedApp { code: AutomationErrorCode, message: String, reason: Option<String>, partial_result: Option<serde_json::Value> },
     #[error("{0}")]
     Other(String),
 }
