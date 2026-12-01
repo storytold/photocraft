@@ -176,6 +176,16 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
                 _ => false,
             };
         }
+        // Before a box opens, Warp already refuses an ordinary group. A separately targeted mask
+        // still follows its own rule, and artboards keep the existing menu state.
+        if id == "edit.transform.warp"
+            && app.ui.transform.is_none()
+            && active.is_some_and(|layer| layer.is_group() && layer.artboard().is_none())
+            && photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &serde_json::json!({"target": target}))
+                .is_ok_and(|target| target.is_none())
+        {
+            return true;
+        }
     }
     // Editable type can be scaled, rotated and skewed but not distorted (#2630): Photoshop greys
     // Distort and Perspective until the type is rasterized, and the split warps (Warp on type

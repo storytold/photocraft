@@ -50,6 +50,14 @@ mod fill_script_brick_tests;
 #[cfg(test)]
 mod fill_script_cross_weave_tests;
 #[cfg(test)]
+mod fill_script_place_along_path_tests;
+#[cfg(test)]
+mod fill_script_random_fill_tests;
+#[cfg(test)]
+mod fill_script_spiral_tests;
+#[cfg(test)]
+mod fill_script_symmetry_tests;
+#[cfg(test)]
 mod mixer_indexed_bitmap_tests;
 #[cfg(test)]
 mod mixer_toggle_commands_tests;
