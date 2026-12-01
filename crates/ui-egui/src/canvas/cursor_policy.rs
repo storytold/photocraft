@@ -164,6 +164,9 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     use photocraft_doc::LayerContent;
 
     let tool = app.ui.tool;
+    if tool == Tool::ArtHistoryBrush {
+        return app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap));
+    }
     if !matches!(tool, Tool::Brush | Tool::Eraser | Tool::PaintBucket | Tool::MixerBrush) {
         return false;
     }
@@ -257,3 +260,7 @@ mod magic_eraser_cursor_tests;
 #[cfg(test)]
 #[path = "locked_layer_cursor_tests.rs"]
 mod locked_layer_cursor_tests;
+
+#[cfg(test)]
+#[path = "art_history_mode_cursor_tests.rs"]
+mod art_history_mode_cursor_tests;

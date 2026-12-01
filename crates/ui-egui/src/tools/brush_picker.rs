@@ -98,9 +98,10 @@ fn commit_edits<T>(app: &mut PhotocraftApp, events: &EditEvents<T>, set: impl Fn
     }
 }
 
-/// Runs what the picker reported: the head's edits, Escape's revert, the saved view and the picks.
-/// `keys` are every row's key in list order (a reorder pick is placed by them).
-pub(crate) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[BrushKey], out: BrushPresetPickerOutput<BrushKey>) {
+/// Runs what the picker reported: the head's edits, Escape's revert, the range alert for a Size or Hardness typed out
+/// of range (the picker stays open under it, #11817), the saved view and the picks. `keys` are every row's key in list
+/// order (a reorder pick is placed by them); `ui` words the alert's range.
+pub(crate) fn apply(app: &mut PhotocraftApp, ui: &egui::Ui, keys: &[BrushKey], out: BrushPresetPickerOutput<BrushKey>) {
     commit_edits(app, &out.diameter, |b, v| b.size = *v as f32);
     commit_edits(app, &out.hardness, |b, v| b.hardness = *v as f32);
     commit_edits(app, &out.tip, |b, v| {
@@ -121,12 +122,15 @@ pub(crate) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[BrushK
         // One command and no history step: `tools.setBrush` without a coalesce key is a tool setting.
         commit_keyed(app, &now, &after, None);
     }
+    if let Some(alert) = &out.out_of_range {
+        crate::tools::option_cells::range_alert(app, ui, alert);
+    }
     if let Some(settings) = &out.settings {
         save(app, settings);
     }
     for pick in out.picks {
         match pick {
-            BrushPick::OpenSettings => open_settings(app, ctx),
+            BrushPick::OpenSettings => open_settings(app, ui.ctx()),
             other => run_picks(app, vec![other], keys),
         }
     }
@@ -157,7 +161,7 @@ pub(crate) fn show_at(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     };
     let _ = MemoView::new("brush-preset-canvas", props, canvas_view).show(ui);
     for CanvasEvent { out, keys, eraser, closed } in sent {
-        apply(app, ui.ctx(), &keys, out);
+        apply(app, ui, &keys, out);
         if let Some(rows) = eraser {
             commit_keyed(app, &rows.before, &rows.brush, rows.key);
             if app.ui.tool_options.bg_tolerance_control != rows.tolerance {
@@ -249,7 +253,7 @@ pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bo
     };
     let _ = MemoView::new("brush-preset-field", props, field_view).show(ui);
     for FieldEvent(out, keys) in sent {
-        apply(app, ui.ctx(), &keys, out);
+        apply(app, ui, &keys, out);
     }
 }
 
@@ -393,3 +397,7 @@ fn toggle_view(props: &mut ToggleProps<'_>, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "../brush_picker_gear_menu_tests.rs"]
 mod gear_menu_tests;
+
+#[cfg(test)]
+#[path = "../brush_picker_range_alert_tests.rs"]
+mod range_alert_tests;

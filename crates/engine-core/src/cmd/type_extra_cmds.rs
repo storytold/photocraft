@@ -137,7 +137,17 @@ pub fn aa_name(a: AntiAlias) -> &'static str {
 }
 
 fn set_aa(s: &mut Session, p: &Value, aa: AntiAlias) -> Result<Value> {
-    with_text_targets(s, p, "Anti-Alias", |t, _| {
+    // The History state is named after the method, as in the reference application (#17959).
+    let label = match aa {
+        AntiAlias::None => "Anti Alias None",
+        AntiAlias::Sharp => "Anti Alias Sharp",
+        AntiAlias::Crisp => "Anti Alias Crisp",
+        AntiAlias::Strong => "Anti Alias Strong",
+        AntiAlias::Smooth => "Anti Alias Smooth",
+        AntiAlias::WindowsLcd => "Anti Alias Windows LCD",
+        AntiAlias::Windows => "Anti Alias Windows",
+    };
+    with_text_targets(s, p, label, |t, _| {
         t.antialias = aa;
         Ok(())
     })?;
@@ -915,8 +925,14 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
     if missing.is_empty() {
         return Ok(json!({"missing": [], "replaced": 0}));
     }
+    // A map that names none of the missing families replaces nothing, and that adds no History state (#18324).
+    if !missing.iter().any(|f| pick(f).is_some()) {
+        return Ok(json!({"missing": missing, "replaced": 0}));
+    }
+    // The state is named after what ran: the fonts of a map, or all of them (#18324).
+    let name = if all { "Replace All Missing Fonts" } else { "Replace Fonts" };
     let mut n = 0;
-    s.edit("Replace Missing Fonts", |doc, _| {
+    s.edit(name, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         for id in &ids {
             if let Some(Layer { content: LayerContent::Text(t), .. }) = doc.layer_mut(*id) {
@@ -1127,3 +1143,11 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "type_anti_alias_history_tests.rs"]
+mod anti_alias_history_tests;
+
+#[cfg(test)]
+#[path = "type_missing_fonts_history_tests.rs"]
+mod missing_fonts_history_tests;

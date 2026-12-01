@@ -157,7 +157,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Group from Layers…",
             &["Layer", "New"],
             None,
-            r##"{"layer":id?,"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent)} (no layer: every selected layer; the new group starts collapsed)"##,
+            r##"{"layer":id?,"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent)} (no layer: every selected layer; the new group starts expanded with one target and collapsed with multiple targets)"##,
             structure::can_group_from_layers,
             structure::group_from_layers
         ),
@@ -188,4 +188,10 @@ mod tile_damage_tests;
 mod group_from_layers_background_tests;
 
 #[cfg(test)]
+mod group_from_layers_clipping_tests;
+
+#[cfg(test)]
 mod merge_layers_history_match_tests;
+
+#[cfg(test)]
+mod group_from_layers_one_layer_expanded_tests;
