@@ -508,6 +508,7 @@ pub fn render(script: &str, value: &dyn Fn(&str) -> f64, seed: u64, tile: &Tile,
                 scale: value("patternScale"),
                 shift: (value("translationAlongWidth"), value("translationAlongHeight")),
                 centre,
+                bounds: canvas,
                 jitter,
             };
             Some(fill.render(tile, width, height, rect))

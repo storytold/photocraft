@@ -206,3 +206,41 @@ fn colour_randomness_varies_the_copies_only_above_zero() {
     s.execute("edit.fill", symmetry(json!({"symmetryType": 1, "colorRandomness": 1, "seed": 3}))).unwrap();
     assert_ne!(rgb8(pixel(&s, 315, 210)), rgb8(pixel(&s, 285, 210)), "each copy drifts on its own");
 }
+
+#[test]
+fn a_small_selection_keeps_the_dilations_that_cover_it() {
+    // A faint 10 % tile on the centre: every enlarged copy covers the centre and shows through the ones above it, so the
+    // centre pixel is the same whether the whole canvas or only a small square around it is filled.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 30, "background": "transparent"})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000", "opacity": 10})).unwrap();
+    s.execute("edit.definePattern", json!({"name": "probe", "rect": [0, 0, 40, 30]})).unwrap();
+    s.execute("file.new", json!({"width": 600, "height": 400, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let p = symmetry(json!({"symmetryType": 6, "translationAlongWidth": 0, "translationAlongHeight": 0}));
+    s.execute("edit.fill", p.clone()).unwrap();
+    let whole = pixel(&s, 300, 200);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 290, "y": 190, "width": 20, "height": 20})).unwrap();
+    s.execute("edit.fill", p).unwrap();
+    let small = pixel(&s, 300, 200);
+    assert!(whole[3] > 0.1, "several copies over the centre: {whole:?}");
+    assert!((small[3] - whole[3]).abs() < 0.01, "{small:?} as {whole:?}");
+}
+
+#[test]
+fn a_dilated_copy_keeps_its_colour_drift_on_a_larger_canvas() {
+    // The copies of 6: dilatation symmetry drift by their own step, not by how many larger copies the canvas needs: the
+    // same fill about the same centre on a larger canvas gives the copies near the centre the same colours.
+    let p = symmetry(json!({"symmetryType": 6, "colorRandomness": 1, "seed": 5, "translationAlongWidth": 0, "translationAlongHeight": 0}));
+    let mut s = session();
+    s.execute("edit.fill", p.clone()).unwrap();
+    let small: Vec<[u8; 3]> = (290..310).map(|x| rgb8(pixel(&s, x, 205))).collect();
+    s.execute("file.new", json!({"width": 1000, "height": 800, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 200, "y": 200, "width": 600, "height": 400})).unwrap();
+    s.execute("edit.fill", p).unwrap();
+    let large: Vec<[u8; 3]> = (490..510).map(|x| rgb8(pixel(&s, x, 405))).collect();
+    assert!(small.iter().any(|c| *c != [0, 0, 0]), "{small:?}");
+    assert_eq!(large, small);
+}
