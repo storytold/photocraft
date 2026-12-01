@@ -122,6 +122,16 @@ fn a_group_is_refused() {
     let mut params = arc();
     params["layer"] = json!(two.0);
     assert_refused(&mut s, params, "a named group");
+
+    // The group is refused as the active layer of a selection that holds a smart object too.
+    let (mut s, [a, b, c]) = three_layers();
+    let g = group(&mut s, &[a, b]);
+    select(&mut s, &[c]);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let smart = s.active().unwrap().active_layer.unwrap();
+    select(&mut s, &[smart, g]);
+    assert!(s.disabled_reason(WARP).is_some_and(|why| why.contains("group")), "the refusal names the group");
+    assert_refused(&mut s, arc(), "a group, active, selected with a smart object");
 }
 
 #[test]

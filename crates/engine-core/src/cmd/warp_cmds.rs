@@ -34,6 +34,10 @@ fn one_warp_target(s: &Session) -> std::result::Result<(), String> {
     has_layer(s)?;
     let st = s.active().ok_or("no document")?;
     let doc = &st.doc;
+    // A group is refused whatever is selected with it.
+    if st.active_layer.and_then(|id| doc.layer(id)).is_some_and(|layer| layer.is_group() && layer.artboard().is_none()) {
+        return Err("Warp doesn't work on a group".into());
+    }
     let targets = crate::transform_cmds::selection_targets(st);
     if targets.len() > 1 {
         let unmeasured =
@@ -48,10 +52,7 @@ fn one_warp_target(s: &Session) -> std::result::Result<(), String> {
     if partners.peek().is_some() && partners.all(|id| plain(&id)) {
         return Err(ONE_LAYER.into());
     }
-    match st.active_layer.and_then(|id| doc.layer(id)) {
-        Some(layer) if layer.is_group() && layer.artboard().is_none() => Err("Warp doesn't work on a group".into()),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 fn active_smart(s: &Session) -> std::result::Result<(), String> {
