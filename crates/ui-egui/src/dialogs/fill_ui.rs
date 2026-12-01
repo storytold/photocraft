@@ -114,7 +114,7 @@ fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>
             .beside_previous(),
         Param::new("colorAdaptation", tl!("Color Adaptation"), ParamKind::bool(true)).visible_when("contents", "contentAware"),
     ];
-    rows.extend(blending_rows(app, preserve));
+    rows.extend(blending_rows(app, preserve, true));
     if quick_mask {
         // The modes the document greys stay greyed; the channel adds its own (#17488).
         for row in rows.iter_mut().filter(|row| row.key == "mode") {
