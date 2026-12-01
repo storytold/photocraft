@@ -258,7 +258,9 @@ type Nest = ((usize, usize), LayerId, Option<LayerId>);
 /// `ids` are the moved layers ([`move_targets`]), already at their new positions. Left where they
 /// are: artboards themselves, the Background, empty layers, layers whose board doesn't change, a
 /// group that would nest past [`photocraft_doc::MAX_GROUP_DEPTH`], and layers locked against it
-/// with Lock › Prevent Auto-Nesting (on the layer, a group around it, or the board it would join).
+/// with Lock › Prevent Auto-Nesting on the layer or a group around it. A board with that lock (or
+/// Lock All) takes no layer in: one moved onto it stays in its own board while it still overlaps
+/// it, else it goes to the top level (#18156).
 /// Returns the layers that changed board, bottom to top.
 fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
     let boards: Vec<(LayerId, photocraft_geom::Rect)> = doc.artboards().into_iter().rev().map(|(id, _, board)| (id, board.rect)).collect();
@@ -281,10 +283,15 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
         let bounds = crate::layer_multi_cmds::layer_bounds(l);
         let Some(bounds) = bounds.filter(|b| !b.is_empty()) else { continue };
         let from = doc.artboard_of(l.id);
-        let to = board_after_move(&boards, from, bounds);
+        let mut to = board_after_move(&boards, from, bounds);
+        // A board locked against auto-nesting takes nothing in (#18156): the layer stays in its own
+        // board while it still overlaps it, else it leaves for the top level.
+        if to.is_some_and(|b| locked_board(doc, b)) {
+            to = from.filter(|f| boards.iter().any(|(id, r)| id == f && !r.intersect(&bounds).is_empty()));
+        }
         let clipped = if l.clipped { Vec::new() } else { crate::clip_group::clipped_above(doc, l.id) };
         let group: Vec<&Layer> = std::iter::once(l).chain(clipped.iter().filter_map(|id| doc.layer(*id))).collect();
-        if from == to || to.is_some_and(|b| locked_board(doc, b)) || group.iter().any(|m| doc.effective_locks(m.id).artboard) {
+        if from == to || group.iter().any(|m| doc.effective_locks(m.id).artboard) {
             continue;
         }
         if to.is_some() && group.iter().any(|m| 1 + crate::layer_place::subtree_depth(m) > photocraft_doc::MAX_GROUP_DEPTH) {

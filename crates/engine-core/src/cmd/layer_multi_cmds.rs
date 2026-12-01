@@ -205,3 +205,6 @@ mod move_join_board_by_area_tests;
 
 #[cfg(test)]
 mod move_leave_board_top_tests;
+
+#[cfg(test)]
+mod move_nest_locked_target_tests;

@@ -997,7 +997,8 @@ fn nesting_changes_parent_only_when_the_board_changes() {
     assert!(doc(&s).layers.iter().any(|l| l.id == a), "board A stays at the top level");
 }
 
-/// Lock › Prevent Auto-Nesting, on the layer or on the board it would join, keeps it where it is.
+/// Lock › Prevent Auto-Nesting on the layer keeps it where it is; a board with the lock takes nothing
+/// in, so a layer dragged off its own board onto it goes to the top level (#18156).
 #[test]
 fn prevent_auto_nesting_keeps_the_layer_in_its_board() {
     let mut s = session(8);
@@ -1010,7 +1011,7 @@ fn prevent_auto_nesting_keeps_the_layer_in_its_board() {
     s.execute("layer.select", json!({"layer": b.0})).unwrap();
     s.execute("layer.lockLayers", json!({"artboard": true})).unwrap();
     s.execute("layer.translate", json!({"layer": red.0, "dx": 0, "dy": 1, "nest": true})).unwrap();
-    assert_eq!(doc(&s).artboard_of(red), Some(a), "locked board takes nothing in");
+    assert_eq!(doc(&s).artboard_of(red), None, "locked board takes nothing in: the top level");
 }
 
 /// Several layers dragged onto a board together keep their order there.
