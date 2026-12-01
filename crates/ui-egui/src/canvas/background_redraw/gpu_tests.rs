@@ -638,7 +638,7 @@ fn open_documents_share_one_texture_budget_with_the_shown_ones_first() {
     assert_eq!(gpu.canvas_fit(&b), Some((set, budget - budget / 2)));
     let shown = [a.id, b.id];
     let exact_pages = |app: &PhotocraftApp| shown.iter().all(|id| app.streams.get(id).is_some_and(|s| s.visible_pages_settled()));
-    wait_for_pages(&mut g, &exact_pages);
+    wait_for_pages(&mut g, exact_pages);
     assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
     let streams = &g.harness.state().streams;
     assert!(streams.contains_key(&a.id) && streams.contains_key(&b.id), "both on pages");
