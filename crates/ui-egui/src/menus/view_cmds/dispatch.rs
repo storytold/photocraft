@@ -127,6 +127,10 @@ pub fn leave_full_screen_without_document(app: &mut PhotocraftApp) {
 
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let o = &app.ui.view;
+    // Guides is checked when any guide kind's Show flag is on (#18533).
+    if id == "view.show.guides" {
+        return Some(o.show.canvas_guides || o.show.artboard_guides);
+    }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
         return show_slot(&mut s, k).map(|b| *b);
