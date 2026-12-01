@@ -213,12 +213,21 @@ fn texture_combine_for_tip(mode: MaskMode, v: f32, t: f32, d: f32, legacy_tip: b
             if reach < 1.0 { reach * (1.0 - t) } else { reach - t }
         }
         MaskMode::HardMix => {
-            if legacy_tip || v >= 1.0 || t <= 0.0 {
-                // Preserve the existing hard-tip endpoints, including a zero-valued pattern.
+            const NEAR_BLACK: f32 = 1.0 / 255.0;
+            const DARKEST_MEASURED: f32 = 64.0 / 255.0;
+            if legacy_tip || v >= 1.0 || t <= NEAR_BLACK {
+                // Preserve the hard-tip endpoints and the legacy threshold for near-black textures.
                 mask_combine(mode, v, t, d)
             } else {
-                // A finite transition through the height threshold, fitted to the measured soft rim.
-                let mixed = (4.0 * v - 3.0 * (1.0 - t)).clamp(0.0, 1.0);
+                let mixed = if t < DARKEST_MEASURED {
+                    // Narrow the measured ramp around the legacy threshold as the pattern approaches black.
+                    let width = (t - NEAR_BLACK) / (DARKEST_MEASURED - NEAR_BLACK);
+                    let threshold = 1.0 - t;
+                    threshold + 4.0 * (v - threshold) / width
+                } else {
+                    4.0 * v - 3.0 * (1.0 - t)
+                };
+                let mixed = mixed.clamp(0.0, 1.0);
                 v + (mixed - v) * d
             }
         }

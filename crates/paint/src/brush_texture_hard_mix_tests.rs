@@ -3,7 +3,7 @@
 use photocraft_color::PixelFormat;
 use photocraft_raster::Surface;
 
-use crate::{BrushSettings, GrayTile, MaskMode, Pattern, StrokePoint, Texture, TipShape, render_stroke};
+use crate::{BrushContext, BrushSettings, GrayTile, MaskMode, Pattern, StrokePoint, Texture, TipShape, render_stroke};
 
 fn paint(mode: MaskMode, hardness: f32, flow: f32, depth: f32) -> Surface {
     let pattern = GrayTile::from_fn(16, 16, |x, _| if x < 8 { 64.0 / 255.0 } else { 192.0 / 255.0 });
@@ -93,6 +93,55 @@ fn hard_mix_zero_texture_keeps_its_existing_endpoint() {
             let actual = crate::render::texture_combine(MaskMode::HardMix, v, 0.0, depth);
             let expected = crate::render::mask_combine(MaskMode::HardMix, v, 0.0, depth);
             assert_eq!(actual, expected, "coverage {v}, depth {depth}");
+        }
+    }
+}
+
+#[test]
+fn hard_mix_keeps_legacy_soft_tip_coverage_for_black_and_near_black_texture() {
+    let near_black = 1.0 / 255.0;
+    for t in [0.0, near_black / 2.0, near_black] {
+        for v in [0.9, 0.999, 1.0] {
+            for depth in [0.0, 0.25, 1.0] {
+                let actual = crate::render::texture_combine(MaskMode::HardMix, v, t, depth);
+                let expected = crate::render::mask_combine(MaskMode::HardMix, v, t, depth);
+                assert_eq!(actual, expected, "coverage {v}, texture {t}, depth {depth}");
+            }
+        }
+    }
+    // Stepping above the first grey level must not reintroduce the jump at the reported rim coverage.
+    assert_eq!(crate::render::texture_combine(MaskMode::HardMix, 0.9, 2.0 / 255.0, 1.0), 0.0);
+
+    let mut brush = BrushSettings { size: 60.0, hardness: 0.0, seed: 17314, ..BrushSettings::default() };
+    let stroke = [StrokePoint::new(100.0, 100.0, 1.0)];
+    let mut plain = Surface::new(PixelFormat::RGBA32F);
+    render_stroke(&mut plain, &brush, &stroke, None, false, 1.0);
+
+    let pattern = GrayTile::from_fn(16, 16, |x, _| if x < 8 { 0.0 } else { near_black });
+    for scale in [1.0, 1.5] {
+        brush.texture = Texture {
+            enabled: true,
+            pattern: Pattern::Tile(pattern.clone()),
+            mode: MaskMode::HardMix,
+            depth: 1.0,
+            scale,
+            each_tip: true,
+            ..Texture::default()
+        };
+        let context = BrushContext::new(&brush);
+        if scale > 1.0 {
+            assert!((70..=130).any(|x| {
+                let sample = context.texture_at(x, 100);
+                sample > 0.0 && sample < near_black * 0.9
+            }));
+        }
+        let mut actual = Surface::new(PixelFormat::RGBA32F);
+        render_stroke(&mut actual, &brush, &stroke, None, false, 1.0);
+        for x in 70..=130 {
+            let v = plain.rgba(x, 100)[3];
+            let t = context.texture_at(x, 100);
+            let expected = crate::render::mask_combine(MaskMode::HardMix, v, t, 1.0);
+            assert_eq!(actual.rgba(x, 100)[3], expected, "x={x}, scale {scale}, coverage {v}, texture {t}");
         }
     }
 }
