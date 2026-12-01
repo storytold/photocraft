@@ -5,6 +5,7 @@ use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamResult};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus;
 use craft::ui::text::NumberField;
 use serde_json::{Map, Value, json};
 
@@ -40,10 +41,15 @@ fn row(side: Side, label: &'static str, default: i64) -> Param {
         let epoch = fields.int(side.reset).unwrap_or(0);
         let shown = NumberField::new(label, Bind::bound(&mut value)).id_salt((side.key, epoch)).range(1.0..=LIMIT).commit_decimals(0).show(ui);
         let invalid_blur = shown.edit.events.iter().any(|event| matches!(event, EditEvent::Cancel { reason: CancelReason::Blur, .. }));
+        // A rejected Enter keeps the draft and the hosted form withholds OK, so it does not
+        // reach `check`. Report that attempt through the same notice as a rejected focus loss.
+        let invalid_enter = shown.edit.unparsed && focus::is_focused(ui.ctx(), shown.edit.response.id) && ui.input(|input| input.key_pressed(egui::Key::Enter));
         let invalid = shown.edit.unparsed || invalid_blur;
         fields.set(side.invalid, invalid);
-        if invalid_blur || shown.out_of_range.is_some() {
-            fields.set(side.notice, if invalid_blur { "invalid" } else { "range" });
+        if invalid_blur || invalid_enter {
+            fields.set(side.notice, "invalid");
+        } else if shown.out_of_range.is_some() {
+            fields.set(side.notice, "range");
         }
         if let Some(n) = value {
             fields.set(side.accepted, n.round() as i64);
