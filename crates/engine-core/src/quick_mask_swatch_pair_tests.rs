@@ -85,3 +85,17 @@ fn the_stored_pair_is_the_one_outside_quick_mask() {
     s.execute("tools.setColors", json!({"foreground": GREEN})).unwrap();
     assert_eq!(s.tools.outer_pair().0, [RED, BLUE]);
 }
+
+#[test]
+fn closing_the_quick_mask_document_directly_brings_the_normal_pair_back() {
+    // A close outside a command (the app closing a tab) leaves the next document's pair live, so a colour set next
+    // lands in it rather than in the Quick Mask pair.
+    let mut s = session_with_colors();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    quick_mask(&mut s, true);
+    let active = s.active.unwrap();
+    s.close(active);
+    assert_eq!(pair(&s), [RED, BLUE], "the normal pair is back");
+    s.execute("tools.setColors", json!({"foreground": GREEN})).unwrap();
+    assert_eq!(s.tools.foreground, GREEN, "the colour set after the close is current");
+}

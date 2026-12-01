@@ -245,6 +245,8 @@ impl Session {
         let i = self.docs.len() - 1;
         self.active = Some(i);
         self.note_active_change();
+        // A new document opens outside Quick Mask (#17490).
+        self.sync_tools_quick_mask();
         i
     }
 
@@ -296,6 +298,8 @@ impl Session {
             })
         };
         self.note_active_change();
+        // The swatches follow the document now active, in or out of Quick Mask (#17490).
+        self.sync_tools_quick_mask();
         Some(d)
     }
 }
