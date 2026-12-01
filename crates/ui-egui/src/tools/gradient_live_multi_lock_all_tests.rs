@@ -77,9 +77,19 @@ fn refusing_live_gradient_does_not_drop_a_floating_selection() {
     assert_eq!(floating_offset(&app), Some((12, 0)));
     assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
 
-    let error = app.session.execute("gradient.fill.create", json!({"from": START, "to": END, "respectTargetLocks": true})).unwrap_err();
+    let error = app.session.precheck("gradient.fill.create", &json!({"from": START, "to": END, "respectTargetLocks": true})).unwrap_err();
     assert_eq!(error.to_string(), ALERT);
+    assert_eq!(floating_offset(&app), Some((12, 0)), "precheck leaves the piece floating");
+
+    refused(&mut app);
     assert_eq!(snapshot(&app), before);
     assert_eq!(floating_offset(&app), Some((12, 0)));
     assert_eq!(app.session.active().unwrap().doc, doc);
+
+    let fill = new_layer(&mut app, "gradient.fill.create", json!({"from": START, "to": END}));
+    assert_eq!(floating_offset(&app), None, "ordinary automation still drops the floating selection");
+    assert_eq!(snapshot(&app), (before.0 + 2, before.1 + 1), "the move and gradient are separate History entries");
+    let st = app.session.active().unwrap();
+    assert_eq!(st.active_layer, Some(photocraft_doc::LayerId(fill)));
+    assert_eq!(st.history.undo_label(), Some("New Gradient Fill Layer"));
 }
