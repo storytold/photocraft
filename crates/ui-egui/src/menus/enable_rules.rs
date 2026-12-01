@@ -141,8 +141,18 @@ fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool 
 }
 
 /// Why a menu item that [`disabled`] greys for the layer selection is refused when it is invoked
-/// anyway (a shortcut, the control channel's `ui.menu.invoke`), before any session opens.
-pub fn refusal(app: &crate::PhotocraftApp, id: &str) -> Option<String> {
+/// anyway (a shortcut, the control channel's `ui.menu.invoke`), before any session opens. A
+/// control call (`{"ui": …}`) for a Puppet Warp or Perspective Warp already open is not refused: it
+/// commits, cancels or edits that session, opened on one layer, whatever is selected since.
+pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<String> {
+    let open = match id {
+        "edit.puppetWarp" => app.distort.puppet.is_some(),
+        "edit.perspectiveWarp" => app.distort.perspective.is_some(),
+        _ => false,
+    };
+    if open && params.get("ui").is_some() {
+        return None;
+    }
     let st = app.session.active()?;
     several_layers_block(&st.doc, st.selected_layers(), id).then(|| {
         let name = match id {

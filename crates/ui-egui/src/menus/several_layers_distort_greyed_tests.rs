@@ -154,3 +154,28 @@ fn the_cases_not_measured_keep_todays_state() {
         assert!(in_menu(&app, id), "{id}: a linked layer keeps today's state");
     }
 }
+
+/// A Puppet Warp or Perspective Warp opened on one layer still takes its control calls (commit, cancel) when two
+/// layers are selected afterwards: the refusal is for opening a new session only.
+#[test]
+fn an_open_warp_still_commits_and_cancels_with_two_layers_selected() {
+    for (id, how) in [("edit.puppetWarp", "commit"), ("edit.puppetWarp", "cancel"), ("edit.perspectiveWarp", "commit"), ("edit.perspectiveWarp", "cancel")] {
+        let (mut app, a, b) = app_with_two_layers();
+        app.run("layer.select", json!({"layer": b.0})).unwrap();
+        control(&mut app, "ui.menu.invoke", json!({ "id": id })).unwrap_or_else(|e| panic!("{id} opens on one layer: {e}"));
+        assert!(!no_session(&app), "{id}: a session is open");
+        app.run("layer.select", json!({"layers": [a.0, b.0]})).unwrap();
+        assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+        let reply = control(&mut app, "ui.menu.invoke", json!({ "id": id, "params": { "ui": { how: true } } }));
+        reply.unwrap_or_else(|e| panic!("{id} {how} with two layers selected: {e}"));
+        assert!(no_session(&app), "{id}: {how} closes the session");
+    }
+    // Opening a new session with two layers selected is still refused, also with control params.
+    let (mut app, a, b) = app_with_two_layers();
+    app.run("layer.select", json!({"layers": [a.0, b.0]})).unwrap();
+    for id in ["edit.puppetWarp", "edit.perspectiveWarp"] {
+        let refused = control(&mut app, "ui.menu.invoke", json!({ "id": id, "params": { "ui": { "commit": true } } }));
+        assert!(refused.is_err_and(|why| why.contains("one layer at a time")), "{id}: no session, so it is refused");
+        assert!(no_session(&app), "{id} opened a session");
+    }
+}
