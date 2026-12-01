@@ -1855,13 +1855,14 @@ fn self_labelled_performance_rows_show_their_label_once() {
 /// only on Linux where the adapter choice lives. Choosing DirectX 12 there and pressing OK saves it.
 #[test]
 fn the_gpu_backend_choice_shows_on_every_system() {
+    use egui::accesskit::Role;
     use egui_kittest::kittest::Queryable;
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "performance", vec2(1280.0, 800.0), |_| {});
     assert!(painted_texts(&h).iter().any(|(text, _)| text == "Graphics"), "the Graphics block is shown");
-    h.get_by_label("Advanced").click();
+    h.get_by_role_and_label(Role::Button, "Advanced").click();
     h.run_steps(3);
-    h.get_by_label("GPU Backend").click();
+    h.get_by_role_and_label(Role::ComboBox, "GPU Backend").click();
     h.run_steps(3);
     h.get_by_label("DirectX 12").click();
     h.run_steps(3);
