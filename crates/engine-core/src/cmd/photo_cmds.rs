@@ -267,6 +267,35 @@ impl SourceLoad {
     }
 }
 
+/// A lower bound on retained tiles for an all-RGB JPEG sweep. Leave other inputs to the importer.
+#[cfg(not(target_arch = "wasm32"))]
+fn jpeg_source_tile_bytes(paths: &[String], budget: usize) -> Option<usize> {
+    use std::io::Read as _;
+
+    // Give the pinned parser a bounded prefix. Large metadata or an inconclusive header
+    // falls back to the ordinary import and its existing budget checks.
+    const MAX_HEADER_BYTES: usize = 64 << 10;
+    let mut header = Vec::new();
+    paths.iter().try_fold(0usize, |total, name| {
+        let path = std::path::Path::new(name);
+        if !path.is_file() {
+            return None;
+        }
+        header.clear();
+        std::fs::File::open(path).ok()?.take(budget.min(MAX_HEADER_BYTES) as u64).read_to_end(&mut header).ok()?;
+        if photocraft_formats::detect(&file_name(name), &header) != Some(photocraft_formats::Format::Jpeg) {
+            return None;
+        }
+        let info = photocraft_codecs::jpeg_info(&header)?;
+        if info.layout != photocraft_codecs::ChannelLayout::Rgb || info.width == 0 || info.height == 0 {
+            return None;
+        }
+        // The importer retains at least four bytes per pixel for RGB plus alpha. Swapping
+        // width and height for EXIF orientation cannot change the tile count.
+        Some(total.saturating_add(surface_bytes(info.width as usize, info.height as usize, 4)))
+    })
+}
+
 /// Sources collected so far, with the common format and the first source's ICC profile.
 #[derive(Default)]
 struct Sources {
@@ -316,6 +345,23 @@ fn load_sources(s: &Session, p: &Value, cmd: &str, budget: Option<usize>) -> Res
         Some(Value::String(dir)) => list_images(dir)?,
         _ => Vec::new(),
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    if src.out.is_empty()
+        && paths.len() >= 2
+        && let Some(budget) = budget
+        && let Some(minimum) = jpeg_source_tile_bytes(&paths, budget)
+        && minimum > budget
+    {
+        return Err(crate::allocation::error(
+            cmd,
+            &format!(
+                "{} JPEG sources need at least {} of retained pixels, which exceeds the {} budget before decoding; use fewer or smaller images, or raise \"memoryBudget\"",
+                paths.len(),
+                bytes_text(minimum),
+                bytes_text(budget),
+            ),
+        ));
+    }
     for path in &paths {
         let (name, doc, encoded) = load.load_file(s, path, cmd)?;
         src.add(&mut load, name, &doc, encoded, cmd)?;
