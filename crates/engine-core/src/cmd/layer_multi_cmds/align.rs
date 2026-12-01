@@ -92,6 +92,28 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         }
         // The selection, when the layers align to it.
         let mut reference = None;
+        // Linked layers join the alignment as if they were selected (#18445): each is aligned
+        // to the reference by itself, and its bounds widen the reference. Not measured with a
+        // pixel selection or with links into groups, so those keep the old behaviour.
+        let has_selection = doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty());
+        let all_ids = with_links(doc, &sel);
+        // The linked partners (the selected layers' link-group members that are not themselves selected).
+        let partners: Vec<LayerId> = all_ids.iter().copied().filter(|id| !sel.contains(id)).collect();
+        let links_into_groups = partners.iter().any(|id| doc.layers.index().parent(*id).is_some());
+        // Linked layers join only when there is at least one, with no pixel selection and no
+        // links into groups (the not-measured cases keep the old behaviour).
+        let linked_join = !partners.is_empty() && !has_selection && !links_into_groups;
+        // The items to align: the selected layers, plus the linked partners if they join.
+        let mut align_items = items.clone();
+        if linked_join {
+            for id in partners {
+                if let Some(layer) = doc.layer(id)
+                    && let Some(r) = align_bounds(layer, doc.bounds(), doc.pixel_format().sample)
+                {
+                    align_items.push((id, r));
+                }
+            }
+        }
         let target = match to.as_str() {
             "canvas" => doc.bounds(),
             "selection" => {
@@ -106,9 +128,16 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
                     m.content_bounds()
                 }
                 // One layer with no selection aligns to the canvas (otherwise it would align to
-                // itself), or to the artboard it sits in, as in Photoshop (#7945).
-                (None, 1) if to == "auto" => items.first().map_or_else(|| doc.bounds(), |(id, _)| board_or_canvas(doc, *id)),
-                _ => items.iter().fold(Rect::EMPTY, |a, (_, b)| a.union(b)),
+                // itself), or to the artboard it sits in, as in Photoshop (#7945). With a linked
+                // partner it aligns to its own bounds, and the partner to it (#18445).
+                (None, 1) if to == "auto" => {
+                    if linked_join {
+                        items.first().map(|(_, r)| *r).unwrap_or_else(|| doc.bounds())
+                    } else {
+                        items.first().map_or_else(|| doc.bounds(), |(id, _)| board_or_canvas(doc, *id))
+                    }
+                }
+                _ => align_items.iter().fold(Rect::EMPTY, |a, (_, b)| a.union(b)),
             },
             other => return Err(bad(&cmd, format!("`to` must be auto|layers|selection|canvas, not `{other}`"))),
         };
@@ -120,19 +149,32 @@ pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
             return Ok(0);
         }
         let t2 = edge.value2(&target);
-        // A centre can fall on a half pixel, which rounds towards +x / +y (#18282). A selection that is not a plain
-        // rectangle was not measured as the reference and keeps rounding the other way.
-        let half_pixel = items.iter().any(|(_, r)| (t2 - edge.value2(r)) % 2 != 0);
-        let round_up = !(half_pixel && reference.is_some_and(|m| !plain_rectangle(m, target)));
-        let moves: Vec<(LayerId, i32, i32)> = items
-            .iter()
-            .flat_map(|(id, r)| {
-                let d = (t2 - edge.value2(r) + i64::from(round_up)).div_euclid(2) as i32;
-                let (dx, dy) = edge.delta(d);
-                // Linked layers travel with the layer they are linked to.
-                with_links(doc, &[*id]).into_iter().map(move |l| (l, dx, dy))
-            })
-            .collect();
+        let moves: Vec<(LayerId, i32, i32)> = if linked_join {
+            // Each item (selected + linked) is aligned to the reference by itself (#18445).
+            align_items
+                .iter()
+                .map(|(id, r)| {
+                    let d = (t2 - edge.value2(r)).div_euclid(2) as i32;
+                    let (dx, dy) = edge.delta(d);
+                    (*id, dx, dy)
+                })
+                .collect()
+        } else {
+            // Old behaviour: linked layers travel with the layer they are linked to.
+            // A centre can fall on a half pixel, which rounds towards +x / +y (#18282). A selection that is not a plain
+            // rectangle was not measured as the reference and keeps rounding the other way.
+            let half_pixel = items.iter().any(|(_, r)| (t2 - edge.value2(r)) % 2 != 0);
+            let round_up = !(half_pixel && reference.is_some_and(|m| !plain_rectangle(m, target)));
+            items
+                .iter()
+                .flat_map(|(id, r)| {
+                    let d = (t2 - edge.value2(r) + i64::from(round_up)).div_euclid(2) as i32;
+                    let (dx, dy) = edge.delta(d);
+                    // Linked layers travel with the layer they are linked to.
+                    with_links(doc, &[*id]).into_iter().map(move |l| (l, dx, dy))
+                })
+                .collect()
+        };
         let moves = dedup_moves(doc, moves);
         move_layers(doc, &before, &moves)?;
         Ok(moves.iter().filter(|m| m.1 != 0 || m.2 != 0).count())
@@ -231,6 +273,7 @@ mod align_group_own_child_tests;
 mod align_history_names_tests;
 
 #[cfg(test)]
+#[cfg(test)]
 #[path = "align_group_locked_child_tests.rs"]
 mod align_group_locked_child_tests;
 
@@ -241,3 +284,7 @@ mod align_half_pixel_tests;
 #[cfg(test)]
 #[path = "align_position_lock_enabled_tests.rs"]
 mod align_position_lock_enabled_tests;
+
+#[cfg(test)]
+#[path = "align_linked_layers_tests.rs"]
+mod align_linked_layers_tests;
