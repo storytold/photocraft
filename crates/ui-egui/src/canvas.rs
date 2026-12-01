@@ -274,6 +274,10 @@ mod move_readout_arrows_tests;
 mod move_autonest_option_tests;
 
 #[cfg(test)]
+#[path = "canvas/move_reference_point_drag_tests.rs"]
+mod move_reference_point_drag_tests;
+
+#[cfg(test)]
 mod live_frame_tests;
 
 #[cfg(test)]
