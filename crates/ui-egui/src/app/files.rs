@@ -167,12 +167,16 @@ impl PhotocraftApp {
 
     /// [`Self::open_automation_bytes`] with the caller's high-memory approval for the imported bytes.
     pub fn open_automation_bytes_with_approval(&mut self, name: &str, bytes: &[u8], approved: bool) -> Result<Vec<String>, String> {
+        self.open_automation_bytes_typed(name, bytes, approved).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn open_automation_bytes_typed(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<Vec<String>> {
         let events_enabled = self.session.prefs().script_events.enabled;
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
         }
         let result = match preset_files_ui::open(self, name, bytes) {
-            Some(r) => r.map(|()| Vec::new()),
+            Some(r) => r.map(|()| Vec::new()).map_err(photocraft_engine::EngineError::Other),
             None => self.import_automation_document(name, bytes, approved),
         };
         if events_enabled {
@@ -183,11 +187,17 @@ impl PhotocraftApp {
 
     /// The document half of [`open_automation_bytes`](Self::open_automation_bytes): no script
     /// events and no Color Settings policy (which may read user-configured profile paths).
-    fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> Result<Vec<String>, String> {
-        let import = self.services.import.as_ref().ok_or("no importer configured")?;
+    fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<Vec<String>> {
+        use photocraft_engine::EngineError;
+
         let mut opts = photocraft_engine::jobs::import_options(self.session.prefs());
         opts.psd_high_memory_approved = approved;
-        let (mut doc, warnings) = import(name, bytes, &opts)?;
+        let (mut doc, warnings) = if let Some(import) = self.services.automation_import {
+            import(name, bytes, &opts)?
+        } else {
+            let import = self.services.import.as_ref().ok_or_else(|| EngineError::Other("no importer configured".into()))?;
+            import(name, bytes, &opts).map_err(EngineError::Other)?
+        };
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
         // The caller records the path it read from.
         self.session.add_document(doc, None);

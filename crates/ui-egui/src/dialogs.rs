@@ -568,7 +568,7 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
         && let Some(authorize) = app.services.automation_command.as_ref()
         && let Some((command, params)) = crate::control::dialogs::hosted_command(app, id)
     {
-        authorize(&command, &params)?;
+        authorize(&command, &params).map_err(|error| error.to_string())?;
     }
     // Synthetic input answering Save on the unsaved-changes prompt is judged as `file.save`, as a control answer is.
     #[cfg(not(target_arch = "wasm32"))]

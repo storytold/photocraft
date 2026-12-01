@@ -412,7 +412,7 @@ pub(crate) fn authorize_save(app: &PhotocraftApp, from_control: bool) -> Result<
         gate("file.save", &params).map_err(|e| e.to_string())?;
     }
     match app.services.automation_command.as_ref() {
-        Some(authorize) => authorize("file.save", &params),
+        Some(authorize) => authorize("file.save", &params).map_err(|error| error.to_string()),
         None if gate.is_some() => Ok(()),
         None => Err("automation command `file.save` is refused: no automation policy is available to judge it".into()),
     }

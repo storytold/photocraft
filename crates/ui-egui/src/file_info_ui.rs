@@ -379,7 +379,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 && !app.automation_input
                 && let Some(authorize) = app.services.automation_command.as_ref()
             {
-                authorize(COMMAND, &params)?;
+                authorize(COMMAND, &params).map_err(|error| error.to_string())?;
             }
             app.run(COMMAND, params)
         });

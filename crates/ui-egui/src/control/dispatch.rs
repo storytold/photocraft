@@ -4,7 +4,7 @@ use super::params::{
     BUTTONS, POINTER_MODIFIERS, UI_SET_FIELDS, bool_field, err, f32_field, f32_range, input_choice, input_modifiers, input_number, input_object, merged_object,
     modifiers_from, num_field, ok, uint_field,
 };
-use super::{ControlRequest, PhotocraftApp, Reply, Tool, Value, control_error, json, run_waiting, run_waiting_command};
+use super::{ControlRequest, PhotocraftApp, Reply, Tool, Value, control_error, json, run_waiting_command};
 use craft::behavior::dock::Action;
 use craft::behavior::geometry::CropGuide;
 use craft::behavior::geometry::crop::normalized_angle;
@@ -25,7 +25,12 @@ type Write = Box<dyn FnOnce(&mut PhotocraftApp)>;
 
 pub(super) fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
     const HANDLERS: [Handler; 5] = [engine_methods, shell_methods, dialog_methods, input_methods, app_methods];
-    HANDLERS.iter().find_map(|handler| handler(app, ctx, req)).unwrap_or_else(|| err(photocraft_engine::command_hints::unknown_method(&req.method, METHODS)))
+    HANDLERS.iter().find_map(|handler| handler(app, ctx, req)).unwrap_or_else(|| {
+        control_error(EngineError::Automation {
+            code: AutomationErrorCode::UnknownCommand,
+            message: photocraft_engine::command_hints::unknown_method(&req.method, METHODS),
+        })
+    })
 }
 
 fn str_param<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
@@ -115,7 +120,7 @@ fn context_choose(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Re
     if let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(&command, &params)
     {
-        return err(error);
+        return control_error(error);
     }
     crate::canvas_tool_menu::choose(app, ctx, id);
     ok(json!({"command": id, "dialog": top_dialog(app)}))
@@ -131,7 +136,7 @@ fn mode_menu_choose(app: &mut PhotocraftApp, label: &str) -> Reply {
         && let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(command, &params)
     {
-        return err(error);
+        return control_error(error);
     }
     crate::brush_mode_menu::choose(app, item);
     ok(json!({"choice": label, "brushPicker": app.ui.brush_picker.is_some()}))
@@ -165,12 +170,15 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         }));
     }
     if req.method == "ui.menu.invoke" && id == "view.zoomOut" && crate::menus::zoom_out_at_minimum(app) {
-        return err("Zoom Out is unavailable at the document's minimum zoom");
+        return control_error(EngineError::Automation {
+            code: AutomationErrorCode::CommandDisabled,
+            message: "Zoom Out is unavailable at the document's minimum zoom".into(),
+        });
     }
     if let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(id, &params)
     {
-        return err(error);
+        return control_error(error);
     }
     // `engine.execute` is programmatic: engine commands run directly with their default
     // params and never open a dialog (an agent would otherwise get a modal instead of a
@@ -189,7 +197,7 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             result
         });
     }
-    run_waiting(app, wait, |app| crate::menus::invoke(app, ctx, id, params))
+    run_waiting_command(app, wait, |app| crate::menus::invoke_typed(app, ctx, id, params))
 }
 
 fn jobs_cancel(app: &mut PhotocraftApp, p: &Value) -> Reply {
@@ -1421,7 +1429,7 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
     };
     match opened.and_then(|crate::AutomationReadResult { name, bytes, save_path }| {
         let name = app.open_name(&name);
-        let warnings = app.open_automation_bytes_with_approval(&name, &bytes, approved).map_err(EngineError::Other)?;
+        let warnings = app.open_automation_bytes_typed(&name, &bytes, approved)?;
         // Brushes/gradients go to the preset libraries: no document, no Open Recent entry.
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);

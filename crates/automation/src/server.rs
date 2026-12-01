@@ -573,20 +573,7 @@ fn png_result(png: &[u8], note: String) -> CallToolResult {
 /// hard amounts, because no approval can raise that ceiling, and adds the free memory when
 /// measured memory set the limit.
 fn attach_memory_error_details(obj: &mut Value, err: &AutomationError) {
-    use photocraft_engine::error::AutomationMemoryError;
-
-    let memory = match err {
-        AutomationError::Engine(error) => error.automation_memory(),
-        AutomationError::Import(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) => {
-            Some(AutomationMemoryError { required: *required, soft_limit: Some(*soft_limit), hard_limit: *hard_limit, available_ram: *available_ram })
-        }
-        AutomationError::Import(photocraft_io::IoError::PsdImportBudget { required, limit, free_memory }) => {
-            Some(AutomationMemoryError { required: *required, soft_limit: None, hard_limit: *limit, available_ram: *free_memory })
-        }
-        AutomationError::ReportedApp { memory, .. } => *memory,
-        _ => None,
-    };
-    if let Some(memory) = memory {
+    if let Some(memory) = err.memory_details() {
         memory.insert_into(obj);
     }
 }

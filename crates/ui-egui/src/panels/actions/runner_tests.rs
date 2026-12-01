@@ -1619,7 +1619,12 @@ fn paused_spelling_checks_the_live_gate_before_resuming_history() {
             }
             _ => {
                 app.automation_input = true;
-                app.services.automation_command = Some(Box::new(|id, _| if id == "edit.checkSpelling" { Err("live spelling gate".into()) } else { Ok(()) }));
+                app.services.automation_command =
+                    Some(Box::new(
+                        |id, _| {
+                            if id == "edit.checkSpelling" { Err(photocraft_engine::EngineError::Other("live spelling gate".into())) } else { Ok(()) }
+                        },
+                    ));
             }
         }
         assert!(spelling_change(&mut app, json!({"action":"changeAll","word":"Teh","replace":"The"})).is_err());

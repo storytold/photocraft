@@ -81,7 +81,7 @@ impl PhotocraftApp {
         if self.automation_input
             && let Some(authorize) = self.services.automation_command.as_ref()
         {
-            authorize(id, &params).map_err(EngineError::Other)?;
+            authorize(id, &params)?;
         }
         // A new layer while Free Transform is open applies the transform first, as Photoshop does
         // (#5667): History reads the transform (or Place Embedded), then New Layer. Only for a

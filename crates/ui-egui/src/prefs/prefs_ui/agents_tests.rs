@@ -26,7 +26,11 @@ fn linked_app(switch: AgentSwitch) -> (Box<PhotocraftApp>, tempfile::TempDir, Ar
     let seen = asked.clone();
     app.services.agent_automation = Some(Box::new(move |settings: &AgentSettings| {
         seen.lock().unwrap().push(settings.clone());
-        let services = crate::AutomationServices { command: Some(Box::new(|_, _| Err("policy".into()))), authorize: Some(|_, _| Ok(())), ..Default::default() };
+        let services = crate::AutomationServices {
+            command: Some(Box::new(|_, _| Err(photocraft_engine::EngineError::Other("policy".into())))),
+            authorize: Some(|_, _| Ok(())),
+            ..Default::default()
+        };
         (services, (settings.read_root == "/missing").then(|| "Automation Read Folder is not used".to_string()))
     }));
     (app, dir, asked)

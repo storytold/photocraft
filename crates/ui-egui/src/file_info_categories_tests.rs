@@ -374,7 +374,8 @@ fn command_control_held_ok_keeps_captured_document_and_retries_after_both_author
     h.run_steps(4);
     h.get_by_role_and_label(Role::Dialog, "first");
     let before: Vec<_> = h.state().session.documents().iter().map(|state| (state.doc.clone(), state.revision, state.history.entries())).collect();
-    h.state_mut().services.automation_command = Some(Box::new(|id, _| if id == "file.fileInfo" { Err("command denied".into()) } else { Ok(()) }));
+    h.state_mut().services.automation_command =
+        Some(Box::new(|id, _| if id == "file.fileInfo" { Err(photocraft_engine::EngineError::Other("command denied".into())) } else { Ok(()) }));
     let denied = call(&mut h, "ui.dialog.confirm", json!({"dialog":"top"}));
     assert_eq!(denied["ok"], false, "{denied}");
     assert_eq!(dialog(&mut h)["fields"]["title"], "Captured title");

@@ -72,6 +72,10 @@ fn unknown_names_suggest_the_right_method_or_command() {
     assert!(e.contains("did you mean `ui.inspect`"), "{e}");
     let e = error("edit.undo", json!({}));
     assert!(e.contains("engine.execute {\"command\": \"edit.undo\"}"), "{e}");
+    let unknown = call(&mut app, &ctx, "engine.execute", json!({"command": "edit.undoo"}));
+    assert_eq!(unknown["errorCode"], "unknown_command");
+    let shell = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "edit.search"}));
+    assert_eq!(shell["ok"], true, "{shell}");
     for m in METHODS {
         let (req, _rx) = ControlRequest::new(*m, json!({}));
         if let Reply::Done(v) = handle(&mut app, &ctx, &req) {
@@ -1046,7 +1050,9 @@ fn preferences_apply_is_available_over_control_without_closing() {
 #[test]
 fn preferences_apply_respects_the_automation_command_policy() {
     let services = crate::Services {
-        automation_command: Some(Box::new(|id, _| if id == "prefs.set" { Err("preference changes denied".into()) } else { Ok(()) })),
+        automation_command: Some(Box::new(|id, _| {
+            if id == "prefs.set" { Err(photocraft_engine::EngineError::Other("preference changes denied".into())) } else { Ok(()) }
+        })),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
@@ -1070,7 +1076,9 @@ fn preferences_apply_respects_the_automation_command_policy() {
 #[test]
 fn synthetic_shortcuts_use_the_automation_command_policy() {
     let services = crate::Services {
-        automation_command: Some(Box::new(|id, _| if id.starts_with("file.") { Err("filesystem command denied".into()) } else { Ok(()) })),
+        automation_command: Some(Box::new(|id, _| {
+            if id.starts_with("file.") { Err(photocraft_engine::EngineError::Other("filesystem command denied".into())) } else { Ok(()) }
+        })),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
@@ -1341,9 +1349,40 @@ fn automation_open_and_save_use_the_roots_and_reply_with_warnings() {
     assert!(r["error"].as_str().unwrap().contains("pass `path`"), "{r}");
 }
 
+#[test]
+fn desktop_open_returns_typed_memory_refusal_without_opening_a_document() {
+    use photocraft_engine::EngineError;
+    use photocraft_engine::error::AutomationMemoryError;
+
+    let services = crate::Services {
+        automation_read: Some(Box::new(|name| Ok(crate::AutomationReadResult { name: name.into(), bytes: vec![0], save_path: None }))),
+        automation_import: Some(|_, _, opts| {
+            assert!(!opts.psd_high_memory_approved);
+            Err(EngineError::AutomationMemory {
+                message: "the importer needs approval".into(),
+                memory: AutomationMemoryError { required: 300, soft_limit: Some(200), hard_limit: 400, available_ram: None },
+            })
+        }),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    let reply = call(&mut app, &ctx, "app.open", json!({"path": "large.psd"}));
+    assert_eq!(reply["errorCode"], "budget_exceeded");
+    assert_eq!(reply["error"], "the importer needs approval");
+    assert_eq!(reply["required"], 300);
+    assert_eq!(reply["softLimit"], 200);
+    assert_eq!(reply["hardLimit"], 400);
+    assert!(reply.get("availableRam").is_none());
+    assert!(app.session.documents().is_empty());
+}
+
 fn deny_ambient_file(id: &str, _: &serde_json::Value) -> photocraft_engine::Result<()> {
     if id.starts_with("file.") && id != "file.new" {
-        Err(photocraft_engine::EngineError::Other(format!("automation command `{id}` is disabled")))
+        Err(photocraft_engine::EngineError::Automation {
+            code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+            message: format!("automation command `{id}` is disabled"),
+        })
     } else {
         Ok(())
     }
@@ -1356,7 +1395,7 @@ fn gated_app_recording_writes() -> (Box<PhotocraftApp>, egui::Context, std::rc::
     let w = written.clone();
     let services = crate::Services {
         automation_authorize: Some(deny_ambient_file),
-        automation_command: Some(Box::new(|id, params| deny_ambient_file(id, params).map_err(|e| e.to_string()))),
+        automation_command: Some(Box::new(deny_ambient_file)),
         export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((b"out".to_vec(), Vec::new())))),
         write: Some(Box::new(move |path: &str, _: &[u8]| {
             w.borrow_mut().push(path.to_string());
@@ -1377,6 +1416,9 @@ fn gated_app_recording_writes() -> (Box<PhotocraftApp>, egui::Context, std::rc::
 #[test]
 fn automation_confirming_a_file_writing_dialog_is_judged_as_its_file_command() {
     let (mut app, ctx, written, _) = gated_app_recording_writes();
+    let denied = call(&mut app, &ctx, "engine.execute", json!({"command": "file.save"}));
+    assert_eq!(denied["errorCode"], "path_not_authorized");
+    assert!(written.borrow().is_empty());
     let command = |app: &mut PhotocraftApp| crate::dialogs::open_command_dialog(app, "file.save", "Save").expect("the file-writing dialog opens");
     // A hosted dialog that writes files is a file command: its confirm is authorised as one.
     let prompt = command(&mut app);
@@ -1409,7 +1451,7 @@ fn desktop_file_policy(id: &str, _: &Value) -> photocraft_engine::Result<()> {
 fn dirty_close_prompted() -> (Box<PhotocraftApp>, egui::Context, std::rc::Rc<std::cell::RefCell<Vec<String>>>, String) {
     let (mut app, ctx, written, _) = gated_app_recording_writes();
     app.services.automation_authorize = Some(desktop_file_policy);
-    app.services.automation_command = Some(Box::new(|id, params| desktop_file_policy(id, params).map_err(|e| e.to_string())));
+    app.services.automation_command = Some(Box::new(desktop_file_policy));
     let own_file = std::env::temp_dir().join("outside").join("x.psd").to_string_lossy().into_owned();
     app.session.active_mut().unwrap().path = Some(own_file.clone());
     app.session.execute("layer.new.layer", json!({})).unwrap();
@@ -1463,7 +1505,7 @@ fn automation_saving_from_the_unsaved_changes_prompt_is_judged_as_file_save() {
     for synthetic in [false, true] {
         let (mut app, ctx, written, own_file) = dirty_close_prompted();
         app.services.automation_authorize = Some(allow);
-        app.services.automation_command = Some(Box::new(|id, params| allow(id, params).map_err(|e| e.to_string())));
+        app.services.automation_command = Some(Box::new(allow));
         let r = answer_save(&mut app, &ctx, synthetic);
         assert!(r.is_ok(), "synthetic={synthetic}: {r:?}");
         assert_eq!(*written.borrow(), vec![own_file], "synthetic={synthetic}: the document is written back");
@@ -1731,7 +1773,7 @@ fn deny_smart_object_paths(id: &str, params: &Value) -> photocraft_engine::Resul
 fn smart_control_app() -> (Box<PhotocraftApp>, egui::Context, photocraft_doc::LayerId) {
     let services = crate::Services {
         automation_authorize: Some(deny_smart_object_paths),
-        automation_command: Some(Box::new(|id, params| deny_smart_object_paths(id, params).map_err(|e| e.to_string()))),
+        automation_command: Some(Box::new(deny_smart_object_paths)),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);

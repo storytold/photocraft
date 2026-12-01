@@ -331,6 +331,8 @@ pub struct AutomationReadResult {
 }
 /// Read bytes through the desktop control session's authorized read roots.
 pub type AutomationReadFn = Box<dyn FnMut(&str) -> photocraft_engine::Result<AutomationReadResult>>;
+/// Imports authorized bytes while retaining a memory refusal's byte counts for control clients.
+pub type AutomationImportFn = fn(&str, &[u8], &photocraft_io::ImportOptions) -> photocraft_engine::Result<(Document, Vec<String>)>;
 
 /// Write bytes through the desktop control session's authorized write root.
 pub type AutomationWriteFn = Box<dyn FnMut(&str, &[u8]) -> photocraft_engine::Result<()>>;
@@ -346,7 +348,7 @@ pub type AutomationOpenPcraftFn = Box<dyn FnMut(&str) -> photocraft_engine::Resu
 pub type AutomationLocateFn = Box<dyn Fn(&str) -> Option<String>>;
 
 /// Reject engine commands which still perform ambient filesystem I/O.
-pub type AutomationCommandFn = Box<dyn Fn(&str, &Value) -> Result<(), String>>;
+pub type AutomationCommandFn = Box<dyn Fn(&str, &Value) -> photocraft_engine::Result<()>>;
 /// Same policy as [`AutomationCommandFn`] for each step a command runs (`actions.play`).
 pub type AutomationAuthorizeFn = fn(&str, &Value) -> photocraft_engine::Result<()>;
 
@@ -560,6 +562,7 @@ pub struct Services {
     /// File access used only by control/MCP requests. Interactive dialogs keep
     /// using `file_dialog` and `write` with the user's authority.
     pub automation_read: Option<AutomationReadFn>,
+    pub automation_import: Option<AutomationImportFn>,
     pub automation_write: Option<AutomationWriteFn>,
     pub automation_open_pcraft: Option<AutomationOpenPcraftFn>,
     /// Where an automation open's file is on disk, for Open Recent. Without it an automation

@@ -572,9 +572,8 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
     let step: photocraft_ui_egui::AutomationAuthorizeFn = photocraft_automation::workspace::authorize_desktop_engine_step;
     let authorize = workspace.is_some().then_some(step);
     let command = workspace.map(|_| {
-        Box::new(|id: &str, params: &serde_json::Value| {
-            photocraft_automation::workspace::authorize_desktop_engine_command(id, params).map_err(|error| error.to_string())
-        }) as photocraft_ui_egui::AutomationCommandFn
+        Box::new(|id: &str, params: &serde_json::Value| photocraft_automation::workspace::authorize_desktop_engine_step(id, params))
+            as photocraft_ui_egui::AutomationCommandFn
     });
     photocraft_ui_egui::AutomationServices { read, write, open_pcraft, locate, save, command, authorize }
 }
@@ -591,6 +590,13 @@ pub fn agent_automation(settings: &craft::automation::agents::AgentSettings) -> 
     }
 }
 
+fn import_native(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> photocraft_engine::Result<(Document, Vec<String>)> {
+    crate::crash_guard::guard("Open", || Ok(photocraft_io::import_with_options(name, bytes, opts)))
+        .map_err(photocraft_engine::EngineError::Other)?
+        .map(|result| (result.document, result.warnings))
+        .map_err(|error| photocraft_automation::AutomationError::from(error).into_engine_error())
+}
+
 /// Every native service. `wake` requests a repaint from any thread; the file panels answer through it.
 pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>, wake: craft::dialogs::Wake) -> Services {
     let (files, file_panels) = craft::dialogs::service::FileService::new(wake);
@@ -598,11 +604,7 @@ pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>, wa
     let clip_unreadable: Rc<Cell<bool>> = Rc::default();
     let automation = self::automation(automation);
     Services {
-        import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
-            crate::crash_guard::guard("Open", || {
-                photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
-            })
-        })),
+        import: Some(Box::new(|name, bytes, opts| import_native(name, bytes, opts).map_err(|error| error.to_string()))),
         export: Some(Box::new(|doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings| {
             let opts = export_options(settings);
             crate::crash_guard::guard("Export", || photocraft_io::export(doc, path, &opts).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string()))
@@ -619,6 +621,7 @@ pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>, wa
         })),
         same_file: Some(Box::new(|a: &str, b: &str| same_entry(Path::new(a), Path::new(b), same_file))),
         automation_read: automation.read,
+        automation_import: Some(import_native),
         automation_write: automation.write,
         automation_open_pcraft: automation.open_pcraft,
         automation_locate: automation.locate,

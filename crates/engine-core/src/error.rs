@@ -17,7 +17,7 @@ pub enum AutomationErrorCode {
 }
 
 /// Numeric fields for an automation client to explain or handle a PSD memory refusal.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AutomationMemoryError {
     pub required: u64,
     pub soft_limit: Option<u64>,
@@ -89,6 +89,9 @@ pub enum EngineError {
     /// A host capability or automation request refused the operation with its own message.
     #[error("{message}")]
     Automation { code: AutomationErrorCode, message: String },
+    /// A host importer reported a memory refusal and supplied its original display message.
+    #[error("{message}")]
+    AutomationMemory { message: String, memory: AutomationMemoryError },
     /// A batch or droplet stopped at its nesting or shared playback-step limit. A batch whose
     /// step hits one fails that input instead of saving it unprocessed.
     #[error("{0}")]
@@ -180,7 +183,7 @@ impl EngineError {
             Self::NoDocument => Code::NoDocument,
             Self::BadParams { .. } => Code::InvalidParameters,
             Self::Cancelled => Code::Cancelled,
-            Self::BatchLimit(_) | Self::PsdApprovalRequired { .. } | Self::PsdHardBudget { .. } => Code::BudgetExceeded,
+            Self::BatchLimit(_) | Self::PsdApprovalRequired { .. } | Self::PsdHardBudget { .. } | Self::AutomationMemory { .. } => Code::BudgetExceeded,
             Self::Automation { code, .. } => *code,
             _ => Code::InternalError,
         }
@@ -194,6 +197,7 @@ impl EngineError {
             Self::PsdHardBudget { required, limit, free_memory, .. } => {
                 Some(AutomationMemoryError { required, soft_limit: None, hard_limit: limit, available_ram: free_memory })
             }
+            Self::AutomationMemory { memory, .. } => Some(memory),
             _ => None,
         }
     }

@@ -256,8 +256,9 @@ fn a_denied_synthetic_click_reports_the_refusal_instead_of_saying_nothing() {
     on_a_layer(&mut app);
     rule(&mut app);
     app.automation_input = true;
-    app.services.automation_command =
-        Some(Box::new(|id, _| if id == "image.analysis.straightenLayer" { Err("straightening is denied".into()) } else { Ok(()) }));
+    app.services.automation_command = Some(Box::new(|id, _| {
+        if id == "image.analysis.straightenLayer" { Err(photocraft_engine::EngineError::Other("straightening is denied".into())) } else { Ok(()) }
+    }));
     let mut h = ruler_bar(app);
     assert!(!h.get_by_label("Straighten Layer").accesskit_node().is_disabled(), "the layer is a valid target");
     let steps = h.state().session.active().unwrap().history.past_len();

@@ -869,7 +869,7 @@ pub(crate) fn authorize_owned(app: &PhotocraftApp, id: &str, params: &Value, gat
     if (automated || app.automation_input || app.session.authorize.is_some())
         && let Some(check) = app.services.automation_command.as_ref()
     {
-        check(id, params)?;
+        check(id, params).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -1088,7 +1088,7 @@ fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params
     if app.automation_input
         && let Some(authorize) = app.services.automation_command.as_ref()
     {
-        authorize(command, &params)?;
+        authorize(command, &params).map_err(|error| error.to_string())?;
     }
     let gate = continuation_gate(captured, continuation_gate(saved, service)?)?;
     prepare_history(app, token)?;
