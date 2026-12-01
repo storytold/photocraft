@@ -316,11 +316,17 @@ pub(crate) fn shift_action_calls(step: &mut ActionStep, at: usize, count: usize)
         let Some(value) = params.get("action") else { return };
         let Some(index) = num(value).and_then(|i| usize::try_from(i).ok()) else { return };
         if index >= at {
-            params["action"] = if let Some(fractional) = value.as_f64().filter(|_| value.is_f64()) {
+            let shifted = if let Some(fractional) = value.as_f64().filter(|_| value.is_f64()) {
                 json!(fractional + count as f64)
             } else {
                 json!(index.saturating_add(count))
             };
+            // Automatic row shifts move the live selector and its comparison index together.
+            // The authored index still belongs to the unchanged embedded Batch list.
+            if embedded_index(params).is_some() {
+                params[EMBEDDED_INDEX][0] = shifted.clone();
+            }
+            params["action"] = shifted;
         }
     });
 }
