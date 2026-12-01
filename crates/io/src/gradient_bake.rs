@@ -230,13 +230,15 @@ pub fn bake_interpolation_opacity(src: &photocraft_doc::effects::GradientInterpo
 
 /// Whether `stops` (and `opacity`) are still `src` baked: a writer saves Photoshop's own gradient
 /// only then, and the render stops when something replaced them without updating the record.
-/// Opacity stops that are all 100 % count as none.
+/// Opacity stops that are all 100 % count as none; a gradient without opacity stops of its own
+/// is opaque, so translucent render opacity no longer matches it (a writer would save that
+/// opacity under the kept method, and the next read would bake it differently).
 pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
     let opaque = |o: &[(f32, f32)]| o.iter().all(|s| s.1 >= 1.0 - 1e-4);
     src.stops.len() >= 2
         && interpolation_method(src).is_some()
         && bake_interpolation(src) == stops
-        && bake_interpolation_opacity(src).is_none_or(|o| o == opacity || (opaque(&o) && opaque(opacity)))
+        && bake_interpolation_opacity(src).map_or(opaque(opacity), |o| o == opacity || (opaque(&o) && opaque(opacity)))
 }
 
 /// Dense linear stops reproducing Photoshop's interpolation. Returns the input unchanged when it

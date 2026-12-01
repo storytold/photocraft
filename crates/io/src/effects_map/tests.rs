@@ -491,3 +491,21 @@ fn gradient_overlay_keeps_photoshops_stops_midpoints_and_smoothness() {
     let Effect::GradientOverlay { gradient, interpolation: None, .. } = &plain else { panic!("{plain:?}") };
     assert_eq!(gradient.stops.len(), 3);
 }
+
+/// CodeRabbit on #18551: a Gradient Overlay whose kept gradient has no opacity stops of its own,
+/// given a translucent ramp afterwards, reads back with that ramp: it is not saved under the kept
+/// method, which would bake it again into a different curve on the next read.
+#[test]
+fn translucent_opacity_on_an_opaque_kept_overlay_survives_a_save() {
+    let mut fx = overlay_of(&three_stop_overlay_lfx2(30, 0.0, "Perc"));
+    let Effect::GradientOverlay { gradient, interpolation: Some(src), .. } = &mut fx else { panic!("{fx:?}") };
+    assert!(src.opacity_stops.is_empty());
+    gradient.opacity_stops = vec![(0.0, 1.0), (1.0, 0.0)];
+    let edited = gradient.opacity_stops.clone();
+    let back = overlay_of(&write_lfx2(true, std::slice::from_ref(&fx)));
+    let Effect::GradientOverlay { gradient: read, .. } = &back else { panic!("{back:?}") };
+    for t in [0.25, 0.5, 0.75] {
+        let (want, got) = (opacity_at(&edited, t), opacity_at(&read.opacity_stops, t));
+        assert!((want - got).abs() < 0.01, "at {t}: saved {want}, read back {got}");
+    }
+}
