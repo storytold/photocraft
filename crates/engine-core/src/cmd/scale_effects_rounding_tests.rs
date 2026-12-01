@@ -137,7 +137,7 @@ fn the_command_rounds_and_accepts_more_than_1000() {
     assert_eq!(shadow(&first(&s, id)), (2.0, 4.0));
 
     let (mut s, id) = styled("dropShadow", json!({"distance": 10, "size": 4}));
-    s.execute(CMD, json!({"scale": 5000, "layer": id})).unwrap();
+    s.execute(CMD, json!({"scale": 5000})).unwrap();
     assert_eq!(shadow(&first(&s, id)), (500.0, 200.0));
 }
 
