@@ -194,6 +194,14 @@ pub(crate) enum Step {
     Params(Value),
 }
 
+#[derive(Debug, thiserror::Error)]
+enum RunOptionError {
+    #[error("--params must follow a --cmd")]
+    ParamsBeforeCommand,
+    #[error("--params can be used only once per --cmd")]
+    RepeatedParams,
+}
+
 /// Apply an action list to every image in a directory
 ///
 /// A Photoshop Actions file (.atn) is a set: its action --action names plays, as below. JSON steps
@@ -489,10 +497,10 @@ fn steps(m: &ArgMatches, sub: &mut clap::Command) -> Result<Vec<Step>, clap::Err
     }
     steps.sort_by_key(|s| s.0);
     if matches!(steps.first(), Some((_, Step::Params(_)))) {
-        return Err(sub.error(ErrorKind::MissingRequiredArgument, "--params must follow a --cmd"));
+        return Err(sub.error(ErrorKind::MissingRequiredArgument, RunOptionError::ParamsBeforeCommand));
     }
     if steps.windows(2).any(|pair| matches!(pair, [(_, Step::Params(_)), (_, Step::Params(_))])) {
-        return Err(sub.error(ErrorKind::ArgumentConflict, "--params can be used only once per --cmd"));
+        return Err(sub.error(ErrorKind::ArgumentConflict, RunOptionError::RepeatedParams));
     }
     Ok(steps.into_iter().map(|(_, step)| step).collect())
 }
