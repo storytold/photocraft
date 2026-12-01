@@ -118,4 +118,3 @@ fn a_stroke_released_while_a_job_runs_says_why_it_was_not_kept() {
     assert!(app.ui.status.contains("Radial Blur"), "the status names the job: {}", app.ui.status);
     end(&mut app, &gate, job);
 }
-
