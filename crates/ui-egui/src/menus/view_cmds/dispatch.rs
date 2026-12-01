@@ -122,7 +122,13 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let o = &app.ui.view;
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
-        return show_slot(&mut s, k).map(|b| *b);
+        // The Show item's mark: a plain check while Extras is on. While Extras hides the item, an
+        // on item shows a dash (a not-checked mark) and an off item shows nothing; with Extras on,
+        // an off item keeps its not-checked mark, as today.
+        if let Some(b) = show_slot(&mut s, k) {
+            return if *b { Some(o.extras) } else { o.extras.then_some(false) };
+        }
+        return None;
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         let mut s = o.snap_to;
