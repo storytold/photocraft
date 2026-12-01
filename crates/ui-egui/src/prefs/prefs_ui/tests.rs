@@ -1851,6 +1851,25 @@ fn self_labelled_performance_rows_show_their_label_once() {
     assert_eq!(count(&|t| t == "memory usage percent"), 1, "Memory Usage Percent is labelled once: {texts:?}");
 }
 
+/// #18831: Performance shows the Graphics block, and its Advanced section the GPU Backend choice, on every system, not
+/// only on Linux where the adapter choice lives. Choosing DirectX 12 there and pressing OK saves it.
+#[test]
+fn the_gpu_backend_choice_shows_on_every_system() {
+    use egui_kittest::kittest::Queryable;
+    let (_, files) = app_with_store();
+    let mut h = prefs_harness(&files, "performance", vec2(1280.0, 800.0), |_| {});
+    assert!(painted_texts(&h).iter().any(|(text, _)| text == "Graphics"), "the Graphics block is shown");
+    h.get_by_label("Advanced").click();
+    h.run_steps(3);
+    h.get_by_label("GPU Backend").click();
+    h.run_steps(3);
+    h.get_by_label("DirectX 12").click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.prefs().performance.gpu_backend, prefs::GpuBackend::Dx12, "the chosen backend is saved");
+}
+
 // --- the window's frame (#17014) -----------------------------------------------------------------------------------
 
 /// The page the open Preferences window shows, as `ui.inspect` reads it.

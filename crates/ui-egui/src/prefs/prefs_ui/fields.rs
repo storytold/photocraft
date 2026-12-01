@@ -133,7 +133,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     }
 
     // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers, and the
-    // GPU row draws the adapter, backend and GPU switch together.
+    // Graphics block (the backend's row) draws the adapter on Linux.
     for path in [
         "interface.theme",
         "interface.lightTheme",
@@ -142,7 +142,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "interface.density",
         "unitsAndRulers.showRulers",
         "performance.useGpu",
-        "performance.gpuBackend",
+        "performance.gpuAdapter",
     ] {
         tweak(&mut rules, path, |r| r.hidden());
     }
@@ -165,15 +165,18 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     }
 
     // Rows the app draws itself (`PrefsCustom`).
-    for path in ["performance.gpuAdapter", "tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
+    for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
     // RAW Defaults › Resolution drops a typed comma and alerts when it clamps (#18027), which the window's own
     // whole-number row does not.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
-    // themes), Rendering Mode's select, the Memory Usage block and its labelled percent checkbox.
-    for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb", "performance.memoryUsagePercent"] {
+    // themes), Rendering Mode's select, the Graphics block, the Memory Usage block and its labelled percent checkbox.
+    // The Graphics block hangs on the backend, which every system has, not on the Linux-only adapter.
+    for path in
+        ["interface.appearanceMode", "performance.renderingMode", "performance.gpuBackend", "performance.memoryUsageMb", "performance.memoryUsagePercent"]
+    {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
     // The favourite fonts are the user's library, not a Type setting.
