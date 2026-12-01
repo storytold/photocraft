@@ -794,7 +794,7 @@ impl LiveDab {
 
     /// Render more points; returns the rectangle that changed.
     /// Invalid coordinates reject the whole batch without changing the preview.
-    /// Only the position and pressure of `pts` are used: the commands take no tilt or times.
+    /// Only the position and pressure (with whether it was supplied) of `pts` are used: the commands take no tilt or times.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -806,7 +806,7 @@ impl LiveDab {
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
-        let pts: Vec<_> = pts.iter().map(|q| StrokePoint::new(q.x, q.y, q.pressure)).collect();
+        let pts: Vec<_> = pts.iter().map(|q| StrokePoint { pressure_present: q.pressure_present, ..StrokePoint::new(q.x, q.y, q.pressure) }).collect();
         self.points.extend_from_slice(&pts);
         self.generator.push(&pts, &mut self.pending, &mut self.dual_pending);
         let dmg = self.run_new_dabs();

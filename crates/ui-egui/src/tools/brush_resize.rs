@@ -194,7 +194,7 @@ impl PaintResize {
             return;
         }
         let vary = varies_hardness(app);
-        let tolerance = !vary && levels_tolerance(app);
+        let tolerance = !vary && self.start_tolerance.is_some();
         let size = step.dimensions.diameter.round() as f32;
         // Whole percent, like the readout and the options bar.
         let level = ((step.dimensions.level * 100.0).round() / 100.0) as f32;
