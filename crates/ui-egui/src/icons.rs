@@ -93,7 +93,8 @@ mod tests {
         register();
         let form = concat!("IconId", "::new(\"");
         let mut files = Vec::new();
-        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        sources(&std::path::Path::new(&manifest_dir).join("src"), &mut files);
         let (mut seen, mut unknown) = (0, Vec::new());
         for file in files.iter().filter(|file| !file.ends_with("icons.rs")) {
             let text = std::fs::read_to_string(file).expect("source reads");

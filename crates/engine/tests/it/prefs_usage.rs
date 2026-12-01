@@ -120,7 +120,8 @@ const READ_BY_THE_FRAMEWORK: &[&str] = &["integrations.controlPort", "integratio
 
 #[test]
 fn every_preference_is_read_or_hidden() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+    let root = Path::new(&manifest_dir).join("../..");
     let prefs_rs = std::fs::read_to_string(root.join("crates/engine-core/src/prefs.rs")).unwrap();
     let mut files = Vec::new();
     rust_sources(&root.join("crates"), &mut files);
