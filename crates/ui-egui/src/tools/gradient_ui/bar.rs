@@ -59,7 +59,9 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let words = Env::of(ui).words::<GradientFillWords>();
     let styles: Vec<Entry<GradientStyle>> = GradientStyle::ALL.iter().map(|style| Entry::new(*style, style.label(&words)).icon(style.icon())).collect();
     let modes = [Entry::new(false, tl!("Gradient").to_owned()), Entry::new(true, tl!("Classic gradient").to_owned())];
-    let blends = blend_modes(crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind));
+    // Behind paints under a layer's pixels: greyed on a mask, a channel or Quick Mask, as the engine refuses it there.
+    let pixels = crate::canvas::paint_target(app) == serde_json::json!("pixels");
+    let blends = blend_modes(pixels && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind));
     let open_editor;
     let presets;
     {
@@ -82,7 +84,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let fill_opacity = app.ui.tool_options.fill_opacity;
             {
                 let o = &app.ui.tool_options;
-                let shown = if o.gradient_behind { None } else { Some(o.gradient_blend_mode) };
+                let shown = if o.gradient_behind && pixels { None } else { Some(o.gradient_blend_mode) };
                 let mut mode = shown;
                 labelled(ui, tl!("Mode"), |ui| {
                     Select::new(tl!("Blend Mode").to_owned(), Bind::bound(&mut mode), &blends).show(ui);

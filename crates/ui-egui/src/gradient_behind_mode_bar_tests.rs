@@ -58,3 +58,26 @@ fn a_classic_drag_in_behind_keeps_the_layers_pixels() {
     assert_eq!(s.rgba(40, 60), [1.0, 0.0, 0.0, 1.0], "the red under the gradient's dark end stays");
     assert!(s.rgba(150, 60)[3] > 0.99, "the transparent half takes the gradient");
 }
+
+#[test]
+fn a_stored_behind_drags_normal_on_quick_mask_and_is_greyed_there() {
+    // Behind is pixels-only: on Quick Mask the bar greys it and a stored Behind paints the mask in Normal.
+    let mut h = harness(Tool::Gradient);
+    h.state_mut().ui.tool_options.gradient_classic = true;
+    h.state_mut().ui.tool_options.gradient_behind = true;
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    h.run_steps(4);
+    let at = mode_dropdown(&h).center();
+    wheel(&mut h, at, -1.0);
+    wheel(&mut h, at, -1.0);
+    assert!(!h.state().ui.tool_options.gradient_behind, "the wheel steps past the greyed Behind");
+    let app = h.state_mut();
+    app.ui.tool_options.gradient_behind = true;
+    let steps = app.session.active().unwrap().history.past_len();
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(app, ToolEvent::Down { x: 5.0, y: 5.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(app, ToolEvent::Move { x: 40.0, y: 5.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(app, ToolEvent::Up { x: 80.0, y: 5.0 }, m);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "the drag painted the Quick Mask");
+}
