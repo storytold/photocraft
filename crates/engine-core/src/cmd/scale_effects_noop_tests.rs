@@ -14,7 +14,7 @@ const CMD: &str = "layer.layerStyle.scaleEffects";
 /// A document whose active layer has a Drop Shadow (distance 10, size 4) and a preserved PSD
 /// effects block, saved (clean) as a file just opened would be.
 fn styled() -> (Session, LayerId) {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Shape"})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
@@ -70,7 +70,7 @@ fn other_scales_add_one_scale_effects_state() {
 
 #[test]
 fn scale_100_still_errors_without_a_document_or_layer() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     assert!(s.execute(CMD, json!({"scale": 100})).is_err(), "no document");
     let (mut s, _) = styled();
     assert!(s.execute(CMD, json!({"scale": 100, "layer": 9999})).is_err(), "missing layer");
