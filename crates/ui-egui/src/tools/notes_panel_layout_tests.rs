@@ -68,6 +68,30 @@ fn the_notes_window_menu_tracks_its_flyout() {
 }
 
 #[test]
+fn hiding_notes_closes_only_its_own_flyout() {
+    let mut app = app();
+    invoke(&mut app, "window.panel.notes", json!({ "show": true }));
+    invoke(&mut app, "window.panel.layerComps", json!({ "show": true }));
+    assert_grouped(&app);
+    invoke(&mut app, "window.panel.iconic", json!({ "panel": "notes", "iconic": true }));
+    invoke(&mut app, "window.panel.layerComps", json!({ "show": true }));
+    assert!(is_front(&app, "layerComps"), "Layer Comps opens its flyout");
+    assert!(!is_front(&app, "notes"));
+
+    invoke(&mut app, "window.panel.notes", json!({ "show": false }));
+    assert!(is_front(&app, "layerComps"), "hiding Notes leaves the open Layer Comps flyout visible");
+    assert_grouped(&app);
+
+    invoke(&mut app, "window.panel.notes", json!({ "show": true }));
+    assert!(is_front(&app, "notes"), "showing Notes switches to its flyout");
+    assert!(!is_front(&app, "layerComps"));
+    invoke(&mut app, "window.panel.notes", json!({ "show": false }));
+    assert!(!is_front(&app, "notes"), "hiding Notes closes its active flyout");
+    assert!(!is_front(&app, "layerComps"));
+    assert_grouped(&app);
+}
+
+#[test]
 fn making_a_note_opens_the_docked_panel_and_requests_the_caret() {
     let mut app = app();
     app.run("file.new", json!({ "width": 200, "height": 120 })).unwrap();
