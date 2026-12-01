@@ -6,6 +6,10 @@ use super::run;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
+/// Options a tool preset neither stores nor applies, though Reset Tool resets them: the
+/// Gradient / Classic gradient mode sits outside the reference application's tool presets (#17494).
+const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
+
 /// Apply a tool preset: the engine sets the brush/colour, the shell switches tool and options.
 pub fn select(app: &mut PhotocraftApp, name: &str) {
     // PLAN: assumes `ToolOptions::crop` is `Clone + PartialEq` (tools-w45).
@@ -27,7 +31,7 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
         crate::tool_memory::upgrade(&mut stored);
         let mut cur = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
         if let (Some(c), Some(o)) = (cur.as_object_mut(), stored.as_object()) {
-            for (k, v) in o {
+            for (k, v) in o.iter().filter(|(k, _)| !NOT_IN_PRESETS.contains(&k.as_str())) {
                 // An object option (`sample_all`, one per tool) takes only the entries the
                 // preset stored, so the other tools' keep theirs (#5524).
                 match (c.get_mut(k), v) {
@@ -53,8 +57,11 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
 /// preset later leaves the other tools' settings alone.
 pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
     let all = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
-    let mut own: serde_json::Map<String, Value> =
-        crate::tool_reset::option_keys(tool).iter().filter_map(|k| Some(((*k).to_string(), all.get(*k)?.clone()))).collect();
+    let mut own: serde_json::Map<String, Value> = crate::tool_reset::option_keys(tool)
+        .iter()
+        .filter(|k| !NOT_IN_PRESETS.contains(k))
+        .filter_map(|k| Some(((*k).to_string(), all.get(*k)?.clone())))
+        .collect();
     // Sample All Layers is each tool's own (#5524): store `tool`'s alone.
     if let Some(k) = crate::tool_reset::sample_all_key(tool)
         && let Some(v) = all.get("sample_all").and_then(|m| m.get(&k))
@@ -63,6 +70,10 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
     }
     json!({"name": tool.label(), "tool": tool.id(), "options": {"toolOptions": own}})
 }
+
+#[cfg(test)]
+#[path = "gradient_preset_classic_mode_tests.rs"]
+mod gradient_preset_classic_mode_tests;
 
 #[cfg(test)]
 mod tests {

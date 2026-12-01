@@ -2,6 +2,9 @@ use serde_json::json;
 
 use super::*;
 
+#[path = "combine_shapes_hidden_top_layer_tests.rs"]
+mod combine_shapes_hidden_top_layer_tests;
+
 #[test]
 fn stroke_validation_rejects_hostile_values_without_editing_history() {
     let mut s = session(100, 80, 8);
