@@ -10,12 +10,11 @@
 //! brings the window forward. Explorer starts one process per file when several are opened at once;
 //! the lock decides the race, so they all end up as tabs in one window.
 //!
-//! The primary answers `ok` only once the UI has taken the paths. A launch that hears anything else
-//! (the primary is still starting, hung, or quitting) keeps retrying the lock, so it becomes the
-//! primary itself as soon as the old one lets go, and when its time runs out it starts a separate
-//! instance: a file is never acknowledged and then dropped. [`Primary::shutdown`] runs when the
-//! event loop ends (and before the CPU-compatibility relaunch), so a closing PhotoCraft refuses new
-//! files and frees the lock.
+//! The primary answers `ok` once the UI has taken the paths. A launch can retry if no files
+//! were sent or the primary explicitly withdrew them. When both versions support admission,
+//! losing the receipt after sending files stops the launch to avoid opening them twice.
+//! [`Primary::shutdown`] runs when the event loop ends (and before the CPU-compatibility relaunch),
+//! so a closing PhotoCraft refuses new files and frees the lock.
 //!
 //! Only for the per-user settings folder ([`skip_reason`]): a portable copy's folder beside the
 //! executable, or a `PHOTOCRAFT_CONFIG_DIR`, may be shared between users.
@@ -108,12 +107,20 @@ enum Endpoint {
     Socket(PathBuf),
 }
 
+struct Contact {
+    endpoint: Endpoint,
+    token: String,
+    prepares_open: bool,
+}
+
 /// Outcome of [`claim`].
 pub enum Launch {
     /// This process is the running instance; keep [`Primary`] alive and attach it to the app.
     Primary(Primary),
     /// The running instance took the paths; this process should exit.
     Forwarded,
+    /// The paths may have reached the running instance, so opening them again would be unsafe.
+    Unconfirmed(String),
     /// Couldn't do either (reason given): run as an independent instance.
     Standalone(String),
 }
@@ -345,10 +352,11 @@ pub fn claim_in(dir: &Path, paths: &[String], timing: Timing, transport: &Transp
             Err(std::fs::TryLockError::WouldBlock) => {}
             Err(std::fs::TryLockError::Error(e)) => return Launch::Standalone(format!("{}: {e}", lock_path.display())),
         }
-        if let Some((endpoint, token)) = read_info(dir) {
-            match send(&endpoint, &token, paths, deadline) {
+        if let Some(contact) = read_info(dir) {
+            match send(&contact, paths, deadline) {
                 Ok(()) => return Launch::Forwarded,
-                Err(e) => last = e,
+                Err(SendError::Retry(reason)) => last = reason,
+                Err(SendError::Unconfirmed(reason)) => return Launch::Unconfirmed(reason),
             }
         }
         if Instant::now() >= deadline {
@@ -512,18 +520,25 @@ impl Write for Stream {
 }
 
 /// Read one request, hand its paths to the UI and answer `ok` only if the UI took them.
-fn serve_client(stream: Stream, token: &str, shared: &Shared, timing: Timing) {
-    let taken = match read_request(&stream, timing.request) {
-        Some(line) => match parse_request(&line, token) {
-            Some((paths, wait)) => shared.hand_over(paths, wait.min(timing.ack)),
-            None => false,
-        },
-        None => return,
-    };
+fn serve_client(mut stream: Stream, token: &str, shared: &Shared, timing: Timing) {
+    let deadline = Instant::now() + timing.request;
+    let Some(mut line) = read_request(&stream, deadline) else { return };
+    if let Ok(probe) = serde_json::from_str::<Value>(&line)
+        && probe.get("prepare_open").and_then(Value::as_bool) == Some(true)
+    {
+        let authenticated = probe.get("token").and_then(Value::as_str).is_some_and(|given| token_matches(token, given));
+        if !authenticated || shared.closed.load(Ordering::Acquire) {
+            return;
+        }
+        if write_message(&mut stream, &json!({"ready": true}), deadline).is_err() {
+            return;
+        }
+        let Some(request) = read_request(&stream, deadline) else { return };
+        line = request;
+    }
+    let taken = parse_request(&line, token).is_some_and(|(paths, wait)| shared.hand_over(paths, wait.min(timing.ack)));
     let reply = if taken { json!({"ok": true}) } else { json!({"ok": false, "error": "not taken"}) };
-    let mut out = stream;
-    let _ = out.set_write_timeout(Some(timing.request));
-    let _ = writeln!(out, "{reply}").and_then(|()| out.flush());
+    let _ = write_message(&mut stream, &reply, Instant::now() + timing.request);
 }
 
 /// A reader that fails once `until` passes, however slowly the bytes trickle in.
@@ -534,18 +549,26 @@ struct Deadline<'a> {
 
 impl Read for Deadline<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let left = self.until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero());
-        let left = left.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "request deadline passed"))?;
-        self.stream.set_read_timeout(Some(left))?;
+        self.stream.set_read_timeout(Some(time_left(self.until)?))?;
         self.stream.read_once(buf)
     }
 }
 
 /// The request line, if it arrives complete within `total`.
-fn read_request(stream: &Stream, total: Duration) -> Option<String> {
-    let mut reader = BufReader::new(Deadline { stream, until: Instant::now() + total });
+fn read_request(stream: &Stream, until: Instant) -> Option<String> {
+    let mut reader = BufReader::new(Deadline { stream, until });
     let mut line = String::new();
     matches!(read_bounded_line(&mut reader, &mut line), Ok(LineRead::Line)).then_some(line)
+}
+
+fn time_left(deadline: Instant) -> std::io::Result<Duration> {
+    deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+}
+
+fn write_message(stream: &mut Stream, message: &Value, deadline: Instant) -> std::io::Result<()> {
+    stream.set_write_timeout(Some(time_left(deadline)?))?;
+    writeln!(stream, "{message}")?;
+    stream.flush()
 }
 
 /// Endpoint and token, written to a temporary file and renamed so a reader never sees half of it.
@@ -554,7 +577,7 @@ fn read_request(stream: &Stream, total: Duration) -> Option<String> {
 fn write_info(dir: &Path, endpoint: &Endpoint, token: &str) -> Result<(), String> {
     let path = dir.join(INFO_FILE);
     let tmp = dir.join(format!("{INFO_FILE}.{}.tmp", std::process::id()));
-    let mut body = json!({"token": token, "pid": std::process::id()});
+    let mut body = json!({"token": token, "pid": std::process::id(), "prepares_open": true});
     match endpoint {
         Endpoint::Port(port) => body["port"] = json!(port),
         #[cfg(unix)]
@@ -574,15 +597,16 @@ fn write_info(dir: &Path, endpoint: &Endpoint, token: &str) -> Result<(), String
     })
 }
 
-fn read_info(dir: &Path) -> Option<(Endpoint, String)> {
+fn read_info(dir: &Path) -> Option<Contact> {
     let v: Value = serde_json::from_slice(&std::fs::read(dir.join(INFO_FILE)).ok()?).ok()?;
     let token = v.get("token")?.as_str()?.to_string();
+    let prepares_open = v.get("prepares_open").and_then(Value::as_bool) == Some(true);
     #[cfg(unix)]
     if let Some(socket) = v.get("socket").and_then(Value::as_str) {
-        return Some((Endpoint::Socket(PathBuf::from(socket)), token));
+        return Some(Contact { endpoint: Endpoint::Socket(PathBuf::from(socket)), token, prepares_open });
     }
     let port = u16::try_from(v.get("port")?.as_u64()?).ok()?;
-    Some((Endpoint::Port(port), token))
+    Some(Contact { endpoint: Endpoint::Port(port), token, prepares_open })
 }
 
 /// `{"token":…,"open":[…],"wait_ms":…}`: the paths, and how long the sender will wait for the UI.
@@ -600,24 +624,41 @@ fn parse_request(line: &str, token: &str) -> Option<(Vec<String>, Duration)> {
     Some((paths, wait))
 }
 
-/// Offer `paths` to the primary at `endpoint`; `Ok` once its UI has taken them.
-fn send(endpoint: &Endpoint, token: &str, paths: &[String], deadline: Instant) -> Result<(), String> {
-    let left = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or("out of time")?;
-    let mut stream = Stream::connect(endpoint, left).map_err(|e| e.to_string())?;
-    // The primary must answer before our deadline, so it waits a little less than we do.
-    let wait_ms = u64::try_from(left.saturating_sub(REPLY_MARGIN).as_millis()).unwrap_or(u64::MAX);
-    let request = json!({"token": token, "open": paths, "wait_ms": wait_ms});
-    stream.set_write_timeout(Some(left)).map_err(|e| e.to_string())?;
-    writeln!(stream, "{request}").and_then(|()| stream.flush()).map_err(|e| e.to_string())?;
-    let mut reader = BufReader::new(Deadline { stream: &stream, until: deadline });
-    let mut line = String::new();
-    match read_bounded_line(&mut reader, &mut line) {
-        Ok(LineRead::Line) => {}
-        Ok(_) => return Err("no reply".into()),
-        Err(e) => return Err(e.to_string()),
+#[derive(Debug)]
+enum SendError {
+    Retry(String),
+    Unconfirmed(String),
+}
+
+/// Offer `paths` to the primary; `Ok` once its UI has taken them.
+fn send(contact: &Contact, paths: &[String], deadline: Instant) -> Result<(), SendError> {
+    let retry = |error: std::io::Error| SendError::Retry(error.to_string());
+    let mut stream = Stream::connect(&contact.endpoint, time_left(deadline).map_err(retry)?).map_err(retry)?;
+    let prepare = contact.prepares_open && !paths.is_empty();
+    if prepare {
+        // At capacity a listener can close a connection before reading it. Do not send
+        // any paths until it confirms it is handling this connection.
+        write_message(&mut stream, &json!({"token": contact.token, "prepare_open": true}), deadline).map_err(retry)?;
+        if read_flag(&stream, deadline, "ready") != Some(true) {
+            return Err(SendError::Retry("the running PhotoCraft was not ready for the file request".into()));
+        }
     }
-    let ok = serde_json::from_str::<Value>(&line).ok().and_then(|v| v.get("ok")?.as_bool()) == Some(true);
-    if ok { Ok(()) } else { Err("not taken".into()) }
+    // The primary must answer before our deadline, so it waits a little less than we do.
+    let left = time_left(deadline).map_err(retry)?;
+    let wait_ms = u64::try_from(left.saturating_sub(REPLY_MARGIN).as_millis()).unwrap_or(u64::MAX);
+    let request = json!({"token": contact.token, "open": paths, "wait_ms": wait_ms});
+    let unresolved = |reason| if prepare { SendError::Unconfirmed(reason) } else { SendError::Retry(reason) };
+    write_message(&mut stream, &request, deadline).map_err(|error| unresolved(error.to_string()))?;
+    match read_flag(&stream, deadline, "ok") {
+        Some(true) => Ok(()),
+        Some(false) => Err(SendError::Retry("the running PhotoCraft did not take the files".into())),
+        None => Err(unresolved("the running PhotoCraft did not return a file-open receipt".into())),
+    }
+}
+
+fn read_flag(stream: &Stream, deadline: Instant, field: &str) -> Option<bool> {
+    let line = read_request(stream, deadline)?;
+    serde_json::from_str::<Value>(&line).ok()?.get(field)?.as_bool()
 }
 
 /// Absolute form of a command-line path, so the running instance (another working directory)
