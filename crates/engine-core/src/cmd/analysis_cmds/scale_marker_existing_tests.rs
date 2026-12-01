@@ -127,3 +127,23 @@ fn a_bad_existing_choice_is_an_error_and_changes_nothing() {
         assert_eq!(groups(&s).len(), 1, "{bad}: the marker stays");
     }
 }
+
+#[test]
+fn remove_reports_a_marker_nested_in_another_marker() {
+    let mut s = fixture();
+    let outer = s.execute(PLACE, marker()).unwrap()["group"].as_u64().unwrap();
+    let inner = s.execute(PLACE, marker()).unwrap()["group"].as_u64().unwrap();
+    s.edit("Nest", |doc, _| {
+        let layer = doc.remove(LayerId(inner)).unwrap();
+        doc.layer_mut(LayerId(outer)).unwrap().children_mut().unwrap().push(layer);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(groups(&s).iter().map(|g| g.0).collect::<Vec<_>>(), [outer, inner]);
+
+    let mut p = marker();
+    p["existing"] = json!("remove");
+    let r = s.execute(PLACE, p).unwrap();
+    assert_eq!(r["removed"], json!([outer, inner]), "both removed groups are reported: {r}");
+    assert_eq!(groups(&s).len(), 1);
+}

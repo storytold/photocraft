@@ -1325,9 +1325,16 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
     compound(s, "Place Scale Marker", |s| {
         let fmt = doc(s)?.pixel_format();
         let (bar_id, removed) = s.edit("Place Scale Marker", |doc, active| {
-            // Outermost first: a marker nested in another goes with it.
-            let removed: Vec<u64> =
-                if remove_existing { scale_marker_groups(doc).into_iter().filter_map(|id| doc.remove(id)).map(|l| l.id.0).collect() } else { Vec::new() };
+            // Outermost first: a marker nested in another goes with it, and is reported too.
+            let removed: Vec<u64> = if remove_existing {
+                let markers = scale_marker_groups(doc);
+                for &id in &markers {
+                    doc.remove(id);
+                }
+                markers.into_iter().filter(|&id| doc.layer(id).is_none()).map(|id| id.0).collect()
+            } else {
+                Vec::new()
+            };
             let mut l = Layer::raster("Scale Bar", fmt);
             if let Some(surf) = l.surface_mut() {
                 surf.fill_rect(bar, &photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], 1.0]));

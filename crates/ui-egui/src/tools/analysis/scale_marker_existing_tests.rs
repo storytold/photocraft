@@ -98,3 +98,15 @@ fn a_command_with_params_does_not_ask_and_keeps_appending() {
     crate::menus::invoke(&mut app, &ctx, PLACE, json!({"length": 5, "existing": "remove"})).unwrap();
     assert_eq!(groups(&app).len(), 1);
 }
+
+#[test]
+fn a_scale_change_while_it_asks_places_nothing() {
+    let (mut app, ctx) = app();
+    let (original, id) = second_ok(&mut app, &ctx);
+    // A control-channel call changes the units while the question is open: 5 mm would become 5 cm.
+    app.run("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 20, "logicalLength": 5, "units": "cm"})).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert!(question(&app).is_none());
+    assert_eq!(groups(&app), original, "nothing is placed under the new scale");
+    assert!(app.ui.status_error, "the status line says why: {}", app.ui.status);
+}

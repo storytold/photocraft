@@ -8,7 +8,7 @@ use craft::ui::display::{Divider, Elide, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
-use photocraft_doc::Document;
+use photocraft_doc::{Document, MeasurementScale};
 use photocraft_engine::analysis_cmds;
 use serde_json::{Value, json};
 
@@ -130,9 +130,10 @@ fn place(app: &mut PhotocraftApp, id: &str, params: Value) {
 }
 
 /// The tag of the question Place Scale Marker asks when the document already holds a marker: the marker settings the
-/// dialog's OK gave, for the document `doc`.
+/// dialog's OK gave, for the document `doc` under the measurement scale `scale` (its `length` is in those units).
 pub(crate) struct ExistingScaleMarker {
     doc: u64,
+    scale: MeasurementScale,
     params: Value,
 }
 
@@ -143,7 +144,7 @@ fn ask_existing_marker(app: &mut PhotocraftApp, params: &Value) -> bool {
     if !analysis_cmds::has_scale_marker(&state.doc) {
         return false;
     }
-    let tag = ExistingScaleMarker { doc: state.doc.id.0, params: params.clone() };
+    let tag = ExistingScaleMarker { doc: state.doc.id.0, scale: state.doc.measurement.scale.clone(), params: params.clone() };
     let prompt = StandardPrompt::custom(tl!("Remove existing scale markers?").to_owned())
         .title(tl!("PhotoCraft"))
         .button(PromptChoice::Proceed, tl!("Remove"))
@@ -160,7 +161,7 @@ fn ask_existing_marker(app: &mut PhotocraftApp, params: &Value) -> bool {
 /// The `PROMPTS` entry of that question: Remove runs the marker with `"existing": "remove"`, Keep with `"keep"`,
 /// Cancel places nothing. `false` for another family's answer.
 pub(crate) fn existing_marker_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
-    let Some(ExistingScaleMarker { doc, mut params }) = answer.take_tag::<ExistingScaleMarker>() else { return false };
+    let Some(ExistingScaleMarker { doc, scale, mut params }) = answer.take_tag::<ExistingScaleMarker>() else { return false };
     let existing = match answer.choice {
         PromptChoice::Proceed => "remove",
         PromptChoice::Alternate => "keep",
@@ -168,6 +169,12 @@ pub(crate) fn existing_marker_answer(app: &mut PhotocraftApp, _ctx: &egui::Conte
     };
     if app.session.active().map(|st| st.doc.id.0) != Some(doc) {
         crate::dialogs::alerts::report_error(app, tl!("The document changed. Place the scale marker again."));
+        return true;
+    }
+    // The length is in the units the question was asked under: a scale set while it was open (say over the control
+    // channel) would place 5 mm as 5 cm.
+    if app.session.active().map(|st| &st.doc.measurement.scale) != Some(&scale) {
+        crate::dialogs::alerts::report_error(app, tl!("The measurement scale changed. Place the scale marker again."));
         return true;
     }
     params["existing"] = json!(existing);
