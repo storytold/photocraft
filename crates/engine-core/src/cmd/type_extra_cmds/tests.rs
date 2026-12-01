@@ -162,7 +162,9 @@ fn paragraph_to_point_hardens_soft_wraps() {
     assert_eq!(r["inserted"], soft - 1);
     let t = text(&s, id);
     assert_eq!(t.text.matches('\n').count(), soft - 1);
-    assert_eq!(t.text.replace('\n', ""), "one two three four five six");
+    // Soft wraps at spaces replace those spaces (#18340), so length stays and spaces return.
+    assert_eq!(t.text.len(), "one two three four five six".len());
+    assert_eq!(t.text.replace('\n', " "), "one two three four five six");
     let st = s.active().unwrap();
     assert_eq!(layout(&st.doc, text(&s, id)).lines.len(), soft);
 }
