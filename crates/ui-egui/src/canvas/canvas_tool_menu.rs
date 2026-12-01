@@ -2065,7 +2065,8 @@ pub(crate) fn run(
         let doc = view.to_doc(at);
         open_at(app, tool, mods, at, [doc.x, doc.y], None);
     }
-    if let Some(request) = host.context {
+    // A right press that ended a Gradient drag made the gradient instead (#18703).
+    if let Some(request) = host.context.filter(|_| !app.canvas_tools.gradient.ended_by_right_press()) {
         // A Space-held Hand opens the Hand's menu over the current tool. A momentary Zoom opens no menu of its own, but
         // with ⌘ held the right-click is still the one that lists the layers under the pointer (#307).
         let tool = match request.momentary {
