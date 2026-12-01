@@ -13,6 +13,8 @@ pub const MESSAGE: &str = "Could not use the move tool because the layer is lock
 pub const LINKED_MESSAGE: &str = "Could not use the move tool because linked layers are locked.";
 /// The alert of a move refused only because a moving group holds a locked layer (#18138), in our own words.
 pub const GROUP_MESSAGE: &str = "Could not use the move tool because the group contains a locked layer.";
+/// The alert of an arrow-key nudge refused because the layer is locked (#18130), in our own words.
+pub const NUDGE_MESSAGE: &str = "Could not nudge the layer because it is locked.";
 
 /// The selected pixels can't float: only a fresh cut can be refused, so a floating piece is never
 /// locked. The selection family's ⌘-drag of pixels asks this.
@@ -67,6 +69,21 @@ pub fn refused_for_group_child(app: &PhotocraftApp) -> bool {
     !own_locked && !targets_locked(app) && group_child_locked(app)
 }
 
+/// An arrow-key nudge of one layer with no selection that its lock refuses: Lock all or Lock position, its own or a
+/// group's, which the Background has too (#18130). Several layers and a selection are not measured and keep the
+/// status-bar message.
+pub fn nudge_locked(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let [id] = st.selected_layers() else { return false };
+    let locks = st.doc.effective_locks(*id);
+    st.doc.selection.is_none() && (locks.position || locks.all)
+}
+
+/// Opens [`NUDGE_MESSAGE`] as an alert; a press while it is open adds no second one (`alerts::show`).
+pub fn prompt_nudge(app: &mut PhotocraftApp) {
+    crate::dialogs::alerts::alert(app, tl!(NUDGE_MESSAGE));
+}
+
 /// Would a press with the Move tool in effect be a move that fails because of a lock?
 /// `standing_in` is true when the Move tool stands in for another tool's ⌘ press.
 pub fn blocked(app: &PhotocraftApp, standing_in: bool) -> bool {
@@ -113,6 +130,10 @@ pub fn prompt(app: &mut PhotocraftApp) {
     };
     crate::dialogs::alerts::alert(app, message);
 }
+
+#[cfg(test)]
+#[path = "move_locked_nudge_alert_tests.rs"]
+mod move_locked_nudge_alert_tests;
 
 #[cfg(test)]
 #[path = "move_lock_linked_text_tests.rs"]

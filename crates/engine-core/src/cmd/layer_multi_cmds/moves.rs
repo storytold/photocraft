@@ -261,6 +261,10 @@ type Nest = ((usize, usize), LayerId, Option<LayerId>);
 /// with Lock › Prevent Auto-Nesting on the layer or a group around it. A board with that lock (or
 /// Lock All) takes no layer in: one moved onto it stays in its own board while it still overlaps
 /// it, else it goes to the top level (#18156).
+///
+/// A moved board takes in the loose (top-level) layers that now have more than a tenth of their
+/// area on it, on top of its stack (#18154), with the same locks, clip-group and depth rules. Layers
+/// of other boards are never taken.
 /// Returns the layers that changed board, bottom to top.
 fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
     let boards: Vec<(LayerId, photocraft_geom::Rect)> = doc.artboards().into_iter().rev().map(|(id, _, board)| (id, board.rect)).collect();
@@ -273,8 +277,15 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
     let mut plan: Vec<Nest> = Vec::new();
     // The paths of the layers planned so far: a layer inside one of them goes with it.
     let mut carried: Vec<Vec<usize>> = Vec::new();
+    // Moved boards take in the loose layers they now cover (#18154), unless locked against it.
+    let takers: Vec<(LayerId, photocraft_geom::Rect)> = boards.iter().filter(|(id, _)| ids.contains(id) && !locked_board(doc, *id)).copied().collect();
     for (order, (path, _, l)) in doc.walk().into_iter().enumerate() {
-        if !ids.contains(&l.id) || l.artboard().is_some() || doc.is_background(l.id) || carried.iter().any(|c| path.starts_with(c)) {
+        if l.artboard().is_some() || doc.is_background(l.id) || carried.iter().any(|c| path.starts_with(c)) {
+            continue;
+        }
+        // Not moved itself: only a loose (top-level) layer, and only when a board moved.
+        let moved = ids.contains(&l.id);
+        if !moved && (path.len() != 1 || takers.is_empty()) {
             continue;
         }
         if l.clipped && crate::clip_group::base_of(doc, l.id).is_some() {
@@ -283,12 +294,19 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
         let bounds = crate::layer_multi_cmds::layer_bounds(l);
         let Some(bounds) = bounds.filter(|b| !b.is_empty()) else { continue };
         let from = doc.artboard_of(l.id);
-        let mut to = board_after_move(&boards, from, bounds);
-        // A board locked against auto-nesting takes nothing in (#18156): the layer stays in its own
-        // board while it still overlaps it, else it leaves for the top level.
-        if to.is_some_and(|b| locked_board(doc, b)) {
-            to = from.filter(|f| boards.iter().any(|(id, r)| id == f && !r.intersect(&bounds).is_empty()));
-        }
+        let to = if moved {
+            let to = board_after_move(&boards, from, bounds);
+            // A board locked against auto-nesting takes nothing in (#18156): the layer stays in its own
+            // board while it still overlaps it, else it leaves for the top level.
+            if to.is_some_and(|b| locked_board(doc, b)) {
+                from.filter(|f| boards.iter().any(|(id, r)| id == f && !r.intersect(&bounds).is_empty()))
+            } else {
+                to
+            }
+        } else {
+            // A loose layer joins a moved board holding more than a tenth of its area.
+            board_by_area(&takers, bounds)
+        };
         let clipped = if l.clipped { Vec::new() } else { crate::clip_group::clipped_above(doc, l.id) };
         let group: Vec<&Layer> = std::iter::once(l).chain(clipped.iter().filter_map(|id| doc.layer(*id))).collect();
         if from == to || group.iter().any(|m| doc.effective_locks(m.id).artboard) {
