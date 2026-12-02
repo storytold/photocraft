@@ -242,6 +242,19 @@ fn the_flip_buttons_mirror_the_line_and_keep_it_live() {
     assert!(near(shown(&h, "Angle"), -153.43, 0.006), "angle {}", shown(&h, "Angle"));
 }
 
+/// With the Quick Mask on (it takes the Channels panel's target), the flip buttons still mirror
+/// the line the panel shows.
+#[test]
+fn the_flip_buttons_mirror_the_line_while_the_quick_mask_is_on() {
+    let (mut h, id) = arrow();
+    h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    h.run_steps(3);
+    let (from, to, ..) = live(&h, id);
+    click_button(&mut h, "Flip Horizontal");
+    let (f, t, ..) = live(&h, id);
+    assert!(near(t[0] - f[0], -(to[0] - from[0]), 1e-6), "mirrored left to right: {f:?} {t:?}");
+}
+
 #[test]
 fn a_typed_angle_changes_nothing() {
     let (mut h, id) = line();

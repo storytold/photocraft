@@ -287,9 +287,10 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
         }
     }
     // The flip commands act on the active layer, which is the layer shown here, and take no
-    // `layer` parameter (their schema is closed: an unknown key is an error).
+    // `layer` parameter (their schema is closed: an unknown key is an error). `pixels` keeps a
+    // targeted mask, alpha channel or Quick Mask from taking the flip instead of the line.
     if let Some(id) = flip {
-        run(app, id, json!({}));
+        run(app, id, json!({"target": "pixels"}));
     }
 }
 
