@@ -1,0 +1,116 @@
+//! #19016: only Tool Presets inline rename opts into an exactly empty, still-addressable name.
+use super::*;
+use crate::app::framework::BuildApp as _;
+use crate::state::Tool;
+use egui::{Key, Modifiers};
+use egui_kittest::{Harness, kittest::Queryable};
+use photocraft_engine::prefs::SavedPrefsExt as _;
+use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
+
+const FIRST: &str = "First";
+const SECOND: &str = "Second";
+
+fn app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.ui.tool = Tool::Brush;
+    app.session.presets_mut().tool_presets = [(FIRST, 37.0), (SECOND, 52.0)]
+        .into_iter()
+        .map(|(name, size)| ToolPreset { name: name.into(), tool: "brush".into(), options: json!({"brush": {"size": size}}) })
+        .collect();
+    app
+}
+
+fn rename(app: &mut PhotocraftApp, from: &str, to: &str, allow: bool) -> Result<Value, String> {
+    app.run("tool.presets.edit", json!({"action": "rename", "preset": from, "name": to, "allowEmptyName": allow}))
+}
+
+#[test]
+fn explicit_empty_rename_keeps_one_addressable_preset_and_survives_reload() {
+    let mut app = app();
+    let before = app.session.presets().tool_presets.clone();
+    assert!(app.run("tool.presets.edit", json!({"action": "rename", "preset": FIRST, "name": ""})).is_err(), "missing opt-in remains strict");
+    assert!(rename(&mut app, FIRST, "", false).is_err(), "modal/default rename remains strict");
+    assert!(rename(&mut app, FIRST, "   ", true).is_err(), "whitespace does not become the empty identity");
+    assert_eq!(app.session.presets().tool_presets, before);
+    assert_eq!(rename(&mut app, FIRST, "", true).unwrap()["name"], "");
+    assert!(rename(&mut app, SECOND, "", true).is_err(), "a second empty name is refused");
+    assert_eq!(app.session.presets().tool_presets.iter().filter(|p| p.name.is_empty()).count(), 1);
+    assert!(app.run("tool.presets.select", json!({"preset": " "})).is_err(), "a whitespace key cannot alias empty");
+    let chosen = app.run("tool.presets.select", json!({"preset": ""})).unwrap();
+    assert_eq!(chosen["name"], "");
+    assert_eq!(app.session.tools.brush.size, 37.0);
+    let mut saved: Value = serde_json::from_str(&app.session.prefs_to_json()).unwrap();
+    saved["presets"]["tool_presets"].as_array_mut().unwrap().push(json!({"name": "", "tool": "eraser", "options": {}}));
+    let mut restored = photocraft_engine::Session::new();
+    restored.load_prefs_json(&saved.to_string()).unwrap();
+    assert_eq!(restored.presets().tool_presets.iter().filter(|p| p.name.is_empty()).count(), 1);
+    assert_eq!(restored.execute("tool.presets.select", json!({"preset": ""})).unwrap()["name"], "");
+    assert_eq!(rename(&mut app, "", "Renamed", false).unwrap()["name"], "Renamed");
+    rename(&mut app, "Renamed", "", true).unwrap();
+    let before = app.session.presets().tool_presets.clone();
+    assert!(app.run("tool.presets.edit", json!({"action": "delete", "preset": ["", "missing"]})).is_err());
+    assert_eq!(app.session.presets().tool_presets, before, "bulk delete is all or nothing");
+    assert_eq!(app.run("tool.presets.edit", json!({"action": "delete", "preset": ""})).unwrap()["deleted"], 1);
+    assert_eq!(app.session.presets().tool_presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), [SECOND]);
+    let created = app.run("tool.presets.new", json!({"name": "", "tool": "crop", "allowEmptyName": true})).unwrap();
+    assert!(!created["name"].as_str().unwrap().is_empty(), "new presets retain their fallback-name policy");
+}
+
+#[test]
+fn only_the_tool_panel_sends_the_explicit_inline_opt_in() {
+    for panel in [TOOL_PRESETS, GRADIENTS, PATTERNS, STYLES, SHAPES] {
+        let mut app = app();
+        let event = PresetEvent::rename(PresetKey::Item(FIRST.into()), "");
+        let Some(Act::Run(_, params)) = act(panel, &event, &[], Some(FIRST)) else { panic!("rename is a command") };
+        assert_eq!(params.get("allowEmptyName").and_then(Value::as_bool), (panel.id == TOOL_PRESETS.id).then_some(true));
+        if panel.id == TOOL_PRESETS.id {
+            app.ui.presets_ui.selected.insert(panel.id.into(), FIRST.into());
+            let ctx = app.ctx().clone();
+            apply(&mut app, &ctx, panel, &[], &[], vec![event]);
+            assert_eq!(app.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some(""));
+            apply(&mut app, &ctx, panel, &[], &[], vec![PresetEvent::select(PresetKey::Item(String::new()), craft::keymap::Mods::default())]);
+            assert_eq!(app.session.tools.brush.size, 37.0);
+        }
+    }
+}
+
+fn key(h: &mut Harness<'_, Box<PhotocraftApp>>, key: Key, modifiers: Modifiers) {
+    h.input_mut()
+        .events
+        .extend([egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }]);
+    h.run_steps(1);
+    h.input_mut()
+        .events
+        .extend([egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers }, egui::Event::ModifiersChanged(Modifiers::NONE)]);
+    h.run_steps(3);
+}
+
+fn has_icon(shape: &egui::Shape, row: egui::Rect) -> bool {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().any(|shape| has_icon(shape, row)),
+        egui::Shape::PaintChunk(shapes) => shapes.iter().any(|shape| has_icon(&shape.shape, row)),
+        egui::Shape::Mesh(mesh) => mesh.texture_id != egui::TextureId::default() && row.contains(mesh.calc_bounds().center()),
+        _ => false,
+    }
+}
+
+#[test]
+fn committing_the_inline_field_empty_leaves_an_icon_row_that_still_applies() {
+    let app = app();
+    let mut h = Harness::builder().with_size(egui::vec2(500.0, 600.0)).build_app(|ui, app| tool_presets_panel(app, ui), app);
+    h.run_steps(4);
+    PresetBrowser::request_rename(&h.ctx, browser_id(TOOL_PRESETS), &PresetKey::Item(FIRST.into()));
+    h.run_steps(4);
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    key(&mut h, Key::Backspace, Modifiers::NONE);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().session.presets().tool_presets.iter().any(|p| p.name.is_empty()));
+    h.state_mut().run("tools.setBrush", json!({"size": 5.0})).unwrap();
+    let row = h.query_by_label("Brush Tool").expect("the unnamed row exposes its tool");
+    assert!(h.output().shapes.iter().any(|shape| has_icon(&shape.shape, row.rect())), "the empty label keeps its tool icon");
+    row.click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.tools.brush.size, 37.0, "the empty-name row still applies its preset");
+    assert_eq!(h.state().ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some(""));
+}
