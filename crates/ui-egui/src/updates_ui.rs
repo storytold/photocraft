@@ -357,9 +357,14 @@ mod tests {
         assert!(!app.can_open_in_updated_editor());
         app.enable_explicit_update_open(|_, _| panic!("the desktop launcher ran without a picker"));
         assert!(!app.can_open_in_updated_editor());
-        preview_release(&mut app, "99.0.0", "https://example.invalid");
-        assert!(app.can_open_in_updated_editor());
         let context = app.ctx().clone();
+        preview_release(&mut app, "99.0.0", "https://example.invalid");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !app.can_open_in_updated_editor() {
+            assert!(std::time::Instant::now() < deadline, "the updater did not publish the inspected release");
+            app.updates_rt.updater.as_mut().expect("the stable editor has an updater").tick(&context);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let result = menus::invoke(&mut app, &context, OPEN_IN_UPDATED_EDITOR, serde_json::json!({"path": "ordinary.pcraft"}));
         assert!(result.is_err());
         assert!(!app.file_dialog_open());
