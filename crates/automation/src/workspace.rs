@@ -723,6 +723,7 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
     let keys: &[&str] = match id {
         "image.adjustments.colorLookup" | "layer.newAdjustmentLayer.colorLookup" | "layer.setAdjustment" => &["file"],
         "filter.distort.displace" => &["mapPath"],
+        "filter.lensCorrection" => &["profilePath"],
         "layer.quickExportAsPng"
         | "layer.exportAs"
         | "image.applyDataSet"
@@ -741,7 +742,7 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
         params
             .get(*key)
             .and_then(Value::as_str)
-            .is_some_and(|value| if matches!(*key, "file" | "mapPath" | "path") { !value.is_empty() } else { looks_like_path(value) })
+            .is_some_and(|value| if matches!(*key, "file" | "mapPath" | "profilePath" | "path") { !value.is_empty() } else { looks_like_path(value) })
     })
 }
 

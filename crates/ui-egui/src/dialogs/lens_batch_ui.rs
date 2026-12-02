@@ -80,6 +80,15 @@ fn profile_row() -> Param {
     })
     .opens_with(FieldValue::Text(String::new()))
     .companions(["profileXml"])
+    .on_set(|fields, key, value| {
+        let value = match value {
+            Value::String(text) if text.len() <= photocraft_algo::lcp::MAX_BYTES => FieldValue::Text(text),
+            Value::Null if key == "profileXml" => FieldValue::Json(Value::Null),
+            _ => return Err("lens profile values must be bounded text".into()),
+        };
+        fields.set(key, value);
+        Ok(())
+    })
     .enabled_when("matchBestProfile", false)
 }
 

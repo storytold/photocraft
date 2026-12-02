@@ -14,6 +14,8 @@ fn match_best_profile_disables_choose_until_unticked() {
     assert!(h.get_by_label("Choose…").accesskit_node().is_disabled());
     set(&mut h, id, "matchBestProfile", json!(false));
     assert!(!h.get_by_label("Choose…").accesskit_node().is_disabled());
+    set(&mut h, id, "profilePath", json!("profiles/automation.lcp"));
+    assert!(h.query_by_label("automation.lcp").is_some());
 }
 
 #[test]
