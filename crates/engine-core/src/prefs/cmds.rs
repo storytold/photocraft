@@ -60,18 +60,12 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    // Gridline Every can arrive before Grid Unit, whether as dotted keys or a section object.
-    // Check the final pair. An old file with a previously allowed spacing can still change unrelated settings.
-    let grid = &s.prefs().guides_grid_and_slices;
-    let spacing_set = changes.iter().any(|(path, value)| match path.as_str() {
-        GRIDLINE_EVERY => true,
-        "guidesGridAndSlices" => value.get("gridlineEvery").is_some(),
-        "" => value.pointer("/guidesGridAndSlices/gridlineEvery").is_some() || value.get(GRIDLINE_EVERY).is_some(),
-        _ => false,
-    });
-    let validation = if spacing_set || grid.grid_unit != saved_prefs.guides_grid_and_slices.grid_unit { check_gridline_range(grid) } else { Ok(()) };
-    let validation = validation.and_then(|()| if color_changed { crate::color_cmds::validate_settings(&s.color().settings) } else { Ok(()) });
-    if let Err(e) = validation {
+    if color_changed && let Err(e) = crate::color_cmds::validate_settings(&s.color().settings) {
+        s.prefs.edit(|p| *p = saved_prefs);
+        s.color_mut().settings = saved_color;
+        return Err(bad(cmd, e));
+    }
+    if let Err(e) = validate_grid_edit(&changes, saved_prefs.guides_grid_and_slices.grid_unit, &s.prefs().guides_grid_and_slices) {
         s.prefs.edit(|p| *p = saved_prefs);
         s.color_mut().settings = saved_color;
         return Err(bad(cmd, e));
@@ -87,6 +81,21 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     let view = super::saved::prefs_view(s);
     let out: Map<String, Value> = changes.iter().map(|(k, _)| (k.clone(), get_path(&view, k).cloned().unwrap_or(Value::Null))).collect();
     Ok(Value::Object(out))
+}
+
+/// Gridline Every can arrive before Grid Unit, so check the final pair. A legacy spacing
+/// can still be loaded and does not interfere with unrelated preference changes.
+fn validate_grid_edit(changes: &[(String, Value)], previous_unit: super::Unit, grid: &super::GuidesGridAndSlices) -> std::result::Result<(), String> {
+    let spacing_set = changes.iter().any(|(path, value)| match path.as_str() {
+        GRIDLINE_EVERY => true,
+        "guidesGridAndSlices" => value.get("gridlineEvery").is_some(),
+        "" => value.pointer("/guidesGridAndSlices/gridlineEvery").is_some() || value.get(GRIDLINE_EVERY).is_some(),
+        _ => false,
+    });
+    if spacing_set || grid.grid_unit != previous_unit {
+        check_gridline_range(grid)?;
+    }
+    Ok(())
 }
 
 /// Validate policy-changing resets before mutating either preferences or color settings.
