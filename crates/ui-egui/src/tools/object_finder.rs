@@ -119,7 +119,7 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
     // A plain group's click commits the whole canvas (#12863): a settled highlight on a
     // composite object under the pointer would name an object the click does not select, so
     // hover shows nothing in exactly that state (#15472 review).
-    if plain_group_active(&doc_arc, layer, all_layers) {
+    if plain_group_active(&app.session, all_layers) {
         return Update {
             shown: None,
             #[cfg(test)]
