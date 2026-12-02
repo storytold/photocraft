@@ -557,6 +557,7 @@ fn batch_form(app: &PhotocraftApp, dir: &str) -> Option<(Vec<Param>, DialogField
 
 const BATCH_ERRORS: &str = "__batchErrors";
 const BATCH_LOG_PICK: &str = "batch.errorLog";
+const BATCH_RECORDED_ERRORS: &str = "__batchRecordedErrors";
 
 fn batch_errors_row() -> Param {
     use craft::ui::buttons::Button;
@@ -586,8 +587,19 @@ fn batch_errors_row() -> Param {
         .response
     })
     .opens_with(FieldValue::Text("stop".into()))
-    .companions(["errorLog"])
+    .companions(["errorLog", "stopOnError", "includeNonImages", BATCH_RECORDED_ERRORS])
     .on_set(|fields, key, value| {
+        if matches!(key, "stopOnError" | "includeNonImages") || key == BATCH_RECORDED_ERRORS {
+            if !value.is_boolean() && !(key != BATCH_RECORDED_ERRORS && value.is_null()) {
+                return Err(format!("{key} must be true or false"));
+            }
+            fields.set(key, FieldValue::Json(value.clone()));
+            return Ok(());
+        }
+        if key == "errorLog" && value.is_null() {
+            fields.set(key, FieldValue::Json(Value::Null));
+            return Ok(());
+        }
         let value = value.as_str().ok_or_else(|| format!("{key} must be text"))?;
         if key == BATCH_ERRORS && !matches!(value, "stop" | "log") {
             return Err("Errors must be stop or log".into());
@@ -612,9 +624,31 @@ pub(crate) fn batch_error_action(app: &mut PhotocraftApp, ctx: &egui::Context, i
     }
 }
 
+/// Batch's recorded step uses the same rows as its interactive form, not the engine schema.
+pub(crate) fn batch_recorded_editor(app: &mut PhotocraftApp, title: &str) -> Result<DialogId, String> {
+    let (rows, fields) = params_for(app, "file.automate.batch").ok_or("No action is available for Batch.")?;
+    Ok(open_form(app, "file.automate.batch", title, rows, fields, Value::Null))
+}
+
+/// Recorded editors keep the original policy, including omitted/default fields, until the
+/// user changes Errors. This seed is never used for a fresh interactive Batch form.
+pub(crate) fn batch_recorded_values(values: &mut Value) {
+    let Some(values) = values.as_object_mut() else { return };
+    let stop = values.get("stopOnError").and_then(Value::as_bool).unwrap_or(false);
+    values.insert(BATCH_ERRORS.into(), json!(if stop { "stop" } else { "log" }));
+    values.insert(BATCH_RECORDED_ERRORS.into(), json!(true));
+}
+
 /// Only the Batch form translates the Errors choice. Script defaults and recorded ATN policy stay engine-owned.
 pub(crate) fn batch_error_params(map: &mut serde_json::Map<String, Value>) {
     let logging = map.remove(BATCH_ERRORS).and_then(|value| value.as_str().map(|s| s == "log")).unwrap_or(false);
+    let recorded = map.remove(BATCH_RECORDED_ERRORS).and_then(|value| value.as_bool()).unwrap_or(false);
+    let originally_logging = map.get("stopOnError").and_then(Value::as_bool) != Some(true);
+    if recorded && logging == originally_logging {
+        // The choice is unchanged: preserve all three recorded logging fields exactly. A
+        // changed log path stays changed; only a changed Errors choice selects the new policy.
+        return;
+    }
     map.insert("stopOnError".into(), json!(!logging));
     map.insert("includeNonImages".into(), json!(logging));
     if !logging {

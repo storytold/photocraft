@@ -274,3 +274,94 @@ fn a_background_logged_run_reports_the_summary_when_it_finishes() {
     assert_eq!(alerts(&app)[0]["message"], "Batch finished with errors.");
     assert!(app.ui.status_error);
 }
+
+/// The actual recorded-editor seed, shared by playback step dialogs and Record Again.
+fn recorded_editor(h: &mut H, values: &Value) -> DialogId {
+    let id = crate::actions::open_recorded_editor(h.state_mut(), BATCH, values).unwrap();
+    h.run_steps(4);
+    id
+}
+
+#[test]
+fn recorded_batch_logging_fields_survive_unchanged_editor_confirmation() {
+    for policy in [
+        json!({"stopOnError":false,"includeNonImages":true,"errorLog":"recorded.txt"}),
+        json!({"stopOnError":false,"includeNonImages":false,"errorLog":"recorded.txt"}),
+        json!({"stopOnError":true,"includeNonImages":true,"errorLog":"recorded.txt"}),
+        json!({"stopOnError":true,"includeNonImages":false,"errorLog":"recorded.txt"}),
+        json!({}),
+        json!({"stopOnError":null,"includeNonImages":null,"errorLog":null}),
+        json!({"stopOnError":true}),
+        json!({"errorLog":""}),
+    ] {
+        let mut h = harness(None);
+        let mut values = policy.clone();
+        values["action"] = json!("Invert");
+        let id = recorded_editor(&mut h, &values);
+        let expected = if policy["stopOnError"] == true { "stop" } else { "log" };
+        assert_eq!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().text(super::BATCH_ERRORS), Some(expected));
+        let sent = params(&h, id);
+        for key in ["stopOnError", "includeNonImages", "errorLog"] {
+            assert_eq!(sent.get(key), policy.get(key), "unchanged {key}: {policy}");
+        }
+        assert!(sent.get(super::BATCH_RECORDED_ERRORS).is_none());
+        let ctx = h.ctx.clone();
+        crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+        let fresh = open(&mut h);
+        assert_eq!(params(&h, fresh)["stopOnError"], true, "fresh interactive default stays Stop");
+        assert_eq!(params(&h, fresh)["includeNonImages"], false);
+        assert!(params(&h, fresh).get("errorLog").is_none());
+    }
+}
+
+#[test]
+fn changing_recorded_errors_selects_the_interactive_policy_and_path_edits_keep_other_flags() {
+    let mut h = harness(None);
+    let id = recorded_editor(&mut h, &json!({"action":"Invert","stopOnError":false,"includeNonImages":false,"errorLog":"old.txt"}));
+    set(&mut h, id, "errorLog", json!("new.txt"));
+    let sent = params(&h, id);
+    assert_eq!(sent["stopOnError"], false);
+    assert_eq!(sent["includeNonImages"], false);
+    assert_eq!(sent["errorLog"], "new.txt");
+    set(&mut h, id, super::BATCH_ERRORS, json!("stop"));
+    let sent = params(&h, id);
+    assert_eq!(sent["stopOnError"], true);
+    assert_eq!(sent["includeNonImages"], false);
+    assert!(sent.get("errorLog").is_none());
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    let id = recorded_editor(&mut h, &json!({"action":"Invert","stopOnError":true,"includeNonImages":false,"errorLog":"old.txt"}));
+    set(&mut h, id, super::BATCH_ERRORS, json!("log"));
+    let sent = params(&h, id);
+    assert_eq!(sent["stopOnError"], false);
+    assert_eq!(sent["includeNonImages"], true);
+    assert_eq!(sent["errorLog"], "old.txt");
+}
+
+#[test]
+fn record_again_of_a_logging_batch_keeps_all_three_stored_fields_without_an_errors_edit() {
+    use craft::automation::ui::actions::ActionsPanelCommands;
+    use craft::ui::runtime::commands::CommandRef;
+    let (temp, input, output) = source(true);
+    let log = temp.path().join("recorded-errors.txt");
+    let stored = json!({"input":input,"output":output,"action":"Invert","format":"png","stopOnError":false,"includeNonImages":true,"errorLog":log});
+    let mut h = harness(None);
+    h.state_mut().background_jobs = false;
+    h.state_mut().session.actions_mut().list.push(Action::new("Batch owner", vec![ActionStep::new(BATCH, stored.clone())])).unwrap();
+    h.state_mut().ui.actions.panel.selected = Some(ActionSelection::Step(1, 0));
+    let ctx = h.ctx.clone();
+    assert!(crate::actions::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain)));
+    h.run_steps(4);
+    let id = h.state().framework.dialogs.stack().top().expect("the real Record Again editor");
+    assert_eq!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().text(super::BATCH_ERRORS), Some("log"));
+    assert!(!h.get_by_role_and_label(Role::Button, "Save As\u{2026}").accesskit_node().is_disabled());
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    let recorded = &h.state().session.actions().list.action(1).unwrap().steps[0].params;
+    for key in ["stopOnError", "includeNonImages", "errorLog"] {
+        assert_eq!(recorded.get(key), stored.get(key), "stored {key}");
+    }
+    assert!(std::path::Path::new(&output).join("a.png").exists());
+    assert!(log.exists());
+    assert!(log_text(&log).contains("notes.txt"));
+}
