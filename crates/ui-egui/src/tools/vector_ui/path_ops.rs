@@ -352,11 +352,10 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
 ///
 /// Free Transform Points (#13209): when Direct Selection has anchors selected on that same path, the
 /// params name those anchors as well, so the box transforms only them, and
-/// [`free_transform_point_bounds`] is the frame they span. The reference application was measured on
-/// a work or saved path with every selected anchor in one subpath, no segment selected and a frame
-/// that has an area; a shape layer's path, a vector mask, anchors across subpaths, a segment on its
-/// own, a selection spanning no area (one straight anchor, anchors on one line) and no selection keep
-/// today's whole-path transform.
+/// [`free_transform_point_bounds`] is the frame they span. The reference application applies it to
+/// anchors of a work or saved path, of a shape layer's path or of a vector mask, in one subpath or
+/// across several (#16902). A segment on its own, a selection spanning no area (one straight anchor,
+/// anchors on one line) and no selection keep today's whole-path transform.
 pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
     if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
         return None;
@@ -370,35 +369,41 @@ pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> 
     Some((params, path))
 }
 
+/// Whether ⌘T would open Free Transform Points (#16902): Direct Selection has anchors selected that
+/// the box would transform on their own. The Edit menu then reads Free Transform Points and Transform
+/// Points. Asked by the menu facts every frame, so it returns before looking at a path when no
+/// anchor is selected, and makes the same checks as [`free_transform_path`] without building its
+/// params.
+pub(crate) fn free_transform_points(app: &PhotocraftApp) -> bool {
+    if app.ui.tool != Tool::DirectSelection || app.ui.direct_selection.anchors.is_empty() {
+        return false;
+    }
+    let Some((target, path)) = target_path(app) else { return false };
+    path.control_bounds().is_some() && selected_points_span(app, target, &path)
+}
+
 /// The anchors Free Transform Points acts on: the tool's own anchor selection of the path the box
-/// transforms, in the configuration the reference application was measured in. `None` keeps the
-/// whole-path transform. Every index addresses a knot of `path` and the selection is still the one
-/// this document and revision made, so a selection left over from elsewhere cannot name a point that
-/// is not there.
+/// transforms (a work or saved path, a shape layer's path or a vector mask), in one subpath or
+/// several (#16902). `None` keeps the whole-path transform. Every index addresses a knot of `path`
+/// and the selection is still the one this document and revision made, so a selection left over from
+/// elsewhere cannot name a point that is not there.
 fn free_transform_anchor_selection(app: &PhotocraftApp, target: PathRef, path: &Path) -> Option<Vec<[usize; 2]>> {
-    if app.ui.tool != Tool::DirectSelection || !matches!(target, PathRef::Work | PathRef::Saved(_)) {
-        return None;
+    selected_points_span(app, target, path).then(|| app.ui.direct_selection.anchors.clone())
+}
+
+/// Whether the tool's anchor selection is one [`free_transform_anchor_selection`] hands the box:
+/// every index addresses a knot of `path` ([`point_frame`] checks each) and the anchors span an area.
+fn selected_points_span(app: &PhotocraftApp, target: PathRef, path: &Path) -> bool {
+    if app.ui.tool != Tool::DirectSelection || !matches!(target, PathRef::Work | PathRef::Saved(_) | PathRef::Layer(_)) {
+        return false;
     }
     let ds = &app.ui.direct_selection;
-    if ds.editing.is_some() || ds.segment.is_some() || ds.target != Some(target) || !crate::direct_select::still_valid(app, ds) {
-        return None;
-    }
-    let anchors = &ds.anchors;
-    let [sub, _] = *anchors.first()?;
-    let mut out = Vec::with_capacity(anchors.len());
-    for a in anchors {
-        let [s, k] = *a;
-        // Anchors on several subpaths were not measured: that selection keeps the whole path.
-        if s != sub {
-            return None;
-        }
-        path.subpaths.get(s)?.knots.get(k)?;
-        out.push([s, k]);
+    if ds.anchors.is_empty() || ds.editing.is_some() || ds.segment.is_some() || ds.target != Some(target) || !crate::direct_select::still_valid(app, ds) {
+        return false;
     }
     // A box needs an area to work in: one straight anchor, or anchors on one line, span none, and the
     // session then has no map to move them by. That was not measured, so it keeps the whole path.
-    let (x0, y0, x1, y1) = point_frame(path, &out)?;
-    (x1 > x0 && y1 > y0).then_some(out)
+    point_frame(path, &ds.anchors).is_some_and(|(x0, y0, x1, y1)| x1 > x0 && y1 > y0)
 }
 
 /// The anchors Free Transform Points params name (`[subpath, knot]`, as `path.moveAnchors` names
