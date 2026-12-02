@@ -85,8 +85,7 @@ fn stroke_rows(pressure: Option<f64>) -> (usize, [f32; 4]) {
         Some(p) => json!([x, ROW, p]),
         None => json!([x, ROW]),
     };
-    app.run("paint.historyBrush", json!({"points": [point(STROKE[0]), point(STROKE[1])], "size": 41, "hardness": 100, "snapshot": 0}))
-        .unwrap();
+    app.run("paint.historyBrush", json!({"points": [point(STROKE[0]), point(STROKE[1])], "size": 41, "hardness": 100, "snapshot": 0})).unwrap();
     let document = app.session.active().unwrap();
     let layer = document.active_layer.unwrap();
     let surface = document.doc.layer(layer).unwrap().surface().unwrap();
