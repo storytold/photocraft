@@ -52,10 +52,11 @@ fn cancellation_and_a_refused_sample_leave_block_mode_and_tip_unchanged() {
         let id = open_define_dialog(&mut app);
         let ctx = app.ctx().clone();
         if cancel {
-            app.framework.dialogs.cancel_by_id(&ctx, id);
+            crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
         } else {
             crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-            assert_eq!(crate::dialogs::alerts::alerts(&app).len(), 1);
+            assert!(app.ui.status_error);
+            assert!(app.ui.status.contains("the pixels contain no paint"), "{}", app.ui.status);
         }
 
         assert_eq!(app.ui.tool, Tool::Eraser);
