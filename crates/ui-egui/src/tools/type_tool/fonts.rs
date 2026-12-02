@@ -1,4 +1,4 @@
-use craft::font_manager::picker::{FontFilters, FontPickerSettings, FontPreviewSize};
+use craft::font_manager::picker::{FontFilters, FontPickerSettings, FontPreviewSize, FontScript};
 use craft::text::ui::character::FontPickerSource;
 use craft::ui::contract::Bind;
 use photocraft_engine::prefs::FontPreview;
@@ -95,6 +95,23 @@ pub(super) fn preview_text(app: &PhotocraftApp) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
+/// The scripts the font pickers' script row offers: Latin, the Indic scripts, then the East Asian ones and Thai.
+const PICKER_SCRIPTS: [FontScript; 13] = [
+    FontScript::Latin,
+    FontScript::Devanagari,
+    FontScript::Bengali,
+    FontScript::Gurmukhi,
+    FontScript::Gujarati,
+    FontScript::Odia,
+    FontScript::Tamil,
+    FontScript::Telugu,
+    FontScript::Kannada,
+    FontScript::Malayalam,
+    FontScript::EastAsian,
+    FontScript::Japanese,
+    FontScript::Thai,
+];
+
 /// The font picker's most recent families the settings may hold, whatever the preference says.
 const MAX_RECENT_FONTS: usize = 50;
 
@@ -137,7 +154,11 @@ impl FontSourceState {
     /// The picker's source over this state.
     pub(crate) fn source(&mut self) -> FontPickerSource<'_> {
         let catalog = photocraft_text::fonts::catalog();
-        let mut source = FontPickerSource::new(catalog).settings(Bind::bound(&mut self.settings)).filters(Bind::bound(&mut self.filters)).served(&self.served);
+        let mut source = FontPickerSource::new(catalog)
+            .settings(Bind::bound(&mut self.settings))
+            .filters(Bind::bound(&mut self.filters))
+            .served(&self.served)
+            .scripts(&PICKER_SCRIPTS);
         if let Some(text) = self.preview_text.as_deref() {
             source = source.preview_text(text);
         }

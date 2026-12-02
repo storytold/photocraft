@@ -16,14 +16,14 @@ use craft::text::ui::character::{
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation};
 use craft::ui::runtime::env::UnitKind;
-use photocraft_doc::text::{CharStyle, ParagraphStyle};
+use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
 
 use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
 use super::fonts;
 use super::options_bar::{kerning_at, styles_at};
 use super::panel::{OPENTYPE_BUTTONS, toggle_opentype};
 use super::{LayerId, PhotocraftApp, byte_of, json, text_layer};
-use crate::panels::type_panels_ui::style_options::{character_values as style_character_values, paragraph_values as style_paragraph_values};
+use crate::panels::type_panels_ui::style_options::{character_values as style_character_values, digit_name, paragraph_values as style_paragraph_values};
 
 /// The unit the type controls show lengths in (Preferences ▸ Units & Rulers ▸ Type); pixels follow the document's
 /// resolution. Values stay in points.
@@ -91,6 +91,27 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<(Vec<CharStyle>, Vec<ParagraphS
     let chars: Vec<CharStyle> = texts.iter().flat_map(|t| t.char_runs().into_iter().map(|r| r.style.clone())).collect();
     let paras: Vec<ParagraphStyle> = texts.iter().flat_map(|t| t.paragraph_runs().into_iter().map(|r| r.style.clone())).collect();
     (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras))
+}
+
+/// The Character panel's Digits choices: the engine's `digits` name of each style and its label.
+pub(crate) fn digit_entries() -> Vec<(String, String)> {
+    [
+        (Digits::AsTyped, tl!("As Typed")),
+        (Digits::Western, tl!("Western")),
+        (Digits::Contextual, tl!("Contextual")),
+        (Digits::Devanagari, tl!("Devanagari")),
+        (Digits::Bengali, tl!("Bengali")),
+        (Digits::Gurmukhi, tl!("Gurmukhi")),
+        (Digits::Gujarati, tl!("Gujarati")),
+        (Digits::Odia, tl!("Odia")),
+        (Digits::Tamil, tl!("Tamil")),
+        (Digits::Telugu, tl!("Telugu")),
+        (Digits::Kannada, tl!("Kannada")),
+        (Digits::Malayalam, tl!("Malayalam")),
+    ]
+    .into_iter()
+    .map(|(d, label)| (digit_name(d).to_string(), label.to_string()))
+    .collect()
 }
 
 /// The character values at the target: equal values shown, differing ones mixed. Sizes show as the layer appears
@@ -305,6 +326,7 @@ fn character_step(change: &CharacterChange) -> Option<Step> {
         CharacterChange::Strikethrough(on) => json!({"strikethrough": on}),
         CharacterChange::OpenType { tag, on, .. } => return Some(Step::OpenType { tag, on: *on }),
         CharacterChange::Language(tag) => json!({"language": tag}),
+        CharacterChange::Digits(tag) => json!({"digits": tag}),
         CharacterChange::Axes(axes) => {
             let map: serde_json::Map<String, serde_json::Value> =
                 axes.iter().map(|(tag, v)| (String::from_utf8_lossy(tag).trim().to_string(), json!(v))).collect();
