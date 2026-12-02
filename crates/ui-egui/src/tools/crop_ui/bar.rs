@@ -25,6 +25,9 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .selection_entry(entry)
         .selection_chosen(entry)
         .can_reset(modified)
+        .delete_forced(super::delete_forced(app))
+        .content_aware(!super::content_aware_fill_greyed(app))
+        .no_background(super::no_background(app))
         .help(words.fill_help.clone())
         .show(ui);
     if out.settings_changed || out.ratio.is_some() || out.selection {
@@ -95,15 +98,23 @@ fn preset_outputs(app: &mut PhotocraftApp, ratio: Option<CropRatioChange>, new_p
     }
 }
 
-/// A key of what the bar shows of the Crop tool's frame: Straighten, Reset, the Selection entry and the ✓ and ⊘ cells.
+/// A key of what the bar shows of the Crop tool's frame: Straighten, Reset, the Selection entry, the ✓ and ⊘ cells, a
+/// forced Delete Cropped Pixels (the active document's mode) and a greyed Content-Aware Fill (the active layer).
 /// The task bar's Straighten and Cancel, the tool's keys and a drag of the frame change them without a command, so the
 /// options bar's content version holds this key beside the tool options.
-pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<(bool, bool, bool, bool)> {
+pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<(bool, bool, bool, bool, bool, bool)> {
     if app.ui.tool != Tool::Crop {
         return None;
     }
     let tool = &app.canvas_tools.crop.tool;
-    Some((tool.straighten_armed(), tool.modified(), tool.shows_selection_entry(&app.ui.tool_options.crop), commits_shown(app)))
+    Some((
+        tool.straighten_armed(),
+        tool.modified(),
+        tool.shows_selection_entry(&app.ui.tool_options.crop),
+        commits_shown(app),
+        super::delete_forced(app),
+        !super::content_aware_fill_greyed(app),
+    ))
 }
 
 /// The ✓ and ⊘ cells show while a crop is pending or the frame was edited.

@@ -730,6 +730,12 @@ impl CropSet {
                 return Err("cropFill must be \"background\" or \"contentAware\"".into());
             }
             let fill = parse_like(&crop.fill, v, || "cropFill must be \"background\" or \"contentAware\"".to_string())?;
+            // Greyed in the bar for the active layer (#17686): refused here too, with the bar's reason.
+            if fill == craft::draw::ui::crop::CropFill::ContentAware
+                && let Some(reason) = crate::crop_ui::content_aware_unavailable(app)
+            {
+                return Err(reason);
+            }
             writes.push(Box::new(move |app| app.ui.tool_options.crop.fill = fill));
         }
         // The Crop tool's gear menu: Show Cropped Area and the shield (#1919).
