@@ -255,7 +255,7 @@ fn a_channel_preview_stays_visible_while_pattern_preview_needs_its_composite() {
     app.run("channel.target", json!({"channel": "red"})).unwrap();
     let ctx = app.ctx().clone();
     let dialog = crate::adjust_dialog::open(&mut app, "image.adjustments.levels").unwrap();
-    assert!(crate::adjust_dialog::apply_params(&mut app, dialog, &json!({"inBlack": 100})));
+    assert!(crate::adjust_dialog::apply_params(&mut app, dialog, &json!({"red": {"inBlack": 100}})));
     let (before, _) = filter_channel_preview(&mut app, 0, &ctx).expect("the red channel preview is visible");
     assert!(app.filter_preview.as_ref().unwrap().key.overlay_only);
 

@@ -453,7 +453,7 @@ mod gpu_tests {
 
         let open = |app: &mut PhotocraftApp| {
             let id = crate::adjust_dialog::open(app, "image.adjustments.levels").unwrap();
-            assert!(crate::adjust_dialog::apply_params(app, id, &json!({"inBlack": 100})));
+            assert!(crate::adjust_dialog::apply_params(app, id, &json!({"red": {"inBlack": 100}})));
             id
         };
         let id = open(&mut app);
