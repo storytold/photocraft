@@ -56,11 +56,12 @@ fn open_row_menu(h: &mut AppHarness, name: &str) {
     h.run_steps(4);
 }
 
+fn is_menu_item(role: Role) -> bool {
+    matches!(role, Role::MenuItem | Role::MenuItemCheckBox)
+}
+
 fn menu_point(h: &AppHarness, label: &str) -> Pos2 {
-    let entry = h
-        .query_all_by_label(label)
-        .find(|node| matches!(node.accesskit_node().role(), Role::MenuItem | Role::MenuItemCheckBox))
-        .unwrap_or_else(|| panic!("no menu item named {label:?}"));
+    let entry = h.query_all_by_label(label).find(|node| is_menu_item(node.accesskit_node().role())).unwrap_or_else(|| panic!("no menu item named {label:?}"));
     assert!(!entry.accesskit_node().is_disabled(), "{label} is enabled");
     entry.rect().center()
 }
@@ -73,6 +74,11 @@ fn pick(h: &mut AppHarness, label: &str) {
 fn assert_checked(h: &AppHarness, label: &str) {
     let item = h.get_by_role_and_label(Role::MenuItemCheckBox, label);
     assert_eq!(item.accesskit_node().toggled(), Some(Toggled::True), "{label} is the checked choice");
+}
+
+fn assert_absent(h: &AppHarness, label: &str) {
+    // Properties also has a quick-action button for the active type layer's conversion.
+    assert!(!h.query_all_by_label(label).any(|node| is_menu_item(node.accesskit_node().role())), "{label} is absent from the row menu");
 }
 
 #[test]
@@ -104,7 +110,7 @@ fn text_formatting_submenus_show_and_apply_the_clicked_layers_own_settings() {
     open_row_menu(&mut h, PIXEL);
     h.get_by_label("Rename Layer…");
     for item in [ORIENTATION, ANTI_ALIASING, POINT, PARAGRAPH, WARP] {
-        assert!(h.query_by_label(item).is_none(), "{item} is absent from a pixel layer's menu");
+        assert_absent(&h, item);
     }
 }
 
@@ -117,13 +123,13 @@ fn text_conversion_label_follows_the_shape_and_warp_opens_for_the_clicked_row() 
     for pair in order.windows(2) {
         assert!(menu_point(&h, pair[0]).y < menu_point(&h, pair[1]).y, "{} is above {}", pair[0], pair[1]);
     }
-    assert!(h.query_by_label(POINT).is_none());
+    assert_absent(&h, POINT);
     pick(&mut h, PARAGRAPH);
     assert!(matches!(text(&h, TARGET).shape, TextShape::Box { .. }));
     assert!(matches!(text(&h, OTHER).shape, TextShape::Point));
 
     open_row_menu(&mut h, TARGET);
-    assert!(h.query_by_label(PARAGRAPH).is_none());
+    assert_absent(&h, PARAGRAPH);
     pick(&mut h, POINT);
     assert!(matches!(text(&h, TARGET).shape, TextShape::Point));
 
@@ -148,6 +154,6 @@ fn right_click_on_selected_type_keeps_the_mixed_selection_on_the_generic_menu() 
     assert_eq!(h.state().session.active().unwrap().selected_layers().len(), 2);
     h.get_by_label("Duplicate Layers…");
     for item in [ORIENTATION, ANTI_ALIASING, POINT, PARAGRAPH, WARP] {
-        assert!(h.query_by_label(item).is_none(), "{item} is absent from a mixed selection's menu");
+        assert_absent(&h, item);
     }
 }
