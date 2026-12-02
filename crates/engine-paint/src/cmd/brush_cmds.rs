@@ -291,6 +291,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let fg = brush.color;
     let symmetry = s.active().and_then(|st| st.symmetry.clone());
     let (id, brush, zoom) = stroke_target(s, p, brush)?;
+    let brush = document_mode_brush(s.active().ok_or(EngineError::NoDocument)?.doc.mode, p, brush);
     let cmyk = doc_cmyk_space(s);
     // The live stroke the canvas already rendered for exactly these params: take its pixels
     // instead of rendering the whole stroke again (the hitch at pen-up).
@@ -776,8 +777,9 @@ impl LiveStroke {
         };
         let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_blend_mode(resolve_brush(s, p, cmd)?, p)) };
         let (seed, fg) = (brush.seed, brush.color);
-        let (layer, mut brush, zoom) = stroke_target(s, p, brush)?;
+        let (layer, brush, zoom) = stroke_target(s, p, brush)?;
         let st = s.active().ok_or(EngineError::NoDocument)?;
+        let mut brush = document_mode_brush(st.doc.mode, p, brush);
         let base = (st.doc.id, st.revision);
         let mut doc = (*st.doc).clone();
         let sel = doc.selection.clone();
@@ -1716,6 +1718,21 @@ fn bitmap_threshold_color(s: &Session, c: [f32; 4]) -> [f32; 4] {
     [bw, bw, bw, c[3]]
 }
 
+/// Indexed and Bitmap pixel strokes use a hard, aliased disc and thresholded opacity, except
+/// Dissolve, which keeps the brush's ordinary opacity and hardness behavior.
+fn document_mode_brush(mode: photocraft_color::ColorMode, p: &Value, mut brush: BrushSettings) -> BrushSettings {
+    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && matches!(mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap)
+        && brush.mode != photocraft_color::BlendMode::Dissolve
+    {
+        brush.aliased = true;
+        brush.hardness = 1.0;
+        brush.flow = 1.0;
+        brush.opacity = if brush.opacity >= 0.5 { 1.0 } else { 0.0 };
+    }
+    brush
+}
+
 /// The colour table painting on `p`'s target must stay inside: an Indexed Color document's, or
 /// pure black/white for a Bitmap document (#17601), when the target is layer pixels (masks and
 /// channels are gray, not indexed or bitmap).
@@ -1822,6 +1839,10 @@ mod eraser_block_smoothing_tests;
 #[cfg(test)]
 #[path = "../brush_mask_gray_level_tests.rs"]
 mod brush_mask_gray_level_tests;
+
+#[cfg(test)]
+#[path = "brush_indexed_bitmap_width_tests.rs"]
+mod brush_indexed_bitmap_width_tests;
 
 #[cfg(test)]
 #[path = "color_replacement_modes_tests.rs"]
