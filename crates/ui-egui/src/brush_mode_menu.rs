@@ -142,15 +142,38 @@ pub(crate) fn labels(tool: Tool) -> Vec<&'static str> {
 }
 
 /// Is a row available? Behind and Clear need transparency: greyed on the Background layer.
+/// The Classic gradient also greys Behind on Lock All, locked transparent/image pixels, and a
+/// solid colour fill (#18633); other tools keep the Background-only rule.
 pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
     match item {
         Item::Separator => false,
+        Item::Behind if app.ui.tool == crate::state::Tool::Gradient => gradient_behind_enabled(app),
         Item::Behind | Item::Clear => !app
             .session
             .active()
             .is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| crate::doc_props_ui::is_background(&st.doc, l))),
         _ => true,
     }
+}
+
+/// Whether the Classic gradient's Behind mode can paint into the active layer's transparent areas.
+pub(crate) fn gradient_behind_enabled(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else {
+        return true;
+    };
+    let Some(id) = st.active_layer else {
+        return true;
+    };
+    let Some(l) = st.doc.layer(id) else {
+        return true;
+    };
+    if crate::doc_props_ui::is_background(&st.doc, l) {
+        return false;
+    }
+    if l.locks.all || l.locks.transparency || l.locks.pixels {
+        return false;
+    }
+    !matches!(l.content, photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Solid(_)))
 }
 
 /// The checked row: `tool`'s current mode, as its options bar shows it.
