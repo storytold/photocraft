@@ -413,6 +413,18 @@ fn an_unreadable_file_in_a_flatpak_says_how_to_reach_it() {
     assert!(odd.ends_with(r"--filesystem='/media/me/$Photos/Bob'\''s' ai.storyteller.photocraft`"), "{odd}");
 }
 
+/// A copied folder named like an image opens but can't be read (EISDIR): it isn't an image,
+/// so it is skipped like other non-images rather than reported as an unreadable file.
+#[test]
+fn a_folder_named_like_an_image_is_skipped_not_reported() {
+    let folder = temp("folder-named-png").join("archive.png");
+    std::fs::create_dir_all(&folder).unwrap();
+    assert_eq!(image_from_files(std::slice::from_ref(&folder)), Ok(None));
+    // A missing image-named file next to it is still the paste's error.
+    let gone = folder.with_file_name("gone.png");
+    assert!(image_from_files(&[folder, gone]).unwrap_err().starts_with("Can't read gone.png: "));
+}
+
 #[test]
 fn a_damaged_image_is_skipped_not_a_panic() {
     let dir = temp("damaged");

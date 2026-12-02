@@ -279,8 +279,10 @@ fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, St
         let path = path.to_str().map_or_else(|| path.clone(), |s| PathBuf::from(s.trim_end_matches('\r')));
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         let named_like_image = photocraft_codecs::from_extension(ext).is_some();
+        // A folder named like an image opens but fails to read (EISDIR): it isn't an image, so
+        // it is skipped like other non-images. A path that can't be looked up isn't a folder.
         let mut note = |error: std::io::Error| {
-            if named_like_image && unreadable.is_none() {
+            if named_like_image && unreadable.is_none() && !path.is_dir() {
                 unreadable = Some((path.clone(), error));
             }
         };
