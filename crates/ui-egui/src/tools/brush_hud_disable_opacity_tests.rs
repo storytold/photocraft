@@ -2,7 +2,7 @@ use serde_json::json;
 
 use super::*;
 
-use crate::canvas::{ToolEvent, testing};
+use crate::canvas::testing;
 
 const OPACITY: f32 = 0.473;
 
@@ -21,9 +21,9 @@ fn app(vary: bool, disable: bool) -> Box<PhotocraftApp> {
 
 fn drag(app: &mut PhotocraftApp, x: f64, y: f64) {
     let chord = egui::Modifiers { alt: true, ctrl: true, ..Default::default() };
-    crate::canvas::tool_event_response(app, ToolEvent::Down { x: 100.0, y: 50.0, pressure: 1.0 }, chord);
-    crate::canvas::tool_event_response(app, ToolEvent::Move { x, y, pressure: 1.0 }, chord);
-    crate::canvas::tool_event_response(app, ToolEvent::Up { x, y }, chord);
+    testing::press(app, [100.0, 50.0], chord);
+    testing::move_to(app, [x, y], chord);
+    testing::release(app, [x, y], chord);
 }
 
 #[test]
@@ -60,5 +60,26 @@ fn the_brush_hud_keeps_the_enabled_level_axes() {
         drag(&mut hardness, 100.0, 75.0);
         assert!(hardness.session.tools.brush.hardness > 0.5);
         assert_eq!(hardness.session.tools.brush.opacity, OPACITY);
+    }
+}
+
+#[test]
+fn cancelling_the_hud_restores_exact_opacity_after_the_preference_turns_on() {
+    for disabled_at_start in [false, true] {
+        let mut app = app(false, disabled_at_start);
+        let chord = egui::Modifiers { alt: true, ctrl: true, ..Default::default() };
+        testing::press(&mut app, [100.0, 50.0], chord);
+        testing::move_to(&mut app, [125.0, 75.0], chord);
+        assert!(app.session.tools.brush.size > 40.0);
+        if disabled_at_start {
+            assert_eq!(app.session.tools.brush.opacity, OPACITY);
+        } else {
+            assert!(app.session.tools.brush.opacity > OPACITY);
+            app.run("prefs.set", json!({"path": "tools.disableBrushOpacityOnHud", "value": true})).unwrap();
+        }
+
+        testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        let brush = &app.session.tools.brush;
+        assert_eq!((brush.size, brush.hardness, brush.opacity), (40.0, 0.5, OPACITY));
     }
 }
