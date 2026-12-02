@@ -50,8 +50,7 @@ fn zoom_shortcuts_follow_the_active_document_when_all_documents_float() {
     assert_eq!(h.state().ui.document_windows.floating.len(), 3);
     assert_shortcuts_match_menu(&mut h, 2);
 
-    let id = h.state().session.documents()[1].doc.id;
-    invoke(&mut h, &format!("window.document.{}", id.0));
+    invoke(&mut h, "window.document.1");
     assert_shortcuts_match_menu(&mut h, 1);
 
     invoke(&mut h, "window.arrange.consolidateAllToTabs");
