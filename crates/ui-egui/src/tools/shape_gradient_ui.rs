@@ -67,12 +67,7 @@ fn same_stops(a: &Fill, b: &Fill) -> bool {
 
 /// The Gradient tab for `fill`: presets (recent first), stops, style, angle, scale, reverse, dither
 /// and align. Returns the edited gradient and the requested colour stop, when present.
-pub(crate) fn editor(
-    ui: &mut egui::Ui,
-    fill: &Fill,
-    gradients: &mut ShapeGradients,
-    state: Bind<PresetState<GradientRef>>,
-) -> (Option<Fill>, Option<usize>) {
+pub(crate) fn editor(ui: &mut egui::Ui, fill: &Fill, gradients: &mut ShapeGradients, state: Bind<PresetState<GradientRef>>) -> (Option<Fill>, Option<usize>) {
     let Fill::Gradient { .. } = fill else { return (None, None) };
     let before = stops::fill_value(fill);
     let mut value = before.clone();

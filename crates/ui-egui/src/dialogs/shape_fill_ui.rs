@@ -107,10 +107,13 @@ pub(crate) fn confirm_gradient_stop(app: &mut PhotocraftApp, target: &GradientSt
     if rgb == target.rgb || paint_of(&st.doc, target.layer, target.which).flatten().as_ref() != Some(&target.paint) {
         return Ok(Value::Null);
     }
-    app.run(COMMAND, json!({
-        "layer": target.layer.0,
-        "gradientStop": {"paint": target.which.key(), "index": target.index, "color": rgb}
-    }))
+    app.run(
+        COMMAND,
+        json!({
+            "layer": target.layer.0,
+            "gradientStop": {"paint": target.which.key(), "index": target.index, "color": rgb}
+        }),
+    )
 }
 
 /// The solid fill colour of shape layer `layer`, if it has one (not a gradient, pattern or none).

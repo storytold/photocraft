@@ -568,9 +568,10 @@ fn a_shape_properties_gradient_color_well_samples_only_the_requested_stop() -> R
         h.run_steps(2);
         h.get_by_role_and_label(Role::ColorWell, "Color").click();
         h.run_steps(2);
-        let (dialog, _) = color_picker_ui::find(h.state(), |target| {
-            matches!(target, PickTarget::ShapeGradientStop(t) if t.layer == layer && t.which == which && t.index == 0)
-        })
+        let (dialog, _) = color_picker_ui::find(
+            h.state(),
+            |target| matches!(target, PickTarget::ShapeGradientStop(t) if t.layer == layer && t.which == which && t.index == 0),
+        )
         .ok_or("the selected stop did not open the existing app picker")?;
         let title = color_picker_ui::title_for(tl!("Stop Color"));
         assert!(h.query_all_by_label(&title).next().is_some(), "the stop picker shows its localized title");
