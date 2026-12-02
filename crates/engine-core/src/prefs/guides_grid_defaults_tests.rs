@@ -52,6 +52,8 @@ fn saved_guide_choices_survive_loading_until_the_section_is_reset() {
         assert_eq!(&loaded[key], value, "stored {key}");
     }
 
-    s.execute("prefs.reset", json!({"section": SECTION})).unwrap();
+    s.execute("prefs.set", json!({"path": "tools.showTooltips", "value": false})).unwrap();
+    s.execute("prefs.reset", json!({"path": SECTION})).unwrap();
     assert_eq!(s.execute("prefs.get", json!({"path": SECTION})).unwrap(), measured_defaults());
+    assert_eq!(s.execute("prefs.get", json!({"path": "tools.showTooltips"})).unwrap(), json!(false));
 }
