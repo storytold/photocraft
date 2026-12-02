@@ -220,7 +220,7 @@ pub fn background_eraser_target_refusal(s: &Session, p: &Value) -> Option<&'stat
             Some(CHANNEL_TARGET_REFUSED)
         }
         crate::channel_cmds::Target::Alpha(_) => Some(ALPHA_TARGET_REFUSED),
-        crate::channel_cmds::Target::QuickMask if st.doc.selection.is_none() => Some(ALPHA_TARGET_REFUSED),
+        crate::channel_cmds::Target::QuickMask => Some(ALPHA_TARGET_REFUSED),
         _ => None,
     }
 }

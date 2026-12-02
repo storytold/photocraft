@@ -106,6 +106,16 @@ fn the_quick_mask_refuses_the_press_and_the_drag() {
         for points in [&CLICK[..], &DRAG[..]] {
             assert_refused(&mut s, stroke(points, json!("quickMask")), ALPHA_TARGET_REFUSED, &format!("{depth}-bit Quick Mask, {} points", points.len()));
         }
+        // A selection drawn in Quick Mask mode, to limit painting on the mask, changes nothing.
+        s.execute("select.rect", json!({"x": 0, "y": 10, "width": 64, "height": 20, "antiAlias": false})).unwrap();
+        for points in [&CLICK[..], &DRAG[..]] {
+            assert_refused(
+                &mut s,
+                stroke(points, json!("quickMask")),
+                ALPHA_TARGET_REFUSED,
+                &format!("{depth}-bit Quick Mask with a selection, {} points", points.len()),
+            );
+        }
     }
 }
 
