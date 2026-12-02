@@ -14,7 +14,7 @@ use std::sync::Arc;
 use craft::behavior::NumberCodec;
 use craft::host::{PickRequest, Picked};
 use craft::ui::contract::{Bind, Show as _};
-use craft::ui::dialog::{DialogId, dialog_id};
+use craft::ui::dialog::{DialogId, StackDialog as _, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
@@ -205,6 +205,12 @@ pub const PREVIEWED: &[&str] = &[
 /// Whether the dialog of `command` offers the Preview box and a live preview.
 pub(crate) fn previews(command: &str) -> bool {
     command.starts_with("filter.") || PREVIEWED.contains(&command)
+}
+
+/// Whether the open Convert to Profile dialog currently asks to preview the active document.
+/// Read the live checkbox, since a worker result may arrive late or remain while OK commits.
+pub(crate) fn convert_profile_previewing(app: &PhotocraftApp) -> bool {
+    app.framework.dialogs.get::<HostedParamDialog>().is_some_and(|dialog| dialog.key() == Some("edit.convertToProfile") && dialog.is_previewing())
 }
 
 /// Whether `command` opens a schema dialog.
