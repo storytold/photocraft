@@ -34,9 +34,7 @@ fn erase(s: &mut Session, tolerance: i32) -> Result<Vec<bool>> {
 
 #[test]
 fn selected_lab_levels_include_exact_bounds_and_count_opposite_changes_twice() -> Result<()> {
-    let samples = [
-        [128, 128, 128], [128, 138, 128], [128, 128, 118], [128, 140, 128], [78, 128, 128], [76, 128, 128], [128, 138, 118], [128, 140, 116],
-    ];
+    let samples = [[128, 128, 128], [128, 138, 128], [128, 128, 118], [128, 140, 128], [78, 128, 128], [76, 128, 128], [128, 138, 118], [128, 140, 116]];
     for (tolerance, expected) in [
         (10, [true, true, true, false, false, false, false, false]),
         (20, [true, true, true, true, false, false, true, false]),
@@ -63,8 +61,7 @@ fn the_erase_set_matches_the_lab_rule_around_a_non_neutral_seed() -> Result<()> 
             .iter()
             .map(|&sample| {
                 let [l, a, b] = std::array::from_fn(|i| i32::from(sample[i]) - i32::from(seed[i]));
-                l.abs().max(a.abs()).max(b.abs()) <= tolerance
-                    && (l - a).abs().max((l - b).abs()).max((a - b).abs()) <= tolerance
+                l.abs().max(a.abs()).max(b.abs()) <= tolerance && (l - a).abs().max((l - b).abs()).max((a - b).abs()) <= tolerance
             })
             .collect();
         assert_eq!(erase(&mut scene(&samples)?, tolerance)?, want, "tolerance {tolerance}");

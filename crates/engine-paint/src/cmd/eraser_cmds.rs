@@ -369,11 +369,11 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod magic_eraser_contiguous_selection_bounds_tests;
 #[cfg(test)]
+mod magic_eraser_lab_levels_tests;
+#[cfg(test)]
 mod magic_eraser_mode_refusal_tests;
 #[cfg(test)]
 mod magic_eraser_tolerance_tests;
-#[cfg(test)]
-mod magic_eraser_lab_levels_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
