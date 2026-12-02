@@ -17,6 +17,10 @@ fn toolbar_shift_click_cycles_backwards_without_document_edits() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
         app.ui.view.screen_mode = initial;
+        // This test isolates cycling; notice/Cancel acceptance has its own hosted regression.
+        app.session.edit_prefs(|prefs| {
+            prefs.dialogs.insert(crate::dialogs::full_screen_notice::PREF.into(), json!({"skip":true}));
+        });
         let before = app.session.active().unwrap().history.past_len();
         let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
         if initial == ScreenMode::FullScreen {
