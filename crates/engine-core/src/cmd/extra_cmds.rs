@@ -550,6 +550,20 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0}))
 }
 
+/// The `mode` of `layer.new.layerFromBackground`'s params `p` that the desktop app asks about with the reduced New
+/// Layer dialog (Mode Normal, the other values kept) instead of converting, as the reference application shows it
+/// for a mode greyed in `doc` (#18167). Measured in Grayscale and Lab documents only; elsewhere (and headless, where
+/// nothing can ask) the command refuses a greyed mode with an error naming it.
+pub fn layer_from_background_greyed_mode(doc: &Document, p: &Value) -> Option<photocraft_doc::BlendMode> {
+    use photocraft_color::ColorMode::{Grayscale, Lab};
+    if !matches!(doc.mode, Grayscale | Lab) {
+        return None;
+    }
+    // Params the command refuses anyway (a bad colour, an unknown mode) are left to its error.
+    let mode = background_layer_options(p).ok()?.mode?;
+    crate::new_layer::greyed_modes(doc).contains(&mode).then_some(mode)
+}
+
 fn bad_from_background(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: "layer.new.layerFromBackground".into(), msg: msg.into() }
 }
@@ -1134,7 +1148,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Layer From Background…",
             &["Layer", "New"],
             None,
-            r##"{"ifPresent":bool=false (true: a document without a Background is left as it is, as a Photoshop action's step needs on an image that opened as a normal layer),"select":bool=true (false: the targeted layer stays targeted),"show":bool=true (true: a hidden Background becomes a visible layer, as the menu command does; false: it keeps its visibility, as an action's step does),"name":str?=the lowest free "Layer N" from 0 (empty or spaces: that default),"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":"Normal|Multiply|…"="Normal" (not Pass Through; modes the New Layer dialog greys are an error),"opacity":0..1=1 (clamped)} (no params: the menu item opens the New Layer dialog)"##,
+            r##"{"ifPresent":bool=false (true: a document without a Background is left as it is, as a Photoshop action's step needs on an image that opened as a normal layer),"select":bool=true (false: the targeted layer stays targeted),"show":bool=true (true: a hidden Background becomes a visible layer, as the menu command does; false: it keeps its visibility, as an action's step does),"name":str?=the lowest free "Layer N" from 0 (empty or spaces: that default),"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":"Normal|Multiply|…"="Normal" (not Pass Through; modes the New Layer dialog greys are an error; in the desktop app a menu request with one in a Grayscale or Lab document opens the dialog with Mode Normal instead),"opacity":0..1=1 (clamped)} (no params: the menu item opens the New Layer dialog)"##,
             has_background,
             layer_from_background
         ),
@@ -1346,3 +1360,7 @@ mod layer_from_background_history_tests;
 #[cfg(test)]
 #[path = "layer_from_background_dialog_tests.rs"]
 mod layer_from_background_dialog_tests;
+
+#[cfg(test)]
+#[path = "layer_from_background_greyed_mode_tests.rs"]
+mod layer_from_background_greyed_mode_tests;

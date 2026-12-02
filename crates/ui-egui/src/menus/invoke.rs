@@ -589,6 +589,12 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         crate::dialogs::layer_from_background_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => {
             Ok(dialog_reply(crate::dialogs::layer_from_background_ui::open(app)?))
         }
+        // A mode greyed in the document asks with that dialog too, Mode Normal and the other values kept (#18167).
+        crate::dialogs::layer_from_background_ui::COMMAND if crate::dialogs::layer_from_background_ui::asks_about(app, &params).is_some() => {
+            let mut reply = dialog_reply(crate::dialogs::layer_from_background_ui::open_for_greyed_mode(app, &params)?);
+            reply["greyedMode"] = params["mode"].clone();
+            Ok(reply)
+        }
         // Layer › Layer Style › <effect>… opens the Layer Style dialog on that effect.
         ls if params.as_object().is_none_or(|o| o.is_empty())
             && ls.strip_prefix("layer.layerStyle.").is_some_and(|k| crate::layer_style::KINDS.iter().any(|(kind, _)| *kind == k)) =>

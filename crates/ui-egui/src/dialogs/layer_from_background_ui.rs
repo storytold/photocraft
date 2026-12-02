@@ -6,9 +6,9 @@
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
-use photocraft_doc::LabelColor;
+use photocraft_doc::{BlendMode, LabelColor};
 use serde_json::{Value, json};
 
 use super::new_layer_ui;
@@ -25,6 +25,37 @@ pub(crate) fn owns(key: &str) -> bool {
 
 /// Open the dialog for the active document, with the name the converted Background would get.
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_with(app, DialogFields::new(), Value::Null)
+}
+
+/// A request with a mode greyed in the document (#18167): the dialog opens with Mode Normal and the request's other
+/// values, as the reference application shows it even with dialogs turned off. `None`: the request runs as it is (a
+/// valid mode, or a document where the command refuses the mode by name): see [`asks_about`].
+pub fn open_for_greyed_mode(app: &mut PhotocraftApp, p: &Value) -> Result<DialogId, String> {
+    let greyed = asks_about(app, p).ok_or("the request's mode is not greyed in the document")?;
+    let mut fields = DialogFields::new();
+    if let Some(name) = p.get("name").and_then(Value::as_str).map(|n| n.trim_matches(' ')).filter(|n| !n.is_empty()) {
+        fields.set("name", FieldValue::Text(name.to_string()));
+    }
+    if let Some(color) = p.get("color").and_then(Value::as_str) {
+        fields.set("color", FieldValue::Text(color.to_string()));
+    }
+    if let Some(opacity) = p.get("opacity").and_then(Value::as_f64).filter(|o| o.is_finite()) {
+        fields.set("opacity", FieldValue::Number((opacity.clamp(0.0, 1.0) * 100.0).round()));
+    }
+    open_with(app, fields, json!({ GREYED_MODE: greyed.label() }))
+}
+
+/// The greyed mode a `layer.new.layerFromBackground` request with params `p` asks about with the dialog in the active
+/// document, if any (#18167).
+pub fn asks_about(app: &PhotocraftApp, p: &Value) -> Option<BlendMode> {
+    photocraft_engine::extra_cmds::layer_from_background_greyed_mode(&app.session.active()?.doc, p)
+}
+
+/// The captured value's key for the greyed mode a dialog was opened for; its Cancel is reported.
+const GREYED_MODE: &str = "greyedMode";
+
+fn open_with(app: &mut PhotocraftApp, fields: DialogFields, captured: Value) -> Result<DialogId, String> {
     // Where the command is greyed (no Background) the dialog opens nothing and says why, as the menu entry is greyed.
     if let Some(why) = app.session.disabled_reason(COMMAND) {
         return Err(why);
@@ -33,7 +64,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     // The command's own default: an empty Name gives the same name.
     let name = photocraft_engine::extra_cmds::layer_from_background_name(doc);
     let mode_row = new_layer_ui::layer_mode_param(doc).not_remembered();
-    Ok(params::open_param_unsaved(app, COMMAND, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
+    Ok(params::open_param_unsaved(app, COMMAND, fields, captured, move |fields: &mut DialogFields| {
         let rows = vec![
             Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).select_on_focus().beside_next(),
             color_row(),
@@ -43,6 +74,15 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         ];
         ParamDialog::command(COMMAND, tl!("New Layer"), rows).values(Bind::bound(fields))
     }))
+}
+
+/// Cancel: the Background stays. A dialog a request with a greyed mode opened says so, as the reference application
+/// tells the script that the user cancelled the operation; a plain menu Cancel says nothing.
+pub(crate) fn cancel(app: &mut PhotocraftApp, _ctx: &egui::Context, _id: DialogId) {
+    if params::captured(app, COMMAND).get(GREYED_MODE).is_some() {
+        app.ui.status = tl!("Layer from Background was cancelled").into();
+        app.ui.status_error = true;
+    }
 }
 
 /// The Color row: the colour tags, the first reading None with a separator after it, as in the reference
@@ -79,3 +119,7 @@ pub fn params(f: &DialogFields) -> Value {
 #[cfg(test)]
 #[path = "layer_from_background_dialog_tests.rs"]
 mod layer_from_background_dialog_tests;
+
+#[cfg(test)]
+#[path = "layer_from_background_greyed_mode_tests.rs"]
+mod layer_from_background_greyed_mode_tests;
