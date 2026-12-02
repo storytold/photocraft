@@ -36,13 +36,13 @@ fn satin_clamps_command_values_and_keeps_in_range_angles() {
 #[test]
 fn satin_keeps_the_values_reopened_from_psd_when_they_are_unchanged() {
     let mut s = session();
-    s.execute("select.rect", json!({"x": 5, "y": 7, "width": 17, "height": 15})).unwrap();
-    s.execute("edit.fill", json!({"contents": "color", "color": "#ff8000"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
     s.execute("layer.layerStyle.satin", json!({})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
     s.edit("Set stored Satin", |doc, _| {
-        let [Effect::Satin(satin)] = doc.layer_mut(id).unwrap().effects.items.as_mut_slice() else { panic!("expected one Satin") };
+        let layer = doc.layer_mut(id).unwrap();
+        let orange = [1.0, 128.0 / 255.0, 0.0, 1.0];
+        layer.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::from_xywh(5, 7, 17, 15), &orange);
+        let [Effect::Satin(satin)] = layer.effects.items.as_mut_slice() else { panic!("expected one Satin") };
         (satin.angle, satin.distance, satin.size) = (-400.0, 300.0, 310.0);
         Ok(())
     })
