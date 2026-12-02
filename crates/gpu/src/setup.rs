@@ -5,7 +5,7 @@ use super::paging::{cell_rect, field_reaches, first_error, grid_rects};
 use super::pipelines::{NO_EFFECT_MAPS, Pipelines};
 use super::textures::{FxEntry, Resident, Tex, TexKind};
 use super::{
-    Compositor, DeviceHealth, DocId, Document, Fault, HashMap, LayerContent, LayerOperator, Plan, Rect, Role, TILE_SIZE, Unsupported, fx, operator, plan,
+    Compositor, DeviceHealth, DocId, Document, Fault, HashMap, LayerOperator, Plan, Rect, Role, TILE_SIZE, Unsupported, fx, operator, plan,
     prefix, timing,
 };
 

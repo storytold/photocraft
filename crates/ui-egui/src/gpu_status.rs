@@ -486,6 +486,7 @@ mod tests {
                     params: json!({}),
                     k: 1,
                     tool_colors: (app.session.tools.foreground, app.session.tools.background),
+                    scratch: crate::scratch_reads::generation(),
                 },
                 result: None,
                 flat: None,
