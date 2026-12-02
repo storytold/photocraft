@@ -96,7 +96,8 @@ fn main_window_zoom_shortcuts_reach_a_separate_viewport() {
             focused: false,
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+        let mut output = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+        output.textures_delta.clear();
     });
     let mut h = Harness::builder().with_size(egui::vec2(1100.0, 780.0)).with_max_steps(64).build_eframe(|cc| {
         use craft::window::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
