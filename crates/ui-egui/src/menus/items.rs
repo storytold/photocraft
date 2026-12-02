@@ -182,14 +182,16 @@ fn decorate(row: &mut Row) {
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // 1) Photoshop's full menu tree, in Photoshop order; live where we implement the command.
+    let perspective_crop = crate::perspective_crop_ui::menu_document(app).is_some();
     let mut rows: Vec<Row> = crate::menu_catalog::CATALOG
         .iter()
         .map(|&(path, label, sc, id)| {
             if label == "---" {
                 return Row::separator(path);
             }
-            let live = is_live(id);
-            let mut row = Row::new(path, id, label).enabled(live && is_enabled(app, id));
+            // Keyboard Shortcuts also belongs to Edit; only its duplicate Workspace row is disabled.
+            let workspace_shortcuts = perspective_crop && id == "edit.keyboardShortcuts" && path == &["Window", "Workspace"];
+            let mut row = Row::new(path, id, label).enabled(!workspace_shortcuts && is_live(id) && is_enabled(app, id));
             if let Some(chord) = shortcut_of(app, id, sc) {
                 row = row.shortcut(chord);
             }

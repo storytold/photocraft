@@ -55,15 +55,37 @@ pub(crate) fn menu_document(app: &PhotocraftApp) -> Option<usize> {
 
 /// Whether a menu command remains available while the given document has a complete Perspective Crop quad.
 pub(crate) fn menu_available(id: &str, active: usize) -> bool {
-    if id.starts_with("file.") {
-        return matches!(id, "file.close" | "file.save" | "file.saveAs" | "file.saveACopy" | "file.exit");
+    if file_menu_blocks(id) {
+        return false;
     }
     if let Some(index) = id.strip_prefix(crate::menus::DOCUMENT_ITEM) {
         return index.parse::<usize>() == Ok(active);
     }
     !id.starts_with("window.arrange.")
         && !id.starts_with("window.workspace.")
-        && !matches!(id, "window.newWindowForDocument" | "window.panel.adjustments" | "window.panel.contextualTaskBar" | "window.toggle.contextualTaskBar")
+        && !matches!(
+            id,
+            "window.newWindowForDocument"
+                | "window.panel.adjustments"
+                | "window.panel.contextualTaskBar"
+                | "window.toggle.contextualTaskBar"
+                | "workspace.reset"
+                | "workspace.new"
+                | "workspace.delete"
+                | "workspace.lock"
+        )
+}
+
+/// Keeps automation-only commands and tab actions outside the File menu on their existing paths.
+fn file_menu_blocks(id: &str) -> bool {
+    if !id.starts_with("file.") || matches!(id, "file.close" | "file.save" | "file.saveAs" | "file.saveACopy" | "file.exit" | "file.generate.imageAssets") {
+        return false;
+    }
+    id.starts_with("file.openRecent.")
+        || id == "file.clearRecent"
+        || photocraft_engine::commands::find(id).is_some_and(|command| command.menu.first() == Some(&"File"))
+        || crate::menus::UI_COMMANDS.iter().any(|(command, _, path, _)| *command == id && path.first() == Some(&"File"))
+        || crate::menu_catalog::CATALOG.iter().any(|(path, _, _, command)| *command == id && path.first() == Some(&"File"))
 }
 
 /// A direct shell invocation must obey the same rule as the visible menus.
