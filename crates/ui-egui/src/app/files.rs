@@ -8,6 +8,22 @@ use super::{
 };
 use crate::{camera_raw_ui, dds_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
 
+pub(crate) struct SavedFile<'a> {
+    pub(crate) path: &'a str,
+    #[cfg(windows)]
+    pub(crate) published: Option<crate::update_file_ownership::UpdateDocumentClaim>,
+}
+
+impl<'a> From<&'a str> for SavedFile<'a> {
+    fn from(path: &'a str) -> Self {
+        Self {
+            path,
+            #[cfg(windows)]
+            published: None,
+        }
+    }
+}
+
 impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
     /// first, capped at Preferences › File Handling › Recent File List Contains. The list lives in
@@ -622,18 +638,22 @@ impl PhotocraftApp {
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
         let (bytes, warnings) = export(&st.doc, &path, settings)?;
         #[cfg(windows)]
-        if let Some(destination) = destination {
+        let published = if let Some(destination) = destination {
             destination.write_bytes(&bytes, &|_| {}).map_err(|error| error.to_string())?;
-            if !copy {
-                self.remember_published_update_file(Some(destination.published()?));
-            }
+            (!copy).then(|| destination.published()).transpose()?
         } else {
             self.services.write.as_mut().ok_or("no writer configured")?(&path, &bytes)?;
-        }
+            None
+        };
         #[cfg(not(windows))]
         self.services.write.as_mut().ok_or("no writer configured")?(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
-        self.saved(doc, revision, &path, &warnings, copy);
+        let file = SavedFile {
+            path: &path,
+            #[cfg(windows)]
+            published,
+        };
+        self.record_save(doc, revision, file, &warnings, copy, SaveKind::User);
         Ok(Some((path, warnings)))
     }
 
@@ -681,18 +701,21 @@ impl PhotocraftApp {
         notices::post(self, title, lines, craft::theme::variant::Tone::Neutral, None);
     }
 
+    #[cfg(test)]
+    pub(crate) fn saved(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
+        self.record_save(doc, revision, path.into(), warnings, copy, SaveKind::User);
+    }
+
     /// Record a written save of document `doc` as it was at `revision`: its name, path and saved
     /// state (unless a copy), the status, script events and the warnings.
-    pub(crate) fn saved(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
-        self.saved_inner(doc, revision, path, warnings, copy, SaveKind::User);
-    }
-
-    /// [`Self::saved`] for automation saves: no user-configured hooks (docs/control-protocol.md).
-    pub(crate) fn saved_automation(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
-        self.saved_inner(doc, revision, path, warnings, copy, SaveKind::Automation);
-    }
-
-    fn saved_inner(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool, kind: SaveKind) {
+    pub(crate) fn record_save(&mut self, doc: DocId, revision: u64, file: SavedFile<'_>, warnings: &[String], copy: bool, kind: SaveKind) {
+        let path = file.path;
+        #[cfg(windows)]
+        let opened_file = file.published.filter(|claim| !copy && claim.path() == path).map(|claim| {
+            let opened_file = photocraft_engine::jobs::OpenedFile { path: path.to_owned(), identity: claim.identity() };
+            self.remember_published_update_file(Some(claim));
+            opened_file
+        });
         // Per-output Image Assets failures from the after-save hook, reported with this save (#11117).
         let mut asset_errors: Vec<String> = Vec::new();
         // The successful outputs and their folder, kept for the partial-failure status line.
@@ -721,6 +744,10 @@ impl PhotocraftApp {
                     // The job locked the document, but record the revision that was written.
                     if let Some(st) = app.session.active_mut() {
                         st.saved_revision = revision;
+                        #[cfg(windows)]
+                        if !app.services.write_unconfirmed {
+                            st.opened_file = opened_file;
+                        }
                     }
                     app.remember_stamp(doc, path);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
@@ -889,7 +916,7 @@ impl PhotocraftApp {
         let (bytes, warnings) = export(&state.doc, &target, &settings)?;
         let write = self.services.automation_write.as_mut().ok_or("automation write authority is not configured")?;
         write(&target, &bytes)?;
-        self.saved_automation(doc, revision, &target, &warnings, false);
+        self.record_save(doc, revision, target.as_str().into(), &warnings, false, SaveKind::Automation);
         Ok(reply(&target, &warnings))
     }
 }
@@ -935,6 +962,48 @@ pub(crate) fn ensure_memory_to_save(doc: &photocraft_engine::doc::Document, path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn save_completion_retains_the_published_identity_for_its_document() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::update_file_ownership::UpdateFileOwnership;
+
+        let directory = tempfile::tempdir()?;
+        let saved_path = directory.path().join("document.pcraft");
+        let copy_path = directory.path().join("copy.pcraft");
+        std::fs::write(&saved_path, b"saved document")?;
+        std::fs::write(&copy_path, b"saved copy")?;
+        let path = saved_path.to_str().unwrap();
+        let copy = copy_path.to_str().unwrap();
+        let owner = UpdateFileOwnership::new(directory.path())?;
+        let published = owner.claim_document(path)?;
+        let identity = published.identity();
+
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let _ = app.enable_update_file_protection(owner.clone());
+        app.session.execute("file.new", json!({"width": 8, "height": 8}))?;
+        let source = app.session.active().unwrap();
+        let (doc, revision) = (source.doc.id, source.revision);
+        app.session.execute("file.new", json!({"width": 8, "height": 8}))?;
+        let other = app.session.active().unwrap().doc.id;
+
+        app.record_save(doc, revision, SavedFile { path, published: Some(published) }, &[], false, SaveKind::User);
+        app.record_save(doc, revision, SavedFile { path: copy, published: Some(owner.claim_document(copy)?) }, &[], true, SaveKind::User);
+
+        let source = app.session.documents().iter().find(|state| state.doc.id == doc).unwrap();
+        assert_eq!(source.saved_revision, revision);
+        assert_eq!(source.path.as_deref(), Some(path));
+        let opened = source.opened_file.as_ref().unwrap();
+        assert_eq!(opened.path, path);
+        assert_eq!(opened.identity, identity);
+        assert_eq!(app.session.active().unwrap().doc.id, other);
+        assert!(app.session.active().unwrap().opened_file.is_none());
+
+        app.saved(doc, revision, path, &[], false);
+        let source = app.session.documents().iter().find(|state| state.doc.id == doc).unwrap();
+        assert!(source.opened_file.is_none());
+        Ok(())
+    }
 
     /// #11117: when Image Assets partially failed after a successful user save, the failures
     /// were dropped with the hook result and the status only counted the assets that worked.

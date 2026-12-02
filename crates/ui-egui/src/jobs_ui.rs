@@ -36,6 +36,7 @@ use photocraft_engine::jobs::{CancelRefused, JobCtx, JobEvent, JobId, JobInfo, J
 use serde_json::{Value, json};
 
 use crate::{ExportSettings, PhotocraftApp, SaveFileFn, notices};
+use crate::{app::SavedFile, services::SaveKind};
 
 /// Delay before the blocking progress overlay appears (quick jobs finish without it).
 pub const DIALOG_DELAY_MS: f64 = 250.0;
@@ -537,13 +538,13 @@ pub fn start_save(
     match started.map_err(|e| e.to_string())? {
         Started::Done(v) => {
             let warnings = warnings_of(&v);
-            #[cfg(windows)]
-            app.remember_published_update_file(state.published_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
-            if automation {
-                app.saved_automation(doc, revision, &path, &warnings, copy);
-            } else {
-                app.saved(doc, revision, &path, &warnings, copy);
-            }
+            let file = SavedFile {
+                path: &path,
+                #[cfg(windows)]
+                published: state.published_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(),
+            };
+            let kind = if automation { SaveKind::Automation } else { SaveKind::User };
+            app.record_save(doc, revision, file, &warnings, copy, kind);
             Ok(Some((path, warnings)))
         }
         Started::Job(job) => {
@@ -569,13 +570,13 @@ fn warnings_of(v: &Value) -> Vec<String> {
 fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, label: &str, outcome: JobOutcome) {
     match outcome {
         JobOutcome::Done(v) => {
-            #[cfg(windows)]
-            app.remember_published_update_file(save.state.published_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
-            if save.automation {
-                app.saved_automation(save.doc, save.revision, &save.path, &warnings_of(&v), save.copy);
-            } else {
-                app.saved(save.doc, save.revision, &save.path, &warnings_of(&v), save.copy);
-            }
+            let file = SavedFile {
+                path: &save.path,
+                #[cfg(windows)]
+                published: save.state.published_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(),
+            };
+            let kind = if save.automation { SaveKind::Automation } else { SaveKind::User };
+            app.record_save(save.doc, save.revision, file, &warnings_of(&v), save.copy, kind);
             if !save.copy {
                 crate::discard_ui::saved_document(app, ctx, save.doc);
             }

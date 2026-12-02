@@ -13,6 +13,7 @@ pub(crate) use commands::{refusal_status, translated_refusal};
 mod control;
 pub(crate) mod doc_queries;
 mod files;
+pub(crate) use files::SavedFile;
 pub(crate) use files::ensure_memory_to_save;
 mod frame;
 pub(crate) mod framework;
