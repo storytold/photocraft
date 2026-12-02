@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct PrefPages {
-    general: prefs::General,
+    general: GeneralPage,
     interface: prefs::Interface,
     workspace: prefs::Workspace,
     tools: prefs::Tools,
@@ -35,11 +35,22 @@ pub(super) struct PrefPages {
     integrations: prefs::Integrations,
 }
 
+/// The General page adds a button after its engine-backed settings. Its placeholder never becomes a preference.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct GeneralPage {
+    #[serde(flatten)]
+    settings: prefs::General,
+    reset_warning_dialogs: bool,
+}
+
+pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
+
 impl PrefPages {
     /// The pages of `prefs`.
     pub(super) fn of(prefs: &prefs::Preferences) -> Self {
         PrefPages {
-            general: prefs.general.clone(),
+            general: GeneralPage { settings: prefs.general.clone(), ..Default::default() },
             interface: prefs.interface.clone(),
             workspace: prefs.workspace.clone(),
             tools: prefs.tools.clone(),
@@ -66,6 +77,9 @@ impl PrefPages {
         let mut values = Map::new();
         let mut resets = Vec::new();
         for (key, value) in edits {
+            if key == RESET_WARNING_DIALOGS_ROW {
+                continue;
+            }
             match value {
                 Some(value) => {
                     if let Ok(json) = serde_json::to_value(&value) {
@@ -197,6 +211,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // The pause that bundles arrow-key nudges means nothing with Bundle Arrow-Key Nudges off.
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
 
+    tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
     rules.into_values().collect()
 }
 

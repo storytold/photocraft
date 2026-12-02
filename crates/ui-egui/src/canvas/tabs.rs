@@ -276,10 +276,11 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     let layer = if crop_preview { format!("{}, ", tl!("Crop Preview")) } else { active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default() };
     let bits = if crop_preview { 8 } else { st.doc.depth.bits() };
     // An Indexed or Bitmap document names only its mode, with no bit depth: "(Index)",
-    // "(Bitmap)" (#17607). A mask target and every other mode keep "RGB/8" and so on.
-    let mode = match (mask || quick_mask, st.doc.mode) {
-        (false, photocraft_doc::ColorMode::Indexed) => "Index".to_string(),
-        (false, photocraft_doc::ColorMode::Bitmap) => "Bitmap".to_string(),
+    // "(Bitmap)" (#17607). Indexed Quick Mask also omits the bit depth (#19009).
+    let mode = match (mask, quick_mask, st.doc.mode) {
+        (_, true, photocraft_doc::ColorMode::Indexed) => model,
+        (false, false, photocraft_doc::ColorMode::Indexed) => "Index".to_string(),
+        (false, false, photocraft_doc::ColorMode::Bitmap) => "Bitmap".to_string(),
         _ => format!("{model}/{bits}"),
     };
     // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
@@ -327,6 +328,10 @@ mod file_info_copyright_title_tests;
 #[cfg(test)]
 #[path = "crop_preview_title_tests.rs"]
 mod crop_preview_title_tests;
+
+#[cfg(test)]
+#[path = "../quick_mask_indexed_tab_title_tests.rs"]
+mod quick_mask_indexed_tab_title_tests;
 
 #[cfg(test)]
 #[path = "tab_indexed_bitmap_label_tests.rs"]
