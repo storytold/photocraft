@@ -219,7 +219,8 @@ pub fn background_eraser_target_refusal(s: &Session, p: &Value) -> Option<&'stat
         {
             Some(CHANNEL_TARGET_REFUSED)
         }
-        crate::channel_cmds::Target::Alpha(_) | crate::channel_cmds::Target::QuickMask => Some(ALPHA_TARGET_REFUSED),
+        crate::channel_cmds::Target::Alpha(_) => Some(ALPHA_TARGET_REFUSED),
+        crate::channel_cmds::Target::QuickMask if st.doc.selection.is_none() => Some(ALPHA_TARGET_REFUSED),
         _ => None,
     }
 }
@@ -245,14 +246,15 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
         foreground_cmyk: picked(0, s.tools.foreground),
         background_cmyk: picked(1, s.tools.background),
     };
-    let id = active_pixel_layer(s, p, CMD)?;
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    // Measured (#18094): the target kind comes before the lock, so a locked layer's mask gets the
-    // composite alert. A hidden target was already refused before the command ran.
+    // Measured (#18094): the target kind comes before the pixel-layer and lock checks, so an alpha
+    // channel or Quick Mask target on any layer gets the alpha alert and a locked layer's mask gets
+    // the composite alert. A hidden target was already refused before the command ran.
     if let Some(why) = background_eraser_target_refusal(s, p) {
         return Err(EngineError::Other(why.into()));
     }
+    let id = active_pixel_layer(s, p, CMD)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     // Lock transparent pixels is no refusal: the reference application erases to transparency
     // anyway and leaves the lock on.
     if let Some(e) = pixels_locked(&d.doc, l) {
