@@ -39,12 +39,12 @@ fn prev_and_next_clear_search_and_reach_the_unfiltered_neighbor() {
         h.get_by_label("Search settings").click();
         h.event(egui::Event::Text("grid".into()));
         h.run_steps(3);
-        assert_eq!(h.get_by_label("Search settings").accesskit_node().value(), Some("grid"));
+        assert_eq!(h.get_by_label("Search settings").accesskit_node().value().as_deref(), Some("grid"));
         assert_eq!(page(&h), "tools");
         h.get_by_label(button).click();
         h.run_steps(3);
         assert_eq!(page(&h), expected, "{button} moves one page from Tools through the full list");
-        assert!(h.get_by_label("Search settings").accesskit_node().value().is_none_or(str::is_empty), "{button} clears the field");
+        assert!(h.get_by_label("Search settings").accesskit_node().value().as_deref().is_none_or(str::is_empty), "{button} clears the field");
         assert!(h.query_by_label("General").is_some(), "the full page list is restored");
     }
 }
