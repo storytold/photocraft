@@ -92,3 +92,6 @@ mod shortcut_undo_tests;
 mod tests;
 #[cfg(test)]
 mod tooltips_off_tests;
+
+#[cfg(test)]
+mod search_escape_tests;
