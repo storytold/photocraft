@@ -55,6 +55,8 @@ fn conversion_keeps_a_selected_locked_background_and_the_original_channel_pixels
         let mut session = session(depth);
         let before = doc(&session).clone();
         let pixels = before.background().unwrap().surface().unwrap().read_region(before.bounds());
+        let (pixels, remainder) = pixels.as_chunks::<5>();
+        assert!(remainder.is_empty(), "the CMYK fixture has five samples per pixel");
         session.execute("image.mode.multichannel", json!({})).unwrap();
         let after = doc(&session);
         assert_eq!(after.mode, ColorMode::Multichannel);
@@ -63,7 +65,9 @@ fn conversion_keeps_a_selected_locked_background_and_the_original_channel_pixels
         assert_eq!(after.channels.len(), 5);
         assert_eq!(super::ink_names(after), ["Cyan", "Magenta", "Yellow", "Black"]);
         for (channel, ink) in after.channels.iter().take(4).enumerate() {
-            for (value, pixel) in ink.surface.read_region(after.bounds()).iter().zip(pixels.chunks_exact(5)) {
+            let values = ink.surface.read_region(after.bounds());
+            assert_eq!(values.len(), pixels.len(), "every source pixel has one ink sample");
+            for (value, pixel) in values.iter().zip(pixels) {
                 assert_eq!(*value, pixel[channel]);
             }
         }
