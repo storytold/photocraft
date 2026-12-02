@@ -164,12 +164,14 @@ fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
     matches!(crate::canvas::paint_target(app).as_str(), Some("mask" | "pixels"))
 }
 
-/// [`GROUP`] or [`LOCKED`] when `tool` can't paint the active layer's pixels.
+/// [`GROUP`] or [`LOCKED`] when `tool` can't paint the layer, including the Brush on a locked layer mask.
 fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     let st = app.session.active()?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id))?;
     if crate::canvas::paint_target(app) != json!("pixels") {
-        None
+        // Lock All protects the mask; pixel, transparency and position locks do not.
+        let brush_mask = tool == Tool::Brush && crate::canvas::paint_target(app) == json!("mask");
+        (brush_mask && st.doc.effective_locks(layer.id).all).then_some(LOCKED)
     } else if layer.is_group() {
         Some(GROUP)
     } else if locked(st.doc.effective_locks(layer.id), tool) {
@@ -209,6 +211,10 @@ mod magic_eraser_refusal_alerts_tests;
 #[cfg(test)]
 #[path = "../brush_refusal_alert_tests.rs"]
 pub(super) mod brush_refusal_alert_tests;
+
+#[cfg(test)]
+#[path = "../brush_locked_mask_alert_tests.rs"]
+mod brush_locked_mask_alert_tests;
 
 #[cfg(test)]
 #[path = "../brush_adjustment_content_tests.rs"]
