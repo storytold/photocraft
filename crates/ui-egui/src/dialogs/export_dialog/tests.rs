@@ -1123,5 +1123,5 @@ fn a_panorama_previews_at_its_own_proportions_with_no_transparent_bands() {
     let f = Map::from_iter([("format".into(), json!("jpg")), ("scale".into(), json!(100))]);
     let pixels = super::preview_pixels(&default_preview_proxy(&doc, &f).unwrap(), None);
     assert_eq!(pixels.rgba.len(), pixels.width * pixels.height * 4);
-    assert!(pixels.rgba.chunks_exact(4).all(|px| px[3] == 255), "every preview pixel of an opaque image is opaque");
+    assert!(pixels.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255), "every preview pixel of an opaque image is opaque");
 }
