@@ -10,7 +10,7 @@ use craft::behavior::kurbo::{Rect as DocRect, Size};
 use craft::draw::ui::artboard::{ArtboardBackground as BoardBackground, ArtboardItem, ArtboardPreset, ArtboardProperties};
 use craft::theme::Srgba;
 use craft::ui::canvas::PageFrame;
-use photocraft_doc::{ArtboardBackground, Document, Layer};
+use photocraft_doc::{ArtboardBackground, Document, Layer, LayerContent};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -34,9 +34,9 @@ pub(crate) fn pages(app: &PhotocraftApp, idx: usize) -> Arc<[PageFrame]> {
 }
 
 /// Where visible layers outside the boards draw. Loose work stays over the pasteboard (#5712).
-/// A bounded pixel layer spanning the canvas opens it, as does a visible Background (#17309)
-/// when no other canvas-wide layer keeps the pasteboard. The framework subtracts these rects
-/// and the pages from the pasteboard.
+/// A bounded pixel layer spanning the canvas opens it unless a canvas-wide fill keeps the
+/// pasteboard. A visible Background opens it when no other canvas-wide layer is visible (#17309).
+/// The framework subtracts these rects and the pages from the pasteboard.
 pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
     let canvas = doc.bounds();
     let background = doc.background();
@@ -44,9 +44,11 @@ pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
     let mut regions = Vec::new();
     let mut has_canvas_wide_layer = false;
     let mut has_canvas_wide_pixels = false;
+    let mut has_canvas_wide_fill = false;
     for layer in doc.layers.iter().filter(|l| l.visible && !is_artboard(l) && Some(l.id) != background_id) {
         let Some(bounds) = photocraft_compose::composite_bounds(layer, canvas) else {
             has_canvas_wide_layer = true;
+            has_canvas_wide_fill |= matches!(layer.content, LayerContent::Fill(_));
             continue;
         };
         if bounds.is_empty() {
@@ -54,13 +56,14 @@ pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
         }
         if bounds.contains_rect(&canvas) {
             has_canvas_wide_layer = true;
-            has_canvas_wide_pixels |= matches!(layer.content, photocraft_doc::LayerContent::Raster(_));
+            has_canvas_wide_pixels |= matches!(layer.content, LayerContent::Raster(_));
+            has_canvas_wide_fill |= matches!(layer.content, LayerContent::Fill(_));
         } else {
             regions.push(doc_rect(bounds));
         }
     }
     let show_background = background.is_some_and(|layer| layer.visible) && !has_canvas_wide_layer;
-    if !canvas.is_empty() && (has_canvas_wide_pixels || show_background) {
+    if !canvas.is_empty() && ((has_canvas_wide_pixels && !has_canvas_wide_fill) || show_background) {
         regions.push(doc_rect(canvas));
     }
     regions
@@ -157,6 +160,8 @@ mod tests {
         let (mut app, _) = app();
         app.run("layer.new.artboard", json!({"rect": [0, 0, 40, 50]})).unwrap();
         let mut doc = (*app.session.active().unwrap().doc).clone();
+        // Only the loose layer should open the pasteboard in this case.
+        doc.background_mut().unwrap().visible = false;
         let mut px = photocraft_doc::Layer::raster("Work", doc.pixel_format());
         px.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(60, 10, 80, 30), &[1.0, 0.0, 0.0, 1.0]);
         doc.layers.insert(0, px);

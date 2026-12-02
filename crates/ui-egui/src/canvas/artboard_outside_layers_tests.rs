@@ -2,6 +2,8 @@ use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Point;
 use craft::ui::canvas::Pasteboard;
 use egui::{Rect, pos2};
+use photocraft_color::Color;
+use photocraft_doc::Fill;
 use photocraft_engine::Session;
 use photocraft_geom::Rect as PixelRect;
 
@@ -48,4 +50,25 @@ fn layer_from_background_stays_visible_around_the_artboard() {
 
     session.execute("layer.setProps", json!({"layer": background.0, "visible": false})).unwrap();
     assert!(in_pasteboard(&session.active().unwrap().doc, around), "hiding the layer restores the pasteboard");
+}
+
+#[test]
+fn a_canvas_wide_fill_keeps_the_pasteboard_over_canvas_wide_pixels() {
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 300, 200]})).unwrap();
+    let mut doc = (*session.active().unwrap().doc).clone();
+    let mut pixels = Layer::raster("Pixels", doc.pixel_format());
+    pixels.surface_mut().unwrap().fill_rect(doc.bounds(), &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(pixels);
+    let around = Point::new(100.0, 100.0);
+    assert!(!in_pasteboard(&doc, around), "bounded pixels alone open the canvas");
+
+    let fill = Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::rgb(0.0, 1.0, 0.0))));
+    doc.layers.push(fill);
+    assert!(in_pasteboard(&doc, around), "the canvas-wide fill keeps the pasteboard");
+    assert!(!in_pasteboard(&doc, Point::new(250.0, 150.0)), "the board remains visible");
+
+    doc.layers.last_mut().unwrap().visible = false;
+    assert!(!in_pasteboard(&doc, around), "a hidden fill leaves the raster visible");
 }
