@@ -185,6 +185,9 @@ pub struct ToolOptions {
     pub star_outer_radius: Option<f64>,
     /// Star gear's inner radius in document pixels; `None` is an empty field.
     pub star_inner_radius: Option<f64>,
+    /// Star gear preview line only; independent of the Pen and committed shape appearance.
+    #[serde(default = "default_star_path_options")]
+    pub star_path_options: PathOptionsSettings,
     /// The Polygon tool's corner radius in px for the next polygon (#13302): its own, not the
     /// Rectangle's [`Self::corner_radius`]. 0 draws sharp corners.
     pub polygon_corner_radius: f32,
@@ -562,6 +565,7 @@ impl Default for ToolOptions {
             star_fixed_size: false,
             star_outer_radius: None,
             star_inner_radius: None,
+            star_path_options: default_star_path_options(),
             polygon_corner_radius: 0.0,
             line_weight: 1.0,
             arrow_start: false,
@@ -631,3 +635,9 @@ impl Default for ToolOptions {
 #[cfg(test)]
 #[path = "../cam_transform_on_drop_default_tests.rs"]
 mod cam_transform_on_drop_default_tests;
+
+fn default_star_path_options() -> PathOptionsSettings {
+    let mut options = PathOptionsSettings::default();
+    options.thickness = Some(1.0);
+    options
+}

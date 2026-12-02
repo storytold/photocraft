@@ -317,6 +317,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             star_fixed_size,
             star_outer_radius,
             star_inner_radius,
+            star_path_options,
         ),
         Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::CustomShape => {
             reset!(

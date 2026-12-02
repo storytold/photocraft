@@ -179,12 +179,22 @@ fn star_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) {
     gear.fixed_size = o.star_fixed_size;
     gear.outer_radius = o.star_outer_radius;
     gear.inner_radius = o.star_inner_radius;
+    gear.path_options = Some(o.star_path_options);
     let out = fw::StarGearPopover::new(Bind::given(gear), Bind::bound(open), document_ppi(app)).show(ui);
     if let Some(picked) = out.edit.as_ref().and_then(EditEvent::value) {
         let o = &mut app.ui.tool_options;
         o.star_fixed_size = picked.fixed_size;
         o.star_outer_radius = picked.outer_radius;
         o.star_inner_radius = picked.inner_radius;
+        if let Some(options) = picked.path_options {
+            o.star_path_options = options;
+        }
+    }
+    if let Some(request) = out.pick_color {
+        let rgb = request.color.map_or([1.0; 3], Srgba::to_rgb_array);
+        if let Err(message) = crate::color_picker_ui::open_for_target(app, "starPathPreview", &crate::color_picker_ui::title_for(tl!("Color")), rgb) {
+            crate::notices::error(app, message);
+        }
     }
     if let Some(alert) = out.out_of_range {
         crate::option_cells::range_alert(app, ui, &alert);
@@ -224,6 +234,10 @@ pub(super) fn prefill_star_click(app: &mut PhotocraftApp, kind: craft::draw::ui:
 #[cfg(test)]
 #[path = "star_gear_tests.rs"]
 mod star_gear_tests;
+
+#[cfg(test)]
+#[path = "star_path_preview_tests.rs"]
+mod star_path_preview_tests;
 
 /// The Pen, Freeform Pen and Curvature Pen bar.
 fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {

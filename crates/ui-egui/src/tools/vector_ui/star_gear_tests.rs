@@ -59,8 +59,8 @@ fn gear_follows_arrangement_and_starts_unconstrained_with_empty_disabled_radii()
     for label in ["Symmetric", "Square", "Proportional", "Freeform", "Star Ratio", "Smooth Indents", "From Center", "Rubber Band"] {
         assert!(h.query_by_label(label).is_none(), "Star does not inherit {label}");
     }
-    assert!(disabled(&h, "Thickness"), "the unavailable preview preference does not accept dead settings");
-    assert!(h.query_by_label("Path preview options are not available for Star yet.").is_some());
+    assert!(!disabled(&h, "Thickness"), "the Star preview now accepts its independent line setting");
+    assert!(h.query_by_label("Path preview options are not available for Star yet.").is_none());
 }
 
 #[test]

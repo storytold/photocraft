@@ -72,7 +72,7 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
         if tool == Tool::Rectangle {
             options = options.constraints(super::shapes::constraints_of(o));
         }
-        state.shapes.options(options).preview(true);
+        state.shapes.options(options).preview(true).path_options((tool == Tool::Star).then_some(o.star_path_options));
         return Which::Shapes;
     }
     match tool {
