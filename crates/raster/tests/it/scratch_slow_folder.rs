@@ -109,6 +109,7 @@ fn a_folder_that_stops_answering_never_freezes_the_app() {
     let hung1 = root.join("hung1");
     let hung2 = root.join("hung2");
     let hung3 = root.join("hung3");
+    spill::set_query_wait_for_tests(Some(Duration::from_millis(120)));
     spill::set_query_hook_for_tests(Some(stall));
 
     // A. A healthy folder.
@@ -202,6 +203,7 @@ fn a_folder_that_stops_answering_never_freezes_the_app() {
 
     // Cleanup.
     spill::set_query_hook_for_tests(None);
+    spill::set_query_wait_for_tests(None);
     drop(tiles);
     drop(trigger_tiles);
     spill::configure(None, 0).unwrap();
