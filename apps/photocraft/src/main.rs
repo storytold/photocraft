@@ -67,6 +67,8 @@ mod startup_report;
 // Tablet support (macOS AppKit monitor, Linux X11/Wayland, Windows barrel button).
 mod tablet;
 mod ui_state;
+#[cfg(windows)]
+mod update_launch;
 mod window_frame;
 
 use photocraft_engine::Session;
@@ -493,7 +495,20 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> eframe::Result {
-    let Some(arguments) = prepare_launch() else { return Ok(()) };
+    #[cfg(windows)]
+    let update_receiver = if update_launch::requested(std::env::args_os().skip(1)) {
+        Some(update_launch::Bootstrap::receive().unwrap_or_else(|error| {
+            eprintln!("PhotoCraft update receiver: {error}");
+            std::process::exit(2)
+        }))
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let isolated_update = update_receiver.is_some();
+    #[cfg(not(windows))]
+    let isolated_update = false;
+    let Some(arguments) = (if isolated_update { Some(Vec::new()) } else { prepare_launch() }) else { return Ok(()) };
 
     // Before anything starts a thread: may re-execute this process with glibc tuned to return
     // the memory of closed documents (#8743).
@@ -504,7 +519,8 @@ fn main() -> eframe::Result {
     let logger = logging::install();
     crash_guard::install_hook();
     #[cfg(not(target_arch = "wasm32"))]
-    if !launch_profile::current().is_nightly()
+    if !isolated_update
+        && !launch_profile::current().is_nightly()
         && let Some(done) = craft_update::self_update::finish(&photocraft_ui_egui::UPDATE_APP, &std::env::args_os().skip(1).collect::<Vec<_>>())
     {
         if let Err(e) = done {
@@ -551,9 +567,13 @@ fn main() -> eframe::Result {
     // become tabs in its window. Lives until the event loop returns, then `shutdown` lets the next
     // launch become the primary.
     #[cfg(not(target_os = "macos"))]
-    let single_instance = match claim_single_instance(&files, new_instance, control_port.is_some(), !unreadable_paths.is_empty(), launch_options) {
-        std::ops::ControlFlow::Break(()) => return Ok(()),
-        std::ops::ControlFlow::Continue(primary) => primary,
+    let single_instance = if isolated_update {
+        None
+    } else {
+        match claim_single_instance(&files, new_instance, control_port.is_some(), !unreadable_paths.is_empty(), launch_options) {
+            std::ops::ControlFlow::Break(()) => return Ok(()),
+            std::ops::ControlFlow::Continue(primary) => primary,
+        }
     };
     #[cfg(not(target_os = "macos"))]
     let single_instance = &single_instance;
@@ -561,7 +581,7 @@ fn main() -> eframe::Result {
     let _ = (new_instance, &launch_options);
 
     // Bind and authenticate the authorized control listener before display/GPU initialization.
-    let ControlSetup { control, warning: control_warning } = if launch_profile::current().is_nightly() {
+    let ControlSetup { control, warning: control_warning } = if isolated_update || launch_profile::current().is_nightly() {
         // No inherited stable token file/Launcher agent switch is consulted by this first protocol.
         ControlSetup { control: None, warning: None }
     } else {
@@ -733,6 +753,16 @@ fn main() -> eframe::Result {
             mac_window::disable_native_title_drag();
             // Long commands and file opens run as background jobs with progress and Cancel (#210).
             app.background_jobs = std::env::var_os("PHOTOCRAFT_INLINE_JOBS").is_none();
+            #[cfg(windows)]
+            let waiting_update = if let Some(receiver) = update_receiver {
+                use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+                if !cc.window_handle().is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Win32(_))) {
+                    return Err(std::io::Error::other("the update receiver has no native Windows window").into());
+                }
+                Some(receiver.attach(&mut app).map_err(std::io::Error::other)?)
+            } else {
+                None
+            };
             // Displays and their profiles (#569): wait briefly so the first frames already use
             // the right profile; a slower reading is applied when it arrives, and the shell reads
             // again when the displays may have changed.
@@ -812,18 +842,26 @@ fn main() -> eframe::Result {
                 if let Some(s) = started_sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
                     s.finish();
                 }
-                if let Some(b) = remember
+                if !isolated_update
+                    && let Some(b) = remember
                     && app.session.prefs().performance.gpu_backend != b
                     && let Err(e) = app.run("prefs.set", serde_json::json!({"path": "performance.gpuBackend", "value": b.name()}))
                 {
                     log::warn!("couldn't remember GPU backend {}: {e}", b.name());
+                }
+                #[cfg(windows)]
+                if let Some(waiting) = waiting_update
+                    && let Err(error) = waiting.announce(app)
+                {
+                    log::warn!("PhotoCraft update receiver: {error}");
+                    app.ctx().request_repaint();
                 }
             });
             // Agents in the open window. Behind the suite's AI-MCP flag the ArtCraft Launcher's
             // switch (Settings › AI agents) is the one consent; without it, as before, a Control
             // Port saved in the preferences. The launch flags (`--control`) manage the connection
             // for the whole run instead.
-            if !launch_profile::current().is_nightly() {
+            if !isolated_update && !launch_profile::current().is_nightly() {
                 app.services.agent_switch = Some(craft::automation::agents::AgentSwitch::watch(photocraft_automation::agent_link::LAUNCHER_APP_ID, {
                     let ctx = cc.egui_ctx.clone();
                     move || ctx.request_repaint()
@@ -968,7 +1006,7 @@ fn main() -> eframe::Result {
     }
     // Retry in a fresh process: winit event loops cannot be recreated reliably in-process.
     // Only renderer initialization failures qualify; never restart after editing has begun.
-    if retry_cpu && !app_created.load(std::sync::atomic::Ordering::Relaxed) && matches!(&result, Err(eframe::Error::Wgpu(_))) {
+    if !isolated_update && retry_cpu && !app_created.load(std::sync::atomic::Ordering::Relaxed) && matches!(&result, Err(eframe::Error::Wgpu(_))) {
         let reason = result.as_ref().err().map(ToString::to_string).unwrap_or_default();
         if let Some(s) = sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
             s.finish();
@@ -993,7 +1031,7 @@ fn main() -> eframe::Result {
     // exit status instead, so it keeps the silent exit.
     if let Err(error) = &result {
         log::error!("PhotoCraft could not start: {error}");
-        if startup_report::needs_dialog(control_port.is_some()) {
+        if !isolated_update && startup_report::needs_dialog(control_port.is_some()) {
             startup_report::show(&error.to_string(), &started_renderer, started_note.as_deref(), logger.and_then(logging::AppLogger::path).as_deref());
         }
     }

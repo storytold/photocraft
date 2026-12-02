@@ -11,6 +11,8 @@ pub const APP_ID: &str = "ai.storyteller.photocraft";
 pub enum LaunchIdentity {
     Stable,
     NightlyV1,
+    #[cfg(windows)]
+    UpdateReceiver,
 }
 
 static IDENTITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -19,6 +21,8 @@ pub fn select_identity(identity: LaunchIdentity) -> Result<(), String> {
     let value = match identity {
         LaunchIdentity::Stable => 1,
         LaunchIdentity::NightlyV1 => 2,
+        #[cfg(windows)]
+        LaunchIdentity::UpdateReceiver => 3,
     };
     IDENTITY
         .compare_exchange(0, value, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire)
@@ -27,13 +31,20 @@ pub fn select_identity(identity: LaunchIdentity) -> Result<(), String> {
 }
 
 pub fn identity() -> LaunchIdentity {
-    if IDENTITY.load(std::sync::atomic::Ordering::Acquire) == 2 { LaunchIdentity::NightlyV1 } else { LaunchIdentity::Stable }
+    match IDENTITY.load(std::sync::atomic::Ordering::Acquire) {
+        2 => LaunchIdentity::NightlyV1,
+        #[cfg(windows)]
+        3 => LaunchIdentity::UpdateReceiver,
+        _ => LaunchIdentity::Stable,
+    }
 }
 
 pub const fn id_for(identity: LaunchIdentity) -> &'static str {
     match identity {
         LaunchIdentity::Stable => APP_ID,
         LaunchIdentity::NightlyV1 => "ai.storyteller.photocraft.nightly-v1",
+        #[cfg(windows)]
+        LaunchIdentity::UpdateReceiver => "ai.storyteller.photocraft.update-receiver",
     }
 }
 
@@ -45,6 +56,8 @@ pub const fn name_for(identity: LaunchIdentity) -> &'static str {
     match identity {
         LaunchIdentity::Stable => "PhotoCraft",
         LaunchIdentity::NightlyV1 => "PhotoCraft Nightly",
+        #[cfg(windows)]
+        LaunchIdentity::UpdateReceiver => "PhotoCraft",
     }
 }
 

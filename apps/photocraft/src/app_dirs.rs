@@ -26,10 +26,22 @@ pub use photocraft_automation::app_dirs::{DataDir, Mode, resolve};
 #[allow(unused_imports)]
 use photocraft_automation::app_dirs::{PORTABLE_DATA_DIR, PORTABLE_MARKERS, WRITE_PROBE_ATTEMPTS, ensure_writable, platform_dir, portable_marker};
 
+#[cfg(windows)]
+static UPDATE_PROFILE: OnceLock<PathBuf> = OnceLock::new();
+
+#[cfg(windows)]
+pub(crate) fn install_update_profile(root: PathBuf) -> Result<(), String> {
+    UPDATE_PROFILE.set(root).map_err(|_| "the update profile was already selected".into())
+}
+
 /// The data directory for this process, resolved once (the portable check probes the disk).
 pub fn current() -> &'static DataDir {
     static DIR: OnceLock<DataDir> = OnceLock::new();
     DIR.get_or_init(|| {
+        #[cfg(windows)]
+        if let Some(root) = UPDATE_PROFILE.get() {
+            return DataDir { dir: Some(root.clone()), mode: Mode::Override, warning: None };
+        }
         let exe = std::env::current_exe().ok();
         let d = match crate::launch_profile::current().root() {
             Some(root) => DataDir { dir: Some(root.to_path_buf()), mode: Mode::Override, warning: None },

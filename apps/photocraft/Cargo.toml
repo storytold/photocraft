@@ -55,6 +55,7 @@ ron = "0.12"
 # Background release checks; HTTPS with Rust TLS, no async runtime.
 
 [target.'cfg(windows)'.dependencies]
+craft = { workspace = true, features = ["platform"] }
 # The process allocator on Windows (main.rs): the system heap's alloc and free were about 14 % of the UI
 # thread in a frame (#15493). MIT.
 mimalloc = { version = "0.1", default-features = false }
@@ -117,7 +118,7 @@ winit = { version = "=0.30.13", default-features = false, features = ["wayland-c
 [target.'cfg(target_os = "windows")'.dependencies]
 # Safe Windows screen-capture bindings; Linux uses the pure-Rust X11 client/portal.
 xcap = "=0.9.8"
-winsafe = { version = "=0.0.29", default-features = false, features = ["user", "shell"] }
+winsafe = { version = "=0.0.29", default-features = false, features = ["kernel", "user", "shell"] }
 
 
 [build-dependencies]
