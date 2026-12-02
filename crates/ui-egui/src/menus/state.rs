@@ -171,7 +171,7 @@ fn panel_of(id: &str) -> Option<&str> {
 
 /// The last transform menu mode for this document, kept only for this UI session.
 pub(super) fn last_transform_mode(app: &PhotocraftApp) -> Option<String> {
-    let remembered = app.ctx().data(|data| data.get_temp::<(photocraft_doc::DocId, String)>(egui::Id::new("last-transform-menu-mode")));
+    let remembered = app.ctx().data(|data| data.get_temp::<(photocraft_doc::DocId, String)>(egui::Id::unique("last-transform-menu-mode")));
     remembered.filter(|(document, _)| app.session.active().is_some_and(|active| active.doc.id == *document)).map(|(_, command)| command)
 }
 

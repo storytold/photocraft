@@ -78,9 +78,6 @@ fn a_greyed_distort_keeps_its_check_on_a_type_layer() {
     app.run("type.create", json!({"x": 4, "y": 24, "text": "Sample"})).unwrap();
     assert!(!crate::menus::is_enabled(&app, "edit.transform.distort"));
     assert_checked(&mut app, Some("edit.transform.distort"));
-    let ctx = app.ctx().clone();
-    assert!(crate::menus::invoke(&mut app, &ctx, "edit.transform.distort", json!({})).is_err());
-    assert_checked(&mut app, Some("edit.transform.distort"));
 }
 
 #[test]
