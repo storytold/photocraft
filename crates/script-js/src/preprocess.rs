@@ -218,4 +218,26 @@ mod tests {
         // Division is not a regex.
         assert_eq!(preprocess("var a = 4 / 2, b = '/';\n#target x\n").unwrap(), "var a = 4 / 2, b = '/';\n\n");
     }
+
+    #[test]
+    fn a_name_spelled_like_a_keyword_before_a_division_keeps_template_lines() {
+        // Read as a regular expression, the `/` after `of`, `yield` or `await` would still be
+        // open at the end of its line, which a regular expression cannot be: it divides, and the
+        // backtick opens a template whose lines stay script.
+        for name in ["of", "yield", "await"] {
+            for directive in ["#include example", "#target x"] {
+                let src = format!("var {name} = 4; var x = {name} / `\n{directive}\n`;\n");
+                assert_eq!(preprocess(&src).unwrap(), src, "{src:?}");
+            }
+        }
+        // An earlier such slash on the line starts a regular expression that closes; the one left
+        // open is read again as a division.
+        let src = "var of = 4; var x = of / 2 / of / `\n#target x\n`;\n";
+        assert_eq!(preprocess(src).unwrap(), src);
+        // A regular expression after `of` that closes on its line keeps its reading.
+        let src = "for (const m of /`/g.exec(s)) {}\n#target x\nvar a;";
+        assert_eq!(preprocess(src).unwrap(), "for (const m of /`/g.exec(s)) {}\n\nvar a;");
+        let src = "function* g() { yield /`/; }\n#include x";
+        assert_eq!(preprocess(src).unwrap_err(), "line 2: #include is not supported yet");
+    }
 }

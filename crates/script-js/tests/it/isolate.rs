@@ -354,14 +354,15 @@ fn sh(script: &str, paths: &[&std::path::Path]) -> HelperCommand {
 
 /// What a [`stand_in`] run waits for before the interface polls it.
 #[cfg(unix)]
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Settle {
     /// Nothing: the interface polls at once.
     No,
     /// Until the reader has queued this many requests, and then until the app holds the host's
     /// requests void (its output ended, its result came, it exited): a request known to have
-    /// been queued before it became void.
-    Queued(usize),
+    /// been queued before it became void. With `release`, that file is made once the requests
+    /// are queued, for a host that waits for it before it goes on.
+    Queued { requests: usize, release: Option<std::path::PathBuf> },
 }
 
 /// Write a fixture file the test made the name of: a new file, never through what was already
@@ -386,11 +387,14 @@ fn stand_in(name: &str, frames: &[u8], then: &str, more: &[&std::path::Path], se
     paths.extend_from_slice(more);
     opts.helper = sh(&format!("cat \"$1\"; {then}"), &paths);
     let mut job = IsolatedJob::spawn("1".into(), opts).unwrap();
-    if let Settle::Queued(n) = settle {
+    if let Settle::Queued { requests, release } = &settle {
         let start = Instant::now();
-        while job.requests_queued() < n {
+        while job.requests_queued() < *requests {
             assert!(start.elapsed() < Duration::from_secs(60), "{name}: the host's requests were never queued");
             std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Some(release) = release {
+            fixture(release, b"");
         }
         while !job.requests_void() {
             assert!(start.elapsed() < Duration::from_secs(60), "{name}: the host's requests never became void");
@@ -399,6 +403,9 @@ fn stand_in(name: &str, frames: &[u8], then: &str, more: &[&std::path::Path], se
     }
     let seen = drive(&mut job, None, &[], |_, e| assert!(matches!(e, Event::Finished(_)), "{name}: a request reached the interface: {e:?}"));
     let _ = std::fs::remove_file(&dir);
+    if let Settle::Queued { release: Some(release), .. } = &settle {
+        let _ = std::fs::remove_file(release);
+    }
     seen
 }
 
@@ -787,6 +794,9 @@ fn the_host_exits_when_the_app_dies() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        // Reported at once, so the test can stop the host whatever happens next.
+        println!("host-pid {}", host.id());
+        std::io::stdout().flush().unwrap();
         let start = ToHost::Start {
             source: "$.writeln('busy'); for (;;) {}".into(),
             app_name: None,
@@ -800,10 +810,14 @@ fn the_host_exits_when_the_app_dies() {
             match read_frame::<_, FromHost>(&mut out, MAX_FROM_HOST) {
                 Ok(Some(FromHost::Output { line })) if line == "busy" => break,
                 Ok(Some(_)) => {}
-                other => panic!("the host stopped before its loop: {other:?}"),
+                other => {
+                    let _ = host.kill();
+                    let _ = host.wait();
+                    panic!("the host stopped before its loop: {other:?}");
+                }
             }
         }
-        println!("host-pid {}", host.id());
+        println!("host-busy");
         std::io::stdout().flush().unwrap();
         std::thread::sleep(Duration::from_secs(60));
         // Only reached when nobody killed this stand-in.
@@ -826,23 +840,38 @@ fn the_host_exits_when_the_app_dies() {
         for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
             // The test harness may print the test's name on the same line first.
             if let Some((_, pid)) = line.split_once("host-pid ") {
-                let _ = tx.send(pid.trim().parse::<u32>().unwrap());
+                let _ = tx.send(pid.trim().parse::<u32>().ok());
+            } else if line.contains("host-busy") {
+                let _ = tx.send(None);
                 return;
             }
         }
     });
-    let pid = match rx.recv_timeout(Duration::from_secs(60)) {
-        Ok(pid) => pid,
-        Err(e) => {
-            let _ = app.kill();
-            panic!("the stand-in app reported no running host: {e}");
+    /// Stops the stand-in app (and reaps it) when the test fails before it means to.
+    struct StopApp(Option<std::process::Child>);
+    impl Drop for StopApp {
+        fn drop(&mut self) {
+            if let Some(mut app) = self.0.take() {
+                let _ = app.kill();
+                let _ = app.wait();
+            }
         }
+    }
+    let mut app = StopApp(Some(app));
+    let pid = match rx.recv_timeout(Duration::from_secs(60)) {
+        Ok(Some(pid)) => pid,
+        other => panic!("the stand-in app reported no host: {other:?}"),
     };
     let mut cleanup = KillOnFailure(Some(pid));
+    match rx.recv_timeout(Duration::from_secs(60)) {
+        Ok(None) => {}
+        other => panic!("the host never reached its loop: {other:?}"),
+    }
     assert!(!exited(pid), "the host is running its loop before the app dies");
     // The app dies without closing anything itself; the system closes its end of the pipe.
-    app.kill().unwrap();
-    app.wait().unwrap();
+    let mut stand_in = app.0.take().unwrap();
+    stand_in.kill().unwrap();
+    stand_in.wait().unwrap();
     let start = Instant::now();
     while !exited(pid) {
         assert!(start.elapsed() < Duration::from_secs(10), "the host outlived the app by {:?}", start.elapsed());
@@ -876,16 +905,21 @@ fn a_request_still_queued_when_the_host_is_done_is_dropped() {
     assert_eq!(delivered, "document.activate");
     job.cancel();
     let _ = std::fs::remove_file(&dir);
-    for (name, frames, then) in [
+    // The exiting host waits for this file, made once its request is queued, so the request is
+    // known to be queued before the host is gone.
+    let release = std::env::temp_dir().canonicalize().unwrap().join(format!("script-host-release-{}", std::process::id()));
+    let _ = std::fs::remove_file(&release);
+    for (name, frames, then, gate) in [
         // Its output ended while the process lingers on: only the end of its output makes
         // the request void, not the process ending.
-        ("output closed", command.clone(), "exec 1>&-; sleep 30"),
+        ("output closed", command.clone(), "exec 1>&-; sleep 30", None),
         // It exited without waiting for the answer.
-        ("exited", command.clone(), "exit 0"),
+        ("exited", command.clone(), "while [ ! -e \"$2\" ]; do sleep 0.01; done; exit 0", Some(release.clone())),
         // It reported its result without waiting for the answer.
-        ("finished", [command.clone(), finished].concat(), "sleep 30"),
+        ("finished", [command.clone(), finished].concat(), "sleep 30", None),
     ] {
-        let seen = stand_in("done-host", &frames, then, &[], Settle::Queued(1));
+        let more: Vec<&std::path::Path> = gate.iter().map(std::path::PathBuf::as_path).collect();
+        let seen = stand_in("done-host", &frames, then, &more, Settle::Queued { requests: 1, release: gate.clone() });
         report(name, &seen);
         if name == "finished" {
             assert_eq!(seen.result, Ok(()), "{name}");
@@ -1094,5 +1128,30 @@ fn runaway_recursion_after_an_await_does_not_finish_as_a_success() {
         FailureKind::Script => assert!(f.message.to_lowercase().contains("recursion") || f.message.contains("call stack"), "{f}"),
         FailureKind::MemoryLimit => assert!(f.message.contains("memory limit"), "{f}"),
         _ => panic!("it ended some other way: {f:?}"),
+    }
+}
+
+/// A host that is running but no longer reads its input ends the run as a lost link, not as the
+/// script's failure: the script never reached it.
+#[cfg(unix)]
+#[test]
+fn a_running_host_that_stops_reading_is_a_lost_link() {
+    let mut opts = options("deaf-host");
+    opts.helper = sh("exec 0<&-; sleep 30", &[]);
+    // Larger than a pipe holds, so the script can't all be sent before the host stops reading.
+    let mut job = IsolatedJob::spawn(format!("//{}", "x".repeat(4 << 20)), opts).unwrap();
+    let seen = drive(&mut job, None, &[], |_, _| {});
+    let f = failure(&seen);
+    assert_eq!(f.kind, FailureKind::Disconnected, "{f}");
+    assert!(f.message.contains("could not be sent"), "{f}");
+}
+
+/// A poll may wait as long as the caller likes: an event still arrives, with no overflow.
+#[test]
+fn a_poll_with_no_time_limit_still_returns_the_next_event() {
+    let mut job = IsolatedJob::spawn("$.writeln('here');".into(), options("long-poll")).unwrap();
+    match job.poll(Duration::MAX) {
+        Some(Event::Output(line)) => assert_eq!(line, "here"),
+        other => panic!("{other:?}"),
     }
 }

@@ -127,6 +127,9 @@ pub enum FailureKind {
     Cancelled,
     /// The host could not be started.
     Unavailable,
+    /// The app could no longer talk to the running host: a message to it could not be written,
+    /// or its output could not be read. Neither the script nor the host did anything wrong.
+    Disconnected,
 }
 
 /// How a host process ended.
@@ -207,8 +210,11 @@ enum Verdict {
     TooLarge(String),
     /// The app did not answer a command (`false`) or a dialog (`true`) in time.
     NoReply(bool),
-    /// An answer could not be sent to the host.
+    /// An answer the script asked for can't be encoded for the host (a dialog's answer too
+    /// large): the script's failure.
     Unsent(String),
+    /// The pipe to or from the running host failed; why, for the user.
+    Disconnected(String),
 }
 
 /// Time the run spent executing.
@@ -253,8 +259,14 @@ impl Watch {
             let free = took.min(self.delivery_free);
             self.delivery_free -= free;
             self.clock.spent += took - free;
+            // Nor while the reader is blocked on a full queue: the host runs again, so the block
+            // counts from now, past its grace, and is charged when it ends.
             if self.waiting.is_none() {
-                self.clock.resume();
+                if self.queued.is_some() {
+                    self.queue_counts_from = Some(Instant::now());
+                } else {
+                    self.clock.resume();
+                }
             }
         }
     }
@@ -267,6 +279,21 @@ impl Watch {
         }
     }
 
+    /// The reader is blocked on a full queue: the clock stops, and the block counts against the
+    /// run only while the host is running.
+    fn block_started(&mut self) {
+        self.clock.pause();
+        let now = Instant::now();
+        self.queued = Some(now);
+        self.queue_counts_from = (self.waiting.is_none() && self.delivering.is_none()).then_some(now);
+    }
+
+    /// The time so far of a block on a full queue that counts against the run: past `grace`,
+    /// from when the host was last running (not waiting for an answer or for one to arrive).
+    fn queue_charge(&self, grace: Duration) -> Duration {
+        self.queue_counts_from.map_or(Duration::ZERO, |t| t.elapsed().saturating_sub(grace))
+    }
+
     /// The delivery time so far that counts against the run.
     fn delivery_charge(&self) -> Duration {
         self.delivering.map_or(Duration::ZERO, |(_, t)| t.elapsed().saturating_sub(self.delivery_free))
@@ -277,9 +304,13 @@ struct Watch {
     clock: Clock,
     /// Since when the host has waited for the app's answer, and whether to a dialog.
     waiting: Option<(Instant, bool)>,
-    /// Since when the reader has been blocked handing an event to a full queue while the run's
-    /// clock was stopped for it.
+    /// Since when the reader has been blocked handing an event to a full queue; the run's clock
+    /// is stopped for it.
     queued: Option<Instant>,
+    /// During such a block, since when it counts against the run (see [`Watch::queue_charge`]):
+    /// not while the host waits for an answer or for one to arrive, which have clocks of their
+    /// own.
+    queue_counts_from: Option<Instant>,
     /// Since when the app's answer has been on its way to the host: the run's clock stays stopped
     /// until it is written (a large answer takes time to encode and send), as long as
     /// `delivery_free` lasts. With the answer's number, counted from 1 in the order answers are
@@ -382,6 +413,22 @@ impl Shared {
         true
     }
 
+    /// Whether the host exits within a moment. A host that just died closes its pipes a moment
+    /// before it shows as exited: given that moment, it is classified by how it ended rather
+    /// than by the broken pipe.
+    fn exits_soon(&self) -> bool {
+        let start = Instant::now();
+        loop {
+            if matches!(self.containment.try_wait(&mut lock(&self.child)), Ok(Some(_))) || lock(&self.watch).exit.is_some() {
+                return true;
+            }
+            if start.elapsed() >= Duration::from_millis(250) {
+                return false;
+            }
+            std::thread::sleep(TICK);
+        }
+    }
+
     /// The host now waits for the app's answer to a command or a `dialog`: the run's clock stops,
     /// and the wait's own clock starts.
     fn await_reply(&self, dialog: bool) {
@@ -401,25 +448,18 @@ impl Shared {
             Ok(()) => true,
             Err(mpsc::TrySendError::Disconnected(_)) => false,
             Err(mpsc::TrySendError::Full(event)) => {
-                let running = {
-                    let mut w = lock(&self.watch);
-                    let running = w.waiting.is_none() && w.delivering.is_none();
-                    if running {
-                        w.clock.pause();
-                        w.queued = Some(Instant::now());
-                    }
-                    running
-                };
+                // The block is the interface's time up to the grace, whenever it starts: also
+                // while an answer is still on its way, which `delivered` then leaves stopped.
+                lock(&self.watch).block_started();
                 let sent = events.send(event).is_ok();
-                if running {
-                    let mut w = lock(&self.watch);
-                    if let Some(blocked) = w.queued.take() {
-                        w.clock.spent += blocked.elapsed().saturating_sub(self.queue_grace);
-                    }
-                    // Not while an answer is on its way: `delivered` restarts the clock then.
-                    if w.waiting.is_none() && w.delivering.is_none() {
-                        w.clock.resume();
-                    }
+                let mut w = lock(&self.watch);
+                let charge = w.queue_charge(self.queue_grace);
+                w.clock.spent += charge;
+                w.queued = None;
+                w.queue_counts_from = None;
+                // Not while an answer is on its way: `delivered` restarts the clock then.
+                if w.waiting.is_none() && w.delivering.is_none() {
+                    w.clock.resume();
                 }
                 sent
             }
@@ -501,6 +541,7 @@ impl Shared {
                 return Failure::new(FailureKind::Timeout, format!("The script was stopped: its {what} got no answer within {} s.", limit.as_secs()));
             }
             Some(Verdict::Unsent(why)) => return Failure::new(FailureKind::Script, format!("The script was stopped: {why}.")),
+            Some(Verdict::Disconnected(why)) => return Failure::new(FailureKind::Disconnected, format!("The script was stopped: {why}.")),
             Some(Verdict::Lingered) => {
                 return Failure::new(FailureKind::HostViolation, "The script was stopped: the script host kept running after it closed its output.");
             }
@@ -601,6 +642,7 @@ impl IsolatedJob {
                 clock: Clock { spent: Duration::ZERO, since: Some(Instant::now()) },
                 waiting: None,
                 queued: None,
+                queue_counts_from: None,
                 delivering: None,
                 answers: 0,
                 delivery_free: options.queue_grace,
@@ -649,9 +691,11 @@ impl IsolatedJob {
         if self.finished {
             return None;
         }
-        let deadline = Instant::now() + timeout;
+        // Measured from the start, not as a deadline: any `timeout` (even `Duration::MAX`) is
+        // representable that way, and skipped requests don't extend the wait.
+        let start = Instant::now();
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = timeout.saturating_sub(start.elapsed());
             match self.events.recv_timeout(left) {
                 Ok(Event::Finished(result)) => {
                     self.finished = true;
@@ -818,7 +862,7 @@ fn watchdog(shared: &Shared, cancel: &AtomicBool, pid: u32, events: &SyncSender<
                 let w = lock(&shared.watch);
                 // A block on a full queue counts past its grace while it lasts, not only once it
                 // ends: an interface that stopped taking events must not hold the run forever.
-                let queued = w.queued.map_or(Duration::ZERO, |t| t.elapsed().saturating_sub(shared.queue_grace));
+                let queued = w.queue_charge(shared.queue_grace);
                 // So does sending an answer the host doesn't take.
                 (w.clock.elapsed() + queued + w.delivery_charge(), w.waiting)
             };
@@ -995,20 +1039,8 @@ fn write_host(mut input: ChildStdin, rx: &Receiver<ToHost>, shared: &Shared) {
                 ToHost::Executed { .. } => "a command's result",
                 ToHost::Dialog { .. } => "a dialog's answer",
             };
-            // A host that just died closes its pipe a moment before it shows as exited: give it
-            // that moment, so it is classified by how it ended rather than by the broken pipe.
-            let start = Instant::now();
-            let exited = loop {
-                if matches!(shared.containment.try_wait(&mut lock(&shared.child)), Ok(Some(_))) || lock(&shared.watch).exit.is_some() {
-                    break true;
-                }
-                if start.elapsed() >= Duration::from_millis(250) {
-                    break false;
-                }
-                std::thread::sleep(TICK);
-            };
-            if !exited {
-                shared.kill(Verdict::Unsent(format!("{what} could not be sent to the script host ({e})")));
+            if !shared.exits_soon() {
+                shared.kill(Verdict::Disconnected(format!("{what} could not be sent to the script host ({e})")));
             }
             return;
         }
@@ -1054,7 +1086,15 @@ fn relay(output: &mut ChildStdout, shared: &Shared, events: &SyncSender<Event>, 
         let msg = match read {
             Ok(Some(m)) => m,
             // The host ended, or died in the middle of a message.
-            Ok(None) | Err(FrameError::Truncated | FrameError::Io(_)) => return None,
+            Ok(None) | Err(FrameError::Truncated) => return None,
+            // The pipe failed: the host is classified by how it ended if it just died, and the
+            // read failure is the reason if it still runs (it did not close its output).
+            Err(FrameError::Io(e)) => {
+                if !shared.exits_soon() {
+                    shared.kill(Verdict::Disconnected(format!("the script host's output could not be read ({e})")));
+                }
+                return None;
+            }
             Err(e @ (FrameError::TooLarge(_) | FrameError::OverCap(_) | FrameError::TooManyValues | FrameError::TooDeep | FrameError::Malformed(_))) => {
                 shared.kill(Verdict::Violation(e.to_string()));
                 return None;
@@ -1136,6 +1176,7 @@ mod tests {
             clock: Clock { spent: Duration::ZERO, since: None },
             waiting: None,
             queued: None,
+            queue_counts_from: None,
             delivering: None,
             answers: 0,
             delivery_free: Duration::ZERO,
@@ -1145,6 +1186,32 @@ mod tests {
             dead: false,
             settled: false,
         }
+    }
+
+    /// An answer that is written while the reader is blocked on a full queue doesn't restart the
+    /// clock: the block is the interface's time up to the grace, charged when it ends.
+    #[test]
+    fn an_answer_written_during_a_queue_block_leaves_the_clock_stopped() {
+        let mut w = watch();
+        w.delivering = Some((1, Instant::now()));
+        w.queued = Some(Instant::now());
+        w.wrote(1);
+        assert!(w.clock.since.is_none(), "the clock waits for the block to end");
+        assert!(w.queue_counts_from.is_some(), "the block counts once the host runs again");
+        // While the host waits for an answer, a block is not charged to the run; while it runs,
+        // it is.
+        let mut w = watch();
+        w.waiting = Some((Instant::now(), false));
+        w.block_started();
+        let mut running = watch();
+        running.block_started();
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(w.queue_charge(Duration::ZERO), Duration::ZERO);
+        assert!(running.queue_charge(Duration::ZERO) > Duration::ZERO);
+        let mut w = watch();
+        w.delivering = Some((1, Instant::now()));
+        w.wrote(1);
+        assert!(w.clock.since.is_some(), "without a block the run goes on");
     }
 
     /// A script or a text answer longer than the frame limit is known too large from its text

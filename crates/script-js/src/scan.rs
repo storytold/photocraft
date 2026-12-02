@@ -23,8 +23,10 @@
 //! the scan takes for a string or a regular expression. On the desktop the script host process
 //! is the protection that holds: a parser stack overflow ends that process, and the run fails
 //! with a named error; a run in the app's own process keeps the guess.
-//! [`Scanner::line`], used to find directives,
-//! keeps the main reading only.
+//! [`Scanner::line`], used to find directives, keeps the main reading only, but reads a `/` as a
+//! division when the regular expression it would start is still open at the end of the line.
+//! After `)` or `}` the main reading divides, so a template literal opened after such a `/`
+//! that is really a regular expression (`if (x) {} /`/`) still hides the lines after it.
 
 /// Deepest bracket nesting a script may use.
 pub const MAX_NESTING: usize = 64;
@@ -127,6 +129,7 @@ pub fn check_nesting(source: &str) -> Result<(), Refused> {
             steps: 0,
             budget: SECOND_PASSES.saturating_mul(line.len().saturating_add(1)),
             base: 0,
+            main_only: false,
         };
         // Second readings started on this line, by where they start and their state: one that
         // starts where another did, in the same state but no deeper, adds nothing (what follows
@@ -177,6 +180,16 @@ struct Check {
     budget: usize,
     /// Where in the line the current scan started.
     base: usize,
+    /// For [`Scanner::line`]: keep only the last fork where the main reading took a `/` for the
+    /// start of a regular expression that is still open, and report a line that ends inside it
+    /// as [`Scan::Dropped`].
+    main_only: bool,
+}
+
+impl Check {
+    fn main_only(base: usize) -> Self {
+        Self { forks: Vec::new(), trail: Vec::new(), record_until: 0, steps: 0, budget: usize::MAX, base, main_only: true }
+    }
 }
 
 /// Characters after which a second reading is compared with the main reading: when it stands
@@ -355,9 +368,33 @@ impl Scanner {
 
     /// Scan one line; `true` when brackets nest deeper than [`MAX_NESTING`] on it.
     /// `string_goes_on`: the line ended at U+2028/U+2029, which a string literal may contain.
-    /// Keeps the main reading only.
+    /// Keeps the main reading only, except that a line it ends inside a regular expression
+    /// (which cannot span lines) opened at a `/` that could also divide is read again from that
+    /// `/` as a division (`var of = 4; s = of / `…`: the backtick opens a template).
     pub fn line(&mut self, line: &str, string_goes_on: bool) -> bool {
-        self.scan(line, true, string_goes_on, None) == Scan::Deep
+        let mut from = 0;
+        // Each reading again costs at most one pass over the rest of the line.
+        let mut passes = SECOND_PASSES;
+        loop {
+            let rest = line.get(from..).unwrap_or_default();
+            let mut check = Check::main_only(from);
+            match self.scan(rest, from == 0, string_goes_on, Some(&mut check)) {
+                Scan::Deep => return true,
+                Scan::End | Scan::Complex => return false,
+                Scan::Dropped => match check.forks.pop() {
+                    Some((division, at)) if passes > 0 => {
+                        passes -= 1;
+                        *self = division;
+                        from += at;
+                    }
+                    // A regular expression the line ends inside goes on as code.
+                    _ => {
+                        self.mode = Mode::Code;
+                        return false;
+                    }
+                },
+            }
+        }
     }
 
     /// One character inside a string, template, comment or regular expression, for
@@ -413,12 +450,44 @@ impl Scanner {
         false
     }
 
+    /// [`Self::inside_token`], and for [`Scanner::line`], forgets the fork of a regular
+    /// expression once it closes.
+    fn in_token(
+        &mut self,
+        c: char,
+        next: Option<char>,
+        chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+        escaped: &mut bool,
+        check: Option<&mut Check>,
+    ) -> bool {
+        let regex = matches!(self.mode, Mode::Regex(_));
+        let deep = self.inside_token(c, next, chars, escaped);
+        if regex
+            && self.mode == Mode::Code
+            && let Some(check) = check
+            && check.main_only
+        {
+            check.forks.clear();
+        }
+        deep
+    }
+
     /// A `/` that is not a comment: a regular expression where one may start, else a division.
     /// After an `ambiguous` token the other reading goes to `check` as a fork at `after` (in
     /// the scanned slice). False when the line has too many forks to check.
     #[must_use]
-    fn slash(&mut self, after: usize, ambiguous: bool, check: Option<&mut Check>) -> bool {
-        if ambiguous && let Some(check) = check {
+    fn slash(&mut self, after: usize, ambiguous: bool, mut check: Option<&mut Check>) -> bool {
+        if let Some(check) = check.as_deref_mut()
+            && check.main_only
+        {
+            // Any earlier fork belongs to a regular expression that has closed.
+            check.forks.clear();
+            if ambiguous && self.regex_ok {
+                let mut division = self.clone();
+                division.regex_ok = true;
+                check.forks.push((division, after));
+            }
+        } else if ambiguous && let Some(check) = check {
             if check.forks.len() >= MAX_FORKS {
                 return false;
             }
@@ -604,7 +673,7 @@ impl Scanner {
                     }
                 }
                 _ => {
-                    if self.inside_token(c, next, &mut chars, &mut escaped) {
+                    if self.in_token(c, next, &mut chars, &mut escaped, check.as_deref_mut()) {
                         return Scan::Deep;
                     }
                 }
@@ -612,7 +681,7 @@ impl Scanner {
         }
         // A regular expression literal cannot span lines: a second reading that ends a line in
         // one is not script. The main reading goes on as code.
-        if matches!(self.mode, Mode::Regex(_)) && self.second {
+        if matches!(self.mode, Mode::Regex(_)) && (self.second || check.is_some_and(|c| c.main_only)) {
             return Scan::Dropped;
         }
         // A string ends with its line unless the line ends in a backslash (a continuation) or in
