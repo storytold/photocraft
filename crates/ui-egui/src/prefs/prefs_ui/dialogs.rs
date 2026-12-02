@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use craft::host::Host;
 use craft::i18n::Lang;
-use craft::ui::contract::{Bind, MemoKey};
+use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 #[cfg(test)]
 use craft::ui::patterns::preferences::PrefValue;
@@ -198,7 +198,7 @@ impl StackDialog for PrefsDialog {
                     .show(ui, &mut with_custom)
             },
         );
-        if draft_overlay_key(with_custom.draft()) != overlay_before {
+        if out.closed.is_some() || draft_overlay_key(with_custom.draft()) != overlay_before {
             ui.ctx().request_repaint();
         }
         self.doc = Some(with_custom.custom(()));
@@ -215,8 +215,13 @@ impl StackDialog for PrefsDialog {
         })
     }
 
-    fn confirm(&mut self, _ctx: &egui::Context) -> Option<PrefsAnswer> {
+    fn cancelled(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint();
+    }
+
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<PrefsAnswer> {
         self.apply().ok()?;
+        ctx.request_repaint();
         Some(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take()))
     }
 
@@ -228,15 +233,13 @@ impl StackDialog for PrefsDialog {
         Some(json!({"values": values, "page": self.state.selected}))
     }
 
-    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
+    fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
         match field {
             "values" => {
                 if let Some(general) = value.get_mut("general").and_then(Value::as_object_mut) {
                     general.insert("resetWarningDialogs".into(), json!(false));
                 }
-                self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))?;
-                ctx.request_repaint();
-                Ok(())
+                self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))
             }
             "page" => {
                 self.state.selected = value.as_str().ok_or("`page` is not valid: not text")?.to_string();
@@ -264,7 +267,15 @@ pub(crate) fn overlay_preview_key(app: &PhotocraftApp) -> Option<u128> {
 
 fn draft_overlay_key(draft: &SettingsDraft) -> Option<u128> {
     let g: GuidesGridAndSlices = draft.get("guidesGridAndSlices")?;
-    Some(MemoKey::of(&(g.grid_color, g.grid_style.name(), g.gridline_every.to_bits(), g.grid_unit.name(), g.subdivisions, g.slice_color, g.show_slice_numbers)))
+    Some(craft::ui::contract::MemoKey::of(&(
+        g.grid_color,
+        g.grid_style.name(),
+        g.gridline_every.to_bits(),
+        g.grid_unit.name(),
+        g.subdivisions,
+        g.slice_color,
+        g.show_slice_numbers,
+    )))
 }
 
 /// Opens Edit › Preferences on `section` (`general` for an unknown one). With the window open only its page changes.
@@ -355,11 +366,7 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
 /// Carries the window's requests out after a host pass: the answer it ended with, the edits Apply filed, the colour
 /// picker its swatch asked for and the picker's answer. A window that is gone takes its picker with it.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let closed = app.framework.dialogs.take::<PrefsDialog>();
-    if closed.is_some() {
-        ctx.request_repaint();
-    }
-    let (mut batches, mut range_alert) = match closed {
+    let (mut batches, mut range_alert) = match app.framework.dialogs.take::<PrefsDialog>() {
         Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => (edits, range_alert),
         _ => (Vec::new(), None),
     };
