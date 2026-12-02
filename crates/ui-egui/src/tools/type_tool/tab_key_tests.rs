@@ -1,4 +1,4 @@
-//! #16844: the canvas text editor keeps Tab while it has focus.
+//! #16844: Tab and Shift+Tab leave the panels visible during canvas text editing.
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, PointerButton};
@@ -52,6 +52,19 @@ fn tab_types_once_without_hiding_panels_in_all_four_type_tools() {
         assert_eq!(text["text"], "ab\tcd", "{tool:?}: the editor inserts one tab");
         assert!(editor_focused(&h), "{tool:?}: the editor keeps focus");
         assert!(panels_shown(&h), "{tool:?}: typing Tab leaves the panels visible");
+    }
+}
+
+#[test]
+fn shift_tab_keeps_panels_visible_during_type_editing() {
+    for tool in [Tool::Type, Tool::VerticalType, Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
+        let mut h = harness(tool);
+        start_typing(&mut h);
+        assert!(panels_shown(&h), "{tool:?}: panels start visible");
+
+        tap(&mut h, Key::Tab, Modifiers::SHIFT);
+        assert!(panels_shown(&h), "{tool:?}: Shift+Tab leaves the panels visible");
+        assert!(editor_focused(&h), "{tool:?}: the editor keeps focus");
     }
 }
 
