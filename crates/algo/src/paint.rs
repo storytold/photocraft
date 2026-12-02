@@ -307,7 +307,15 @@ pub fn bucket_fill_inks(
         return false;
     }
     let img = crate::selection::rgba8_image(s, area);
-    let Some(region) = crate::selection::wand_region_bucket(&img, area, seed, tolerance, contiguous, anti_alias) else { return false };
+    // #17733 measured unlocked RGB at 8 bits and at exact 8-bit alpha steps in 16 bits.
+    // Keep the previous alpha band for every other mode, depth and locked-transparency fill.
+    let alpha = match (s.format().mode, s.format().sample, lock_transparency) {
+        (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8, false) => crate::selection::BucketAlpha::Visible,
+        (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U16, false) if s.format().alpha => crate::selection::BucketAlpha::Stepped16(s),
+        (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U16, false) => crate::selection::BucketAlpha::Visible,
+        _ => crate::selection::BucketAlpha::Band,
+    };
+    let Some(region) = crate::selection::wand_region_bucket(&img, area, seed, tolerance, contiguous, anti_alias, alpha) else { return false };
     // Clicked on transparency with Anti-alias on: the wand's fringe gives the partly transparent
     // pixels around the flood no coverage (their alpha is measured against the seed's 0), but the
     // reference application fills each pixel 8-adjacent to the flood at coverage `1 − α`, so the
@@ -629,23 +637,20 @@ mod tests {
         }
     }
 
-    /// The rule is for a click on transparency only: from an opaque seed the fill is exactly the
-    /// wand region's own fill, fringe included.
+    /// #17733: an opaque seed fills matching visible colours at every alpha, while fully
+    /// transparent neighbours keep zero coverage even with Anti-alias enabled.
     #[test]
-    fn bucket_on_opaque_pixels_keeps_neighbouring_transparency() {
+    fn bucket_on_opaque_pixels_fills_matching_visible_neighbours() {
         let a = Rect::new(0, 0, 8, 1);
         let mut s = Surface::new(PixelFormat::RGBA8);
         s.fill_rect(Rect::new(0, 0, 4, 1), &[1.0, 1.0, 1.0, 0.5]);
         s.fill_rect(Rect::new(4, 0, 8, 1), &[1.0, 1.0, 1.0, 1.0]);
-        let mut plain = s.clone();
-        let img = crate::selection::rgba8_image(&plain, a);
-        let region = crate::selection::wand_region(&img, a, (6, 0), 0.0, true, true).unwrap();
-        bucket_fill_region_inks(&mut plain, &region, 1.0, None, false, |_, _| [1.0; 4], None, FillMode::Blend(BlendMode::Normal));
+        s.fill_rect(Rect::new(0, 0, 1, 1), &[1.0, 1.0, 1.0, 0.0]);
         assert!(bucket_fill_inks(&mut s, a, (6, 0), 0.0, true, true, 1.0, None, false, |_, _| [1.0; 4], None, FillMode::Blend(BlendMode::Normal)));
-        for x in 0..8 {
-            assert_eq!(s.rgba(x, 0), plain.rgba(x, 0), "at {x}");
+        assert_eq!(s.rgba(0, 0)[3], 0.0, "alpha-zero neighbour gets no fringe");
+        for x in 1..8 {
+            assert_eq!(s.rgba(x, 0), [1.0; 4], "visible matching pixel at {x}");
         }
-        assert!((s.rgba(1, 0)[3] - 0.5).abs() < 0.01, "outside the region");
     }
 
     /// #12528 (reference application, transparent seed, Tolerance 32, Anti-alias on): a black
