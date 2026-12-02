@@ -113,7 +113,7 @@ fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
         None => 0.0,
         Some(v) => v.as_f64().ok_or_else(fail)?,
     };
-    let preset = PresetSymmetry::new(mode, center, rotation).ok_or_else(fail)?;
+    let preset = PresetSymmetry::for_canvas(mode, center, rotation, [st.doc.size.width, st.doc.size.height]).ok_or_else(fail)?;
     let symmetry = PaintingSymmetry::Preset(preset);
     let result = symmetry.inspect();
     s.active_mut().ok_or(EngineError::NoDocument)?.symmetry = Some(symmetry);
@@ -301,6 +301,7 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests {
     use super::*;
     use photocraft_doc::vector::Subpath;
+    use photocraft_paint::symmetry::diagonal_start_angle;
 
     #[test]
     fn curved_axis_reflects_near_local_segment() {
@@ -338,7 +339,10 @@ mod tests {
         s.execute("image.imageRotation.flipCanvasHorizontal", json!({})).unwrap();
         let p = preset(&s);
         assert_eq!(p.center, [90.0, 40.0], "edge coordinates mirror about the canvas width, not the last pixel");
-        assert!((p.rotation - 90.0).abs() < 1e-9, "the 45° axis mirrors to 135°: {}", p.rotation);
+        // The 120×200 canvas' own diagonal (59.04°) mirrors to 120.96° on a horizontal flip; the
+        // stored turn is that angle over the 45° line `directions` still starts from.
+        let mirrored = (diagonal_start_angle([120, 200]).unwrap() - 45.0).rem_euclid(360.0) + (180.0 - 2.0 * diagonal_start_angle([120, 200]).unwrap());
+        assert!((p.rotation - mirrored).abs() < 1e-9, "the canvas-diagonal axis mirrors to its flipped angle: {} vs {mirrored}", p.rotation);
         // A turned dual preset under a non-uniform Image Size: its axes (135° and 45°) map to
         // 153.4° and 26.6°, no longer perpendicular; the preset splits the difference.
         s.execute("paint.setSymmetry", json!({"mode": "dual", "center": [30, 40], "rotation": 45})).unwrap();
