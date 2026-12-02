@@ -736,7 +736,37 @@ impl CompiledShape {
 /// Renders a shape layer's appearance (fill, then stroke over it) in `format`, clipped to
 /// `clip` — the canvas, which also lays out gradients whose fill is not aligned with the layer.
 pub fn render_shape(shape: &ShapeLayer, format: PixelFormat, clip: Rect) -> Surface {
+    if let Some((rect, color)) = solid_rgb_rectangle(shape, format) {
+        let mut surface = Surface::new(format);
+        surface.fill_rect(rect.intersect(&clip), &color);
+        return surface;
+    }
     CompiledShape::new(shape, DEFAULT_TOLERANCE, clip).render(format, clip)
+}
+
+/// A hard, pixel-aligned solid rectangle has unit coverage throughout its interior.
+/// Use the stored path because a live rectangle can carry a transformed outline.
+fn solid_rgb_rectangle(shape: &ShapeLayer, format: PixelFormat) -> Option<(Rect, [f32; 4])> {
+    let Some(Fill::Solid(color)) = &shape.fill else { return None };
+    if format.mode != ColorMode::Rgb
+        || color.mode != ColorMode::Rgb
+        || !color.alpha.is_finite()
+        || color.alpha <= 0.0
+        || shape.has_soft_mask()
+        || shape.stroke.as_ref().is_some_and(|s| s.width > 0.0 && s.opacity > 0.0)
+    {
+        return None;
+    }
+    let (x0, y0, x1, y1) = shape.path.control_bounds()?;
+    if x0 >= x1
+        || y0 >= y1
+        || ![x0, y0, x1, y1].into_iter().all(|v| v.fract() == 0.0 && v >= f64::from(i32::MIN / 4) && v <= f64::from(i32::MAX / 4))
+        || shape.path != shapes::rect(x0, y0, x1 - x0, y1 - y0)
+    {
+        return None;
+    }
+    let [r, g, b] = color.to_rgb();
+    Some((Rect::new(x0 as i32, y0 as i32, x1 as i32, y1 as i32), [r, g, b, color.alpha]))
 }
 
 #[cfg(test)]

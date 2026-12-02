@@ -829,3 +829,39 @@ fn properties_fill_eyedropper_applies_the_sampled_colour() {
     let [r, g, b, _] = shape(h.state()).fill.as_ref().and_then(color_of).expect("a solid fill");
     assert!((r - 1.0).abs() < 0.01 && (g - 136.0 / 255.0).abs() < 0.01 && b < 0.01, "the sampled orange is the fill, got {r} {g} {b}");
 }
+
+#[test]
+fn properties_fill_follows_held_pointer_in_color_field() {
+    let mut app = app("rgb", 8);
+    app.run("shape.create", json!({"rect": [20, 20, 80, 60], "fill": "#df2929"})).unwrap();
+    let mut h = harness(app, true);
+    chip(&h, "Fill").click();
+    h.run_steps(4);
+
+    let recent_before = h.state().session.prefs().recent_colors.clone();
+    let area = h.get_by_label("Saturation and brightness").rect();
+    let point = |x, y| area.min + egui::vec2(area.width() * x, area.height() * y);
+    let primary = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let start = point(0.25, 0.25);
+    h.event(Event::PointerMoved(start));
+    h.run();
+    h.event(primary(start, true));
+    h.run();
+
+    let mut previous = shape(h.state()).fill.clone();
+    for at in [point(0.50, 0.45), point(0.75, 0.65)] {
+        h.event(Event::PointerMoved(at));
+        h.run();
+        let current = &shape(h.state()).fill;
+        assert_ne!(current, &previous, "the selected shape's fill should follow each held pointer move at {at:?}");
+        previous = current.clone();
+        assert_eq!(h.state().session.prefs().recent_colors, recent_before, "a preview is not a recently used color");
+    }
+
+    h.event(primary(point(0.75, 0.65), false));
+    h.run();
+    assert_eq!(shape(h.state()).fill, previous, "releasing keeps the last previewed color");
+    let rgba = color_of(previous.as_ref().unwrap()).unwrap();
+    let final_hex = crate::color_picker_ui::hex([rgba[0], rgba[1], rgba[2]]);
+    assert_eq!(h.state().session.prefs().recent_colors, vec![final_hex]);
+}

@@ -556,7 +556,9 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
         match app.run("shape.edit", patch) {
             Ok(_) => {
                 applied = true;
-                recent = edit.recent.or(recent);
+                if matches!(event, EditEvent::Set { .. } | EditEvent::Commit { .. }) {
+                    recent = edit.recent.or(recent);
+                }
                 if !matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. }) {
                     remembered.extend(edit.gradient);
                 }
