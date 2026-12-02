@@ -3,6 +3,12 @@ use super::planes::{GraySurface, color_count, materialize};
 use super::refs::{ChanRef, bad, parse_ref};
 use super::view::{ChannelTarget, touch};
 use super::{ColorMode, Document, EngineError, Layer, LayerId, Rect, Result, Session, Surface, Value, from_rgba, json, list};
+use photocraft_doc::ColorIndicates;
+use photocraft_paint::BrushSettings;
+
+#[cfg(test)]
+#[path = "../../eraser_selected_areas_channel_tests.rs"]
+mod eraser_selected_areas_channel_tests;
 
 // ---------------------------------------------------------------------------------------------
 // Targets for pixel commands
@@ -17,6 +23,22 @@ pub enum Target {
     FilterMask,
     Alpha(usize),
     QuickMask,
+}
+
+impl Target {
+    /// A gray target takes the Eraser's background as paint. For Selected Areas alpha, reverse
+    /// its displayed gray before storing it as selection strength.
+    pub fn erase_with_background(self, s: &Session, brush: BrushSettings, eraser_tool: bool) -> BrushSettings {
+        let mut color = crate::color_cmds::swatch_in_doc(s, s.tools.background);
+        if eraser_tool
+            && let Self::Alpha(i) = self
+            && s.active().and_then(|st| st.doc.channels.get(i)).is_some_and(|c| c.spot.is_none() && c.indicates == ColorIndicates::SelectedAreas)
+        {
+            let gray = 1.0 - photocraft_color::convert::rgb_to_gray([color[0], color[1], color[2]]);
+            color[..3].fill(gray);
+        }
+        BrushSettings { erase: false, color, ..brush }
+    }
 }
 
 /// An alpha index that cannot fit this platform stays an unaddressable alpha target. Using
