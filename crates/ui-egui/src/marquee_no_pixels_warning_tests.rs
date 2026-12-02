@@ -105,6 +105,15 @@ fn dismissal_is_independent_from_other_no_pixels_warnings() {
 }
 
 #[test]
+fn reset_warning_dialogs_restores_the_independent_ellipse_preference() {
+    let mut app = app(8);
+    app.session.edit_prefs(|prefs| prefs.dialogs.insert(PREF.into(), json!({"skip": true})));
+    app.run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    assert!(!crate::dialogs::alerts::dismissed(&app, PREF));
+    assert_eq!(app.session.prefs().dialogs[PREF][photocraft_engine::prefs::WARNING_DIALOG_RESTORED], true);
+}
+
+#[test]
 fn clicks_nonempty_results_and_other_tools_keep_their_behavior() {
     let mut click = app(8);
     let before = history(&click);
