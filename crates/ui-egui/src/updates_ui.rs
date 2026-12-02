@@ -5,7 +5,11 @@ use serde_json::Value;
 use crate::PhotocraftApp;
 
 #[cfg(windows)]
-type CloseObserver = Box<dyn FnMut(&mut PhotocraftApp) -> bool>;
+type UpdateObserver = Box<dyn FnMut(&mut PhotocraftApp) -> bool>;
+#[cfg(windows)]
+type ExplicitOpen = std::rc::Rc<dyn Fn(&mut PhotocraftApp, String) -> Result<(), String>>;
+#[cfg(windows)]
+pub(crate) const OPEN_IN_UPDATED_EDITOR: &str = "help.openInUpdatedEditor";
 
 /// The update checker's state (desktop); the web build has none.
 pub(crate) struct Runtime {
@@ -19,7 +23,9 @@ pub(crate) struct Runtime {
     #[cfg(not(target_arch = "wasm32"))]
     outcome_announced: bool,
     #[cfg(windows)]
-    close_observer: Option<CloseObserver>,
+    observer: Option<UpdateObserver>,
+    #[cfg(windows)]
+    explicit_open: Option<ExplicitOpen>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -39,29 +45,49 @@ impl Default for Runtime {
             #[cfg(not(target_arch = "wasm32"))]
             outcome_announced: false,
             #[cfg(windows)]
-            close_observer: None,
+            observer: None,
+            #[cfg(windows)]
+            explicit_open: None,
         }
     }
 }
 
 #[cfg(windows)]
 impl PhotocraftApp {
-    /// Poll the desktop's recovered writer until it closes or requires recovery.
-    pub fn observe_recovered_update_close(&mut self, observe: impl FnMut(&mut Self) -> bool + 'static) {
-        self.updates_rt.close_observer = Some(Box::new(observe));
+    /// Poll the desktop's current update until it finishes or requires recovery.
+    pub fn observe_explicit_update(&mut self, observe: impl FnMut(&mut Self) -> bool + 'static) {
+        self.updates_rt.observer = Some(Box::new(observe));
         self.ctx().request_repaint();
     }
 
-    /// Reserve the ordinary installer before the desktop starts a side-by-side receiver.
-    pub fn prepare_explicit_update(&mut self) -> Result<(craft::update::Release, craft::update::updater::InstallHold), String> {
-        let release = self
-            .updates_rt
+    /// Register the ordinary desktop host's one-document open action.
+    pub fn enable_explicit_update_open(&mut self, start: impl Fn(&mut Self, String) -> Result<(), String> + 'static) {
+        self.updates_rt.explicit_open = Some(std::rc::Rc::new(start));
+    }
+
+    pub(crate) fn has_explicit_update_open(&self) -> bool {
+        self.updates_rt.explicit_open.is_some()
+    }
+
+    pub(crate) fn can_open_in_updated_editor(&self) -> bool {
+        self.has_explicit_update_open()
+            && self.updates_rt.observer.is_none()
+            && self.update_file_ownership.is_none()
+            && !self.file_dialog_open()
+            && self.stable_update_release().is_some()
+    }
+
+    fn stable_update_release(&self) -> Option<&craft::update::Release> {
+        self.updates_rt
             .updater
             .as_ref()
             .and_then(craft::update::updater::Updater::available)
             .filter(|release| !release.prerelease && release.version.as_ref().is_some_and(|version| version.pre.is_empty()))
-            .cloned()
-            .ok_or_else(|| tl!("No stable PhotoCraft update is available.").to_owned())?;
+    }
+
+    /// Reserve the ordinary installer before the desktop starts a side-by-side receiver.
+    pub fn prepare_explicit_update(&mut self) -> Result<(craft::update::Release, craft::update::updater::InstallHold), String> {
+        let release = self.stable_update_release().cloned().ok_or_else(|| tl!("No stable PhotoCraft update is available.").to_owned())?;
         let hold = self.hold_update_installer()?;
         Ok((release, hold))
     }
@@ -74,6 +100,52 @@ impl PhotocraftApp {
             .and_then(craft::update::updater::Updater::try_hold_installation)
             .ok_or_else(|| tl!("PhotoCraft cannot protect the updated editor while an ordinary update is pending.").to_owned())
     }
+
+    /// Reflect the native receiver's receipt without treating queued work as an open tab.
+    pub fn report_explicit_update(&mut self, outcome: crate::update_receiver::OfferOutcome) {
+        use crate::update_receiver::OfferOutcome;
+        let status = match outcome {
+            OfferOutcome::Open => tl!("The document is open in the updated editor."),
+            OfferOutcome::Pending => tl!("The updated editor is opening the document."),
+            OfferOutcome::NotSent(reason) | OfferOutcome::Refused(reason) | OfferOutcome::Indeterminate(reason) => {
+                crate::notices::error(self, reason);
+                return;
+            }
+        };
+        self.ui.status = status.into();
+        self.ui.status_error = false;
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn pick_explicit_open(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    if app.automation_input || app.session.authorize.is_some() || app.programmatic_playback {
+        return Err(tl!("Use the Help menu to choose a document for the updated editor.").into());
+    }
+    if !(params.is_null() || params.as_object().is_some_and(serde_json::Map::is_empty)) {
+        return Err(tl!("Choose the document in the file picker.").into());
+    }
+    if !app.can_open_in_updated_editor() {
+        return Err(tl!("The updated editor is unavailable for this open.").into());
+    }
+    app.pick_update_document()
+}
+
+#[cfg(windows)]
+pub(crate) fn start_explicit_open(app: &mut PhotocraftApp, path: String) -> Result<Value, String> {
+    if !app.can_open_in_updated_editor() {
+        return Err(tl!("The updated editor is unavailable for this open.").into());
+    }
+    if app.show_if_open(&path) {
+        return Err(tl!("That document is already open or opening in this editor.").into());
+    }
+    let start = app.updates_rt.explicit_open.clone().ok_or("the desktop update host is unavailable")?;
+    start(app, path)?;
+    let message = tl!("Starting the updated editor.");
+    craft::ui::runtime::access::announce(app.ctx(), message.to_owned(), craft::ui::runtime::access::Politeness::Polite);
+    app.ui.status = message.into();
+    app.ui.status_error = false;
+    Ok(serde_json::json!({"status": "starting"}))
 }
 
 /// Help ▸ Check for Updates: starts a check whose outcome the result window shows.
@@ -97,10 +169,10 @@ pub(crate) fn check(_app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Val
 pub(crate) fn tick(app: &mut PhotocraftApp) {
     use craft::update::updater::Status;
     #[cfg(windows)]
-    if let Some(mut observe) = app.updates_rt.close_observer.take()
+    if let Some(mut observe) = app.updates_rt.observer.take()
         && observe(app)
     {
-        app.updates_rt.close_observer = Some(observe);
+        app.updates_rt.observer = Some(observe);
     }
     let Some(updater) = app.updates_rt.updater.as_mut() else { return };
     if app.session.prefs().general.automatically_check_updates {
@@ -217,6 +289,23 @@ mod tests {
 
     fn app() -> Box<PhotocraftApp> {
         PhotocraftApp::new(Session::new(), Services::default())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_explicit_help_action_requires_a_host_release_and_local_picker() {
+        let mut app = app();
+        assert!(!app.can_open_in_updated_editor());
+        app.enable_explicit_update_open(|_, _| panic!("the desktop launcher ran without a picker"));
+        assert!(!app.can_open_in_updated_editor());
+        preview_release(&mut app, "99.0.0", "https://example.invalid");
+        assert!(app.can_open_in_updated_editor());
+        let context = app.ctx().clone();
+        let result = menus::invoke(&mut app, &context, OPEN_IN_UPDATED_EDITOR, serde_json::json!({"path": "ordinary.pcraft"}));
+        assert!(result.is_err());
+        assert!(!app.file_dialog_open());
+        app.observe_explicit_update(|_| true);
+        assert!(!app.can_open_in_updated_editor());
     }
 
     #[test]

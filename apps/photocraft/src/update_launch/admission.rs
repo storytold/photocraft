@@ -45,28 +45,24 @@ impl RecoveredClose {
 }
 
 impl SourceRecovery {
+    /// Suppress ordinary updater completion while the broker starts a retained editor.
+    /// The grant is authenticated again after joining the editor activity registry.
+    pub(crate) fn pending(root: &Path) -> Result<bool, String> {
+        path_exists(&root.join(GRANT_NAME))
+    }
+
     /// Recover A's exclusion even when B is no longer alive, so its unsaved recovery can be
     /// handled before an ordinary open or save takes that file. Missing state has no effect.
     pub(crate) fn load(root: &Path) -> Result<Option<Self>, String> {
-        if !path_exists(root)? {
+        if !Self::pending(root)? {
             return Ok(None);
         }
         let user = owner_only::current_user_sid().map_err(problem)?;
         super::verify_private_directory(root, &user)?;
-        if !path_exists(&root.join(GRANT_NAME))? {
-            return Ok(None);
-        }
         let grant = read_grant(root)?;
         let image = std::env::current_exe().map_err(problem)?;
         let _image_pin = pinned_regular_file(&image)?;
         let source_sha256 = craft_update::http::sha256_file(&image)?;
-        if grant.receiver.launch.source_sha256 == source_sha256 {
-            match retire_if_drained(root, &grant) {
-                Ok(ReleaseCheck::Released) => return Ok(None),
-                Ok(_) => {}
-                Err(error) => log::warn!("Retaining the update file reservation after a close verification error: {error}"),
-            }
-        }
         let ownership = root.join("ownership");
         super::verify_private_directory(&ownership, &user)?;
         let owner = Self::restore_files(&ownership, &grant, &source_sha256)?;

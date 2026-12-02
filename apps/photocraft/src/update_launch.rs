@@ -31,9 +31,11 @@ use winsafe::{HPROCESS, HPROCESSLIST, HVERSIONINFO, LANGID, co};
 
 mod admission;
 mod source;
+mod source_instance;
 
 pub(crate) use admission::SourceRecovery;
-pub(crate) use source::observe_recovered_close;
+pub(crate) use source::{observe_recovered_close, register_source_open};
+pub(crate) use source_instance::SourceStartup;
 
 const SWITCH: &str = "--internal-explicit-update-v1";
 const MAX_BOOTSTRAP_BYTES: usize = 4096;

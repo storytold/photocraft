@@ -131,6 +131,8 @@ struct UiRuleFacts<'a> {
     document_windows: (usize, usize),
     /// File › Automate › Batch: an action is selected in the Actions panel.
     batch_action: bool,
+    /// The Windows host and current release determine if the explicit open is absent or enabled.
+    explicit_update_open: Option<bool>,
 }
 
 /// The shell's state the rows show beside the rules: ticks, labels and the lists they name.
@@ -259,6 +261,10 @@ impl<'a> RuleFacts<'a> {
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len()),
                 batch_action: crate::actions::selected_action(app).is_some(),
+                #[cfg(windows)]
+                explicit_update_open: app.has_explicit_update_open().then(|| app.can_open_in_updated_editor()),
+                #[cfg(not(windows))]
+                explicit_update_open: None,
             },
         }
     }

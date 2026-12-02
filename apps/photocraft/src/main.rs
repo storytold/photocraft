@@ -252,6 +252,7 @@ fn claim_single_instance(
     control: bool,
     unreadable_paths: bool,
     mut launch_options: Vec<launch_args::PerProcess>,
+    recovering_update: bool,
 ) -> std::ops::ControlFlow<(), Option<single_instance::Primary>> {
     use std::ops::ControlFlow::{Break, Continue};
     let nightly = launch_profile::current().is_nightly();
@@ -260,6 +261,11 @@ fn claim_single_instance(
     // launch that sets only `PHOTOCRAFT_PRESENT_MODE` (say) has per-process options too, so it
     // keeps its own process instead of handing its files over and being ignored.
     launch_options.extend_from_slice(&single_instance::env_launch_options());
+    if recovering_update {
+        // The ordinary CPU retry must still become a broker participant before it restores
+        // the retained writer. Explicit independent and automation launches remain separate.
+        launch_options.retain(|option| *option != launch_args::PerProcess::SafeGpu);
+    }
     let context = single_instance::LaunchContext {
         per_user_settings: launch_profile::current().is_nightly() || app_dirs::current().mode == app_dirs::Mode::Platform,
         new_instance_flag: new_instance && !nightly,
@@ -510,21 +516,21 @@ fn main() -> eframe::Result {
     let isolated_update = false;
     let Some(arguments) = (if isolated_update { Some(Vec::new()) } else { prepare_launch() }) else { return Ok(()) };
     #[cfg(windows)]
-    let retained_update = if !isolated_update && os_window::identity() == os_window::LaunchIdentity::Stable {
-        craft_update::Paths::for_app(&photocraft_ui_egui::UPDATE_APP)
-            .ok()
-            .map(|paths| update_launch::SourceRecovery::load(&paths.data.join("explicit-update")))
-            .transpose()
-            .unwrap_or_else(|error| {
-                report_launch_profile_error(&error);
-                std::process::exit(2)
-            })
-            .flatten()
+    let update_root = if !isolated_update && os_window::identity() == os_window::LaunchIdentity::Stable {
+        craft_update::Paths::per_user(photocraft_ui_egui::UPDATE_APP.name).ok().map(|paths| paths.data.join("explicit-update"))
     } else {
         None
     };
     #[cfg(windows)]
-    let recovered_update = retained_update.is_some();
+    let recovered_update = update_root
+        .as_deref()
+        .map(update_launch::SourceRecovery::pending)
+        .transpose()
+        .unwrap_or_else(|error| {
+            report_launch_profile_error(&error);
+            std::process::exit(2)
+        })
+        .unwrap_or_default();
     #[cfg(not(windows))]
     let recovered_update = false;
 
@@ -589,13 +595,23 @@ fn main() -> eframe::Result {
     let single_instance = if isolated_update {
         None
     } else {
-        match claim_single_instance(&files, new_instance, control_port.is_some(), !unreadable_paths.is_empty(), launch_options) {
+        match claim_single_instance(&files, new_instance, control_port.is_some(), !unreadable_paths.is_empty(), launch_options, recovered_update) {
             std::ops::ControlFlow::Break(()) => return Ok(()),
             std::ops::ControlFlow::Continue(primary) => primary,
         }
     };
     #[cfg(not(target_os = "macos"))]
     let single_instance = &single_instance;
+    #[cfg(windows)]
+    let update_launch::SourceStartup { activity: source_activity, recovered: retained_update } = update_root
+        .as_deref()
+        .map(|root| update_launch::SourceStartup::check(root, single_instance.is_some()))
+        .transpose()
+        .unwrap_or_else(|error| {
+            report_launch_profile_error(&error);
+            std::process::exit(2)
+        })
+        .unwrap_or_default();
     #[cfg(target_os = "macos")]
     let _ = (new_instance, &launch_options);
 
@@ -732,13 +748,15 @@ fn main() -> eframe::Result {
     };
     // Keep the recovered installer hold through native teardown, including the final settings write.
     #[cfg(windows)]
-    let recovery_hold = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let recovery_hold = std::rc::Rc::new(std::cell::RefCell::new(None));
     #[cfg(windows)]
     let hold_in_callback = recovery_hold.clone();
     #[cfg(windows)]
     let update_close = std::sync::Arc::new(std::sync::OnceLock::new());
     #[cfg(windows)]
     let close_in_callback = update_close.clone();
+    #[cfg(windows)]
+    let activity_in_callback = source_activity.clone();
     let result = eframe::run_native(
         os_window::name_for(os_window::identity()),
         options,
@@ -777,10 +795,10 @@ fn main() -> eframe::Result {
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
             #[cfg(windows)]
             let (mut app, waiting_update) = match (retained_update, update_receiver) {
-                (Some(recovery), None) => {
+                (Some((recovery, source_lease)), None) => {
                     let (mut app, (hold, close)) = PhotocraftApp::with_update_context(cc.egui_ctx.clone(), session, services, |app| recovery.attach(app))
                         .map_err(std::io::Error::other)?;
-                    *hold_in_callback.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hold);
+                    *hold_in_callback.borrow_mut() = Some((hold, source_lease));
                     update_launch::observe_recovered_close(&mut app, close, hold_in_callback);
                     (app, None)
                 }
@@ -797,6 +815,10 @@ fn main() -> eframe::Result {
                 (None, None) => (PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services), None),
                 (Some(_), Some(_)) => return Err(std::io::Error::other("one editor cannot be both sides of an application update").into()),
             };
+            #[cfg(windows)]
+            if let Some(activity) = activity_in_callback {
+                update_launch::register_source_open(&mut app, activity);
+            }
             app.open_suite(&cc.egui_ctx);
             app.min_frame_ms = uncapped.then_some(1000.0 / 240.0);
             // Only the title bar's free gap drags the window, never the menus (mac_window.rs).
@@ -1060,6 +1082,8 @@ fn main() -> eframe::Result {
             s.finish();
         }
         if let Ok(exe) = std::env::current_exe() {
+            #[cfg(windows)]
+            drop(source_activity);
             // `--safe-gpu` first: after a `--`, it would be a file name.
             let launched = std::process::Command::new(exe)
                 .arg("--safe-gpu")

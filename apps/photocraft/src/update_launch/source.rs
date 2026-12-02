@@ -1,8 +1,9 @@
 //! The retained editor's worker and UI-thread admission for one explicit document open.
 
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     mpsc::{self, Receiver, TryRecvError},
 };
 use std::time::{Duration, Instant};
@@ -13,21 +14,23 @@ use photocraft_ui_egui::{PhotocraftApp, UPDATE_APP, file_open::is_native_update_
 use super::{
     ReadySource,
     admission::{AdmittedSource, RecoveredClose, ReleaseCheck},
-    problem, start_source,
+    problem,
+    source_instance::{SourceActivity, SourceLease},
+    start_source,
 };
 
 const OFFER_LIMIT: Duration = Duration::from_secs(50);
 const CLOSE_POLL: Duration = Duration::from_secs(1);
 
 /// Keep the installer hold through native teardown if the recovered writer is still live.
-pub(crate) fn observe_recovered_close(app: &mut PhotocraftApp, close: RecoveredClose, hold: Arc<Mutex<Option<InstallHold>>>) {
+pub(crate) fn observe_recovered_close(app: &mut PhotocraftApp, close: RecoveredClose, hold: Rc<RefCell<Option<(InstallHold, SourceLease)>>>) {
     let mut check_at = Instant::now();
-    app.observe_recovered_update_close(move |app| {
+    app.observe_explicit_update(move |app| {
         if Instant::now() >= check_at {
             match close.try_release(app) {
                 Ok(ReleaseCheck::Waiting) => check_at = Instant::now() + CLOSE_POLL,
                 Ok(ReleaseCheck::Released) => {
-                    drop(hold.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+                    drop(hold.borrow_mut().take());
                     return false;
                 }
                 Ok(ReleaseCheck::RecoveryRequired) => return false,
@@ -42,9 +45,28 @@ pub(crate) fn observe_recovered_close(app: &mut PhotocraftApp, close: RecoveredC
     });
 }
 
+pub(crate) fn register_source_open(app: &mut PhotocraftApp, activity: Rc<SourceActivity>) {
+    if !activity.can_host() {
+        return;
+    }
+    app.enable_explicit_update_open(move |app, path| {
+        let ctx = app.ctx().clone();
+        let mut update = SourceUpdate::start(app, &activity, path, &ctx)?;
+        app.observe_explicit_update(move |app| {
+            let ctx = app.ctx().clone();
+            if let Some(outcome) = update.poll(app, &ctx) {
+                app.report_explicit_update(outcome);
+            }
+            !matches!(update.state, State::Finished)
+        });
+        Ok(())
+    });
+}
+
 /// Created by the desktop only after its startup recovery has enabled explicit opens.
 pub(crate) struct SourceUpdate {
     state: State,
+    source_lease: Option<SourceLease>,
 }
 
 enum State {
@@ -68,11 +90,13 @@ impl Drop for Preparation {
 
 impl SourceUpdate {
     /// Download, verify and launch off the UI thread. The selection stays in A until admission.
-    pub(crate) fn start(app: &mut PhotocraftApp, root: PathBuf, path: String, ctx: &egui::Context) -> Result<Self, String> {
+    pub(crate) fn start(app: &mut PhotocraftApp, activity: &Rc<SourceActivity>, path: String, ctx: &egui::Context) -> Result<Self, String> {
         if !is_native_update_document_path(&path) {
             return Err("Choose an absolute PhotoCraft document path for the update.".into());
         }
         let (release, install_hold) = app.prepare_explicit_update()?;
+        let source_lease = activity.try_reserve()?;
+        let root = activity.root().to_path_buf();
         let (send, result) = mpsc::sync_channel(1);
         let stop = Arc::new(Stop::default());
         let worker_stop = Arc::clone(&stop);
@@ -83,6 +107,9 @@ impl SourceUpdate {
                 let prepared = (|| {
                     worker_stop.check()?;
                     let user = craft::platform::owner_only::current_user_sid().map_err(problem)?;
+                    if !root.try_exists().map_err(problem)? {
+                        craft::platform::owner_only::create_private_dir(&root, &user).map_err(problem)?;
+                    }
                     super::verify_private_directory(&root, &user)?;
                     let http = Http::new(&format!("{}/Update", UPDATE_APP.name))?;
                     let stage = stage_windows_portable(&UPDATE_APP, &release, &http, &root, &worker_stop, &mut |_| {})?;
@@ -92,15 +119,7 @@ impl SourceUpdate {
                 ctx.request_repaint();
             })
             .map_err(problem)?;
-        Ok(Self { state: State::Preparing(Preparation { stop, result }) })
-    }
-
-    /// A cancellation before publication prevents admission. Once offered, the durable
-    /// recovery path owns the decision and the source retains its installer hold.
-    pub(crate) fn cancel_preparation(&self) {
-        if let State::Preparing(preparation) = &self.state {
-            preparation.stop.cancel();
-        }
+        Ok(Self { state: State::Preparing(Preparation { stop, result }), source_lease: Some(source_lease) })
     }
 
     /// Run on the source editor thread so admission sees the live tabs and writes.
@@ -152,6 +171,9 @@ impl SourceUpdate {
             state => (state, None),
         };
         self.state = state;
+        if matches!(self.state, State::Finished) {
+            drop(self.source_lease.take());
+        }
         outcome
     }
 }

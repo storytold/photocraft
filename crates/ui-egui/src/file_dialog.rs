@@ -364,6 +364,16 @@ impl PhotocraftApp {
         })
     }
 
+    #[cfg(windows)]
+    pub(crate) fn pick_update_document(&mut self) -> Result<Value, String> {
+        let request = self.open_file_request(PickKind::Open, Some(tl!("Open in Updated PhotoCraft").into()), &[photocraft_format::EXTENSION]);
+        self.ask_file(request, |app, picked| {
+            let paths = path_strings(&picked);
+            let [path] = paths.as_slice() else { return Err(tl!("Choose one PhotoCraft document to open in the updated editor.").into()) };
+            crate::updates_ui::start_explicit_open(app, path.clone())
+        })
+    }
+
     fn open_file_request(&self, kind: PickKind, title: Option<String>, extensions: &[&str]) -> PickRequest {
         let mut request = open_filters(PickRequest::new(kind, "file"), extensions);
         if let Some(title) = title {
