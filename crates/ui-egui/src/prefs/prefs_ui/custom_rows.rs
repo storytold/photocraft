@@ -10,7 +10,7 @@ use craft::theme_store::ui::AppearancePage;
 use craft::theme_store::{SelectionChange, SuiteView};
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -39,6 +39,7 @@ const DARK_THEME: &str = "interface.darkTheme";
 const FAVORITE_THEMES: &str = "interface.favoriteThemes";
 const DENSITY: &str = "interface.density";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
+const RAW_RESOLUTION_UNIT: &str = "rawDefaults.resolutionUnit";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
@@ -174,16 +175,25 @@ fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     // The reader's expressions and relative input stay; only the comma goes before it reads.
     let reader = env.units().reader(None);
     let codec = NumberCodec::new(reader.clone(), 0).parse_with(move |text| reader.read(&text.replace(',', ""), Some(start)).ok());
-    let shown = NumberField::new(tl!("Resolution"), Bind::given(Some(start))).range(lo..=hi).step(1.0).codec(codec).show(ui);
-    if let Some(next) = shown.edit.events.landed().cloned().flatten() {
-        draft.set(RAW_RESOLUTION, &(next.round().clamp(lo, hi) as u32));
-    }
-    if shown.out_of_range.is_some() {
-        // The sentence of a value with a unit: the reference words this field's alert with "A value".
-        let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
-        let message = env.words::<TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
-        ui.data_mut(|data| data.insert_temp(range_alert_id(), message));
-    }
+    let unit = draft.get::<prefs::RawResolutionUnit>(RAW_RESOLUTION_UNIT).unwrap_or_default();
+    let units =
+        [Entry::new(prefs::RawResolutionUnit::PixelsPerInch, tl!("pixels/inch")), Entry::new(prefs::RawResolutionUnit::PixelsPerCentimeter, tl!("pixels/cm"))];
+    Row::new().show(ui, |ui, _| {
+        let shown = NumberField::new(tl!("Resolution"), Bind::given(Some(start))).range(lo..=hi).step(1.0).codec(codec.clone()).show(ui);
+        if let Some(next) = shown.edit.events.landed().cloned().flatten() {
+            draft.set(RAW_RESOLUTION, &(next.round().clamp(lo, hi) as u32));
+        }
+        if shown.out_of_range.is_some() {
+            // The sentence of a value with a unit: the reference words this field's alert with "A value".
+            let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
+            let message = env.words::<TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+            ui.data_mut(|data| data.insert_temp(range_alert_id(), message));
+        }
+        let picked = Select::new(tl!("Resolution Unit"), Bind::given(unit), &units).sizing(Sizing::Content).show(ui);
+        if let Some(next) = picked.events.committed() {
+            draft.set(RAW_RESOLUTION_UNIT, next);
+        }
+    });
 }
 
 /// A checkbox enabling a 1–95 % field; off stores no value.

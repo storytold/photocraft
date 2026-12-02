@@ -1,6 +1,7 @@
 use super::paths::{file_name, read_file, stem, template_name};
 use super::{Arc, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, PlaceSteps, Result, Session, Value, json, str_param};
 use crate::color_cmds::ColorExt;
+use crate::prefs::{RawDefaults, RawResolutionUnit};
 
 /// Replace only the file choice before either authorization gate; malformed params stay invalid.
 pub(crate) fn batch_open_params(s: &Session, id: &str, params: &Value) -> Option<Value> {
@@ -43,7 +44,7 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
 /// Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
-    import_at_raw_ppi(f64::from(s.prefs().raw_defaults.resolution), name, bytes)
+    import_at_raw_ppi(raw_open_resolution(s), name, bytes)
 }
 
 pub(super) fn import_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -> Result<Document> {
@@ -152,15 +153,23 @@ pub fn raw_defaults(s: &Session, warnings: &[String], doc: &mut Document) {
     raw_resolution(raw_open_resolution(s), warnings, doc);
 }
 
-/// RAW resolution inherited by nested Batch inputs, or the session preference outside a binding.
+/// RAW resolution in pixels per inch. Nested Batch inputs inherit the caller's converted value.
 pub(crate) fn raw_open_resolution(s: &Session) -> f64 {
-    s.batch_open.as_ref().map_or_else(|| f64::from(s.prefs().raw_defaults.resolution), |binding| binding.raw_ppi)
+    if let Some(binding) = &s.batch_open {
+        return binding.raw_ppi;
+    }
+    let defaults = s.batch_raw_open.as_ref().unwrap_or(&s.prefs().raw_defaults);
+    let (lo, hi) = RawDefaults::RESOLUTION.into_inner();
+    let resolution = f64::from(defaults.resolution.clamp(lo, hi));
+    match defaults.resolution_unit {
+        RawResolutionUnit::PixelsPerInch => resolution,
+        RawResolutionUnit::PixelsPerCentimeter => resolution * 2.54,
+    }
 }
 
 fn raw_resolution(ppi: f64, warnings: &[String], doc: &mut Document) {
     if ppi.is_finite() && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
-        let (lo, hi) = crate::prefs::RawDefaults::RESOLUTION.into_inner();
-        doc.resolution_dpi = ppi.clamp(f64::from(lo), f64::from(hi)) as f32;
+        doc.resolution_dpi = ppi as f32;
     }
 }
 

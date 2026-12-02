@@ -116,6 +116,7 @@ choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "w
 choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
 choice!(RawColorSpace { Srgb = "srgb", AdobeRgb = "adobeRgb", ProPhoto = "proPhoto", DisplayP3 = "displayP3" } default DisplayP3);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
+choice!(RawResolutionUnit { PixelsPerInch = "in", PixelsPerCentimeter = "cm" } default PixelsPerInch);
 choice!(RawSharpen { None = "none", Screen = "screen", Glossy = "glossy", Matte = "matte" } default None);
 choice!(
     /// How a raw file's colour filter array is filled in when it is developed: AHD
@@ -1172,10 +1173,12 @@ impl Default for EnhancedControls {
 pub struct RawDefaults {
     pub color_space: RawColorSpace,
     pub bit_depth: RawDepth,
-    /// The pixels per inch a developed raw opens at: a whole number within [`Self::RESOLUTION`].
+    /// The resolution a developed raw opens at, in the selected unit: a whole number within [`Self::RESOLUTION`].
     /// A saved value outside it loads as the nearest one, a saved fraction rounded (#17773).
     #[serde(deserialize_with = "raw_resolution")]
     pub resolution: u32,
+    #[serde(default)]
+    pub resolution_unit: RawResolutionUnit,
     pub sharpen_for: RawSharpen,
     pub open_as_smart_object: bool,
     pub apply_auto_tone: bool,
@@ -1250,6 +1253,7 @@ impl Default for RawDefaults {
             color_space: RawColorSpace::default(),
             bit_depth: RawDepth::Sixteen,
             resolution: 300,
+            resolution_unit: RawResolutionUnit::default(),
             sharpen_for: RawSharpen::None,
             open_as_smart_object: false,
             apply_auto_tone: false,
