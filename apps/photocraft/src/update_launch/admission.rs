@@ -1,6 +1,7 @@
 //! Durable authority for the one document offer. The path is sent only by the admitted source.
 
 use std::ffi::OsStr;
+use std::fs::{File, TryLockError};
 use std::io::{BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -228,15 +229,30 @@ pub(super) fn record_native_close(directory: &Path, expected: &Ready) -> Result<
     }
 }
 
+fn idle_target_writer(root: &Path) -> Result<Option<File>, String> {
+    let writer = super::writer_handle(root, false)?;
+    match writer.try_lock() {
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(problem(error)),
+        Ok(()) => Ok(Some(writer)),
+    }
+}
+
+/// The original receiver has exited and no offer could have been sent. Keep the lease while
+/// releasing the provisional scope. Any existing grant still needs ordinary durable recovery.
+fn release_unpublished(root: &Path, release: impl FnOnce()) -> Result<Option<ReleaseCheck>, String> {
+    let Some(_writer) = idle_target_writer(root)? else { return Ok(Some(ReleaseCheck::Waiting)) };
+    if path_exists(&root.join(GRANT_NAME))? {
+        return Ok(None);
+    }
+    release();
+    Ok(Some(ReleaseCheck::Released))
+}
+
 fn retire_if_drained(root: &Path, expected: &Grant) -> Result<ReleaseCheck, String> {
     let directory = root.join(&expected.launch_directory);
     let receipt = directory.join(CLOSE_NAME);
-    let writer = super::writer_handle(root, false)?;
-    match writer.try_lock() {
-        Err(std::fs::TryLockError::WouldBlock) => return Ok(ReleaseCheck::Waiting),
-        Err(std::fs::TryLockError::Error(error)) => return Err(problem(error)),
-        Ok(()) => {}
-    }
+    let Some(_writer) = idle_target_writer(root)? else { return Ok(ReleaseCheck::Waiting) };
     if !path_exists(&receipt)? {
         return Ok(ReleaseCheck::RecoveryRequired);
     }
@@ -307,6 +323,12 @@ impl AdmittedSource {
     pub(crate) fn try_release(&mut self, app: &mut PhotocraftApp) -> Result<ReleaseCheck, String> {
         if self.child.try_wait().map_err(problem)?.is_none() || !app.retained_update_can_release() {
             return Ok(ReleaseCheck::Waiting);
+        }
+        if self.offer.is_err() {
+            let root = self.child.directory().parent().ok_or("the update has no private transaction directory")?;
+            if let Some(result) = release_unpublished(root, || app.release_retained_update_scope())? {
+                return Ok(result);
+            }
         }
         self.recovery_grant()?.try_release(app)
     }
@@ -443,6 +465,26 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn a_failed_publication_releases_only_when_the_writer_is_gone_and_the_grant_is_absent() {
+        let root = tempfile::tempdir().unwrap();
+        let writer = super::super::acquire_target_writer(root.path()).unwrap();
+        assert!(matches!(release_unpublished(root.path(), || panic!("the receiver still holds the lease")), Ok(Some(ReleaseCheck::Waiting))));
+        drop(writer);
+
+        let grant = root.path().join(GRANT_NAME);
+        fs::write(&grant, b"unverified grant").unwrap();
+        assert!(matches!(release_unpublished(root.path(), || panic!("the grant still exists")), Ok(None)));
+        fs::remove_file(grant).unwrap();
+
+        let mut released = false;
+        let result = release_unpublished(root.path(), || {
+            assert!(idle_target_writer(root.path()).unwrap().is_none(), "release must keep the writer lease held");
+            released = true;
+        });
+        assert!(matches!(result, Ok(Some(ReleaseCheck::Released))) && released);
+    }
 
     #[test]
     fn published_grants_only_authorize_the_matching_receiver_and_document() {
