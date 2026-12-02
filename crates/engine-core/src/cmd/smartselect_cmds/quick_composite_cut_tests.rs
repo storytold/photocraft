@@ -90,5 +90,7 @@ fn a_16_bit_layer_keeps_its_cut() {
         [0.0, 0.0, 0.0, 0.0]
     });
     let r = s.execute("select.quick", json!({"points": [[120.0, 400.0]], "size": 30, "mode": "new", "sampleAllLayers": false})).unwrap();
-    assert_eq!(bounds(&r), [99, 349, 42, 102], "the 100 block alone, as before this change");
+    // The cut is the 100 block alone, as before this change; the reported bounds leave out the
+    // cut's rim on the layer's transparent pixels, which the selection drops (#12918).
+    assert_eq!(bounds(&r), [100, 350, 41, 100], "the 100 block alone, as before this change");
 }

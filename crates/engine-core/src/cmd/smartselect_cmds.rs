@@ -277,10 +277,17 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
     // measured) keeps today's result.
     let pixels_targeted = !s.tools.mask_targeted && s.active().is_some_and(|d| d.channel_view.target == crate::channel_cmds::ChannelTarget::Composite);
     let active = s.active().and_then(|d| d.active_layer).filter(|_| pixels_targeted);
+    let mut kept = bounds;
     let selected = s.edit("Quick Selection", |doc, _| {
         let empty = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
         let old = doc.selection.as_ref().unwrap_or(&empty);
         let area = old.content_bounds().union(&bounds).intersect(&doc.bounds());
+        let layer = active.filter(|_| !all_layers).and_then(|id| doc.layer(id));
+        // The stroke's own part that survives the layer's transparency (#12918): a click on a
+        // transparent pixel keeps nothing, so the result reports no bounds for it.
+        if let Some(layer) = layer {
+            kept = drop_transparent(layer, region.clone()).content_bounds();
+        }
         let out = match m {
             SelectionMode::Replace => region.clone(),
             SelectionMode::Add => photocraft_algo::selection::combine_sparse(old, &region, area, f32::max),
@@ -289,14 +296,15 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
         };
         // Sample All Layers off on a pixel or type layer: the stroke also drops the layer's fully
         // transparent pixels from the selection it leaves, in every mode (#12919).
-        let out = match active.filter(|_| !all_layers).and_then(|id| doc.layer(id)) {
+        let out = match layer {
             Some(layer) => drop_transparent(layer, out),
             None => out,
         };
         doc.selection = (!out.content_bounds().is_empty()).then_some(out);
         Ok(doc.selection.is_some())
     })?;
-    Ok(json!({"selected": selected, "changed": true, "bounds": [bounds.x0, bounds.y0, bounds.width(), bounds.height()]}))
+    let bounds = (!kept.is_empty()).then(|| json!([kept.x0, kept.y0, kept.width(), kept.height()]));
+    Ok(json!({"selected": selected, "changed": true, "bounds": bounds}))
 }
 
 /// `sel` without the pixels that are fully transparent on `layer`, for a pixel or type layer
@@ -936,3 +944,5 @@ mod object_mode_refusal_tests;
 mod quick_composite_cut_tests;
 #[cfg(test)]
 mod quick_mode_refusal_tests;
+#[cfg(test)]
+mod quick_transparent_tests;
