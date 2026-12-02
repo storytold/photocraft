@@ -3,9 +3,10 @@ use craft::behavior::kurbo::Point;
 use craft::ui::canvas::Pasteboard;
 use egui::{Rect, pos2};
 use photocraft_color::Color;
-use photocraft_doc::Fill;
+use photocraft_doc::{Affine, Fill, SmartObject, SmartSource};
 use photocraft_engine::Session;
 use photocraft_geom::Rect as PixelRect;
+use photocraft_raster::Surface;
 
 use super::*;
 
@@ -71,4 +72,70 @@ fn a_canvas_wide_fill_keeps_the_pasteboard_over_canvas_wide_pixels() {
 
     doc.layers.last_mut().unwrap().visible = false;
     assert!(!in_pasteboard(&doc, around), "a hidden fill leaves the raster visible");
+}
+
+#[test]
+fn grouped_full_canvas_pixels_and_smart_objects_open_the_canvas() {
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 300, 200]})).unwrap();
+    let base_doc = (*session.active().unwrap().doc).clone();
+    let around = Point::new(100.0, 100.0);
+
+    let mut pixels = Layer::raster("Pixels", base_doc.pixel_format());
+    pixels.surface_mut().unwrap().fill_rect(base_doc.bounds(), &[1.0, 0.0, 0.0, 1.0]);
+
+    let mut grouped = base_doc.clone();
+    grouped.layers.push(Layer::group("Grouped Pixels", vec![pixels.clone()]));
+    assert!(!in_pasteboard(&grouped, around), "full-canvas pixels inside an ordinary group open the canvas");
+
+    let mut nested = base_doc.clone();
+    nested.layers.push(Layer::group("Outer", vec![Layer::group("Inner", vec![pixels])]));
+    assert!(!in_pasteboard(&nested, around), "nested ordinary groups preserve canvas-wide pixel visibility");
+
+    let mut top = Layer::raster("Top", base_doc.pixel_format());
+    top.surface_mut().unwrap().fill_rect(PixelRect::new(0, 0, 400, 150), &[1.0, 0.0, 0.0, 1.0]);
+    let mut bottom = Layer::raster("Bottom", base_doc.pixel_format());
+    bottom.surface_mut().unwrap().fill_rect(PixelRect::new(0, 150, 400, 300), &[0.0, 0.0, 1.0, 1.0]);
+    let mut tiled_group = base_doc.clone();
+    tiled_group.layers.push(Layer::group("Combined", vec![top, bottom]));
+    assert!(!in_pasteboard(&tiled_group, around), "group children together spanning the canvas open the canvas");
+
+    let mut cache = Surface::new(base_doc.pixel_format());
+    cache.fill_rect(base_doc.bounds(), &[0.2, 0.6, 0.9, 1.0]);
+    let smart = SmartObject::new(SmartSource::Embedded { file_name: "backdrop.png".into(), bytes: Arc::new(Vec::new()) }, Affine::IDENTITY, Some(cache));
+    let mut smart_doc = base_doc;
+    smart_doc.layers.push(Layer::new("Backdrop", LayerContent::Smart(smart)));
+    assert!(!in_pasteboard(&smart_doc, around), "a canvas-wide smart object opens the canvas");
+}
+
+#[test]
+fn stacking_order_decides_between_fill_and_full_canvas_pixels() {
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 300, 200]})).unwrap();
+    let base_doc = (*session.active().unwrap().doc).clone();
+    let around = Point::new(100.0, 100.0);
+
+    let fill = Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::rgb(0.0, 1.0, 0.0))));
+    let mut pixels = Layer::raster("Pixels", base_doc.pixel_format());
+    pixels.surface_mut().unwrap().fill_rect(base_doc.bounds(), &[1.0, 0.0, 0.0, 1.0]);
+
+    let mut pixels_above_fill = base_doc.clone();
+    pixels_above_fill.layers.push(fill.clone());
+    pixels_above_fill.layers.push(pixels.clone());
+    assert!(!in_pasteboard(&pixels_above_fill, around), "opaque full-canvas pixels above a fill stay visible");
+
+    let mut group_above_fill = base_doc.clone();
+    group_above_fill.layers.push(fill.clone());
+    group_above_fill.layers.push(Layer::group("Pixels", vec![pixels.clone()]));
+    assert!(!in_pasteboard(&group_above_fill, around), "grouped pixels above a fill stay visible");
+
+    let mut in_group_pixels_on_top = base_doc.clone();
+    in_group_pixels_on_top.layers.push(Layer::group("Stacked", vec![fill.clone(), pixels.clone()]));
+    assert!(!in_pasteboard(&in_group_pixels_on_top, around), "pixels above a fill inside a group open the canvas");
+
+    let mut in_group_fill_on_top = base_doc;
+    in_group_fill_on_top.layers.push(Layer::group("Stacked", vec![pixels, fill]));
+    assert!(in_pasteboard(&in_group_fill_on_top, around), "a fill above pixels inside a group keeps the pasteboard");
 }
