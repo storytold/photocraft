@@ -854,22 +854,33 @@ fn overlay_pattern(fx: &mut Effect, p: &Value) {
 fn overlay_satin(s: &mut Satin, p: &Value) {
     overlay_common(&mut s.common, p);
     overlay_color(p, "color", &mut s.color);
-    // Layer Style sends the values it displayed alongside an existing effect snapshot.
-    // Preserve untouched values from that snapshot, including values loaded from a PSD.
-    if let Some(x) = f_of(p, "angle").filter(|x| *x != s.angle) {
-        s.angle = x.clamp(-360.0, 360.0);
+    if let Some(x) = f_of(p, "angle") {
+        s.angle = x;
     }
-    if let Some(x) = f_of(p, "distance").filter(|x| *x != s.distance) {
-        s.distance = x.clamp(1.0, 250.0);
+    if let Some(x) = f_of(p, "distance") {
+        s.distance = x;
     }
-    if let Some(x) = f_of(p, "size").filter(|x| *x != s.size) {
-        s.size = x.clamp(0.0, 250.0);
+    if let Some(x) = f_of(p, "size") {
+        s.size = x;
     }
     if let Some(x) = b_of(p, "invert") {
         s.invert = x;
     }
     overlay_contour(p, "contour", &mut s.contour);
     overlay_bool(p, "antiAlias", &mut s.anti_alias);
+}
+
+/// Edit commands use the page's ranges. Preset construction keeps the stored values.
+fn clamp_satin_edit(fx: &mut Effect, opening: Option<[f32; 3]>) {
+    let Effect::Satin(satin) = fx else { return };
+    let [angle, distance, size] = opening.map_or([None; 3], |values| values.map(Some));
+    for (value, before, lo, hi) in [(&mut satin.angle, angle, -360.0, 360.0), (&mut satin.distance, distance, 1.0, 250.0), (&mut satin.size, size, 0.0, 250.0)]
+    {
+        // A dialog can send its displayed value back unchanged alongside a PSD snapshot.
+        if before != Some(*value) {
+            *value = value.clamp(lo, hi);
+        }
+    }
 }
 
 fn overlay_bevel(bv: &mut Bevel, p: &Value) {
@@ -1062,12 +1073,16 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
                 check_gradient_params(&params, CMD)?;
+                let opening = if let Effect::Satin(satin) = &fx { Some([satin.angle, satin.distance, satin.size]) } else { None };
                 overlay_effect(&mut fx, &params);
+                clamp_satin_edit(&mut fx, opening);
                 fx
             }
             None => {
                 check_gradient_params(&params, CMD)?;
-                effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?
+                let mut fx = effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?;
+                clamp_satin_edit(&mut fx, None);
+                fx
             }
         };
         let (fx, pat) = crate::pattern_cmds::resolve_effect(s, fx)?;
@@ -1123,7 +1138,8 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
 fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     crate::commands::check_f32_values(&format!("layer.layerStyle.{kind}"), p)?;
     check_gradient_params(p, &format!("layer.layerStyle.{kind}"))?;
-    let fx = effect_from_params(kind, p).ok_or_else(|| EngineError::Other(format!("unknown effect {kind}")))?;
+    let mut fx = effect_from_params(kind, p).ok_or_else(|| EngineError::Other(format!("unknown effect {kind}")))?;
+    clamp_satin_edit(&mut fx, None);
     let (fx, pattern) = crate::pattern_cmds::resolve_effect(s, fx)?;
     let label = format!("Layer Style: {}", fx.label());
     let add = b(p, "add", false);

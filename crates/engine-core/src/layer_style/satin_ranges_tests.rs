@@ -76,3 +76,11 @@ fn satin_keeps_the_values_reopened_from_psd_when_they_are_unchanged() {
     s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "satin", "fx": snapshot, "params": {"distance": 301}}]})).unwrap();
     assert_eq!(values(satin(&s)), (-400.0, 250.0, 310.0));
 }
+
+#[test]
+fn a_style_preset_keeps_the_existing_satin_values() {
+    let mut s = session();
+    s.execute("style.presets.new", json!({"name":"Stored Satin", "effects":[["satin", {"angle":-400,"distance":300,"size":310}]]})).unwrap();
+    s.execute("style.presets.apply", json!({"preset":"Stored Satin"})).unwrap();
+    assert_eq!(values(satin(&s)), (-400.0, 300.0, 310.0));
+}
