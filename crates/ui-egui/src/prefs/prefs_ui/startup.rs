@@ -189,6 +189,10 @@ fn finish_recovery(app: &mut PhotocraftApp, admission: RecoveryAdmission, v: &Va
     };
     let (id, name) = (state.doc.id, state.doc.name.clone());
     #[cfg(windows)]
+    if state.path.is_none() && app.update_file_ownership.as_ref().is_some_and(crate::update_file_ownership::UpdateFileOwnership::is_recovering_receiver) {
+        app.recovered_update_copies.insert(id);
+    }
+    #[cfg(windows)]
     if let Some(claim) = admission.claim
         && state.path.as_deref() == Some(claim.path())
     {

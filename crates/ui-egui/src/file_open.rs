@@ -390,6 +390,7 @@ impl PhotocraftApp {
 
     #[cfg(windows)]
     pub(crate) fn trim_update_file_claims(&mut self) {
+        self.recovered_update_copies.retain(|id| self.session.documents().iter().any(|doc| doc.doc.id == *id));
         // The job can hand the open to a prompt before it becomes a live document.
         self.update_document_claims.retain(|path, _| {
             self.session.documents().iter().any(|doc| doc.path.as_ref() == Some(path))

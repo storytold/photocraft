@@ -50,6 +50,7 @@ pub struct UpdateDocumentClaim {
     resolved: PathBuf,
     identity: photocraft_io::FileIdentity,
     reservation: UpdateDocumentReservation,
+    recovery_copy: bool,
     _name_lease: Arc<File>,
     _file_lease: Arc<File>,
     _file: File,
@@ -70,6 +71,7 @@ pub(crate) struct UpdateDestinationClaim {
     _parents: Vec<CloseHandleGuard<HFILE>>,
     name: Arc<File>,
     original: Option<UpdateDocumentClaim>,
+    new_recovery_copy: bool,
 }
 
 impl UpdateDocumentClaim {
@@ -185,11 +187,36 @@ impl UpdateFileOwnership {
         self.0.lock().map(|registry| registry.receiver_name.is_some()).map_err(|_| "the update file registry stopped".into())
     }
 
+    pub(crate) fn is_recovering_receiver(&self) -> bool {
+        self.0.lock().is_ok_and(|registry| registry.recovery_revision.is_some())
+    }
+
     pub(crate) fn reserve_destination(&self, path: &str, previous: Option<&UpdateDocumentClaim>) -> io::Result<UpdateDestinationClaim> {
+        self.reserve_save(path, previous, false)
+    }
+
+    fn reserve_recovery_copy(&self, path: &str) -> io::Result<UpdateDestinationClaim> {
+        if !crate::file_open::is_native_update_document_path(path) {
+            return Err(invalid("choose a new PhotoCraft (.pcraft) file for the recovered draft"));
+        }
+        self.reserve_save(path, None, true)
+    }
+
+    fn reserve_save(&self, path: &str, previous: Option<&UpdateDocumentClaim>, new_recovery_copy: bool) -> io::Result<UpdateDestinationClaim> {
         let (resolved, parent) = resolve(path)?;
+        let name = ordinary_name(&resolved)?.to_uppercase();
+        // A recovered copy has its own physical lease. It may be saved back only through
+        // that live claim, even though it is outside the original receiver's open scope.
+        let saved_copy = previous.is_some_and(|claim| claim.recovery_copy && self.same_scope(claim.owner()) && claim.resolved == resolved);
         {
             let registry = self.0.lock().map_err(|_| io::Error::other("the update file registry stopped"))?;
-            if let Some(name) = &registry.receiver_name
+            if new_recovery_copy {
+                let key = lease_key(parent, "name", &name);
+                if registry.recovery_revision.is_none() || registry.receiver_name.as_ref().is_none_or(|original| original == &key) {
+                    return Err(invalid("choose a different name for the recovered draft"));
+                }
+            } else if let Some(name) = &registry.receiver_name
+                && !saved_copy
                 && !previous.is_some_and(|claim| self.same_scope(claim.owner()) && &claim.reservation.name == name)
             {
                 return Err(invalid("only the handed-off document can be saved in the updated editor"));
@@ -197,11 +224,26 @@ impl UpdateFileOwnership {
         }
         let parents = pin_parent(&resolved, parent)?;
         let directory = self.lease(parent, "directory", "")?;
-        let name = self.lease(parent, "name", &ordinary_name(&resolved)?.to_uppercase())?;
-        let original = match read_document(&resolved) {
-            Ok((file, identity)) => Some(self.pin_document(path, &resolved, parent, Arc::clone(&name), file, identity)?),
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
+        let name = self.lease_scoped(parent, "name", &name, saved_copy || new_recovery_copy)?;
+        if new_recovery_copy {
+            match fs::symlink_metadata(&resolved) {
+                Ok(_) => return Err(io::Error::new(ErrorKind::AlreadyExists, "the recovered copy must use an unused filename")),
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+                Err(_) => {}
+            }
+        }
+        let original = if new_recovery_copy {
+            None
+        } else {
+            match read_document(&resolved) {
+                Ok((file, identity)) => {
+                    let mut claim = self.pin_document(path, &resolved, parent, Arc::clone(&name), file, identity)?;
+                    claim.recovery_copy = saved_copy;
+                    Some(claim)
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            }
         };
         if let Some(previous) = previous
             && (path == previous.path || resolved == previous.resolved)
@@ -209,8 +251,17 @@ impl UpdateFileOwnership {
         {
             return Err(invalid("the open document's file changed on disk"));
         }
-        let claim =
-            UpdateDestinationClaim { owner: self.clone(), path: path.to_owned(), resolved, parent, _directory: directory, _parents: parents, name, original };
+        let claim = UpdateDestinationClaim {
+            owner: self.clone(),
+            path: path.to_owned(),
+            resolved,
+            parent,
+            _directory: directory,
+            _parents: parents,
+            name,
+            original,
+            new_recovery_copy,
+        };
         claim.check()?;
         Ok(claim)
     }
@@ -234,6 +285,7 @@ impl UpdateFileOwnership {
             resolved: resolved.to_owned(),
             identity,
             reservation,
+            recovery_copy: false,
             _name_lease: name,
             _file_lease: file_lease,
             _file: file,
@@ -241,12 +293,16 @@ impl UpdateFileOwnership {
     }
 
     fn lease(&self, identity: (u64, u64), kind: &str, name: &str) -> io::Result<Arc<File>> {
+        self.lease_scoped(identity, kind, name, false)
+    }
+
+    fn lease_scoped(&self, identity: (u64, u64), kind: &str, name: &str, allow_recovery_name: bool) -> io::Result<Arc<File>> {
         let key = lease_key(identity, kind, name);
         let mut registry = self.0.lock().map_err(|_| io::Error::other("the update file registry stopped"))?;
         if registry.updated_editor.as_ref().is_some_and(|reserved| reserved.name == key || reserved.file == key) {
             return Err(io::Error::new(ErrorKind::WouldBlock, "the document is reserved by the updated editor"));
         }
-        if kind == "name" && registry.receiver_name.as_ref().is_some_and(|name| name != &key) {
+        if kind == "name" && !allow_recovery_name && registry.receiver_name.as_ref().is_some_and(|name| name != &key) {
             return Err(invalid("the updated editor can use only the handed-off document"));
         }
         // A save can reacquire its document's name and file ID. The directory gate still
@@ -315,12 +371,20 @@ impl UpdateDestinationClaim {
     }
 
     pub(crate) fn write_bytes(&self, bytes: &[u8], progress: &dyn Fn(f32)) -> io::Result<()> {
+        if self.new_recovery_copy {
+            self.check()?;
+            // The check alone cannot protect against a name appearing during the write.
+            photocraft_format::write_noreplace(&self.resolved, bytes).map_err(|error| io::Error::new(error.error.kind(), error))?;
+            progress(1.0);
+            return Ok(());
+        }
         photocraft_format::atomic::atomic_write_guarded(&self.resolved, bytes, progress, &|| self.check())
     }
 
     pub(crate) fn write_encoded(&self, encoded: &photocraft_io::Encoded, progress: &dyn Fn(f32)) -> io::Result<()> {
         match encoded {
             photocraft_io::Encoded::Bytes(bytes) => self.write_bytes(bytes, progress),
+            photocraft_io::Encoded::Psd(_) if self.new_recovery_copy => Err(invalid("the recovered copy must use PhotoCraft format")),
             photocraft_io::Encoded::Psd(_) => photocraft_format::atomic::atomic_write_stream_guarded(
                 &self.resolved,
                 encoded.encoded_len().unwrap_or(0),
@@ -337,11 +401,25 @@ impl UpdateDestinationClaim {
         };
         self.check_mapping().map_err(report)?;
         let (file, identity) = read_document(&self.resolved).map_err(report)?;
-        self.owner.pin_document(&self.path, &self.resolved, self.parent, Arc::clone(&self.name), file, identity).map_err(report)
+        let mut claim = self.owner.pin_document(&self.path, &self.resolved, self.parent, Arc::clone(&self.name), file, identity).map_err(report)?;
+        claim.recovery_copy = self.new_recovery_copy || self.original.as_ref().is_some_and(|original| original.recovery_copy);
+        Ok(claim)
     }
 }
 
 impl crate::PhotocraftApp {
+    pub(crate) fn save_recovered_update_copy(&mut self, doc: crate::DocId, path: String) -> Result<serde_json::Value, String> {
+        if !self.recovered_update_copies.contains(&doc) || !crate::file_open::is_native_update_document_path(&path) {
+            return Err(tl!("Choose a new PhotoCraft (.pcraft) file for the recovered draft.").into());
+        }
+        self.with_document(doc, |app| {
+            app.recovery_copy_destination = Some((doc, path.clone()));
+            let saved = app.save_to(path, crate::FormatChoices::default());
+            app.recovery_copy_destination = None;
+            saved
+        })
+    }
+
     /// Restore the retained editor's durable exclusion before its first document or file job.
     pub fn restore_retained_update_scope(&mut self, owner: UpdateFileOwnership) -> Result<(), String> {
         if self.update_file_ownership.is_some() || !self.session.documents().is_empty() || !self.session.update_file_workers_idle() {
@@ -441,6 +519,15 @@ impl crate::PhotocraftApp {
         let Some(owner) = &self.update_file_ownership else { return Ok(None) };
         if automation {
             return Err(tl!("Use File > Save while an application update is managing this document.").into());
+        }
+        if let Some(state) = self.session.active()
+            && state.path.is_none()
+            && self.recovered_update_copies.contains(&state.doc.id)
+        {
+            if !self.recovery_copy_destination.as_ref().is_some_and(|(doc, selected)| *doc == state.doc.id && selected == path) {
+                return Err(tl!("Use Save As to choose a new file for the recovered draft.").into());
+            }
+            return owner.reserve_recovery_copy(path).map(Some).map_err(|error| error.to_string());
         }
         let active = self.session.active().and_then(|state| state.path.as_deref()).and_then(|active| self.update_document_claims.get(active));
         let previous = if owner.is_receiver()? { active } else { self.update_document_claims.get(path).or(active) };
@@ -579,6 +666,48 @@ fn invalid(reason: &'static str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recovered_copy_writes_only_a_fresh_name_and_keeps_its_own_claim() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let original = directory.path().join("original.pcraft");
+        let existing = directory.path().join("existing.pcraft");
+        let copy = directory.path().join("recovered.pcraft");
+        let arrived = directory.path().join("arrived.pcraft");
+        let path = |path: &Path| path.to_string_lossy().into_owned();
+        fs::write(&original, b"current original")?;
+        fs::write(&existing, b"other file")?;
+        let receiver = UpdateFileOwnership::new(directory.path())?;
+        let claim = receiver.claim_document(&path(&original))?;
+        receiver.restore_receiver(claim.handoff_reservation().clone(), claim.handoff_revision())?;
+        drop(claim);
+
+        assert!(receiver.reserve_recovery_copy(&path(&original)).is_err());
+        assert!(receiver.reserve_recovery_copy(&path(&existing)).is_err());
+        let destination = receiver.reserve_recovery_copy(&path(&arrived))?;
+        fs::write(&arrived, b"separate file arrived")?;
+        assert!(destination.write_bytes(b"must not replace", &|_| {}).is_err());
+        assert_eq!(fs::read(arrived)?, b"separate file arrived");
+        drop(destination);
+
+        let destination = receiver.reserve_recovery_copy(&path(&copy))?;
+        destination.write_bytes(b"recovered draft", &|_| {})?;
+        let claim = destination.published().map_err(io::Error::other)?;
+        drop(destination);
+        assert!(receiver.reserve_destination(&path(&existing), Some(&claim)).is_err());
+        let peer = UpdateFileOwnership::new(directory.path())?;
+        assert!(peer.claim_document(&path(&copy)).is_err());
+
+        let destination = receiver.reserve_destination(&path(&copy), Some(&claim))?;
+        destination.write_bytes(b"continued edits", &|_| {})?;
+        let claim = destination.published().map_err(io::Error::other)?;
+        drop(destination);
+        assert!(receiver.reserve_destination(&path(&copy), Some(&claim)).is_ok());
+        assert_eq!(fs::read(copy)?, b"continued edits");
+        assert_eq!(fs::read(original)?, b"current original");
+        assert_eq!(fs::read(existing)?, b"other file");
+        Ok(())
+    }
 
     #[test]
     fn a_retained_reservation_refuses_the_name_and_original_file_without_a_live_target() -> io::Result<()> {

@@ -234,6 +234,18 @@ impl PhotocraftApp {
         if self.save_options_open() {
             return Err(SAVE_OPTIONS_OPEN.into());
         }
+        #[cfg(windows)]
+        if let Some(state) = self.session.active()
+            && state.path.is_none()
+            && self.recovered_update_copies.contains(&state.doc.id)
+        {
+            if path.is_some() || self.automation_input || self.session.authorize.is_some() || self.programmatic_playback {
+                return Err(tl!("Use Save As to choose a new file for the recovered draft.").into());
+            }
+            let doc = state.doc.id;
+            let name = state.doc.name.clone();
+            return self.pick_recovered_update_copy(doc, &name);
+        }
         // Edit Contents documents save back into their smart object.
         if path.is_none() && self.session.is_enabled("layer.smartObjects.saveContents") {
             self.run("layer.smartObjects.saveContents", serde_json::json!({}))?;
@@ -699,6 +711,8 @@ impl PhotocraftApp {
         // The file was written, copy or not: another tab bound to it no longer matches it.
         self.detach_others_from_file(path, doc);
         if !copy {
+            #[cfg(windows)]
+            self.recovered_update_copies.remove(&doc);
             // A background save may finish while another document is active (or after its
             // document was closed, when there is nothing left to record).
             let _ = self.with_document(doc, |app| {

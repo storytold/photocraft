@@ -223,6 +223,21 @@ impl PhotocraftApp {
         self.pick_save_in(suggested, false, None, then)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn pick_recovered_update_copy(&mut self, doc: DocId, name: &str) -> Result<Value, String> {
+        let extension = photocraft_format::EXTENSION;
+        let name = Path::new(name).file_stem().and_then(|stem| stem.to_str()).unwrap_or(tl!("Recovered document"));
+        let request = PickRequest::save("document")
+            .title(tl!("Save Recovered Copy with a New Name"))
+            .file_name(format!("{name}.{extension}"))
+            .suggested_extension(extension)
+            .filter("PhotoCraft", &[extension]);
+        self.ask_file(request, move |app, picked| {
+            let Some(path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
+            app.save_recovered_update_copy(doc, path)
+        })
+    }
+
     /// Save a Copy filters the picker by the copied document's mode and depth.
     pub(crate) fn pick_save_copy(
         &mut self,

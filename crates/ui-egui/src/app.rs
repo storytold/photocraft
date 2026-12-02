@@ -242,6 +242,10 @@ impl PhotocraftApp {
             #[cfg(windows)]
             update_document_claims: Default::default(),
             #[cfg(windows)]
+            recovered_update_copies: Default::default(),
+            #[cfg(windows)]
+            recovery_copy_destination: None,
+            #[cfg(windows)]
             update_file_ownership: None,
             #[cfg(windows)]
             retained_update_writers: None,
