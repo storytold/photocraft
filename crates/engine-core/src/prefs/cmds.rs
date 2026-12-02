@@ -1,5 +1,5 @@
 use super::customize::{keyboard_shortcuts, menus};
-use super::validate::{SECTIONS, get_path, keyed};
+use super::validate::{GRIDLINE_EVERY, SECTIONS, check_gridline_range, get_path, keyed};
 use super::{CommandSpec, EngineError, Map, Result, Session, ToolbarCustomization, Value, json};
 use crate::color_cmds::ColorExt;
 
@@ -60,7 +60,18 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    if color_changed && let Err(e) = crate::color_cmds::validate_settings(&s.color().settings) {
+    // Gridline Every can arrive before Grid Unit, whether as dotted keys or a section object.
+    // Check the final pair. An old file with a previously allowed spacing can still change unrelated settings.
+    let grid = &s.prefs().guides_grid_and_slices;
+    let spacing_set = changes.iter().any(|(path, value)| match path.as_str() {
+        GRIDLINE_EVERY => true,
+        "guidesGridAndSlices" => value.get("gridlineEvery").is_some(),
+        "" => value.pointer("/guidesGridAndSlices/gridlineEvery").is_some() || value.get(GRIDLINE_EVERY).is_some(),
+        _ => false,
+    });
+    let validation = if spacing_set || grid.grid_unit != saved_prefs.guides_grid_and_slices.grid_unit { check_gridline_range(grid) } else { Ok(()) };
+    let validation = validation.and_then(|()| if color_changed { crate::color_cmds::validate_settings(&s.color().settings) } else { Ok(()) });
+    if let Err(e) = validation {
         s.prefs.edit(|p| *p = saved_prefs);
         s.color_mut().settings = saved_color;
         return Err(bad(cmd, e));

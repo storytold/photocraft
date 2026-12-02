@@ -191,6 +191,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // RAW Defaults › Resolution drops a typed comma and alerts when it clamps (#18027), which the window's own
     // whole-number row does not.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
+    for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
+        tweak(&mut rules, path, |r| r.custom());
+    }
+    tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.custom_rows());
     // The sharpening checkbox uses the saved medium's None value as off. Its two selects stay visible when off.
     tweak(&mut rules, "rawDefaults.sharpenFor", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenAmount", |r| r.label("Amount").custom_rows());

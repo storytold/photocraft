@@ -13,11 +13,14 @@ fn window(unit: &str, spacing: f64) -> H {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut session = photocraft_engine::Session::new();
         session
-            .execute("prefs.set", json!({"values": {
-                "interface.language": "en",
-                "guidesGridAndSlices.gridUnit": unit,
-                "guidesGridAndSlices.gridlineEvery": spacing,
-            }}))
+            .execute(
+                "prefs.set",
+                json!({"values": {
+                    "interface.language": "en",
+                    "guidesGridAndSlices.gridUnit": unit,
+                    "guidesGridAndSlices.gridlineEvery": spacing,
+                }}),
+            )
             .unwrap();
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default());
         open_preferences(&mut app, "guidesGridAndSlices");
@@ -112,6 +115,12 @@ fn typing_out_of_range_grid_values_clamps_and_names_the_limits() {
     let grid = &h.state().session.prefs().guides_grid_and_slices;
     assert_eq!(grid.gridline_every, 0.0625);
     assert_eq!(grid.subdivisions, 1);
+
+    pick_unit(&mut h, "Pixels");
+    assert_eq!(shown(&h, "Gridline every"), "1");
+    pick_unit(&mut h, "Percent");
+    assert_eq!(shown(&h, "Gridline every"), "1");
+    assert!(alerts(&h).is_empty(), "only typed out-of-range values alert");
 }
 
 #[test]
@@ -119,15 +128,19 @@ fn prefs_set_checks_grid_spacing_against_the_final_unit_atomically() {
     const SPACING: &str = "guidesGridAndSlices.gridlineEvery";
     let mut session = photocraft_engine::Session::new();
     session
-        .execute("prefs.set", json!({"values": {
-            "guidesGridAndSlices.gridUnit": "mm",
-            "guidesGridAndSlices.gridlineEvery": 50000.0,
-        }}))
+        .execute(
+            "prefs.set",
+            json!({"values": {
+                "guidesGridAndSlices.gridUnit": "mm",
+                "guidesGridAndSlices.gridlineEvery": 50000.0,
+            }}),
+        )
         .unwrap();
     let saved = session.prefs().guides_grid_and_slices.clone();
 
     assert!(session.execute("prefs.set", json!({"path": SPACING, "value": 1})).is_err());
     assert!(session.execute("prefs.set", json!({"path": SPACING, "value": "40"})).is_err());
+    assert!(session.execute("prefs.set", json!({"path": "guidesGridAndSlices.gridUnit", "value": "pixels"})).is_err());
     assert!(session.execute("prefs.set", json!({"path": "guidesGridAndSlices", "value": {"gridUnit": "pixels", "gridlineEvery": 1001}})).is_err());
     assert_eq!(session.prefs().guides_grid_and_slices, saved, "a rejected update leaves both settings intact");
 
