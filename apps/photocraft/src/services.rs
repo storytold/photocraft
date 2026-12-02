@@ -182,8 +182,11 @@ fn save_through(
 ) -> Result<Vec<String>, String> {
     ctl.progress(0.0, "Encoding");
     let opts = export_options(settings);
-    let cancelled = || ctl.check().is_err();
-    let progress = |f: f32| ctl.progress(f * ENCODE_SHARE, "");
+    // Encoders can share cancellation and progress. The save worker retains the destination
+    // reservation until publication.
+    let job = &ctl.job;
+    let cancelled = || job.cancelled();
+    let progress = |f: f32| job.progress(f * ENCODE_SHARE, "");
     let interrupt = photocraft_raster::Interrupt::new(&cancelled, &progress);
     let r = crate::crash_guard::guard("Save", || photocraft_io::encode_with(doc, path, &opts, &interrupt).map_err(|e| e.to_string()))?;
     ctl.commit()?;
