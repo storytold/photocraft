@@ -40,8 +40,7 @@ fn masked_pixels() -> Box<PhotocraftApp> {
 }
 
 fn has_opacity(h: &Harness<'_, Box<PhotocraftApp>>) -> bool {
-    h.query_all_by_role(Role::SpinButton)
-        .any(|node| node.accesskit_node().label().as_deref().is_some_and(|label| label.trim_end_matches(':') == "Opacity"))
+    h.query_all_by_role(Role::SpinButton).any(|node| node.accesskit_node().label().as_deref().is_some_and(|label| label.trim_end_matches(':') == "Opacity"))
 }
 
 fn has_normal_mode(h: &Harness<'_, Box<PhotocraftApp>>) -> bool {
@@ -50,12 +49,9 @@ fn has_normal_mode(h: &Harness<'_, Box<PhotocraftApp>>) -> bool {
 
 #[test]
 fn the_gradient_bar_shows_mask_paint_controls_only_for_layer_masks() {
-    for (command, expected) in [
-        ("layer.newFillLayer.solidColor", true),
-        ("layer.newAdjustmentLayer.curves", true),
-        ("layer.newFillLayer.gradient", false),
-        ("layer.new.group", false),
-    ] {
+    for (command, expected) in
+        [("layer.newFillLayer.solidColor", true), ("layer.newAdjustmentLayer.curves", true), ("layer.newFillLayer.gradient", false), ("layer.new.group", false)]
+    {
         let mut app = app();
         app.run(command, json!({})).unwrap();
         if command != "layer.new.group" {
