@@ -92,7 +92,20 @@ fn settle(h: &mut Harness, done: impl Fn(&mut PhotocraftApp) -> bool) {
         if done(h.state_mut()) {
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "the preview did not settle");
+        if std::time::Instant::now() >= deadline {
+            let app = h.state();
+            let session = app
+                .filter_gpu_preview
+                .as_ref()
+                .map(|p| (p.failed, p.unfit, p.shown.is_some(), p.committing, p.proxy.as_ref().map(|g| (g.k, g.shown.is_some(), g.drawn.is_some()))));
+            panic!(
+                "the preview did not settle: (failed, unfit, shown, committing, proxy) = {session:?}; ineligible = {:?}; health = {:?}; dialog open = {}; cpu result = {}",
+                ineligible(app, 0, &json!({"radius": 4.0})),
+                app.gpu_health().map(|h| h.is_ok()),
+                app.framework.dialogs.stack().top().is_some(),
+                app.filter_preview.as_ref().is_some_and(|p| p.result.is_some()),
+            );
+        }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     h.run_steps(2);
