@@ -5,7 +5,7 @@
 
 use std::ops::RangeInclusive;
 
-use craft::behavior::EditEvents;
+use craft::behavior::{EditEvents, Selection};
 use craft::draw::ui::brush_presets::{BrushCardPart, BrushCardParts};
 use craft::draw::ui::brush_settings::{BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
 use craft::ui::choice::Checkbox;
@@ -202,7 +202,7 @@ impl Pane<'_> {
             .toolbar(false)
             .room_height(GRID_HEIGHT);
         if let Some(key) = selected {
-            browser = browser.selected(key);
+            browser = browser.selection(Bind::given(Selection::single(key)));
         }
         browser.show(ui).events.into_iter().find_map(|event| match event {
             PresetEvent::Select { key: BrushKey::Preset(name), .. } => Some(name),
@@ -497,7 +497,8 @@ impl Pane<'_> {
         self.check(ui, tl!("Override Tilt Y"), &mut p.override_tilt_y);
         self.field(ui, tl!("Rotation"), &mut p.rotation, dd.rotation, Shown::whole(0.0, 360.0, Some(UnitKind::Degrees)), true);
         self.check(ui, tl!("Override Rotation"), &mut p.override_rotation);
-        self.field(ui, tl!("Pressure"), &mut p.pressure, dd.pressure, AMOUNT, true);
+        // 1 to 100 %, as the reference takes it: 0 typed becomes 1 % (#17629).
+        self.field(ui, tl!("Pressure"), &mut p.pressure, dd.pressure, Shown::percent(1.0, 100.0), true);
         self.check(ui, tl!("Override Pressure"), &mut p.override_pressure);
     }
 }
@@ -539,3 +540,7 @@ pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSe
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "brush_pose_pressure_range_tests.rs"]
+mod brush_pose_pressure_range_tests;

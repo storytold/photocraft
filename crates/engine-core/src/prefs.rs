@@ -59,6 +59,10 @@ choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } def
 choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
 choice!(AppearanceMode { Auto = "auto", Dark = "dark", Light = "light" } default Dark);
+choice!(
+    /// The interface density the Craft suite shares (Preferences › Interface › Size).
+    UiDensity { Compact = "compact", Comfortable = "comfortable" } default Compact
+);
 choice!(CanvasColor { Default = "default", Black = "black", DarkGray = "darkGray", MediumGray = "mediumGray", LightGray = "lightGray", Custom = "custom" } default Default);
 choice!(CanvasBorder { DropShadow = "dropShadow", Line = "line", None = "none" } default DropShadow);
 choice!(UiScale { Auto = "auto", P75 = "75", P80 = "80", P85 = "85", P90 = "90", P95 = "95", P100 = "100", P105 = "105", P110 = "110", P115 = "115", P120 = "120", P125 = "125", P150 = "150", P175 = "175", P200 = "200", P250 = "250", P300 = "300" } default Auto);
@@ -110,7 +114,7 @@ choice!(CheckerColors { Light = "light", Medium = "medium", Dark = "dark", Red =
 choice!(LineStyle { Lines = "lines", Dashed = "dashedLines", Dots = "dots" } default Lines);
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
 choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
-choice!(RawColorSpace { Srgb = "srgb", AdobeRgb = "adobeRgb", ProPhoto = "proPhoto", DisplayP3 = "displayP3" } default AdobeRgb);
+choice!(RawColorSpace { Srgb = "srgb", AdobeRgb = "adobeRgb", ProPhoto = "proPhoto", DisplayP3 = "displayP3" } default DisplayP3);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
 choice!(RawSharpen { None = "none", Screen = "screen", Glossy = "glossy", Matte = "matte" } default None);
 choice!(
@@ -348,6 +352,8 @@ pub struct Interface {
     /// Theme ids starred in Preferences › Interface; #13581 decides where they show.
     #[serde(deserialize_with = "theme_ids::themes")]
     pub favorite_themes: Vec<String>,
+    /// Compact or Comfortable controls, shared with the other Craft apps like the mode and themes (#17096).
+    pub density: UiDensity,
     /// Pasteboard colour in standard screen mode (`canvasCustomColor` when "custom").
     pub canvas_color: CanvasColor,
     pub canvas_custom_color: String,
@@ -435,6 +441,7 @@ impl Default for Interface {
             dark_theme: "craft.artcraft".into(),
             light_theme: "craft.pro".into(),
             favorite_themes: Vec::new(),
+            density: UiDensity::Compact,
             canvas_color: CanvasColor::Default,
             canvas_custom_color: "#282828".into(),
             show_canvas_dots: true,
@@ -569,7 +576,7 @@ mod validate;
 pub use cmds::specs;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
-pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs, parse_prefs_json, reset_value};
+pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs, parse_legacy_slots, parse_prefs_json, reset_value};
 #[cfg(not(target_arch = "wasm32"))]
 pub use saved::{read_saved, store_options};
 pub use shortcuts::{
@@ -1165,7 +1172,10 @@ impl Default for EnhancedControls {
 pub struct RawDefaults {
     pub color_space: RawColorSpace,
     pub bit_depth: RawDepth,
-    pub resolution: f64,
+    /// The pixels per inch a developed raw opens at: a whole number within [`Self::RESOLUTION`].
+    /// A saved value outside it loads as the nearest one, a saved fraction rounded (#17773).
+    #[serde(deserialize_with = "raw_resolution")]
+    pub resolution: u32,
     pub sharpen_for: RawSharpen,
     pub open_as_smart_object: bool,
     pub apply_auto_tone: bool,
@@ -1179,6 +1189,23 @@ pub struct RawDefaults {
     /// as Camera Raw's "Save image settings in: Sidecar .xmp files"; the sidecar is read again
     /// when the file is next opened. Off reads sidecars but never writes one.
     pub write_xmp_sidecars: bool,
+}
+
+impl RawDefaults {
+    /// What Resolution takes, as the reference application's field does.
+    pub const RESOLUTION: std::ops::RangeInclusive<u32> = 1..=999;
+}
+
+/// A saved Raw Defaults › Resolution as the field takes it: the nearest whole number within
+/// [`RawDefaults::RESOLUTION`]. `prefs.set` refuses a value this would change before it gets here.
+fn raw_resolution<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u32, D::Error> {
+    let saved = f64::deserialize(d)?;
+    // No whole number is nearest to a NaN (TOML can hold one): unreadable, so the default stays.
+    if saved.is_nan() {
+        return Err(serde::de::Error::custom("the resolution is not a number"));
+    }
+    let (lo, hi) = RawDefaults::RESOLUTION.into_inner();
+    Ok(saved.round().clamp(f64::from(lo), f64::from(hi)) as u32)
 }
 
 impl RawColorSpace {
@@ -1220,9 +1247,9 @@ impl RawDemosaic {
 impl Default for RawDefaults {
     fn default() -> Self {
         Self {
-            color_space: RawColorSpace::AdobeRgb,
+            color_space: RawColorSpace::default(),
             bit_depth: RawDepth::Sixteen,
-            resolution: 300.0,
+            resolution: 300,
             sharpen_for: RawSharpen::None,
             open_as_smart_object: false,
             apply_auto_tone: false,
@@ -1741,10 +1768,15 @@ impl Preferences {
         Ok(())
     }
 
-    /// Reset one section (or one dotted path), or everything with `None`.
+    /// Reset one section (or one dotted path), or all preferences while retaining saved workspaces with `None`.
     pub fn reset(&mut self, path: Option<&str>) -> std::result::Result<(), String> {
         let Some(path) = path.filter(|p| !p.is_empty()) else {
-            *self = Preferences::default();
+            *self = Self {
+                workspaces: std::mem::take(&mut self.workspaces),
+                workspace_set: std::mem::take(&mut self.workspace_set),
+                workspace_extras: std::mem::take(&mut self.workspace_extras),
+                ..Self::default()
+            };
             return Ok(());
         };
         // These maps have no stored defaults; removing an override restores the fallback.
@@ -1870,7 +1902,11 @@ impl Session {
     /// missing-glyph protection.
     pub fn apply_prefs(&mut self) {
         self.scratch_runtime.get_or_insert_with(crate::scratch::Runtime::default);
-        crate::scratch::configure(self.prefs());
+        let scratch = crate::scratch::Settings::of(self.prefs());
+        if self.scratch_applied.as_ref() != Some(&scratch) {
+            crate::scratch::configure(&scratch);
+            self.scratch_applied = Some(scratch);
+        }
         self.scratch_epoch = photocraft_raster::spill::epoch();
         let n = self.prefs().performance.history_states.max(1) as usize;
         let bytes = self.prefs().performance.history_cap_bytes();
@@ -1913,6 +1949,18 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "prefs/raw_defaults_resolution_tests.rs"]
+mod raw_defaults_resolution_tests;
+
+#[cfg(test)]
+#[path = "prefs/raw_defaults_space_default_tests.rs"]
+mod raw_defaults_space_default_tests;
+
+#[cfg(test)]
+#[path = "prefs/reset_keeps_workspaces_tests.rs"]
+mod reset_keeps_workspaces_tests;
 
 #[cfg(test)]
 #[path = "prefs/tests.rs"]

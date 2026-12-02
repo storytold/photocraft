@@ -8,7 +8,7 @@ use photocraft_paint::{
 };
 use serde_json::{Value, json};
 
-use crate::{EngineError, Result, Session, commands::CommandSpec};
+use crate::{DocState, EngineError, Result, Session, commands::CommandSpec};
 
 // Keep nearest-segment searches bounded for long interactive brush strokes.
 const MAX_SEGMENTS: usize = 1024;
@@ -220,6 +220,46 @@ fn disable(s: &mut Session) -> Result<Value> {
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.symmetry = None;
     Ok(json!({"enabled": false}))
+}
+
+/// Before Delete Path: the history state it starts from and the symmetry in force, when the path
+/// being deleted is the one path symmetry mirrors across. Deleting it leaves symmetry off (#17384).
+pub(crate) fn symmetry_before_path_delete(s: &Session, path: &str) -> Option<(u64, PaintingSymmetry)> {
+    let st = s.active()?;
+    let symmetry = st.symmetry.clone()?;
+    if symmetry.path_source() != Some(path) {
+        return None;
+    }
+    Some((st.history.row_id(st.history.past_len())?, symmetry))
+}
+
+/// After Delete Path removed the path `before` was taken from: symmetry is off, and undoing that
+/// step puts the one it was back. The entries of steps history no longer holds are dropped.
+pub(crate) fn path_deleted(s: &mut Session, before: Option<(u64, PaintingSymmetry)>) {
+    let Some(st) = s.active_mut() else { return };
+    let Some((from, symmetry)) = before else { return };
+    st.symmetry = None;
+    let Some(to) = st.history.row_id(st.history.past_len()) else { return };
+    let history = &st.history;
+    st.undo_symmetry.retain(|(kept_from, kept_to, _)| *kept_to != to && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
+    st.undo_symmetry.push((from, to, symmetry));
+}
+
+/// Undo just left the state `left` for the current one: when that undid Delete Path, bring the
+/// symmetry it turned off back.
+pub(crate) fn restore_symmetry_after_undo(st: &mut DocState, left: Option<u64>) {
+    let Some(left) = left else { return };
+    let Some(id) = st.history.row_id(st.history.past_len()) else { return };
+    let Some((_, _, symmetry)) = st.undo_symmetry.iter().find(|(from, to, _)| *from == id && *to == left) else { return };
+    st.symmetry = Some(symmetry.clone());
+}
+
+/// Redo of Delete Path deletes the path again, so the symmetry it turned off goes off again too.
+pub(crate) fn clear_symmetry_after_redo(st: &mut DocState) {
+    let Some(current) = st.history.row_id(st.history.past_len()) else { return };
+    if st.undo_symmetry.iter().any(|(_, to, _)| *to == current) {
+        st.symmetry = None;
+    }
 }
 
 pub fn specs() -> Vec<CommandSpec> {

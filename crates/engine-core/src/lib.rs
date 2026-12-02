@@ -309,6 +309,9 @@ pub struct Session {
     next_pending_preflight: u64,
     /// Shared native memory supervision, owned and stopped by the last session using it.
     scratch_runtime: Option<scratch::Runtime>,
+    /// The scratch disk and memory settings [`Session::apply_prefs`] last configured: an edit of
+    /// other preferences configures nothing again.
+    scratch_applied: Option<scratch::Settings>,
     /// [`photocraft_raster::spill::epoch`] when History's byte limits were last applied: a
     /// scratch disk that pauses or resumes changes the limit ([`Session::sync_scratch_state`]).
     scratch_epoch: u64,
@@ -327,9 +330,15 @@ pub struct Session {
 }
 
 #[cfg(test)]
+mod bitmap_new_channel_tests;
+#[cfg(test)]
 mod embed_all_linked_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;
+#[cfg(test)]
+mod new_layer_name_counter_tests;
+#[cfg(test)]
+mod quick_mask_history_name_tests;
 
 #[cfg(test)]
 mod second_keys_zoom_actions_tests;

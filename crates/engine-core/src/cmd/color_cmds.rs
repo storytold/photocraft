@@ -113,7 +113,7 @@ impl Policy {
 /// Honoured when files are opened ([`ColorExt::open_document`](crate::color_cmds::ColorExt::open_document)), by Image › Mode conversions
 /// and by "working" profile specs (Convert to Profile, Proof Setup).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase", remote = "Self")]
 pub struct ColorSettings {
     /// Working spaces: built-in profile ids (see `edit.profileInfo`) or `.icc` paths.
     pub working_rgb: String,
@@ -131,9 +131,13 @@ pub struct ColorSettings {
     pub intent: String,
     pub bpc: bool,
     pub dither: bool,
-    /// Advanced › "Blend Text Colors Using Gamma" (1 = off; Photoshop's default 1.45): type
-    /// layers mix anti-aliased edges in this gamma (`photocraft_compose::psblend::set_text_gamma`).
+    /// Advanced › "Blend Text Colors Using Gamma": the field's value, 1.00 to 3.00 (Photoshop's
+    /// default 1.45). While [`blend_text_gamma_on`](Self::blend_text_gamma_on) is set, type layers
+    /// mix anti-aliased edges in this gamma ([`text_gamma`](Self::text_gamma),
+    /// `photocraft_compose::psblend::set_text_gamma`); the field keeps it while the box is off.
     pub blend_text_gamma: f32,
+    /// Advanced › the "Blend Text Colors Using Gamma" checkbox (on by default).
+    pub blend_text_gamma_on: bool,
     /// Working Spaces › Spot: the dot gain, in percent at a 50 % dot, that previews of spot
     /// channels add (Photoshop's default Dot Gain 20 %; its menu offers 10–30 % and custom
     /// values). Lives in the compositor too (`photocraft_compose::multichannel::set_spot_dot_gain`).
@@ -163,6 +167,7 @@ impl Default for ColorSettings {
             bpc: true,
             dither: true,
             blend_text_gamma: photocraft_compose::psblend::TEXT_GAMMA,
+            blend_text_gamma_on: true,
             spot_dot_gain: photocraft_compose::multichannel::SPOT_DOT_GAIN,
             monitor_profile: "auto".into(),
             // PhotoCraft's defaults match none of the named setups.
@@ -278,6 +283,7 @@ pub fn preset_setup(from: &ColorSettings, name: &str, monitor_rgb: &str) -> Opti
         bpc: true,
         dither: true,
         blend_text_gamma: photocraft_compose::psblend::TEXT_GAMMA,
+        blend_text_gamma_on: true,
         spot_dot_gain: p.spot,
         preset: p.name.into(),
         // The rest (the monitor profile) is not part of a setup. A setting a setup does
@@ -301,7 +307,39 @@ fn same_setup(a: &ColorSettings, b: &ColorSettings) -> bool {
         && (&a.intent, a.bpc, a.dither) == (&b.intent, b.bpc, b.dither)
 }
 
+/// The lowest text blending gamma the field takes; 1 also mixes the encoded values, as the box off does.
+pub const MIN_TEXT_GAMMA: f32 = 1.0;
+
+impl serde::Serialize for ColorSettings {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        ColorSettings::serialize(self, serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ColorSettings {
+    /// Reads the settings, and settings saved before the checkbox (#14243): those held one number,
+    /// `blendTextGamma`, with 1 meaning off. A 1 there loads as the box off with 1.45 in the
+    /// field, any other number as the box on with that number (one out of range is then reported
+    /// by the saved-preferences check, as in the new format).
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let raw = Value::deserialize(deserializer)?;
+        let legacy = raw.as_object().is_some_and(|m| m.contains_key("blendTextGamma") && !m.contains_key("blendTextGammaOn"));
+        let mut settings = ColorSettings::deserialize(raw).map_err(serde::de::Error::custom)?;
+        if legacy && settings.blend_text_gamma == MIN_TEXT_GAMMA {
+            settings.blend_text_gamma = photocraft_compose::psblend::TEXT_GAMMA;
+            settings.blend_text_gamma_on = false;
+        }
+        Ok(settings)
+    }
+}
+
 impl ColorSettings {
+    /// The gamma type layers blend their colours in: the field's value while the box is on, else 1
+    /// (a mix of the encoded values).
+    pub fn text_gamma(&self) -> f32 {
+        if self.blend_text_gamma_on { self.blend_text_gamma } else { 1.0 }
+    }
+
     pub fn intent(&self) -> Intent {
         Intent::parse(&self.intent).unwrap_or(Intent::RelativeColorimetric)
     }
@@ -327,6 +365,10 @@ impl ColorSettings {
 /// Check that each working space resolves to the right colour space and RGB can be both a
 /// source and editing destination for the configured rendering intent.
 pub fn validate_settings(c: &ColorSettings) -> std::result::Result<(), String> {
+    let g = c.blend_text_gamma;
+    if !(g.is_finite() && (MIN_TEXT_GAMMA..=photocraft_compose::psblend::MAX_TEXT_GAMMA).contains(&g)) {
+        return Err(format!("`blendTextGamma` {g} is not in {MIN_TEXT_GAMMA:.2}..{:.2}", photocraft_compose::psblend::MAX_TEXT_GAMMA));
+    }
     for (space, spec) in [(ColorSpace::Rgb, &c.working_rgb), (ColorSpace::Cmyk, &c.working_cmyk), (ColorSpace::Gray, &c.working_gray)] {
         let p = resolve_profile(spec, None, space_mode(space)).map_err(|e| e.to_string())?;
         if p.color_space != space {
@@ -717,6 +759,51 @@ pub fn working_profile(mode: ColorMode) -> Arc<Profile> {
     Arc::new(craft_cms::builtin::default_for(mode_space(mode)).unwrap_or(Builtin::Srgb.profile()).clone())
 }
 
+/// Resolve an export copy's working profile under the session's existing profile-read gate.
+/// The actual spec is authorized so an implicit working space cannot hide an ICC path.
+pub(crate) fn export_working_profile(s: &Session, mode: ColorMode) -> Result<Arc<Profile>> {
+    let _authorization = crate::jobs::render_authorization_scope(s.authorize);
+    if let Some(spec) = s.color().settings.working_spec(mode_space(mode)) {
+        crate::jobs::authorize_render_command("edit.profileInfo", &json!({"profile": spec}))?;
+    }
+    Ok(s.color().working(mode))
+}
+
+/// Refuse an export's implicit profile read before dispatch drops a floating selection.
+pub(crate) fn check_export_working_profile(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if !matches!(id, "file.export.layersToFiles" | "file.export.saveForWebLegacy" | "file.export.quickExport") {
+        return Ok(());
+    }
+    let Some(st) = s.active() else { return Ok(()) };
+    let doc = &st.doc;
+    if doc.icc_profile.is_some() || !matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) {
+        return Ok(());
+    }
+    let needed = match id {
+        "file.export.layersToFiles" => p.get("iccProfile").and_then(Value::as_bool) == Some(true),
+        "file.export.saveForWebLegacy" if doc.mode == ColorMode::Rgb => {
+            let settings = crate::web_cmds::WebSettings::from_params(p, id)?;
+            settings.embed_icc && !settings.convert_to_srgb
+        }
+        "file.export.quickExport" if doc.mode == ColorMode::Rgb => {
+            let prefs = s.prefs().export.clone();
+            let path =
+                p.get("path").and_then(Value::as_str).filter(|path| !path.is_empty()).map(str::to_owned).or_else(|| crate::web_cmds::quick_export_target(s));
+            let format = path.map(|path| {
+                crate::file_cmds::extension(&path).unwrap_or_else(|| {
+                    serde_json::to_value(prefs.quick_export_format).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
+                })
+            });
+            !prefs.convert_to_srgb && format.as_deref() == Some("webp")
+        }
+        _ => false,
+    };
+    if needed {
+        export_working_profile(s, doc.mode)?;
+    }
+    Ok(())
+}
+
 /// Parses ICC bytes, caching by allocation so repeated lookups for the same document are free.
 pub fn profile_from_bytes(bytes: &Arc<Vec<u8>>) -> std::result::Result<Arc<Profile>, craft_cms::CmsError> {
     type Cache = Mutex<Vec<(Weak<Vec<u8>>, Arc<Profile>)>>;
@@ -753,26 +840,48 @@ pub fn document_profile(doc: &Document) -> Arc<Profile> {
 /// so pixel conversions such as Image › Mode › Grayscale keep using the document's profile. Other
 /// modes, and a failed conversion, keep the colour. So do Grayscale documents outside the default
 /// gray working space, which #11940 did not measure: a Working Gray other than Dot Gain 20 %, or a
-/// document tagged with a gray profile other than that one.
+/// document tagged with a gray profile other than that one. An 8-bit Monotone document (one ink)
+/// takes the colour's gray with a gamma 2.2 curve instead, which fits the reference's values there
+/// (RGB 200,30,30 / 30,30,200 / 140,140,140 become 104 / 64 / 139; sGray gives 104 / 61 / 140),
+/// not its luma 81 (#17478). Duotones with more inks and 16-bit Duotones were not measured.
 pub fn swatch_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
-    let Some(st) = s.active().filter(|st| st.doc.mode == ColorMode::Grayscale) else { return c };
+    let Some((st, target)) = s.active().and_then(|st| swatch_gray(&st.doc).map(|t| (st, t))) else { return c };
     let default_gray = Builtin::DotGain20Compat;
     if s.color().settings.working_gray != default_gray.id() || document_profile(&st.doc).content_hash() != default_gray.profile().content_hash() {
         return c;
     }
-    let opts = craft_cms::TransformOptions { intent: Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let sgray = Arc::new(Builtin::SGray.profile().clone());
-    let Ok(t) = craft_cms::cached(&working_profile(ColorMode::Rgb), &sgray, opts) else { return c };
-    let mut out = [0.0f32; 16];
-    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() {
-        return c;
+    swatch_to_gray(target, c).unwrap_or(c)
+}
+
+/// A swatch colour's gray with the sRGB tone curve (sGray), the conversion [`swatch_in_doc`] makes in a Grayscale
+/// document, as equal R, G and B. None outside the default Working Gray (Dot Gain 20 %) or when the conversion fails.
+pub fn swatch_sgray(s: &Session, c: [f32; 4]) -> Option<[f32; 4]> {
+    if s.color().settings.working_gray != Builtin::DotGain20Compat.id() {
+        return None;
     }
+    swatch_to_gray(Builtin::SGray, c)
+}
+
+/// A swatch colour converted to the gray profile `target` (relative colorimetric with black point compensation), as
+/// equal R, G and B; None when the conversion fails.
+fn swatch_to_gray(target: Builtin, c: [f32; 4]) -> Option<[f32; 4]> {
+    let opts = craft_cms::TransformOptions { intent: Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let t = craft_cms::cached(&working_profile(ColorMode::Rgb), &Arc::new(target.profile().clone()), opts).ok()?;
+    let mut out = [0.0f32; 16];
+    t.eval(&[c[0], c[1], c[2]], &mut out).ok()?;
     let g = out[0];
-    if g.is_finite() {
+    g.is_finite().then(|| {
         let g = g.clamp(0.0, 1.0);
         [g, g, g, c[3]]
-    } else {
-        c
+    })
+}
+
+/// The gray [`swatch_in_doc`] converts swatches to: sGray in Grayscale, gamma 2.2 in 8-bit Monotone.
+fn swatch_gray(doc: &Document) -> Option<Builtin> {
+    match doc.mode {
+        ColorMode::Grayscale => Some(Builtin::SGray),
+        ColorMode::Duotone if doc.depth == SampleType::U8 && doc.duotone.as_ref().is_some_and(|d| d.inks.len() == 1) => Some(Builtin::GrayGamma22),
+        _ => None,
     }
 }
 
@@ -924,17 +1033,49 @@ fn convert_color(c: &mut Color, from: ColorMode, to: ColorMode, t: &Transform) {
     c.c = nc;
 }
 
-fn convert_fill(f: &mut Fill, cc: &mut dyn FnMut(&mut Color)) {
+fn convert_fill(f: &mut Fill, from: ColorMode, cc: &mut dyn FnMut(&mut Color)) {
     match f {
         Fill::Solid(c) => cc(c),
-        Fill::Gradient { stops, .. } => stops.iter_mut().for_each(|s| cc(&mut s.1)),
+        Fill::Gradient { stops, opacity_stops, interpolation, .. } => convert_gradient(stops, opacity_stops, interpolation.as_deref_mut(), from, cc),
         Fill::Pattern { .. } => {}
     }
 }
 
+/// Converts a gradient's rendered stops and Photoshop's own gradient kept with them (#13557).
+/// While the rendered stops are still that gradient baked, they are baked again from the
+/// converted gradient, so a save still writes it: converting the dense baked stops one by one
+/// does not give exactly the converted gradient baked. Otherwise (no kept gradient, or stops
+/// edited since) both are converted as they are.
+///
+/// `from` is the document's old mode, the only one `cc` converts. Kept stops in another model
+/// (Lab stops of a method other than Classic, which bake into stops in `from`) are first brought
+/// into `from` as baking reads them, so the rendered stops baked again are converted too.
+fn convert_gradient(
+    stops: &mut Vec<(f32, Color)>,
+    opacity: &[(f32, f32)],
+    source: Option<&mut photocraft_doc::effects::GradientInterpolation>,
+    from: ColorMode,
+    cc: &mut dyn FnMut(&mut Color),
+) {
+    let Some(source) = source else {
+        stops.iter_mut().for_each(|s| cc(&mut s.1));
+        return;
+    };
+    let baked = photocraft_io::gradient_bake::interpolation_matches(source, stops, opacity);
+    if baked && stops.iter().any(|s| s.1.mode == from) {
+        source.stops.iter_mut().filter(|s| s.1.mode != from).for_each(|s| s.1 = s.1.in_mode(from));
+    }
+    source.stops.iter_mut().for_each(|s| cc(&mut s.1));
+    if baked {
+        *stops = photocraft_io::gradient_bake::bake_interpolation(source);
+    } else {
+        stops.iter_mut().for_each(|s| cc(&mut s.1));
+    }
+}
+
 /// Applies `cc` to every colour value of `l` (fill, text, shape and effect colours), recursing
-/// into groups.
-fn convert_layer_colors(l: &mut Layer, cc: &mut dyn FnMut(&mut Color)) {
+/// into groups. `from` is the mode whose colours `cc` converts.
+fn convert_layer_colors(l: &mut Layer, from: ColorMode, cc: &mut dyn FnMut(&mut Color)) {
     let mut touched_fx = false;
     for e in &mut l.effects.items {
         touched_fx = true;
@@ -944,10 +1085,7 @@ fn convert_layer_colors(l: &mut Layer, cc: &mut dyn FnMut(&mut Color)) {
             Effect::Stroke(s) => paint_colors(&mut s.paint, cc),
             Effect::ColorOverlay { color, .. } => cc(color),
             Effect::GradientOverlay { gradient, interpolation, .. } => {
-                gradient.stops.iter_mut().for_each(|s| cc(&mut s.1));
-                if let Some(source) = interpolation {
-                    source.stops.iter_mut().for_each(|s| cc(&mut s.1));
-                }
+                convert_gradient(&mut gradient.stops, &gradient.opacity_stops, interpolation.as_mut(), from, cc);
             }
             Effect::Satin(s) => cc(&mut s.color),
             Effect::BevelEmboss(b) => {
@@ -959,7 +1097,7 @@ fn convert_layer_colors(l: &mut Layer, cc: &mut dyn FnMut(&mut Color)) {
     }
     let _ = touched_fx;
     match &mut l.content {
-        LayerContent::Fill(f) => convert_fill(f, cc),
+        LayerContent::Fill(f) => convert_fill(f, from, cc),
         LayerContent::Text(tx) => {
             cc(&mut tx.color);
             for r in &mut tx.runs {
@@ -968,15 +1106,15 @@ fn convert_layer_colors(l: &mut Layer, cc: &mut dyn FnMut(&mut Color)) {
         }
         LayerContent::Shape(sh) => {
             if let Some(f) = &mut sh.fill {
-                convert_fill(f, cc);
+                convert_fill(f, from, cc);
             }
             if let Some(s) = &mut sh.stroke {
-                convert_fill(&mut s.paint, cc);
+                convert_fill(&mut s.paint, from, cc);
             }
         }
         LayerContent::Group(g) => {
             for c in &mut g.children {
-                convert_layer_colors(c, cc);
+                convert_layer_colors(c, from, cc);
             }
         }
         _ => {}
@@ -1030,7 +1168,7 @@ pub fn convert_document(doc: &mut Document, dst: &Profile, intent: Intent, bpc: 
         *surf = convert_surface(surf, from_mode, f, &t);
     });
     for l in &mut doc.layers {
-        convert_layer_colors(l, &mut |c| convert_color(c, from_mode, to_mode, &t));
+        convert_layer_colors(l, from_mode, &mut |c| convert_color(c, from_mode, to_mode, &t));
         // Preserved PSD blocks describing colours in the old mode no longer apply.
     }
     convert_style_colors(&mut doc.text_styles, &mut |c| convert_color(c, from_mode, to_mode, &t));
@@ -1053,7 +1191,7 @@ fn ink_duotone(doc: &mut Document) {
     let Some(d) = doc.duotone.take_if(|d| !d.inks.is_empty()) else { return };
     crate::image_cmds::for_each_surface(&mut doc.layers, false, &mut |surf, _| *surf = ink_surface(surf, &d));
     for l in &mut doc.layers {
-        convert_layer_colors(l, &mut |c| {
+        convert_layer_colors(l, ColorMode::Duotone, &mut |c| {
             if matches!(c.mode, ColorMode::Grayscale | ColorMode::Duotone) {
                 let [r, g, b] = d.render(c.c[0]);
                 *c = Color::rgba(r, g, b, c.alpha);
@@ -1487,16 +1625,26 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(v) = str_of("intent") {
         next.intent = Intent::parse(&v).map(|i| i.id().to_string()).unwrap_or(v);
     }
+    // A bool is the checkbox alone (the field keeps its value); a number in range is the field's
+    // value and checks the box, as typing into the field does. `blendTextGammaOn` sets the box
+    // after that, so the dialog can send a value with the box off.
+    let max = f64::from(photocraft_compose::psblend::MAX_TEXT_GAMMA);
     match p.get("blendTextGamma") {
-        Some(Value::Bool(false)) => next.blend_text_gamma = 1.0,
-        Some(Value::Bool(true)) => next.blend_text_gamma = photocraft_compose::psblend::TEXT_GAMMA,
+        Some(Value::Bool(on)) => next.blend_text_gamma_on = *on,
         Some(v) => {
             let g = v
                 .as_f64()
-                .filter(|g| (1.0..=2.2).contains(g))
-                .ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "`blendTextGamma` must be 1.0..2.2 or a bool".into() })?;
-            next.blend_text_gamma = g as f32;
+                .filter(|g| (f64::from(MIN_TEXT_GAMMA)..=max).contains(g))
+                .ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("`blendTextGamma` must be {MIN_TEXT_GAMMA:.2}..{max:.2} or a bool") })?;
+            // Two decimals, as the field shows it.
+            next.blend_text_gamma = ((g * 100.0).round() / 100.0) as f32;
+            next.blend_text_gamma_on = true;
         }
+        None => {}
+    }
+    match p.get("blendTextGammaOn") {
+        Some(Value::Bool(on)) => next.blend_text_gamma_on = *on,
+        Some(_) => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`blendTextGammaOn` must be a bool".into() }),
         None => {}
     }
     if let Some(v) = p.get("spotDotGain") {
@@ -1522,7 +1670,7 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
     };
     validate_settings(&next).map_err(|msg| EngineError::BadParams { cmd: cmd.into(), msg })?;
     if next != s.color().settings {
-        photocraft_compose::psblend::set_text_gamma(next.blend_text_gamma);
+        photocraft_compose::psblend::set_text_gamma(next.text_gamma());
         photocraft_compose::multichannel::set_spot_dot_gain(next.spot_dot_gain);
         s.color_mut().settings = next;
         // Persisted with the preferences.
@@ -1636,7 +1784,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "edit.colorSettings",
             "Color Settings…",
             ["Edit"],
-            r##"{"preset":"Custom|Europe General Purpose 3|Europe Prepress 3|Europe Web/Internet 2|Monitor Color|Japan Color for Newspaper|Japan General Purpose 2|Japan Magazine Advertisement Color|Japan Prepress 2|Japan Web/Internet|North America General Purpose 2|North America Newspaper|North America Prepress 2|North America Web/Internet","workingRgb":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020","workingCmyk":"coated-cmyk|coated-fogra39","workingGray":"dot-gain-20-compat|sgray|gray-gamma-2.2","policyRgb":"preserve|convert|off","policyCmyk":"preserve|convert|off","policyGray":"preserve|convert|off","askOnMismatch":bool=true,"askOnPaste":bool=true,"askOnMissing":bool=false,"intent":"relative|perceptual|saturation|absolute","blendTextGamma":1.0..2.2|bool=1.45,"spotDotGain":0..49=20,"bpc":bool=true,"dither":bool=true,"monitorProfile":"auto|srgb|display-p3|adobe-rgb-compat|prophoto-compat|rec2020","reset":bool=false} (preset = the Settings menu: a named setup sets the working spaces, policies, Ask boxes and intent, Black Point Compensation and Dither on and Blend Text Colors Using Gamma 1.45, then the other params change those values; the reply's `preset` is that name while the values still match it, else Custom, as after any change made without `preset`; spotDotGain = the Spot working space: the dot gain, in % at a 50 % dot, that spot channel previews add, as Photoshop's Spot menu (Dot Gain 10–30 %, or a custom value); working spaces and the monitor profile also accept .icc paths; monitor `auto` = the main display's profile when the platform provides it, else sRGB; the reply's `monitorStatus` says which profile is in use and why: source auto|manual|fallback, reason)"##,
+            r##"{"preset":"Custom|Europe General Purpose 3|Europe Prepress 3|Europe Web/Internet 2|Monitor Color|Japan Color for Newspaper|Japan General Purpose 2|Japan Magazine Advertisement Color|Japan Prepress 2|Japan Web/Internet|North America General Purpose 2|North America Newspaper|North America Prepress 2|North America Web/Internet","workingRgb":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020","workingCmyk":"coated-cmyk|coated-fogra39","workingGray":"dot-gain-20-compat|sgray|gray-gamma-2.2","policyRgb":"preserve|convert|off","policyCmyk":"preserve|convert|off","policyGray":"preserve|convert|off","askOnMismatch":bool=true,"askOnPaste":bool=true,"askOnMissing":bool=false,"intent":"relative|perceptual|saturation|absolute","blendTextGamma":1.0..3.0|bool=1.45,"blendTextGammaOn":bool=true,"spotDotGain":0..49=20,"bpc":bool=true,"dither":bool=true,"monitorProfile":"auto|srgb|display-p3|adobe-rgb-compat|prophoto-compat|rec2020","reset":bool=false} (preset = the Settings menu: a named setup sets the working spaces, policies, Ask boxes and intent, Black Point Compensation and Dither on and Blend Text Colors Using Gamma 1.45, then the other params change those values; the reply's `preset` is that name while the values still match it, else Custom, as after any change made without `preset`; spotDotGain = the Spot working space: the dot gain, in % at a 50 % dot, that spot channel previews add, as Photoshop's Spot menu (Dot Gain 10–30 %, or a custom value); working spaces and the monitor profile also accept .icc paths; monitor `auto` = the main display's profile when the platform provides it, else sRGB; the reply's `monitorStatus` says which profile is in use and why: source auto|manual|fallback, reason)"##,
             always,
             color_settings,
             true,
@@ -2220,6 +2368,10 @@ mod settings_tests {
         assert!(s.execute("color.profileMismatch", json!({"action": "explode"})).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "convert_gradient_tests.rs"]
+mod convert_gradient_tests;
 
 #[cfg(test)]
 mod convert_profile_bitmap_tests;

@@ -13,7 +13,7 @@ use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolHostResponse, T
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
 use craft::ui::style::DataColor;
 
-use super::defaults::{default_style_params, mask_style_from_active_layer};
+use super::defaults::{default_style_params, mask_style_from_active_layer, type_style_from_active_layer};
 use super::editing::begin_edit;
 use super::layout::{hit_layer, offset_at};
 
@@ -233,7 +233,7 @@ impl TypeSnapshot {
     /// Read from the app as it stands at this moment: today's live reading, what the plain drag and
     /// the click create with.
     pub(crate) fn live(app: &PhotocraftApp) -> Self {
-        Self { tool: app.ui.tool, options: app.ui.tool_options.clone(), placeholder: app.session.prefs().type_.fill_new_type_layers_with_placeholder }
+        Self { tool: app.ui.tool, options: (*app.ui.tool_options).clone(), placeholder: app.session.prefs().type_.fill_new_type_layers_with_placeholder }
     }
 }
 
@@ -253,11 +253,14 @@ pub(crate) fn create_params(app: &PhotocraftApp, is_box: bool, s: &TypeSnapshot)
     // #12077: the measured case - a click, not a paragraph box, with the Horizontal Type Mask over
     // a horizontal text layer - starts the mask in that layer's font, style and size, as the
     // options bar shows them for the layer. The vertical mask and a box drag are not measured in
-    // the issue, so they keep today's tool options.
-    if mask
-        && !is_box
-        && s.tool == crate::state::Tool::HorizontalTypeMask
-        && let Some(style) = mask_style_from_active_layer(app)
+    // the issue, so they keep today's tool options. #17913: a Type tool click does the same.
+    let style = match s.tool {
+        _ if is_box => None,
+        crate::state::Tool::HorizontalTypeMask if mask => mask_style_from_active_layer(app),
+        crate::state::Tool::Type => type_style_from_active_layer(app),
+        _ => None,
+    };
+    if let Some(style) = style
         && let (Some(params), Some(style)) = (p.as_object_mut(), style.as_object())
     {
         params.extend(style.clone());
@@ -317,10 +320,23 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], alt_at_p
     let is_box = makes_box(app, start, end);
     // Photoshop (#12044): Alt+drag with the Type tool sizes the new paragraph box in the
     // Paragraph Text Size dialog instead of committing the drag, and its OK creates the text.
-    // Measured for the horizontal Type tool alone, so the vertical and Type Mask tools keep the
-    // plain drag; Alt+click (a drag too small for a box) stays point text.
+    // Measured for the horizontal Type tool, so the vertical Type tool and the Horizontal Type
+    // Mask tool keep the plain drag; Alt+click (a drag too small for a box) stays point text.
     if alt_at_press && is_box && app.ui.tool == crate::state::Tool::Type {
         crate::paragraph_text_size::open(app, [start[0].min(end[0]), start[1].min(end[1])], w, h);
+        return;
+    }
+    // Photoshop (#12090): Alt+drag with the Vertical Type Mask tool opens the same dialog. With
+    // no selection the box is drawn from the centre, as with the marquee: the dialog prefills
+    // twice the dragged size and OK centres the box on the drag start. With a selection it
+    // prefills the dragged size and OK puts the box's top-left at the drag start. A drag up or
+    // to the left of its start is not measured, so it keeps today's plain box.
+    if alt_at_press && is_box && app.ui.tool == crate::state::Tool::VerticalTypeMask && end[0] >= start[0] && end[1] >= start[1] {
+        if crate::canvas::tool_feedback::has_selection(app) {
+            crate::paragraph_text_size::open(app, [start[0], start[1]], w, h);
+        } else {
+            crate::paragraph_text_size::open_centred(app, [start[0], start[1]], 2.0 * w, 2.0 * h);
+        }
         return;
     }
     let mask = app.ui.tool.is_type_mask();
@@ -358,7 +374,7 @@ impl CanvasTool for TypeTool<'_> {
     /// With an edit open and the type box hidden, another type layer is the tool's over the edit's move reach and
     /// caret: a press there commits the edit (`claimed_regions`). With ⌘ held the box shows, and its own reach rules.
     fn regions(&self) -> Vec<ToolRegion> {
-        let mods = craft::ui::runtime::pointer::frame(self.scope.ctx()).mods;
+        let mods = craft::ui::runtime::pointer::mods(self.scope.ctx());
         let regions = self.scope.with_app(|app| {
             let box_shown = app.ui.tool.is_type() && crate::type_transform::whole_box(app, mods);
             if crate::type_transform::active(app) || box_shown {
@@ -442,3 +458,7 @@ mod mask_click_text_layer_tests;
 #[cfg(test)]
 #[path = "mask_active_layer_style_tests.rs"]
 mod mask_active_layer_style_tests;
+
+#[cfg(test)]
+#[path = "new_text_active_style_tests.rs"]
+mod new_text_active_style_tests;

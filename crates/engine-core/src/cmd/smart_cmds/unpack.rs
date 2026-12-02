@@ -187,7 +187,7 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let discarded = sm.smart_filters.len();
     let out = unpacked(so, layers);
     let (new_id, group) = (out.id, out.is_group());
-    s.edit("Convert to Layers", |doc, active| {
+    s.edit("Convert Smart Object to Layers", |doc, active| {
         let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
         *doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))? = out;
         *active = Some(new_id);
@@ -224,3 +224,7 @@ fn check_destination_shapes(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "contents_unpack_history_names_tests.rs"]
+mod contents_unpack_history_names_tests;
