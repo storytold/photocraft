@@ -558,6 +558,7 @@ impl ActionRunner for ShellRunner<'_> {
             }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
             "edit.paste" if p.get("as").is_some() => app.run(id, p.clone()),
+            "tool.presets.select" => app.run(id, p.clone()),
             _ => app.session.execute(id, p.clone()).map_err(|e| e.to_string()),
         };
         // A called action that paused for a dialog continues here after it once confirmed.
