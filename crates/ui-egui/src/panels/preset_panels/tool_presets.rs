@@ -1,5 +1,6 @@
 //! Tool Presets: choosing a preset applies its tool and options; the + button stores the current tool's own options.
 
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use super::run;
@@ -9,6 +10,21 @@ use crate::state::Tool;
 /// Options a tool preset neither stores nor applies, though Reset Tool resets them: the
 /// Gradient / Classic gradient mode sits outside the reference application's tool presets (#17494).
 const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
+
+/// A tool change clears the panel's highlight. A clicked preset already names the tool it switches to, so it stays selected.
+pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
+    let other_tool = app
+        .ui
+        .presets_ui
+        .selected
+        .get("toolPresets")
+        .and_then(|name| app.session.presets().tool_presets.iter().find(|preset| &preset.name == name))
+        .and_then(|preset| Tool::from_name(&preset.tool))
+        .is_some_and(|tool| tool != app.ui.tool);
+    if other_tool {
+        app.ui.presets_ui.selected.remove("toolPresets");
+    }
+}
 
 /// Apply a tool preset: the engine sets the brush/colour, the shell switches tool and options.
 pub fn select(app: &mut PhotocraftApp, name: &str) {

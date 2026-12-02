@@ -49,7 +49,9 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets
 /// `ui.tool` calls this right after, so there is one rule.
+/// Tool Presets also clears its highlight when the chosen tool differs from the preset's (#19017).
 pub(crate) fn ended_by_tool(app: &mut PhotocraftApp) {
+    crate::preset_panels::tool_presets::clear_other_tool_selection(app);
     if app.ui.tool != Tool::Artboard {
         app.ui.artboard_tool.adding = false;
     }
