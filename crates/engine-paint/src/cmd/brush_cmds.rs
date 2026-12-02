@@ -684,9 +684,208 @@ pub struct LiveStroke {
     points: Vec<StrokePoint>,
     /// The document and revision the stroke started on.
     base: (photocraft_doc::DocId, u64),
+    /// Set when the doc shows the stroke as a masked colour layer instead of blended pixels (see
+    /// [`overlay_path`]).
+    overlay: Option<Overlay>,
+    /// The coverage comes from a GPU ([`LiveStroke::begin_gpu`]): the stroke only generates dabs.
+    gpu: bool,
+    /// [`finish_dabs`](LiveStroke::finish_dabs) has run: a GPU stroke can't commit before it.
+    gpu_finished: bool,
+}
+
+/// Where a live stroke that is shown as a masked layer keeps its mask.
+struct Overlay {
+    /// Path of the layer holding the stroke's mask in `LiveStroke::doc`: the colour layer for
+    /// painting (above the target, or beside it in the group that replaces it), the target layer
+    /// itself for erasing (inside the group that replaces it, when there is one).
+    mask_layer: Vec<usize>,
+    /// The mask holds what stays (1 minus the stroke), as the eraser's does.
+    invert: bool,
+    /// The colour layer sits in a group that replaces the target (see `enter_overlay`).
+    grouped: bool,
+}
+
+/// A live stroke's document for a GPU that stamps the dabs itself (see
+/// [`LiveStroke::gpu_preview`]).
+pub struct GpuPreview {
+    /// The document as it was when taken: the colour layer's mask is untouched (it reads 0
+    /// everywhere) and the layer's opacity is the brush's, because the GPU's mask holds the raw
+    /// coverage the stroke accumulates.
+    pub doc: std::sync::Arc<photocraft_doc::Document>,
+    /// The colour layer whose mask the GPU owns.
+    pub layer: photocraft_doc::LayerId,
+    /// The brush the stroke's dabs are generated with.
+    pub brush: BrushSettings,
 }
 
 pub use photocraft_engine_core::LiveCommit;
+
+/// Whether a live stroke on pixel layer `id` can be shown as a masked colour layer (`LiveStroke`'s
+/// overlay mode), and where the layer sits. The overlay makes the stroke's mask the only thing
+/// that changes while it is drawn, so the target's pixels are never rewritten; the commit still
+/// blends the stroke into the pixels once. `None` keeps the stroke on the CPU path that blends
+/// every step into the layer's pixels. It falls back wherever the overlay could not show what the
+/// commit writes:
+///
+/// - the document is not RGB, or the target is not a raster layer with an alpha channel (a mask,
+///   alpha channel, Quick Mask, colour-channel restriction or Indexed colour table writes
+///   something other than the layer's colour and alpha);
+/// - the stroke is mirrored (symmetry merges several passes into one stroke);
+/// - the brush blends in a mode other than Normal, paints Behind, Dissolves (a per-pixel random
+///   threshold the mask cannot hold at a fractional strength) or varies its colour per dab (one
+///   colour layer cannot show it);
+/// - the layer has effects, Blend If, excluded channels, non-default advanced blending, a vector
+///   mask, a frame or video data, or sits in a frame: the group that replaces it in the preview
+///   would blend differently from the layer (a Normal, fully opaque layer without a mask takes no
+///   group, see `enter_overlay`);
+/// - the layer is clipped (it would no longer be clipped to what is below), or a layer above is
+///   clipped to it (its clipping base would become the group);
+/// - its layer mask is disabled, has a density below 100 % or a feather: the group takes the mask,
+///   and only a plain one reads the same on it;
+/// - a group above the layer has effects: the stroke's layer is canvas-sized, so it widens the
+///   group's bounds, and effects laid out on those bounds (a Gradient Overlay) would change while
+///   the stroke is drawn;
+/// - the layer's Fill is below 100 % in a mode that uses Fill inside its blend formula: the group
+///   folds Fill into Opacity, which these modes do not do;
+/// - the document has artboards and the layer is not inside one: the canvas cuts the pasteboard's
+///   openings for loose layers from their composite bounds and takes a canvas-sized fill for
+///   backdrop, so a stroke past the layer's own bounds would stay hidden until it is released;
+/// - the layer is the Background and a layer in the document knocks out: deep knockout renders the
+///   Background alone, without the stroke's colour layer above it;
+/// - a layer in the document blends in a mode where a change below one level can move the result
+///   far ([`amplifies_rounding`]): a threshold (Hard Mix, Lighter or Darker Color, Dissolve's
+///   alpha cutoff, XOR's bits), a division (Color Burn, Color Dodge, Vivid Light, Divide,
+///   Reflect, Glow and the Paint.NET burn and dodge) or a hue taken from a near-grey colour (Hue,
+///   Saturation), including the blend mode of one of its enabled effects; or it has Blend If, or
+///   is a Threshold or Posterize adjustment. The preview blends
+///   the stroke in floating point and the commit rounds it to the layer's depth, so such a
+///   difference could flip a pixel (Hard Mix turning black to white);
+/// - the target holds 32-bit float samples: the mask holds a stroke's strength in 16 bits at most,
+///   and an HDR value scales that rounding up;
+/// - the group would pass the deepest nesting a document may hold.
+fn overlay_path(
+    doc: &photocraft_doc::Document,
+    id: photocraft_doc::LayerId,
+    brush: &BrushSettings,
+    p: &Value,
+    restricted: bool,
+    symmetric: bool,
+) -> Option<Vec<usize>> {
+    use photocraft_color::{BlendMode, ColorMode};
+    use photocraft_doc::LayerContent;
+    if doc.mode != ColorMode::Rgb
+        || restricted
+        || symmetric
+        || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels
+        || paint_color_table(doc, p).is_some()
+        || brush.mode != BlendMode::Normal
+        || brush.behind
+        || (brush.color_dynamics.enabled && !brush.erase)
+    {
+        return None;
+    }
+    let path = doc.path_of(id)?;
+    if path.len() > photocraft_doc::MAX_GROUP_DEPTH {
+        return None;
+    }
+    let layer = doc.layer_at(&path)?;
+    let LayerContent::Raster(surf) = &layer.content else { return None };
+    let plain_mask = layer.mask.as_ref().is_none_or(|m| m.enabled && m.density == 1.0 && m.feather == 0.0);
+    if !surf.format().alpha
+        || surf.format().mode != ColorMode::Rgb
+        || !layer.effects.items.is_empty()
+        || layer.effects.psd_raw.is_some()
+        || !layer.blend_if.is_default()
+        || layer.excluded_channels != 0
+        || !layer.advanced.is_default()
+        || layer.clipped
+        || layer.vector_mask.is_some()
+        || layer.frame.is_some()
+        || layer.video.is_some()
+        || !plain_mask
+    {
+        return None;
+    }
+    // A frame holds its image in a fixed slot, which a group would take.
+    // A group's effects are laid out on its bounds, which the canvas-sized stroke layer widens.
+    if (1..path.len())
+        .any(|n| path.get(..n).and_then(|q| doc.layer_at(q)).is_some_and(|l| l.frame.is_some() || !l.effects.items.is_empty() || l.effects.psd_raw.is_some()))
+    {
+        return None;
+    }
+    if layer.fill_opacity < 1.0 && photocraft_compose::psblend::fill_is_special(layer.blend) {
+        return None;
+    }
+    if doc.has_artboards() && doc.artboard_of(id).is_none() {
+        return None;
+    }
+    if doc.is_background(id) && any_layer(&doc.layers, &|l| l.advanced.knockout != photocraft_doc::Knockout::None) {
+        return None;
+    }
+    // The commit rounds to the layer's depth, which a 32-bit float stroke strength (the mask
+    // holds 16 bits) would lose.
+    if surf.format().sample == photocraft_color::SampleType::F32 {
+        return None;
+    }
+    if any_layer(&doc.layers, &|l| {
+        amplifies_rounding(l.blend)
+            || l.effects.items.iter().any(|e| e.enabled() && effect_amplifies_rounding(e))
+            || !l.blend_if.is_default()
+            || matches!(&l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Threshold { .. } | photocraft_doc::Adjustment::Posterize { .. }))
+    }) {
+        return None;
+    }
+    let (&at, parent) = path.split_last()?;
+    let siblings: &[photocraft_doc::Layer] = if parent.is_empty() { doc.layers.as_slice() } else { doc.layer_at(parent)?.children()? };
+    if siblings.get(at + 1).is_some_and(|above| above.clipped) {
+        return None;
+    }
+    Some(path)
+}
+
+/// Whether a change below one level in what `mode` blends can move its result far (see
+/// [`overlay_path`]).
+fn amplifies_rounding(mode: photocraft_color::BlendMode) -> bool {
+    use photocraft_color::BlendMode;
+    matches!(
+        mode,
+        BlendMode::HardMix
+            | BlendMode::LighterColor
+            | BlendMode::DarkerColor
+            | BlendMode::Dissolve
+            | BlendMode::Xor
+            | BlendMode::ColorBurn
+            | BlendMode::ColorDodge
+            | BlendMode::VividLight
+            | BlendMode::Divide
+            | BlendMode::Reflect
+            | BlendMode::Glow
+            | BlendMode::PaintNetColorBurn
+            | BlendMode::PaintNetColorDodge
+            | BlendMode::Hue
+            | BlendMode::Saturation
+    )
+}
+
+/// Whether an effect blends in a mode that [`amplifies_rounding`] names (a Bevel has two modes).
+fn effect_amplifies_rounding(e: &photocraft_doc::effects::Effect) -> bool {
+    use photocraft_doc::effects::Effect;
+    match e {
+        Effect::DropShadow(s) | Effect::InnerShadow(s) => amplifies_rounding(s.common.blend),
+        Effect::OuterGlow(g) | Effect::InnerGlow(g) => amplifies_rounding(g.common.blend),
+        Effect::Stroke(s) => amplifies_rounding(s.common.blend),
+        Effect::ColorOverlay { common, .. } | Effect::GradientOverlay { common, .. } | Effect::PatternOverlay { common, .. } => {
+            amplifies_rounding(common.blend)
+        }
+        Effect::Satin(s) => amplifies_rounding(s.common.blend),
+        Effect::BevelEmboss(b) => (b.highlight.enabled && amplifies_rounding(b.highlight.blend)) || (b.shadow.enabled && amplifies_rounding(b.shadow.blend)),
+    }
+}
+
+/// Whether `f` holds for any layer in `layers` or inside their groups.
+fn any_layer(layers: &[photocraft_doc::Layer], f: &dyn Fn(&photocraft_doc::Layer) -> bool) -> bool {
+    layers.iter().any(|l| f(l) || l.children().is_some_and(|c| any_layer(c, f)))
+}
 
 impl LiveStroke {
     /// Start from `paint.stroke` params; their `points` are rendered.
@@ -697,6 +896,37 @@ impl LiveStroke {
     /// Start a live stroke of `cmd`: `paint.stroke` (the Brush and Eraser) or `paint.pencil`.
     /// Committing `cmd` with the same params and `"seed": live.seed` gives the same pixels.
     pub fn begin_with(s: &Session, cmd: &str, p: &Value) -> Result<Self> {
+        Self::begin_mode(s, cmd, p, false, false)
+    }
+
+    /// [`begin_with`](Self::begin_with) where the doc shows the stroke as a masked colour layer
+    /// when it can ([`overlay_path`]), so a step rewrites a mask's few tiles instead of blending
+    /// into the layer's pixels. The doc then differs from the committed one in structure (a colour
+    /// layer above the target, or a group that holds both) and in the 8-bit dither the commit adds;
+    /// [`into_commit`](Self::into_commit) still gives the pixels `paint.stroke` writes. A stroke
+    /// that cannot be an overlay is [`begin_with`](Self::begin_with)'s.
+    pub fn begin_overlay(s: &Session, cmd: &str, p: &Value) -> Result<Self> {
+        Self::begin_mode(s, cmd, p, true, false)
+    }
+
+    /// [`begin_overlay`](Self::begin_overlay) for a stroke whose coverage a GPU draws (the
+    /// prototype of #17133): nothing is rasterised here. The stroke generates its dabs
+    /// ([`push_dabs`](Self::push_dabs)), the caller stamps them, and at the end hands back the
+    /// coverage of every tile they touched ([`touched_keys`](Self::touched_keys),
+    /// [`feed_coverage`](Self::feed_coverage)); [`into_commit`](Self::into_commit) then
+    /// composites it with the code a CPU stroke's coverage goes through, so only the coverage
+    /// values differ from `paint.stroke`'s. Returns the first points' dabs too. A stroke
+    /// [`gpu_preview`](Self::gpu_preview) refuses is an `Err` with the reason: the caller then
+    /// uses the CPU path.
+    pub fn begin_gpu(s: &Session, cmd: &str, p: &Value) -> Result<(Self, Vec<photocraft_paint::TipGeometry>)> {
+        let mut live = Self::begin_mode(s, cmd, p, true, true)?;
+        let captured = crate::channel_cmds::inject_target(s, cmd, p.clone());
+        let pts = parse_points(&captured, cmd)?;
+        let dabs = live.push_dabs(&pts)?;
+        Ok((live, dabs))
+    }
+
+    fn begin_mode(s: &Session, cmd: &str, p: &Value, overlay: bool, gpu: bool) -> Result<Self> {
         let captured = crate::channel_cmds::inject_target(s, cmd, p.clone());
         let p = &captured;
         has_paintable(s).map_err(EngineError::Other)?;
@@ -725,11 +955,15 @@ impl LiveStroke {
             apply_auto_erase(&mut brush, surf, pts.first(), fg, s.tools.background, bg_inks);
         }
         let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip);
+        let renderer = if gpu { renderer.gpu_coverage() } else { renderer };
         let symmetry = s.active().and_then(|st| st.symmetry.clone());
         let mirrors: Vec<_> =
             (0..symmetry.as_ref().map_or(0, |s| s.mirror_count())).map(|_| StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip)).collect();
         let mirror_distinct = vec![false; mirrors.len()];
         let pre = surf.clone();
+        let colors = crate::color_channels::target(s, p)?;
+        let overlay_at = overlay.then(|| layer.and_then(|id| overlay_path(&doc, id, &brush, p, colors.is_some(), symmetry.is_some()))).flatten();
+        let (paint, erase, fmt) = (brush.color, brush.erase, pre.format());
         let mut live = Self {
             doc: std::sync::Arc::new(doc),
             seed,
@@ -740,7 +974,7 @@ impl LiveStroke {
             mirror_distinct,
             union_live: None,
             pre,
-            colors: crate::color_channels::target(s, p)?,
+            colors,
             sel,
             lock,
             layer,
@@ -749,25 +983,259 @@ impl LiveStroke {
             cmyk: doc_cmyk_space(s),
             points: Vec::new(),
             base,
+            overlay: None,
+            gpu: false,
+            gpu_finished: false,
         };
+        if let Some(path) = overlay_at {
+            live.enter_overlay(&path, paint, erase, fmt);
+        }
+        if gpu {
+            if let Some(why) = live.gpu_refusal() {
+                return Err(bad(cmd, format!("a GPU stroke is not possible: {why}")));
+            }
+            live.gpu = true;
+            return Ok(live);
+        }
         live.push(&pts)?;
         Ok(live)
     }
 
     /// The stroke as its commit would take it over (see [`LiveCommit`]).
     pub fn into_commit(mut self) -> Result<LiveCommit> {
-        let bounds = self.bounds();
-        let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
-        Ok(LiveCommit {
-            mixer: None,
-            cmd: self.cmd,
-            base: self.base,
-            params: self.params,
-            seed: Some(self.seed),
-            points: self.points,
-            surface: surf.clone(),
-            bounds,
-        })
+        let (surface, bounds) = if self.gpu {
+            // A lone first dab is only made when the stroke ends: without it no tile is unfed.
+            if !self.gpu_finished {
+                return Err(EngineError::Other("the GPU stroke's last dabs were not made (finish_dabs)".into()));
+            }
+            // The coverage came from the GPU: every touched tile must have been fed.
+            let unfed = self.renderer.unfed_count();
+            if unfed > 0 {
+                return Err(EngineError::Other(format!("the GPU stroke has {unfed} coverage tiles that were not read back")));
+            }
+            let mut surf = self.pre.clone();
+            let cmyk = self.cmyk.clone();
+            let (renderer, pre, sel, lock) = (&mut self.renderer, &self.pre, self.sel.as_ref(), self.lock);
+            photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                renderer.composite(pre, &mut surf, sel, lock, true);
+            });
+            (surf, self.bounds())
+        } else if self.overlay.is_some() {
+            // The doc holds no stroke pixels: blend the stroke into the pre-stroke ones as
+            // `paint.stroke` does: one composite of every tile of the finished stroke.
+            let mut surf = self.pre.clone();
+            let cmyk = self.cmyk.clone();
+            let (renderer, pre, sel, lock) = (&mut self.renderer, &self.pre, self.sel.as_ref(), self.lock);
+            photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                renderer.finish();
+                renderer.composite(pre, &mut surf, sel, lock, true);
+            });
+            (surf, self.bounds())
+        } else {
+            let bounds = self.bounds();
+            let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
+            (surf.clone(), bounds)
+        };
+        Ok(LiveCommit { mixer: None, cmd: self.cmd, base: self.base, params: self.params, seed: Some(self.seed), points: self.points, surface, bounds })
+    }
+
+    /// The dabs `pts` make, as the GPU's stamper takes them ([`begin_gpu`](Self::begin_gpu)).
+    pub fn push_dabs(&mut self, pts: &[StrokePoint]) -> Result<Vec<photocraft_paint::TipGeometry>> {
+        if !self.gpu {
+            return Err(EngineError::Other("the stroke's coverage is not the GPU's".into()));
+        }
+        if self.gpu_finished {
+            return Err(EngineError::Other("the GPU stroke has ended (finish_dabs): no more points".into()));
+        }
+        check_coords(pts, &self.cmd)?;
+        // A rotation outside the f32 range reads as infinity, which a projected dab cannot take:
+        // refused here, not dropped from the dabs the caller stamps.
+        if pts.iter().any(|q| !q.rotation.is_finite()) {
+            return Err(bad(&self.cmd, "pen rotations must be finite"));
+        }
+        self.points.extend_from_slice(pts);
+        let dabs = self.renderer.push_dabs(pts);
+        Ok(self.geometry(&dabs))
+    }
+
+    /// The dabs that ending the stroke makes (a lone first dab), to stamp before the last
+    /// read-back.
+    pub fn finish_dabs(&mut self) -> Vec<photocraft_paint::TipGeometry> {
+        // Another stroke's generator makes its tail in `push`/`into_commit`: not taken here.
+        if !self.gpu {
+            return Vec::new();
+        }
+        let dabs = self.renderer.finish_dabs();
+        self.gpu_finished = true;
+        self.geometry(&dabs)
+    }
+
+    fn geometry(&self, dabs: &[photocraft_paint::Dab]) -> Vec<photocraft_paint::TipGeometry> {
+        dabs.iter().filter_map(|d| self.renderer.ctx.tip_geometry(d)).collect()
+    }
+
+    /// The 64-pixel coverage tiles (keys `(x / 64, y / 64)`) the stroke's dabs touched: what to
+    /// read back from the GPU and [`feed_coverage`](Self::feed_coverage).
+    pub fn touched_keys(&self) -> Vec<(i32, i32)> {
+        self.renderer.touched_keys()
+    }
+
+    /// The coverage tiles to read back now and the epoch to feed them as of, see
+    /// [`StrokeRenderer::calm_keys`]: call it after stamping every dab pushed so far, and read the
+    /// tiles back during the stroke so the end has few left.
+    pub fn calm_keys(&mut self, calm: u64) -> (Vec<(i32, i32)>, u64) {
+        self.renderer.calm_keys(calm)
+    }
+
+    /// Every tile whose coverage is not current and the epoch to feed them as of, see
+    /// [`StrokeRenderer::unfed_keys`]: what is left to read back after
+    /// [`finish_dabs`](Self::finish_dabs) and its stamps.
+    pub fn unfed_keys(&mut self) -> (Vec<(i32, i32)>, u64) {
+        self.renderer.unfed_keys()
+    }
+
+    /// The GPU's coverage of tile `key` (`COV_TILE`² values) as of the epoch its read-back was
+    /// asked for, see [`StrokeRenderer::feed_coverage`]. A feed older than a later touch of the
+    /// tile does not count: [`into_commit`](Self::into_commit) refuses while a tile is unfed.
+    pub fn feed_coverage(&mut self, key: (i32, i32), values: &[f32], as_of: u64) {
+        self.renderer.feed_coverage(key, values, as_of);
+    }
+
+    /// Whether the doc shows the stroke as a masked colour layer ([`begin_overlay`](Self::begin_overlay))
+    /// rather than blended into the target's pixels: the target's pixels do not change until the
+    /// commit, and the committed pixels differ from what the doc shows by the 8-bit dither.
+    pub fn is_overlay(&self) -> bool {
+        self.overlay.is_some()
+    }
+
+    /// Show the stroke on the target layer at `path` in the doc as a layer of `paint` through a
+    /// mask (clipped to the layer when its transparency is locked), or, when `erase`, as a mask
+    /// on the layer itself of what the eraser leaves.
+    ///
+    /// A layer that is Normal, fully opaque (opacity times fill 1) and has no layer mask stays as
+    /// it is, with no group: normal over-compositing is associative, so the colour layer just
+    /// above it (clipped to it when locked) composites as the stroke blended into its pixels, and
+    /// the eraser's mask scales its alpha. Any other layer is replaced by an isolated group that
+    /// draws the layer as it was, then the stroke, and takes the layer's place, blend mode,
+    /// opacity and layer mask, so the stack blends as it does with the stroke in the layer's
+    /// pixels. (A group costs the GPU three more passes a frame and breaks its layer batching.)
+    ///
+    /// The mask has the depth of the target's samples (8-bit gray for an 8-bit target, which the
+    /// GPU takes as it is; 16-bit gray for deeper ones): the strength it holds is quantised to
+    /// nearest, well inside the 8-bit dither the commit adds.
+    fn enter_overlay(&mut self, path: &[usize], paint: [f32; 4], erase: bool, fmt: photocraft_color::PixelFormat) {
+        use photocraft_color::{BlendMode, PixelFormat, SampleType};
+        use photocraft_doc::{Color, Fill, Layer, LayerContent, LayerMask};
+        let doc = std::sync::Arc::make_mut(&mut self.doc);
+        let Some(target) = doc.layer_at_mut(path) else { return };
+        let mask_format = if fmt.sample == SampleType::U8 { PixelFormat::GRAY8 } else { PixelFormat::GRAY8.with_sample(SampleType::U16) };
+        let mask =
+            |default: f32| LayerMask { surface: Surface::with_default(mask_format, &[default]), enabled: true, linked: true, density: 1.0, feather: 0.0 };
+        // The colour as the stroke stores it, so the layer shows what the commit blends.
+        let stroke_layer = |visible: bool, clipped: bool| {
+            let mut src = [0.0f32; 8];
+            photocraft_raster::from_rgba_into(&fmt, paint, &mut src);
+            let [r, g, b, _] = photocraft_raster::to_rgba(&fmt, &src[..fmt.channels()]);
+            let mut stroke = Layer::new("Stroke", LayerContent::Fill(Fill::Solid(Color::rgba(r, g, b, paint[3]))));
+            stroke.mask = Some(mask(0.0));
+            stroke.clipped = clipped;
+            stroke.visible = visible;
+            stroke
+        };
+        let plain = target.blend == BlendMode::Normal && target.opacity * target.fill_opacity == 1.0 && target.mask.is_none();
+        if plain {
+            if erase {
+                target.mask = Some(mask(1.0));
+                self.overlay = Some(Overlay { mask_layer: path.to_vec(), invert: true, grouped: false });
+            } else {
+                let (id, visible) = (target.id, target.visible);
+                let Some((&at, parent)) = path.split_last() else { return };
+                let mut mask_layer = parent.to_vec();
+                mask_layer.push(at + 1);
+                doc.insert_above(Some(id), stroke_layer(visible, self.lock));
+                self.overlay = Some(Overlay { mask_layer, invert: false, grouped: false });
+            }
+            return;
+        }
+        let original = target.clone();
+        let mut inner = original.clone();
+        inner.blend = BlendMode::Normal;
+        inner.opacity = 1.0;
+        inner.fill_opacity = 1.0;
+        inner.mask = None;
+        let mut mask_layer = path.to_vec();
+        let children = if erase {
+            inner.mask = Some(mask(1.0));
+            mask_layer.push(0);
+            vec![inner]
+        } else {
+            mask_layer.push(1);
+            vec![inner, stroke_layer(true, self.lock)]
+        };
+        let mut group = Layer::group(original.name.clone(), children);
+        group.visible = original.visible;
+        group.blend = original.blend;
+        group.opacity = original.opacity * original.fill_opacity;
+        group.label = original.label;
+        group.mask = original.mask;
+        *target = group;
+        self.overlay = Some(Overlay { mask_layer, invert: erase, grouped: true });
+    }
+
+    /// Why a GPU can't draw this stroke's coverage (see [`gpu_preview`](Self::gpu_preview)).
+    fn gpu_refusal(&self) -> Option<String> {
+        let Some(overlay) = &self.overlay else { return Some("the stroke is not an overlay".into()) };
+        if overlay.grouped {
+            return Some("the target is not a plain layer (the overlay needs a group)".into());
+        }
+        if overlay.invert {
+            return Some("the eraser".into());
+        }
+        // The GPU stamps one pass: the mirrored passes of a symmetric stroke would be lost.
+        if self.symmetry.is_some() || !self.mirrors.is_empty() {
+            return Some("symmetry".into());
+        }
+        if self.sel.is_some() {
+            return Some("a selection".into());
+        }
+        if self.lock {
+            return Some("locked transparency".into());
+        }
+        if self.pre.format().sample != photocraft_color::SampleType::U8 {
+            return Some("a document deeper than 8 bits".into());
+        }
+        photocraft_paint::BrushContext::gpu_stampable(&self.renderer.ctx.brush).err().map(|why| format!("the brush has {why}"))
+    }
+
+    /// The stroke's document for a GPU that stamps the dabs into the colour layer's mask itself
+    /// (the prototype of #17133), or why it cannot: the stroke must be an overlay without a group
+    /// (a plain Normal, fully opaque target without a mask), painting (not erasing) on an 8-bit
+    /// RGB document with no symmetry, selection or transparency lock, with a brush
+    /// [`photocraft_paint::BrushContext::gpu_stampable`] accepts. This document is a snapshot that
+    /// does not change as the stroke goes on. The commit's coverage comes from one of two places:
+    /// an overlay stroke builds it on the CPU ([`push`](Self::push)), while a
+    /// [`begin_gpu`](Self::begin_gpu) stroke's caller stamps the dabs, reads the tiles back,
+    /// [`feed_coverage`](Self::feed_coverage)s them and then calls
+    /// [`into_commit`](Self::into_commit).
+    pub fn gpu_preview(&self) -> std::result::Result<GpuPreview, String> {
+        if let Some(why) = self.gpu_refusal() {
+            return Err(why);
+        }
+        let Some(overlay) = &self.overlay else { return Err("the stroke is not an overlay".into()) };
+        let brush = self.renderer.ctx.brush.clone();
+        let mut doc = (*self.doc).clone();
+        let layer = doc.layer_at_mut(&overlay.mask_layer).ok_or("the colour layer is gone")?;
+        let id = layer.id;
+        layer.opacity = brush.opacity.clamp(0.0, 1.0);
+        let mask = layer.mask.as_mut().ok_or("the colour layer has no mask")?;
+        mask.surface = Surface::with_default(mask.surface.format(), &[0.0]);
+        Ok(GpuPreview { doc: std::sync::Arc::new(doc), layer: id, brush })
+    }
+
+    /// What an overlay stroke has touched, for a canvas that must redraw it from the committed
+    /// document (the doc shows no dither); `None` when the stroke is not an overlay.
+    pub fn overlay_bounds(&self) -> Option<Rect> {
+        self.overlay.as_ref().map(|_| self.bounds())
     }
 
     /// Everything the stroke has touched so far.
@@ -792,8 +1260,12 @@ impl LiveStroke {
     /// committing it now would: with smoothing, the brush lags behind the pointer and catches up
     /// when the stroke ends, so that catch-up tail is drawn too (and redrawn on every step), and
     /// nothing new appears on release.
-    /// Invalid coordinates reject the whole batch without changing the preview.
+    /// Invalid coordinates reject the whole batch without changing the preview. A GPU stroke
+    /// takes its points through [`push_dabs`](Self::push_dabs) and refuses them here.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
+        if self.gpu {
+            return Err(EngineError::Other("the stroke's coverage is the GPU's (push_dabs)".into()));
+        }
         check_coords(pts, &self.cmd)?;
         self.points.extend_from_slice(pts);
         let cmyk = self.cmyk.clone();
@@ -804,6 +1276,15 @@ impl LiveStroke {
                     *distinct |= crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(pts, &reflected);
                     mirror.push(&reflected);
                 }
+            }
+            if let Some(overlay) = &self.overlay {
+                let old = std::mem::replace(&mut self.tail, Rect::EMPTY);
+                let Some(mask) = std::sync::Arc::make_mut(&mut self.doc).layer_at_mut(&overlay.mask_layer).and_then(|l| l.mask.as_mut()) else {
+                    return Err(EngineError::Other("the live stroke's mask is gone".into()));
+                };
+                let (dmg, tail) = self.renderer.composite_live_mask(old, self.sel.as_ref(), &mut mask.surface, overlay.invert);
+                self.tail = tail;
+                return Ok(dmg);
             }
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
             if self.mirror_distinct.iter().any(|d| *d) {
@@ -1675,6 +2156,12 @@ fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod overlay_tests;
+
+#[cfg(test)]
+mod gpu_commit_tests;
 
 #[cfg(test)]
 #[path = "color_replacement_modes_tests.rs"]

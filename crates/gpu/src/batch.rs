@@ -163,7 +163,8 @@ pub(crate) fn batch_kernel(run: &[plan::Pass<'_>]) -> Kernel {
 /// Canvas rounded out to whole tiles.
 pub(crate) fn tile_grid(canvas: Rect) -> Rect {
     let t = TILE_SIZE;
-    Rect::new(canvas.x0.div_euclid(t) * t, canvas.y0.div_euclid(t) * t, (canvas.x1 + t - 1).div_euclid(t) * t, (canvas.y1 + t - 1).div_euclid(t) * t)
+    let up = |v: i32| v.saturating_add(t - 1).div_euclid(t) * t;
+    Rect::new(canvas.x0.div_euclid(t) * t, canvas.y0.div_euclid(t) * t, up(canvas.x1), up(canvas.y1))
 }
 
 pub(crate) fn write_tile(queue: &wgpu::Queue, r: &Resident, c: TileCoord, bytes: &[u8]) {

@@ -236,6 +236,80 @@ fn texture_combine_for_tip(mode: MaskMode, v: f32, t: f32, d: f32, legacy_tip: b
     if r.is_finite() { r.clamp(0.0, 1.0) } else { 0.0 }
 }
 
+/// A plain computed dab as a GPU evaluates it (see [`BrushContext::tip_geometry`]): the numbers
+/// [`BrushContext::rasterize_into`] derives from the dab and the brush, once per dab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TipGeometry {
+    /// The pixels the dab can touch (`dab_rect`).
+    pub rect: Rect,
+    /// Dab centre in document pixels.
+    pub cx: f32,
+    pub cy: f32,
+    /// Roundness clamped as the rasteriser clamps it, and the minor radius `max(r·ro, 0.5)` the
+    /// tip profile is built for.
+    pub ro: f32,
+    pub rm: f32,
+    /// The tip profile: full inside `core`, then a falling edge of width `shoulder`.
+    pub core: f32,
+    pub shoulder: f32,
+    /// Squared distances (in the tip's space) at which the value is cut to 0.
+    pub reach2: f32,
+    pub small_reach2: f32,
+    /// Cosine and sine of the dab angle, and the flips as ±1.
+    pub cs: f32,
+    pub sn: f32,
+    pub fx: f32,
+    pub fy: f32,
+    /// Brush Projection: direction cosine and sine and the stretch `k`; `k` is 0 without it.
+    pub proj: [f32; 3],
+    /// A tip a few pixels across takes each pixel's covered area (a 4×4 grid).
+    pub small: bool,
+    /// Per-dab build-up (flow) and the opacity ceiling it builds towards.
+    pub flow: f32,
+    pub ceil: f32,
+}
+
+impl TipGeometry {
+    /// A pixel offset from the dab centre (`dx`, `dy`, y down) in tip space, as `rasterize_into`
+    /// maps it: to y-up, project, rotate by minus the angle, flip.
+    pub fn to_tip(&self, dx: f32, dy: f32) -> (f32, f32) {
+        let (mut ux, mut uy) = (dx, -dy);
+        let [ax, ay, k] = self.proj;
+        let t = (ux * ax + uy * ay) * k;
+        ux += t * ax;
+        uy += t * ay;
+        ((ux * self.cs + uy * self.sn) * self.fx, (-ux * self.sn + uy * self.cs) * self.fy)
+    }
+
+    /// The tip profile at distance `d` from the centre.
+    pub fn falloff(&self, d: f32) -> f32 {
+        TipProfile { core: self.core, shoulder: self.shoulder, reach: 0.0 }.falloff(d)
+    }
+
+    /// The dab's value (before flow) at the pixel whose centre is `(dx, dy)` from the dab's.
+    pub fn value(&self, dx: f32, dy: f32) -> f32 {
+        let dist2 = |dx: f32, dy: f32| {
+            let (u, v) = self.to_tip(dx, dy);
+            (u * self.ro).powi(2) + v * v
+        };
+        if self.small {
+            if dist2(dx, dy) >= self.small_reach2 {
+                return 0.0;
+            }
+            let mut sum = 0.0;
+            for sy in SUBPIXEL {
+                for sx in SUBPIXEL {
+                    sum += self.falloff(dist2(dx + sx, dy + sy).sqrt());
+                }
+            }
+            sum / (SUBPIXEL.len() * SUBPIXEL.len()) as f32
+        } else {
+            let d2 = dist2(dx, dy);
+            if d2 >= self.reach2 { 0.0 } else { self.falloff(d2.sqrt()) }
+        }
+    }
+}
+
 /// A stroke-ready brush: the settings plus prepared tip mips and texture.
 #[derive(Clone, Debug)]
 pub struct BrushContext {
@@ -329,6 +403,95 @@ impl BrushContext {
             }
             None => square,
         }
+    }
+
+    /// Why a GPU preview cannot stamp this brush's dabs as [`tip_geometry`](Self::tip_geometry)
+    /// describes them, or `Ok` when it can. Only a plain computed round tip qualifies: nothing
+    /// that changes a dab's value per pixel beyond its tip profile (a sampled tip, Dual Brush,
+    /// texture, noise, Wet Edges), nothing that makes a pixel's colour or its ceiling vary (colour
+    /// dynamics, Transfer, pressure opacity), no mode but Normal over the target, no smoothing
+    /// tail and no airbrush build-up (neither is a dab list a push ends with).
+    pub fn gpu_stampable(brush: &BrushSettings) -> Result<(), &'static str> {
+        if !matches!(*brush.tip, TipShape::Round) {
+            return Err("a sampled tip");
+        }
+        let checks = [
+            (brush.dual_brush.enabled, "Dual Brush"),
+            (brush.texture.enabled, "Texture"),
+            (brush.noise, "Noise"),
+            (brush.wet_edges, "Wet Edges"),
+            (brush.scattering.enabled, "Scattering"),
+            (brush.color_dynamics.enabled, "Color Dynamics"),
+            (brush.transfer.enabled, "Transfer"),
+            (brush.pressure_opacity, "pressure opacity"),
+            (brush.aliased, "an aliased tip"),
+            (brush.erase, "the eraser"),
+            (brush.behind, "Behind mode"),
+            (brush.mode != BlendMode::Normal, "a blend mode other than Normal"),
+            (brush.build_up, "Build-up"),
+            (brush.smoothing.enabled && brush.smoothing.amount > 0.0, "smoothing"),
+        ];
+        match checks.iter().find(|(on, _)| *on) {
+            Some((_, what)) => Err(what),
+            None => Ok(()),
+        }
+    }
+
+    /// What a GPU needs to evaluate `d` as [`rasterize_into`](Self::rasterize_into) does for a
+    /// plain computed tip (see [`gpu_stampable`](Self::gpu_stampable)): the pixel at (x, y) takes
+    /// `value × flow`, where `value` is
+    ///
+    /// - with `small` clear: [`TipGeometry::falloff`] at `sqrt((u·ro)² + v²)` where `(u, v)` is
+    ///   [`TipGeometry::to_tip`] of `(x + 0.5 − cx, y + 0.5 − cy)`, and 0 once that squared
+    ///   distance reaches `reach2`;
+    /// - with `small` set (a tip a few pixels across): the mean of that falloff over a 4×4 grid of
+    ///   offsets of ±0.125 and ±0.375 pixel around the pixel centre, and 0 when the squared
+    ///   distance at the centre reaches `small_reach2`.
+    ///
+    /// `None` when the brush is not stampable or the dab has a value the maths does not hold
+    /// (non-finite).
+    pub fn tip_geometry(&self, d: &Dab) -> Option<TipGeometry> {
+        let b = &self.brush;
+        if Self::gpu_stampable(b).is_err() || !(d.radius.is_finite() && d.radius > 0.0 && d.roundness.is_finite() && d.angle.is_finite()) {
+            return None;
+        }
+        if !(d.center.x.is_finite() && d.center.y.is_finite() && d.alpha.is_finite() && d.opacity.is_finite() && d.proj_scale.is_finite()) {
+            return None;
+        }
+        let r = d.radius;
+        let ro = d.roundness.max(0.5 / r).min(1.0);
+        let rm = (r * ro).max(0.5);
+        let profile = TipProfile::new(rm, b.hardness);
+        let reach = profile.reach().max(rm);
+        let (sn, cs) = d.angle.sin_cos();
+        let proj = if d.proj_scale < 0.999 {
+            if !d.proj_angle.is_finite() {
+                return None;
+            }
+            let (ps, pc) = d.proj_angle.sin_cos();
+            [pc, ps, 1.0 / d.proj_scale.max(0.05) - 1.0]
+        } else {
+            [0.0; 3]
+        };
+        Some(TipGeometry {
+            rect: self.dab_rect(d, false),
+            cx: d.center.x as f32,
+            cy: d.center.y as f32,
+            ro,
+            rm,
+            core: profile.core,
+            shoulder: profile.shoulder,
+            reach2: (reach + 0.5) * (reach + 0.5),
+            small_reach2: (reach + 0.75) * (reach + 0.75),
+            cs,
+            sn,
+            fx: if d.flip_x { -1.0 } else { 1.0 },
+            fy: if d.flip_y { -1.0 } else { 1.0 },
+            proj,
+            small: rm < SMALL_TIP_RADIUS,
+            flow: d.alpha,
+            ceil: d.opacity,
+        })
     }
 
     /// Half the width and height of the pixels a sampled dab can paint: the tip's sampled area
@@ -830,6 +993,22 @@ impl DabValues<'_> {
     }
 }
 
+/// What every tile of one [`StrokeRenderer::composite`] shares.
+#[derive(Clone, Copy)]
+struct TilePaint<'a> {
+    pre: &'a Surface,
+    selection: Option<&'a Surface>,
+    lock_transparency: bool,
+    bounds: Rect,
+    fmt: PixelFormat,
+    n: usize,
+    a_idx: Option<usize>,
+    nc: usize,
+    opacity: f32,
+    src: [f32; 8],
+    dither: bool,
+}
+
 /// Incremental stroke rendering: feed points, composite dirty tiles from the pre-stroke pixels.
 #[derive(Clone, Debug)]
 pub struct StrokeRenderer {
@@ -856,6 +1035,35 @@ pub struct StrokeRenderer {
     dual_area_left: u64,
     /// A dab was left out for want of budget.
     refused: bool,
+    /// GPU coverage mode ([`gpu_coverage`](StrokeRenderer::gpu_coverage)): the coverage tiles the
+    /// dabs touched, and those whose coverage the GPU has handed back.
+    gpu: Option<GpuTiles>,
+}
+
+/// The coverage tiles of a stroke whose coverage a GPU draws, and what is known of reading each
+/// back. Time is counted in pushes (`epoch`, the push or finish that last ran): a tile was touched
+/// at an epoch, and a read-back asked for at an epoch reflects every stamp up to it.
+#[derive(Clone, Debug, Default)]
+struct GpuTiles {
+    epoch: u64,
+    tiles: FxHashMap<(i32, i32), GpuTile>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GpuTile {
+    /// The epoch a dab last touched the tile.
+    touched: u64,
+    /// The epoch of the latest read-back asked for.
+    requested: Option<u64>,
+    /// The epoch the tile's stored coverage reflects, if any was fed.
+    have: Option<u64>,
+}
+
+impl GpuTile {
+    /// Whether the stored coverage includes every dab that touched the tile.
+    fn current(&self) -> bool {
+        self.have.is_some_and(|h| h >= self.touched)
+    }
 }
 
 /// Most dab-rectangle pixels one stroke rasterizes: past it the stroke stops painting, so a very
@@ -929,6 +1137,29 @@ impl StrokeRenderer {
         }
     }
 
+    /// The tiles whose pixels a redraw must write: the stroke's changed tiles, sorted, and the Dual
+    /// Brush's changed tiles that have stroke coverage (a Dual Brush tile only shows there, and a
+    /// push can change just that); forgets both.
+    fn take_dirty_keys(&mut self) -> Vec<(i32, i32)> {
+        let mut keys = self.cov.take_dirty();
+        if let Some(d) = self.dual.as_mut() {
+            let cov = &self.cov;
+            keys.extend(d.dirty.drain().filter(|k| cov.tiles.contains_key(&tile_key(*k))));
+            keys.sort_unstable();
+            keys.dedup();
+        }
+        keys
+    }
+
+    /// Forgets the changed tiles in `redrawn` (keys of coverage tiles), which a redraw that follows
+    /// writes anyway.
+    fn forget_dirty_in(&mut self, redrawn: &HashSet<u64>) {
+        self.cov.dirty.retain(|k| !redrawn.contains(&tile_key(*k)));
+        if let Some(d) = self.dual.as_mut() {
+            d.dirty.retain(|k| !redrawn.contains(&tile_key(*k)));
+        }
+    }
+
     /// Every coverage tile (stroke and Dual Brush), into `keys`.
     fn keys_into(&self, keys: &mut HashSet<(i32, i32)>) {
         keys.extend(self.cov.tiles.keys().copied().map(tile_coords));
@@ -989,6 +1220,7 @@ impl StrokeRenderer {
                         area_left: p.area_left,
                         dual_area_left: p.dual_area_left,
                         refused: p.refused,
+                        gpu: None,
                     })
                 }
                 Some(m) => {
@@ -1045,6 +1277,7 @@ impl StrokeRenderer {
             area_left: MAX_STROKE_DAB_AREA,
             dual_area_left: MAX_STROKE_DAB_AREA,
             refused: false,
+            gpu: None,
         }
     }
 
@@ -1129,6 +1362,141 @@ impl StrokeRenderer {
         self.dual_buf = duals;
     }
 
+    /// Take the coverage from a GPU: the renderer only generates dabs
+    /// ([`push_dabs`](Self::push_dabs), [`finish_dabs`](Self::finish_dabs)) and never rasterises
+    /// them. The tiles they touch ([`touched_keys`](Self::touched_keys)) come back from the GPU
+    /// ([`feed_coverage`](Self::feed_coverage)), and [`composite`](Self::composite) then writes
+    /// the stroke's pixels as it does for a CPU-drawn stroke's. Do not mix with
+    /// [`push`](Self::push).
+    pub fn gpu_coverage(mut self) -> Self {
+        self.gpu = Some(GpuTiles::default());
+        self
+    }
+
+    /// [`push`](Self::push) without rasterising: the dabs `pts` make that the stroke paints (the
+    /// ones [`push`](Self::push) would rasterise, after the clip and the area budget), for the GPU
+    /// to stamp. The coverage tiles they reach are noted as touched and the stroke's bounds grow
+    /// by their rectangles.
+    pub fn push_dabs(&mut self, pts: &[StrokePoint]) -> Vec<Dab> {
+        self.next_gpu_epoch();
+        self.generator.push(pts, &mut self.dab_buf, &mut self.dual_buf);
+        self.take_gpu_dabs()
+    }
+
+    /// [`finish`](Self::finish) without rasterising: the dabs that ending the stroke makes (a lone
+    /// first dab).
+    pub fn finish_dabs(&mut self) -> Vec<Dab> {
+        self.next_gpu_epoch();
+        self.generator.finish(&mut self.dab_buf, &mut self.dual_buf);
+        self.take_gpu_dabs()
+    }
+
+    fn take_gpu_dabs(&mut self) -> Vec<Dab> {
+        let mut dabs = std::mem::take(&mut self.dab_buf);
+        self.dual_buf.clear();
+        let mut painted = Vec::with_capacity(dabs.len());
+        for d in &dabs {
+            let rect = self.ctx.dab_rect(d, false);
+            if !admit(self.clip, &mut self.area_left, &mut self.refused, rect) {
+                continue;
+            }
+            self.cov.bounds = self.cov.bounds.union(&rect);
+            if let Some(gpu) = self.gpu.as_mut() {
+                let epoch = gpu.epoch;
+                for ty in rect.y0.div_euclid(COV_TILE)..=(rect.y1 - 1).div_euclid(COV_TILE) {
+                    for tx in rect.x0.div_euclid(COV_TILE)..=(rect.x1 - 1).div_euclid(COV_TILE) {
+                        // A touch makes whatever was fed before stale (`GpuTile::current`).
+                        gpu.tiles.entry((tx, ty)).and_modify(|t| t.touched = epoch).or_insert(GpuTile { touched: epoch, requested: None, have: None });
+                    }
+                }
+            }
+            painted.push(*d);
+        }
+        self.dabs_done += dabs.len();
+        if let Some(all) = self.all_dabs.as_mut() {
+            all.extend_from_slice(&painted);
+        }
+        dabs.clear();
+        self.dab_buf = dabs;
+        painted
+    }
+
+    fn next_gpu_epoch(&mut self) {
+        if let Some(g) = self.gpu.as_mut() {
+            g.epoch += 1;
+        }
+    }
+
+    /// Every coverage tile (keys `(x / COV_TILE, y / COV_TILE)`) a dab touched, sorted.
+    pub fn touched_keys(&self) -> Vec<(i32, i32)> {
+        let mut keys: Vec<_> = self.gpu.iter().flat_map(|g| g.tiles.keys().copied()).collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// How many touched coverage tiles lack coverage that includes every dab that touched them.
+    pub fn unfed_count(&self) -> usize {
+        self.gpu.as_ref().map_or(0, |g| g.tiles.values().filter(|t| !t.current()).count())
+    }
+
+    /// The coverage tiles to read back now, and the epoch to give [`feed_coverage`]
+    /// (Self::feed_coverage) with them: tiles whose coverage is not current, not already asked
+    /// for since their last touch, and untouched by the last `calm` pushes (the stroke's head is
+    /// still changing). The read-back must be recorded after the stamps of every dab pushed so
+    /// far. The tiles count as asked for from here on.
+    pub fn calm_keys(&mut self, calm: u64) -> (Vec<(i32, i32)>, u64) {
+        let Some(g) = self.gpu.as_mut() else { return (Vec::new(), 0) };
+        let epoch = g.epoch;
+        let mut out = Vec::new();
+        for (key, t) in g.tiles.iter_mut() {
+            if !t.current() && t.requested.is_none_or(|r| r < t.touched) && t.touched.saturating_add(calm) <= epoch {
+                t.requested = Some(epoch);
+                out.push(*key);
+            }
+        }
+        out.sort_unstable();
+        (out, epoch)
+    }
+
+    /// Every coverage tile whose coverage is not current, and the epoch to feed them as of: what
+    /// the end of the stroke (after [`finish_dabs`](Self::finish_dabs) and its stamps) reads back.
+    /// They count as asked for.
+    pub fn unfed_keys(&mut self) -> (Vec<(i32, i32)>, u64) {
+        let Some(g) = self.gpu.as_mut() else { return (Vec::new(), 0) };
+        let epoch = g.epoch;
+        let mut out = Vec::new();
+        for (key, t) in g.tiles.iter_mut() {
+            if !t.current() {
+                t.requested = Some(epoch);
+                out.push(*key);
+            }
+        }
+        out.sort_unstable();
+        (out, epoch)
+    }
+
+    /// Put the GPU's coverage of tile `key` (`COV_TILE`² values, row-major) in the stroke, to be
+    /// composited with the rest. `as_of` is the epoch the read-back was asked for at (from
+    /// [`calm_keys`](Self::calm_keys) or [`unfed_keys`](Self::unfed_keys)): the values reflect
+    /// the dabs up to it, so they count as the tile's coverage only if no later dab touched the
+    /// tile; otherwise the tile stays unfed and is read again once it is calm. Coverage older than
+    /// what the tile already holds is ignored.
+    pub fn feed_coverage(&mut self, key: (i32, i32), values: &[f32], as_of: u64) {
+        if values.len() != (COV_TILE * COV_TILE) as usize {
+            return;
+        }
+        if let Some(t) = self.gpu.as_mut().and_then(|g| g.tiles.get_mut(&key)) {
+            if t.have.is_some_and(|h| h > as_of) {
+                return;
+            }
+            t.have = Some(as_of);
+        }
+        let mut tile = CovTile::new();
+        tile.cov.copy_from_slice(values);
+        self.cov.tiles.insert(tile_key(key), tile);
+        self.cov.dirty.insert(key);
+    }
+
     /// See [`DabGenerator::wants_time`].
     pub fn wants_time(&self) -> bool {
         self.generator.wants_time()
@@ -1207,6 +1575,7 @@ impl StrokeRenderer {
             area_left: self.area_left,
             dual_area_left: self.dual_area_left,
             refused: self.refused,
+            gpu: None,
         };
         t.raster_pending();
         // Tiles whose coverage the tail doesn't change still composite the same: redraw them all.
@@ -1250,9 +1619,54 @@ impl StrokeRenderer {
                 }
             }
         }
-        self.cov.dirty.retain(|k| !redrawn_by_tail.contains(&tile_key(*k)));
+        self.forget_dirty_in(&redrawn_by_tail);
         let mut dmg = old.union(&self.composite(pre, target, selection, lock_transparency, false));
         let tail_rect = tail.as_mut().map_or(Rect::EMPTY, |t| t.composite(pre, target, selection, lock_transparency, false));
+        dmg = dmg.union(&tail_rect);
+        (dmg, tail_rect)
+    }
+
+    /// [`composite_live`](Self::composite_live) for a preview that shows the stroke as a masked
+    /// layer: instead of blending paint into pixels, writes the stroke's strength into the
+    /// single-channel `mask`, which starts as the "no stroke" value (0, or 1 with `invert`) and
+    /// holds `min(coverage × opacity × selection, 1)` where the stroke paints (or 1 minus that
+    /// with `invert`, for an eraser that scales the layer's own alpha). Only the tiles that
+    /// changed, plus the smoothing tail, are written, so the cost does not depend on the layer's
+    /// size or on the paint's blend. Takes back the previous tail `old`, as `composite_live` does,
+    /// and returns the damage and the new tail's rectangle.
+    ///
+    /// The strength is what [`composite`](Self::composite) feeds its blend for a Normal-mode,
+    /// non-Dissolve stroke, so painting the colour through this mask over the pre-stroke pixels
+    /// gives that composite's pixels (up to the 8-bit dither).
+    pub fn composite_live_mask(&mut self, old: Rect, selection: Option<&Surface>, mask: &mut Surface, invert: bool) -> (Rect, Rect) {
+        let base = if invert { 1.0 } else { 0.0 };
+        let mut tail = self.tail_preview();
+        let redrawn_by_tail: HashSet<u64> = tail.as_ref().map(|t| t.cov.tiles.keys().copied().collect()).unwrap_or_default();
+        if !old.is_empty() {
+            self.mark_dirty(old);
+            let bounds = self.bounds();
+            let tail_bounds = tail.as_ref().map_or(Rect::EMPTY, |t| t.bounds());
+            for ty in old.y0.div_euclid(COV_TILE)..=(old.y1 - 1).div_euclid(COV_TILE) {
+                for tx in old.x0.div_euclid(COV_TILE)..=(old.x1 - 1).div_euclid(COV_TILE) {
+                    let tile = Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE);
+                    let part = tile.intersect(&old);
+                    let written = if redrawn_by_tail.contains(&tile_key((tx, ty))) {
+                        tile.intersect(&tail_bounds)
+                    } else if self.cov.tiles.contains_key(&tile_key((tx, ty))) {
+                        tile.intersect(&bounds)
+                    } else {
+                        Rect::EMPTY
+                    };
+                    if part.is_empty() || written.contains_rect(&part) {
+                        continue;
+                    }
+                    mask.fill_rect(part, &[base]);
+                }
+            }
+        }
+        self.forget_dirty_in(&redrawn_by_tail);
+        let mut dmg = old.union(&self.composite_mask(selection, mask, invert, false));
+        let tail_rect = tail.as_mut().map_or(Rect::EMPTY, |t| t.composite_mask(selection, mask, invert, false));
         dmg = dmg.union(&tail_rect);
         (dmg, tail_rect)
     }
@@ -1276,13 +1690,9 @@ impl StrokeRenderer {
     /// to redraw.
     pub fn take_dirty_rect(&mut self) -> Rect {
         let r = self
-            .cov
-            .take_dirty()
+            .take_dirty_keys()
             .into_iter()
             .fold(Rect::EMPTY, |acc, (tx, ty)| acc.union(&Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE)));
-        if let Some(d) = self.dual.as_mut() {
-            d.dirty.clear();
-        }
         r.intersect(&self.bounds())
     }
 
@@ -1345,39 +1755,25 @@ impl StrokeRenderer {
     pub fn composite(&mut self, pre: &Surface, target: &mut Surface, selection: Option<&Surface>, lock_transparency: bool, all: bool) -> Rect {
         let keys: Vec<(i32, i32)> = if all {
             self.cov.dirty.clear();
+            if let Some(d) = self.dual.as_mut() {
+                d.dirty.clear();
+            }
             let mut k: Vec<_> = self.cov.tiles.keys().copied().map(tile_coords).collect();
             k.sort_unstable();
             k
         } else {
-            self.cov.take_dirty()
+            self.take_dirty_keys()
         };
-        if let Some(d) = self.dual.as_mut() {
-            d.dirty.clear();
-        }
-        let bounds = self.bounds();
-        let fmt = target.format();
-        let n = fmt.channels();
-        let a_idx = alpha_index(&fmt);
-        let nc = fmt.mode.color_channels();
-        let b = &self.ctx.brush;
-        let opacity = b.opacity.clamp(0.0, 1.0);
-        let mut src = [0.0f32; 8];
-        from_rgba_into(&fmt, b.color, &mut src);
-        // A colour picked as CMYK paints its inks as they are in a CMYK target (#4344).
-        if let (ColorMode::Cmyk, Some((rgb, inks))) = (fmt.mode, b.color_cmyk)
-            && rgb == [b.color[0], b.color[1], b.color[2]]
-        {
-            src[..4].copy_from_slice(&inks);
-        }
-        if let Some(a) = a_idx {
-            src[a] = b.color[3];
-        }
-        // 8-bit targets: the pixels the stroke changes are dithered as they are quantised, so
-        // soft, low-flow strokes don't band (see `dither8`). Aliased strokes (the Pencil, the
-        // Eraser's Pencil and Block modes) paint every pixel by the same amount, so they have no
-        // gradient to band and are not dithered: a Pencil line at partial opacity is one flat
-        // colour, as in Photoshop, not grain that a tolerance-0 Magic Wand or Paint Bucket trips on.
-        let dither = fmt.sample == SampleType::U8 && !b.aliased;
+        let dmg = self.composite_keys(&keys, pre, target, selection, lock_transparency);
+        if all { self.bounds() } else { dmg }
+    }
+
+    /// Composite the coverage tiles over `keys` onto `target`, each one from the pre-stroke
+    /// `pre` with its coverage as it is now: a tile's pixels depend on nothing but its own
+    /// coverage, so the tiles can be composited in any order, and again, to the same pixels.
+    /// Returns the damaged rectangle.
+    fn composite_keys(&mut self, keys: &[(i32, i32)], pre: &Surface, target: &mut Surface, selection: Option<&Surface>, lock_transparency: bool) -> Rect {
+        let paint = self.tile_paint(pre, target.format(), selection, lock_transparency);
         let mut dmg = Rect::EMPTY;
         // Each tile composites into a buffer of its own (a large stroke's tiles in parallel, to
         // the same pixels); the writes to the target go one by one, in order. Batches keep the
@@ -1389,27 +1785,193 @@ impl StrokeRenderer {
         let cmyk = photocraft_color::convert::active_cmyk_space();
         for batch in keys.chunks(BATCH) {
             let mut items: Vec<((i32, i32), Rect, Vec<f32>)> = batch.iter().map(|&key| (key, Rect::EMPTY, pool.pop().unwrap_or_default())).collect();
-            let composite_tile = |(key, done, region): &mut ((i32, i32), Rect, Vec<f32>)| {
+            for_each_item(&mut items, batch.len() * (COV_TILE * COV_TILE) as usize, |item| {
+                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || self.composite_tile(&paint, item))
+            });
+            for (_, tr, region) in items {
+                if !tr.is_empty() {
+                    target.write_region(tr, &region);
+                    dmg = dmg.union(&tr);
+                }
+                pool.push(region);
+            }
+        }
+        self.regions.0 = pool;
+        dmg
+    }
+
+    /// What every tile of one composite shares.
+    fn tile_paint<'a>(&self, pre: &'a Surface, fmt: PixelFormat, selection: Option<&'a Surface>, lock_transparency: bool) -> TilePaint<'a> {
+        let b = &self.ctx.brush;
+        let mut src = [0.0f32; 8];
+        from_rgba_into(&fmt, b.color, &mut src);
+        // A colour picked as CMYK paints its inks as they are in a CMYK target (#4344).
+        if let (ColorMode::Cmyk, Some((rgb, inks))) = (fmt.mode, b.color_cmyk)
+            && rgb == [b.color[0], b.color[1], b.color[2]]
+        {
+            src[..4].copy_from_slice(&inks);
+        }
+        let a_idx = alpha_index(&fmt);
+        if let Some(a) = a_idx {
+            src[a] = b.color[3];
+        }
+        TilePaint {
+            pre,
+            selection,
+            lock_transparency,
+            bounds: self.bounds(),
+            fmt,
+            n: fmt.channels(),
+            a_idx,
+            nc: fmt.mode.color_channels(),
+            opacity: b.opacity.clamp(0.0, 1.0),
+            src,
+            // 8-bit targets: the pixels the stroke changes are dithered as they are quantised, so
+            // soft, low-flow strokes don't band (see `dither8`). Aliased strokes (the Pencil, the
+            // Eraser's Pencil and Block modes) paint every pixel by the same amount, so they have no
+            // gradient to band and are not dithered: a Pencil line at partial opacity is one flat
+            // colour, as in the reference editor, not grain that a tolerance-0 Magic Wand or Paint
+            // Bucket trips on.
+            dither: fmt.sample == SampleType::U8 && !b.aliased,
+        }
+    }
+
+    /// Composite one coverage tile into `region` (read from `pre`), and note in `done` the
+    /// rectangle it covers; nothing when the stroke has no tile there.
+    fn composite_tile(&self, paint: &TilePaint<'_>, (key, done, region): &mut ((i32, i32), Rect, Vec<f32>)) {
+        let TilePaint { pre, selection, lock_transparency, bounds, fmt, n, a_idx, nc, opacity, src, dither } = *paint;
+        let b = &self.ctx.brush;
+        let (tx, ty) = *key;
+        let Some(tile) = self.cov.tiles.get(&tile_key((tx, ty))) else { return };
+        let tr = Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE).intersect(&bounds);
+        if tr.is_empty() {
+            return;
+        }
+        pre.read_region_into(tr, region);
+        let sel = selection.map(|s| (s.channels(), s.read_region(tr)));
+        // The Dual Brush's coverage lies on the same tile grid: one lookup per tile, not
+        // one per pixel (`CoverageMap::get` reads 0 where it has no tile).
+        let dual = self.dual.as_ref().map(|d| d.tiles.get(&tile_key((tx, ty))));
+        // Per-dab colour rewrites the source per pixel, so each tile works on its own copy
+        // that starts from the brush colour. (Before the tiles ran in parallel, one `src`
+        // carried over from tile to tile; a tile without per-dab colour then painted with
+        // whatever colour the previous tile's last pixel had left in it. Such a tile only
+        // occurs when the stroke has no per-dab colour at all, and then `src` is never
+        // rewritten, so the pixels are the same either way; the copy per tile is the
+        // intended reading.)
+        let mut src = src;
+        let w = tr.width() as usize;
+        for y in tr.y0..tr.y1 {
+            for x in tr.x0..tr.x1 {
+                let ti = ((y - ty * COV_TILE) * COV_TILE + (x - tx * COV_TILE)) as usize;
+                let c = tile.cov[ti];
+                if c <= 0.0 {
+                    continue;
+                }
+                let i = (y - tr.y0) as usize * w + (x - tr.x0) as usize;
+                let m = self.ctx.stroke_mask_wet(c, tile.depth.get(ti).copied(), dual.map(|t| t.map_or(0.0, |t| t.cov[ti])), x, y);
+                let s = sel.as_ref().map_or(1.0, |(sc, v)| v[i * sc]);
+                let mut k = (m * opacity * s).min(1.0);
+                if k <= 0.0 {
+                    continue;
+                }
+                if b.mode == BlendMode::Dissolve {
+                    k = if hash2(x, y, b.seed) < k { 1.0 } else { 0.0 };
+                    if k == 0.0 {
+                        continue;
+                    }
+                }
+                let px = &mut region[i * n..(i + 1) * n];
+                if b.erase {
+                    if let (Some(a), false) = (a_idx, lock_transparency) {
+                        px[a] *= 1.0 - k;
+                    }
+                    if dither {
+                        dither8(px, x, y);
+                    }
+                    continue;
+                }
+                if lock_transparency && a_idx.is_some_and(|a| px[a] <= 0.0) {
+                    continue;
+                }
+                if self.per_dab_color && !tile.col.is_empty() {
+                    let p = &tile.col[ti * nc..(ti + 1) * nc];
+                    for ch in 0..nc {
+                        src[ch] = p[ch] / c;
+                    }
+                }
+                if b.behind {
+                    let Some(a) = a_idx else { continue };
+                    let da = px[a];
+                    if lock_transparency || da >= 1.0 {
+                        continue;
+                    }
+                    let underneath = src[a] * k * (1.0 - da);
+                    let alpha = da + underneath;
+                    if alpha > 0.0 {
+                        for channel in 0..a {
+                            px[channel] = (px[channel] * da + src[channel] * underneath) / alpha;
+                        }
+                        px[a] = alpha;
+                    }
+                } else if matches!(b.mode, BlendMode::Normal | BlendMode::Dissolve) {
+                    over_native(&fmt, px, &src[..n], k, lock_transparency);
+                } else {
+                    let d = to_rgba(&fmt, px);
+                    let sr = to_rgba(&fmt, &src[..n]);
+                    let o = if lock_transparency {
+                        photocraft_color::blend::composite_atop(b.mode, d, sr, k)
+                    } else {
+                        photocraft_color::blend::composite(b.mode, d, sr, k)
+                    };
+                    let mut enc = [0.0f32; 8];
+                    from_rgba_into(&fmt, o, &mut enc);
+                    px.copy_from_slice(&enc[..n]);
+                }
+                if dither {
+                    dither8(px, x, y);
+                }
+            }
+        }
+        *done = tr;
+    }
+
+    /// The per-pixel strength [`composite`](Self::composite) would blend with (before Dissolve),
+    /// written over the tiles it processes into the single-channel `mask` (see
+    /// [`composite_live_mask`](Self::composite_live_mask)); pixels the stroke does not reach in
+    /// those tiles get the "no stroke" value. Returns the damaged rectangle.
+    fn composite_mask(&mut self, selection: Option<&Surface>, mask: &mut Surface, invert: bool, all: bool) -> Rect {
+        let keys: Vec<(i32, i32)> = if all {
+            self.cov.dirty.clear();
+            if let Some(d) = self.dual.as_mut() {
+                d.dirty.clear();
+            }
+            let mut k: Vec<_> = self.cov.tiles.keys().copied().map(tile_coords).collect();
+            k.sort_unstable();
+            k
+        } else {
+            self.take_dirty_keys()
+        };
+        let bounds = self.bounds();
+        let opacity = self.ctx.brush.opacity.clamp(0.0, 1.0);
+        let base = if invert { 1.0 } else { 0.0 };
+        let mut dmg = Rect::EMPTY;
+        const BATCH: usize = 256;
+        let mut pool = std::mem::take(&mut self.regions.0);
+        for batch in keys.chunks(BATCH) {
+            let mut items: Vec<((i32, i32), Rect, Vec<f32>)> = batch.iter().map(|&key| (key, Rect::EMPTY, pool.pop().unwrap_or_default())).collect();
+            let strength_tile = |(key, done, region): &mut ((i32, i32), Rect, Vec<f32>)| {
                 let (tx, ty) = *key;
                 let Some(tile) = self.cov.tiles.get(&tile_key((tx, ty))) else { return };
                 let tr = Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE).intersect(&bounds);
                 if tr.is_empty() {
                     return;
                 }
-                pre.read_region_into(tr, region);
                 let sel = selection.map(|s| (s.channels(), s.read_region(tr)));
-                // The Dual Brush's coverage lies on the same tile grid: one lookup per tile, not
-                // one per pixel (`CoverageMap::get` reads 0 where it has no tile).
                 let dual = self.dual.as_ref().map(|d| d.tiles.get(&tile_key((tx, ty))));
-                // Per-dab colour rewrites the source per pixel, so each tile works on its own copy
-                // that starts from the brush colour. (Before the tiles ran in parallel, one `src`
-                // carried over from tile to tile; a tile without per-dab colour then painted with
-                // whatever colour the previous tile's last pixel had left in it. Such a tile only
-                // occurs when the stroke has no per-dab colour at all, and then `src` is never
-                // rewritten, so the pixels are the same either way; the copy per tile is the
-                // intended reading.)
-                let mut src = src;
                 let w = tr.width() as usize;
+                region.clear();
+                region.resize(w * tr.height() as usize, base);
                 for y in tr.y0..tr.y1 {
                     for x in tr.x0..tr.x1 {
                         let ti = ((y - ty * COV_TILE) * COV_TILE + (x - tx * COV_TILE)) as usize;
@@ -1420,76 +1982,16 @@ impl StrokeRenderer {
                         let i = (y - tr.y0) as usize * w + (x - tr.x0) as usize;
                         let m = self.ctx.stroke_mask_wet(c, tile.depth.get(ti).copied(), dual.map(|t| t.map_or(0.0, |t| t.cov[ti])), x, y);
                         let s = sel.as_ref().map_or(1.0, |(sc, v)| v[i * sc]);
-                        let mut k = (m * opacity * s).min(1.0);
-                        if k <= 0.0 {
-                            continue;
-                        }
-                        if b.mode == BlendMode::Dissolve {
-                            k = if hash2(x, y, b.seed) < k { 1.0 } else { 0.0 };
-                            if k == 0.0 {
-                                continue;
-                            }
-                        }
-                        let px = &mut region[i * n..(i + 1) * n];
-                        if b.erase {
-                            if let (Some(a), false) = (a_idx, lock_transparency) {
-                                px[a] *= 1.0 - k;
-                            }
-                            if dither {
-                                dither8(px, x, y);
-                            }
-                            continue;
-                        }
-                        if lock_transparency && a_idx.is_some_and(|a| px[a] <= 0.0) {
-                            continue;
-                        }
-                        if self.per_dab_color && !tile.col.is_empty() {
-                            let p = &tile.col[ti * nc..(ti + 1) * nc];
-                            for ch in 0..nc {
-                                src[ch] = p[ch] / c;
-                            }
-                        }
-                        if b.behind {
-                            let Some(a) = a_idx else { continue };
-                            let da = px[a];
-                            if lock_transparency || da >= 1.0 {
-                                continue;
-                            }
-                            let underneath = src[a] * k * (1.0 - da);
-                            let alpha = da + underneath;
-                            if alpha > 0.0 {
-                                for channel in 0..a {
-                                    px[channel] = (px[channel] * da + src[channel] * underneath) / alpha;
-                                }
-                                px[a] = alpha;
-                            }
-                        } else if matches!(b.mode, BlendMode::Normal | BlendMode::Dissolve) {
-                            over_native(&fmt, px, &src[..n], k, lock_transparency);
-                        } else {
-                            let d = to_rgba(&fmt, px);
-                            let sr = to_rgba(&fmt, &src[..n]);
-                            let o = if lock_transparency {
-                                photocraft_color::blend::composite_atop(b.mode, d, sr, k)
-                            } else {
-                                photocraft_color::blend::composite(b.mode, d, sr, k)
-                            };
-                            let mut enc = [0.0f32; 8];
-                            from_rgba_into(&fmt, o, &mut enc);
-                            px.copy_from_slice(&enc[..n]);
-                        }
-                        if dither {
-                            dither8(px, x, y);
-                        }
+                        let k = (m * opacity * s).min(1.0);
+                        region[i] = if invert { 1.0 - k } else { k };
                     }
                 }
                 *done = tr;
             };
-            for_each_item(&mut items, batch.len() * (COV_TILE * COV_TILE) as usize, |item| {
-                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || composite_tile(item))
-            });
+            for_each_item(&mut items, batch.len() * (COV_TILE * COV_TILE) as usize, strength_tile);
             for (_, tr, region) in items {
                 if !tr.is_empty() {
-                    target.write_region(tr, &region);
+                    mask.write_region(tr, &region);
                     dmg = dmg.union(&tr);
                 }
                 pool.push(region);
@@ -1786,6 +2288,9 @@ mod coverage_tests;
 
 #[cfg(test)]
 mod budget_tests;
+
+#[cfg(test)]
+mod mask_tests;
 
 #[cfg(test)]
 #[path = "mip_cache_render_tests.rs"]
