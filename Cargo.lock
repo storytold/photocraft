@@ -7103,6 +7103,7 @@ version = "0.23.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
+ "core-graphics",
  "craft",
  "craft-file-formats",
  "craft-i18n",
@@ -7141,6 +7142,7 @@ dependencies = [
  "toml",
  "web-time",
  "winsafe",
+ "x11rb",
 ]
 
 [[package]]
