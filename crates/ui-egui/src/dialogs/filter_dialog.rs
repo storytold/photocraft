@@ -617,6 +617,21 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
     open_as(app, command, previews(command))
 }
 
+/// Edit-menu Define Brush Preset reports an empty source before asking for a name.
+pub(crate) fn open_define_brush_preset(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    use photocraft_color::{ColorMode, SampleType};
+
+    if app
+        .session
+        .active()
+        .is_some_and(|st| matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Grayscale) && matches!(st.doc.depth, SampleType::U8 | SampleType::U16))
+        && photocraft_engine::brush_cmds::brush_source_is_empty(&app.session).is_ok_and(|empty| empty)
+    {
+        return Ok(crate::dialogs::alerts::alert(app, tl!("The selected area is empty.")));
+    }
+    open(app, "edit.defineBrushPreset")
+}
+
 /// [`open`] with the Preview box whether or not `command`'s dialog has one. Rotate Canvas has none (#14462), but the
 /// canvas still places a preview that changes the document's size (#1436); its tests reach that path through here.
 #[doc(hidden)]
