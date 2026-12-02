@@ -8,7 +8,7 @@ use std::sync::{
 
 use crate::PhotocraftApp;
 use crate::file_open::{ClaimedOpenStatus, is_native_update_document_path};
-use crate::update_file_ownership::UpdateFileOwnership;
+use crate::update_file_ownership::{UpdateDocumentReservation, UpdateFileOwnership};
 
 mod channel;
 
@@ -19,10 +19,19 @@ pub use channel::{ExplicitUpdateChannel, OfferOutcome};
 pub struct ExplicitUpdateOffer {
     /// The absolute path the user selected in the existing editor.
     pub path: String,
-    /// The file revision attested by the source's durable grant.
-    pub file_revision: String,
+    /// The document and revision attested by the source's durable grant.
+    pub authorization: GrantedDocument,
     /// Whether the regular PhotoCraft import opened, was queued or was refused.
     pub reply: Sender<Result<ClaimedOpenStatus, String>>,
+}
+
+/// The file identity the verified desktop host read from the current durable grant.
+#[derive(Debug, PartialEq, Eq)]
+pub struct GrantedDocument {
+    /// The original file revision read by the source before publishing its grant.
+    pub revision: String,
+    /// The canonical name and physical ID covered by the grant.
+    pub reservation: UpdateDocumentReservation,
 }
 
 pub(crate) enum ReceiverState {
@@ -114,7 +123,7 @@ impl PhotocraftApp {
             self.close_update_receiver(ctx);
             return;
         }
-        let ExplicitUpdateOffer { path, file_revision, reply } = match offers.try_recv() {
+        let ExplicitUpdateOffer { path, authorization, reply } = match offers.try_recv() {
             Ok(offer) => offer,
             Err(TryRecvError::Empty) => {
                 self.update_receiver = Some(ReceiverState::Waiting { owner, offers });
@@ -129,9 +138,10 @@ impl PhotocraftApp {
         drop(offers);
         let result = if is_native_update_document_path(&path) {
             owner.claim_document(&path).map_err(|error| error.to_string()).and_then(|claim| {
-                if claim.handoff_revision() != file_revision {
+                if claim.handoff_revision() != authorization.revision {
                     return Err(tl!("The offered document changed before the updated editor could open it.").into());
                 }
+                claim.restrict_receiver(&authorization.reservation).map_err(|error| error.to_string())?;
                 self.open_claimed_native_document(claim)
             })
         } else {
@@ -159,6 +169,11 @@ mod tests {
     use photocraft_doc::Document;
     use photocraft_geom::Size;
     use std::sync::mpsc;
+
+    fn authorization(owner: &UpdateFileOwnership, path: &str) -> GrantedDocument {
+        let claim = owner.claim_document(path).unwrap();
+        GrantedDocument { revision: claim.handoff_revision(), reservation: claim.handoff_reservation().clone() }
+    }
 
     #[test]
     fn the_receiver_attests_only_an_approved_close_with_drained_autosaves() {
@@ -203,17 +218,23 @@ mod tests {
         assert!(editor.run("file.new", serde_json::json!({"width": 8, "height": 8})).is_err());
         assert!(editor.session.documents().is_empty());
 
-        let first_revision = owner.claim_document(&first).unwrap().handoff_revision();
-        let separate_revision = owner.claim_document(&separate).unwrap().handoff_revision();
-        offer.send(ExplicitUpdateOffer { path: first.clone(), file_revision: first_revision, reply }).ok().unwrap();
-        offer.send(ExplicitUpdateOffer { path: separate.clone(), file_revision: separate_revision, reply: extra_reply }).ok().unwrap();
+        let first_grant = authorization(&owner, &first);
+        let separate_grant = authorization(&owner, &separate);
+        offer.send(ExplicitUpdateOffer { path: first.clone(), authorization: first_grant, reply }).ok().unwrap();
+        offer.send(ExplicitUpdateOffer { path: separate.clone(), authorization: separate_grant, reply: extra_reply }).ok().unwrap();
         editor.poll_update_receiver(&ctx);
         assert_eq!(result.try_recv().unwrap(), Ok(ClaimedOpenStatus::Open));
         assert_eq!(extra_result.try_recv(), Err(TryRecvError::Disconnected));
         assert!(!editor.update_receiver_is_parked());
         assert_eq!(editor.session.documents().len(), 1);
         assert_eq!(editor.session.active().unwrap().path.as_deref(), Some(first.as_str()));
-        assert!(owner.claim_document(&separate).is_ok());
+        assert!(editor.open_path(&separate).is_err());
+        assert!(editor.reserve_update_save(&separate, false).is_err());
+        assert!(editor.reserve_update_save(&first, false).is_ok());
+        editor.session.add_document(source, None);
+        assert!(editor.reserve_update_save(&first, false).is_err());
+        let source = UpdateFileOwnership::new(coordination.path()).unwrap();
+        assert!(source.claim_document(&separate).is_ok());
     }
 
     #[test]
@@ -233,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn a_document_with_the_wrong_granted_revision_never_reaches_the_decoder() {
+    fn a_document_with_the_wrong_granted_revision_or_name_never_reaches_the_decoder() {
         let ordinary = tempfile::tempdir().unwrap();
         let coordination = tempfile::tempdir().unwrap();
         let first = ordinary.path().join("first.pcraft");
@@ -241,17 +262,23 @@ mod tests {
         let document = Document::with_background("Ordinary", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, Color::WHITE);
         std::fs::write(&first, photocraft_format::save_to_bytes(&document, &Default::default()).unwrap()).unwrap();
         std::fs::copy(&first, &separate).unwrap();
-        let (offer, requests) = mpsc::channel();
-        let (reply, result) = mpsc::channel();
-        let owner = UpdateFileOwnership::new(coordination.path()).unwrap();
-        let file_revision = owner.claim_document(first.to_str().unwrap()).unwrap().handoff_revision();
-        let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
-        editor.wait_for_explicit_update(owner, requests).unwrap();
-        offer.send(ExplicitUpdateOffer { path: separate.to_str().unwrap().into(), file_revision, reply }).ok().unwrap();
-        let ctx = editor.ctx().clone();
-        editor.poll_update_receiver(&ctx);
-        assert!(result.try_recv().unwrap().is_err());
-        assert!(editor.jobs.opens.is_empty());
-        assert!(editor.session.documents().is_empty());
+        for use_current_revision in [false, true] {
+            let (offer, requests) = mpsc::channel();
+            let (reply, result) = mpsc::channel();
+            let owner = UpdateFileOwnership::new(coordination.path()).unwrap();
+            let separate = separate.to_str().unwrap();
+            let mut granted = authorization(&owner, first.to_str().unwrap());
+            if use_current_revision {
+                granted.revision = authorization(&owner, separate).revision;
+            }
+            let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+            editor.wait_for_explicit_update(owner, requests).unwrap();
+            offer.send(ExplicitUpdateOffer { path: separate.into(), authorization: granted, reply }).ok().unwrap();
+            let ctx = editor.ctx().clone();
+            editor.poll_update_receiver(&ctx);
+            assert!(result.try_recv().unwrap().is_err());
+            assert!(editor.jobs.opens.is_empty());
+            assert!(editor.session.documents().is_empty());
+        }
     }
 }

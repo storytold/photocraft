@@ -7,7 +7,7 @@ use craft::platform::owner_only;
 use craft_update::{self_update::StagedWindowsChild, updater::InstallHold};
 use photocraft_ui_egui::file_open::is_native_update_document_path;
 use photocraft_ui_egui::update_file_ownership::UpdateDocumentReservation;
-use photocraft_ui_egui::update_receiver::OfferOutcome;
+use photocraft_ui_egui::update_receiver::{GrantedDocument, OfferOutcome};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{
@@ -303,13 +303,13 @@ fn move_without_replace(from: &Path, to: &Path) -> Result<(), String> {
     winsafe::MoveFileEx(from, Some(to), winsafe::co::MOVEFILE::WRITE_THROUGH).map_err(|error| error.to_string())
 }
 
-pub(super) fn authorize_offer(directory: &Path, expected: &Ready, path: &str) -> Result<String, String> {
+pub(super) fn authorize_offer(directory: &Path, expected: &Ready, path: &str) -> Result<GrantedDocument, String> {
     let root = directory.parent().ok_or("the update has no private transaction directory")?;
     let grant = read_grant(root)?;
     if &grant.receiver != expected || grant.launch_directory != directory_name(directory)? || grant.path_digest != path_digest(path) {
         return Err("the persisted update writer grant does not match this document offer".into());
     }
-    Ok(grant.file_revision)
+    Ok(GrantedDocument { revision: grant.file_revision, reservation: grant.reserved })
 }
 
 fn read_grant(root: &Path) -> Result<Grant, String> {
@@ -399,7 +399,10 @@ mod tests {
         };
         assert!(authorize_offer(&directory, &ready, path).is_err());
         assert!(matches!(publish(root.path(), &grant), Ok(Publication::Published)));
-        assert_eq!(authorize_offer(&directory, &ready, path).unwrap(), grant.file_revision);
+        assert_eq!(
+            authorize_offer(&directory, &ready, path).unwrap(),
+            GrantedDocument { revision: grant.file_revision.clone(), reservation: grant.reserved.clone() }
+        );
         assert!(matches!(publish(root.path(), &grant), Ok(Publication::Indeterminate(_))));
         assert!(authorize_offer(&directory, &ready, r"C:\fixtures\separate.pcraft").is_err());
         ready.target_created += 1;

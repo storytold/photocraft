@@ -22,6 +22,7 @@ struct Registry {
     root: PathBuf,
     held: HashMap<String, Weak<File>>,
     updated_editor: Option<UpdateDocumentReservation>,
+    receiver_name: Option<String>,
 }
 
 /// Stable name and physical-file lease keys for the document delegated to the updated
@@ -105,6 +106,20 @@ impl UpdateDocumentClaim {
     pub fn handoff_reservation(&self) -> &UpdateDocumentReservation {
         &self.reservation
     }
+
+    /// Keep the receiving registry on this canonical name, including after its own Save
+    /// replaces the original file ID. Verify both keys before enabling the editor.
+    pub(crate) fn restrict_receiver(&self, expected: &UpdateDocumentReservation) -> io::Result<()> {
+        if self.handoff_reservation() != expected {
+            return Err(invalid("the offered document does not match its file reservation"));
+        }
+        let mut registry = self.owner.0.lock().map_err(|_| io::Error::other("the update file registry stopped"))?;
+        if registry.updated_editor.is_some() || registry.receiver_name.is_some() {
+            return Err(invalid("the update file registry already has an editor scope"));
+        }
+        registry.receiver_name = Some(expected.name.clone());
+        Ok(())
+    }
 }
 
 impl UpdateFileOwnership {
@@ -112,7 +127,7 @@ impl UpdateFileOwnership {
     pub fn new(private_directory: &Path) -> io::Result<Self> {
         check_directory(private_directory)?;
         let root = fs::canonicalize(private_directory)?;
-        Ok(Self(Arc::new(Mutex::new(Registry { root, held: HashMap::new(), updated_editor: None }))))
+        Ok(Self(Arc::new(Mutex::new(Registry { root, held: HashMap::new(), updated_editor: None, receiver_name: None }))))
     }
 
     /// Refuse the granted name and file aliases even if the updated editor's process
@@ -122,7 +137,7 @@ impl UpdateFileOwnership {
             return Err(invalid("the update document reservation is invalid"));
         }
         let mut registry = self.0.lock().map_err(|_| io::Error::other("the update file registry stopped"))?;
-        if registry.updated_editor.is_some() {
+        if registry.updated_editor.is_some() || registry.receiver_name.is_some() {
             return Err(invalid("the update file registry already has a reserved document"));
         }
         registry.updated_editor = Some(reservation);
@@ -143,8 +158,20 @@ impl UpdateFileOwnership {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    fn is_receiver(&self) -> Result<bool, String> {
+        self.0.lock().map(|registry| registry.receiver_name.is_some()).map_err(|_| "the update file registry stopped".into())
+    }
+
     pub(crate) fn reserve_destination(&self, path: &str, previous: Option<&UpdateDocumentClaim>) -> io::Result<UpdateDestinationClaim> {
         let (resolved, parent) = resolve(path)?;
+        {
+            let registry = self.0.lock().map_err(|_| io::Error::other("the update file registry stopped"))?;
+            if let Some(name) = &registry.receiver_name
+                && !previous.is_some_and(|claim| self.same_scope(claim.owner()) && &claim.reservation.name == name)
+            {
+                return Err(invalid("only the handed-off document can be saved in the updated editor"));
+            }
+        }
         let parents = pin_parent(&resolved, parent)?;
         let directory = self.lease(parent, "directory", "")?;
         let name = self.lease(parent, "name", &ordinary_name(&resolved)?.to_uppercase())?;
@@ -195,6 +222,9 @@ impl UpdateFileOwnership {
         let mut registry = self.0.lock().map_err(|_| io::Error::other("the update file registry stopped"))?;
         if registry.updated_editor.as_ref().is_some_and(|reserved| reserved.name == key || reserved.file == key) {
             return Err(io::Error::new(ErrorKind::WouldBlock, "the document is reserved by the updated editor"));
+        }
+        if kind == "name" && registry.receiver_name.as_ref().is_some_and(|name| name != &key) {
+            return Err(invalid("the updated editor can use only the handed-off document"));
         }
         // A save can reacquire its document's name and file ID. The directory gate still
         // serializes overlapping operations between threads in that same editor.
@@ -389,10 +419,8 @@ impl crate::PhotocraftApp {
         if automation {
             return Err(tl!("Use File > Save while an application update is managing this document.").into());
         }
-        let previous = self.update_document_claims.get(path).or_else(|| {
-            let active = self.session.active()?.path.as_deref()?;
-            self.update_document_claims.get(active)
-        });
+        let active = self.session.active().and_then(|state| state.path.as_deref()).and_then(|active| self.update_document_claims.get(active));
+        let previous = if owner.is_receiver()? { active } else { self.update_document_claims.get(path).or(active) };
         owner.reserve_destination(path, previous).map(Some).map_err(|error| error.to_string())
     }
 

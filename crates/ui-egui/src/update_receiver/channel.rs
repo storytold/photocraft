@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{ClaimedOpenStatus, ExplicitUpdateOffer};
+use super::{ClaimedOpenStatus, ExplicitUpdateOffer, GrantedDocument};
 
 // Allow the UTF-8 representation of a long Windows path while bounding each complete message.
 const MAX_FRAME_BYTES: usize = 256 * 1024;
@@ -96,14 +96,14 @@ impl ExplicitUpdateChannel {
 
     /// Forward the first matching parent offer to the parked native editor and return its reply.
     /// The caller creates the bounded editor channel and starts this worker only after readiness.
-    /// `authorize` must provide the attested file revision before the editor receives the path.
+    /// `authorize` must provide the attested file revision and reservation before forwarding.
     pub fn receive(
         self,
         input: &mut impl BufRead,
         output: &mut impl Write,
         editor: SyncSender<ExplicitUpdateOffer>,
         context: &egui::Context,
-        authorize: impl FnOnce(&str) -> Result<String, String>,
+        authorize: impl FnOnce(&str) -> Result<GrantedDocument, String>,
     ) -> Result<(), String> {
         let result = self.receive_inner(input, output, &editor, context, authorize);
         // Also wake an empty fenced editor after EOF, a malformed frame or a refused reply.
@@ -118,7 +118,7 @@ impl ExplicitUpdateChannel {
         output: &mut impl Write,
         editor: &SyncSender<ExplicitUpdateOffer>,
         context: &egui::Context,
-        authorize: impl FnOnce(&str) -> Result<String, String>,
+        authorize: impl FnOnce(&str) -> Result<GrantedDocument, String>,
     ) -> Result<(), String> {
         let offer: Offer = read(input)?;
         if offer.launch_nonce != self.launch_nonce || offer.sequence != FIRST_OFFER {
@@ -126,10 +126,10 @@ impl ExplicitUpdateChannel {
         }
         let outcome = match authorize(&offer.path) {
             Err(reason) => ReceiptOutcome::Refused { reason },
-            Ok(file_revision) => {
+            Ok(authorization) => {
                 let (reply, result) = mpsc::channel();
                 editor
-                    .try_send(ExplicitUpdateOffer { path: offer.path, file_revision, reply })
+                    .try_send(ExplicitUpdateOffer { path: offer.path, authorization, reply })
                     .map_err(|_| "the update editor is no longer waiting for a file")?;
                 context.request_repaint();
                 match result.recv_timeout(EDITOR_REPLY_LIMIT).map_err(|error| error.to_string())? {
@@ -179,14 +179,18 @@ mod tests {
             scope.spawn(move || {
                 let offer = requests.recv().unwrap();
                 assert_eq!(offer.path, ORDINARY);
-                assert_eq!(offer.file_revision, "43".repeat(32));
+                assert_eq!(offer.authorization.revision, "43".repeat(32));
+                assert!(offer.authorization.reservation.is_valid());
                 offer.reply.send(Ok(ClaimedOpenStatus::Pending)).unwrap();
             });
             ExplicitUpdateChannel::new(nonce.clone())
                 .unwrap()
                 .receive(&mut request.as_slice(), &mut receipt, send, &ctx, |path| {
                     assert_eq!(path, ORDINARY);
-                    Ok("43".repeat(32))
+                    Ok(GrantedDocument {
+                        revision: "43".repeat(32),
+                        reservation: serde_json::from_value(serde_json::json!({"name": "12".repeat(16), "file": "34".repeat(16)})).unwrap(),
+                    })
                 })
                 .unwrap();
         });
