@@ -30,6 +30,76 @@ fn projected_layer_frames_follow_the_content_geometry() {
     }
 }
 
+#[test]
+fn native_pointer_drags_match_the_direct_quad_fixtures() {
+    use crate::canvas::testing;
+
+    for (id, from, to, expected_quad, expected_values) in [
+        (
+            "edit.transform.distort",
+            [100.0, 100.0],
+            [200.0, 150.0],
+            [[200.0, 150.0], [800.0, 100.0], [800.0, 500.0], [100.0, 500.0]],
+            [646.0, 363.0, 154.0, 137.0],
+        ),
+        ("edit.transform.skew", [450.0, 100.0], [550.0, 100.0], [[200.0, 100.0], [900.0, 100.0], [800.0, 500.0], [100.0, 500.0]], [700.0, 400.0, 150.0, 100.0]),
+        (
+            "edit.transform.perspective",
+            [100.0, 100.0],
+            [200.0, 100.0],
+            [[200.0, 100.0], [700.0, 100.0], [800.0, 500.0], [100.0, 500.0]],
+            [642.0, 400.0, 158.0, 100.0],
+        ),
+    ] {
+        let (mut app, ids) = app();
+        app.sync_views();
+        app.ui.tool = crate::state::Tool::Move;
+        app.ui.extras.rulers = false;
+        app.ui.extras.snap = false;
+        app.ui.view.show.smart_guides = false;
+        app.ui.views[0].zoom = 1.0;
+        app.ui.views[0].center = [500.0, 350.0];
+        app.ui.views[0].clear_pending();
+        testing::window(&mut app, egui::vec2(1440.0, 900.0));
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap();
+        testing::frame(&mut app);
+        let before = app.session.active().unwrap().doc.clone();
+        testing::press(&mut app, from, Modifiers::NONE);
+        testing::move_to(&mut app, [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0], Modifiers::NONE);
+        {
+            let t = app.ui.transform.as_ref().unwrap();
+            eprintln!("{id}: during drag phase={:?}, mode={:?}, quad={:?}", t.session.phase(), t.session.current_mode(), t.quad_array());
+        }
+        testing::move_to(&mut app, to, Modifiers::NONE);
+        testing::release(&mut app, to, Modifiers::NONE);
+        let t = app.ui.transform.as_ref().unwrap();
+        assert_eq!(t.session.phase(), craft::draw::ui::transform::TransformPhase::Box);
+        let expected_mode = match id {
+            "edit.transform.distort" => craft::behavior::geometry::TransformMode::Distort,
+            "edit.transform.skew" => craft::behavior::geometry::TransformMode::Skew,
+            _ => craft::behavior::geometry::TransformMode::Perspective,
+        };
+        assert_eq!(t.session.current_mode(), expected_mode);
+        let actual_quad = t.quad_array();
+        let layer = app.session.active().unwrap().doc.layer(LayerId(ids[1])).unwrap();
+        let [x0, y0, x1, y1] = super::transform_bounds(&app, layer).unwrap();
+        let actual_values = [x1 - x0, y1 - y0, x0, y0];
+        eprintln!(
+            "{id}: released phase={:?}, mode={:?}, rect={:?}, quad={actual_quad:?}, Properties={actual_values:?}",
+            t.session.phase(),
+            t.session.current_mode(),
+            t.rect_array()
+        );
+        for (actual, expected) in actual_quad.into_iter().flatten().zip(expected_quad.into_iter().flatten()) {
+            assert!((actual - expected).abs() < 1e-4, "{id}: actual quad differs from direct fixture: {actual_quad:?}");
+        }
+        assert_eq!(actual_values, expected_values, "{id}: native drag bounds");
+        assert_eq!(app.session.active().unwrap().doc, before, "preview leaves document pixels unchanged");
+        crate::transform_tool::cancel(&mut app);
+    }
+}
+
 fn app() -> (Box<PhotocraftApp>, [u64; 2]) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 700})).unwrap();
