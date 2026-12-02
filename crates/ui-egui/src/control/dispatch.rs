@@ -716,9 +716,11 @@ impl CropSet {
             let show = parse_like(&crop.guide_show, v, || "cropOverlayShow must be one of auto, always, never".to_string())?;
             writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_show = show));
         }
+        // Up to the Golden Spiral's eight (#17672); a guide with fewer starts over when it shows.
+        let orientations = CropGuide::ALL.iter().map(|g| g.orientations()).max().unwrap_or(1);
         match uint_field(p, "cropOverlayOrientation")? {
-            Some(o) if o < 4 => writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_orientation = o as u8)),
-            Some(_) => return Err("cropOverlayOrientation must be 0, 1, 2 or 3".into()),
+            Some(o) if o < u64::from(orientations) => writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_orientation = o as u8)),
+            Some(_) => return Err(format!("cropOverlayOrientation must be 0 to {}", orientations - 1)),
             None => {}
         }
         // The Crop tool's Fill (#3823): "background" (Background (default), or Transparent
