@@ -33,21 +33,25 @@ pub(crate) fn pages(app: &PhotocraftApp, idx: usize) -> Arc<[PageFrame]> {
     })
 }
 
-/// Where visible layers outside the boards draw: Photoshop shows those over the pasteboard, so a
-/// board added next to earlier work must not paint over it (#5712). The Background and any layer
-/// that covers the whole canvas (or may draw anywhere, such as a fill layer) are backdrop, not
-/// loose work: they keep the pasteboard. The framework subtracts these rects and the pages from
-/// the pasteboard in every view.
+/// Where visible layers outside the boards draw. Loose work stays over the pasteboard (#5712),
+/// and a visible Background opens the whole canvas (#17309). Other canvas-wide layers, such as
+/// fill layers, keep the pasteboard. The framework subtracts these rects and the pages from it.
 pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
     let canvas = doc.bounds();
-    let background = doc.background().map(|b| b.id);
-    doc.layers
-        .iter()
-        .filter(|l| l.visible && !is_artboard(l) && Some(l.id) != background)
-        .filter_map(|l| photocraft_compose::composite_bounds(l, canvas))
-        .filter(|b| !b.is_empty() && !b.contains_rect(&canvas))
-        .map(doc_rect)
-        .collect()
+    let background = doc.background();
+    let mut regions = Vec::new();
+    if background.is_some_and(|layer| layer.visible) && !canvas.is_empty() {
+        regions.push(doc_rect(canvas));
+    }
+    regions.extend(
+        doc.layers
+            .iter()
+            .filter(|l| l.visible && !is_artboard(l) && Some(l.id) != background.map(|layer| layer.id))
+            .filter_map(|l| photocraft_compose::composite_bounds(l, canvas))
+            .filter(|b| !b.is_empty() && !b.contains_rect(&canvas))
+            .map(doc_rect),
+    );
+    regions
 }
 
 fn is_artboard(l: &Layer) -> bool {
@@ -149,12 +153,12 @@ mod tests {
 
     #[test]
     fn full_canvas_layers_keep_the_pasteboard() {
-        // The white Background (from `app()`) and a loose layer filling the whole canvas are
-        // backdrop: the pasteboard still shows outside the board.
+        // An ordinary layer filling the whole canvas still keeps the pasteboard.
         let (mut app, _) = app();
         app.run("layer.new.artboard", json!({"rect": [0, 0, 40, 50]})).unwrap();
         let mut doc = (*app.session.active().unwrap().doc).clone();
-        assert!(doc.background().is_some());
+        doc.background_mut().unwrap().locks.position = false;
+        assert!(doc.background().is_none());
         let mut px = photocraft_doc::Layer::raster("Wash", doc.pixel_format());
         px.surface_mut().unwrap().fill_rect(doc.bounds(), &[0.0, 0.0, 1.0, 1.0]);
         doc.layers.push(px);
@@ -186,3 +190,7 @@ mod tests {
         assert_eq!(crate::comps_ui::target(&app), Some(b));
     }
 }
+
+#[cfg(test)]
+#[path = "../artboard_top_level_background_tests.rs"]
+mod top_level_background_tests;
