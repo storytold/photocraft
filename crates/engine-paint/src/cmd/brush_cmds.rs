@@ -250,10 +250,13 @@ fn damage_json(s: &mut Session, dmg: Rect) -> Value {
 /// The target layer (`None` for a channel), brush and zoom of a stroke. On a mask or channel the
 /// eraser paints the background colour (Photoshop).
 fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option<photocraft_doc::LayerId>, BrushSettings, f32)> {
-    let gray = is_mask_target(p) || crate::channel_cmds::is_channel_target(p) || crate::color_channels::target(s, p)?.is_some();
-    let id = if crate::channel_cmds::is_channel_target(p) { None } else { Some(layer_id(s, p)?) };
-    let brush =
-        if gray && brush.erase { BrushSettings { erase: false, color: crate::color_cmds::swatch_in_doc(s, s.tools.background), ..brush } } else { brush };
+    use crate::channel_cmds::{Target, target_of};
+
+    let target = target_of(p);
+    let channel = matches!(target, Target::Alpha(_) | Target::QuickMask);
+    let gray = is_mask_target(p) || channel || crate::color_channels::target(s, p)?.is_some();
+    let id = if channel { None } else { Some(layer_id(s, p)?) };
+    let brush = if gray && brush.erase { target.erase_with_background(s, brush, flag(p, "erase", false) && !clear_mode(p)) } else { brush };
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
 }
 
