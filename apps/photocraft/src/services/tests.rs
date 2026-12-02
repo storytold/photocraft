@@ -355,7 +355,7 @@ fn copied_image_file_pastes_its_pixels() {
     let dir = temp("png");
     let png = dir.join("red.png");
     std::fs::write(&png, red_png(3, 2)).unwrap();
-    let (w, h, px) = image_from_files(&[png]).unwrap();
+    let (w, h, px) = image_from_files(&[png]).unwrap().unwrap();
     assert_eq!((w, h), (3, 2));
     assert_eq!(px, [255u8, 0, 0, 255].repeat(6));
 }
@@ -367,7 +367,7 @@ fn crlf_from_a_uri_list_is_ignored() {
     let png = dir.join("red image.png");
     std::fs::write(&png, red_png(2, 2)).unwrap();
     let with_cr = PathBuf::from(format!("{}\r", png.display()));
-    assert_eq!(image_from_files(&[with_cr]).map(|(w, h, _)| (w, h)), Some((2, 2)));
+    assert_eq!(image_from_files(&[with_cr]).unwrap().map(|(w, h, _)| (w, h)), Some((2, 2)));
 }
 
 #[test]
@@ -377,9 +377,37 @@ fn non_images_are_skipped_for_the_first_image() {
     std::fs::write(&txt, b"not an image").unwrap();
     std::fs::write(&png, red_png(4, 1)).unwrap();
     let missing = dir.join("gone.png");
-    assert_eq!(image_from_files(&[missing.clone(), txt.clone(), dir.clone(), png]).map(|(w, h, _)| (w, h)), Some((4, 1)));
-    assert!(image_from_files(&[missing, txt, dir]).is_none());
-    assert!(image_from_files(&[]).is_none());
+    assert_eq!(image_from_files(&[missing, txt.clone(), dir.clone(), png]).unwrap().map(|(w, h, _)| (w, h)), Some((4, 1)));
+    assert_eq!(image_from_files(&[txt, dir.clone(), dir.join("gone.txt")]), Ok(None));
+    assert_eq!(image_from_files(&[]), Ok(None));
+}
+
+/// #17999: a copied image file the app can't open (in a Flatpak, one outside the shared
+/// folders, which reads as missing) is the paste's error, not a quiet "nothing to paste".
+#[test]
+fn an_unreadable_copied_image_is_the_pastes_error() {
+    let dir = temp("unreadable");
+    let (txt, gone) = (dir.join("notes.txt"), dir.join("HDD 2TB").join("photo.PNG"));
+    std::fs::write(&txt, b"not an image").unwrap();
+    let error = image_from_files(&[txt, gone.clone()]).unwrap_err();
+    assert!(error.starts_with("Can't read photo.PNG: "), "{error}");
+    // The file list is read first, so the error also stops the clipboard image read (Finder
+    // puts the file's icon there).
+    let got = clipboard_image(&mut (), |_| Ok(Some(vec![gone.clone()])), |_| Ok(Some((1, 1, vec![0; 4]))), |_| Ok(None));
+    assert_eq!(got, Err(error));
+}
+
+#[test]
+fn an_unreadable_file_in_a_flatpak_says_how_to_reach_it() {
+    let path = std::path::Path::new("/media/me/HDD 2TB/Imgs/cat.png");
+    let error = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let plain = unreadable_file_message(path, &error, None);
+    assert_eq!(plain, format!("Can't read cat.png: {error}"));
+    assert_eq!(unreadable_file_message(path, &error, Some("")), plain);
+    let sandboxed = unreadable_file_message(path, &error, Some("ai.storyteller.photocraft"));
+    assert!(sandboxed.starts_with(&plain), "{sandboxed}");
+    assert!(sandboxed.contains("File › Open"), "{sandboxed}");
+    assert!(sandboxed.ends_with(r#"`flatpak override --user --filesystem="/media/me/HDD 2TB/Imgs" ai.storyteller.photocraft`"#), "{sandboxed}");
 }
 
 #[test]
@@ -387,7 +415,7 @@ fn a_damaged_image_is_skipped_not_a_panic() {
     let dir = temp("damaged");
     let bad = dir.join("cut.png");
     std::fs::write(&bad, &red_png(8, 8)[..20]).unwrap();
-    assert!(image_from_files(&[bad]).is_none());
+    assert_eq!(image_from_files(&[bad]), Ok(None));
 }
 
 fn encoded(format: photocraft_codecs::Format, w: u32, h: u32) -> Vec<u8> {
@@ -441,8 +469,8 @@ fn tga_is_trusted_only_with_its_extension() {
     let (tga, bin) = (dir.join("red.tga"), dir.join("red.bin"));
     std::fs::write(&tga, tga_1x1()).unwrap();
     std::fs::write(&bin, tga_1x1()).unwrap();
-    assert_eq!(image_from_files(&[tga]), Some((1, 1, vec![255, 0, 0, 255])));
-    assert!(image_from_files(&[bin]).is_none());
+    assert_eq!(image_from_files(&[tga]), Ok(Some((1, 1, vec![255, 0, 0, 255]))));
+    assert_eq!(image_from_files(&[bin]), Ok(None));
 }
 
 /// A 121 × 81 white rectangle with a 1-unit black stroke, written as markup the way a vector
@@ -697,6 +725,26 @@ fn paste_turns_svg_text_on_the_clipboard_into_a_layer() {
     assert_eq!(r["pasted"], json!(false));
     assert_eq!(app.ui.status, "Nothing to paste: the clipboard holds no image");
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1);
+}
+
+/// #17999: Edit › Paste of a copied image file that can't be read shows the read error in the
+/// status bar, where it used to say nothing at all.
+#[test]
+fn pasting_an_unreadable_copied_file_shows_why() {
+    let copied = temp("paste-unreadable").join("Imgs").join("cat.png");
+    let services = Services {
+        clipboard_get_image: Some(Box::new(move || clipboard_image(&mut (), |_| Ok(Some(vec![copied.clone()])), |_| Ok(None), |_| Ok(None)))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 30, "height": 20})).unwrap();
+    let layers = app.session.active().unwrap().doc.layers.len();
+    let r = photocraft_ui_egui::menus::invoke(&mut app, &ctx, "edit.paste", json!({}));
+    assert!(r.is_err(), "{r:?}");
+    assert!(app.ui.status_error);
+    assert!(app.ui.status.starts_with("Can't read cat.png: "), "{}", app.ui.status);
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
 }
 
 /// #7582: a panic while reading the OS clipboard (in arboard, or decoding a copied file) is
