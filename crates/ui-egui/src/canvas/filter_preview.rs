@@ -120,14 +120,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     // Channel adjustments do not change the canvas size or colour mode. The overlay reads the
     // exact preview document, so it does not need a full RGB texture beneath it. Pattern Preview
     // also draws the base picture outside the overlay, where it still needs the adjusted pixels.
-    let overlay_only = cmd.starts_with("image.adjustments.")
-        && st.doc.mode == photocraft_color::ColorMode::Rgb
-        && matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Color(_))
-        && (1..3).contains(&st.channel_view.visible_colors(3))
-        && st.channel_view.layer_mask.is_none()
-        && st.doc.quick_mask.is_none()
-        && !app.ui.view.pattern_preview
-        && !crate::crop_ui::shows_beyond_canvas(app);
+    let overlay_only = cmd.starts_with("image.adjustments.") && channel_covers_canvas(app, st);
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
@@ -144,7 +137,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         scratch: crate::scratch_reads::generation(),
     };
     app.filter_live.begin(session_of(&request), PixelRect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1));
-    let key = request.doc.0 ^ (1u64 << 61);
+    let key = filter_texture_key(request.doc);
     // Every filter's preview computes off the UI thread in the desktop app: Gaussian Blur at
     // 1000 px takes long enough to freeze the window. Once the slider settles, a preview still
     // running for an older value is cancelled.
@@ -249,6 +242,20 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     Some((preview.key.k, key, [result.size.width, result.size.height]))
 }
 
+pub(super) fn channel_covers_canvas(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> bool {
+    st.doc.mode == photocraft_color::ColorMode::Rgb
+        && matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Color(_))
+        && (1..3).contains(&st.channel_view.visible_colors(3))
+        && st.channel_view.layer_mask.is_none()
+        && st.doc.quick_mask.is_none()
+        && !app.ui.view.pattern_preview
+        && !crate::crop_ui::shows_beyond_canvas(app)
+}
+
+pub(super) fn filter_texture_key(doc: photocraft_doc::DocId) -> u64 {
+    doc.0 ^ (1u64 << 61)
+}
+
 const FADE: &str = "edit.fade";
 
 /// The preview session of `key`: everything that makes two requests the same target at any scale (document,
@@ -297,7 +304,7 @@ fn publish_filter_preview(app: &mut PhotocraftApp, idx: usize, request: crate::f
         if let Some(buffer) = result.composite {
             let (display, _) = canvas_display(app, &result.document, None);
             if let Some(gpu) = app.gpu.as_ref() {
-                gpu.upload_buffer_full(request.doc.0 ^ (1u64 << 61), &texture_buffer(display.as_deref(), &buffer), depth);
+                gpu.upload_buffer_full(filter_texture_key(request.doc), &texture_buffer(display.as_deref(), &buffer), depth);
             }
         }
         app.perf.record("filter-preview", result.document.size.area(), ms, crate::gpu_canvas::now_ms() - t0);
@@ -310,7 +317,7 @@ fn publish_filter_preview(app: &mut PhotocraftApp, idx: usize, request: crate::f
 /// preview's own result (it keeps the document's id, so Proof Colors still apply), else `doc`.
 /// Assign Profile changes only the profile, so through `doc`'s its preview looked unchanged.
 pub(super) fn filter_preview_display_doc(app: &PhotocraftApp, doc: &std::sync::Arc<Document>, key: u64) -> std::sync::Arc<Document> {
-    if key != doc.id.0 ^ (1u64 << 61) {
+    if key != filter_texture_key(doc.id) {
         return doc.clone();
     }
     app.filter_preview.as_ref().and_then(|p| p.result.clone()).filter(|r| r.id == doc.id).unwrap_or_else(|| doc.clone())
@@ -331,7 +338,7 @@ pub(crate) fn committed_filter_preview(app: &mut PhotocraftApp, idx: usize) -> O
         && st.revision == p.key.revision
         && app.session.job_on(p.key.doc).is_some()
     {
-        return Some(Some((p.key.k, p.key.doc.0 ^ (1u64 << 61), size)));
+        return Some(Some((p.key.k, filter_texture_key(p.key.doc), size)));
     }
     app.filter_preview = None;
     Some(None)

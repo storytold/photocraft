@@ -448,6 +448,8 @@ mod gpu_tests {
         let ctx = app.ctx().clone();
         let at = PixelRect::new(1, 1, 4, 3);
         let pixels = |app: &mut PhotocraftApp| read(&OverlayPrep::new(app, &ctx, 0, None, None).unwrap().source(app), at, 1).pixels;
+        let composite = |app: &mut PhotocraftApp| read(&CompositePrep::new(app, &ctx, 0, None, None).unwrap().source(app), at, 1).pixels;
+        let committed = composite(&mut app);
         let before = pixels(&mut app);
         let doc = app.session.active().unwrap().doc.clone();
 
@@ -468,7 +470,28 @@ mod gpu_tests {
 
         let id = open(&mut app);
         assert_eq!(pixels(&mut app), preview, "reopening the dialog shows the same adjustment");
+        let adjusted = composite(&mut app);
+        assert_ne!(adjusted, committed, "the full-colour preview carries the channel edit");
+        app.background_jobs = true;
         app.ui.view.pattern_preview = true;
+        let view = craft::behavior::CanvasView::new(egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(32.0, 24.0)), Default::default(), 1.0);
+        let request = crate::canvas::gpu_picture::GpuRequest {
+            ctx: &ctx,
+            idx: 0,
+            doc: &doc,
+            output: None,
+            view: &view,
+            target: &view,
+            live: None,
+            zoom: 1.0,
+            render_zoom: 1.0,
+        };
+        assert!(
+            crate::canvas::gpu_picture::gpu_picture(&mut app, &request).is_none(),
+            "the CPU canvas draws the held frame while the GPU composite is pending"
+        );
+        assert_eq!(composite(&mut app), adjusted, "the newly exposed background shows the adjusted pixels");
+        app.background_jobs = false;
         assert_eq!(pixels(&mut app), preview, "the channel picture stays the same in Pattern Preview");
         assert!(app.gpu.as_ref().unwrap().has(key, size), "the repeated background needs the composite");
         app.ui.view.pattern_preview = false;
