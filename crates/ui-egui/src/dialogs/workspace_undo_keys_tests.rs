@@ -82,10 +82,65 @@ fn undo_and_redo_keys_step_each_workspace_history() {
 
         press(&mut app, Modifiers::COMMAND);
         assert_eq!(state(&app, key), before, "{key}: ⌘Z undid the edit");
+        assert_eq!(history(&app), document, "{key}: ⌘Z left the document's history alone");
         press(&mut app, Modifiers::COMMAND | Modifiers::SHIFT);
         assert_eq!(state(&app, key), edited, "{key}: ⇧⌘Z redid it");
-        assert_eq!(history(&app), document, "{key}: the document's history is untouched");
+        assert_eq!(history(&app), document, "{key}: ⇧⌘Z left the document's history alone");
     }
+}
+
+/// Liquify driven through the window: strokes dragged on its canvas step back and forward by key whether focus was last
+/// on the canvas, on the tool strip or on a field of the Properties panel.
+#[test]
+fn liquify_undo_keys_follow_canvas_tool_strip_and_panel_focus() {
+    use crate::shortcut_dispatch::tests::{app_harness, tap};
+    use egui::{PointerButton, Pos2};
+    use egui_kittest::kittest::Queryable;
+
+    type H = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
+    let strokes = |h: &H| crate::liquify_ui::describe(h.state()).expect("Liquify is open")["strokes"].as_u64().unwrap();
+    // A drag across the middle of the window, which the workspace's canvas fills.
+    let drag = |h: &mut H, y: f32| {
+        let points = [Pos2::new(600.0, y), Pos2::new(640.0, y + 4.0), Pos2::new(680.0, y), Pos2::new(720.0, y + 3.0)];
+        h.event(egui::Event::PointerMoved(points[0]));
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: points[0], button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        for at in &points[1..] {
+            h.event(egui::Event::PointerMoved(*at));
+            h.run_steps(1);
+        }
+        h.event(egui::Event::PointerButton { pos: points[3], button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(4);
+    };
+    let undo_and_redo = |h: &mut H, focus: &str| {
+        let n = strokes(h);
+        tap(h, Key::Z, Modifiers::COMMAND);
+        assert_eq!(strokes(h), n - 1, "⌘Z after focus on the {focus}");
+        tap(h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+        assert_eq!(strokes(h), n, "⇧⌘Z after focus on the {focus}");
+    };
+
+    let mut app = grey_layer();
+    let ctx = app.ctx().clone();
+    crate::liquify_ui::open(&mut app, &ctx).unwrap();
+    let mut h = app_harness(app);
+    h.run_steps(6);
+    let document = history(h.state());
+
+    drag(&mut h, 400.0);
+    assert_eq!(strokes(&h), 1, "the drag recorded a stroke");
+    undo_and_redo(&mut h, "canvas");
+
+    h.get_by_label_contains("Twirl Clockwise").click();
+    h.run_steps(3);
+    drag(&mut h, 450.0);
+    undo_and_redo(&mut h, "tool strip");
+
+    h.get_all_by_label_contains("Density").next().expect("the Properties panel's Density").click();
+    h.run_steps(3);
+    undo_and_redo(&mut h, "Properties panel");
+    assert_eq!(history(h.state()), document, "the document's history is untouched");
 }
 
 /// A parameter dialog's values step back by key once focus has left the text field (here by Tab), not only while a text
