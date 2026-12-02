@@ -243,6 +243,7 @@ pub struct BrushContext {
     tip: Option<Arc<Mips>>,
     dual_tip: Option<Arc<Mips>>,
     texture: Option<Arc<PatternImage>>,
+    pixel_hotspot: bool,
 }
 
 fn prepare_pattern(b: &BrushSettings) -> Option<Arc<PatternImage>> {
@@ -283,8 +284,40 @@ impl BrushContext {
             tip: mips(&brush.tip),
             dual_tip: if brush.dual_brush.enabled { mips(&brush.dual_brush.tip) } else { None },
             texture: prepare_pattern(&brush),
+            pixel_hotspot: false,
             brush,
         }
+    }
+
+    /// Only the measured 8/16-bit painting paths opt in; formatless coverage and float keep
+    /// their existing sampled-tip mapping.
+    fn for_format(mut self, format: Option<PixelFormat>) -> Self {
+        self.pixel_hotspot = format.is_some_and(|f| matches!(f.sample, SampleType::U8 | SampleType::U16));
+        self
+    }
+
+    fn uses_pixel_hotspot(&self, m: &Mips, d: &Dab, dual: bool) -> bool {
+        // Only binary, untransformed native/enlarged primary tips were measured. Keep grey,
+        // transformed, jittered, dual and reduced-size mip sampling on their existing mapping.
+        let b = &self.brush;
+        self.pixel_hotspot
+            && m.binary
+            && !dual
+            && !b.dual_brush.enabled
+            && !b.aliased
+            && d.angle == 0.0
+            && d.roundness == 1.0
+            && !d.flip_x
+            && !d.flip_y
+            && d.proj_scale >= 0.999
+            && (!b.shape_dynamics.enabled || b.shape_dynamics.size.jitter == 0.0)
+            && m.levels.first().is_some_and(|(w, h, _)| 2.0 * d.radius >= *w.max(h) as f32)
+    }
+
+    fn sampled_hotspot(&self, m: &Mips, d: &Dab, dual: bool) -> (f32, f32) {
+        let (w, h, _) = &m.levels[0];
+        let (x, y) = (*w as f32 * 0.5, *h as f32 * 0.5);
+        if self.uses_pixel_hotspot(m, d, dual) { (x.floor() + 0.5, y.floor() + 0.5) } else { (x, y) }
     }
 
     /// Texture value at a document pixel (bilinear, tiled).
@@ -344,7 +377,8 @@ impl BrushContext {
         let ro = d.roundness.max(0.5 / r).min(1.0);
         let inv_scale = tw.max(th) / (2.0 * r);
         // |u| and |v| in the dab's pixels (`px`, `py` of `rasterize_into` within [-1, size + 1]).
-        let (u, v) = ((tw / 2.0 + 1.0) / inv_scale, (th / 2.0 + 1.0) * ro / inv_scale);
+        let (hx, hy) = self.sampled_hotspot(m, d, dual);
+        let (u, v) = ((hx.max(tw - hx) + 1.0) / inv_scale, (hy.max(th - hy) + 1.0) * ro / inv_scale);
         let (sn, cs) = d.angle.sin_cos();
         let (rx, ry) = (u * cs.abs() + v * sn.abs(), u * sn.abs() + v * cs.abs());
         (rx.is_finite() && ry.is_finite()).then_some((rx, ry))
@@ -396,6 +430,7 @@ impl BrushContext {
             }
             None => (0, 1.0, 1.0, 1.0),
         };
+        let (hot_x, hot_y) = mips.map_or((tw / 2.0, th / 2.0), |m| self.sampled_hotspot(m, d, dual));
         // A tip a few pixels across takes each pixel's covered area (a 4×4 grid inside it):
         // sampling only the pixel centre made a tiny dab's total coverage swing with its sub-pixel
         // position, and thin lines beaded.
@@ -452,6 +487,8 @@ impl BrushContext {
             inv_scale,
             tw,
             th,
+            hot_x,
+            hot_y,
             full_scan: full_scan(),
         };
         // Rows are independent (noise is a pure hash of position, everything else is read-only),
@@ -1028,7 +1065,7 @@ impl StrokeRenderer {
         let per_dab_color = brush.color_dynamics.enabled && !brush.erase && fmt.is_some();
         let nc = if per_dab_color { fmt.map_or(0, |f| f.mode.color_channels()) } else { 0 };
         Self {
-            ctx: BrushContext::new(brush),
+            ctx: BrushContext::new(brush).for_format(fmt),
             generator: DabGenerator::new(brush, zoom),
             cov: CoverageMap::new(nc),
             dual: brush.dual_brush.enabled.then(|| CoverageMap::new(0)),
@@ -1629,6 +1666,8 @@ struct GeneralTip<'a> {
     inv_scale: f32,
     tw: f32,
     th: f32,
+    hot_x: f32,
+    hot_y: f32,
     /// Tests: scan every pixel of the row (read on the calling thread, see [`FULL_SCAN`]).
     full_scan: bool,
 }
@@ -1656,7 +1695,7 @@ impl GeneralTip<'_> {
         }
         let at = |dx: f32| {
             let (u, v) = self.to_tip(dx, dy);
-            (f64::from(u * self.inv_scale + self.tw / 2.0), f64::from(-(v / self.ro) * self.inv_scale + self.th / 2.0))
+            (f64::from(u * self.inv_scale + self.hot_x), f64::from(-(v / self.ro) * self.inv_scale + self.hot_y))
         };
         let ((p0, q0), (p1, q1)) = (at(0.0), at(1.0));
         let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
@@ -1701,7 +1740,31 @@ impl GeneralTip<'_> {
     #[inline(always)]
     fn row(self, yy: usize, row: &mut [f32], mut depth_row: Option<&mut [f32]>) {
         let Self {
-            ctx, d, mips, x0, y0, aliased, small, noise, tex_tip, wet, cx, cy, r, ro, rm, profile, reach2, small_reach2, level, inv_scale, tw, th, ..
+            ctx,
+            d,
+            mips,
+            x0,
+            y0,
+            aliased,
+            small,
+            noise,
+            tex_tip,
+            wet,
+            cx,
+            cy,
+            r,
+            ro,
+            rm,
+            profile,
+            reach2,
+            small_reach2,
+            level,
+            inv_scale,
+            tw,
+            th,
+            hot_x,
+            hot_y,
+            ..
         } = self;
         let b = &ctx.brush;
         let y = y0 + yy as i32;
@@ -1746,7 +1809,7 @@ impl GeneralTip<'_> {
                     (val, dd / rm)
                 }
                 Some(m) => {
-                    let (px, py) = (u * inv_scale + tw / 2.0, -(v / ro) * inv_scale + th / 2.0);
+                    let (px, py) = (u * inv_scale + hot_x, -(v / ro) * inv_scale + hot_y);
                     if px < -1.0 || py < -1.0 || px > tw + 1.0 || py > th + 1.0 {
                         continue;
                     }
@@ -1790,3 +1853,7 @@ mod budget_tests;
 #[cfg(test)]
 #[path = "mip_cache_render_tests.rs"]
 mod mip_cache_tests;
+
+#[cfg(test)]
+#[path = "sampled_tip_hot_spot_tests.rs"]
+mod sampled_tip_hot_spot_tests;
