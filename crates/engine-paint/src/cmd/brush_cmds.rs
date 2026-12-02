@@ -6,7 +6,11 @@
 //! (`{"scattering": {"enabled": true}}`). Strokes are deterministic: the jitter seed is the `seed`
 //! param or a hash of the points, so a journaled command replays to identical pixels.
 
+use std::ops::ControlFlow;
+
 use crate::preset_store::PresetStoreExt;
+use photocraft_compose::{Buffer, RenderBandsError};
+use photocraft_doc::Document;
 use photocraft_geom::Rect;
 use photocraft_paint::mixer::MixerSettings;
 use photocraft_paint::replace::{Limits, ReplaceMode, ReplaceSettings, Sampling, ToleranceControl, apply_color_replacement, color_replacement_effect};
@@ -19,11 +23,11 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 pub use crate::brush_defs::{MAX_DEFINED_TIP, MAX_TIP};
-use crate::brush_defs::{sampled_brush, validate_brush};
+use crate::brush_defs::{sampled_brush, sampled_paint, validate_brush};
 use crate::cmd::has_paintable;
 use crate::commands::{CommandSpec, is_mask_target, paint_surface};
 use crate::preset_store::forget_deleted_preset;
-use crate::{EngineError, Result, Session};
+use crate::{DocState, EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
@@ -1182,6 +1186,10 @@ fn presets_set_current(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "name": name }))
 }
 
+fn brush_source_area(d: &DocState) -> Rect {
+    d.doc.selection.as_ref().map_or_else(|| d.doc.bounds(), |sel| sel.content_bounds().intersect(&d.doc.bounds()))
+}
+
 fn has_selection_and_pixels(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document")?;
     if crate::pattern_cmds::layer_mask_targeted(s) {
@@ -1189,12 +1197,47 @@ fn has_selection_and_pixels(s: &Session) -> std::result::Result<(), String> {
     }
     // The area the command reads (selection, else canvas) is limited, not just the painted
     // extent, like Photoshop (#14275).
-    let area = d.doc.selection.as_ref().map_or_else(|| d.doc.bounds(), |sel| sel.content_bounds().intersect(&d.doc.bounds()));
+    let area = brush_source_area(d);
     if area.width().max(area.height()) > MAX_DEFINED_TIP {
         return Err(format!("the area is larger than {MAX_DEFINED_TIP} px"));
     }
     Ok(())
 }
+
+/// Whether Define Brush Preset would find any paint in the visible composite and selection.
+pub fn brush_source_is_empty(s: &Session) -> Result<bool> {
+    has_selection_and_pixels(s).map_err(EngineError::Other)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let area = brush_source_area(d);
+    if area.is_empty() {
+        return Ok(true);
+    }
+    brush_source_len(d, area)?;
+    let mut has_paint = false;
+    read_brush_densities(
+        d,
+        area,
+        None,
+        |_, density| {
+            if sampled_paint(density) {
+                has_paint = true;
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+        |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 64, sink),
+    )?;
+    Ok(!has_paint)
+}
+
+enum BrushSampleStop {
+    Done,
+    Error(EngineError),
+}
+
+type BrushBandResult = std::result::Result<(), BrushSampleStop>;
+type BrushRenderResult = std::result::Result<(), RenderBandsError<BrushSampleStop>>;
 
 fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
     define_from_selection_with_renderer(s, p, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink))
@@ -1203,31 +1246,43 @@ fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
 fn define_from_selection_with_renderer(
     s: &mut Session,
     p: &Value,
-    render: impl FnOnce(
-        &photocraft_doc::Document,
-        photocraft_geom::Rect,
-        &mut dyn FnMut(photocraft_compose::Buffer) -> Result<()>,
-    ) -> std::result::Result<(), photocraft_compose::RenderBandsError<EngineError>>,
+    render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<Value> {
     let cmd = "brush.defineFromSelection";
     let name = name_param(p, cmd)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let sel = d.doc.selection.as_ref();
-    let area = sel.map_or_else(|| d.doc.bounds(), |sel| sel.content_bounds().intersect(&d.doc.bounds()));
+    let area = brush_source_area(d);
     if area.is_empty() {
         return Err(bad(cmd, "the selection is empty"));
     }
-    // Paint amount = darkness × alpha × selection (black = full paint, like Photoshop).
-    let (w, h) = (area.width() as usize, area.height() as usize);
-    // The sampled tip is one f32 buffer over the source area; a large area must fail
-    // gracefully instead of aborting the process on allocation, so reserve it fallibly. The
-    // multiply is checked too: on a 32-bit target (wasm32) it can overflow where the rest of
-    // this command is already fallible.
-    let len = w.checked_mul(h).ok_or_else(|| crate::allocation::error("defining a brush from the selection", "requested size overflowed"))?;
-    // Sparse canvases can span huge areas. Density and selection remain live while the
-    // compositor holds one RGBA band, not a full-canvas RGBA plane; account for that
-    // actual maximum band before allocating any sampling buffers.
-    let mask_bytes = sel.map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
+    let len = brush_source_len(d, area)?;
+    let mut v = crate::allocation::filled(len, 0.0, "defining a brush from the selection")?;
+    let selection = d.doc.selection.as_ref().map(|mask| crate::allocation::read_region(mask, area, "defining a brush from the selection")).transpose()?;
+    read_brush_densities(
+        d,
+        area,
+        selection.as_deref(),
+        |i, density| {
+            v[i] = density;
+            ControlFlow::Continue(())
+        },
+        render,
+    )?;
+    let (brush, tw, th) = sampled_brush(cmd, &v, area.width() as usize, area.height() as usize)?;
+    upsert(s, BrushPreset { name: name.clone(), brush: brush.clone(), builtin: false, group: String::new(), folder: Vec::new(), captures: Default::default() });
+    *s.tools.brush = brush;
+    s.tools.current_preset = Some(name.clone());
+    s.tools.brush_changed();
+    Ok(json!({ "name": name, "width": tw, "height": th }))
+}
+
+fn brush_source_len(d: &DocState, area: Rect) -> Result<usize> {
+    // A sampled tip is one f32 buffer over the source area. Reject overflow before allocating.
+    let len = (area.width() as usize)
+        .checked_mul(area.height() as usize)
+        .ok_or_else(|| crate::allocation::error("defining a brush from the selection", "requested size overflowed"))?;
+    // Account for the density, selection and the largest compositor band in the full capture.
+    let mask_bytes = d.doc.selection.as_ref().map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
     let band_rows = area.height().min(photocraft_compose::band_rows_for(area.width(), 0) as u32);
     let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(16);
     let dense_bytes = (len as u64).saturating_mul(4u64.saturating_add(mask_bytes)).saturating_add(band_bytes);
@@ -1240,11 +1295,26 @@ fn define_from_selection_with_renderer(
             crate::allocation::MAX_DENSE_BYTES >> 20
         )));
     }
-    let mut v = crate::allocation::filled(len, 0.0, "defining a brush from the selection")?;
-    let sc = sel.map_or(1, |sel| sel.channels());
-    // A selection mask, when present, is a second buffer of the same size; it must fail gracefully too
-    // (review of #5469), so read it through the fallible allocator.
-    let sv = sel.map(|sel| crate::allocation::read_region(sel, area, "defining a brush from the selection")).transpose()?;
+    Ok(len)
+}
+
+/// Read the nonzero selected densities, stopping when the visitor has enough.
+/// The probe has no dense selection copy, so it reads one mask row at a time.
+fn read_brush_densities(
+    d: &DocState,
+    area: Rect,
+    dense_selection: Option<&[f32]>,
+    mut visit: impl FnMut(usize, f32) -> ControlFlow<()>,
+    render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
+) -> Result<()> {
+    let cmd = "brush.defineFromSelection";
+    let w = area.width() as usize;
+    let mask = d.doc.selection.as_ref();
+    let mut mask_row = match (mask, dense_selection) {
+        (Some(mask), None) => Some((mask, crate::allocation::filled(w, 0.0, "defining a brush from the selection")?)),
+        _ => None,
+    };
+    let stride = mask.map_or(1, Surface::channels);
     // The compositor keeps RGB document encoding; other document models produce
     // the existing RGB numeric view (including the document-profile CMYK conversion).
     let source = if d.doc.mode == photocraft_color::ColorMode::Rgb {
@@ -1258,48 +1328,45 @@ fn define_from_selection_with_renderer(
     let mut converted = [0.0f32; 16];
     // Keep the allocation boundary fallible before entering compositor-owned scratch storage.
     crate::allocation::checkpoint("defining a brush from the selection")?;
-    let rendered = render(&d.doc, area, &mut |band| -> Result<()> {
+    let rendered = render(&d.doc, area, &mut |band| {
         for (row, pixels) in band.px.chunks_exact(w).enumerate() {
-            let y = (band.rect.y0 - area.y0) as usize + row;
+            let y = band.rect.y0 + row as i32;
+            let start = (y - area.y0) as usize * w;
+            let selected_row = if let Some((mask, coverage)) = &mut mask_row {
+                mask.sample_row_strided(y, area.x0, 1, 0, coverage);
+                Some((coverage.as_slice(), 1))
+            } else {
+                dense_selection.map(|samples| (&samples[start * stride..], stride))
+            };
             for (x, c) in pixels.iter().enumerate() {
-                let selected = sv.as_ref().map_or(1.0, |sv| sv[(y * w + x) * sc]);
-                // Known-zero contributions leave the freshly zeroed density alone.
-                if selected == 0.0 {
-                    continue;
-                }
-                if c[3] == 0.0 {
+                let selected = selected_row.map_or(1.0, |(samples, stride)| samples[x * stride]);
+                if selected == 0.0 || c[3] == 0.0 {
                     continue;
                 }
                 // A sampled profile curve can clamp infinity to a finite endpoint;
                 // reject contributing invalid source values before the CMS can hide them.
                 if c.iter().any(|channel| !channel.is_finite()) {
-                    return Err(bad(cmd, "brush source contains a non-finite colour channel"));
+                    return Err(BrushSampleStop::Error(bad(cmd, "brush source contains a non-finite colour channel")));
                 }
                 // Composite over white before the nonlinear gray conversion. The
                 // selection scales the resulting density once; alpha is already in it.
                 let over_white = [c[0], c[1], c[2]].map(|channel| channel * c[3] + (1.0 - c[3]));
-                gray.eval(&over_white, &mut converted).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
+                gray.eval(&over_white, &mut converted).map_err(|e| BrushSampleStop::Error(bad(cmd, format!("cannot convert brush source to gray: {e}"))))?;
                 if !converted[0].is_finite() {
-                    return Err(bad(cmd, "brush source converted to a non-finite gray value"));
+                    return Err(BrushSampleStop::Error(bad(cmd, "brush source converted to a non-finite gray value")));
                 }
-                v[y * w + x] = ((1.0 - converted[0]) * selected).clamp(0.0, 1.0);
+                if visit(start + x, ((1.0 - converted[0]) * selected).clamp(0.0, 1.0)).is_break() {
+                    return Err(BrushSampleStop::Done);
+                }
             }
         }
         Ok(())
     });
     match rendered {
-        Ok(()) => {}
-        Err(photocraft_compose::RenderBandsError::Sink(error)) => return Err(error),
-        Err(photocraft_compose::RenderBandsError::Allocation(error)) => {
-            return Err(crate::allocation::error("defining a brush from the selection", &error.to_string()));
-        }
+        Ok(()) | Err(RenderBandsError::Sink(BrushSampleStop::Done)) => Ok(()),
+        Err(RenderBandsError::Sink(BrushSampleStop::Error(error))) => Err(error),
+        Err(RenderBandsError::Allocation(error)) => Err(crate::allocation::error("defining a brush from the selection", &error.to_string())),
     }
-    let (brush, tw, th) = sampled_brush(cmd, &v, w, h)?;
-    upsert(s, BrushPreset { name: name.clone(), brush: brush.clone(), builtin: false, group: String::new(), folder: Vec::new(), captures: Default::default() });
-    *s.tools.brush = brush;
-    s.tools.current_preset = Some(name.clone());
-    s.tools.brush_changed();
-    Ok(json!({ "name": name, "width": tw, "height": th }))
 }
 
 pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
