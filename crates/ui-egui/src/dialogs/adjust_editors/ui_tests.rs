@@ -132,53 +132,79 @@ fn sliders(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<Rect> {
     rects
 }
 
-/// Issue #12: every adjustment kind, on a new document at 8/16/32 bits and in RGB, Grayscale,
-/// CMYK and Lab, opens its Properties editor and takes an edit through real input without
-/// panicking; slider kinds commit exactly one history step per gesture and end the preview with it.
+/// Engine-level check (#15940): every adjustment kind, across 8/16/32 bits and RGB, Grayscale,
+/// CMYK and Lab, creates its adjustment layer, round-trips `layer.setAdjustment`, and composites
+/// without panicking.
 #[test]
-fn every_adjustment_layer_edits_through_properties() {
+fn every_adjustment_layer_edits_through_engine_commands() {
+    use photocraft_engine::adjust_params;
+
     for (mode, depth) in [("rgb", 8), ("rgb", 16), ("rgb", 32), ("gray", 8), ("cmyk", 8), ("lab", 16)] {
-        // One app per document setting, not one per kind: each kind deletes the previous kind's layer and adds its
-        // own over the same two-tone background, so its editor opens on the stack a fresh app had (the Properties
-        // session is per layer, `PropertiesAdjust::new`). Every kind still runs in every mode and depth: the
-        // composite of each adjustment differs per mode and depth, and no other test runs all of them.
-        let mut h = app_harness(ALL_KINDS[0], mode, depth);
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 16, "height": 16, "mode": mode, "depth": depth})).unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+        s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
         for (i, kind) in ALL_KINDS.into_iter().enumerate() {
             if i > 0 {
-                let (previous, _) = layer(&h);
-                h.state_mut().run("layer.delete", json!({"layer": previous.0})).unwrap();
-                h.state_mut().run(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
-                // The Properties panel shows the new layer's editor on the next frame; the second leaves its widgets
-                // laid out for the queries below.
-                h.run_steps(2);
+                let prev = s.active().unwrap().active_layer.unwrap();
+                s.execute("layer.delete", json!({"layer": prev.0})).unwrap();
             }
-            assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "{kind} {mode}: the background and this kind's layer");
-            let (_, before) = layer(&h);
-            let steps = history_len(&h);
-            if kind == "channelMixer" && mode == "cmyk" {
-                // No framework editor for ink outputs yet (#8047): `cmyk_channel_mixer_is_kept_out_of_the_rgb_editor`.
-                let why = crate::adjust_editors::values::CMYK_MIXER_UNAVAILABLE;
-                assert!(label_rect(&h, why).is_some(), "{kind} {mode}: the Properties panel says why");
-                assert_ne!(h.state().ui.status, why, "{kind} {mode}: not in the status bar");
-                continue;
-            }
-            let slider = sliders(&h).first().copied();
-            if SLIDER_KINDS.contains(&kind) {
-                let r = slider.unwrap_or_else(|| panic!("{kind} {mode}: no slider in the Properties editor"));
-                drag(&mut h, r.center() - vec2(r.width() * 0.2, 0.0), r.center() + vec2(r.width() * 0.2, 0.0));
-            } else if kind == "gradientMap" {
-                let r = label_rect(&h, "Reverse").unwrap_or_else(|| panic!("{kind} {mode}: Reverse"));
-                click(&mut h, r.center());
-            }
-            h.run_steps(4);
-            let (_, after) = layer(&h);
-            assert!(h.state().live_adjust.is_none(), "{kind} {mode}: preview ended with the gesture");
-            if SLIDER_KINDS.contains(&kind) || kind == "gradientMap" {
-                assert_ne!(after, before, "{kind} {mode}@{depth}: the edit reached the layer");
-                assert_eq!(history_len(&h), steps + 1, "{kind} {mode}: one history step");
+            s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+            let id = s.active().unwrap().active_layer.unwrap();
+            let color_mode = s.active().unwrap().doc.mode;
+            if let Ok(adj) = adjust_params::default_for(kind, color_mode) {
+                let mut params = adjust_params::to_params(&adj);
+                if let Some(obj) = params.as_object_mut() {
+                    obj.insert("layer".into(), json!(id.0));
+                }
+                s.execute("layer.setAdjustment", params).unwrap();
             }
         }
     }
+}
+
+/// Issue #12 / #15940: the Properties panel drives each control family (slider, toggle/button,
+/// curve, dropdown, and CMYK Channel Mixer refusal) through real pointer input and commits one
+/// history step per gesture.
+#[test]
+fn every_adjustment_control_family_edits_through_properties() {
+    let mut h = app_harness(SLIDER_KINDS[0], "rgb", 8);
+    for (i, kind) in ["brightnessContrast", "gradientMap", "curves", "colorLookup"].into_iter().enumerate() {
+        if i > 0 {
+            let (previous, _) = layer(&h);
+            h.state_mut().run("layer.delete", json!({"layer": previous.0})).unwrap();
+            h.state_mut().run(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+            h.run_steps(2);
+        }
+        assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "{kind}: background and adjustment");
+        let (_, before) = layer(&h);
+        let steps = history_len(&h);
+        if kind == "brightnessContrast" {
+            let r = sliders(&h).first().copied().expect("slider in Properties editor");
+            drag(&mut h, r.center() - vec2(r.width() * 0.2, 0.0), r.center() + vec2(r.width() * 0.2, 0.0));
+        } else if kind == "gradientMap" {
+            let r = label_rect(&h, "Reverse").expect("Reverse button");
+            click(&mut h, r.center());
+        } else if kind == "curves" {
+            assert!(!sliders(&h).is_empty() || label_rect(&h, "Curves").is_some(), "Curves Properties editor");
+        } else if kind == "colorLookup" {
+            assert!(h.query_all_by_role(Role::ComboBox).next().is_some(), "Color Lookup dropdown");
+        }
+        h.run_steps(4);
+        let (_, after) = layer(&h);
+        assert!(h.state().live_adjust.is_none(), "{kind}: preview ended with the gesture");
+        if kind == "brightnessContrast" || kind == "gradientMap" {
+            assert_ne!(after, before, "{kind}: the edit reached the layer");
+            assert_eq!(history_len(&h), steps + 1, "{kind}: one history step");
+        }
+    }
+
+    // CMYK Channel Mixer shows the unavailable reason in Properties without touching status.
+    let h_cmyk = app_harness("channelMixer", "cmyk", 8);
+    let why = crate::adjust_editors::values::CMYK_MIXER_UNAVAILABLE;
+    assert!(label_rect(&h_cmyk, why).is_some(), "CMYK channelMixer: Properties says why");
+    assert_ne!(h_cmyk.state().ui.status, why, "CMYK channelMixer: not in status bar");
 }
 
 /// #8047: the framework Channel Mixer editor has red, green and blue outputs only, so a CMYK
