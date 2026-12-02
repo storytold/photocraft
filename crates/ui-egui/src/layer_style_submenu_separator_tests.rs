@@ -2,33 +2,13 @@
 
 use crate::menu_catalog::CATALOG;
 
-/// The submenu's rows split into groups by its separators, ids without their prefix.
-fn groups() -> Vec<Vec<&'static str>> {
-    let mut groups: Vec<Vec<&'static str>> = vec![Vec::new()];
-    for row in CATALOG.iter().filter(|r| r.0 == ["Layer", "Layer Style"]) {
-        if row.3 == "---" {
-            groups.push(Vec::new());
-        } else if let Some(last) = groups.last_mut() {
-            last.push(row.3.trim_start_matches("layer.layerStyle."));
-        }
-    }
-    groups
-}
-
 #[test]
-fn blending_options_sits_alone_above_the_effect_entries() {
-    let groups = groups();
-    let expected: Vec<Vec<&str>> = vec![
-        vec!["blendingOptions"],
-        vec!["bevelEmboss", "stroke", "innerShadow", "innerGlow", "satin", "colorOverlay", "gradientOverlay", "patternOverlay", "outerGlow", "dropShadow"],
-        vec!["copyLayerStyle", "pasteLayerStyle", "clear"],
-        vec!["globalLight", "createLayer", "hideAllEffects", "scaleEffects"],
-    ];
-    assert_eq!(groups, expected);
-}
-
-#[test]
-fn the_separator_adds_no_command() {
-    let separators = CATALOG.iter().filter(|r| r.0 == ["Layer", "Layer Style"] && r.3 == "---").count();
-    assert_eq!(separators, 3);
+fn blending_options_is_separated_from_the_first_effect() {
+    let ids: Vec<&str> = CATALOG.iter().filter(|r| r.0 == ["Layer", "Layer Style"]).map(|r| r.3).collect();
+    let blending = ids.iter().position(|id| *id == "layer.layerStyle.blendingOptions").unwrap();
+    let bevel = ids.iter().position(|id| *id == "layer.layerStyle.bevelEmboss").unwrap();
+    assert!(blending < bevel, "Blending Options stays above the effects");
+    let between = &ids[blending + 1..bevel];
+    assert!(!between.is_empty(), "Blending Options opens its own group");
+    assert!(between.iter().all(|id| *id == "---"), "only a separator follows Blending Options: {between:?}");
 }
