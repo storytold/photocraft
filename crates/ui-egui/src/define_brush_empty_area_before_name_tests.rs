@@ -100,6 +100,25 @@ fn one_near_white_pixel_opens_naming_and_cancel_leaves_the_preset_list_unchanged
 }
 
 #[test]
+fn an_offset_selection_can_capture_a_painted_pixel_past_the_first_band() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 24, "height": 600, "background": "#ffffff"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 5, "y": 575, "width": 1, "height": 1})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#fefefe"})).unwrap();
+    app.run("select.rect", json!({"x": 4, "y": 300, "width": 3, "height": 284})).unwrap();
+
+    open_menu(&mut app);
+    let open = app.framework.dialogs.open_dialogs();
+    assert!(open.iter().all(|dialog| dialog.key.as_deref() != Some("alert")));
+    let name = open.iter().find(|dialog| dialog.key.as_deref() == Some(DEFINE)).expect("paint in the selected area opens naming");
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, name.id, "name", json!("Selected tip")).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, name.id).unwrap();
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some("Selected tip"));
+}
+
+#[test]
 fn unmeasured_document_modes_and_the_recorded_action_editor_still_open_naming() {
     for (mode, depth) in [("rgb", 32), ("cmyk", 8), ("lab", 8)] {
         let mut app = document(mode, depth, "#ffffff");

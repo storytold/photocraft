@@ -1217,6 +1217,7 @@ pub fn brush_source_is_empty(s: &Session) -> Result<bool> {
     read_brush_densities(
         d,
         area,
+        None,
         |_, density| {
             if sampled_paint(density) {
                 has_paint = true;
@@ -1256,9 +1257,11 @@ fn define_from_selection_with_renderer(
     }
     let len = brush_source_len(d, area)?;
     let mut v = crate::allocation::filled(len, 0.0, "defining a brush from the selection")?;
+    let selection = d.doc.selection.as_ref().map(|mask| crate::allocation::read_region(mask, area, "defining a brush from the selection")).transpose()?;
     read_brush_densities(
         d,
         area,
+        selection.as_deref(),
         |i, density| {
             v[i] = density;
             ControlFlow::Continue(())
@@ -1296,17 +1299,22 @@ fn brush_source_len(d: &DocState, area: Rect) -> Result<usize> {
 }
 
 /// Read the nonzero selected densities, stopping when the visitor has enough.
+/// The probe has no dense selection copy, so it reads one mask row at a time.
 fn read_brush_densities(
     d: &DocState,
     area: Rect,
+    dense_selection: Option<&[f32]>,
     mut visit: impl FnMut(usize, f32) -> ControlFlow<()>,
     render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<()> {
     let cmd = "brush.defineFromSelection";
     let w = area.width() as usize;
-    let sel = d.doc.selection.as_ref();
-    let sc = sel.map_or(1, |sel| sel.channels());
-    let sv = sel.map(|sel| crate::allocation::read_region(sel, area, "defining a brush from the selection")).transpose()?;
+    let mask = d.doc.selection.as_ref();
+    let mut mask_row = match (mask, dense_selection) {
+        (Some(mask), None) => Some((mask, crate::allocation::filled(w, 0.0, "defining a brush from the selection")?)),
+        _ => None,
+    };
+    let stride = mask.map_or(1, Surface::channels);
     // The compositor keeps RGB document encoding; other document models produce
     // the existing RGB numeric view (including the document-profile CMYK conversion).
     let source = if d.doc.mode == photocraft_color::ColorMode::Rgb {
@@ -1322,10 +1330,16 @@ fn read_brush_densities(
     crate::allocation::checkpoint("defining a brush from the selection")?;
     let rendered = render(&d.doc, area, &mut |band| {
         for (row, pixels) in band.px.chunks_exact(w).enumerate() {
-            let y = (band.rect.y0 - area.y0) as usize + row;
+            let y = band.rect.y0 + row as i32;
+            let start = (y - area.y0) as usize * w;
+            let selected_row = if let Some((mask, coverage)) = &mut mask_row {
+                mask.sample_row_strided(y, area.x0, 1, 0, coverage);
+                Some((coverage.as_slice(), 1))
+            } else {
+                dense_selection.map(|samples| (&samples[start * stride..], stride))
+            };
             for (x, c) in pixels.iter().enumerate() {
-                let i = y * w + x;
-                let selected = sv.as_ref().map_or(1.0, |sv| sv[i * sc]);
+                let selected = selected_row.map_or(1.0, |(samples, stride)| samples[x * stride]);
                 if selected == 0.0 || c[3] == 0.0 {
                     continue;
                 }
@@ -1341,7 +1355,7 @@ fn read_brush_densities(
                 if !converted[0].is_finite() {
                     return Err(BrushSampleStop::Error(bad(cmd, "brush source converted to a non-finite gray value")));
                 }
-                if visit(i, ((1.0 - converted[0]) * selected).clamp(0.0, 1.0)).is_break() {
+                if visit(start + x, ((1.0 - converted[0]) * selected).clamp(0.0, 1.0)).is_break() {
                     return Err(BrushSampleStop::Done);
                 }
             }
