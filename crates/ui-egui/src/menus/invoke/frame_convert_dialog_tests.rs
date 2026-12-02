@@ -50,16 +50,14 @@ fn history(app: &PhotocraftApp) -> usize {
 #[test]
 fn rect_dialog_opens_with_its_name_size_and_plain_fields() {
     let (h, id, _) = dialog(false);
-    assert!(h.query_all_by_label("Add Frame to Layer").next().is_some());
+    let frame_dialog = h.get_by_role_and_label(Role::Dialog, "Add Frame to Layer");
     assert_eq!(fields(h.state(), id).text("name"), Some("Rect"));
     assert_eq!(fields(h.state(), id).number("width"), Some(80.0));
     assert_eq!(fields(h.state(), id).number("height"), Some(60.0));
-    h.get_by_role_and_label(Role::SpinButton, "Width");
-    h.get_by_role_and_label(Role::SpinButton, "Height");
-    let ok = h.get_by_role_and_label(Role::Button, "OK").rect();
-    let window = h.ctx.layer_id_at(ok.center()).and_then(|layer| h.ctx.memory(|m| m.area_rect(layer.id))).unwrap();
-    assert!(h.query_all_by_role(Role::Slider).all(|slider| !window.intersects(slider.rect())));
-    assert!(h.query_by_label("Preview").is_none());
+    frame_dialog.get_by_role_and_label(Role::SpinButton, "Width");
+    frame_dialog.get_by_role_and_label(Role::SpinButton, "Height");
+    assert!(frame_dialog.query_all_by_role(Role::Slider).next().is_none());
+    assert!(frame_dialog.query_by_label("Preview").is_none());
     assert!(fields(h.state(), id).get("__preview").is_none());
 }
 
