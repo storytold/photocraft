@@ -90,8 +90,21 @@ fn rotated_ellipse_keeps_the_measured_counter_clockwise_orientation() {
 
 #[test]
 fn round_soft_sampled_aliased_small_dual_and_projected_tips_keep_the_scalar_oracle() {
+    let context = BrushContext::new(&brush(0.0, 1.0, 1.0));
+    let mut circle = Dab::round(photocraft_geom::Point::new(200.0, 40.0), 20.0, 1.0);
+    let rect = context.dab_rect(&circle, false);
+    super::reference::compare(&context, &circle, false, rect, false);
+    let mut expected = Vec::new();
+    context.rasterize(&circle, false, rect, &mut expected);
+    for angle in [45.0f32, 90.0] {
+        // The round fast path intentionally ignores rotation. Rotating coordinates in the
+        // scalar oracle adds rounding noise, so compare circles to their unrotated baseline.
+        circle.angle = angle.to_radians();
+        let mut actual = Vec::new();
+        context.rasterize(&circle, false, rect, &mut actual);
+        assert!(actual.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
     for (hardness, roundness, radius, aliased, dual, projection) in [
-        (1.0, 1.0, 20.0, false, false, 1.0),
         (0.9999, 0.3, 20.0, false, false, 1.0),
         (0.5, 0.3, 20.0, false, false, 1.0),
         (1.0, 0.3, 20.0, true, false, 1.0),
