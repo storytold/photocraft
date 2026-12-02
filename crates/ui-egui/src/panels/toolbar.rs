@@ -1,10 +1,14 @@
 use super::{PhotocraftApp, Tool, json};
 use craft::behavior::IconId;
-use craft::behavior::overlay::Side;
+use craft::behavior::overlay::{Align, Side};
 use craft::color_ui::ui::{PairWell, SwatchPair, Well};
-use craft::ui::contract::{Bind, Gap, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
+use craft::ui::buttons::{IconButton, PopupMark};
+use craft::ui::contract::overlay::{Anchor, Place};
+use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, PopupKind, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
+use craft::ui::menu::Menu;
+use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
 use craft::ui::rails::{
     DrawerGroup, FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolbarDrawer, ToolbarEdit, apply_toolbar_edit, visible_slots,
@@ -18,11 +22,17 @@ use photocraft_engine::prefs::ToolbarCustomization;
 use super::tool_commands;
 
 #[cfg(test)]
+#[path = "../toolbar_add_image_slot_tests.rs"]
+mod toolbar_add_image_slot_tests;
+#[cfg(test)]
 #[path = "toolbar_docking_tests.rs"]
 mod toolbar_docking_tests;
 #[cfg(test)]
 #[path = "toolbar_flyout_mark_tests.rs"]
 mod toolbar_flyout_mark_tests;
+#[cfg(test)]
+#[path = "toolbar_measure_tests.rs"]
+mod toolbar_measure_tests;
 #[cfg(test)]
 #[path = "toolbar_quick_mask_icon_tests.rs"]
 mod toolbar_quick_mask_icon_tests;
@@ -32,10 +42,6 @@ mod toolbar_rotate_view_reset_tests;
 #[cfg(test)]
 #[path = "toolbar_tab_reveal_tests.rs"]
 mod toolbar_tab_reveal_tests;
-
-#[cfg(test)]
-#[path = "toolbar_measure_tests.rs"]
-mod toolbar_measure_tests;
 
 // ----------------------------------------------------------------------------- toolbar
 
@@ -166,6 +172,9 @@ pub(crate) fn cells(app: &PhotocraftApp) -> usize {
 /// The Edit in Quick Mask Mode command, which the rail's footer shows as a rail button.
 pub(crate) const QUICK_MASK: &str = "select.editInQuickMaskMode";
 
+/// The File > Place Embedded command, which the rail footer's "Add or generate images" flyout runs (#16880).
+pub(crate) const PLACE_IMAGE: &str = "file.placeEmbedded";
+
 /// The Quick Mask "Don't show again" for [`run_quick_mask`]'s warning.
 pub(crate) const QUICK_MASK_NO_PIXELS_PREF: &str = "quickMask.noPixelsSelected";
 
@@ -213,6 +222,48 @@ fn quick_mask_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
     let _ = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off).show(ui);
 }
 
+/// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyout's
+/// corner mark and that tooltip. A left or a right click opens its flyout to the button's right, holding the
+/// single current entry "Add from device", which runs [`PLACE_IMAGE`] exactly as File > Place Embedded... does;
+/// Escape or a click outside closes the flyout and changes nothing. The entry is disabled while the File menu's
+/// row is. The ticket marks a shortcut not measured, so the button has none.
+fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let tip = tl!("Add or generate images");
+    let button = IconButton::new(IconSpec::svg(IconId::new("image-plus")))
+        .label(tip.to_owned())
+        .tooltip(tip.to_owned())
+        .popup(PopupKind::Menu)
+        .popup_mark(PopupMark::ToolGroup)
+        .show(ui)
+        .response;
+    let key = button.id.with("add-image-flyout");
+    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    // The button only senses the primary button; the right click reads the frame's pointer.
+    let right = button.contains_pointer() && ui.input(|i| i.pointer.secondary_clicked());
+    if clicked(&button) || right {
+        open = !open;
+    }
+    let mut ran = false;
+    if open {
+        let entry = [Entry::new(0_u8, tl!("Add from device")).checked(true).enabled(crate::menus::is_enabled(app, PLACE_IMAGE))];
+        let shown = Popover::new(tip.to_owned(), Bind::bound(&mut open))
+            .opened_by(&button)
+            .overlay(|overlay| overlay.place(Place::anchored(Anchor::Response, FLYOUTS_OPEN, Align::Start)))
+            .show(ui, |ui, _| Menu::inline(tip.to_owned()).pick(ui, &entry).picked);
+        if shown.inner.flatten().is_some() {
+            (ran, open) = (true, false);
+        }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(key, open));
+    if ran {
+        let ctx = ui.ctx().clone();
+        if let Err(e) = crate::menus::invoke(app, &ctx, PLACE_IMAGE, json!({})) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+    }
+}
+
 /// The side of the toolbar its tool flyouts, "…" flyout and Edit Toolbar drawer open on: the end (the right in a
 /// left-to-right layout) wherever the toolbar is docked or floats, as in the reference application, which opens them
 /// to the right even when the toolbar sits on the right between the dock's columns. The overlay flips them to the
@@ -253,14 +304,15 @@ fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail: RailFooter) {
         MemoView::new("photocraft.toolbar_footer", props, |props: &mut FooterProps<'_>, ui: &mut egui::Ui| footer_now(props.app, ui, props.columns)).show(ui);
 }
 
-/// The footer's content: the colour chips, then the Quick Mask and Screen Mode buttons.
+/// The footer's content: the colour chips, then the Quick Mask, Screen Mode and Add or generate images buttons.
 fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize) {
     color_chips(app, ui);
     let modes = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
         quick_mask_button(app, ui);
         ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+        add_image_button(app, ui);
     };
-    // The two buttons sit centred in the rail's columns, side by side in two columns.
+    // The buttons sit centred in the rail's columns, side by side in two columns.
     Row::new().fill_width().align(RowAlign::Center).gap(Gap::Tight).show(ui, |ui, _| {
         if columns > 1 {
             modes(ui, app);
@@ -335,9 +387,10 @@ fn measure_now(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32 {
     rail(&slots, &current, &remembered, opens, editing).measure_rail(ui, width, |ui, at| footer(app, ui, at)).y
 }
 
-/// The tool palette: a `ToolRail` over the slots, with the colour chips and then the Quick Mask and Screen Mode buttons
-/// in its footer, and, while the Edit Toolbar drawer is open, the drawer beside it. The Toolbar panel's group view
-/// shows it in the group's full rect; the rail takes as many tool columns as the rect's width holds.
+/// The tool palette: a `ToolRail` over the slots, with the colour chips and then the Quick Mask, Screen Mode and
+/// Add or generate images buttons in its footer, and, while the Edit Toolbar drawer is open, the drawer beside it. The
+/// Toolbar panel's group view shows it in the group's full rect; the rail takes as many tool columns as the rect's
+/// width holds.
 ///
 /// A frame can run this twice. Every outcome comes from the pass's own widgets (a click, a drop), and the slots and
 /// remembered tools are read again at the start of each pass, so a second pass applies only its own input.
