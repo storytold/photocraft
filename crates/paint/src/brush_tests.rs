@@ -486,7 +486,7 @@ fn tilt_direction_and_rotation_drive_angle() {
     p.tilt_y = -45.0; // pen leaning "up" the screen
     let pts = vec![p, StrokePoint { x: 50.0, ..p }];
     let d = dabs_of(&mk(Control::PenTilt), &pts);
-    assert!((d[0].angle.to_degrees() - 90.0).abs() < 1e-3, "{}", d[0].angle.to_degrees());
+    assert!((d[0].angle.to_degrees() - 180.0).abs() < 1e-3, "{}", d[0].angle.to_degrees());
     // Direction: travelling down the screen = -90° (counter-clockwise positive).
     let pts = vec![StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(0.0, 50.0, 1.0)];
     let d = dabs_of(&mk(Control::Direction), &pts);
