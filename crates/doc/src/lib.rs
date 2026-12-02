@@ -1302,6 +1302,22 @@ impl Document {
         self.background().is_some_and(|b| b.id == id)
     }
 
+    /// Whether Multichannel image pixels live only in the ink channels. Conversion keeps a
+    /// sparse Background row for the Layers panel; older documents and mode-7 PSDs have no row.
+    /// Real layer pixels must retain their ordinary editing and export paths.
+    pub fn is_multichannel_inks_only(&self) -> bool {
+        if self.mode != ColorMode::Multichannel {
+            return false;
+        }
+        match self.layers.as_slice() {
+            [] => true,
+            [layer] if self.is_background(layer.id) => layer.surface().is_some_and(|surface| {
+                surface.format() == self.pixel_format() && surface.tile_count() == 0 && surface.default_pixel().iter().all(|&value| value == 0.0)
+            }),
+            _ => false,
+        }
+    }
+
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {
         self.layer_at(self.layers.index().path(id)?)
     }
@@ -1743,6 +1759,9 @@ mod tests {
         assert_eq!(LayerContent::Group(Group { children: Vec::new(), expanded: true, artboard: None, frame_stroke: None }).article(), "a");
     }
 }
+
+#[cfg(test)]
+mod multichannel_ink_image_tests;
 
 #[cfg(test)]
 mod id_tests {
