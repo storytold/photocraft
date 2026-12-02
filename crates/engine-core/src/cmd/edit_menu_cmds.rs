@@ -437,6 +437,9 @@ mod caf_new_layer_name_tests;
 #[cfg(test)]
 #[path = "edit_menu_cmds/find_replace_change_tests.rs"]
 mod find_replace_change_tests;
+#[cfg(test)]
+#[path = "edit_menu_cmds/find_replace_field_length_tests.rs"]
+mod find_replace_field_length_tests;
 
 #[cfg(test)]
 #[path = "edit_menu_cmds/find_replace_order_tests.rs"]
