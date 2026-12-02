@@ -114,7 +114,7 @@ fn clipped_fixture(source_locks: Locks) -> (Session, LayerId, LayerId, LayerId) 
             let mut source = Layer::group("Source", vec![base, clipped]);
             source.locks = source_locks;
             let destination = Layer::group("Destination", vec![staying]);
-            let mut shared = Layer::group("Shared", vec![source, destination]);
+            let shared = Layer::group("Shared", vec![source, destination]);
             doc.layers.push(shared);
             *active = Some(base_id);
             Ok((base_id, clipped_id, staying_id))
