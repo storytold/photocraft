@@ -672,11 +672,13 @@ fn options_pane_does_not_repeat_the_selected_sections_name() {
 }
 
 #[test]
-fn f5_edits_the_default_brush_with_every_section() {
+fn f5_edits_a_brush_with_disabled_sections() {
     let mut h = app_harness();
+    // This test exercises enabling a section; the Brush preset enables it by default (#17626).
+    h.state_mut().run("tools.setBrush", json!({"brush": {"shapeDynamics": {"enabled": false}}})).unwrap();
     assert!(!crate::panels::panel_docking::is_shown(h.state(), "brushSettings"));
     let fresh = (*h.state().session.tools.brush).clone();
-    assert!(!fresh.shape_dynamics.enabled && !fresh.transfer.enabled, "the default round brush has no dynamics yet");
+    assert!(!fresh.shape_dynamics.enabled && !fresh.transfer.enabled, "the fixture starts with both tested sections disabled");
     h.key_press(egui::Key::F5);
     h.run_steps(3);
     assert!(crate::panels::panel_docking::is_shown(h.state(), "brushSettings"), "F5 shows Brush Settings");
