@@ -104,27 +104,14 @@ fn refused(error: WorkspaceError) -> String {
 static DEFAULT_BUILTIN_EN: std::sync::OnceLock<Vec<NamedWorkspace<String>>> = std::sync::OnceLock::new();
 
 fn builtin_workspaces() -> Vec<NamedWorkspace<String>> {
-    let build = || {
-        BUILTIN
-            .iter()
-            .map(|&(id, english)| NamedWorkspace::new(id, tl!(english).to_string(), crate::panels::registry::preset(english)))
-            .collect()
-    };
-    if crate::i18n::current().code() == "en" {
-        DEFAULT_BUILTIN_EN.get_or_init(build).clone()
-    } else {
-        build()
-    }
+    let build = || BUILTIN.iter().map(|&(id, english)| NamedWorkspace::new(id, tl!(english).to_string(), crate::panels::registry::preset(english))).collect();
+    if crate::i18n::current().code() == "en" { DEFAULT_BUILTIN_EN.get_or_init(build).clone() } else { build() }
 }
 
 pub fn load(app: &mut PhotocraftApp) {
     let prefs = app.session.prefs();
     let mut set = WorkspaceSet::new(builtin_workspaces());
-    if prefs.workspace_set.is_null()
-        && prefs.workspaces.is_empty()
-        && !prefs.workspace_locked
-        && prefs.panel_layout.get("workspace").is_none()
-    {
+    if prefs.workspace_set.is_null() && prefs.workspaces.is_empty() && !prefs.workspace_locked && prefs.panel_layout.get("workspace").is_none() {
         *app.workspaces = Workspaces { set };
         return;
     }
