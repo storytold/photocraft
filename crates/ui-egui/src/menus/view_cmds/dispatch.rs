@@ -331,7 +331,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     let o = &mut app.ui.view;
     if let Some(k) = id.strip_prefix("view.show.") {
         if k == "all" {
-            o.show = Show { layer_edges: true, mesh: true, ..Show::default() };
+            o.show = Show { layer_edges: true, mesh: true, slices: true, ..Show::default() };
             o.extras = true;
             app.ui.extras.grid = true;
             app.ui.extras.guides = true;
