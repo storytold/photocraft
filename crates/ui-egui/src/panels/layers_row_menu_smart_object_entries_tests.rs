@@ -1,0 +1,76 @@
+//! An embedded smart object's row menu lists New Smart Object via Copy, Export Contents… and
+//! Convert to Linked… in the measured order, and keeps Convert to Smart Object available (#18485).
+
+use craft::layers::ui::panel::MenuTarget;
+use craft::layers::ui::tree::LayerRowKey;
+use photocraft_doc::LayerId;
+use photocraft_engine::Session;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::panels::layers_tree::{PhotoLayers, row_menu};
+
+fn setup() -> (Box<PhotocraftApp>, LayerId) {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "SO"})).unwrap();
+    app.session
+        .edit("setup", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(2, 2, 10, 10), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let id = LayerId(app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap()["layer"].as_u64().expect("smart object id"));
+    (app, id)
+}
+
+fn menu(app: &PhotocraftApp, id: LayerId) -> Vec<Option<(String, bool)>> {
+    let st = app.session.active().unwrap();
+    let tree = PhotoLayers::new(app, st, &Default::default(), false, None);
+    row_menu(app, &tree, &MenuTarget::new(Some(LayerRowKey::Layer(id))))
+        .iter()
+        .map(|e| if e.is_separator() { None } else { e.value().map(|v| (v.clone(), e.is_enabled())) })
+        .collect()
+}
+
+fn values(menu: &[Option<(String, bool)>]) -> Vec<Option<String>> {
+    menu.iter().map(|e| e.as_ref().map(|(v, _)| v.clone())).collect()
+}
+
+fn at(menu: &[Option<(String, bool)>], id: &str) -> usize {
+    values(menu).iter().position(|v| v.as_deref() == Some(id)).unwrap_or_else(|| panic!("missing {id} in {menu:?}"))
+}
+
+#[test]
+fn embedded_smart_object_row_lists_the_measured_entries() {
+    let (app, id) = setup();
+    let m = menu(&app, id);
+    let convert = at(&m, "layer.smartObjects.convertToSmartObject");
+    let via_copy = at(&m, "layer.smartObjects.newSmartObjectViaCopy");
+    let replace = at(&m, "layer.smartObjects.replaceContents");
+    let export = at(&m, "layer.smartObjects.exportContents");
+    let to_linked = at(&m, "layer.smartObjects.convertToLinked");
+    let to_layers = at(&m, "layer.smartObjects.convertToLayers");
+    assert_eq!(via_copy, convert + 1, "New Smart Object via Copy follows Convert to Smart Object");
+    assert!(export > replace, "Export Contents… after Replace Contents…");
+    assert!(to_linked < to_layers, "Convert to Linked… before Convert to Layers");
+    // The engine greys Convert on a single layer that is already smart; the row menu follows
+    // the Layer menu (nesting needs a multi-layer selection, which is out of this issue's Where).
+    assert_eq!(
+        m[convert].as_ref().map(|(_, on)| *on),
+        Some(crate::menus::is_enabled(&app, "layer.smartObjects.convertToSmartObject")),
+        "Convert to Smart Object matches the Layer menu"
+    );
+}
+
+#[test]
+fn a_pixel_layer_row_does_not_gain_the_smart_object_block() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Ink"})).unwrap();
+    let id = app.session.active().and_then(|st| st.active_layer).unwrap();
+    let ids = values(&menu(&app, id));
+    assert!(!ids.iter().any(|v| v.as_deref() == Some("layer.smartObjects.newSmartObjectViaCopy")));
+    assert!(!ids.iter().any(|v| v.as_deref() == Some("layer.smartObjects.exportContents")));
+    assert!(!ids.iter().any(|v| v.as_deref() == Some("layer.smartObjects.convertToLinked")));
+}
