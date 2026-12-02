@@ -155,6 +155,9 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>) -> Cursor {
 
         let round = !block && crate::canvas::cursor_policy::pencil_tip_is_round(size);
         let tip = BrushTip::new(f64::from(size), BrushTipOutline::pixels(Rect::new(x0, y0, x1, y1), round));
+        // The Eraser's Block square stays as it is with Caps Lock on; Brush and Pencil mode and the Pencil keep
+        // the precise crosshair (#17697).
+        let options = if block { options.caps_lock_precise(false) } else { options };
         return BrushCursor::new(&tip).centre(centre).painting(painting).icon(icon).cursor(cx, &options, &space.view);
     }
     let Some((_, tip)) = &app.brush_tip else { return arrow };
@@ -171,3 +174,7 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>) -> Cursor {
         (cursor, _) => cursor,
     }
 }
+
+#[cfg(test)]
+#[path = "../canvas/eraser_block_caps_lock_cursor_tests.rs"]
+mod eraser_block_caps_lock_cursor_tests;

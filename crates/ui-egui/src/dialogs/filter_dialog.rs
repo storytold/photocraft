@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 use crate::PhotocraftApp;
 
 mod color_settings_presets;
-mod rows;
+pub(crate) mod rows;
 pub(crate) use color_settings_presets::reconcile as reconcile_color_settings;
 pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
 
@@ -596,8 +596,8 @@ fn builder(
         }
         if key == "image.mode.colorTable" {
             dialog = dialog.extra_buttons(vec![
-                ("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other)),
-                ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other)),
+                ("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true)),
+                ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other).stays_open(true)),
             ]);
         }
         dialog
@@ -721,6 +721,11 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     // An emptied embedded LUT is no data: a stored empty `data` would be read over the chosen `lut`.
     if command == "image.adjustments.colorLookup" && map.get("data").and_then(Value::as_str).is_some_and(str::is_empty) {
         map.remove("data");
+    }
+    // Data Order and Table Order belong to a `.cube` (#14423): values kept from one are not sent for another LUT.
+    if command == "image.adjustments.colorLookup" && !rows::lut_is_cube(fields) {
+        map.remove("dataOrder");
+        map.remove("tableOrder");
     }
     if command == "image.mode.indexedColor" {
         // The matte colour row belongs to the "custom" choice, which the command takes as the colour itself.
@@ -1126,6 +1131,11 @@ fn finish(
     }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
+    }
+    // OK in New Artboard from Layers makes the Artboard tool current, its bar showing the new board (#14579). A
+    // step dialog of a playing action keeps the tool, as scripts and the control channel do.
+    if outcome.is_ok() && cmd == "layer.new.artboardFromLayers" && token.is_none() {
+        crate::tool_memory::select(app, crate::state::Tool::Artboard);
     }
     if outcome.is_ok() {
         result.remember(ctx);

@@ -13,7 +13,7 @@ use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolHostResponse, T
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
 use craft::ui::style::DataColor;
 
-use super::defaults::{default_style_params, mask_style_from_active_layer};
+use super::defaults::{default_style_params, mask_style_from_active_layer, type_style_from_active_layer};
 use super::editing::begin_edit;
 use super::layout::{hit_layer, offset_at};
 
@@ -253,11 +253,14 @@ pub(crate) fn create_params(app: &PhotocraftApp, is_box: bool, s: &TypeSnapshot)
     // #12077: the measured case - a click, not a paragraph box, with the Horizontal Type Mask over
     // a horizontal text layer - starts the mask in that layer's font, style and size, as the
     // options bar shows them for the layer. The vertical mask and a box drag are not measured in
-    // the issue, so they keep today's tool options.
-    if mask
-        && !is_box
-        && s.tool == crate::state::Tool::HorizontalTypeMask
-        && let Some(style) = mask_style_from_active_layer(app)
+    // the issue, so they keep today's tool options. #17913: a Type tool click does the same.
+    let style = match s.tool {
+        _ if is_box => None,
+        crate::state::Tool::HorizontalTypeMask if mask => mask_style_from_active_layer(app),
+        crate::state::Tool::Type => type_style_from_active_layer(app),
+        _ => None,
+    };
+    if let Some(style) = style
         && let (Some(params), Some(style)) = (p.as_object_mut(), style.as_object())
     {
         params.extend(style.clone());
@@ -455,3 +458,7 @@ mod mask_click_text_layer_tests;
 #[cfg(test)]
 #[path = "mask_active_layer_style_tests.rs"]
 mod mask_active_layer_style_tests;
+
+#[cfg(test)]
+#[path = "new_text_active_style_tests.rs"]
+mod new_text_active_style_tests;
