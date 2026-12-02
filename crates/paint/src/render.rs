@@ -348,12 +348,23 @@ impl BrushContext {
         } else {
             crate::tip_reach(d.radius, hardness).max(d.radius)
         };
-        let square = rect_around(d, reach);
         let mips = if dual { self.dual_tip.as_deref() } else { self.tip.as_deref() };
+        let reach = if let Some(m) = mips.filter(|m| self.uses_pixel_hotspot(m, d, dual)) {
+            // Bilinear sampling reaches half a source texel beyond the tile. With an enlarged
+            // small source, that fringe plus the pixel hotspot can exceed the centered square.
+            // This path is axis-aligned and unprojected; all other tips keep their old bound.
+            let (w, h, _) = &m.levels[0];
+            let (w, h) = (*w as f32, *h as f32);
+            let (hx, hy) = self.sampled_hotspot(m, d, dual);
+            let source_reach = hx.max(w - hx).max(hy.max(h - hy)) + 0.5;
+            reach.max(source_reach * (2.0 * d.radius / w.max(h)))
+        } else {
+            reach
+        };
+        let square = rect_around(d, reach);
         match mips.and_then(|m| self.sampled_extent(m, d, dual)) {
-            // The square fits the tip at any angle; the rotated tip's own box is often far smaller
-            // (a long or squashed tip, an angle near a right angle). Every pixel outside it
-            // rasterises to 0, so it only trims the empty part of the square.
+            // The square contains the sampled support; the rotated tip's own box can trim its
+            // empty parts (a long or squashed tip, or an angle near a right angle).
             Some((rx, ry)) => {
                 let (rx, ry) = ((rx.ceil() as i32).saturating_add(2), (ry.ceil() as i32).saturating_add(2));
                 let (cx, cy) = (d.center.x.floor() as i32, d.center.y.floor() as i32);

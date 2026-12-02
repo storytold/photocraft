@@ -104,42 +104,44 @@ fn raster(ctx: &BrushContext, d: &Dab, dual: bool, rect: Rect) -> Vec<f32> {
 
 #[test]
 fn unmeasured_transforms_grey_float_dual_and_reduced_mip_paths_keep_their_bits() {
-    let b = brush(10, 10, 10.0);
-    let d = Dab::round(Point::new(30.25, 30.5), 5.0, 1.0);
-    let rect = Rect::new(0, 0, 70, 70);
-    let mut jitter = b.clone();
-    jitter.shape_dynamics.enabled = true;
-    jitter.shape_dynamics.size.jitter = 0.5;
-    let mut dual = b.clone();
-    dual.dual_brush.enabled = true;
-    dual.dual_brush.tip = TipShape::Sampled(GrayTile::from_fn(10, 10, |_, _| 1.0));
-    for (brush, dab, is_dual, fmt) in [
-        (BrushSettings { tip: TipShape::Round.into(), ..b.clone() }, d, false, Some(PixelFormat::RGBA8)),
-        (b.clone(), Dab { angle: 0.7, ..d }, false, Some(PixelFormat::RGBA8)),
-        (b.clone(), Dab { roundness: 0.4, ..d }, false, Some(PixelFormat::RGBA8)),
-        (b.clone(), Dab { flip_x: true, ..d }, false, Some(PixelFormat::RGBA8)),
-        (b.clone(), Dab { proj_scale: 0.8, ..d }, false, Some(PixelFormat::RGBA8)),
-        (b.clone(), Dab { radius: 1.0, ..d }, false, Some(PixelFormat::RGBA8)),
-        (b.clone(), d, false, Some(PixelFormat::RGBA32F)),
-        (b.clone(), d, false, None),
-        (jitter, d, false, Some(PixelFormat::RGBA8)),
-        (dual.clone(), d, false, Some(PixelFormat::RGBA8)),
-        (dual, d, true, Some(PixelFormat::RGBA8)),
-        (BrushSettings { tip: TipShape::Sampled(GrayTile::from_fn(10, 10, |_, _| 0.5)).into(), ..b }, d, false, Some(PixelFormat::RGBA8)),
-    ] {
-        let old = BrushContext::new(&brush);
-        let actual = old.clone().for_format(fmt);
-        assert_eq!(
-            raster(&actual, &dab, is_dual, rect).iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            raster(&old, &dab, is_dual, rect).iter().map(|v| v.to_bits()).collect::<Vec<_>>()
-        );
-        assert_eq!(actual.dab_rect(&dab, is_dual), old.dab_rect(&dab, is_dual));
+    for (source, size) in [(10, 10.0), (4, 128.0)] {
+        let b = brush(source, source, size);
+        let d = Dab::round(Point::new(30.25, 30.5), size / 2.0, 1.0);
+        let rect = Rect::new(0, 0, 70, 70);
+        let mut jitter = b.clone();
+        jitter.shape_dynamics.enabled = true;
+        jitter.shape_dynamics.size.jitter = 0.5;
+        let mut dual = b.clone();
+        dual.dual_brush.enabled = true;
+        dual.dual_brush.tip = TipShape::Sampled(GrayTile::from_fn(10, 10, |_, _| 1.0));
+        for (brush, dab, is_dual, fmt) in [
+            (BrushSettings { tip: TipShape::Round.into(), ..b.clone() }, d, false, Some(PixelFormat::RGBA8)),
+            (b.clone(), Dab { angle: 0.7, ..d }, false, Some(PixelFormat::RGBA8)),
+            (b.clone(), Dab { roundness: 0.4, ..d }, false, Some(PixelFormat::RGBA8)),
+            (b.clone(), Dab { flip_x: true, ..d }, false, Some(PixelFormat::RGBA8)),
+            (b.clone(), Dab { proj_scale: 0.8, ..d }, false, Some(PixelFormat::RGBA8)),
+            (b.clone(), Dab { radius: 1.0, ..d }, false, Some(PixelFormat::RGBA8)),
+            (b.clone(), d, false, Some(PixelFormat::RGBA32F)),
+            (b.clone(), d, false, None),
+            (jitter, d, false, Some(PixelFormat::RGBA8)),
+            (dual.clone(), d, false, Some(PixelFormat::RGBA8)),
+            (dual, d, true, Some(PixelFormat::RGBA8)),
+            (BrushSettings { tip: TipShape::Sampled(GrayTile::from_fn(10, 10, |_, _| 0.5)).into(), ..b }, d, false, Some(PixelFormat::RGBA8)),
+        ] {
+            let old = BrushContext::new(&brush);
+            let actual = old.clone().for_format(fmt);
+            assert_eq!(
+                raster(&actual, &dab, is_dual, rect).iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                raster(&old, &dab, is_dual, rect).iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            assert_eq!(actual.dab_rect(&dab, is_dual), old.dab_rect(&dab, is_dual));
+        }
     }
 }
 
 #[test]
 fn supported_sampling_matches_scalar_oracle_and_its_trimmed_bounds() {
-    for (w, h, size) in [(10, 10, 10.0), (10, 9, 15.0), (9, 10, 100.0)] {
+    for (w, h, size) in [(10, 10, 10.0), (10, 9, 15.0), (9, 10, 100.0), (4, 4, 128.0), (1, 4, 128.0), (3, 3, 128.0)] {
         let b = brush(w, h, size);
         let ctx = BrushContext::new(&b).for_format(Some(PixelFormat::RGBA16));
         let d = Dab::round(Point::new(30.1, 30.25), size / 2.0, 1.0);
@@ -157,5 +159,26 @@ fn supported_sampling_matches_scalar_oracle_and_its_trimmed_bounds() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn an_enlarged_small_tip_keeps_coverage_past_the_old_centered_square_in_the_real_stroke() {
+    let b = brush(4, 4, 128.0);
+    let d = Dab::round(Point::new(128.5, 128.5), 64.0, 1.0);
+    let wide = Rect::new(0, 0, 260, 260);
+    for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
+        let ctx = BrushContext::new(&b).for_format(Some(format));
+        let full = raster(&ctx, &d, false, wide);
+        let i = 128 * wide.width() as usize + 34;
+        assert_eq!(full[i], 0.0625, "the full sampler has a bilinear fringe at 34,128");
+        let bounds = ctx.dab_rect(&d, false);
+        assert!(bounds.x0 <= 34 && bounds.x1 > 34 && bounds.y0 <= 128 && bounds.y1 > 128, "the admitted raster bounds contain that sample: {bounds:?}");
+        // This passes through DabGenerator -> raster_pending's bounded sampling -> composition,
+        // rather than painting the deliberately oversized diagnostic rectangle above.
+        let surface = paint(&b, 128.5, 128.5, format);
+        let tolerance = if format == PixelFormat::RGBA8 { 1.0 / 255.0 } else { 1.0 / 65535.0 };
+        assert!((coverage(&surface, 34, 128) - 0.0625).abs() <= tolerance + 1e-6, "the real stroke retains the fringe in {format:?}");
+        assert!((coverage(&surface, 128, 34) - 0.0625).abs() <= tolerance + 1e-6, "the vertical fringe is retained too");
     }
 }
