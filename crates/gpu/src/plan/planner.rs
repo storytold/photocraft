@@ -370,6 +370,28 @@ impl<'a> Planner<'a> {
         Ok(self.emit(p))
     }
 
+    /// The knockout shape of a 32-bit layer of one Content pass as an `F_COVER` record, read from a
+    /// full-precision copy of its pixels: the CPU knocks out wherever the alpha is positive, and an
+    /// alpha of 2^-25 or less would round to zero in the half-float upload. `None` when the plain
+    /// shape holds all positive alphas (no half-float texture to round through).
+    fn knockout_record(&mut self, layer: &'a Layer) -> Result<Option<Slot>, Unsupported> {
+        if self.cx.depth != photocraft_color::SampleType::F32
+            || !layer.advanced.transparency_shapes
+            || matches!(layer.content, LayerContent::Adjustment(_))
+            || !single_content_pass(layer)
+        {
+            return Ok(None);
+        }
+        let mut p = self.content_pass(layer)?;
+        let Some(t) = p.tex.as_mut().filter(|t| TexKind::for_surface(Role::Content, t.surface.get().format()) == TexKind::Rgba16F) else {
+            return Ok(None);
+        };
+        t.role = Role::Coverage;
+        p.flags |= F_COVER;
+        p.opacity = 1.0;
+        Ok(Some(self.emit(p)))
+    }
+
     /// `compose::advanced::knockout_with`: inside the layer's shape the backdrop becomes `target`
     /// (consumed), then `draw` composites the layer, and layer opacity mixes the result back
     /// with the untouched backdrop: `R' + (1 − o)(B − B')`. `clip_alpha` keeps alpha from
@@ -382,16 +404,25 @@ impl<'a> Planner<'a> {
         backdrop: Slot,
         draw: impl FnOnce(&mut Self, Slot) -> Result<Slot, Unsupported>,
     ) -> Result<Slot, Unsupported> {
-        let shape = self.knockout_shape(layer)?;
-        let before = self.retain(backdrop);
         let partial = layer.opacity < 1.0;
-        let keep_shape = if partial { Some(self.retain(shape)) } else { None };
+        // A 32-bit shape takes its coverage from a record when a half-float upload would round a
+        // tiny positive alpha to nothing; the opacity correction below reads plain alpha, which
+        // that rounding changes only by the same tiny amount.
+        let record = self.knockout_record(layer)?;
+        let (mix, keep_shape) = match record {
+            Some(record) => (record, if partial { Some(self.knockout_shape(layer)?) } else { None }),
+            None => {
+                let shape = self.knockout_shape(layer)?;
+                (shape, if partial { Some(self.retain(shape)) } else { None })
+            }
+        };
+        let before = self.retain(backdrop);
         let mut p = Pass::new(Kernel::Lerp, 0);
         p.a = Some(backdrop);
         p.b = Some(target);
-        p.c = Some(shape);
+        p.c = Some(mix);
         p.flags = F_MIX_C;
-        p.params[0] = [0.0, if clip_alpha { 1.0 } else { 0.0 }, 0.0, 0.0];
+        p.params[0] = [if record.is_some() { 1.0 } else { 0.0 }, if clip_alpha { 1.0 } else { 0.0 }, 0.0, 0.0];
         let knocked = self.emit(p);
         let keep = if partial { Some(self.retain(knocked)) } else { None };
         let drawn = draw(self, knocked)?;
