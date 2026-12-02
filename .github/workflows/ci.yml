@@ -265,7 +265,7 @@ jobs:
         CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE
         PHOTOCRAFT_CI_EXCLUDE=photocraft-web photocraft-web-boot ${{ needs.platforms.outputs.windows_gpu == 'false' && 'photocraft-gpu' || '' }} ${{ needs.platforms.outputs.windows_skip }}
       timeout-minutes: 100
-      lint-command: cargo xtask ci clippy
+      lint-command: cargo xtask-gate clippy
       archive-command: cargo xtask-gate archive
       after-archive-command: cargo xtask-gate doctest
       test-shards: 6

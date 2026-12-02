@@ -62,6 +62,27 @@ pub(crate) fn layer_count_label(command: &str, multi: bool) -> Option<&'static s
     Some(if multi { several } else { one })
 }
 
+/// The context menu entries for a layer's row: [`entries`], led on the Background's row
+/// (`background`, [`photocraft_doc::Document::is_background`]) by Layer from Background… and a
+/// separator, the Layer › New entry (#16764). A multi-selection keeps the plain entries. The base of a clip group
+/// (`clip_base`, [`photocraft_engine::layer_multi_cmds::merges_clipping_mask`]) reads Merge Clipping Mask in place of
+/// Merge Down (#18481).
+pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool, clip_base: bool) -> Vec<Entry> {
+    let mut v: Vec<Entry> = Vec::new();
+    if background && !multi {
+        v.push(Some((tl!("Layer from Background…"), "layer.new.layerFromBackground")));
+        v.push(None);
+    }
+    v.extend(entries(l, multi, has_selection));
+    if clip_base
+        && !multi
+        && let Some(merge) = v.iter_mut().flatten().find(|e| e.1 == "layer.mergeDown")
+    {
+        *merge = (tl!("Merge Clipping Mask"), "layer.mergeLayers");
+    }
+    v
+}
+
 /// The context menu entries for a layer (Photoshop 2026 order, trimmed to the layer kind).
 pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     let mut v: Vec<Entry> = vec![Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions"))];
@@ -185,3 +206,7 @@ mod tests;
 #[cfg(test)]
 #[path = "layer_menu_artboard_group_tests.rs"]
 mod layer_menu_artboard_group_tests;
+
+#[cfg(test)]
+#[path = "background_row_menu_tests.rs"]
+mod background_row_menu_tests;

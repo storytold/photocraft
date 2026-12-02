@@ -19,6 +19,8 @@ mod gradient_alpha_method_tests;
 mod gradient_behind_mode_tests;
 #[cfg(test)]
 mod gradient_mask_history_name_tests;
+#[cfg(test)]
+mod gradient_mask_opacity_half_tests;
 pub mod paint_cmds;
 pub mod pick_cmds;
 pub mod redeye_cmds;

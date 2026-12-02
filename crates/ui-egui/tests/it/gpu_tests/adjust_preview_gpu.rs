@@ -162,15 +162,22 @@ fn pm(p: &[f32; 4]) -> [f32; 4] {
     [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]
 }
 
-fn diffs(a: &[[f32; 4]], b: &[[f32; 4]]) -> Vec<f32> {
-    a.iter().zip(b).map(|(x, y)| (0..4).map(|c| (pm(x)[c] - pm(y)[c]).abs()).fold(0.0, f32::max)).collect()
-}
-
 /// Largest difference, ignoring up to `skip` outliers.
 fn max_diff(a: &[[f32; 4]], b: &[[f32; 4]], skip: usize) -> f32 {
-    let mut d = diffs(a, b);
-    d.sort_by(|x, y| y.total_cmp(x));
-    d.get(skip).copied().unwrap_or(0.0)
+    assert_eq!(a.len(), b.len());
+    let diffs = a.iter().zip(b).map(|(x, y)| {
+        let (x, y) = (pm(x), pm(y));
+        x.into_iter().zip(y).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+    });
+    if skip == 0 {
+        diffs.fold(0.0, f32::max)
+    } else {
+        let mut diffs = diffs.collect::<Vec<_>>();
+        if skip >= diffs.len() {
+            return 0.0;
+        }
+        *diffs.select_nth_unstable_by(skip, |x, y| y.total_cmp(x)).1
+    }
 }
 
 #[test]
@@ -181,11 +188,18 @@ fn preview_layer_composites_on_the_gpu_like_the_command() {
     // command's CPU result (adds the command's rounding to the layer depth).
     let (tol_gpu, tol_cmd) = (2.0 / 255.0, 2.5 / 255.0);
     let mut worst = 0.0f32;
+    let full_sweep = photocraft_testkit::full_sweep();
     for mode in [ColorMode::Rgb, ColorMode::Grayscale] {
-        for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        for (depth_index, depth) in [SampleType::U8, SampleType::U16, SampleType::F32].into_iter().enumerate() {
             for selection in [false, true] {
                 let (doc, target) = document(mode, depth, selection);
-                for kind in photocraft_ui_egui::adjust_editors::KINDS {
+                for (kind_index, kind) in photocraft_ui_egui::adjust_editors::KINDS.into_iter().enumerate() {
+                    // Keep every shader at every mode and depth, sampling both mask
+                    // paths. The CPU test preview_composite_matches_the_destructive_command
+                    // already compares all combinations; the full GPU sweep keeps them too.
+                    if !full_sweep && selection != (kind_index + depth_index).is_multiple_of(2) {
+                        continue;
+                    }
                     let params = sample(kind);
                     let preview = match preview_document(&doc, target, kind, &params) {
                         Ok(p) => p,
@@ -209,7 +223,7 @@ fn preview_layer_composites_on_the_gpu_like_the_command() {
                     let mut s = photocraft_engine::Session::new();
                     s.add_document(doc.clone(), None);
                     s.select_layer(target).unwrap();
-                    s.execute(&format!("image.adjustments.{kind}"), params.clone()).unwrap();
+                    s.execute(&format!("image.adjustments.{kind}"), params).unwrap();
                     let cmd = photocraft_compose::render(&s.active().unwrap().doc, b).into_px();
                     let d = max_diff(&on_gpu, &cmd, skip);
                     worst = worst.max(d);
@@ -284,7 +298,7 @@ fn proxy_preview_composites_on_the_gpu() {
         let (doc, target) = document(ColorMode::Rgb, SampleType::U8, selection);
         let proxy = proxy_base(&base_document(&doc, target).unwrap(), 2);
         // Render the full document too, so both share the compositor's resident textures.
-        render_to_vec(&mut comp, &device, &queue, &doc, doc.bounds()).unwrap();
+        comp.render(&device, &queue, &doc, doc.bounds(), |_, _| {}).unwrap();
         for kind in photocraft_ui_egui::adjust_editors::KINDS {
             let p = proxy_with_settings(&proxy, kind, &sample(kind)).unwrap();
             let on_gpu = render_to_vec(&mut comp, &device, &queue, &p, p.bounds()).unwrap();
