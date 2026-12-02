@@ -237,13 +237,17 @@ impl History {
     fn discard_later_states(&mut self) {
         let kept = self.brush_source.filter(|id| self.redo.iter().any(|state| state.id == *id));
         // The kept state now follows the current one directly, so it covers the visibility changes
-        // of the states that go between them, as removing a state merges them into its successor.
+        // of the states between them, as removing a state merges them into its successor. Only
+        // those: `redo` runs farthest first, so a state the step drops that comes after the kept
+        // one stays beyond it.
         let mut spanned: Vec<LayerId> = Vec::new();
-        for state in self.redo.iter().filter(|state| Some(state.id) != kept) {
-            if let Some(tiles) = &mut self.tiles {
+        for state in self.redo.iter().rev().take_while(|state| Some(state.id) != kept) {
+            merge_ids(&mut spanned, &state.visibility);
+        }
+        if let Some(tiles) = &mut self.tiles {
+            for state in self.redo.iter().filter(|state| Some(state.id) != kept) {
                 tiles.remove(&state.doc);
             }
-            merge_ids(&mut spanned, &state.visibility);
         }
         self.redo.retain(|state| Some(state.id) == kept);
         if let Some(state) = self.redo.first_mut() {

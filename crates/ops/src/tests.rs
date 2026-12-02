@@ -489,6 +489,35 @@ fn a_step_keeping_a_later_source_spans_the_dropped_steps_visibility() {
 }
 
 #[test]
+/// The kept source need not be the farthest later state: a step also drops the states after it, and
+/// those stay beyond the kept one, so selecting the kept row does not apply their visibility changes.
+fn a_kept_source_with_later_dropped_states_does_not_span_them() {
+    let vis = |h: &History| {
+        let mut v: Vec<u64> = h.current_visibility().iter().map(|l| l.0).collect();
+        v.sort_unstable();
+        v
+    };
+    // Open, then steps A, B, C changing layers 1, 2, 3; back to A, so B is next and C farther.
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    for (i, label) in ["A", "B", "C"].into_iter().enumerate() {
+        edit(&mut h, &mut cur, label, |d| d.name = label.to_lowercase());
+        h.add_current_visibility(&[LayerId(i as u64 + 1)]);
+    }
+    cur = h.undo(cur).unwrap().0;
+    cur = h.undo(cur).unwrap().0;
+    assert!(h.set_brush_source(h.past_len() + 1), "the next later state (B) is the source");
+    let kept = h.row_id(h.past_len() + 1).unwrap();
+    let beyond = h.row_id(h.past_len() + 2).unwrap();
+    edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
+    assert_eq!(h.row_of(kept), Some(h.past_len() + 1), "the step kept B");
+    assert_eq!(h.row_of(beyond), None, "and dropped C, which came after it");
+    let (b, _) = h.redo(cur).unwrap();
+    assert_eq!(b.name, "b", "the kept state is the one selected");
+    assert_eq!(vis(&h), [2], "selecting B leaves C's visibility change where it was");
+}
+
+#[test]
 fn rollback_takes_the_last_record_back_exactly_in_both_modes() {
     // Non-linear, with redo states: the moved states go back to the redo side and the
     // document the step replaced (A) is current again, not the last former redo state (C).
