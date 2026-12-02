@@ -148,6 +148,31 @@ fn out_of_window_neighbours_read_as_zero() {
 }
 
 #[test]
+fn opaque_rgba_retains_ordered_colour_averages_and_alpha() {
+    let win = Rect::new(-5, -7, 33, 29);
+    let mut src = image(win, 4, true);
+    let px = src.data.as_chunks_mut::<4>().0;
+    for p in px.iter_mut() {
+        p[3] = 1.0;
+    }
+    let interior = 15 * (win.width() as usize + 1);
+    for (i, value) in [-0.0, f32::from_bits(1), -2.0, 3.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY].into_iter().enumerate() {
+        px[interior + i][i % 3] = value;
+    }
+    let ctx = Ctx { bounds: win, mode: ColorMode::Rgb, alpha: true };
+    // Include the window edges, where missing neighbours are still transparent black.
+    for radius in [12.0, 13.0] {
+        let quality = BlurQuality::High;
+        let mode = SmartBlurMode::Normal;
+        exact(
+            &smart_blur(&src, win, &ctx, radius, 25.0, quality, mode),
+            &smart_blur_oracle(&src, win, &ctx, radius, 25.0, quality, mode),
+            &format!("opaque RGBA r={radius}"),
+        );
+    }
+}
+
+#[test]
 fn nan_and_infinite_samples_match_the_oracle() {
     // A NaN difference is never over the threshold, so it is averaged in; an infinite one is.
     let win = Rect::new(0, 0, 24, 20);

@@ -232,6 +232,11 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
         (SmartBlurMode::Normal, 3, false) => smart_rows::<3, false>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 3, true) => smart_rows::<3, true>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 4, false) => smart_rows::<4, false>(src, out, inner, &lin, t, &mut res),
+        // For a dense kernel, one opacity scan elides redundant alpha arithmetic at each
+        // accepted neighbour. Subsampled kernels and non-opaque windows use the general path.
+        (SmartBlurMode::Normal, 4, true) if stride == 1 && lin.len() >= 64 && !inner.is_empty() && src.data.as_chunks::<4>().0.iter().all(|p| p[3] == 1.0) => {
+            smart_rows_impl::<4, true, true>(src, out, inner, &lin, t, &mut res)
+        }
         (SmartBlurMode::Normal, 4, true) => smart_rows::<4, true>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 5, false) => smart_rows::<5, false>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 5, true) => smart_rows::<5, true>(src, out, inner, &lin, t, &mut res),
@@ -300,11 +305,18 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
 /// order as [`smart_blur`]'s per-pixel loop, giving the same bits. Returns the area written: the
 /// rows finished, empty if the layout doesn't match.
 fn smart_rows<const N: usize, const A: bool>(src: &Image, out: Rect, inner: Rect, lin: &[isize], t: f32, res: &mut [f32]) -> Rect {
+    smart_rows_impl::<N, A, false>(src, out, inner, lin, t, res)
+}
+
+fn smart_rows_impl<const N: usize, const A: bool, const OPAQUE: bool>(src: &Image, out: Rect, inner: Rect, lin: &[isize], t: f32, res: &mut [f32]) -> Rect {
     let win = src.rect;
     if src.ch != N || inner.is_empty() || !win.contains_rect(&inner) || !out.contains_rect(&inner) {
         return Rect::EMPTY;
     }
     let cc = if A { N - 1 } else { N };
+    // At alpha 1, premultiplication is the identity and alpha's sum equals the weight sum.
+    // Keep the cropped alpha unchanged and sum the same colour samples in the same order.
+    let samples = if OPAQUE { cc } else { N };
     let (ww, ow, len) = (win.width() as usize, out.width() as usize, inner.width() as usize);
     let pixels = len * N;
     let mut acc = vec![[0.0f32; N]; len];
@@ -330,14 +342,14 @@ fn smart_rows<const N: usize, const A: bool>(src: &Image, out: Rect, inner: Rect
                     far |= (q[c] - m[c]).abs() > t;
                 }
                 let keep = !far;
-                if A {
+                if A && !OPAQUE {
                     let a = q[N - 1];
                     for c in 0..N - 1 {
                         s[c] += if keep { q[c] * a } else { -0.0 };
                     }
                     s[N - 1] += if keep { a } else { -0.0 };
                 } else {
-                    for c in 0..N {
+                    for c in 0..samples {
                         s[c] += if keep { q[c] } else { -0.0 };
                     }
                 }
@@ -350,10 +362,12 @@ fn smart_rows<const N: usize, const A: bool>(src: &Image, out: Rect, inner: Rect
         };
         for ((px, s), &w) in dst.as_chunks_mut::<N>().0.iter_mut().zip(&acc).zip(&wsum) {
             if w > 0.0 {
-                for c in 0..N {
+                for c in 0..samples {
                     px[c] = s[c] / w;
                 }
-                unpremul_px(px, A);
+                if !OPAQUE {
+                    unpremul_px(px, A);
+                }
             }
         }
     }
