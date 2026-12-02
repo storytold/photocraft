@@ -12,7 +12,7 @@ use craft::ui::contract::{Scroll, ShowContainer as _};
 use craft::ui::docking::DockHeights;
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::PanelRow;
-use craft::ui::runtime::commands::{CommandRef, CommandSet as _};
+use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
 use egui::{Rect, pos2, vec2};
 
 use std::sync::Arc;
@@ -145,7 +145,12 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::histogram_panel::run_fired,
         ..panel("histogram", || tl!("Histogram").to_string(), "chart_line", LEAST, |app, ui| scrolled(app, ui, super::histogram_panel::show))
     },
-    panel("info", || tl!("Info").to_string(), "info", LEAST, |app, ui| scrolled(app, ui, super::info::info_panel)),
+    PanelEntry {
+        rows: |_| vec![PanelRow::Command(CommandRef::from(InfoCommand::ColorSamplers))],
+        states: info_source_states,
+        run: info_run,
+        ..panel("info", || tl!("Info").to_string(), "info", LEAST, |app, ui| scrolled(app, ui, super::info::info_panel))
+    },
     PanelEntry {
         heights: Some(HISTORY_HEIGHTS),
         rows: super::history_menu_ui::panel_rows,
@@ -225,6 +230,41 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body),
     floating("notes", || tl!("Notes").to_string(), "square_plus", [260.0, 300.0], |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
+#[command(prefix = "info")]
+enum InfoCommand {
+    #[command(label = "Color Samplers")]
+    ColorSamplers,
+}
+
+fn has_color_samplers(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|doc| !doc.color_samplers.is_empty())
+}
+
+#[derive(craft::ui::contract::MemoProps)]
+struct InfoMenuFacts {
+    available: bool,
+    visible: bool,
+}
+
+fn info_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let facts = InfoMenuFacts { available: has_color_samplers(app), visible: !app.ui.analysis.hide_color_samplers };
+    derived_states(app, name, &facts, || {
+        vec![(CommandRef::from(InfoCommand::ColorSamplers), CommandState::new().enabled(facts.available).checked(!facts.available || facts.visible))]
+    })
+}
+
+fn info_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    if InfoCommand::from_ref(command) != Some(InfoCommand::ColorSamplers) {
+        return false;
+    }
+    if has_color_samplers(app) {
+        app.ui.analysis.hide_color_samplers = !app.ui.analysis.hide_color_samplers;
+        ctx.request_repaint();
+    }
+    true
+}
 
 /// The Color panel menu's states, from the panel's own state.
 fn color_states(app: &PhotocraftApp) -> SourceStates {
