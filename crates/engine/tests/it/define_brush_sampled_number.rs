@@ -78,6 +78,13 @@ fn a_taken_number_is_skipped_and_the_preset_is_kept() {
     let second = define(&mut s, json!({}));
     assert!(![first.as_str(), "Sampled Brush 1"].contains(&second.as_str()), "{second}");
     assert_eq!(user_presets(&s).len(), 3, "{:?}", user_presets(&s));
+
+    // The store matches names ignoring case, so a typed "sampled brush 1" is taken too.
+    let mut s = session();
+    define(&mut s, json!({"name": "sampled brush 1"}));
+    let first = define(&mut s, json!({}));
+    assert!(!first.eq_ignore_ascii_case("sampled brush 1"), "{first}");
+    assert_eq!(user_presets(&s).len(), 2, "{:?}", user_presets(&s));
 }
 
 /// A call that stores no preset leaves the number as it is.
