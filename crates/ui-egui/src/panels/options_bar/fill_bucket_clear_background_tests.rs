@@ -178,4 +178,18 @@ fn unmeasured_modes_depths_and_mask_targets_keep_the_previous_display() {
         crate::tool_memory::select(&mut app, Tool::Brush);
         stored(&app, false);
     }
+    let (mut app, background, _) = app(false);
+    select(&mut app, background);
+    app.session
+        .edit("mask fixture", |doc, _| {
+            doc.layer_mut(background).unwrap().mask = Some(photocraft_doc::LayerMask::reveal_all());
+            Ok(())
+        })
+        .unwrap();
+    app.ui.mask_target = true;
+    assert_eq!(crate::canvas::paint_target(&app), json!("mask"));
+    assert!(!super::bucket_background_normal(&app));
+    assert_eq!(brush_mode_menu::current(&app, Tool::PaintBucket), Some(Item::Clear));
+    crate::tool_memory::select(&mut app, Tool::Brush);
+    stored(&app, false);
 }

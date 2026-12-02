@@ -619,10 +619,6 @@ impl Default for ToolOptions {
     }
 }
 
-#[cfg(test)]
-#[path = "../cam_transform_on_drop_default_tests.rs"]
-mod cam_transform_on_drop_default_tests;
-
 impl ToolOptions {
     /// Commit Paint Bucket's displayed Normal after a measured Background tool/document close.
     pub(crate) fn set_bucket_normal(&mut self) {
@@ -631,3 +627,7 @@ impl ToolOptions {
         self.bucket_blend_mode = photocraft_color::BlendMode::Normal;
     }
 }
+
+#[cfg(test)]
+#[path = "../cam_transform_on_drop_default_tests.rs"]
+mod cam_transform_on_drop_default_tests;
