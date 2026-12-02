@@ -79,6 +79,27 @@ fn a_polygon_inside_the_canvas_selects_as_before() {
     }
 }
 
+/// Past the left or top edge, the part of the selection on the canvas is exactly the one the canvas-only
+/// rasterisation gave before #18117, so Fill and Delete keep today's result on the canvas.
+#[test]
+fn past_the_left_and_top_edges_the_canvas_part_is_unchanged() {
+    let canvas = Rect::new(0, 0, 400, 300);
+    for pts in [
+        [(250.3f32, 220.7f32), (-140.6, 180.2), (190.9, -130.4)],
+        [(-60.35, 40.15), (330.65, 90.45), (120.25, 280.85)],
+        [(30.45, -70.55), (370.15, 140.35), (10.75, 260.65)],
+    ] {
+        let mut s = session(400, 300);
+        s.execute("select.lasso", json!({"points": pts.map(|(x, y)| [x, y]), "polygonal": true})).unwrap();
+        let got = selection(&s);
+        assert!(!canvas.contains_rect(&got.content_bounds()), "{pts:?} reaches past the canvas");
+
+        let band = super::polygon_rows(&pts, canvas);
+        let before = super::combine_band(None, &sel::polygon(&pts, band, true), band, sel::SelectionMode::Replace).expect("a selection");
+        assert!(got.read_region(canvas) == before.read_region(canvas), "{pts:?}: the canvas part changed");
+    }
+}
+
 /// Delete acts on canvas pixels only: on the Background it paints the background colour into the
 /// same canvas pixels as the selection cut at the canvas edge.
 #[test]

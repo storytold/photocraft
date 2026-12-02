@@ -827,7 +827,22 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
     // edge; its y samples are whole rows plus the same sub-row fractions). Points on the
     // pasteboard widen the area, so the part past the canvas edge stays selected (#18117).
     let band = polygon_rows(pts, lasso_area(pts, area));
-    let mask = sel::polygon(pts, band, b(p, "antiAlias", true));
+    let anti_alias = b(p, "antiAlias", true);
+    let mut mask = sel::polygon(pts, band, anti_alias);
+    // Past the left or top edge the wider area moves the rasteriser's origin, which can shift an
+    // anti-aliased edge pixel by one level. The canvas part is rasterised over the canvas as
+    // before, so Fill and Delete keep today's result there.
+    if band.x0 < area.x0 || band.y0 < area.y0 {
+        let inner = polygon_rows(pts, area);
+        if !inner.is_empty() {
+            let (w, iw) = (band.width() as usize, inner.width() as usize);
+            let (dx, dy) = ((inner.x0 - band.x0) as usize, (inner.y0 - band.y0) as usize);
+            for (r, row) in sel::polygon(pts, inner, anti_alias).chunks_exact(iw).enumerate() {
+                let at = (dy + r) * w + dx;
+                mask[at..at + iw].copy_from_slice(row);
+            }
+        }
+    }
     let m = mode(p);
     let selected = s.edit(label, |doc, _| {
         doc.selection = combine_band(doc.selection.as_ref(), &mask, band, m);
