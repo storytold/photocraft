@@ -30,7 +30,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect,
     }
     show_clone_overlay(ui, app, at, rect);
     show_smoothing_string(ui, app, rect);
-    crate::object_finder::show(ui, app, at);
+    crate::object_finder::show(ui, app, rect, at);
     if let Some(at) = at {
         let shift = craft::ui::runtime::pointer::mods(ui.ctx()).shift;
         let tool = app.ui.tool;

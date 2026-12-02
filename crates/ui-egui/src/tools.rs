@@ -77,6 +77,8 @@ mod line_tool_defaults_tests;
 #[cfg(test)]
 mod note_import_show_tests;
 #[cfg(test)]
+mod object_finder_overlay_tests;
+#[cfg(test)]
 mod object_selection_gear_tests;
 #[cfg(test)]
 mod object_selection_mode_tests;
