@@ -21,6 +21,9 @@ use super::tool_commands;
 #[path = "toolbar_docking_tests.rs"]
 mod toolbar_docking_tests;
 #[cfg(test)]
+#[path = "toolbar_double_click_flyout_tests.rs"]
+mod toolbar_double_click_flyout_tests;
+#[cfg(test)]
 #[path = "toolbar_flyout_mark_tests.rs"]
 mod toolbar_flyout_mark_tests;
 #[cfg(test)]
@@ -227,7 +230,11 @@ fn rail<'a>(
     opens: Side,
     editing: bool,
 ) -> ToolRail<'a, Tool> {
-    let rail = ToolRail::new(Label::Empty, slots, current, remembered).opens(opens).edit_toolbar(tl!("Edit Toolbar…").to_string());
+    // Only Paint Bucket's active-icon double-click was measured (#17745); other groups keep their gesture.
+    let rail = ToolRail::new(Label::Empty, slots, current, remembered)
+        .opens(opens)
+        .double_click_flyout(Some(&Tool::PaintBucket))
+        .edit_toolbar(tl!("Edit Toolbar…").to_string());
     // The drawer's open flag is the one source of "editing".
     if editing { rail.editing() } else { rail }
 }
