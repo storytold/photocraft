@@ -6,7 +6,7 @@ use super::{
 };
 use photocraft_color::{PixelFormat, SampleType};
 use photocraft_doc::{Document, LayerId};
-use photocraft_paint::dynamics::DabGenerator;
+use photocraft_paint::dynamics::{DabGenerator, apply_pose};
 use photocraft_paint::mixer::{MixerState, apply_mixer_dab_region};
 use photocraft_paint::retouch::{Region, mix_back};
 use photocraft_paint::{BrushContext, Dab};
@@ -259,18 +259,25 @@ impl LiveMixer {
             for point in points {
                 // Bound each temporary dab batch without rejecting sparse mouse events or
                 // long Shift-click lines. Live and recorded replay use identical interpolation.
-                let start = self.core.last.unwrap_or(*point);
+                let mut point = *point;
+                if !self.core.ctx.brush.pose.override_pressure && !point.pressure_present {
+                    let posed = apply_pose(&self.core.ctx.brush, point);
+                    point.pressure = posed.pressure;
+                    point.pressure_present = posed.pressure_present;
+                }
+                let start = self.core.last.unwrap_or(point);
                 let steps = ((point.x - start.x).hypot(point.y - start.y) / 2048.0).ceil().max(1.0) as usize;
                 for step in 1..=steps {
                     let f = step as f64 / steps as f64;
                     let ff = f as f32;
                     let q = if step == steps {
-                        *point
+                        point
                     } else {
                         StrokePoint {
                             x: start.x + (point.x - start.x) * f,
                             y: start.y + (point.y - start.y) * f,
                             pressure: start.pressure + (point.pressure - start.pressure) * ff,
+                            pressure_present: start.pressure_present || point.pressure_present,
                             tilt_x: start.tilt_x + (point.tilt_x - start.tilt_x) * ff,
                             tilt_y: start.tilt_y + (point.tilt_y - start.tilt_y) * ff,
                             rotation: start.rotation + (point.rotation - start.rotation) * ff,
@@ -282,7 +289,7 @@ impl LiveMixer {
                     self.core.generator.push(&[q], &mut dabs, &mut dual);
                     damage = damage.union(&self.core.apply(&dabs)?);
                 }
-                self.core.last = Some(*point);
+                self.core.last = Some(point);
             }
             let mut finished = self.core.clone();
             let (mut dabs, mut dual) = (Vec::new(), Vec::new());

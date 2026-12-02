@@ -62,6 +62,27 @@ pub(crate) fn layer_count_label(command: &str, multi: bool) -> Option<&'static s
     Some(if multi { several } else { one })
 }
 
+/// The context menu entries for a layer's row: [`entries`], led on the Background's row
+/// (`background`, [`photocraft_doc::Document::is_background`]) by Layer from Background… and a
+/// separator, the Layer › New entry (#16764). A multi-selection keeps the plain entries. The base of a clip group
+/// (`clip_base`, [`photocraft_engine::layer_multi_cmds::merges_clipping_mask`]) reads Merge Clipping Mask in place of
+/// Merge Down (#18481).
+pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool, clip_base: bool) -> Vec<Entry> {
+    let mut v: Vec<Entry> = Vec::new();
+    if background && !multi {
+        v.push(Some((tl!("Layer from Background…"), "layer.new.layerFromBackground")));
+        v.push(None);
+    }
+    v.extend(entries(l, multi, has_selection));
+    if clip_base
+        && !multi
+        && let Some(merge) = v.iter_mut().flatten().find(|e| e.1 == "layer.mergeDown")
+    {
+        *merge = (tl!("Merge Clipping Mask"), "layer.mergeLayers");
+    }
+    v
+}
+
 /// The context menu entries for a layer (Photoshop 2026 order, trimmed to the layer kind).
 pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     let mut v: Vec<Entry> = vec![Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions"))];
@@ -78,6 +99,13 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     v.push(Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")));
     v.push(Some((tl!("Export As…"), "layer.exportAs")));
     v.push(None);
+    // A group's row leads the artboard block with New Artboard and Artboard from Group (#14566); the
+    // right-click selected the row, so both act on the clicked group. Artboards, frames and a
+    // multi-selection keep the block as it was.
+    if !multi && l.is_group() && l.artboard().is_none() && l.frame.is_none() {
+        v.push(Some((tl!("New Artboard"), "layer.new.artboard")));
+        v.push(Some((tl!("Artboard from Group"), "layer.new.artboardFromGroup")));
+    }
     v.push(Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")));
     v.push(Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")));
     if !multi && matches!(l.content, LayerContent::Shape(_) | LayerContent::Text(_)) {
@@ -174,3 +202,11 @@ pub(crate) fn color_name(color: LabelColor) -> &'static str {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "layer_menu_artboard_group_tests.rs"]
+mod layer_menu_artboard_group_tests;
+
+#[cfg(test)]
+#[path = "background_row_menu_tests.rs"]
+mod background_row_menu_tests;

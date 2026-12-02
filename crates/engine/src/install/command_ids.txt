@@ -637,6 +637,7 @@ layer.copyToDocument
 prefs.get
 prefs.set
 prefs.reset
+prefs.resetWarningDialogs
 edit.preferences.general
 edit.preferences.interface
 edit.preferences.workspace

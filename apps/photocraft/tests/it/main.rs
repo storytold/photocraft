@@ -2,6 +2,7 @@
 
 mod command_line_usage;
 mod control_exit_code;
+mod git_checkout;
 mod script_host;
 mod startup_without_display;
 

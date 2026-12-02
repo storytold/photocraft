@@ -543,6 +543,8 @@ pub struct Services {
     pub scripts: Option<crate::scripts::StartScriptFn>,
     /// Write bytes to a path (native) or trigger a download (web).
     pub write: Option<WriteFn>,
+    /// Publish a new file on the desktop, leaving any occupied destination intact.
+    pub write_new: Option<WriteFn>,
     /// Size and modification time of a file (native); `None` on the web, where Save never
     /// writes back to a file.
     pub file_stamp: Option<FileStampFn>,
