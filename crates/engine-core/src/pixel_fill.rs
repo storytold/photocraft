@@ -126,6 +126,48 @@ pub fn greyed_layer_modes(mode: ColorMode, depth: SampleType) -> &'static [Blend
     }
 }
 
+/// The blend modes New Group / New Group from Layers grey for `mode` at `depth` (#18278).
+/// Pass Through is never greyed. Separate from [`greyed_modes`] so Fill / Stroke / Fade stay as measured.
+pub fn group_greyed_modes(mode: ColorMode, depth: SampleType) -> &'static [BlendMode] {
+    use BlendMode::*;
+    match (mode, depth) {
+        (ColorMode::Grayscale, SampleType::U8) => &[DarkerColor, LighterColor, Hue, Saturation, Color, Luminosity],
+        (ColorMode::Grayscale, SampleType::F32) => &[
+            DarkerColor,
+            LighterColor,
+            Hue,
+            Saturation,
+            Color,
+            Luminosity,
+            ColorBurn,
+            LinearBurn,
+            Screen,
+            ColorDodge,
+            Overlay,
+            SoftLight,
+            HardLight,
+            VividLight,
+            LinearLight,
+            PinLight,
+            HardMix,
+            Exclusion,
+        ],
+        (ColorMode::Lab, SampleType::U8 | SampleType::U16) => &[Darken, ColorBurn, Lighten, ColorDodge, Difference, Exclusion, Subtract, Divide],
+        (ColorMode::Rgb, SampleType::F32) => {
+            &[ColorBurn, LinearBurn, Screen, ColorDodge, Overlay, SoftLight, HardLight, VividLight, LinearLight, PinLight, HardMix, Exclusion]
+        }
+        _ => &[],
+    }
+}
+
+/// An error for `cmd` when `blend` is one of [`group_greyed_modes`] for `doc`.
+pub fn check_group_mode_available(cmd: &str, doc: &Document, blend: BlendMode) -> Result<()> {
+    if blend == BlendMode::PassThrough || !group_greyed_modes(doc.mode, doc.depth).contains(&blend) {
+        return Ok(());
+    }
+    Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available for a new group in this document", blend.label()) })
+}
+
 /// An error for `cmd` when `blend` is one of [`greyed_modes`] for `doc`: the dialogs never offer it there.
 pub fn check_mode_available(cmd: &str, doc: &Document, blend: BlendMode) -> Result<()> {
     if !greyed_modes(doc.mode, doc.depth).contains(&blend) {

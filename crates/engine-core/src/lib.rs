@@ -353,6 +353,8 @@ mod embed_all_linked_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;
 #[cfg(test)]
+mod group_modes_gray_lab16_tests;
+#[cfg(test)]
 mod new_layer_name_counter_tests;
 #[cfg(test)]
 mod quick_mask_history_name_tests;

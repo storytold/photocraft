@@ -38,6 +38,10 @@ fn creation() -> Vec<CommandSpec> {
             crate::edit_cmds::layer_new_mode_enabled,
             |s, p| {
                 let opts = crate::group_options::GroupOptions::parse("layer.new.group", p)?;
+                if let Some(blend) = opts.blend() {
+                    let doc = &s.active().ok_or_else(|| crate::EngineError::Other("no document open".into()))?.doc;
+                    crate::pixel_fill::check_group_mode_available("layer.new.group", doc, blend)?;
+                }
                 let below = crate::group_options::below("layer.new.group", p)?;
                 let place = if below { crate::layer_place::Place::Below } else { crate::layer_place::Place::Auto };
                 let id = s.edit("New Group", |doc, active| {
