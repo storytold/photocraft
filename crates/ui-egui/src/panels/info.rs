@@ -171,6 +171,9 @@ fn channels<const N: usize>(v: &Value) -> Option<[u8; N]> {
 /// unit and the same RGB/CMYK readout as the pointer (one composite pixel each). A point with no colour
 /// to read is left out.
 pub(crate) fn sampler_rows(app: &mut PhotocraftApp) -> Vec<(SamplerReadout, [Label; 2])> {
+    if app.ui.analysis.hide_color_samplers {
+        return Vec::new();
+    }
     let readouts = sampler_readouts(app);
     let Some(st) = app.session.active() else { return Vec::new() };
     let (size, dpi) = (st.doc.size, f64::from(st.doc.resolution_dpi));
@@ -309,3 +312,7 @@ mod info_ruler_tests;
 #[cfg(test)]
 #[path = "info_unit_format_tests.rs"]
 mod info_unit_format_tests;
+
+#[cfg(test)]
+#[path = "info_color_samplers_toggle_tests.rs"]
+mod info_color_samplers_toggle_tests;
