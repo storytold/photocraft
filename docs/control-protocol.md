@@ -470,6 +470,31 @@ How each MCP tool maps onto control methods in bridge mode:
 
 Bridge previews capture the app window; passing `index` is an error. Headless `doc_render_preview` supports `index` without changing the active document.
 
+### MCP error codes
+
+A failed tool reports `isError: true` with a stable `structuredContent.code` and a readable
+`structuredContent.error`. Use the code for decisions and the message for display. The existing
+text content remains available, including the message when a large reply has room only for the
+code in structured content. JSON-RPC tool request errors retain their protocol error number and
+include the application code in `error.data.code`.
+
+| Code | Meaning |
+|---|---|
+| `unknown_command` | The tool or command name is unrecognized. |
+| `command_disabled` | The command cannot run in the current state. The `reason` field explains a known refusal. |
+| `no_document` | The operation requires an open document. |
+| `invalid_parameters` | The arguments are missing, invalid, or unsupported in the active mode. |
+| `path_not_authorized` | The session does not grant the requested file access. For a refused action step, `partialResult` contains the playback report and the number of steps that ran. |
+| `file_not_found` | An authorized file or required directory was not found. |
+| `cancelled` | A job was cancelled. A cancelled Batch can include completed output in `partialResult`. |
+| `budget_exceeded` | An operation or its response exceeds a limit. PSD memory refusals retain their byte counts. |
+| `internal_error` | The failure has no more specific category. |
+
+The same code names apply in headless and bridge mode. Desktop control replies use `errorCode`
+alongside the existing `error` field, including on terminal entries from `jobs.list`. Older
+desktop replies without a known code use `internal_error`. A command batch reports a failed
+step's code in that step's result.
+
 `doc_select` and `doc_close` work only in headless mode. The `ui_*` tools and `control_call` work only in bridge mode. A headless server (`--headless`, or plain `mcp` without the suite's `AI-MCP` flag) does not list them, and calling one is a protocol error for an unknown tool. Plain `mcp` with the flag lists them; while it runs headless because the app is closed, they return a tool error that explains how to start bridge mode.
 
 **Security note:** TCP control uses a bearer token, not client identity or general per-method

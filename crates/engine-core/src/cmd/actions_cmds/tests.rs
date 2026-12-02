@@ -1601,8 +1601,27 @@ fn playback_stops_when_a_nested_batch_cannot_write_its_error_log() {
     let played = s.execute("actions.play", json!({"action": "Run"})).unwrap();
     let failed = &played["failed"];
     assert_eq!(failed["step"], 0, "{played}");
+    assert_eq!(failed["errorCode"], "internal_error", "{played}");
     assert!(failed["error"].as_str().unwrap().contains("error log"), "{played}");
     assert!(failed["result"]["errorLogError"].is_string(), "{played}");
     assert_eq!(s.active().unwrap().doc.layers.len(), layers, "the step after the Batch must not run");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cancelled_nested_batch_keeps_its_code_and_partial_results() {
+    let batch = "file.automate.batch";
+    let mut result = json!({"files": ["saved.png"], "skipped": ["pending.png"], "errors": [], "cancelled": true});
+    let message = nested_failure(batch, &result).unwrap();
+    assert_eq!(message, "Batch was cancelled");
+    assert_eq!(nested_step_failure(0, batch, message, result.clone())["errorCode"], "cancelled");
+
+    result["errors"] = json!([{"file": "missing.png", "error": "not found"}]);
+    let message = nested_failure(batch, &result).unwrap();
+    let failed = nested_step_failure(0, batch, message.clone(), result.clone());
+    assert_eq!(failed["errorCode"], "cancelled");
+    assert_eq!(failed["result"], result);
+
+    result["failed"] = json!({"errorCode": "path_not_authorized"});
+    assert_eq!(nested_step_failure(0, batch, message, result)["errorCode"], "path_not_authorized");
 }

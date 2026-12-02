@@ -244,7 +244,7 @@ fn unreadable_native_drop(path: std::path::PathBuf) -> OsFile {
     file
 }
 
-/// Apply actual worker events and check the unmodified error sent to a waiting control client.
+/// Apply actual worker events and check the original message and fallback code sent to the client.
 #[cfg(not(target_arch = "wasm32"))]
 fn finish_read_failure(app: &mut PhotocraftApp, source: &str, reason: &str, worker_error: &str) {
     let job = app.jobs.opens.first().map(|tab| tab.job);
@@ -262,7 +262,7 @@ fn finish_read_failure(app: &mut PhotocraftApp, source: &str, reason: &str, work
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     if let Some(reply) = reply {
-        assert_eq!(reply.try_recv().unwrap(), json!({"ok": false, "error": worker_error}));
+        assert_eq!(reply.try_recv().unwrap(), json!({"ok": false, "error": worker_error, "errorCode": "internal_error"}));
     }
     let name = display_name(source);
     let wanted = if reason == "codec: unrecognized image format" { expected(&name) } else { format!("Couldn't open {name}: {reason}") };

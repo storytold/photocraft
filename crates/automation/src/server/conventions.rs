@@ -1,15 +1,20 @@
 //! Catalog metadata, strict tool envelopes and live resources.
 use super::{Arc, BatchParams, DocIndex, ListParams, McpError, Parameters, PhotocraftMcp, RunParams, ServerHandler, Value, fail, json};
+use crate::AutomationErrorCode;
 use rmcp::RoleServer;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, Implementation, ListResourcesResult, ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams,
-    ReadResourceResponse, ReadResourceResult, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, ErrorCode, Implementation, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 
 const DOCUMENT: &str = "photocraft://document";
 const COMMANDS: &str = "photocraft://commands";
 const INSTRUCTIONS: &str = "PhotoCraft image editor. Start with doc_new/doc_open, discover ids and parameter docs with command_list, edit with command_run or command_batch (one history step per command). Inspect with doc_inspect and render_preview; doc_save writes native .pcraft or exports by extension. File paths are relative to the read/write roots granted at launch; agent_folders tells where they are. ui_* tools and control_call, where listed, need the open app (bridge mode). Read photocraft://document and photocraft://commands for live JSON state.";
+
+fn invalid_tool_parameters(message: impl Into<std::borrow::Cow<'static, str>>) -> McpError {
+    McpError::invalid_params(message, Some(json!({"code": AutomationErrorCode::InvalidParameters})))
+}
 
 fn annotated(mut tool: Tool) -> Tool {
     let words = tool.name.replace('_', " ");
@@ -51,30 +56,48 @@ impl ServerHandler for PhotocraftMcp {
     }
 
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, McpError> {
-        if let Some(tool) = self.tool_router.get(&request.name) {
+        let tool = self.tool_router.get(&request.name);
+        let known_tool = tool.is_some();
+        if let Some(tool) = tool {
             let properties = tool.input_schema.get("properties").and_then(Value::as_object);
             if let Some(args) = &request.arguments
                 && let Some(key) = args.keys().find(|k| properties.is_none_or(|p| !p.contains_key(*k)))
             {
-                return Err(McpError::invalid_params(format!("unknown argument `{key}` for {}", request.name), None));
+                return Err(invalid_tool_parameters(format!("unknown argument `{key}` for {}", request.name)));
             }
         }
         if request.name == "command_batch" {
             let args = Value::Object(request.arguments.clone().unwrap_or_default());
-            let _: BatchParams = serde_json::from_value(args).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let _: BatchParams = serde_json::from_value(args).map_err(|e| invalid_tool_parameters(e.to_string()))?;
         }
-        if let Err(error) = self.ready().await {
+        if known_tool && let Err(error) = self.ready().await {
             return Ok(fail(error).into());
         }
         if request.name == "command_run" && self.headless_session().is_some() {
             let args = Value::Object(request.arguments.clone().unwrap_or_default());
-            let params: RunParams = serde_json::from_value(args).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let params: RunParams = serde_json::from_value(args).map_err(|e| invalid_tool_parameters(e.to_string()))?;
             if params.id == "file.export.renderVideo" {
                 return Ok(self.render_video_progress(params.params.unwrap_or_else(|| json!({})), context).await.into());
             }
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.tool_router.call(tcc).await
+        self.tool_router.call(tcc).await.map_err(|mut error| {
+            let code = if !known_tool {
+                AutomationErrorCode::UnknownCommand
+            } else if error.code == ErrorCode::INVALID_PARAMS {
+                AutomationErrorCode::InvalidParameters
+            } else {
+                AutomationErrorCode::InternalError
+            };
+            let mut data = match error.data.take() {
+                Some(Value::Object(fields)) => fields,
+                Some(details) => serde_json::Map::from_iter([("details".into(), details)]),
+                None => serde_json::Map::new(),
+            };
+            data.insert("code".into(), json!(code));
+            error.data = Some(Value::Object(data));
+            error
+        })
     }
 
     async fn list_resources(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListResourcesResult, McpError> {
