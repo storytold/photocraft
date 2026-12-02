@@ -82,13 +82,16 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let doc_bounds = st.doc.bounds();
     let sel = st.doc.selection.clone();
     // With no selection a layer inside an artboard is filled over the board only, as in the
-    // reference application (#17467); masks and channels keep the whole canvas.
+    // reference application (#17467); masks and channels keep the whole canvas. So does a layer
+    // whose pixels reach past its board, a case not measured there (an empty layer is inside).
     let board = id
         .filter(|_| !crate::commands::is_mask_target(p))
-        .and_then(|id| st.doc.artboard_of(id))
-        .and_then(|b| st.doc.layer(b))
-        .and_then(|b| b.artboard())
-        .map_or(doc_bounds, |a| a.rect.intersect(&doc_bounds));
+        .and_then(|id| {
+            let pixels = st.doc.layer(id)?.surface().map_or(Rect::EMPTY, |sf| sf.content_bounds());
+            let rect = st.doc.layer(st.doc.artboard_of(id)?)?.artboard()?.rect;
+            rect.contains_rect(&pixels).then_some(rect)
+        })
+        .map_or(doc_bounds, |r| r.intersect(&doc_bounds));
     let area = sel.as_ref().map_or(board, |m| m.content_bounds().intersect(&doc_bounds));
     let mut out = json!({ "contents": contents });
     let restore = contents == "history";

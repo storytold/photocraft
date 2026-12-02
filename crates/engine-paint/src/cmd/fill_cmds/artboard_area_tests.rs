@@ -67,3 +67,15 @@ fn a_layer_outside_any_artboard_fills_the_canvas_as_before() {
     s.execute(CMD, json!({"contents": "black"})).unwrap();
     assert_eq!(painted_bounds(&s, id), Rect::new(0, 0, 600, 400));
 }
+
+#[test]
+fn a_layer_partly_outside_its_artboard_fills_the_canvas_as_before() {
+    // Not measured in the reference application (#17467), so the whole canvas as today.
+    let (mut s, id) = board_session();
+    s.execute("select.rect", json!({"x": 50, "y": 20, "width": 100, "height": 80})).unwrap();
+    s.execute(CMD, json!({"contents": "black"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    assert_eq!(painted_bounds(&s, id), Rect::new(50, 20, 150, 100), "the layer reaches past the board");
+    s.execute(CMD, json!({"contents": "black"})).unwrap();
+    assert_eq!(painted_bounds(&s, id), Rect::new(0, 0, 600, 400));
+}
