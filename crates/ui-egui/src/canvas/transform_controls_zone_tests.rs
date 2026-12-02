@@ -34,26 +34,39 @@ fn drag(app: &mut PhotocraftApp, at: [f64; 2]) {
     tool_event(app, ToolEvent::Up { x: at[0] + 9.0, y: at[1] + 13.0 }, Modifiers::NONE);
 }
 
+/// Native pointer coordinates pass through f32 screen positions. A thousandth of a document pixel
+/// allows that round trip while still rejecting the wrong side, axis, anchor, or rotation.
+fn assert_resize_quad(q: [[f64; 2]; 4], bounds: [f64; 4], at: [f64; 2]) {
+    let [left, top, right, bottom] = bounds;
+    let expected = [[left, top], [right, top], [right, bottom], [left, bottom]];
+    for (actual, expected) in q.into_iter().zip(expected) {
+        for axis in 0..2 {
+            assert!((actual[axis] - expected[axis]).abs() < 1e-3, "{at:?}: expected {bounds:?}, got {q:?}");
+        }
+    }
+}
+
 #[test]
 fn every_edge_resizes_from_inside_and_outside_with_a_matching_press() {
     // Off the middle handles, on both halves of each edge and on opposite sides.
-    for (at, expected) in [
-        ([150.0, 90.0], CursorIcon::ResizeVertical),
-        ([250.0, 110.0], CursorIcon::ResizeVertical),
-        ([150.0, 210.0], CursorIcon::ResizeVertical),
-        ([250.0, 230.0], CursorIcon::ResizeVertical),
-        ([90.0, 130.0], CursorIcon::ResizeHorizontal),
-        ([110.0, 190.0], CursorIcon::ResizeHorizontal),
-        ([290.0, 130.0], CursorIcon::ResizeHorizontal),
-        ([310.0, 190.0], CursorIcon::ResizeHorizontal),
+    for (at, expected, bounds) in [
+        ([150.0, 90.0], CursorIcon::ResizeVertical, [100.0, 103.0, 300.0, 220.0]),
+        ([250.0, 110.0], CursorIcon::ResizeVertical, [100.0, 123.0, 300.0, 220.0]),
+        ([150.0, 210.0], CursorIcon::ResizeVertical, [100.0, 100.0, 300.0, 223.0]),
+        ([250.0, 230.0], CursorIcon::ResizeVertical, [100.0, 100.0, 300.0, 243.0]),
+        ([90.0, 130.0], CursorIcon::ResizeHorizontal, [99.0, 100.0, 300.0, 220.0]),
+        ([110.0, 190.0], CursorIcon::ResizeHorizontal, [119.0, 100.0, 300.0, 220.0]),
+        ([290.0, 130.0], CursorIcon::ResizeHorizontal, [100.0, 100.0, 299.0, 220.0]),
+        ([310.0, 190.0], CursorIcon::ResizeHorizontal, [100.0, 100.0, 319.0, 220.0]),
     ] {
         let mut app = app([200, 120], 1.0);
+        // Unlink the aspect ratio so a wrong resize axis cannot hide behind proportional scaling.
+        app.ui.tool_options.transform.aspect_linked = false;
         assert_eq!(hover(&mut app, at), Cursor::System(expected), "{at:?}");
         drag(&mut app, at);
         let t = app.ui.transform.as_ref().expect("the resize cursor starts a transform");
         let q = t.quad_array();
-        assert!((q[1][1] - q[0][1]).abs() < 1e-6 && (q[3][0] - q[0][0]).abs() < 1e-6, "edge resize does not rotate");
-        assert!((q[1][0] - q[0][0] - 200.0).abs() > 1.0 || (q[3][1] - q[0][1] - 120.0).abs() > 1.0, "the press actually resized");
+        assert_resize_quad(q, bounds, at);
     }
 }
 
@@ -67,6 +80,7 @@ fn opposite_corners_switch_from_diagonal_to_edge_at_the_same_integer_offsets() {
     ] {
         for distance in [0.0, 7.0, 8.0, 10.0] {
             let mut app = app([200, 120], 1.0);
+            app.ui.tool_options.transform.aspect_linked = false;
             let at = [corner[0] + outward[0] * distance, corner[1] + outward[1] * distance];
             let cursor = hover(&mut app, at);
             if distance <= 7.0 {
@@ -76,8 +90,16 @@ fn opposite_corners_switch_from_diagonal_to_edge_at_the_same_integer_offsets() {
             }
             drag(&mut app, at);
             let q = app.ui.transform.as_ref().expect("corner and edge cursors start resizing").quad_array();
-            assert!((q[1][1] - q[0][1]).abs() < 1e-6 && (q[3][0] - q[0][0]).abs() < 1e-6, "{at:?}: resize does not rotate");
-            assert!((q[1][0] - q[0][0] - 200.0).abs() > 1.0 || (q[3][1] - q[0][1] - 120.0).abs() > 1.0);
+            let mut bounds = [100.0, 100.0, 300.0, 220.0];
+            // Corners follow the drag delta, retaining the press offset. Edge bands follow the
+            // pointer's corresponding coordinate; their opposite full edge stays fixed.
+            if distance <= 7.0 || cursor == Cursor::System(CursorIcon::ResizeHorizontal) {
+                bounds[if outward[0] < 0.0 { 0 } else { 2 }] = if distance <= 7.0 { corner[0] + 9.0 } else { at[0] + 9.0 };
+            }
+            if distance <= 7.0 || cursor == Cursor::System(CursorIcon::ResizeVertical) {
+                bounds[if outward[1] < 0.0 { 1 } else { 3 }] = if distance <= 7.0 { corner[1] + 13.0 } else { at[1] + 13.0 };
+            }
+            assert_resize_quad(q, bounds, at);
         }
     }
 }
