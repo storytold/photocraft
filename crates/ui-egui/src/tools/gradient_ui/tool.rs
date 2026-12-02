@@ -94,7 +94,22 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
         "from": from, "to": to, "style": o.gradient_style, "reverse": o.gradient_reverse, "dither": o.gradient_dither,
         "opacity": o.fill_opacity, "mode": mode, "target": target,
     });
+    let status = (app.ui.status.clone(), app.ui.status_error);
     let result = app.run("paint.gradient", params);
+    // In Gradient mode a hidden or Lock All layer's mask is refused with the reference's alert (#18637); Classic keeps
+    // its press-time alerts and the status bar.
+    if !o.gradient_classic
+        && let Err(error) = &result
+    {
+        use photocraft_engine::hidden_target::{GRADIENT_MASK_HIDDEN, GRADIENT_MASK_LOCKED};
+        let text = error.to_string();
+        if let Some(message) = [GRADIENT_MASK_HIDDEN, GRADIENT_MASK_LOCKED].into_iter().find(|m| text.contains(m)) {
+            // The alert says it; `run` put it on the status bar too.
+            (app.ui.status, app.ui.status_error) = status;
+            let _ = crate::dialogs::alerts::alert(app, tl!(message).to_string());
+            return;
+        }
+    }
     report(app, result);
 }
 
@@ -172,3 +187,7 @@ impl CanvasTool for GradientTool<'_> {
         ToolPath::Command("the New Gradient Fill Layer command")
     }
 }
+
+#[cfg(test)]
+#[path = "../gradient_mask_target_alerts_tests.rs"]
+mod gradient_mask_target_alerts_tests;
