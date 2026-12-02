@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::color_cmds::ColorExt;
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
