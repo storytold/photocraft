@@ -71,6 +71,15 @@ fn delete_off_crops_as_delete_on_in_the_forced_modes() {
             assert_eq!(off.active().unwrap().doc.mode, mode);
             let before = entries(&off);
             let had_background = off.active().unwrap().doc.background().is_some();
+            if mode == ColorMode::Bitmap && crop.get("angle").is_some() {
+                // #17678: a turned crop is refused in Bitmap whatever Delete says (crop_bitmap_turn_tests.rs).
+                for (s, delete) in [(&mut off, false), (&mut on, true)] {
+                    let mut p = crop.clone();
+                    p["deleteCroppedPixels"] = json!(delete);
+                    assert!(s.execute("image.crop", p).is_err(), "Bitmap {crop}: a turned crop is refused");
+                }
+                continue;
+            }
             let mut p = crop.clone();
             p["deleteCroppedPixels"] = json!(false);
             off.execute("image.crop", p).unwrap();
