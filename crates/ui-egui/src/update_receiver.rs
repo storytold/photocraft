@@ -6,6 +6,10 @@ use crate::PhotocraftApp;
 use crate::file_open::{ClaimedOpenStatus, is_native_update_document_path};
 use crate::update_file_ownership::UpdateFileOwnership;
 
+mod channel;
+
+pub use channel::{ExplicitUpdateChannel, OfferOutcome};
+
 /// One authorized document offer from the desktop host. The host binds this channel and the
 /// reply to the verified update launch before forwarding the request to the editor thread.
 pub struct ExplicitUpdateOffer {
