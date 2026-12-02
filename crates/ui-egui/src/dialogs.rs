@@ -8,7 +8,7 @@ use craft::host::Host;
 use craft::settings::Remembered;
 use craft::ui::dialog::{DialogId, DialogResult, HeldOk, PromptAnswer, StandardPrompt};
 use photocraft_doc::DocId;
-use photocraft_engine::prefs::Preferences;
+use photocraft_engine::prefs::{Preferences, WARNING_DIALOG_KEYS};
 use serde_json::Value;
 
 use crate::PhotocraftApp;
@@ -559,6 +559,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::filter_dialog::reconcile_match_color(app);
     filter_preview_ui::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
+    alerts::feed_restored_warning(app, ui.ctx());
     app.framework.dialogs.run(ui);
     take_results(app, &ui.ctx().clone());
 }
@@ -693,23 +694,10 @@ const ENGINE_READ: &[&str] =
 /// copied there only while it holds none. An empty recorded Content-Aware Fill step plays with the engine's copy (#14254).
 const ENGINE_READ_SHARED: &[&str] = &[photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS];
 
-/// The "Don't show again" entries (`{"skip": true}`), by key, as their prompt modules read them. Told apart by key, not
-/// by the shape of the value.
-fn dont_show_again_keys() -> [&'static str; 6] {
-    [
-        delete_layer_prompt::PREF,
-        live_shape_prompt::PREF,
-        assign_profile_layers_alert::PREF,
-        crate::analysis::note_alerts::DELETE_NOTE_PREF,
-        crate::retouch_ui::CAM_NO_PIXELS_PREF,
-        replace_layer_mask_prompt::PREF,
-    ]
-}
-
 /// Where the remembered value of the preference entry `key` goes: `None` keeps it in `Preferences.dialogs`, else the
 /// scope it moves to. Order: keep, then route, then the generic `photocraft.<key>`.
 fn memory_destination(key: &str) -> Option<String> {
-    if ENGINE_READ.contains(&key) || dont_show_again_keys().contains(&key) {
+    if ENGINE_READ.contains(&key) || WARNING_DIALOG_KEYS.contains(&key) {
         return None;
     }
     // The keys the app passes to a workspace or dialog (`select.refineEdge.workspace`, `edit.contentAwareFill.workspace`,
