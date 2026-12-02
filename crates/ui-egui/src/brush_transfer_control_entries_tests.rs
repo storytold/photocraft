@@ -89,7 +89,7 @@ fn rotation_loaded_by_command_or_preset_keeps_the_same_dabs_after_the_menu_opens
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         if preset {
             let loaded: BrushPreset = serde_json::from_value(json!({"name": "Legacy Rotation", "brush": brush})).unwrap();
-            app.session.tools.presets.push(loaded);
+            std::sync::Arc::make_mut(&mut *app.session.tools.presets).push(loaded);
             app.run("tools.setBrush", json!({"preset": "Legacy Rotation"})).unwrap();
         } else {
             app.run("tools.setBrush", json!({"brush": brush})).unwrap();
