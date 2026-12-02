@@ -175,50 +175,70 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     // where straight stops give 0.0625.
     let method_param = p.get("method");
     let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
-    let stops = match method {
-        Some(m) if stops.len() >= 2 => {
-            let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
-            // Smooth at 100 % Smoothness bakes the colour and opacity stops apart: the colours by
-            // the method, the opacity by Smooth's measured transparency curve (#12010). Merged
-            // stops would take the nearest stop's alpha. Other Smoothness values keep that path;
-            // the other methods use straight opacity between the merged stops until measured.
-            let split = if m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0 { split_stops(s, p, fg)? } else { None };
-            match split {
-                Some(split)
-                    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask
-                        && s.active().is_some_and(|st| {
-                            use photocraft_color::{ColorMode, SampleType};
-                            matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab)
-                                && matches!(st.doc.depth, SampleType::U8 | SampleType::U16)
-                        }) =>
-                {
-                    smooth_split_stops_with(split, photocraft_io::gradient_bake::bake_smooth_mask_opacity)
-                }
-                Some(split) => smooth_split_stops(split),
-                None => {
-                    let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
-                    let mids = vec![0.5; stops.len() - 1];
-                    let baked = if m == photocraft_io::GradientMethod::Smooth {
-                        photocraft_io::bake_gradient(colors, &mids, smoothness, m)
-                    } else {
-                        photocraft_io::gradient_bake::bake_with_linear_alpha(colors, &mids, smoothness, m)
-                    };
-                    baked
-                        .into_iter()
-                        .map(|(t, c)| {
-                            let rgb = c.to_rgb();
-                            (t, [rgb[0], rgb[1], rgb[2], c.alpha])
-                        })
-                        .collect()
+    let target = crate::channel_cmds::target_of(p);
+    let mode = fill_mode(p, "paint.gradient", false)?;
+    // Measured Classic Gradient tool on a Normal 32-bit Grayscale mask (#18672). Gradient mode
+    // and non-Normal blends were not measured and keep today's Rec. 601 path.
+    let gray32_mask_linear = target == crate::channel_cmds::Target::Mask
+        && p.get("classic") != Some(&Value::Bool(false))
+        && matches!(mode, FillMode::Blend(photocraft_color::BlendMode::Normal))
+        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale && st.doc.depth == SampleType::F32);
+    // On that target the Linear method matches Classic; Smooth / Perceptual at 100 % Smoothness use
+    // measured linear-light Y tables instead of the RGB bake (#18672).
+    let bake_method = match method {
+        Some(photocraft_io::GradientMethod::Linear) if gray32_mask_linear => Some(photocraft_io::GradientMethod::Classic),
+        other => other,
+    };
+    let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
+    let gray32_eased = gray32_mask_linear && smoothness >= 1.0;
+    let stops = if gray32_eased && bake_method == Some(photocraft_io::GradientMethod::Smooth) {
+        gray32_mask_eased_stops(s, p, fg, &GRAY32_SMOOTH_Y, Some(&GRAY32_SMOOTH_OPACITY_FADE))?
+    } else if gray32_eased && bake_method == Some(photocraft_io::GradientMethod::Perceptual) {
+        gray32_mask_eased_stops(s, p, fg, &GRAY32_PERCEPTUAL_Y, None)?
+    } else {
+        let stops = match bake_method {
+            Some(m) if stops.len() >= 2 => {
+                // Smooth at 100 % Smoothness bakes the colour and opacity stops apart: the colours by
+                // the method, the opacity by Smooth's measured transparency curve (#12010). Merged
+                // stops would take the nearest stop's alpha. The other methods and Smoothness values
+                // were not measured in the Gradient tool and keep the merged stops.
+                let split = if m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0 { split_stops(s, p, fg)? } else { None };
+                match split {
+                    Some(split)
+                        if target == crate::channel_cmds::Target::Mask
+                            && s.active().is_some_and(|st| {
+                                matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab)
+                                    && matches!(st.doc.depth, SampleType::U8 | SampleType::U16)
+                            }) =>
+                    {
+                        smooth_split_stops_with(split, photocraft_io::gradient_bake::bake_smooth_mask_opacity)
+                    }
+                    Some(split) => smooth_split_stops(split),
+                    None => {
+                        let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
+                        let mids = vec![0.5; stops.len() - 1];
+                        let baked = if m == photocraft_io::GradientMethod::Smooth {
+                            photocraft_io::bake_gradient(colors, &mids, smoothness, m)
+                        } else {
+                            photocraft_io::gradient_bake::bake_with_linear_alpha(colors, &mids, smoothness, m)
+                        };
+                        baked
+                            .into_iter()
+                            .map(|(t, c)| {
+                                let rgb = c.to_rgb();
+                                (t, [rgb[0], rgb[1], rgb[2], c.alpha])
+                            })
+                            .collect()
+                    }
                 }
             }
-        }
-        _ => stops,
+            _ => stops,
+        };
+        // Flat / straight stops only — Classic already matches RGB32 display-referred levels.
+        if gray32_mask_linear && bake_method.is_none() { gray32_mask_flat_stops(stops) } else { stops }
     };
     let reverse = b(p, "reverse", false);
     let opacity = opacity(p, "paint.gradient")?;
-    let mode = fill_mode(p, "paint.gradient", false)?;
-    let target = crate::channel_cmds::target_of(p);
     // Masks and channels have no transparency to paint behind: Behind would change nothing there.
     if mode == FillMode::Behind && target != crate::channel_cmds::Target::Pixels {
         return Err(EngineError::BadParams { cmd: "paint.gradient".into(), msg: "mode `behind` paints only a layer's pixels, not a mask or channel".into() });
@@ -259,6 +279,134 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// Measured Smooth black→white Y on a 32-bit Grayscale mask (#18672), at t = 0, 1/20, …, 1.
+const GRAY32_SMOOTH_Y: [f32; 21] = [
+    0.0000, 0.0000, 0.0005, 0.0021, 0.0057, 0.0125, 0.0235, 0.0397, 0.0618, 0.0903, 0.1250, 0.1676, 0.2211, 0.2860, 0.3635, 0.4532, 0.5543, 0.6650,
+    0.7810, 0.8968, 1.0000,
+];
+
+/// Measured Perceptual black→white Y on a 32-bit Grayscale mask (#18672).
+const GRAY32_PERCEPTUAL_Y: [f32; 21] = [
+    0.0000, 0.0000, 0.0002, 0.0012, 0.0035, 0.0083, 0.0172, 0.0315, 0.0531, 0.0838, 0.1250, 0.1779, 0.2431, 0.3200, 0.4085, 0.5061, 0.6098, 0.7163,
+    0.8199, 0.9163, 1.0000,
+];
+
+/// Measured Smooth opacity fade (0→1 toward the transparent end) on a Gray32 mask (#18672).
+const GRAY32_SMOOTH_OPACITY_FADE: [f32; 21] = [
+    0.000000, 0.103300, 0.219300, 0.335400, 0.446100, 0.547300, 0.637000, 0.714500, 0.779400, 0.832900, 0.875500, 0.909691, 0.938223, 0.960297,
+    0.976527, 0.987532, 0.994308, 0.997944, 0.999505, 0.999955, 1.000000,
+];
+
+/// CIE Y of linearised sRGB for a 32-bit Grayscale mask stop (#18672).
+fn gray32_mask_stop_y(rgb: [f32; 3]) -> f32 {
+    use photocraft_color::convert::{SRGB_TO_XYZ_D50, srgb_to_linear};
+    let lin = rgb.map(srgb_to_linear);
+    SRGB_TO_XYZ_D50[1][0] * lin[0] + SRGB_TO_XYZ_D50[1][1] * lin[1] + SRGB_TO_XYZ_D50[1][2] * lin[2]
+}
+
+/// Flat / straight stops: store CIE Y, keep stop alpha as given (#18672).
+fn gray32_mask_flat_stops(stops: Vec<(f32, [f32; 4])>) -> Vec<(f32, [f32; 4])> {
+    stops
+        .into_iter()
+        .map(|(t, c)| {
+            let y = gray32_mask_stop_y([c[0], c[1], c[2]]);
+            (t, [y, y, y, c[3]])
+        })
+        .collect()
+}
+
+/// Smooth / Perceptual on a Gray32 mask: endpoint CIE Y densified with a measured Y ease; opacity
+/// stays display-referred and may follow a measured fade (#18672).
+fn gray32_mask_eased_stops(
+    s: &Session,
+    p: &Value,
+    fg: [f32; 4],
+    y_table: &[f32; 21],
+    opacity_fade: Option<&[f32; 21]>,
+) -> Result<Vec<(f32, [f32; 4])>> {
+    let (colors, opacity) = match split_stops(s, p, fg)? {
+        Some((cs, os)) => {
+            let colors: Vec<(f32, [f32; 4])> = cs
+                .into_iter()
+                .map(|(t, c)| {
+                    let rgb = c.to_rgb();
+                    (t, [rgb[0], rgb[1], rgb[2], 1.0])
+                })
+                .collect();
+            (colors, os)
+        }
+        None => {
+            let stops: Vec<(f32, [f32; 4])> = match gradients::tool_stops(s, p)? {
+                Some(st) => st,
+                None => {
+                    let colors: Vec<[f32; 4]> =
+                        p.get("colors").and_then(Value::as_array).map(|a| a.iter().map(|v| color(Some(v), fg)).collect()).unwrap_or_else(|| vec![fg]);
+                    let n = colors.len();
+                    colors
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, c)| (if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 }, c))
+                        .collect()
+                }
+            };
+            let opacity: Vec<(f32, f32)> = stops.iter().map(|(t, c)| (*t, c[3])).collect();
+            let colors: Vec<(f32, [f32; 4])> = stops
+                .into_iter()
+                .map(|(t, mut c)| {
+                    c[3] = 1.0;
+                    (t, c)
+                })
+                .collect();
+            (colors, opacity)
+        }
+    };
+    let ys: Vec<(f32, f32)> = colors.iter().map(|(t, c)| (*t, gray32_mask_stop_y([c[0], c[1], c[2]]))).collect();
+    let cbrt = |y: f32| y.max(0.0).cbrt();
+    let y_at = |u: f32| -> f32 {
+        let first = ys.first().copied().unwrap_or((0.0, 0.0));
+        if ys.len() < 2 || u <= first.0 {
+            return first.1;
+        }
+        for w in ys.windows(2) {
+            let ((t0, a), (t1, b)) = (w[0], w[1]);
+            if u <= t1 {
+                let local = ((u - t0) / (t1 - t0).max(1e-6)).clamp(0.0, 1.0);
+                let e = gray32_table_at(y_table, local).max(0.0).cbrt();
+                return (cbrt(a) + (cbrt(b) - cbrt(a)) * e).powi(3);
+            }
+        }
+        ys.last().map(|s| s.1).unwrap_or(0.0)
+    };
+    let o0 = opacity.first().map(|o| o.1).unwrap_or(1.0);
+    let o1 = opacity.last().map(|o| o.1).unwrap_or(o0);
+    let varying = opacity.iter().any(|o| (o.1 - o0).abs() > 1e-6);
+    let a_at = |u: f32| -> f32 {
+        if !varying {
+            return o0.clamp(0.0, 1.0);
+        }
+        let fade = match opacity_fade {
+            Some(fade) => gray32_table_at(fade, u.clamp(0.0, 1.0)),
+            None => u.clamp(0.0, 1.0),
+        };
+        (o0 + (o1 - o0) * fade).clamp(0.0, 1.0)
+    };
+    const N: usize = 600;
+    Ok((0..=N)
+        .map(|i| {
+            let t = i as f32 / N as f32;
+            let y = y_at(t);
+            (t, [y, y, y, a_at(t)])
+        })
+        .collect())
+}
+
+fn gray32_table_at(table: &[f32; 21], t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0) * 20.0;
+    let i = (x as usize).min(19);
+    let f = x - i as f32;
+    table[i] * (1.0 - f) + table[i + 1] * f
 }
 
 /// The History step `p` makes: a drag into a layer mask names the mask (#17519); every other
@@ -379,6 +527,10 @@ mod bucket_bitmap_tests;
 #[cfg(test)]
 #[path = "gradient_mask_smooth_transparency_tests.rs"]
 mod gradient_mask_smooth_transparency_tests;
+
+#[cfg(test)]
+#[path = "gradient_mask_gray32_tests.rs"]
+mod gradient_mask_gray32_tests;
 
 #[cfg(test)]
 mod bucket_behind_tests;
