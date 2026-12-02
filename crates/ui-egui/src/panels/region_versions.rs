@@ -71,11 +71,10 @@ pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
     version(app, (item, zoom, message, super::chrome_ui::render_path_label(app), progress))
 }
 
-/// The version of the toolbar's footer: the colour chips' two colours, whether the active document is in Quick Mask and
-/// the screen mode the Screen Mode button shows. A shortcut changed in the keymap reaches the buttons' tooltips through
-/// the framework, which tracks the keymap a view reads.
+/// The version of the toolbar's footer: the colour chips, the active document's Quick Mask state and the screen mode.
+/// A shortcut changed in the keymap reaches the buttons' tooltips through the framework, which tracks the keymap a view reads.
 pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
-    let quick_mask = app.session.active().is_some_and(|st| st.doc.quick_mask.is_some());
+    let quick_mask = super::toolbar::QuickMaskState::of(app);
     version(app, (colours(app), quick_mask, app.ui.view.screen_mode))
 }
 
