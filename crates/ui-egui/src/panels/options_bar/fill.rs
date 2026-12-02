@@ -92,6 +92,28 @@ pub(crate) const PAINT_BUCKET_OPACITY_ALERT: &str = "An integer between 1% and 1
 /// the framework's wording of a whole-number range without a unit.
 pub(crate) const PAINT_BUCKET_TOLERANCE_ALERT: &str = "An integer between 0 and 255 is required. Closest value inserted.";
 
+/// A stored Clear or Behind is shown and applied as Normal on the measured RGB/8 Background.
+/// Other modes, depths and painting targets keep their previous behavior (#17738).
+pub(crate) fn bucket_background_normal(app: &PhotocraftApp) -> bool {
+    (app.ui.tool_options.bucket_clear || app.ui.tool_options.bucket_behind)
+        && crate::canvas::paint_target(app) == serde_json::json!("pixels")
+        && app.session.active().is_some_and(|st| {
+            st.doc.mode == photocraft_doc::ColorMode::Rgb
+                && st.doc.depth == photocraft_doc::SampleType::U8
+                && st.active_layer.is_some_and(|id| {
+                    let locks = st.doc.effective_locks(id);
+                    st.doc.is_background(id) && !locks.pixels && !locks.all
+                })
+        })
+}
+
+/// Commit the shown mode only when leaving the selected bucket tool, not while viewing a layer.
+pub(crate) fn commit_bucket_mode(app: &mut PhotocraftApp) {
+    if app.ui.tool == Tool::PaintBucket && bucket_background_normal(app) {
+        app.ui.tool_options.set_bucket_normal();
+    }
+}
+
 /// The Paint Bucket's members: Fill source, Mode, Opacity, Tolerance, Anti-alias, Contiguous and All Layers. Opacity
 /// takes whole percents 1..100 and Tolerance whole numbers 0..255; a value typed past either range becomes the
 /// closest one with the reference's alert, as does a fraction typed in Tolerance; a fraction typed in Opacity rounds
@@ -107,7 +129,9 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .tooltip(tl!("Set source for fill area").to_owned())
         .show(ui);
     let o = &app.ui.tool_options;
-    let shown = if o.bucket_clear {
+    let shown = if bucket_background_normal(app) {
+        PaintMode::Blend(BlendMode::Normal)
+    } else if o.bucket_clear {
         PaintMode::Clear
     } else if o.bucket_behind {
         PaintMode::Behind
@@ -162,3 +186,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let _ = crate::dialogs::alerts::alert(app, tl!(PAINT_BUCKET_TOLERANCE_ALERT));
     }
 }
+
+#[cfg(test)]
+#[path = "fill_bucket_clear_background_tests.rs"]
+mod bucket_clear_background_tests;
