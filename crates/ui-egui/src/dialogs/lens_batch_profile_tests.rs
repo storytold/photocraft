@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use craft::host::{PickKind, Picked, ScriptedFiles};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use serde_json::json;
 
 use super::lens_batch_layout_tests::{field, open_in, opened, set};
