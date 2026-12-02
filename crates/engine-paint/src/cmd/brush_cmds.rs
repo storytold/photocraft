@@ -1180,14 +1180,13 @@ fn has_selection_and_pixels(s: &Session) -> std::result::Result<(), String> {
 
 fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
     use crate::color_cmds::ColorExt;
-    use photocraft_color::ColorMode;
     let native_gray = s
         .active()
-        .filter(|d| matches!(d.doc.mode, ColorMode::Cmyk | ColorMode::Lab))
+        .filter(|d| photocraft_compose::gray_bands::supports(&d.doc))
         .map(|d| {
             craft_cms::Transform::new(
                 &s.color().document_profile(&d.doc),
-                &s.color().working(ColorMode::Grayscale),
+                &s.color().working(photocraft_color::ColorMode::Grayscale),
                 s.color().settings.intent(),
                 s.color().settings.bpc,
             )
@@ -1240,7 +1239,7 @@ fn define_from_selection_with_renderer(
     let mask_bytes = sel.map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
     let band_rows = area.height().min(photocraft_compose::band_rows_for(area.width(), 0) as u32);
     // Native conversion holds the source channels beside RGBA, bounded by the same band.
-    let native_gray = matches!(d.doc.mode, ColorMode::Cmyk | ColorMode::Lab);
+    let native_gray = photocraft_compose::gray_bands::supports(&d.doc);
     let band_pixel_bytes = if native_gray { 36 } else { 16 };
     let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(band_pixel_bytes);
     let dense_bytes = (len as u64).saturating_mul(4u64.saturating_add(mask_bytes)).saturating_add(band_bytes);
@@ -1767,3 +1766,6 @@ mod define_brush_mask_target_tests;
 
 #[cfg(test)]
 mod define_brush_native_gray_tests;
+
+#[cfg(test)]
+mod define_brush_native_gray_fallback_tests;

@@ -15,28 +15,35 @@ pub enum Error<E> {
     Sink(E),
 }
 
+/// Whether native sample projection can reproduce this document's Gray rendering without
+/// converted style metadata. Callers can retain their legacy capture for the remaining sources.
+pub fn supports(doc: &Document) -> bool {
+    fn layers_supported(layers: &[Layer], mode: ColorMode, depth: usize) -> bool {
+        depth <= 64
+            && layers.iter().filter(|l| l.visible).all(|l| {
+                l.frame.is_none()
+                    && !crate::effects::has_effects(l)
+                    && match &l.content {
+                        LayerContent::Group(g) => g.frame_stroke.is_none() && layers_supported(&g.children, mode, depth + 1),
+                        LayerContent::Adjustment(_) => true,
+                        LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Smart(_) => l.surface().is_none_or(|s| s.format().mode == mode),
+                        LayerContent::Shape(_) | LayerContent::Fill(_) => false,
+                    }
+            })
+    }
+    matches!(doc.mode, ColorMode::Cmyk | ColorMode::Lab) && layers_supported(&doc.layers, doc.mode, 0)
+}
+
 /// Render native CMYK/Lab layer samples through `transform` before Gray composition, matching
 /// Mode > Grayscale's per-layer conversion and depth quantization without a document clone.
 /// Only requested source tiles are read; their sample storage and RGBA buffers are fallible.
 /// Styles requiring converted colour metadata remain explicitly unsupported rather than falling
 /// through an RGB view. Existing render entry points retain their original behavior.
 pub fn render<E>(doc: &Document, area: Rect, rows: i32, transform: &Transform, mut sink: impl FnMut(Buffer) -> Result<(), E>) -> Result<(), Error<E>> {
-    fn supported(layers: &[Layer], depth: usize) -> bool {
-        depth <= 64
-            && layers.iter().filter(|l| l.visible).all(|l| {
-                l.frame.is_none()
-                    && !crate::effects::has_effects(l)
-                    && match &l.content {
-                        LayerContent::Group(g) => supported(&g.children, depth + 1),
-                        LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Text(_) | LayerContent::Smart(_) => true,
-                        LayerContent::Shape(_) | LayerContent::Fill(_) => false,
-                    }
-            })
-    }
     if !matches!(doc.mode, ColorMode::Cmyk | ColorMode::Lab) || transform.inputs() != doc.mode.color_channels() || transform.outputs() != 1 {
         return Err(Error::Source("expected a native CMYK/Lab to Gray transform".into()));
     }
-    if !supported(&doc.layers, 0) {
+    if !supports(doc) {
         return Err(Error::Source("native Gray capture of layer effects, frames, shape or fill layers is not yet supported".into()));
     }
     let alloc = GrayAlloc { transform, mode: doc.mode, selection: doc.selection.as_ref() };

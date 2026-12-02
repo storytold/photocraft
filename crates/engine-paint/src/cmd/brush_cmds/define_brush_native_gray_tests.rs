@@ -5,7 +5,7 @@ use craft_cms::Builtin;
 use photocraft_color::blend::BlendMode;
 use photocraft_doc::Layer;
 
-fn source(mode: &str, depth: u32, blend: Option<BlendMode>) -> Session {
+pub(super) fn source(mode: &str, depth: u32, blend: Option<BlendMode>) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "mode": mode, "depth": depth})).unwrap();
     s.edit("Native source", |doc, active| {
@@ -27,7 +27,7 @@ fn source(mode: &str, depth: u32, blend: Option<BlendMode>) -> Session {
     s
 }
 
-fn capture(s: &mut Session, command: &str) -> Vec<f32> {
+pub(super) fn capture(s: &mut Session, command: &str) -> Vec<f32> {
     let original = s.active().unwrap().doc.clone();
     let history = s.active().unwrap().history.past_len();
     s.execute(command, json!({"name": "Native Gray"})).unwrap();
