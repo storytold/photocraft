@@ -461,6 +461,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     disk_change_prompt::answer,
     rasterize_prompt::answer,
     live_shape_prompt::answer,
+    full_screen_notice::answer,
     replace_layer_mask_prompt::answer,
     assign_profile_layers_alert::answer,
     preset_group_prompt::answer,
@@ -918,3 +919,5 @@ pub(crate) mod testing {
         crate::testing::run_ui(&ctx, Default::default(), |ui| super::run(app, ui));
     }
 }
+
+pub(crate) mod full_screen_notice;

@@ -258,7 +258,8 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize) {
     color_chips(app, ui);
     let modes = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
         quick_mask_button(app, ui);
-        ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+        let button = ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+        crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
     };
     // The two buttons sit centred in the rail's columns, side by side in two columns.
     Row::new().fill_width().align(RowAlign::Center).gap(Gap::Tight).show(ui, |ui, _| {
@@ -478,3 +479,7 @@ fn chip_command(app: &mut PhotocraftApp, id: &str) {
         crate::type_tool::foreground_changed(app);
     }
 }
+
+#[cfg(test)]
+#[path = "../screen_mode_button_shift_click_tests.rs"]
+mod screen_mode_button_shift_click_tests;
