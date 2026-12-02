@@ -16,18 +16,18 @@ const EMPTY: &str = "No tool presets are defined for the current tool.";
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-fn open_panel(services: Services) -> H {
+fn open_panel(services: Services) -> Result<H, String> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
-    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.run("file.new", json!({"width": 64, "height": 48}))?;
     app.ui.tool = Tool::Brush;
     app.session.presets_mut().tool_presets =
         [(BRUSH, "brush"), (CROP, "crop")].map(|(name, tool)| ToolPreset { name: name.into(), tool: tool.into(), options: json!({}) }).into();
     let mut h = app_harness(app);
     let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.toolPresets", json!({"show": true})).unwrap();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.window", json!({"panel": "toolPresets", "native": false})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.toolPresets", json!({"show": true}))?;
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.window", json!({"panel": "toolPresets", "native": false}))?;
     h.run_steps(6);
-    h
+    Ok(h)
 }
 
 fn filter_state(h: &H) -> Option<Toggled> {
@@ -35,8 +35,8 @@ fn filter_state(h: &H) -> Option<Toggled> {
 }
 
 #[test]
-fn tool_presets_filter_a_fresh_profile_and_explain_an_empty_current_tool() {
-    let mut h = open_panel(Services::default());
+fn tool_presets_filter_a_fresh_profile_and_explain_an_empty_current_tool() -> Result<(), String> {
+    let mut h = open_panel(Services::default())?;
     assert_eq!(filter_state(&h), Some(Toggled::True));
     assert!(h.query_by_label_contains(BRUSH).is_some());
     assert!(h.query_by_label_contains(CROP).is_none());
@@ -48,10 +48,11 @@ fn tool_presets_filter_a_fresh_profile_and_explain_an_empty_current_tool() {
     assert!(h.query_by_label_contains(BRUSH).is_none());
     assert!(h.query_by_label_contains(CROP).is_none());
     assert!(h.query_by_label(EMPTY).is_some());
+    Ok(())
 }
 
 #[test]
-fn tool_presets_keep_the_unchecked_filter_after_a_restart() {
+fn tool_presets_keep_the_unchecked_filter_after_a_restart() -> Result<(), String> {
     use std::sync::Arc;
 
     let files = Arc::new(craft::settings::testing::MemoryFiles::new());
@@ -60,18 +61,19 @@ fn tool_presets_keep_the_unchecked_filter_after_a_restart() {
         let options = photocraft_engine::prefs::store_options(Some(&dir)).files(files.clone());
         open_panel(Services { settings: Some(craft::settings::SettingsStore::open_with(options)), ..Default::default() })
     };
-    let mut h = launch();
+    let mut h = launch()?;
     h.get_by_role_and_label(Role::CheckBox, FILTER).click();
     h.run_steps(4);
     assert_eq!(filter_state(&h), Some(Toggled::False));
     assert!(h.query_by_label_contains(BRUSH).is_some());
     assert!(h.query_by_label_contains(CROP).is_some());
 
-    crate::prefs_ui::save_preferences(h.state_mut()).unwrap();
+    crate::prefs_ui::save_preferences(h.state_mut())?;
     drop(h);
 
-    let restarted = launch();
+    let restarted = launch()?;
     assert_eq!(filter_state(&restarted), Some(Toggled::False));
     assert!(restarted.query_by_label_contains(BRUSH).is_some());
     assert!(restarted.query_by_label_contains(CROP).is_some());
+    Ok(())
 }
