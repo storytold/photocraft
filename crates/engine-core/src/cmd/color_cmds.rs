@@ -836,12 +836,10 @@ pub(crate) fn artboard_export_embeds_working_icc(p: &Value) -> bool {
         "pdf" | "png8" | "png-8" => false,
         "png24" | "png-24" => photocraft_codecs::Format::Png.caps().write,
         // FileType::of allows a plain extension, not a filename or a path.
-        ext if !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()) => {
-            photocraft_codecs::from_extension(ext).is_some_and(|format| {
-                let caps = format.caps();
-                caps.write && caps.icc
-            })
-        }
+        ext if !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()) => photocraft_codecs::from_extension(ext).is_some_and(|format| {
+            let caps = format.caps();
+            caps.write && caps.icc
+        }),
         _ => false,
     }
 }

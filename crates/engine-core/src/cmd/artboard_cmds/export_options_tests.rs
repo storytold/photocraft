@@ -151,10 +151,9 @@ fn include_icc_profile_reaches_the_file() {
 
 #[test]
 fn layered_artboard_export_embeds_the_session_profile_only_for_untagged_documents() {
-    for (mode, key, working, tagged) in [
-        (ColorMode::Rgb, "workingRgb", "prophoto-compat", "display-p3"),
-        (ColorMode::Grayscale, "workingGray", "gray-gamma-2.2", "sgray"),
-    ] {
+    for (mode, key, working, tagged) in
+        [(ColorMode::Rgb, "workingRgb", "prophoto-compat", "display-p3"), (ColorMode::Grayscale, "workingGray", "gray-gamma-2.2", "sgray")]
+    {
         let (mut s, clear, _) = session();
         if mode == ColorMode::Grayscale {
             s.execute("image.mode.grayscale", json!({})).unwrap();
@@ -190,10 +189,9 @@ fn layered_artboard_export_embeds_the_session_profile_only_for_untagged_document
 
 #[test]
 fn flat_artboard_export_embeds_the_session_profile_without_changing_samples() {
-    for (mode, key, working, tagged) in [
-        (ColorMode::Rgb, "workingRgb", "prophoto-compat", "display-p3"),
-        (ColorMode::Grayscale, "workingGray", "gray-gamma-2.2", "sgray"),
-    ] {
+    for (mode, key, working, tagged) in
+        [(ColorMode::Rgb, "workingRgb", "prophoto-compat", "display-p3"), (ColorMode::Grayscale, "workingGray", "gray-gamma-2.2", "sgray")]
+    {
         let (mut s, clear, _) = session();
         if mode == ColorMode::Grayscale {
             s.execute("image.mode.grayscale", json!({})).unwrap();
