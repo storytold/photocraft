@@ -82,9 +82,6 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         app.ui.artboard_tool = Default::default();
     }
     reset_options(&mut app.ui.tool_options, tool);
-    if ToolOptions::has_selection_mode(tool) {
-        app.ui.tool_options.set_selection_mode(tool, 0);
-    }
     if crate::paint_mouse::has_brush_picker(tool) {
         // The session brush is the options bar's tool's: make sure it is `tool`'s before resetting.
         crate::paint_mouse::sync_tool_brush(app);
@@ -146,6 +143,9 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
 
 /// Put `tool`'s fields of `o` back to their defaults, except those Reset Tool keeps.
 pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
+    if ToolOptions::has_selection_mode(tool) {
+        o.set_selection_mode(tool, 0);
+    }
     let keys = option_keys(tool);
     let kept = kept_by_reset_tool(tool);
     if keys.is_empty() {
@@ -343,15 +343,23 @@ mod tests {
         PhotocraftApp::new(s, crate::Services::default())
     }
 
-    /// Every option belongs to a tool, so Reset Tool and tool presets (#7356) miss none, and every
-    /// listed name is a real serialized field. `sample_all` holds one Sample All Layers per tool,
-    /// which `reset_options` and `sample_all_key` handle tool by tool (#5524).
+    /// Every serialized option belongs to a tool. Flat fields use `option_keys`, and fields
+    /// with per-tool slots use their own ownership checks.
     #[test]
     fn every_option_belongs_to_a_tool() {
         let all = serde_json::to_value(ToolOptions::default()).unwrap();
         let all = all.as_object().unwrap();
-        let listed: std::collections::BTreeSet<&str> = Tool::ALL.iter().flat_map(|t| option_keys(*t).iter().copied()).collect();
-        for k in all.keys().filter(|k| *k != "sample_all") {
+        let listed: std::collections::BTreeSet<&str> = Tool::ALL
+            .iter()
+            .flat_map(|&tool| {
+                option_keys(tool)
+                    .iter()
+                    .copied()
+                    .chain(sample_all_key(tool).map(|_| "sample_all"))
+                    .chain(ToolOptions::has_selection_mode(tool).then_some("selection_modes"))
+            })
+            .collect();
+        for k in all.keys() {
             assert!(listed.contains(k.as_str()), "{k} is no tool's option");
         }
         for k in listed {
