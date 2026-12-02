@@ -125,7 +125,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
-            version(app, (app.hover_doc.map(|at| at.map(f64::to_bits)), app.current_zoom().to_bits(), app.ui.tool_options.eyedropper.size.pixels(), crop))
+            let pointer = app.hover_doc.map(|at| at.map(f64::to_bits));
+            let sample = (app.current_zoom().to_bits(), app.ui.tool_options.eyedropper.size.pixels());
+            version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => version(app, app.ui.shell.latched),
@@ -296,7 +298,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         &ui.selected_guide,
         &ui.direct_selection,
         &ui.hidden_work_path,
-        (&ui.analysis, &ui.slices, &ui.frame_tool, &ui.artboard_tool),
+        (&ui.analysis, ui.analysis.hide_color_samplers, &ui.slices, &ui.frame_tool, &ui.artboard_tool),
     ));
     let sessions =
         (crate::transform_tool::bar_key(app), crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
