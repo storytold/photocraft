@@ -44,7 +44,9 @@ fn prefs_set_rejects_unknown_sharpening_amounts_and_keeps_the_previous_choice() 
 fn raw_detail_sharpening_takes_precedence_over_output_sharpening() {
     let mut s = crate::session();
     s.execute("prefs.set", json!({"values":{"rawDefaults.sharpenFor":"matte","rawDefaults.sharpenAmount":"high"}})).unwrap();
-    let detail = CameraRaw { sharpen_amount: 12.0, sharpen_radius: 2.0, ..CameraRaw::default() };
+    let mut detail = CameraRaw::default();
+    detail.sharpen_amount = 12.0;
+    detail.sharpen_radius = 2.0;
     let mut settings = detail.clone();
     assert!(!s.prefs().raw_defaults.apply_output_sharpening(&mut settings));
     assert_eq!(settings, detail);
@@ -69,17 +71,17 @@ fn quiet_raw_sharpening_levels_order_the_pixel_change_from_unsharpened() {
     };
     let pixels = |s: &Session| {
         let doc = &s.active().unwrap().doc;
-        photocraft_compose::render(doc, doc.bounds()).px
+        photocraft_compose::render(doc, doc.bounds())
     };
     let off = open(RawSharpen::None, RawSharpenAmount::High);
     let unsharpened = pixels(&off);
-    let distance = |developed: &[[f32; 4]]| developed.iter().flatten().zip(unsharpened.iter().flatten()).map(|(a, b)| f64::from((a - b).abs())).sum::<f64>();
+    let distance = |developed: &[[f32; 4]]| developed.iter().flatten().zip(unsharpened.px.iter().flatten()).map(|(a, b)| f64::from((a - b).abs())).sum::<f64>();
     let [low, standard, high] =
         [RawSharpenAmount::Low, RawSharpenAmount::Standard, RawSharpenAmount::High].map(|amount| pixels(&open(RawSharpen::Screen, amount)));
-    let (low_distance, standard_distance, high_distance) = (distance(&low), distance(&standard), distance(&high));
+    let (low_distance, standard_distance, high_distance) = (distance(&low.px), distance(&standard.px), distance(&high.px));
     assert!(0.0 < low_distance && low_distance < standard_distance && standard_distance < high_distance);
 
     let mut previous = off;
     previous.execute("filter.cameraRaw", json!({"sharpenAmount":25.0,"sharpenRadius":1.0})).unwrap();
-    assert_eq!(standard, pixels(&previous));
+    assert_eq!(standard.px.as_slice(), pixels(&previous).px.as_slice());
 }
