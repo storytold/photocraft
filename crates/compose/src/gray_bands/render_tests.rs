@@ -1,7 +1,7 @@
 use super::*;
 use craft_cms::{Builtin, Intent};
 use photocraft_color::{Color, SampleType, blend::BlendMode};
-use photocraft_doc::Fill;
+use photocraft_doc::{Fill, GradientStyle};
 use photocraft_geom::Size;
 
 #[test]
@@ -68,7 +68,10 @@ fn native_gray_render_preserves_sink_failure() {
 #[test]
 fn unsupported_style_sources_refuse_before_delivering_a_wrong_gray_band() {
     let mut doc = Document::new("Native fill", Size::new(8, 8), ColorMode::Cmyk, SampleType::U8);
-    doc.layers.push(Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::rgba(1.0, 0.0, 0.0, 1.0)))));
+    doc.layers.push(Layer::new(
+        "Fill",
+        LayerContent::Fill(Fill::gradient(vec![(0.0, Color::rgb(0.2, 0.3, 0.4)), (1.0, Color::rgb(0.5, 0.6, 0.7))], 0.0, 100.0, GradientStyle::Linear, false)),
+    ));
     let transform = Transform::new(Builtin::CoatedCmyk.profile(), Builtin::DotGain20Compat.profile(), Intent::RelativeColorimetric, true).unwrap();
     let mut bands = 0;
     let result = render(&doc, doc.bounds(), 0, &transform, |_| {

@@ -2,7 +2,7 @@
 
 use craft_cms::Transform;
 use photocraft_color::{ColorMode, read_sample, write_sample};
-use photocraft_doc::{Document, Layer, LayerContent};
+use photocraft_doc::{Document, Fill, Layer, LayerContent};
 use photocraft_geom::Rect;
 use photocraft_raster::{AllocationError, Surface};
 
@@ -15,19 +15,20 @@ pub enum Error<E> {
     Sink(E),
 }
 
-/// Whether native sample projection can reproduce this document's Gray rendering without
-/// converted style metadata. Callers can retain their legacy capture for the remaining sources.
+/// Whether native projection supports this document's source samples and style metadata. Callers can retain their legacy capture for the remaining sources.
 pub fn supports(doc: &Document) -> bool {
     fn layers_supported(layers: &[Layer], mode: ColorMode, depth: usize) -> bool {
         depth <= 64
             && layers.iter().filter(|l| l.visible).all(|l| {
-                l.frame.is_none()
+                l.frame.as_ref().is_none_or(|frame| frame.stroke.is_none())
                     && !crate::effects::has_effects(l)
                     && match &l.content {
                         LayerContent::Group(g) => g.frame_stroke.is_none() && layers_supported(&g.children, mode, depth + 1),
                         LayerContent::Adjustment(_) => true,
                         LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Smart(_) => l.surface().is_none_or(|s| s.format().mode == mode),
-                        LayerContent::Shape(_) | LayerContent::Fill(_) => false,
+                        LayerContent::Shape(shape) => shape.stroke.is_none() && l.surface().is_none_or(|s| s.format().mode == mode),
+                        LayerContent::Fill(Fill::Solid(_)) => l.fill_cache.as_ref().is_none_or(|cache| cache.surface.format().mode == mode),
+                        LayerContent::Fill(_) => false,
                     }
             })
     }
@@ -44,7 +45,7 @@ pub fn render<E>(doc: &Document, area: Rect, rows: i32, transform: &Transform, m
         return Err(Error::Source("expected a native CMYK/Lab to Gray transform".into()));
     }
     if !supports(doc) {
-        return Err(Error::Source("native Gray capture of layer effects, frames, shape or fill layers is not yet supported".into()));
+        return Err(Error::Source("native Gray projection does not yet support these styles or source cache formats".into()));
     }
     let alloc = GrayAlloc { transform, mode: doc.mode, selection: doc.selection.as_ref() };
     match crate::render::render_bands_with_alloc(doc, area, rows, &alloc, &mut sink) {
@@ -71,6 +72,12 @@ impl BufferAlloc for GrayAlloc<'_> {
     type Error = AllocError;
     fn render_mode(&self) -> Option<ColorMode> {
         Some(ColorMode::Grayscale)
+    }
+    fn fill(&self, fill: &Fill) -> Option<Fill> {
+        let Fill::Solid(original) = fill else { return None };
+        let mut color = *original;
+        photocraft_color::convert::convert_color_with_transform(&mut color, self.mode, ColorMode::Grayscale, self.transform);
+        Some(Fill::Solid(color))
     }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error> {
         FallibleBufferAlloc.filled(rect, color).map_err(AllocError::Allocation)

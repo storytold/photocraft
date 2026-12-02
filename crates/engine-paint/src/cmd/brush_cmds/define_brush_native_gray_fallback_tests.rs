@@ -4,7 +4,7 @@ use super::define_brush_native_gray_tests::{capture, source};
 use super::*;
 use craft_cms::{Builtin, Intent, TransformOptions};
 use photocraft_color::{Color, ColorMode, PixelFormat, blend::BlendMode};
-use photocraft_doc::{Effect, Fill, Frame, FxCommon, Layer, LayerContent, Path, ShapeLayer, ShapeStroke, Subpath, VectorMask};
+use photocraft_doc::{Effect, Fill, Frame, FxCommon, GradientStyle, Layer, LayerContent, Path, ShapeLayer, ShapeStroke, Subpath, VectorMask};
 use photocraft_geom::Affine;
 
 fn legacy_density(s: &Session) -> Vec<f32> {
@@ -28,25 +28,52 @@ fn legacy_density(s: &Session) -> Vec<f32> {
     (0..tip.height).flat_map(|y| (0..tip.width).map(move |x| tip.get(x, y))).collect()
 }
 
-fn add_remaining_source(s: &mut Session, kind: &str) {
+pub(super) fn add_remaining_source(s: &mut Session, kind: &str) {
     s.edit("Remaining native source", |doc, active| {
         let color = Color::rgba(0.2, 0.3, 0.4, 1.0);
         let path = || Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)])]);
         match kind {
             "fill" => doc.layers.push(Layer::new("Fill", LayerContent::Fill(Fill::Solid(color)))),
+            "gradient" => doc.layers.push(Layer::new(
+                "Gradient",
+                LayerContent::Fill(Fill::gradient(vec![(0.0, color), (1.0, Color::rgb(0.5, 0.6, 0.7))], 0.0, 100.0, GradientStyle::Linear, false)),
+            )),
+            "pattern" => {
+                let mut tile = Surface::new(PixelFormat::RGBA8);
+                tile.fill_rect(Rect::new(0, 0, 2, 2), &[0.15, 0.25, 0.35, 1.0]);
+                tile.fill_rect(Rect::new(1, 0, 2, 2), &[0.75, 0.65, 0.55, 1.0]);
+                let pattern = photocraft_doc::Pattern::new("Synthetic stripes", tile, 2, 2);
+                let fill = Fill::Pattern { name: pattern.name.clone(), id: pattern.id.clone(), scale: 100.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+                doc.patterns.push(pattern);
+                doc.layers.push(Layer::new("Pattern", LayerContent::Fill(fill)));
+            }
             "effect" => {
                 let layer = doc.layer_mut(active.unwrap()).unwrap();
                 layer.effects.enabled = true;
                 layer.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 0.6), color });
             }
-            "shape" => {
+            "shape" | "shape-stroked" => {
                 let cache = doc.layer(active.unwrap()).unwrap().surface().unwrap().clone();
-                let shape = ShapeLayer { path: path(), fill: Some(Fill::Solid(color)), cache: Some(cache), ..Default::default() };
+                let shape = ShapeLayer {
+                    path: path(),
+                    fill: Some(Fill::Solid(color)),
+                    stroke: (kind == "shape-stroked").then(ShapeStroke::default),
+                    cache: Some(cache),
+                    ..Default::default()
+                };
                 doc.layers.push(Layer::new("Shape", LayerContent::Shape(shape)));
+                if kind == "shape-stroked" {
+                    let mut clipped = Layer::raster("Clipped", doc.pixel_format());
+                    clipped.clipped = true;
+                    let pixel = if doc.mode == ColorMode::Cmyk { vec![0.2, 0.3, 0.4, 0.1, 0.4] } else { vec![0.4, 0.5, 0.6, 0.4] };
+                    clipped.surface_mut().unwrap().fill_rect(doc.bounds(), &pixel);
+                    doc.layers.push(clipped);
+                }
             }
-            "frame" => {
+            "frame" | "frame-stroked" => {
                 let path = Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])]);
-                doc.layer_mut(active.unwrap()).unwrap().frame = Some(Box::new(Frame { path, transform: Affine::scale(8.0), stroke: None }));
+                doc.layer_mut(active.unwrap()).unwrap().frame =
+                    Some(Box::new(Frame { path, transform: Affine::scale(8.0), stroke: (kind == "frame-stroked").then(ShapeStroke::default) }));
             }
             "group-frame" => {
                 let cache = doc.layer(active.unwrap()).unwrap().surface().unwrap().clone();
@@ -76,7 +103,7 @@ fn remaining_native_sources_keep_the_exact_legacy_capture_instead_of_new_errors(
     for command in ["brush.defineFromSelection", "edit.defineBrushPreset"] {
         for mode in ["cmyk", "lab"] {
             for depth in [8, 16, 32] {
-                for kind in ["fill", "effect", "shape", "frame", "group-frame", "mixed-cache"] {
+                for kind in ["gradient", "pattern", "effect", "shape-stroked", "frame-stroked", "group-frame", "mixed-cache"] {
                     for gray in [Builtin::DotGain20Compat, Builtin::GrayGamma22] {
                         let mut s = source(mode, depth, None);
                         assert!(photocraft_compose::gray_bands::supports(&s.active().unwrap().doc));
@@ -84,6 +111,10 @@ fn remaining_native_sources_keep_the_exact_legacy_capture_instead_of_new_errors(
                         assert!(!photocraft_compose::gray_bands::supports(&s.active().unwrap().doc));
                         s.execute("edit.colorSettings", json!({"workingGray":gray.id(),"intent":"absolute","bpc":false})).unwrap();
                         let expected = legacy_density(&s);
+                        if kind == "pattern" {
+                            assert_eq!(s.active().unwrap().doc.patterns.len(), 1);
+                            assert!(expected.windows(2).any(|pair| (pair[0] - pair[1]).abs() > 1.0 / 255.0), "resolvable pattern must visibly vary");
+                        }
                         let actual = capture(&mut s, command);
                         assert_eq!(actual.len(), expected.len(), "{command}, {mode}, {depth}, {kind}, {gray:?}");
                         assert!(actual.iter().zip(expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0), "{command}, {mode}, {depth}, {kind}, {gray:?}");

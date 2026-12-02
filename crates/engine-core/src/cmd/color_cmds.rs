@@ -1075,22 +1075,7 @@ pub fn convert_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transf
 
 /// Converts a colour value that is in `from` (the document's old mode) to the new mode.
 fn convert_color(c: &mut Color, from: ColorMode, to: ColorMode, t: &Transform) {
-    if c.mode != from {
-        return;
-    }
-    let n = from.color_channels();
-    let mut o = [0.0f32; 16];
-    // A transform that does not take this colour's channels leaves the colour as it is.
-    if t.eval(&c.c[..n], &mut o).is_err() {
-        return;
-    }
-    let m = to.color_channels();
-    let mut nc = [0.0f32; 4];
-    for (d, v) in nc.iter_mut().zip(&o[..m.min(4)]) {
-        *d = v.clamp(0.0, 1.0);
-    }
-    c.mode = to;
-    c.c = nc;
+    photocraft_color::convert::convert_color_with_transform(c, from, to, t);
 }
 
 fn convert_fill(f: &mut Fill, from: ColorMode, cc: &mut dyn FnMut(&mut Color)) {

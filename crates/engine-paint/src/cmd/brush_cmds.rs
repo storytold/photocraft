@@ -1791,3 +1791,6 @@ mod define_brush_native_gray_tests;
 
 #[cfg(test)]
 mod define_brush_native_gray_fallback_tests;
+
+#[cfg(test)]
+mod define_brush_native_style_gray_tests;

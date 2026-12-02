@@ -46,20 +46,24 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
             super::composite::composite_stack_at_with(&g.children, &mut b, cx, super::advanced::Scope::ISOLATED, alloc)?;
             b
         }
-        LayerContent::Fill(f) => match &layer.fill_cache {
-            // Photoshop's own rendering, valid while the fill is unchanged.
-            Some(c) if c.fill == *f => surface_to_scratch_with(&c.surface, rect, alloc)?,
-            _ if cx.mode == photocraft_color::ColorMode::Cmyk => {
-                let frame = fill_frame(layer, cx.canvas);
-                let native_rect = if matches!(f, Fill::Solid(_)) { Rect::new(0, 0, 1, 1) } else { rect };
-                match gradient_fill::render_cmyk_fill(f, native_rect, frame, cx.depth) {
-                    Some(s) if matches!(f, Fill::Solid(_)) => alloc.filled(rect, s.rgba(0, 0))?,
-                    Some(s) => surface_to_buffer_with(&s, rect, alloc)?,
-                    None => render_fill_with(f, rect, frame, cx.patterns, adjustment_quantum(cx.depth), alloc)?,
+        LayerContent::Fill(original) => {
+            let projected = alloc.fill(original);
+            let f = projected.as_ref().unwrap_or(original);
+            match &layer.fill_cache {
+                // Photoshop's own rendering, valid while the fill is unchanged.
+                Some(c) if c.fill == *f => surface_to_scratch_with(&c.surface, rect, alloc)?,
+                _ if cx.mode == photocraft_color::ColorMode::Cmyk => {
+                    let frame = fill_frame(layer, cx.canvas);
+                    let native_rect = if matches!(f, Fill::Solid(_)) { Rect::new(0, 0, 1, 1) } else { rect };
+                    match gradient_fill::render_cmyk_fill(f, native_rect, frame, cx.depth) {
+                        Some(s) if matches!(f, Fill::Solid(_)) => alloc.filled(rect, s.rgba(0, 0))?,
+                        Some(s) => surface_to_buffer_with(&s, rect, alloc)?,
+                        None => render_fill_with(f, rect, frame, cx.patterns, adjustment_quantum(cx.depth), alloc)?,
+                    }
                 }
+                _ => render_fill_with(f, rect, fill_frame(layer, cx.canvas), cx.patterns, adjustment_quantum(cx.depth), alloc)?,
             }
-            _ => render_fill_with(f, rect, fill_frame(layer, cx.canvas), cx.patterns, adjustment_quantum(cx.depth), alloc)?,
-        },
+        }
         LayerContent::Adjustment(_) => return Ok(None),
         _ => match layer.surface() {
             Some(s) => surface_to_scratch_with(s, rect, alloc)?,

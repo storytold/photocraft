@@ -201,6 +201,10 @@ pub(crate) trait BufferAlloc {
     fn surface(&self, _surface: &Surface, _rect: Rect) -> Result<Option<Buffer>, Self::Error> {
         Ok(None)
     }
+    /// Project fill metadata before validating its cached pixels, matching Mode conversion.
+    fn fill(&self, _fill: &photocraft_doc::Fill) -> Option<photocraft_doc::Fill> {
+        None
+    }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error>;
     fn clone(&self, buffer: &Buffer) -> Result<Buffer, Self::Error>;
     fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error>;
