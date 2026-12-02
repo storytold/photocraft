@@ -34,6 +34,8 @@ mod editor_tests;
 #[cfg(test)]
 mod live_overlay_tests;
 #[cfg(test)]
+mod right_click_during_drag_tests;
+#[cfg(test)]
 mod tests;
 
 /// Id of the temporary layer previewing a new gradient while it is drawn.
