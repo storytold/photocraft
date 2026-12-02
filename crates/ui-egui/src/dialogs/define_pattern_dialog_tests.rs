@@ -148,3 +148,37 @@ fn automation_keeps_the_text_field_type_and_normal_confirmation_path() {
     assert!(h.state().session.patterns.items.iter().any(|p| p.name == "Automated tile"));
     assert!(h.state().framework.dialogs.stack().is_empty());
 }
+
+#[test]
+fn replacement_name_row_keeps_the_document_derived_persistence_opt_out() {
+    let mut app = source(SampleType::U8);
+    let command = "edit.definePattern";
+    let spec = photocraft_engine::commands::find(command).unwrap();
+    let params = super::filter_dialog::params(&mut app, command, spec.params);
+    let fields = super::filter_dialog::fields(&app, command, &params);
+    let params = super::define_pattern_dialog::rows(&app, &fields, params).unwrap();
+    assert!(!params.iter().find(|p| p.key == "name").unwrap().is_remembered());
+}
+
+#[test]
+fn confirmed_name_does_not_replace_the_next_documents_default() {
+    let mut h = dialog();
+    h.event(egui::Event::Text("Custom tile".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().session.patterns.items.iter().any(|p| p.name == "Custom tile"));
+    assert!(h.state().framework.dialogs.stack().is_empty());
+
+    let mut next = Document::new("Other.jpg", Size::new(8, 4), ColorMode::Rgb, SampleType::U8);
+    next.layers.push(Layer::raster("Other tile", next.pixel_format()));
+    h.state_mut().session.add_document(next, None);
+    super::filter_dialog::open(h.state_mut(), "edit.definePattern").unwrap();
+    h.run_steps(4);
+    let name = h.get_by_role_and_label(Role::TextInput, "Name:");
+    assert_eq!(name.accesskit_node().value().as_deref(), Some("Other"));
+    assert!(name.is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().session.patterns.items.iter().any(|p| p.name == "Other"));
+}

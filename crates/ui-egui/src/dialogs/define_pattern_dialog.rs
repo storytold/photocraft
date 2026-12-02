@@ -74,6 +74,7 @@ pub(super) fn rows(app: &PhotocraftApp, fields: &DialogFields, mut params: Vec<P
     })
     .opens_with(FieldValue::Text(initial))
     .on_set(set_name)
+    .not_remembered()
     .full_width();
     let row = params.iter_mut().find(|p| p.key == "name").ok_or_else(|| "Define Pattern has no name field".to_owned())?;
     *row = name;
