@@ -624,6 +624,7 @@ pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
 /// feather, a 0-sided polygon). A NaN (JSON can't hold one, but it costs nothing to rule out)
 /// takes the default.
 pub(crate) fn sanitize(o: &mut ToolOptions) {
+    o.selection_modes.retain(|id, mode| Tool::from_id(id).is_some_and(ToolOptions::has_selection_mode) && (1..=3).contains(mode));
     let d = ToolOptions::default();
     let fit = |v: &mut f32, lo: f32, hi: f32, def: f32| *v = if v.is_nan() { def } else { v.clamp(lo, hi) };
     fit(&mut o.tolerance, 0.0, 255.0, d.tolerance);

@@ -82,9 +82,8 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         app.ui.artboard_tool = Default::default();
     }
     reset_options(&mut app.ui.tool_options, tool);
-    // Patch and Content-Aware Move lasso in the shared selection mode their bars show (#11024).
-    if crate::tool_feedback::is_selection_tool(tool) || matches!(tool, Tool::Patch | Tool::ContentAwareMove) {
-        app.ui.selection_mode = 0;
+    if ToolOptions::has_selection_mode(tool) {
+        app.ui.tool_options.set_selection_mode(tool, 0);
     }
     if crate::paint_mouse::has_brush_picker(tool) {
         // The session brush is the options bar's tool's: make sure it is `tool`'s before resetting.
@@ -113,7 +112,6 @@ fn reset_all(app: &mut PhotocraftApp) {
     let zoom_in = app.ui.tool_options.zoom_in;
     *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
     app.ui.artboard_tool = Default::default();
-    app.ui.selection_mode = 0;
     reset_session_brush(app);
     // Every other painting tool gets its own starting brush. Left without one, it would take the
     // live brush when picked (`sync_tool_brush`), and the tools' starting tips differ (#11810).
