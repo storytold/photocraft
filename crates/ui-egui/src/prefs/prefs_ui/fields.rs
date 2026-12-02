@@ -87,6 +87,9 @@ fn language_label(ctx: &egui::Context, native: &str, code: &str) -> String {
     if can_draw { native.to_string() } else { code.to_string() }
 }
 
+/// The order RAW Defaults lists its color spaces in; a space not named here comes last.
+const RAW_SPACE_ORDER: [&str; 4] = ["adobeRgb", "displayP3", "proPhoto", "srgb"];
+
 /// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
 /// at launch, and the labels and groups the window shows.
 pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
@@ -108,7 +111,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
                 let refs: Vec<(&str, &str)> = pairs.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some(options) = prefs::choices(&path) {
-                let labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
+                let mut labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
+                if path == "rawDefaults.colorSpace" {
+                    labelled.sort_by_key(|(id, _)| RAW_SPACE_ORDER.iter().position(|o| o == id).unwrap_or(usize::MAX));
+                }
                 let refs: Vec<(&str, &str)> = labelled.iter().map(|(id, label)| (*id, label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some((lo, hi)) = prefs::range(&path) {
@@ -231,6 +237,9 @@ fn label_override(key: &str) -> Option<&'static str> {
         "lowLatencyDrawing" => "Low-Latency Drawing (vsync off, applies at next launch)",
         "sizeLimitMb" => "Scratch Size Limit (MB, 0 = No Limit)",
         "gpuMemoryMb" => "GPU Memory (MB, 0 = Automatic)",
+        "openInCameraRaw" => "Open in RAW Develop",
+        "openAsSmartObject" => "Open as Smart Object",
+        "writeXmpSidecars" => "Write XMP sidecars",
         _ => return None,
     })
 }
@@ -255,6 +264,13 @@ pub(super) fn choice_label(v: &str) -> String {
         "ahd" => "AHD (adaptive homogeneity)".into(),
         "mhc" => "Malvar–He–Cutler".into(),
         "cpu" => "CPU (no GPU acceleration)".into(),
+        // The print dialog's name for this space, so one catalog key covers both.
+        "adobeRgb" => "Adobe RGB (1998) compatible".into(),
+        "displayP3" => "Display P3".into(),
+        "proPhoto" => "ProPhoto RGB".into(),
+        "srgb" => "sRGB IEC61966-2.1".into(),
+        "glossy" => "Glossy Paper".into(),
+        "matte" => "Matte Paper".into(),
         v => spelled(v),
     }
 }
@@ -305,3 +321,7 @@ mod language_label_tests {
         assert!(!rules(&ctx).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "../raw_defaults_labels_tests.rs"]
+mod raw_defaults_labels_tests;
