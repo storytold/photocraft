@@ -59,7 +59,7 @@ fn assert_preset_exists(app: &mut PhotocraftApp, expected: bool) {
 #[test]
 fn the_trash_asks_even_with_alt_and_cancel_keeps_the_preset() {
     let mut h = panel();
-    h.get_by_label(PRESET).click();
+    h.get_by_label_contains(PRESET).click();
     h.run_steps(3);
     for modifiers in [Modifiers::NONE, Modifiers::ALT] {
         let trash = h.get_by_role_and_label(Role::Button, "Delete").rect().center();
@@ -79,7 +79,7 @@ fn the_trash_asks_even_with_alt_and_cancel_keeps_the_preset() {
 #[test]
 fn row_menu_delete_waits_for_ok_and_restores_the_filtered_empty_state() {
     let mut h = panel();
-    let row = h.get_by_label(PRESET).rect().center();
+    let row = h.get_by_label_contains(PRESET).rect().center();
     click(&mut h, row, PointerButton::Secondary, Modifiers::NONE);
     h.get_by_role_and_label(Role::MenuItem, "Delete").click();
     h.run_steps(4);
@@ -88,7 +88,7 @@ fn row_menu_delete_waits_for_ok_and_restores_the_filtered_empty_state() {
     h.run_steps(4);
     assert!(!h.state().dialog_open());
     assert_preset_exists(h.state_mut(), false);
-    assert!(h.query_by_label(PRESET).is_none());
+    assert!(h.query_by_label_contains(PRESET).is_none());
     assert!(h.query_by_label(EMPTY).is_some());
 }
 
