@@ -318,8 +318,7 @@ pub fn merges_shapes(doc: &Document, sel: &[LayerId]) -> bool {
 /// keep the pixel merge.
 fn shape_merge_ids(doc: &Document, sel: &[LayerId]) -> Option<Vec<LayerId>> {
     let ids = top_level(doc, sel);
-    let shapes = ids.len() > 1
-        && ids.iter().all(|id| doc.layer(*id).is_some_and(|l| l.visible && !l.clipped && matches!(l.content, LayerContent::Shape(_))));
+    let shapes = ids.len() > 1 && ids.iter().all(|id| doc.layer(*id).is_some_and(|l| l.visible && !l.clipped && matches!(l.content, LayerContent::Shape(_))));
     shapes.then_some(ids)
 }
 
