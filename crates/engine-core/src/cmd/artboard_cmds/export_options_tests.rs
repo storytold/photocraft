@@ -9,7 +9,8 @@ use photocraft_geom::Rect;
 /// board left empty) and "White" (white background, empty).
 fn session() -> (Session, u64, u64) {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 64, "height": 48, "background": "transparent"})).unwrap();
+    // An untagged source exercises both the export fallback and the check that exporting leaves the source untagged.
+    s.execute("file.new", json!({"width": 64, "height": 48, "background": "transparent", "profile": "none"})).unwrap();
     s.edit("Red", |doc, active| {
         let fmt = doc.pixel_format();
         let mut l = Layer::raster("Red", fmt);
