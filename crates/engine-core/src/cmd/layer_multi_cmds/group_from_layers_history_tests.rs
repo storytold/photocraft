@@ -89,5 +89,5 @@ fn frame_from_layers_still_adds_only_its_own_state() {
     s.execute("layer.new.frameFromLayers", json!({})).unwrap();
     let after = steps(&s);
     assert_eq!(after.len(), before.len() + 1, "{after:?}");
-    assert_eq!(after.last().map(String::as_str), Some("Frame from Layers"));
+    assert_eq!(after.last().map(String::as_str), Some("Add Frame to Layers"));
 }
