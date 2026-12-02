@@ -1,11 +1,16 @@
 use super::defaults::{target, target_doc};
 use super::{LayerId, PhotocraftApp, byte_of, fonts, insertion_style, json, text_layer, values};
-use craft::text::ui::type_bar::TypeBar;
+use craft::behavior::EditEvent;
+use craft::text::ui::character::CharacterChange;
+use craft::text::ui::type_bar::{TypeBar, TypeBarChange};
 
 /// Photoshop's Type options bar: the members of the type tool, shown inside the host's options `Bar`, which adds
 /// the commit and cancel buttons while a type session is open.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let character = values::bar_character_values(app);
+    let mut character = values::bar_character_values(app);
+    if let Some(size) = new_type_size(app) {
+        character.size = Some(size);
+    }
     let paragraph = values::paragraph_values(app);
     let families = fonts::families();
     let styles = values::style_names(app, &character);
@@ -23,6 +28,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let mut out = bar.show(ui);
     fonts::finish_font_state(app, font_state);
+    remember_size_choices(app, &out.edits);
     values::apply_bar_events(app, &out.edits);
     values::follow_family(app, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
     if let Some(request) = out.requests.take_color() {
@@ -33,6 +39,67 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if pressed && let Err(e) = crate::menus::invoke(app, &ctx, command, json!({})) {
             app.ui.status = e;
             app.ui.status_error = true;
+        }
+    }
+}
+
+/// The measured new horizontal type default, in whole points. Device-pixel zoom is independent of UI scale.
+fn automatic_size(zoom: f32, dpi: f32) -> f32 {
+    let zoom = if zoom.is_finite() && zoom > 0.0 { f64::from(zoom) } else { 1.0 };
+    let dpi = if dpi.is_finite() && dpi > 0.0 { f64::from(dpi) } else { 72.0 };
+    // The view can make the result exceed the engine's accepted type-size range. Keep creation valid at its ends.
+    (50.0 / zoom * 72.0 / dpi).round().clamp(1.0, photocraft_engine::type_cmds::TYPE_SIZE_MAX_PT) as f32
+}
+
+/// A display/creation fallback, never a write to stored tool defaults or a selected/existing type layer.
+pub(super) fn new_type_size(app: &PhotocraftApp) -> Option<f32> {
+    if app.ui.tool != crate::state::Tool::Type || !app.session.prefs().type_.set_default_font_size_automatically || target(app).is_some() {
+        return None;
+    }
+    let doc = &app.session.active()?.doc;
+    Some(app.ui.type_size_overrides.get(&doc.id).copied().unwrap_or_else(|| automatic_size(app.current_zoom(), doc.resolution_dpi)))
+}
+
+/// Size changes alone override the automatic fallback. A cancelled gesture restores whether a document was automatic.
+fn remember_size_choices(app: &mut PhotocraftApp, events: &[EditEvent<TypeBarChange>]) {
+    if app.ui.tool != crate::state::Tool::Type || !app.session.prefs().type_.set_default_font_size_automatically {
+        return;
+    }
+    let Some(document) = app.session.active().map(|st| st.doc.id) else { return };
+    let draft = egui::Id::unique("photocraft.auto-type-size-before").with(document);
+    for event in events {
+        let choice = |change: &TypeBarChange| match change {
+            TypeBarChange::Character(CharacterChange::Size(size)) => Some(*size),
+            _ => None,
+        };
+        let size = match event {
+            EditEvent::Begin { .. } => {
+                let previous = app.ui.type_size_overrides.get(&document).copied();
+                app.ctx().data_mut(|data| data.insert_temp(draft, previous));
+                None
+            }
+            EditEvent::Update { value, .. } => choice(value),
+            EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
+                app.ctx().data_mut(|data| data.remove_temp::<Option<f32>>(draft));
+                choice(after)
+            }
+            EditEvent::Cancel { .. } => {
+                if let Some(previous) = app.ctx().data_mut(|data| data.remove_temp::<Option<f32>>(draft)) {
+                    match previous {
+                        Some(size) => {
+                            app.ui.type_size_overrides.insert(document, size);
+                        }
+                        None => {
+                            app.ui.type_size_overrides.remove(&document);
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(size) = size.filter(|size| size.is_finite() && *size > 0.0) {
+            app.ui.type_size_overrides.insert(document, size);
         }
     }
 }
@@ -85,3 +152,7 @@ pub(super) fn kerning_at(app: &PhotocraftApp) -> Option<(photocraft_doc::text::K
 #[cfg(test)]
 #[path = "vertical_mask_align_buttons_tests.rs"]
 mod vertical_mask_align_buttons_tests;
+
+#[cfg(test)]
+#[path = "auto_font_size_tests.rs"]
+mod auto_font_size_tests;
