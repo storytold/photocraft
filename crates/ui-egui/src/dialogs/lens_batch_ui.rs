@@ -86,6 +86,9 @@ fn profile_row() -> Param {
             Value::Null if key == "profileXml" => FieldValue::Json(Value::Null),
             _ => return Err("lens profile values must be bounded text".into()),
         };
+        if key == "profilePath" {
+            fields.set("profileXml", FieldValue::Json(Value::Null));
+        }
         fields.set(key, value);
         Ok(())
     })

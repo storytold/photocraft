@@ -57,3 +57,33 @@ fn a_late_picker_answer_cannot_change_a_reopened_dialog() {
     h.run_steps(4);
     assert_eq!(field(&h, id, "profilePath"), json!(""));
 }
+
+#[test]
+fn automation_path_changes_clear_retained_contents_only_after_validation() {
+    let (mut h, id) = opened();
+    set(&mut h, id, "matchBestProfile", json!(false));
+    set(&mut h, id, "profilePath", json!("old.lcp"));
+    set(&mut h, id, "profileXml", json!("old profile contents"));
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, "profilePath", json!(42)).is_err());
+    assert_eq!(field(&h, id, "profileXml"), json!("old profile contents"));
+    set(&mut h, id, "profilePath", json!("new.lcp"));
+    assert_eq!(field(&h, id, "profileXml"), json!(null));
+    assert_eq!(field(&h, id, "profilePath"), json!("new.lcp"));
+    assert!(h.query_by_label("new.lcp").is_some());
+}
+
+#[test]
+fn contents_picker_still_retains_xml_after_setting_its_display_path() {
+    let files = Arc::new(ScriptedFiles::held());
+    let app = PhotocraftApp::new(photocraft_engine::Session::new(), Services { files: Some(files.clone()), ..Default::default() });
+    let (mut h, id) = open_in(app);
+    set(&mut h, id, "matchBestProfile", json!(false));
+    h.get_by_label("Choose…").click();
+    h.run_steps(4);
+    files.answer(Picked::Contents(vec![("selected.lcp".into(), b"synthetic profile contents".to_vec())])).unwrap();
+    h.state_mut().poll_file_dialog();
+    h.run_steps(4);
+    assert_eq!(field(&h, id, "profilePath"), json!("selected.lcp"));
+    assert_eq!(field(&h, id, "profileXml"), json!("synthetic profile contents"));
+}

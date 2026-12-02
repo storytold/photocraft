@@ -14,7 +14,7 @@ fn perspective(k: f64) -> String {
 #[test]
 fn parses_attributes_and_rdf_child_properties() {
     let input = xml(
-        r#"<c:PerspectiveModel><rdf:Description><c:FocalLengthX>1.2</c:FocalLengthX><c:FocalLengthY>1.1</c:FocalLengthY><c:RadialDistortParam1>-0.2</c:RadialDistortParam1><c:RadialDistortParam2>0.01</c:RadialDistortParam2><c:RadialDistortParam3>0.001</c:RadialDistortParam3><c:TangentialDistortParam1>0.003</c:TangentialDistortParam1></rdf:Description></c:PerspectiveModel><c:VignetteModel c:FocalLengthX="1" c:FocalLengthY="1" c:VignetteModelParam1="-0.4"/><c:ChromaticRedGreenModel c:ScaleFactor="1.01"/><c:ChromaticBlueGreenModel c:ScaleFactor="0.99"/>"#,
+        r#"<c:PerspectiveModel><rdf:Description><c:FocalLengthX>1.2</c:FocalLengthX><c:FocalLengthY>1.1</c:FocalLengthY><c:RadialDistortParam1>-0.2</c:RadialDistortParam1><c:RadialDistortParam2>0.01</c:RadialDistortParam2><c:RadialDistortParam3>0.001</c:RadialDistortParam3><c:TangentialDistortParam1>0.003</c:TangentialDistortParam1></rdf:Description></c:PerspectiveModel><c:VignetteModel c:FocalLengthX="1" c:FocalLengthY="1" c:VignetteModelParam1="-0.4"/><c:ChromaticRedGreenModel c:FocalLengthX="1" c:FocalLengthY="1" c:ScaleFactor="1.01"/><c:ChromaticBlueGreenModel c:FocalLengthX="1" c:FocalLengthY="1" c:ScaleFactor="0.99"/>"#,
     );
     let p = parse(input.as_bytes()).unwrap();
     assert_eq!(p.name, "Synthetic");
@@ -79,4 +79,31 @@ fn profile_correction_preserves_depth_and_edge_fill() {
         assert_eq!(out.rgba(0, 0)[3], 0.0);
         assert_eq!(out.rgba(20, 15)[3], 1.0);
     }
+}
+
+#[test]
+fn omitted_normalized_intrinsics_are_rejected_instead_of_using_exif_millimetres() {
+    for model in
+        [r#"<c:PerspectiveModel c:RadialDistortParam1="-0.4"/>"#, r#"<c:PerspectiveModel c:FocalLengthX="1"/>"#, r#"<c:PerspectiveModel c:FocalLengthY="1"/>"#]
+    {
+        assert!(parse(xml(model).as_bytes()).unwrap_err().contains("explicit normalized"));
+    }
+    let explicit = parse(xml(&perspective(-0.4)).as_bytes()).unwrap();
+    assert_eq!(explicit.distortion.focal, [1.0, 1.0]);
+    let optional = xml(&format!(r#"{}<c:VignetteModel c:VignetteModelParam1="-0.2"/>"#, perspective(0.0)));
+    assert!(parse(optional.as_bytes()).unwrap_err().contains("explicit normalized"));
+}
+
+#[test]
+fn models_from_distinct_entries_cannot_be_combined_even_at_the_same_focal_length() {
+    let distortion = perspective(-0.2);
+    let vignette = r#"<c:VignetteModel c:FocalLengthX="1" c:FocalLengthY="1" c:VignetteModelParam1="-0.4"/>"#;
+    let split = xml(&format!(
+        r#"<rdf:Seq><rdf:li><rdf:Description c:FocalLength="50" c:ApertureValue="4">{distortion}</rdf:Description></rdf:li><rdf:li><rdf:Description c:FocalLength="50" c:ApertureValue="8">{vignette}</rdf:Description></rdf:li></rdf:Seq>"#
+    ));
+    assert!(parse(split.as_bytes()).unwrap_err().contains("multiple LCP calibration entries"));
+    let single = xml(&format!(
+        r#"<rdf:Seq><rdf:li><rdf:Description c:FocalLength="50" c:ApertureValue="4">{distortion}{vignette}</rdf:Description></rdf:li></rdf:Seq>"#
+    ));
+    assert!(parse(single.as_bytes()).unwrap().vignette.is_some());
 }

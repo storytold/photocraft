@@ -3,7 +3,8 @@
 //! *Camera Model* technical report (2010), geometric, lateral CA and vignette models.
 //!
 //! Only a single calibration is accepted. Choosing/interpolating multiple focal lengths,
-//! apertures or focus distances has no measured contract yet (#13987).
+//! apertures or focus distances has no measured contract yet (#13987). FocalLengthX/Y must be
+//! explicit: deriving omitted normalized intrinsics needs sensor metadata this parser lacks.
 
 use craft_xml::{Doctype, El, Limits, Options, UnknownEntity};
 use photocraft_geom::Rect;
@@ -114,9 +115,14 @@ fn number(el: &El, key: &str, default: f64) -> Result<f64, String> {
     value.trim().parse::<f64>().ok().filter(|v| v.is_finite() && v.abs() <= 1e6).ok_or_else(|| format!("invalid LCP {key}"))
 }
 
-fn model(el: &El, focal: f64) -> Result<Model, String> {
+fn model(el: &El) -> Result<Model, String> {
+    // EXIF FocalLength is millimetres, not a normalized intrinsic. Without sensor-format
+    // metadata this bounded subset cannot derive it; reject rather than under-correct silently.
+    if field(el, "FocalLengthX").is_none() || field(el, "FocalLengthY").is_none() {
+        return Err("LCP models require explicit normalized FocalLengthX and FocalLengthY".into());
+    }
     let out = Model {
-        focal: [number(el, "FocalLengthX", focal)?, number(el, "FocalLengthY", focal)?],
+        focal: [number(el, "FocalLengthX", 0.0)?, number(el, "FocalLengthY", 0.0)?],
         center: [number(el, "ImageXCenter", 0.5)?, number(el, "ImageYCenter", 0.5)?],
         radial: [number(el, "RadialDistortParam1", 0.0)?, number(el, "RadialDistortParam2", 0.0)?, number(el, "RadialDistortParam3", 0.0)?],
         tangential: [number(el, "TangentialDistortParam1", 0.0)?, number(el, "TangentialDistortParam2", 0.0)?],
@@ -151,7 +157,16 @@ pub fn parse(bytes: &[u8]) -> Result<Profile, String> {
     if root.name != "CameraProfiles" || root.descendants().any(|e| e.name == "FisheyeModel") {
         return Err("expected a rectilinear LCP CameraProfiles document".into());
     }
-    let geometry = unique(&root, "PerspectiveModel")?.ok_or("LCP has no PerspectiveModel")?;
+    // Correction models must be siblings in one calibration entry. Global per-model uniqueness
+    // alone would mix, for example, distortion at one aperture with vignette at another.
+    let is_model =
+        |name: &str| matches!(name, "PerspectiveModel" | "VignetteModel" | "ChromaticGreenModel" | "ChromaticRedGreenModel" | "ChromaticBlueGreenModel");
+    let mut entries = std::iter::once(&root).chain(root.descendants()).filter(|el| el.elements().any(|child| is_model(&child.name)));
+    let entry = entries.next().ok_or("LCP has no calibration entry")?;
+    if entries.next().is_some() {
+        return Err("multiple LCP calibration entries are unsupported".into());
+    }
+    let geometry = unique(entry, "PerspectiveModel")?.ok_or("LCP has no PerspectiveModel")?;
     let mut focal = 0.0;
     let mut name = "Lens profile".to_owned();
     // The calibration's EXIF focal length can be an attribute of an enclosing RDF description.
@@ -167,17 +182,17 @@ pub fn parse(bytes: &[u8]) -> Result<Profile, String> {
             name = value;
         }
     }
-    let optional = |key| unique(&root, key)?.map(|el| model(el, focal)).transpose();
-    let vignette = unique(&root, "VignetteModel")?
+    let optional = |key| unique(entry, key)?.map(model).transpose();
+    let vignette = unique(entry, "VignetteModel")?
         .map(|el| {
-            let mut m = model(el, focal)?;
+            let mut m = model(el)?;
             m.radial = [number(el, "VignetteModelParam1", 0.0)?, number(el, "VignetteModelParam2", 0.0)?, number(el, "VignetteModelParam3", 0.0)?];
             Ok::<_, String>(m)
         })
         .transpose()?;
     Ok(Profile {
         name,
-        distortion: model(geometry, focal)?,
+        distortion: model(geometry)?,
         green: optional("ChromaticGreenModel")?,
         red: optional("ChromaticRedGreenModel")?,
         blue: optional("ChromaticBlueGreenModel")?,
