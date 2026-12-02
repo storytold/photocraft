@@ -691,11 +691,17 @@ fn open_documents_share_one_texture_budget_with_the_shown_ones_first() {
     assert!(streams.contains_key(&a.id) && streams.contains_key(&b.id), "both on pages");
     assert!(gpu.texture_info(a.id.0).is_none() && gpu.texture_info(b.id.0).is_none());
     // Switching between them re-splits nothing: no page set is dropped.
-    let held = gpu.pages(crate::canvas::viewport_pages::stream_key(a.id.0)).0;
+    // The same pages stay held; the tile order they are listed in may change.
+    let held_pages = |gpu: &GpuCanvas| {
+        let mut ids = gpu.pages(crate::canvas::viewport_pages::stream_key(a.id.0)).0;
+        ids.sort_unstable();
+        ids
+    };
+    let held = held_pages(&gpu);
     g.harness.state_mut().session.set_active(1);
     g.harness.run_steps(3);
     assert_eq!(gpu.canvas_fit(&a), Some((set, budget / 2)));
-    assert_eq!(gpu.pages(crate::canvas::viewport_pages::stream_key(a.id.0)).0, held, "no churn on a switch");
+    assert_eq!(held_pages(&gpu), held, "no churn on a switch");
     // Back to tabs: the shown document has the whole budget, and its texture set, again.
     arrange(&mut g, "window.arrange.consolidateAllToTabs");
     assert_eq!(gpu.canvas_fit(&b), Some((set, budget)));
