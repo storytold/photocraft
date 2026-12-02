@@ -176,9 +176,11 @@ fn pencil_dabs_sit_on_the_pixel_grid() {
         assert_eq!(s.rgba(x, 9)[3], 1.0, "x {x}");
         assert_eq!(s.rgba(x, 8)[3] + s.rgba(x, 10)[3], 0.0, "x {x}");
     }
-    // A 4 px dab stays inside its cursor square.
+    // A 4 px dab stays inside its cursor square. In 8 bit: a 32-bit target paints a smaller
+    // aliased tip, nothing at 4 px (#17560).
     let b = BrushSettings { size: 4.0, ..b };
-    let s = paint(&b, &[StrokePoint::new(10.2, 5.7, 1.0)], 24, 16);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    render_stroke(&mut s, &b, &[StrokePoint::new(10.2, 5.7, 1.0)], None, false, 1.0);
     let [x0, y0, x1, y1] = grid_square(10.2, 5.7, 4.0);
     for y in 0..16 {
         for x in 0..24 {
