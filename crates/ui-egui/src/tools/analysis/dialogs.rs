@@ -254,8 +254,13 @@ fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>, s
                 // The dialog opens on its first text-entry field and selects its value.
                 Param::new("pixelLength", tl!("Pixel Length:"), ParamKind::number(Some(1.0), Some(scale_pixel_limit), 1.0, 1.0, 0))
                     .whole_only()
+                    .numeric_only()
+                    .clamp_display()
                     .not_remembered(),
-                Param::new("logicalLength", tl!("Logical Length:"), ParamKind::number(Some(0.0001), Some(10000.0), 1.0, 1.0, 4)).not_remembered(),
+                Param::new("logicalLength", tl!("Logical Length:"), ParamKind::number(Some(0.0001), Some(10000.0), 1.0, 1.0, 4))
+                    .numeric_only()
+                    .alert_decimals(4)
+                    .not_remembered(),
                 Param::new("units", tl!("Logical Units:"), ParamKind::text("pixels")).max_chars(64).not_remembered(),
             ];
             ParamDialog::command(key, tl!("Measurement Scale"), rows).below(move |ui, f| {
@@ -336,3 +341,7 @@ mod scale_dialog_open_tests;
 #[cfg(test)]
 #[path = "scale_field_ranges_tests.rs"]
 mod scale_field_ranges_tests;
+
+#[cfg(test)]
+#[path = "scale_numeric_followup_tests.rs"]
+mod scale_numeric_followup_tests;

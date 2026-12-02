@@ -1,5 +1,5 @@
 //! #17412: the supported Measurement Scale field limits, hosted commit alerts and UI-only precision normalization.
-//! Legacy display-only clamping and strict numeric character filtering remain outside the pinned form API.
+//! #19180 adds opt-in numeric typing, legacy display-only clamping and fixed-place alert bounds.
 use std::cell::Cell;
 
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
@@ -19,7 +19,7 @@ thread_local! {
     static GROUP: Cell<Option<char>> = const { Cell::new(None) };
 }
 
-fn open(width: u32, height: u32, scale: Option<Value>) -> H {
+pub(super) fn open(width: u32, height: u32, scale: Option<Value>) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": width, "height": height})).unwrap();
     if let Some(scale) = scale {
@@ -40,15 +40,15 @@ fn open(width: u32, height: u32, scale: Option<Value>) -> H {
     h
 }
 
-fn fields(h: &H) -> &DialogFields {
+pub(super) fn fields(h: &H) -> &DialogFields {
     h.state().framework.dialogs.get::<HostedParamDialog>().expect("Measurement Scale is open").fields()
 }
 
-fn input<'a>(h: &'a H, role: Role, label: &str) -> egui_kittest::Node<'a> {
+pub(super) fn input<'a>(h: &'a H, role: Role, label: &str) -> egui_kittest::Node<'a> {
     h.query_all_by_role(role).find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == label)).expect("the field")
 }
 
-fn type_and_tab(h: &mut H, role: Role, label: &str, text: &str) {
+pub(super) fn type_and_tab(h: &mut H, role: Role, label: &str, text: &str) {
     input(h, role, label).click();
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -58,7 +58,7 @@ fn type_and_tab(h: &mut H, role: Role, label: &str, text: &str) {
     h.run_steps(4);
 }
 
-fn alert(h: &H) -> Option<String> {
+pub(super) fn alert(h: &H) -> Option<String> {
     h.state()
         .framework
         .dialogs
@@ -68,7 +68,7 @@ fn alert(h: &H) -> Option<String> {
         .and_then(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string))
 }
 
-fn dismiss_alert(h: &mut H) {
+pub(super) fn dismiss_alert(h: &mut H) {
     let ids: Vec<_> = h.state().framework.dialogs.open_dialogs().iter().filter(|d| d.key.as_deref() == Some("alert")).map(|d| d.id).collect();
     for id in ids {
         h.state_mut().framework.dialogs.close_by_id(id);
@@ -76,12 +76,12 @@ fn dismiss_alert(h: &mut H) {
     h.run_steps(3);
 }
 
-fn localized(text: &str) -> String {
+pub(super) fn localized(text: &str) -> String {
     text.replace('.', &MARK.get().to_string())
 }
 
 /// Ignore only this environment's grouping mark between digits, retaining decimal spelling and the full message.
-fn ungrouped_alert(text: &str) -> String {
+pub(super) fn ungrouped_alert(text: &str) -> String {
     let mut written = String::new();
     let mut chars = text.chars().peekable();
     let mut previous = None;
@@ -134,9 +134,10 @@ fn logical_bounds_alert_and_changed_value_rounds_only_at_ui_finish() {
         type_and_tab(&mut h, Role::SpinButton, "Logical Length", typed);
         assert_eq!(fields(&h).number("logicalLength"), Some(expected));
         let message = alert(&h).expect("logical bounds raise the hosted alert");
-        // The pinned shared alert trims trailing zeros. Its measured fixed-four-place upper bound spelling
-        // remains a #17412 gap; this regression checks the real supported bounds/alert path, not that parity.
-        assert_eq!(ungrouped_alert(&message), format!("A number between {} and 10000 is required. Closest value inserted.", localized("0.0001")));
+        assert_eq!(
+            ungrouped_alert(&message),
+            format!("A number between {} and {} is required. Closest value inserted.", localized("0.0001"), localized("10000.0000"))
+        );
         dismiss_alert(&mut h);
     }
     type_and_tab(&mut h, Role::SpinButton, "Logical Length", &localized("2.123456"));
