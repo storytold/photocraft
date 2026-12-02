@@ -45,6 +45,11 @@ fn background_frames_as_layer_zero_and_one_undo_restores_the_background() -> Res
 
 #[test]
 fn empty_pixel_layer_frames_at_the_default_size_with_an_editable_empty_image() -> Result<()> {
+    check_empty_frame(true)?;
+    check_empty_frame(false)
+}
+
+fn check_empty_frame(visible: bool) -> Result<()> {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 600, "height": 400, "background": "white"}))?;
     let empty = s.execute("layer.new.layer", json!({"name": "Empty"}))?;
@@ -54,17 +59,20 @@ fn empty_pixel_layer_frames_at_the_default_size_with_an_editable_empty_image() -
         Err(EngineError::Other(message)) if message.contains("the layer is empty")),
         "ordinary conversion still refuses an empty layer"
     );
+    s.execute("layer.setProps", json!({"layer": empty_id, "visible": visible}))?;
 
     let result = s.execute("layer.new.frameFromLayers", json!({"layer": empty_id}))?;
     assert_eq!(result["frame"], json!([0, 0, 1920, 1080]));
     let child = smart_child(&s, &result)?;
     assert_eq!(child.name, "Empty");
+    assert!(child.visible);
     let LayerContent::Smart(smart) = &child.content else { return Err(EngineError::Other("expected a Smart Object".into())) };
     assert!(smart.cache.as_ref().is_some_and(|surface| surface.content_bounds().is_empty()));
     let SmartSource::Embedded { file_name, bytes } = &smart.source else { return Err(EngineError::Other("expected an embedded source".into())) };
     let source = crate::smart_cmds::decode_source(file_name, bytes)?;
     assert_eq!(source.layers.len(), 1);
     assert_eq!(source.layers[0].name, "Empty");
+    assert!(source.layers[0].visible, "editing the embedded layer should show its new pixels");
     assert!(source.layers[0].surface().is_some_and(|surface| surface.content_bounds().is_empty()));
     Ok(())
 }

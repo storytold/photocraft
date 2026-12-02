@@ -183,7 +183,9 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
                     source.icc_profile = doc.icc_profile.clone();
                     source.global_light = doc.global_light;
                     source.patterns = doc.patterns.clone();
-                    source.layers.push(layer.clone());
+                    let mut content = layer.clone();
+                    content.visible = true;
+                    source.layers.push(content);
                     let bytes = std::sync::Arc::new(crate::smart_cmds::encode_source(&source)?);
                     let source = photocraft_doc::SmartSource::Embedded { file_name: source.name, bytes };
                     let cache = photocraft_raster::Surface::new(doc.pixel_format());
