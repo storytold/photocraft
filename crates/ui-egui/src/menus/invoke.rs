@@ -60,6 +60,7 @@ fn keeps_box_drag(id: &str) -> bool {
         "view.zoomOut",
         "view.fitOnScreen",
         "view.actualPixels",
+        "view.actualSize",
         "view.rotateView",
         "view.resetView",
         "view.darkenInterface",
@@ -85,6 +86,10 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     // document runs; a command that edits it first would make the drag's box stale and lose it.
     if !keeps_box_drag(id) {
         crate::type_box_preview::end_drag(app);
+    }
+    // An item the menu greys for the layer selection opens nothing when invoked anyway (#18501).
+    if let Some(why) = crate::enable_rules::refusal(app, id, &params) {
+        return Err(why);
     }
     if crate::discard_ui::intercept(app, id, &params) {
         return Ok(Value::Null);
@@ -128,6 +133,9 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     }
     if id == "layer.frame.convert" && params.as_object().is_none_or(|o| o.is_empty()) {
         return Some(frame_convert_dialog(app, id));
+    }
+    if id == crate::panels::QUICK_MASK {
+        return Some(crate::panels::run_quick_mask(app, params.clone()));
     }
     if id == "help.checkForUpdates" {
         return Some(crate::updates_ui::check(app, ctx, params.clone()));
@@ -654,6 +662,7 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
 
 fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     match id {
+        "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
         "type.increaseSize" | "type.decreaseSize" | "type.increaseSizeMore" | "type.decreaseSizeMore"
             if params.as_object().is_none_or(|object| object.is_empty()) =>
         {
@@ -735,9 +744,6 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             };
             *slot = !*slot;
             let enabled = *slot;
-            if id == "view.show.grid" && enabled {
-                app.ui.view.extras = true;
-            }
             if id == "view.rulers" {
                 crate::prefs_ui::remember_rulers(app, enabled);
             }
@@ -860,6 +866,8 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
                 app.run("document.activate", json!({"document": next}))?;
             }
             app.jobs.focus = None;
+            // Next and Previous Document show the document they choose, so they leave Home too (#16802).
+            app.ui.chrome.home = None;
             Ok(json!({"document": next}))
         })()),
         _ if id.starts_with(DOCUMENT_ITEM) => Some((|| {
@@ -868,6 +876,8 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
                 id.strip_prefix(DOCUMENT_ITEM).ok_or("no such document")?.parse::<usize>().ok().filter(|index| *index < count).ok_or("no such document")?;
             app.session.set_active(next);
             app.jobs.focus = None;
+            // Choosing a document shows it, so it leaves the Home screen opened over the documents (#16802).
+            app.ui.chrome.home = None;
             Ok(json!({"document": next}))
         })()),
         _ => None,
@@ -897,3 +907,7 @@ fn select_layer_under_cursor(app: &mut PhotocraftApp, ctx: &egui::Context) -> Re
     }
     Ok(picked)
 }
+
+#[cfg(test)]
+#[path = "view_show_grid_extras_off_tests.rs"]
+mod view_show_grid_extras_off_tests;

@@ -206,6 +206,7 @@ jobs:
         CARGO_PROFILE_TEST_STRIP=symbols
         PHOTOCRAFT_CI_EXCLUDE=${{ needs.platforms.outputs.linux_skip }}
         PHOTOCRAFT_CORPUS_TESTS=1
+        RAYON_NUM_THREADS=4
       timeout-minutes: 100
       cache-workspace-crates: true
       lint-cache: false
@@ -264,7 +265,7 @@ jobs:
         CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE
         PHOTOCRAFT_CI_EXCLUDE=photocraft-web photocraft-web-boot ${{ needs.platforms.outputs.windows_gpu == 'false' && 'photocraft-gpu' || '' }} ${{ needs.platforms.outputs.windows_skip }}
       timeout-minutes: 100
-      lint-command: cargo xtask ci clippy
+      lint-command: cargo xtask-gate clippy
       archive-command: cargo xtask-gate archive
       after-archive-command: cargo xtask-gate doctest
       test-shards: 6
@@ -347,6 +348,7 @@ jobs:
       CARGO_NET_RETRY: 10
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_STRIP: symbols
+      RAYON_NUM_THREADS: "4"
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4

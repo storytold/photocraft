@@ -311,11 +311,16 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
         }
     }
     if let Some(d) = selected {
+        // The tiles drew before the press activated another one: run the pass again, so this frame already shows the
+        // contextual task bar on the new active tile and not on the tile that was active.
+        if d != active {
+            ui.ctx().request_discard("a pressed tile became the active document");
+        }
         app.session.set_active(d);
     }
     // A clean document can leave the session immediately, so close only after the pane indices were used.
     for id in closing {
-        tabs::close_document(app, ui.ctx(), id);
+        tabs::close_tab(app, ui.ctx(), id);
     }
     true
 }

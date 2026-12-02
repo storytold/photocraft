@@ -342,7 +342,7 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
             def.has_alt_variant = true;
         }
     }
-    // Edit in Quick Mask Mode is a button in the tool rail's footer, which shows its command's icon.
+    // Edit in Quick Mask Mode has a generic command icon. The tool rail shows the active document's mask state.
     if let Some(&at) = index.get(crate::panels::QUICK_MASK) {
         rows[at].icon = Some("square-dashed".into());
     }
@@ -698,6 +698,17 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
 /// through [`dispatch_as`].
 fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = f.command.id.as_str();
+    if f.source == FireSource::Key
+        && id == crate::panels::QUICK_MASK
+        && app.ui.transform.as_ref().is_some_and(|transform| {
+            !transform.selection
+                && transform.content_aware.is_none()
+                && transform.session.warp().is_none()
+                && transform.session.current_mode() == craft::behavior::geometry::TransformMode::Free
+        })
+    {
+        return;
+    }
     // The Magnetic Lasso's bracket keys step its detection width, not the brush (#11688), until an outline is open.
     if app.ui.tool == Tool::MagneticLasso && !app.canvas_tools.selection.outline_open() {
         let step = match id {
@@ -819,3 +830,7 @@ fn record(ctx: &egui::Context, id: &str, outcome: Outcome) {
 /// The whole-app key harness the key tests of this module share (`app_harness`, `tap`).
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "quick_mask_free_transform_tests.rs"]
+mod quick_mask_free_transform_tests;
