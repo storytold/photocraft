@@ -191,6 +191,20 @@ fn measured(legacy: bool) -> Session {
     s
 }
 
+/// A 32-bit RGB patch above 1 healed onto the same values needs no colour shift, so Use Legacy
+/// leaves it above 1 instead of clipping it through the L*a*b* round trip.
+#[test]
+fn use_legacy_keeps_float_highlights_above_one() {
+    let fmt = photocraft_color::PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
+    let rect = photocraft_geom::Rect::new(0, 0, 2, 2);
+    let px = [2.0f32, 1.5, 3.0, 1.0];
+    let region = Region { rect, ch: 4, data: px.repeat(4) };
+    let healed = legacy_heal(&fmt, &region, &region, &[true; 4]);
+    for p in healed.data.chunks(4) {
+        assert!(p[0] > 1.0 && p[1] > 1.0 && p[2] > 1.0, "highlight clipped: {p:?}");
+    }
+}
+
 #[test]
 fn every_accepted_diffusion_heals_exactly_as_today() {
     // The reference's pixels for the values other than 5 are not measured, and the ticket's rule

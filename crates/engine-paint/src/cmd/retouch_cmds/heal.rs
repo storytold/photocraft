@@ -68,11 +68,12 @@ fn diffusion_param(p: &Value, cmd: &str) -> Result<u8> {
 /// Color Picker and the Lab document mode use): transferring a neutral texture onto a coloured
 /// ground channel by channel costs the reds and blues the ticket's measured legacy row keeps. A
 /// Grayscale, CMYK or Lab document, where the ticket measured nothing, takes the mean channel by
-/// channel as it always has.
+/// channel as it always has, and so does a 32-bit RGB document: the L\*a\*b\* conversion back to
+/// RGB clips to 0..1, which would cut the highlights above 1 a float document keeps.
 fn legacy_heal(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &[bool]) -> Region {
     let n = src.ch;
     let alpha = super::alpha_index(fmt);
-    let lab = fmt.mode == photocraft_color::ColorMode::Rgb && n >= 3;
+    let lab = fmt.mode == photocraft_color::ColorMode::Rgb && fmt.sample != photocraft_color::SampleType::F32 && n >= 3;
     // One value per channel, in the space the mean is taken in. Both regions cover the same rect
     // and the mask is dense over it.
     let space = |px: &[f32]| {
