@@ -233,7 +233,14 @@ impl Pane<'_> {
     /// `Control: [Off ▾] [25] [~]`, with this dynamic's response curve editor under it while it is open.
     /// `angle` offers the direction controls (Photoshop only has them for Angle Jitter).
     fn control_row(&mut self, ui: &mut Ui, id: &'static str, d: &mut Dynamic, angle: bool) {
-        let n = if angle || matches!(d.control, Control::InitialDirection | Control::Direction) { 8 } else { 6 };
+        // Flow and Opacity offer five controls (#17757). A saved controller remains in `d` until the user edits it.
+        let n = if matches!(id, "brush-opacity-ctl" | "brush-flow-ctl") {
+            5
+        } else if angle || matches!(d.control, Control::InitialDirection | Control::Direction) {
+            8
+        } else {
+            6
+        };
         let controls: Vec<DynamicControl<Control>> = CONTROLS[..n]
             .iter()
             .map(|(control, label)| {
