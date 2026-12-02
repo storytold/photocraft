@@ -464,15 +464,15 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c))
 }
 
-/// A tool colour (RGB in the RGB working space) through the Gray working space and back to the
-/// sRGB the chips draw in; `None` when a conversion fails.
+/// A tool colour (stored as sRGB, whatever the RGB working space) through the Gray working space
+/// and back to the sRGB the chips draw in; `None` when a conversion fails.
 fn grey_equivalent(session: &photocraft_engine::Session, c: [f32; 4]) -> Option<[f32; 4]> {
     let color = session.color();
     let gray = color.working(ColorMode::Grayscale);
     let srgb = std::sync::Arc::new(craft::cms::Builtin::Srgb.profile().clone());
     let opts = craft::cms::TransformOptions { intent: craft::cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
     let mut g = [0.0f32; 16];
-    craft::cms::cached(&color.working(ColorMode::Rgb), &gray, opts).ok()?.eval(&[c[0], c[1], c[2]], &mut g).ok()?;
+    craft::cms::cached(&srgb, &gray, opts).ok()?.eval(&[c[0], c[1], c[2]], &mut g).ok()?;
     let mut out = [0.0f32; 16];
     craft::cms::cached(&gray, &srgb, opts).ok()?.eval(&[g[0]], &mut out).ok()?;
     let [r, gr, b] = [out[0], out[1], out[2]];

@@ -44,3 +44,17 @@ fn other_modes_draw_the_stored_colours() {
     app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
     assert_eq!(chip_colors(&app)[0], [1.0, 0.0, 0.0, 1.0], "no document");
 }
+
+#[test]
+fn bitmap_chips_read_the_stored_colours_as_srgb_whatever_the_rgb_working_space() {
+    use photocraft_engine::color_cmds::ColorExt;
+    let srgb = chip_colors(&app_in("bitmap"));
+    let mut app = app_in("bitmap");
+    app.session.color_mut().settings.working_rgb = "display-p3".into();
+    let p3 = chip_colors(&app);
+    // The tool colours are sRGB: a Display P3 working RGB must not change the grey they draw as.
+    for (a, b) in srgb.iter().zip(&p3) {
+        let (a, b) = (levels(*a), levels(*b));
+        assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 0.5), "sRGB working {a:?}, Display P3 working {b:?}");
+    }
+}
