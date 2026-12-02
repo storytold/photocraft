@@ -381,58 +381,121 @@ fn corner_bounds(corners: &[(f64, f64); 4]) -> Option<Rect> {
     Some(Rect::new(bx0, by0, bx1, by1))
 }
 
-/// One axis of a crop sample. Below half size it uses Image Size's integer box coverage.
+/// A convex quad clipped against four pixel edges needs at most twelve stored vertices,
+/// including coincident boundary intersections. Keep this scratch on the stack, not per-pixel heap allocations.
 #[derive(Clone, Copy)]
-struct CropBilinearAxis {
-    first: i32,
-    last: i32,
-    start: i64,
-    end: i64,
-    fraction: Option<f64>,
+struct CropPolygon {
+    points: [(f64, f64); 12],
+    len: usize,
 }
 
-impl CropBilinearAxis {
-    fn new(center: f64, lo: f64, hi: f64, edge: (i32, i32)) -> Self {
-        let fraction = (hi - lo <= 2.0 + 1e-9).then_some(center - center.floor());
-        let start = if fraction.is_some() { center.floor() as i64 } else { (lo + 1e-9).floor() as i64 };
-        let end = if fraction.is_some() { start + 2 } else { ((hi + 1e-9).floor() as i64).max(start + 1) };
-        let first = start.clamp(i64::from(edge.0), i64::from(edge.1)) as i32;
-        let last = (end - 1).clamp(i64::from(edge.0), i64::from(edge.1)) as i32;
-        Self { first, last, start, end, fraction }
+impl CropPolygon {
+    fn quad(points: [(f64, f64); 4]) -> Self {
+        let mut polygon = Self { points: [(0.0, 0.0); 12], len: 4 };
+        polygon.points[..4].copy_from_slice(&points);
+        polygon
     }
 
-    fn weight(self, index: i32) -> f64 {
-        if let Some(fraction) = self.fraction {
-            return if self.first == self.last {
-                1.0
-            } else if index == self.first {
-                1.0 - fraction
-            } else {
-                fraction
-            };
+    fn push(&mut self, point: (f64, f64)) -> Result<(), photocraft_raster::AllocationError> {
+        let slot = self.points.get_mut(self.len).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+        *slot = point;
+        self.len += 1;
+        Ok(())
+    }
+
+    fn clip(&mut self, axis: usize, bound: f64, greater: bool) -> Result<(), photocraft_raster::AllocationError> {
+        let points = self.points.get(..self.len).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+        let Some(mut previous) = points.last().copied() else { return Ok(()) };
+        let distance = |p: (f64, f64)| (if axis == 0 { p.0 } else { p.1 } - bound) * if greater { 1.0 } else { -1.0 };
+        let mut previous_distance = distance(previous);
+        let mut out = Self { points: [(0.0, 0.0); 12], len: 0 };
+        for &current in points {
+            let current_distance = distance(current);
+            if (previous_distance >= 0.0) != (current_distance >= 0.0) {
+                let t = previous_distance / (previous_distance - current_distance);
+                let mut point = ((current.0 - previous.0).mul_add(t, previous.0), (current.1 - previous.1).mul_add(t, previous.1));
+                if axis == 0 {
+                    point.0 = bound;
+                } else {
+                    point.1 = bound;
+                }
+                out.push(point)?;
+            }
+            if current_distance >= 0.0 {
+                out.push(current)?;
+            }
+            previous = current;
+            previous_distance = current_distance;
         }
-        // Samples beyond the source repeat its edge without iterating over all the outside pixels.
-        let index = i64::from(index);
-        let lo = if index == i64::from(self.first) { self.start.min(index) } else { index };
-        let hi = if index == i64::from(self.last) { self.end.max(index + 1) } else { index + 1 };
-        (self.end.min(hi) - self.start.max(lo)).max(0) as f64 / (self.end - self.start) as f64
+        *self = out;
+        Ok(())
+    }
+
+    fn area(&self) -> Result<f64, photocraft_raster::AllocationError> {
+        let points = self.points.get(..self.len).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+        let Some(&(x, y)) = points.first() else { return Ok(0.0) };
+        // Translate before the cross products: a small footprint may sit far from the origin.
+        let twice: f64 = points.windows(2).map(|p| (p[0].0 - x) * (p[1].1 - y) - (p[0].1 - y) * (p[1].0 - x)).sum();
+        let area = twice.abs() * 0.5;
+        if area.is_finite() { Ok(area) } else { Err(photocraft_raster::AllocationError::SizeOverflow) }
     }
 }
 
 #[derive(Clone, Copy)]
 struct CropBilinearPlan {
-    x: CropBilinearAxis,
-    y: CropBilinearAxis,
-    coverage: [Option<f64>; 2],
+    points: [(f64, f64); 4],
+    /// Inward edge half-planes relative to points[0]: (normal x, normal y, offset).
+    planes: [(f64, f64, f64); 4],
+    bounds: Rect,
+    lo: [f64; 2],
+    hi: [f64; 2],
+    inverse_area: f64,
+    axis_aligned: bool,
     samples: usize,
+}
+
+impl CropBilinearPlan {
+    fn weight(&self, x: i32, y: i32) -> Result<f64, photocraft_raster::AllocationError> {
+        let (x, y) = (f64::from(x), f64::from(y));
+        if self.axis_aligned {
+            // Fully covered source pixels retain uniform box weights. Fractional boundary pixels
+            // contribute only their actual area; outside-source area is never clamped onto an edge.
+            let width = (self.hi[0].min(x + 1.0) - self.lo[0].max(x)).max(0.0);
+            let height = (self.hi[1].min(y + 1.0) - self.lo[1].max(y)).max(0.0);
+            return Ok(width * height * self.inverse_area);
+        }
+        // Most source pixels are either wholly inside or wholly outside the quad. The extrema
+        // of a linear half-plane over a unit square classify those without polygon clipping.
+        let (dx, dy) = (x - self.points[0].0, y - self.points[0].1);
+        let mut whole = true;
+        for &(nx, ny, offset) in &self.planes {
+            let distance = nx.mul_add(dx, ny.mul_add(dy, offset));
+            if distance + nx.max(0.0) + ny.max(0.0) <= 0.0 {
+                return Ok(0.0);
+            }
+            whole &= distance + nx.min(0.0) + ny.min(0.0) >= 0.0;
+        }
+        if whole {
+            return Ok(self.inverse_area);
+        }
+        let mut polygon = CropPolygon::quad(self.points.map(|p| (p.0 - x, p.1 - y)));
+        for (axis, bound, greater) in [(0, 0.0, true), (0, 1.0, false), (1, 0.0, true), (1, 1.0, false)] {
+            polygon.clip(axis, bound, greater)?;
+            if polygon.len < 3 {
+                return Ok(0.0);
+            }
+        }
+        Ok(polygon.area()?.min(1.0) * self.inverse_area)
+    }
 }
 
 fn crop_bilinear_plan(inv: &Homography, x: i32, y: i32, src: Rect) -> Result<Option<CropBilinearPlan>, photocraft_raster::AllocationError> {
     let (x, y) = (f64::from(x), f64::from(y));
-    let points = [(x, y), (x + 1.0, y), (x + 1.0, y + 1.0), (x, y + 1.0)].map(|(x, y)| inv.apply(x, y));
+    let corners = [(x, y), (x + 1.0, y), (x + 1.0, y + 1.0), (x, y + 1.0)];
+    let points = corners.map(|(x, y)| inv.apply(x, y));
     // Leave room for endpoint arithmetic before converting a hostile projective coordinate to an integer.
     const LIMIT: f64 = (i64::MAX / 4) as f64;
-    if points.iter().any(|(u, v)| !u.is_finite() || !v.is_finite() || u.abs() > LIMIT || v.abs() > LIMIT) {
+    if src.is_empty() || points.iter().any(|(u, v)| !u.is_finite() || !v.is_finite() || u.abs() > LIMIT || v.abs() > LIMIT) {
         return Err(photocraft_raster::AllocationError::SizeOverflow);
     }
     let lo = [points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min), points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min)];
@@ -440,33 +503,52 @@ fn crop_bilinear_plan(inv: &Homography, x: i32, y: i32, src: Rect) -> Result<Opt
     if hi[0] - lo[0] <= 2.0 + 1e-9 && hi[1] - lo[1] <= 2.0 + 1e-9 {
         return Ok(None);
     }
-    let (u, v) = inv.apply(x + 0.5, y + 0.5);
-    if !u.is_finite() || !v.is_finite() || u.abs() > LIMIT || v.abs() > LIMIT {
+    // A projective horizon inside this pixel has no bounded convex source footprint.
+    let w = corners.map(|(x, y)| inv.w(x, y));
+    if !w.iter().all(|v| v.is_finite() && *v > 0.0) && !w.iter().all(|v| v.is_finite() && *v < 0.0) {
         return Err(photocraft_raster::AllocationError::SizeOverflow);
     }
-    let ax = CropBilinearAxis::new(u - 0.5, lo[0], hi[0], (src.x0, src.x1 - 1));
-    let ay = CropBilinearAxis::new(v - 0.5, lo[1], hi[1], (src.y0, src.y1 - 1));
-    let width = usize::try_from(i64::from(ax.last) - i64::from(ax.first) + 1).map_err(|_| photocraft_raster::AllocationError::SizeOverflow)?;
-    let height = usize::try_from(i64::from(ay.last) - i64::from(ay.first) + 1).map_err(|_| photocraft_raster::AllocationError::SizeOverflow)?;
+    let area = CropPolygon::quad(points).area()?;
+    if area <= 0.0 || !area.recip().is_finite() {
+        return Err(photocraft_raster::AllocationError::SizeOverflow);
+    }
+    let bounds = Rect::new(
+        lo[0].floor().clamp(f64::from(src.x0), f64::from(src.x1)) as i32,
+        lo[1].floor().clamp(f64::from(src.y0), f64::from(src.y1)) as i32,
+        hi[0].ceil().clamp(f64::from(src.x0), f64::from(src.x1)) as i32,
+        hi[1].ceil().clamp(f64::from(src.y0), f64::from(src.y1)) as i32,
+    );
+    let width = usize::try_from(i64::from(bounds.x1) - i64::from(bounds.x0)).map_err(|_| photocraft_raster::AllocationError::SizeOverflow)?;
+    let height = usize::try_from(i64::from(bounds.y1) - i64::from(bounds.y0)).map_err(|_| photocraft_raster::AllocationError::SizeOverflow)?;
     let samples = width.checked_mul(height).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
-    let edges = [(src.x0, src.x1), (src.y0, src.y1)];
-    let coverage = std::array::from_fn(|axis| {
-        let span = hi[axis] - lo[axis];
-        (span > 2.0 + 1e-9).then(|| ((hi[axis].min(f64::from(edges[axis].1)) - lo[axis].max(f64::from(edges[axis].0))) / span).clamp(0.0, 1.0))
-    });
-    Ok(Some(CropBilinearPlan { x: ax, y: ay, coverage, samples }))
+    let axis_aligned = points.iter().zip(points.iter().cycle().skip(1)).all(|(a, b)| a.0 == b.0 || a.1 == b.1);
+    let mut planes = [(0.0, 0.0, 0.0); 4];
+    if !axis_aligned {
+        let [a, b, c, d] = points;
+        let signed = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) + (c.0 - a.0) * (d.1 - a.1) - (c.1 - a.1) * (d.0 - a.0);
+        let winding = if signed >= 0.0 { 1.0 } else { -1.0 };
+        for ((a, b), plane) in points.iter().zip(points.iter().cycle().skip(1)).zip(&mut planes) {
+            let (nx, ny) = ((a.1 - b.1) * winding, (b.0 - a.0) * winding);
+            *plane = (nx, ny, nx.mul_add(points[0].0 - a.0, ny * (points[0].1 - a.1)));
+        }
+    }
+    Ok(Some(CropBilinearPlan { points, planes, bounds, lo, hi, inverse_area: area.recip(), axis_aligned, samples }))
 }
 
-fn sample_crop_bilinear(plan: CropBilinearPlan, at: &impl Fn(i32, i32, usize) -> f64, acc: &mut [f64]) {
-    for y in plan.y.first..=plan.y.last {
-        let wy = plan.y.weight(y);
-        for x in plan.x.first..=plan.x.last {
-            let weight = plan.x.weight(x) * wy;
+/// Weights already include source coverage, normalized by the whole mapped footprint (transparent outside).
+fn sample_crop_bilinear(plan: CropBilinearPlan, at: &impl Fn(i32, i32, usize) -> f64, acc: &mut [f64]) -> Result<(), photocraft_raster::AllocationError> {
+    for y in plan.bounds.y0..plan.bounds.y1 {
+        for x in plan.bounds.x0..plan.bounds.x1 {
+            let weight = plan.weight(x, y)?;
+            if weight <= 0.0 {
+                continue;
+            }
             for (channel, value) in acc.iter_mut().enumerate() {
                 *value += at(x, y, channel) * weight;
             }
         }
     }
+    Ok(())
 }
 
 /// A cancelled `ctl` skips the remaining tiles; the caller discards the result.
@@ -678,7 +760,7 @@ fn warp(
                     }
                     Interp::Bilinear => {
                         if let Some(plan) = crop {
-                            sample_crop_bilinear(plan, &clamped, &mut acc[..n]);
+                            sample_crop_bilinear(plan, &at, &mut acc[..n])?;
                         } else {
                             let (ix, iy) = (u.floor() as i32, v.floor() as i32);
                             let (fx, fy) = (u - ix as f64, v - iy as f64);
@@ -704,15 +786,12 @@ fn warp(
                         }
                     }
                 }
-                if interp != Interp::Nearest {
-                    // How much of this pixel the warped source rect covers, per axis.
+                if interp != Interp::Nearest && crop.is_none() {
+                    // Planned crop reductions already include coverage in their pixel-intersection weights.
+                    // Keep the existing edge coverage for the direct samplers.
                     let (uc, vc) = (u + 0.5, v + 0.5);
-                    let cu = crop
-                        .and_then(|plan| plan.coverage[0])
-                        .unwrap_or_else(|| ((uc - src_rect.x0 as f64).min(src_rect.x1 as f64 - uc) / foot_u + 0.5).clamp(0.0, 1.0));
-                    let cv = crop
-                        .and_then(|plan| plan.coverage[1])
-                        .unwrap_or_else(|| ((vc - src_rect.y0 as f64).min(src_rect.y1 as f64 - vc) / foot_v + 0.5).clamp(0.0, 1.0));
+                    let cu = ((uc - src_rect.x0 as f64).min(src_rect.x1 as f64 - uc) / foot_u + 0.5).clamp(0.0, 1.0);
+                    let cv = ((vc - src_rect.y0 as f64).min(src_rect.y1 as f64 - vc) / foot_v + 0.5).clamp(0.0, 1.0);
                     for s in acc.iter_mut().take(n) {
                         *s *= cu * cv;
                     }
