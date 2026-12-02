@@ -82,7 +82,7 @@ struct SessionFacts {
     mask_targeted: bool,
     /// The Actions library: the list, recording and playing (library edits are undone from Edit › Undo).
     actions: (u64, Option<(usize, usize)>, u8),
-    /// Edit › Undo's label when it undoes an Actions library change.
+    /// Edit › Undo's Actions-library or layer-opacity label, including the tool-history routing it follows.
     undo_label: Option<&'static str>,
     /// The installed plug-ins' revision: a plug-in's menu item needs it installed.
     plugins: u64,
@@ -227,7 +227,7 @@ impl<'a> RuleFacts<'a> {
                 measurement_log: s.analysis.log.is_empty(),
                 mask_targeted: s.tools.mask_targeted,
                 actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),
-                undo_label: crate::actions::library::edit_undo_label(app),
+                undo_label: super::state::undo_menu_label(app),
                 plugins: photocraft_plugins::registry::revision(),
             },
             ui: UiRuleFacts {
