@@ -333,7 +333,11 @@ impl LayerTree for PhotoLayers {
         info.visible = l.visible;
         let index = doc.layers.index();
         info.dimmed = !l.visible || std::iter::successors(index.parent(*id), |p| index.parent(*p)).any(|p| self.layer(&p).is_some_and(|g| !g.visible));
-        info.label = ui_label(l.label);
+        // Drawing only: an untagged row takes its nearest tagged ancestor group's colour (#18280).
+        // `document.inspect` and the colour filter still read the layer's own tag.
+        info.label = ui_label(l.label).or_else(|| {
+            std::iter::successors(index.parent(*id), |p| index.parent(*p)).find_map(|p| self.layer(&p).and_then(|g| ui_label(g.label)))
+        });
         let mut locks = LayerLocks::default();
         locks.transparency = l.locks.transparency;
         locks.pixels = l.locks.pixels;
@@ -996,3 +1000,7 @@ mod layers_group_mask_menu_tests;
 #[cfg(test)]
 #[path = "layers_row_menu_type_entries_tests.rs"]
 mod layers_row_menu_type_entries_tests;
+
+#[cfg(test)]
+#[path = "layers_inherited_tag_colour_tests.rs"]
+mod layers_inherited_tag_colour_tests;
