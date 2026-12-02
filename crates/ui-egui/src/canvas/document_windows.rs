@@ -95,10 +95,10 @@ fn return_key() -> egui::Id {
 
 fn remember_return(ctx: &egui::Context, request: Option<ReturningWindow>) {
     ctx.data_mut(|data| match request {
-        Some(request) => data.insert_temp(return_key(), ReturnToStandard::Resize(request)),
-        None => {
-            data.remove_temp::<ReturnToStandard>(return_key());
+        Some(request) => {
+            data.insert_temp(return_key(), ReturnToStandard::Resize(request));
         }
+        None => data.remove::<ReturnToStandard>(return_key()),
     });
 }
 
