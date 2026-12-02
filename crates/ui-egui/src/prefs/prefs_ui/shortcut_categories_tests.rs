@@ -8,9 +8,10 @@ use craft::keymap::{Binding, CommandRef, Policy};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable as _, by};
+use serde_json::json;
 
 use super::shortcut_capture_tests::harness;
-use super::shortcuts::{MENU_AREA, PANEL_AREA, TASKSPACES_AREA, TOOL_AREA, rebind, search, set_area};
+use super::shortcuts::{MENU_AREA, PANEL_AREA, TASKSPACES_AREA, TOOL_AREA, category_of, rebind, search, set_area, shortcuts_for};
 use crate::PhotocraftApp;
 
 fn label(n: &egui_kittest::Node<'_>) -> String {
@@ -53,12 +54,18 @@ fn dropdown(h: &mut Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
     h.query_all(by().role(Role::ListBoxOption)).map(|n| label(&n)).collect()
 }
 
-/// The four categories, in the order the dialog lists them.
+/// The four categories, in the order the dialog lists them, and the dropdown's own AccessKit value
+/// reads the category in use.
 #[test]
 fn the_shortcuts_for_dropdown_lists_the_four_categories_in_order() {
     let mut h = harness();
     open(&mut h);
+    let combo = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Show")).expect("the Shortcuts For dropdown");
+    assert_eq!(combo.accesskit_node().value().as_deref(), Some("Application Menus"), "the combo box names the category in use");
     assert_eq!(dropdown(&mut h), ["Application Menus", "Panel Menus", "Tools", "Taskspaces"]);
+    choose(&mut h, TOOL_AREA);
+    let combo = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Show")).expect("the Shortcuts For dropdown");
+    assert_eq!(combo.accesskit_node().value().as_deref(), Some("Tools"), "the combo box follows the choice");
 }
 
 /// The dialog opens on Application Menus: the menu commands are listed, the tool rows are not.
@@ -113,6 +120,35 @@ fn a_groups_next_tool_key_sits_in_the_tools_category() {
     choose(&mut h, TOOL_AREA);
     let tools = rows(&mut h);
     assert!(tools.iter().any(|row| row.starts_with("Next Move Tool")), "the tool category holds it: {tools:?}");
+}
+
+/// Every row the dialog's keymap holds is listed by exactly one Shortcuts For category, so the four
+/// categories cannot quietly drop a command or list it twice: the menu rows, a recorded action, a
+/// command with no menu row of its own, and the tool keys are all reachable. The predicates are the
+/// ones the dialog's own entries carry.
+#[test]
+fn every_row_of_the_catalog_has_exactly_one_category() {
+    let mut h = harness();
+    // A recorded action: its row names no menu of its own.
+    h.state_mut().run("actions.record", json!({"name": "Trial"})).unwrap();
+    h.run_steps(2);
+    open(&mut h);
+    let rows = h.state().prefs_rt.shortcuts.as_ref().expect("the dialog is open").keymap.catalog().to_vec();
+    let areas = shortcuts_for();
+    let listed_by = |row: &craft::keymap::CommandDef| areas.iter().filter(|area| (area.rows)(row)).count();
+    let unlisted: Vec<&str> = rows.iter().filter(|row| listed_by(row) == 0).map(|row| row.command.id.as_str()).collect();
+    assert!(unlisted.is_empty(), "every row shows in one of the four categories: {unlisted:?}");
+    let twice: Vec<&str> = rows.iter().filter(|row| listed_by(row) > 1).map(|row| row.command.id.as_str()).collect();
+    assert!(twice.is_empty(), "no row shows in two categories: {twice:?}");
+    // Where the rows that name no menu land: an action row and a command the menu catalog does not know.
+    let action = rows.iter().find(|row| row.command.id == "actions.play:Trial").expect("the recorded action is a row");
+    assert_eq!(category_of(action), Some(MENU_AREA), "an action keeps one place");
+    let no_menu = rows.iter().find(|row| row.command.id == "prefs.get").expect("prefs.get is a row");
+    assert!(no_menu.paths.is_empty(), "prefs.get names no menu: {:?}", no_menu.paths);
+    assert_eq!(category_of(no_menu), Some(MENU_AREA), "a row with no menu row is still reachable");
+    // A tool stays with the tools.
+    let pencil = rows.iter().find(|row| row.command.id == "tools.select.pencil").expect("the Pencil row");
+    assert_eq!(category_of(pencil), Some(TOOL_AREA));
 }
 
 /// The category the dialog last showed is the one it opens on, including after Cancel.

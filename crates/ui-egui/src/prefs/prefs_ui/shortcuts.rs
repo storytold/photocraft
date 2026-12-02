@@ -64,16 +64,33 @@ fn on_the_tool_rail(b: &craft::keymap::CommandDef) -> bool {
     is_tool(b) || b.paths.iter().any(|path| path.first().is_some_and(|top| *top == "Tools"))
 }
 
+/// The Shortcuts For category a catalog row belongs to, and `None` when it belongs to none of them.
+/// One row lands in one category: the tool rail wins over a menu path, then the panel commands, then
+/// the workspaces. Application Menus is the last of the four and takes every other row, including a
+/// command the menu catalog and the tool rail both leave out (`prefs.get`, `channel.list`, ...): with
+/// only these four categories offered, a row without a home would be unreachable in the dialog.
+/// `every_row_of_the_catalog_has_exactly_one_category` keeps it that way.
+pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> Option<&'static str> {
+    if on_the_tool_rail(b) {
+        Some(TOOL_AREA)
+    } else if is_panel(b) {
+        Some(PANEL_AREA)
+    } else if is_taskspace(b) {
+        Some(TASKSPACES_AREA)
+    } else {
+        // The application menus, and everything PhotoCraft has no menu row for.
+        Some(MENU_AREA)
+    }
+}
+
 /// The Shortcuts For categories, in the order the dialog lists them: the commands of the application's
 /// menus, the panel commands, the tools, and the full-window workspaces.
-fn shortcuts_for() -> Vec<Area> {
+pub(crate) fn shortcuts_for() -> Vec<Area> {
     vec![
-        Area::new(MENU_AREA, "Application Menus", |b| {
-            !on_the_tool_rail(b) && !is_panel(b) && !is_taskspace(b) && b.paths.first().and_then(|p| p.first()).is_some()
-        }),
-        Area::new(PANEL_AREA, "Panel Menus", is_panel),
-        Area::new(TOOL_AREA, "Tools", on_the_tool_rail),
-        Area::new(TASKSPACES_AREA, "Taskspaces", is_taskspace),
+        Area::new(MENU_AREA, "Application Menus", |b| category_of(b) == Some(MENU_AREA)),
+        Area::new(PANEL_AREA, "Panel Menus", |b| category_of(b) == Some(PANEL_AREA)),
+        Area::new(TOOL_AREA, "Tools", |b| category_of(b) == Some(TOOL_AREA)),
+        Area::new(TASKSPACES_AREA, "Taskspaces", |b| category_of(b) == Some(TASKSPACES_AREA)),
     ]
 }
 
