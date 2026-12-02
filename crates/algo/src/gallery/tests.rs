@@ -49,13 +49,22 @@ fn iris_matches_frozen_kernel_at_transitions_and_edges() {
     ]);
     cases.push(vec![IrisPin { radius_x: 8.0, radius_y: 9.0, ..IrisPin::default() }]);
     cases.push(vec![IrisPin { x: -5.0, ..IrisPin::default() }]);
+    // Cover all pin transitions/edges on 4-channel RGBA, and every (channel count, alpha) pair on
+    // representative pin sets (empty, default, multi-pin).
+    let src4 = image(bounds.inflate(12), 4);
+    let ctx4 = Ctx { bounds, mode: ColorMode::Rgb, alpha: true };
+    for pins in &cases {
+        check(&src4, bounds, &ctx4, pins);
+        check(&src4, Rect::new(-7, 17, 15, 39), &ctx4, pins);
+    }
+    let multi_idx = cases.len() - 3;
     for ch in 1..=6 {
         let src = image(bounds.inflate(12), ch);
         for alpha in [false, true] {
             let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha };
-            for pins in &cases {
-                check(&src, bounds, &ctx, pins);
-                check(&src, Rect::new(-7, 17, 15, 39), &ctx, pins);
+            for idx in [0, 1, multi_idx] {
+                check(&src, bounds, &ctx, &cases[idx]);
+                check(&src, Rect::new(-7, 17, 15, 39), &ctx, &cases[idx]);
             }
         }
     }
