@@ -20,12 +20,13 @@ const WORKSPACE: &str = "select.selectAndMask";
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 fn harness(files: &Arc<MemoryFiles>) -> (AppHarness, LayerId) {
-    let (mut session, layer, _) = session();
-    session.execute("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
+    let (session, layer, _) = session();
     let files = Arc::clone(files);
     let mut h = Harness::builder().with_size(vec2(1280.0, 1000.0)).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::testing::services_over(&files))
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::testing::services_over(&files));
+        app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
+        app
     });
     h.run_steps(4);
     crate::panel_docking::show_panel(h.state_mut(), "properties", Some(false)).unwrap();
