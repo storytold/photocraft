@@ -6,6 +6,7 @@
 use super::tests::app_with_store;
 use super::*;
 use craft::automation::agents::{AgentLink, AgentSettings, AgentSwitch, LinkProblem};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -117,4 +118,83 @@ fn agent_choices_and_paths_validate_through_prefs_set() {
     assert!(app.run("prefs.set", json!({"values": {"integrations.controlPort": 70000}})).is_err());
     app.run("prefs.set", json!({"values": {"integrations.writeRoot": "/tmp/out"}})).unwrap();
     assert_eq!(app.session.prefs().integrations.agents.write_root, "/tmp/out");
+}
+
+// ---- Let Agents Connect (#18201) ---------------------------------------------------------------
+
+/// A Preferences window on AI Integrations over an app whose agent link keeps its files in `dir`,
+/// with `switch` as the launcher's switch.
+fn agents_page(
+    files: &Arc<craft::settings::testing::MemoryFiles>,
+    dir: &std::path::Path,
+    switch: AgentSwitch,
+) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
+    let dir = dir.to_path_buf();
+    super::tests::prefs_harness(files, "integrations", egui::vec2(1280.0, 800.0), move |app| {
+        app.services.agent_link = Some(AgentLink::new(Some(dir), "PhotoCraft test"));
+        app.services.agent_switch = Some(switch);
+        app.services.agent_automation = Some(Box::new(|_: &AgentSettings| (crate::AutomationServices::default(), None)));
+    })
+}
+
+/// The Let Agents Connect checkbox, if the page shows it.
+fn connect_box<'a>(h: &'a egui_kittest::Harness<'static, Box<PhotocraftApp>>) -> Option<egui_kittest::Node<'a>> {
+    h.query_all_by_label("Let Agents Connect").find(|n| n.accesskit_node().role() == egui::accesskit::Role::CheckBox)
+}
+
+fn checked(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>) -> bool {
+    connect_box(h).and_then(|n| n.accesskit_node().toggled()) == Some(egui::accesskit::Toggled::True)
+}
+
+fn harness_port(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>) -> Option<u16> {
+    port(h.state())
+}
+
+/// Without the AI-MCP flag the page offers Let Agents Connect, off on a fresh install; ticking it
+/// and pressing OK starts the agent link at once, and unticking it stops the link again.
+#[test]
+fn let_agents_connect_turns_the_agent_link_on_and_off_without_the_flag() {
+    let (_, files) = super::tests::app_with_store();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = agents_page(&files, dir.path(), AgentSwitch::fixed(false, false));
+    assert!(connect_box(&h).is_some(), "the page offers Let Agents Connect");
+    assert!(!checked(&h), "off on a fresh install");
+    assert!(!h.state().session.prefs().integrations.connect_agents);
+    h.run_steps(2);
+    assert!(harness_port(&h).is_none(), "nothing listens before the box is ticked");
+
+    connect_box(&h).unwrap().click();
+    h.run_steps(2);
+    assert!(checked(&h));
+    assert!(!h.state().session.prefs().integrations.connect_agents, "only the draft changes before OK");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(h.state().session.prefs().integrations.connect_agents, "OK saves the consent");
+    assert!(harness_port(&h).is_some() && h.state().control.is_some(), "the link starts at once");
+
+    open_preferences(h.state_mut(), "integrations");
+    h.run_steps(4);
+    assert!(checked(&h), "the box shows the saved consent");
+    connect_box(&h).unwrap().click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(!h.state().session.prefs().integrations.connect_agents);
+    assert!(harness_port(&h).is_none() && h.state().control.is_none(), "the link stops at once");
+}
+
+/// With the AI-MCP flag the ArtCraft Launcher's switch decides, as before: the page has no box of
+/// its own, and the launcher's switch alone starts the link.
+#[test]
+fn with_the_flag_the_page_has_no_let_agents_connect_box() {
+    let (_, files) = super::tests::app_with_store();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = agents_page(&files, dir.path(), AgentSwitch::fixed(true, false));
+    assert!(connect_box(&h).is_none(), "the launcher's switch decides");
+    assert!(h.query_by_label("Let Agents Connect").is_none());
+    h.run_steps(2);
+    assert!(harness_port(&h).is_none());
+    h.state_mut().services.agent_switch = Some(AgentSwitch::fixed(true, true));
+    h.run_steps(4);
+    assert!(harness_port(&h).is_some(), "the launcher's switch alone starts it");
 }
