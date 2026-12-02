@@ -92,3 +92,76 @@ fn rectangle_round_trip_is_unchanged() {
     s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     assert_eq!((sel_at(&s, 60, 30), sel_at(&s, 10, 10)), (1.0, 0.0));
 }
+
+// Entering and leaving Quick Mask with no edit to the mask works like an abort: the selection
+// from before entering comes back exactly (CodeRabbit review on #17830; #2743 case 2).
+
+fn selection(s: &Session) -> Option<photocraft_raster::Surface> {
+    s.active().unwrap().doc.selection.clone()
+}
+
+#[test]
+fn untouched_round_trip_gives_back_the_selection_from_before() {
+    let setups: [(&str, &[(&str, serde_json::Value)]); 4] = [
+        ("select all", &[("select.all", json!({}))]),
+        ("rectangle", &[("select.rect", json!({"x": 50, "y": 25, "width": 100, "height": 50}))]),
+        ("feathered rectangle", &[("select.rect", json!({"x": 50, "y": 25, "width": 100, "height": 50})), ("select.modify.feather", json!({"radius": 7.3}))]),
+        ("no selection", &[]),
+    ];
+    for depth in [8, 16, 32] {
+        for (name, steps) in setups {
+            let mut s = session(depth);
+            for (cmd, p) in steps {
+                s.execute(cmd, p.clone()).unwrap();
+            }
+            let before = selection(&s);
+            s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+            s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+            assert!(selection(&s) == before, "depth {depth} {name}: the selection from before comes back");
+        }
+    }
+}
+
+#[test]
+fn select_all_round_trip_survives_undoing_the_exit_and_leaving_again() {
+    let mut s = session(8);
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.quick_mask.is_some());
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!((sel_at(&s, 0, 0), sel_at(&s, 199, 99)), (1.0, 1.0));
+}
+
+#[test]
+fn an_undone_fill_counts_as_no_edit() {
+    // Undo brings back the mask from entering, so leaving restores the selection as if
+    // nothing had been done; a fill that stays leaves no selection.
+    for depth in [8, 16, 32] {
+        let mut s = session(depth);
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        fill_quick_mask(&mut s, 255);
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+        assert_eq!((sel_at(&s, 0, 0), sel_at(&s, 199, 99)), (1.0, 1.0), "depth {depth}: undone fill");
+    }
+}
+
+#[test]
+fn an_earlier_entry_does_not_restore_its_selection_into_a_later_one() {
+    // No selection on the first entry, Select All on the second: undoing back into the first
+    // Quick Mask and leaving gives that entry's answer (no selection), not Select All.
+    let mut s = session(8);
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    for _ in 0..3 {
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    assert!(s.active().unwrap().doc.quick_mask.is_some(), "back in the first Quick Mask");
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert!(selection(&s).is_none());
+}

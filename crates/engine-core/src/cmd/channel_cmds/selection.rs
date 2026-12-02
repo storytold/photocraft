@@ -145,9 +145,20 @@ pub(super) fn uniform(vals: &[f32], target: f32) -> bool {
     vals.iter().all(|v| (v - target).abs() <= 0.5 / 255.0)
 }
 
+/// What Edit in Quick Mask started from: the selection before entering and the
+/// [`Surface::generation`] of the mask it made. Clones (history states) keep a surface's
+/// generation and any write takes a new one, so a mask still on this generation was not edited
+/// (an edit that was undone counts as no edit).
+#[derive(Clone, Debug, craft_ui_macros::PlainData)]
+pub(crate) struct QuickMaskEntry {
+    mask: u64,
+    selection: Option<Surface>,
+}
+
 /// The selection a Quick Mask channel turns back into. An all-white masked-areas channel masks
 /// nothing and leaves no selection, whatever was selected on entering, as in the reference
-/// application (#17491). Selected Areas keeps all white as Select All.
+/// application (#17491). Selected Areas keeps all white as Select All. Callers restore the
+/// entry's selection instead when the mask was not edited ([`QuickMaskEntry`]).
 fn selection_from(doc: &Document, ch: &AlphaChannel) -> Option<Surface> {
     let area = doc.bounds();
     let vals = read_plane(&ch.surface, area);
@@ -165,6 +176,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let opts = s.quick_mask_options;
     if want {
+        let before = s.active().ok_or(EngineError::NoDocument)?.doc.selection.clone();
         s.edit("Edit in Quick Mask", |doc, _| {
             doc.quick_mask = Some(quick_mask_from(doc, &opts));
             doc.quick_mask_unselected = doc.selection.is_none();
@@ -174,11 +186,21 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(st) = s.active_mut() {
             st.channel_view.target = ChannelTarget::Composite;
             st.channel_view.quick_mask_hidden = false;
+            let mask = st.doc.quick_mask.as_ref().map(|q| q.surface.generation());
+            st.quick_mask_entry = mask.map(|mask| QuickMaskEntry { mask, selection: before });
         }
     } else {
+        // Kept after leaving: undoing the exit brings back the same mask, and leaving again
+        // restores the same selection.
+        let entry = s.active().and_then(|st| st.quick_mask_entry.clone());
         s.edit("Exit Quick Mask", |doc, _| {
             if let Some(q) = doc.quick_mask.take() {
-                doc.selection = selection_from(doc, &q);
+                doc.selection = match entry {
+                    // Entering and leaving with no edit to the mask is an abort: the selection
+                    // from before comes back exactly.
+                    Some(e) if e.mask == q.surface.generation() => e.selection,
+                    _ => selection_from(doc, &q),
+                };
             }
             Ok(())
         })?;

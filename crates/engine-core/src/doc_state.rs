@@ -31,6 +31,9 @@ pub struct DocState {
     pub coalesce: Option<String>,
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
+    /// The selection from the latest Edit in Quick Mask and the mask it made, so leaving with no
+    /// edit to the mask gives that selection back exactly. Session state, not history or saved.
+    pub(crate) quick_mask_entry: Option<channel_cmds::QuickMaskEntry>,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
     /// states New Channel or Calculations started from and made (#14683). View state, not history.
     pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView)>,
@@ -147,6 +150,7 @@ impl DocState {
             damage_log: Default::default(),
             coalesce: None,
             channel_view,
+            quick_mask_entry: None,
             undo_channel_views: Vec::new(),
             isolated_layers: Vec::new(),
             symmetry: None,

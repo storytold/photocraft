@@ -132,6 +132,7 @@ pub use planes::{
 };
 pub(crate) use refs::source_spec;
 pub use refs::{Blending, ChanRef, parse_ref};
+pub(crate) use selection::QuickMaskEntry;
 use selection::{load_selection, quick_mask, save_selection};
 use spot::{is_flat, merge, merge_spot, mergeable, split};
 pub use targeting::Target;
