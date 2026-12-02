@@ -118,7 +118,8 @@ fn enabling_sidecars_after_queueing_applies_and_preserves_the_unshown_crop() {
     use photocraft_io::camera_raw_xmp::{Crop, load, save_with_crop};
 
     let crop = Crop { top: 0.25, left: 0.125, bottom: 0.75, right: 0.625 };
-    let settings = CameraRaw { exposure: 1.0, ..CameraRaw::default() };
+    let mut settings = CameraRaw::default();
+    settings.exposure = 1.0;
     for (tag, save_only) in [("unshown-crop-open", false), ("unshown-crop-done", true)] {
         let (mut app, dng, dir, first_path, written) = raw_with_sidecar(tag, None);
         let ctx = app.ctx().clone();
