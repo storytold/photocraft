@@ -269,6 +269,11 @@ fn export_items(id: &str, params: &Value, set: &str) -> Option<Vec<AtnItem>> {
         }
     }
     let item = export_item(id, params, set)?;
+    // The Layer Style dialog's Blending Options go first, as their own Set of the layer.
+    if id == super::steps_layer_style::REPLACE {
+        let blending = super::steps_layer_style::replace_blending(params)?;
+        return Some(blending.map(|d| AtnItem { descriptor: Some(d), ..item.clone() }).into_iter().chain([item]).collect());
+    }
     if id != "layer.setProps" {
         return Some(vec![item]);
     }

@@ -1,6 +1,8 @@
-//! The measured Scale Effects event and Make-from-layer-effects form.
-use super::descriptors::{PCT, class, class_ref, desc, get_ref, jstr, pct, ref_class};
+//! The measured Scale Effects event, the Make-from-layer-effects form and the Layer Style
+//! dialog's Set of a layer's effects.
+use super::descriptors::{PCT, class, class_ref, desc, enm, get_ref, jstr, layer_ref, layer_target, pct, ref_class};
 use super::fields::{Mapped, step};
+use super::tables::blend_ps;
 use super::{D, Descriptor, Id, ReferenceItem, Value, json};
 
 const SCALE: &str = "layer.layerStyle.scaleEffects";
@@ -126,4 +128,112 @@ pub(super) fn style_to(id: &str, p: &Value) -> Option<Descriptor> {
     let source = Descriptor::from_bytes(&photocraft_paint::tile::b64_decode(jstr(p, SOURCE)?)?).ok()?;
     let original = descriptor(id, &parameters(id, &source)?)?;
     Some(if original == canonical { source } else { canonical })
+}
+
+// ------------------------------------------------------------------ Set Layer Styles
+
+/// The Layer Style dialog's OK (#17071): one `layer.layerStyle.replace` step, which Photoshop
+/// records as a Set of the layer's effects (`setd` of `Lefx` on the layer, To: the whole effects
+/// descriptor, as a PSD's `lfx2` holds it).
+pub(super) const REPLACE: &str = "layer.layerStyle.replace";
+
+/// `[Lefx of <layer>]`: the effects property of the layer `layer` names (`p`'s `layer`).
+fn effects_ref(p: &Value) -> Option<D> {
+    let D::Reference(layer) = layer_ref(p)? else { return None };
+    let mut r = vec![ReferenceItem::Property { class: class("Prpr"), key: Id::new("Lefx") }];
+    r.extend(layer);
+    Some(D::Reference(r))
+}
+
+/// The `setd` of the layer's effects that `layer.layerStyle.replace` plays. A changed global
+/// light is a document setting Photoshop records on its own: such a step stays unexported.
+/// A loaded step saves back as the descriptor it was loaded from while its effects are
+/// unchanged, so what the effects reader doesn't model survives a load and save.
+pub(super) fn replace_to(p: &Value) -> Option<Descriptor> {
+    let canonical = replace_descriptor(p)?;
+    let Some(source) = p.get(REPLACE_SOURCE) else { return Some(canonical) };
+    let source = Descriptor::from_bytes(&photocraft_paint::tile::b64_decode(source.as_str()?)?).ok()?;
+    let Mapped::Steps(loaded) = replace_from(&source) else { return Some(canonical) };
+    let original = loaded.first().and_then(|(_, p)| replace_descriptor(p));
+    Some(if original.as_ref() == Some(&canonical) { source } else { canonical })
+}
+
+/// The hidden param that keeps a loaded Set of a layer's effects as it was recorded.
+const REPLACE_SOURCE: &str = "_atnLayerStyleSet";
+
+fn replace_descriptor(p: &Value) -> Option<Descriptor> {
+    let object = p.as_object()?;
+    if object.keys().any(|k| !matches!(k.as_str(), "layer" | "effects" | "blendingOptions" | REPLACE_SOURCE)) {
+        return None;
+    }
+    let entries = p.get("effects")?.as_array()?;
+    let effects = entries.iter().map(|e| crate::layer_style::entry_effect(e).ok()).collect::<Option<Vec<_>>>()?;
+    let mut fx = photocraft_io::effects_map::effects_descriptor(true, &effects);
+    fx.class_id = Id::new("Lefx");
+    Some(desc("null").with("null", effects_ref(p)?).with("T   ", D::Descriptor(fx)))
+}
+
+/// The dialog's Blending Options values, which `layer.layerStyle.replace` carries whole, as
+/// the `set` of the layer Photoshop records for the ones that differ from a new layer's.
+/// `Some(None)`: all are a new layer's, nothing to write. `None`: a changed value the `set` has
+/// no key for (channels, knockout, Blend If, the interior and mask options), so the step stays
+/// unexported rather than play back without it.
+pub(super) fn replace_blending(p: &Value) -> Option<Option<Descriptor>> {
+    let Some(b) = p.get("blendingOptions").filter(|b| !b.is_null()) else { return Some(None) };
+    let b = b.as_object()?;
+    let full_range = |v: Option<&Value>| v.is_none_or(|v| v.as_array().is_some_and(|a| a.iter().map(Value::as_f64).eq([0.0, 0.0, 255.0, 255.0].map(Some))));
+    let mut t = desc("Lyr ");
+    for (key, value) in b {
+        let as_default = match key.as_str() {
+            "layer" => continue,
+            "opacity" | "fillOpacity" => value.as_f64().filter(|v| v.is_finite()).map(|v| v == 100.0),
+            "blend" => value.as_str().map(|m| m.eq_ignore_ascii_case("normal")),
+            "blendClippedLayersAsGroup" | "transparencyShapesLayer" => value.as_bool(),
+            "blendInteriorEffectsAsGroup" | "layerMaskHidesEffects" | "vectorMaskHidesEffects" => value.as_bool().map(|on| !on),
+            "knockout" => value.as_str().map(|k| k == "none"),
+            "channels" => value.as_array().map(|c| c.iter().all(|on| on.as_bool() == Some(true))),
+            "blendIf" => value.as_array().map(|list| list.iter().all(|e| full_range(e.get("thisLayer")) && full_range(e.get("underlying")))),
+            _ => None,
+        }?;
+        if as_default {
+            continue;
+        }
+        t = match key.as_str() {
+            "opacity" => t.with("Opct", pct(value.as_f64()?)),
+            "fillOpacity" => t.with("fillOpacity", pct(value.as_f64()?)),
+            "blend" => t.with("Md  ", enm("BlnM", blend_ps(value.as_str()?)?)),
+            "blendClippedLayersAsGroup" => t.with("blendClipped", D::Boolean(false)),
+            "transparencyShapesLayer" => t.with("transparencyShapesLayer", D::Boolean(false)),
+            _ => return None,
+        };
+    }
+    if t.items.is_empty() {
+        return Some(None);
+    }
+    let layer = layer_ref(p)?;
+    Some(Some(desc("null").with("null", layer).with("T   ", D::Descriptor(t))))
+}
+
+/// A `setd` of a layer's `Lefx`: `layer.layerStyle.replace` with each effect as its snapshot.
+/// A key the effects reader doesn't know stays a kept step rather than be dropped.
+pub(super) fn replace_from(d: &Descriptor) -> Mapped {
+    let unsupported = Mapped::Unsupported { harmless: false };
+    let Some([ReferenceItem::Property { class: property, key }, layer @ ..]) = get_ref(d, "null") else { return unsupported };
+    let Some(mut p) = layer_target(layer).filter(|_| property.class_id.is("Prpr") && key.is("Lefx")) else { return unsupported };
+    let Some(D::Descriptor(fx)) = d.get("T   ") else { return unsupported };
+    if !keys(d, &["null", "T   "]) || fx.items.iter().any(|(k, _)| !photocraft_io::effects_map::is_known_effects_key(k.as_bytes())) {
+        return unsupported;
+    }
+    let (_, effects) = photocraft_io::effects_map::effects_from_descriptor(fx);
+    let mut entries = Vec::with_capacity(effects.len());
+    for e in &effects {
+        let Ok(snapshot) = serde_json::to_value(e) else { return unsupported };
+        entries.push(json!({"kind": crate::layer_style::kind_of(e), "fx": snapshot, "params": {}}));
+    }
+    p.insert("effects".into(), Value::Array(entries));
+    let mut p = Value::Object(p);
+    if replace_descriptor(&p).as_ref() != Some(d) {
+        p[REPLACE_SOURCE] = photocraft_paint::tile::b64_encode(&d.to_bytes()).into();
+    }
+    step(REPLACE, p)
 }
