@@ -56,8 +56,10 @@ fn right_click_samples_the_inactive_tile_and_keeps_the_active_tiles_menus() {
     let in_a = left.to_screen(Point::new(400.0, 300.0));
     let in_b = right.to_screen(Point::new(150.0, 150.0));
     let pasteboard = left.to_screen(Point::new(-20.0, 300.0));
+    let b_pasteboard = right.to_screen(Point::new(-20.0, 150.0));
     assert!(left.rect.contains(in_a) && left.rect.contains(pasteboard));
     assert!(right.rect.contains(in_b) && !left.rect.contains(in_b));
+    assert!(right.rect.contains(b_pasteboard) && !left.rect.contains(b_pasteboard));
 
     click(&mut app, in_a, PointerButton::Primary);
     let active = app.session.active().unwrap().doc.id;
@@ -73,6 +75,15 @@ fn right_click_samples_the_inactive_tile_and_keeps_the_active_tiles_menus() {
         assert_eq!(ctx.memory(|memory| memory.focused()), focus);
         assert!(app.ui.canvas_tool_menu.is_none(), "B opens neither the tool menu nor A's pasteboard menu");
     }
+
+    let swatches = (app.session.tools.foreground, app.session.tools.background);
+    let revisions: Vec<_> = app.session.documents().iter().map(|st| st.revision).collect();
+    click(&mut app, b_pasteboard, PointerButton::Secondary);
+    assert!(app.ui.canvas_tool_menu.is_none(), "B's pasteboard must not open a menu for A");
+    assert_eq!((app.session.tools.foreground, app.session.tools.background), swatches);
+    assert!(app.session.documents().iter().map(|st| st.revision).eq(revisions));
+    assert_eq!(app.session.active().unwrap().doc.id, active);
+    assert_eq!(ctx.memory(|memory| memory.focused()), focus);
 
     click(&mut app, in_a, PointerButton::Secondary);
     let menu = app.ui.canvas_tool_menu.take().expect("A keeps its Eyedropper menu");
