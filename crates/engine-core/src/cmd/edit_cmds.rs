@@ -765,6 +765,10 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let fmt = if is_background { fmt } else { PixelFormat::new(fmt.mode, fmt.sample, true) };
         let mut merged = Layer::raster(base.name.clone(), fmt);
         merged.locks = base.locks;
+        // When the visible stack becomes a single Background, its history source is the original Background.
+        if is_background && visible.len() == doc.layers.len() {
+            merged.id = base.id;
+        }
         *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, is_background.then_some([1.0, 1.0, 1.0]));
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
@@ -1338,6 +1342,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "flatten_history_match_tests.rs"]
+mod flatten_history_match_tests;
 
 #[cfg(test)]
 #[path = "layer_via_cut_locked_group_tests.rs"]
