@@ -40,14 +40,34 @@ impl PhotocraftApp {
     /// [`Self::setup_window`] on `ctx`. The app keeps `ctx` for its whole life. The
     /// session keeps the services' automation policy as the gate actions automation wrote play
     /// under.
-    pub fn with_context(ctx: egui::Context, mut session: Session, services: Services) -> Box<Self> {
+    pub fn with_context(ctx: egui::Context, session: Session, services: Services) -> Box<Self> {
+        let mut app = Self::build(ctx, session, services);
+        app.finish_initialization();
+        app
+    }
+
+    /// Configure the Windows update writer before loading preferences and running startup work.
+    #[cfg(windows)]
+    pub fn with_update_context<T>(
+        ctx: egui::Context,
+        session: Session,
+        services: Services,
+        configure: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<(Box<Self>, T), String> {
+        let mut app = Self::build(ctx, session, services);
+        let update = configure(&mut app)?;
+        app.finish_initialization();
+        Ok((app, update))
+    }
+
+    fn build(ctx: egui::Context, mut session: Session, services: Services) -> Box<Self> {
         // Actions automation wrote keep this gate when the user plays them. Batch and droplets
         // copy steps instead of the action, so they do not keep the gate yet.
         session.automation_gate = session.automation_gate.or(services.automation_authorize);
         // PLAN: dialogs-w59 adds `Services::files` (assumed `Option<Arc<dyn craft::host::Files>>`).
         let framework = framework::Framework::new(services.files.clone());
         let pen_feed = stylus::StylusFeed::of(&ctx);
-        let mut app = Self {
+        Box::new(Self {
             session,
             ui: UiState::default(),
             services,
@@ -246,23 +266,29 @@ impl PhotocraftApp {
             jobs: Default::default(),
             #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
             live_tokens: theme::live::LiveTokens::from_env(),
-        };
+        })
+    }
+
+    fn finish_initialization(&mut self) {
         #[cfg(all(test, not(target_arch = "wasm32")))]
         photocraft_raster::spill::use_test_volume_space();
         // Saved preferences are in place before the first frame; recovery starts in upkeep.
-        prefs_ui::load(&mut app);
+        prefs_ui::load(self);
         // The workspace set reads the loaded preferences (and moves the earlier saves into it).
-        crate::workspace_ui::load(&mut app);
-        layers_panel_ui::restore_options(&mut app);
-        histogram_panel::restore_options(&mut app);
+        crate::workspace_ui::load(self);
+        layers_panel_ui::restore_options(self);
+        histogram_panel::restore_options(self);
         // The dialogs' last-used values the preferences still hold move to the framework's saved
         // memory before the first frame.
-        app.framework.move_memories(&mut app.session);
+        self.framework.move_memories(&mut self.session);
         // After the saved preferences, which say whether the set was already offered.
-        kys_import::offer(&mut app);
+        kys_import::offer(self);
         // File › Scripts › Script Events Manager: "Start Application".
-        photocraft_engine::automate_cmds::fire_event(&mut app.session, "startApplication");
-        Box::new(app)
+        #[cfg(windows)]
+        if self.update_file_ownership.is_some() {
+            return;
+        }
+        photocraft_engine::automate_cmds::fire_event(&mut self.session, "startApplication");
     }
 
     /// The window's egui context: the one every pass of the app runs on. SAVED-tier reads and

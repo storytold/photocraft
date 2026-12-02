@@ -116,10 +116,34 @@ pub(super) fn recovery(app: &mut PhotocraftApp) {
     start_next_recovery(app);
 }
 
+pub(super) struct RecoveryAdmission {
+    key: String,
+    #[cfg(windows)]
+    claim: Option<crate::update_file_ownership::UpdateDocumentClaim>,
+    #[cfg(windows)]
+    detached: Option<String>,
+}
+
 fn start_next_recovery(app: &mut PhotocraftApp) {
     while app.prefs_rt.recovery_pending.is_none() {
         let Some(r) = app.prefs_rt.recovery_queue.pop_front() else { return };
         let label = format!("Recovering {}", r.name);
+        let path = r.path;
+        #[cfg(windows)]
+        let (path, claim, detached) = {
+            let claim = app.update_file_ownership.as_ref().zip(path.as_deref()).map(|(owner, path)| owner.claim_document(path)).transpose();
+            match claim {
+                Ok(claim) => (path, claim, None),
+                Err(error) => (None, None, Some(error.to_string())),
+            }
+        };
+        let admission = RecoveryAdmission {
+            key: r.key,
+            #[cfg(windows)]
+            claim,
+            #[cfg(windows)]
+            detached,
+        };
         let started = app.session.start_job(
             "file.recover",
             json!({}),
@@ -135,7 +159,7 @@ fn start_next_recovery(app: &mut PhotocraftApp) {
             move |s, doc| {
                 let active = s.active().map(|st| st.doc.id);
                 let first = s.documents().is_empty();
-                s.add_document(doc, r.path);
+                s.add_document(doc, path);
                 let st = s.active_mut().ok_or(photocraft_engine::EngineError::NoDocument)?;
                 st.saved_revision = 0;
                 let (id, revision) = (st.doc.id, st.revision);
@@ -146,27 +170,34 @@ fn start_next_recovery(app: &mut PhotocraftApp) {
             },
         );
         match started {
-            Ok(Started::Job(job)) => app.prefs_rt.recovery_pending = Some((job, r.key)),
-            Ok(Started::Done(v)) => finish_recovery(app, &r.key, &v),
+            Ok(Started::Job(job)) => app.prefs_rt.recovery_pending = Some((job, admission)),
+            Ok(Started::Done(v)) => finish_recovery(app, admission, &v),
             Err(e) => crate::notices::error(app, format!("{label}: {e}")),
         }
     }
 }
 
-fn finish_recovery(app: &mut PhotocraftApp, key: &str, v: &Value) {
+fn finish_recovery(app: &mut PhotocraftApp, admission: RecoveryAdmission, v: &Value) {
     let recovered = v
         .get("documentId")
         .and_then(Value::as_u64)
         .zip(v.get("revision").and_then(Value::as_u64))
-        .and_then(|(id, revision)| app.session.documents().iter().find(|st| st.doc.id.0 == id).map(|st| (st.doc.id, revision, st.doc.name.clone())));
-    let Some((id, revision, name)) = recovered else {
+        .and_then(|(id, revision)| app.session.documents().iter().find(|st| st.doc.id.0 == id).map(|st| (st, revision)));
+    let Some((state, revision)) = recovered else {
         crate::notices::error(app, "The recovered document is no longer open".into());
         return;
     };
+    let (id, name) = (state.doc.id, state.doc.name.clone());
+    #[cfg(windows)]
+    if let Some(claim) = admission.claim
+        && state.path.as_deref() == Some(claim.path())
+    {
+        app.remember_published_update_file(Some(claim));
+    }
     // Track the admitted snapshot's revision, even if another job has already edited it.
     app.autosave.mark_autosaved(id.0, revision);
     if let Some(adopt) = app.services.adopt_autosave.as_mut() {
-        adopt(id.0, key);
+        adopt(id.0, &admission.key);
     }
     if v.get("firstDocument").and_then(Value::as_bool) == Some(true) {
         app.ui.chrome.home = None;
@@ -175,6 +206,16 @@ fn finish_recovery(app: &mut PhotocraftApp, key: &str, v: &Value) {
     let template = "Recovered {name}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
     app.ui.status_error = false;
+    #[cfg(windows)]
+    if let Some(reason) = admission.detached {
+        crate::notices::post(
+            app,
+            "Recovered as an unsaved copy",
+            vec![crate::i18n::fmt(tl!("{name} was recovered without its original save location. Choose a location with Save As."), &[("name", &name)]), reason],
+            craft::theme::variant::Tone::Neutral,
+            None,
+        );
+    }
 }
 
 /// Recovery uses the existing job polling/progress/cancel path. Its successful result adopts
@@ -183,9 +224,9 @@ pub(crate) fn on_recovery_event(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
     if !app.prefs_rt.recovery_pending.as_ref().is_some_and(|(job, _)| *job == e.id) {
         return false;
     }
-    let Some((_, key)) = app.prefs_rt.recovery_pending.take() else { return false };
+    let Some((_, admission)) = app.prefs_rt.recovery_pending.take() else { return false };
     match &e.outcome {
-        JobOutcome::Done(v) => finish_recovery(app, &key, v),
+        JobOutcome::Done(v) => finish_recovery(app, admission, v),
         JobOutcome::Failed(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
         JobOutcome::Cancelled => {
             // Native bundle decoding cannot stop midway. Cancel admission and the rest of the

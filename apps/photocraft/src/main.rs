@@ -769,12 +769,28 @@ fn main() -> eframe::Result {
             // Before the first pass: the one install of the craft runtime must see every pass from
             // the first (R71); the app then runs on that context.
             PhotocraftApp::setup_window(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref());
+            #[cfg(not(windows))]
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
             #[cfg(windows)]
-            if let Some(recovery) = retained_update {
-                let hold = recovery.attach(&mut app).map_err(std::io::Error::other)?;
-                hold_in_callback.set(hold).map_err(|_| std::io::Error::other("the recovered update installer already has a hold"))?;
-            }
+            let (mut app, waiting_update) = match (retained_update, update_receiver) {
+                (Some(recovery), None) => {
+                    let (app, hold) = PhotocraftApp::with_update_context(cc.egui_ctx.clone(), session, services, |app| recovery.attach(app))
+                        .map_err(std::io::Error::other)?;
+                    hold_in_callback.set(hold).map_err(|_| std::io::Error::other("the recovered update installer already has a hold"))?;
+                    (app, None)
+                }
+                (None, Some(receiver)) => {
+                    use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+                    if !cc.window_handle().is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Win32(_))) {
+                        return Err(std::io::Error::other("the update receiver has no native Windows window").into());
+                    }
+                    let (app, waiting) = PhotocraftApp::with_update_context(cc.egui_ctx.clone(), session, services, |app| receiver.attach(app))
+                        .map_err(std::io::Error::other)?;
+                    (app, Some(waiting))
+                }
+                (None, None) => (PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services), None),
+                (Some(_), Some(_)) => return Err(std::io::Error::other("one editor cannot be both sides of an application update").into()),
+            };
             app.open_suite(&cc.egui_ctx);
             app.min_frame_ms = uncapped.then_some(1000.0 / 240.0);
             // Only the title bar's free gap drags the window, never the menus (mac_window.rs).
@@ -782,16 +798,6 @@ fn main() -> eframe::Result {
             mac_window::disable_native_title_drag();
             // Long commands and file opens run as background jobs with progress and Cancel (#210).
             app.background_jobs = std::env::var_os("PHOTOCRAFT_INLINE_JOBS").is_none();
-            #[cfg(windows)]
-            let waiting_update = if let Some(receiver) = update_receiver {
-                use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
-                if !cc.window_handle().is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Win32(_))) {
-                    return Err(std::io::Error::other("the update receiver has no native Windows window").into());
-                }
-                Some(receiver.attach(&mut app).map_err(std::io::Error::other)?)
-            } else {
-                None
-            };
             // Displays and their profiles (#569): wait briefly so the first frames already use
             // the right profile; a slower reading is applied when it arrives, and the shell reads
             // again when the displays may have changed.

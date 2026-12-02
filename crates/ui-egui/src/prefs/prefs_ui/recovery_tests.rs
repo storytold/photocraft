@@ -83,6 +83,47 @@ fn recovery_is_deferred_until_after_app_construction() {
     assert_eq!(calls.load(Ordering::SeqCst), 0, "recovery must not hold up creation of the application window");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_retained_editor_recovers_a_reserved_file_as_an_unsaved_copy() {
+    use crate::update_file_ownership::UpdateFileOwnership;
+    use photocraft_engine::automate_cmds::ScriptBinding;
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let original = directory.path().join("delegated.pcraft");
+    fs::write(&original, b"current contents").unwrap();
+    let path = original.to_string_lossy().into_owned();
+    let owner = UpdateFileOwnership::new(directory.path()).unwrap();
+    let target = UpdateFileOwnership::new(directory.path()).unwrap();
+    let claimed = target.claim_document(&path).unwrap();
+    owner.reserve_for_updated_editor(claimed.handoff_reservation().clone()).unwrap();
+    drop(claimed);
+
+    let mut autosave = entry("old autosave", document("Recovered draft"));
+    autosave.path = Some(path);
+    let (services, _) = services(vec![autosave]);
+    let mut session = Session::new();
+    session.edit_prefs(|prefs| {
+        prefs.script_events.enabled = true;
+        prefs.script_events.bindings = vec![ScriptBinding {
+            event: "startApplication".into(),
+            script: None,
+            steps: Some(json!([["file.new", {"width": 2, "height": 2}]])),
+            name: "Create a document".into(),
+        }];
+    });
+    let ctx = egui::Context::default();
+    PhotocraftApp::setup_context(&ctx, crate::theme::AppTheme::default());
+    let (mut app, ()) = PhotocraftApp::with_update_context(ctx.clone(), session, services, |app| app.restore_retained_update_scope(owner)).unwrap();
+    assert!(app.session.documents().is_empty(), "startup automation ran in the recovered writer scope");
+    settle(&mut app, &ctx);
+    let recovered = app.session.active().unwrap();
+    assert_eq!(recovered.doc.name, "Recovered draft");
+    assert!(recovered.path.is_none() && recovered.is_dirty());
+    assert_eq!(fs::read(original).unwrap(), b"current contents");
+}
+
 #[test]
 fn recovery_keeps_frames_and_editing_live_and_adopts_the_admitted_document() {
     let mut doc = document("Recovered");

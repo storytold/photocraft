@@ -22,7 +22,7 @@ pub struct Runtime {
     loaded: bool,
     recovery_started: bool,
     recovery_queue: VecDeque<crate::Recoverable>,
-    recovery_pending: Option<(JobId, String)>,
+    recovery_pending: Option<(JobId, startup::RecoveryAdmission)>,
     log_len: usize,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
