@@ -6,6 +6,9 @@ use photocraft_geom::Point;
 
 /// Independent scalar form of the corrected hard-ellipse distance.
 fn hard_ellipse_reference_coverage(u: f32, v: f32, ro: f32, rm: f32, distance: f32) -> f32 {
+    if !distance.is_finite() {
+        return 0.0;
+    }
     let normal = (u * ro * ro).hypot(v);
     if normal > 0.0 { (0.5 + (rm - distance) * distance / normal).clamp(0.0, 1.0) } else { 1.0 }
 }

@@ -53,6 +53,29 @@ fn erased_size(rect: Rect, coverage: &[f32]) -> (i32, i32, usize) {
 }
 
 #[test]
+fn nonfinite_hard_ellipse_angles_leave_the_requested_raster_empty() {
+    let context = BrushContext::new(&brush(0.0, 0.3, 1.0));
+    let mut dab = Dab::round(photocraft_geom::Point::new(200.0, 40.0), 20.0, 1.0);
+    dab.roundness = 0.3;
+    // Keep a finite, nonempty raster request so malformed angle bounds cannot hide the bug.
+    let rect = context.dab_rect(&dab, false);
+    assert!(!rect.is_empty());
+    for angle in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        dab.angle = angle;
+        let mut pixels = vec![0.75; 19];
+        context.rasterize(&dab, false, rect, &mut pixels);
+        assert_eq!(pixels.len(), rect.width() as usize * rect.height() as usize);
+        assert!(pixels.iter().all(|&v| v == 0.0), "non-finite angle {angle} must not paint the raster rectangle");
+        super::reference::compare(&context, &dab, false, rect, false);
+    }
+}
+
+#[test]
+fn the_finite_zero_gradient_ellipse_center_remains_fully_covered() {
+    assert_eq!(hard_ellipse_coverage(0.0, 0.0, 0.3, 0.5, 0.0), 1.0);
+}
+
+#[test]
 fn hard_ellipse_erased_bounds_match_the_measured_sizes_within_one_pixel() {
     for (angle, expected) in [(0.0, (39, 11)), (45.0, (29, 29)), (90.0, (11, 39))] {
         let (rect, pixels) = coverage(angle, 0.3, 1.0);

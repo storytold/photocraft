@@ -1823,6 +1823,10 @@ impl GeneralTip<'_> {
 /// distance as the edge width stretches a 1 px shoulder along the long axis (#18101).
 #[inline]
 fn hard_ellipse_coverage(u: f32, v: f32, roundness: f32, minor_radius: f32, distance: f32) -> f32 {
+    // A non-finite transform must not take the finite centre's zero-gradient fallback.
+    if !distance.is_finite() {
+        return 0.0;
+    }
     // Only the narrow edge needs a normal; the compressed distance bounds the physical one.
     if distance < minor_radius - 1.0 {
         return 1.0;
