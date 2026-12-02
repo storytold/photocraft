@@ -127,8 +127,14 @@ fn timing_field(h: &PrefsHarness) -> Option<egui_kittest::Node<'_>> {
 }
 
 fn type_timing(h: &mut PrefsHarness, text: &str, key: Key) {
-    timing_field(h).expect("the Timing Sensitivity number field is named in the accessibility tree").click();
+    let at = timing_field(h).expect("the Timing Sensitivity number field is named in the accessibility tree").rect().center();
+    h.hover_at(at);
     h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    assert!(timing_field(h).unwrap().is_focused(), "the timing field takes input before typing {text:?}");
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.event(Event::Text(text.to_owned()));
     h.run_steps(1);
@@ -161,7 +167,8 @@ fn timing_reports_an_invalid_number_without_rounding_a_fraction_into_the_draft()
     use egui_kittest::kittest::Queryable;
 
     let mut h = preferences();
-    for (text, key, expected) in [("50", Key::Enter, 200), ("5000", Key::Tab, 2000), ("333.7", Key::Tab, 2000)] {
+    let fraction = crate::i18n::framework_i18n().format().number_ungrouped(333.7, 1);
+    for (text, key, expected) in [("50", Key::Enter, 200), ("5000", Key::Tab, 2000), (fraction.as_str(), Key::Tab, 2000)] {
         type_timing(&mut h, text, key);
         let alerts = h.state().framework.dialogs.open_dialogs();
         let messages: Vec<_> = alerts.iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str()).collect();
