@@ -1,5 +1,5 @@
 use super::{builtin_shared, find};
-use crate::brush::{BrushPreset, BrushSettings};
+use crate::brush::{BrushPreset, BrushSettings, DualBrush};
 
 #[test]
 fn general_round_presets_keep_the_current_diameter() -> Result<(), String> {
@@ -49,5 +49,28 @@ fn sampled_and_user_presets_keep_restoring_their_stored_diameter() -> Result<(),
         picked.resize_with_dual_brush(50.0);
         assert_eq!(preset.picked_over(&picked).size, preset.brush.size, "{}", preset.name);
     }
+    Ok(())
+}
+
+#[test]
+fn keeping_the_round_preset_diameter_preserves_a_locked_dual_brush() -> Result<(), String> {
+    let presets = builtin_shared();
+    let preset = find(&presets, "Hard Round Fine").ok_or("missing built-in Hard Round Fine")?;
+    let dual = DualBrush { enabled: true, size: 20.0, ..Default::default() };
+    let mut current = BrushSettings { size: 50.0, dual_brush: dual.clone(), ..Default::default() };
+    current.locks.dual_brush = true;
+
+    for _ in 0..2 {
+        current = preset.picked_over(&current);
+        assert_eq!(current.size, 50.0);
+        assert_eq!(current.dual_brush, dual);
+    }
+
+    let mut preset = preset.clone();
+    preset.brush.dual_brush = DualBrush { enabled: true, size: 3.0, ..Default::default() };
+    current.locks.dual_brush = false;
+    let picked = preset.picked_over(&current);
+    assert_eq!(picked.size, 50.0);
+    assert_eq!(picked.dual_brush.size, 30.0);
     Ok(())
 }
