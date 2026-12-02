@@ -132,7 +132,11 @@ pub(crate) mod params {
             check: Some(crate::canvas_tool_menu::pen_dialogs::check),
             ..ParamFamily::new(crate::canvas_tool_menu::pen_dialogs::owns, crate::canvas_tool_menu::pen_dialogs::run)
         },
-        ParamFamily::new(crate::analysis::dialogs::owns, crate::analysis::dialogs::run),
+        ParamFamily {
+            cancel: Some(crate::analysis::dialogs::cancel),
+            document: Some(crate::analysis::dialogs::document),
+            ..ParamFamily::new(crate::analysis::dialogs::owns, crate::analysis::dialogs::run)
+        },
         ParamFamily::new(crate::layers_panel_ui::owns, crate::layers_panel_ui::run),
         ParamFamily {
             check: Some(image_processor_ui::check),
@@ -145,6 +149,10 @@ pub(crate) mod params {
             ..ParamFamily::new(|key| key == "file.automate.batch", filter_dialog::run)
         },
         ParamFamily { document: Some(file_info_document), ..ParamFamily::new(|key| key == "file.fileInfo", run_file_info) },
+        ParamFamily {
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == crate::view_cmds::dialogs::DATA_SETS, crate::view_cmds::dialogs::data_sets_run)
+        },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
         crate::prefs_ui::PRESETS_FAMILY,
         crate::swatches_ui::SWATCH_NAME_FAMILY,
@@ -458,6 +466,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     preset_group_prompt::answer,
     open_prompt::answer_prompt,
     alerts::answer,
+    crate::view_cmds::dialogs::data_sets_answer,
     contact_sheet_ui::answer,
     crate::jobs_ui::answer,
     crate::gpu_status::answer,

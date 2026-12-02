@@ -320,7 +320,7 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     }
     // A clean document can leave the session immediately, so close only after the pane indices were used.
     for id in closing {
-        tabs::close_document(app, ui.ctx(), id);
+        tabs::close_tab(app, ui.ctx(), id);
     }
     true
 }
