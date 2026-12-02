@@ -71,11 +71,21 @@ pub(crate) fn selected(app: &PhotocraftApp) -> Tool {
 
 /// The options that differ from the defaults, as JSON (`Null` when none do).
 fn changed(o: &ToolOptions) -> Value {
-    let (Ok(Value::Object(now)), Ok(Value::Object(def))) = (serde_json::to_value(o), serde_json::to_value(ToolOptions::default())) else {
+    let (Ok(Value::Object(mut now)), Ok(Value::Object(mut def))) = (serde_json::to_value(o), serde_json::to_value(ToolOptions::default())) else {
         return Value::Null;
     };
+    forget_reference_point(&mut now);
+    forget_reference_point(&mut def);
     let diff: Map<String, Value> = now.into_iter().filter(|(k, v)| def.get(k) != Some(v)).collect();
     if diff.is_empty() { Value::Null } else { Value::Object(diff) }
+}
+
+/// Transform visibility is stored in Tools preferences. The framework's TransformSettings
+/// also carries it for drawing, so leave its copy out of remembered tool options.
+fn forget_reference_point(options: &mut Map<String, Value>) {
+    if let Some(transform) = options.get_mut("transform").and_then(Value::as_object_mut) {
+        transform.remove("showReferencePoint");
+    }
 }
 
 /// Remember the selected tool, the tools used last and the options once the user lets go of the
@@ -414,10 +424,11 @@ pub fn restore(app: &mut PhotocraftApp) {
     app.prefs_rt.group_tools = Some(app.ui.group_tools.clone());
     let mut saved = app.session.prefs().tool_options.clone();
     upgrade(&mut saved);
-    if let Some(saved) = saved.as_object()
+    if let Some(saved) = saved.as_object_mut()
         && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
     {
-        for (k, v) in saved {
+        forget_reference_point(saved);
+        for (k, v) in saved.iter() {
             let Some(old) = cur.get(k).cloned() else { continue };
             cur.insert(k.clone(), v.clone());
             if !reads_back(&cur, k) {
