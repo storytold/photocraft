@@ -30,6 +30,8 @@ fn tool_preset_rows_paint_distinct_tool_glyphs_and_a_fallback() {
     crate::menus::invoke(h.state_mut(), &ctx, "window.panel.toolPresets", json!({})).unwrap();
     crate::menus::invoke(h.state_mut(), &ctx, "window.panel.window", json!({"panel": "toolPresets", "native": false})).unwrap();
     h.run_steps(6);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Current Tool Only").click();
+    h.run_steps(4);
 
     let textures = names.map(|name| {
         let row = h.query_by_label_contains(name).expect("the preset is exposed as a row in the panel");
