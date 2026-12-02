@@ -236,6 +236,7 @@ fn spring_timing_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
                 .step(1.0)
                 .max_decimals(0)
                 .whole_only(true)
+                .snap_typed(true)
                 .popup_slider(range.clone())
                 .show(ui);
             Text::new(tl!("milliseconds")).show(ui);

@@ -150,3 +150,35 @@ fn timing_reports_an_invalid_number_without_rounding_a_fraction_into_the_draft()
         assert_eq!(h.state().session.prefs().tools.spring_loaded_timing_ms, expected, "{text}");
     }
 }
+
+#[test]
+fn the_popup_slider_is_keyboard_reachable_and_uses_whole_milliseconds() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut h = preferences();
+    let label = "Timing Sensitivity";
+    let field = timing_field(&h).expect("the Timing Sensitivity field");
+    field.click();
+    h.run_steps(2);
+    assert!(timing_field(&h).unwrap().is_focused());
+
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowDown);
+    h.run_steps(4);
+    let track = h.get_by_role_and_label(Role::Slider, label).rect();
+    let quarter = egui::pos2(track.left() + track.width() * 0.25, track.center().y);
+    let middle = track.center();
+    h.hover_at(quarter);
+    h.drag_at(quarter);
+    h.run_steps(2);
+    h.hover_at(middle);
+    h.run_steps(2);
+    h.drop_at(middle);
+    h.run_steps(2);
+    let timing = timing_field(&h).unwrap().accesskit_node().numeric_value().unwrap();
+    assert!(timing > 200.0 && timing < 2000.0 && timing.fract() == 0.0, "the slider changes the draft by whole milliseconds: {timing}");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Slider, label).is_none());
+    assert!(crate::prefs::prefs_ui::window_open(h.state()), "closing the slider leaves Preferences open");
+}

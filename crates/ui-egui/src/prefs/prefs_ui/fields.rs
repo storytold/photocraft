@@ -213,8 +213,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // The pause that bundles arrow-key nudges means nothing with Bundle Arrow-Key Nudges off.
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
 
+    tweak(&mut rules, super::custom_rows::SPRING_TIMING, |r| r.label("Timing Sensitivity").custom_rows().shown_when("tools.springLoadedToolShortcuts", "true"));
+
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
-    tweak(&mut rules, super::custom_rows::SPRING_TIMING, |r| r.custom_rows().shown_when("tools.springLoadedToolShortcuts", "true"));
     rules.into_values().collect()
 }
 
