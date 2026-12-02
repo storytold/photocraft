@@ -637,6 +637,9 @@ impl PhotocraftMcp {
 
     pub fn with_backend(backend: Backend) -> Self {
         let mut tool_router = Self::tool_router();
+        if matches!(&backend, Backend::Headless(_)) {
+            tool_router.map.retain(|name, _| !name.starts_with("ui_") && name != "control_call");
+        }
         for route in tool_router.map.values_mut() {
             let mut schema = (*route.attr.input_schema).clone();
             strict_schema(&mut schema);
@@ -869,7 +872,7 @@ impl PhotocraftMcp {
     }
 
     #[tool(
-        description = "Export top-level layers as files (groups merged). Returns files and skipped: [{layer, name, reason}] for hidden layers (visible_only) and adjustments with no pixels of their own. Workspace exports resolve beneath the write root, also return count of written files, and reject existing files instead of overwriting them. Trusted-local/bridge exports use the engine command's file access policy."
+        description = "Export each layer as a file; groups are walked (a group gets no file, each layer in it does, named <prefix>_<group index>s_<index>_<name>). Returns files and skipped: [{layer, name, reason}] for hidden layers (visible_only, including the layers of a hidden group) and adjustments with no pixels of their own. Workspace exports resolve beneath the write root, also return count of written files, and reject existing files instead of overwriting them. Trusted-local/bridge exports use the engine command's file access policy."
     )]
     async fn doc_export_layers(&self, Parameters(p): Parameters<ExportLayersParams>) -> Result<CallToolResult, McpError> {
         let mut opts = serde_json::Map::new();
@@ -1058,13 +1061,13 @@ impl PhotocraftMcp {
         `disabledReason` says why a command is off (null when enabled); `needsDocument` is true when it is off because no \
         document is open: create or open one first (doc_new, doc_open).")]
     async fn command_list(&self, Parameters(p): Parameters<ListParams>) -> Result<CallToolResult, McpError> {
-        let all = if let Some(r) = self.headless_op(|h| Ok(h.command_list())).await {
-            r
+        let (all, headless) = if let Some(r) = self.headless_op(|h| Ok(h.command_list())).await {
+            (r, true)
         } else {
             let Some(b) = self.bridge_client() else {
                 return Ok(no_backend());
             };
-            b.call_read("engine.commands", json!({})).await
+            (b.call_read("engine.commands", json!({})).await, false)
         };
         let all = match all {
             Ok(v) => v,
@@ -1072,10 +1075,19 @@ impl PhotocraftMcp {
         };
         let needle = p.filter.map(|f| f.to_lowercase());
         let enabled_only = p.enabled_only.unwrap_or(false);
+        let params = json!({});
         let items: Vec<Value> = into_command_rows(all)
             .into_iter()
             .filter(|c| {
-                needle.as_ref().is_none_or(|n| photocraft_engine::commands::list_entry_matches(c, n))
+                let allowed = c.get("id").and_then(Value::as_str).is_some_and(|id| {
+                    if headless {
+                        id == "file.export.renderVideo" || crate::workspace::authorize_engine_command(id, &params).is_ok()
+                    } else {
+                        crate::workspace::authorize_desktop_engine_command(id, &params).is_ok()
+                    }
+                });
+                allowed
+                    && needle.as_ref().is_none_or(|n| photocraft_engine::commands::list_entry_matches(c, n))
                     && (!enabled_only || c.get("enabled").and_then(Value::as_bool).unwrap_or(true))
             })
             .collect();
