@@ -132,7 +132,11 @@ pub(crate) mod params {
             check: Some(crate::canvas_tool_menu::pen_dialogs::check),
             ..ParamFamily::new(crate::canvas_tool_menu::pen_dialogs::owns, crate::canvas_tool_menu::pen_dialogs::run)
         },
-        ParamFamily::new(crate::analysis::dialogs::owns, crate::analysis::dialogs::run),
+        ParamFamily {
+            cancel: Some(crate::analysis::dialogs::cancel),
+            document: Some(crate::analysis::dialogs::document),
+            ..ParamFamily::new(crate::analysis::dialogs::owns, crate::analysis::dialogs::run)
+        },
         ParamFamily::new(crate::layers_panel_ui::owns, crate::layers_panel_ui::run),
         ParamFamily {
             check: Some(image_processor_ui::check),
