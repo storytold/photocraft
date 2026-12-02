@@ -13,27 +13,38 @@ use craft::automation::agents::{self, Connection};
 use photocraft_automation::PhotocraftMcp;
 use photocraft_automation::live::LiveConfig;
 use photocraft_engine::prefs::WhenAppClosed;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
-use rmcp::service::RunningService;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig, ServerCapabilities};
+use rmcp::service::{NotificationContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use serde_json::{Value, json};
 
 #[derive(Clone, Default)]
-struct Client;
+struct Client {
+    tool_list_changes: Arc<AtomicUsize>,
+}
 impl ClientHandler for Client {
     fn get_info(&self) -> ClientConfig {
         ClientConfig::default()
     }
+
+    fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) -> impl std::future::Future<Output = ()> + Send + '_ {
+        self.tool_list_changes.fetch_add(1, Ordering::SeqCst);
+        async {}
+    }
 }
 
 async fn connect(server: PhotocraftMcp) -> RunningService<RoleClient, Client> {
+    connect_counting(server, Arc::new(AtomicUsize::new(0))).await
+}
+
+async fn connect_counting(server: PhotocraftMcp, tool_list_changes: Arc<AtomicUsize>) -> RunningService<RoleClient, Client> {
     let (s, c) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
         if let Ok(running) = server.serve(s).await {
             let _ = running.waiting().await;
         }
     });
-    Client.serve(c).await.expect("client init")
+    Client { tool_list_changes }.serve(c).await.expect("client init")
 }
 
 async fn call(client: &RunningService<RoleClient, Client>, name: &str, args: Value) -> CallToolResult {
@@ -459,5 +470,40 @@ async fn without_consent_mcp_is_headless_with_its_own_folders() {
     client.cancel().await.unwrap();
     assert_eq!(launches.load(Ordering::SeqCst), 0, "never started without consent");
     assert_eq!(PREPARED.load(Ordering::SeqCst), 2, "each headless session is prepared once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #18599: when the live target moves from the desktop app to a headless session, the server
+/// announces `notifications/tools/list_changed` and the list drops `ui_*` / `control_call`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_target_switch_announces_tools_list_changed() {
+    let dir = settings_dir("list-changed");
+    prefs(&dir, json!({"connectAgents": true, "whenAppClosed": "headless"}));
+    let changes = Arc::new(AtomicUsize::new(0));
+    let app = fake_app(&dir, "desktop");
+    let client = connect_counting(PhotocraftMcp::live(live(&dir, None)), changes.clone()).await;
+    let caps: ServerCapabilities = client.peer_info().unwrap().capabilities.clone();
+    assert_eq!(caps.tools.as_ref().and_then(|t| t.list_changed), Some(true), "listChanged capability");
+    let listed = client.list_all_tools().await.unwrap();
+    assert!(listed.iter().any(|t| t.name == "ui_inspect"), "desktop target lists ui tools");
+    // First resolve records Desktop without notifying.
+    assert_eq!(call(&client, "ui_inspect", json!({})).await.is_error, Some(false));
+    assert_eq!(changes.load(Ordering::SeqCst), 0, "no notify while the target stays desktop");
+    quit(app);
+    std::fs::remove_file(dir.join(agents::CONNECTION_FILE)).unwrap();
+    // Next call resolves to headless; the usable tool set changes.
+    assert_eq!(call(&client, "doc_new", json!({"width": 4, "height": 4})).await.is_error, Some(false));
+    let mut saw = false;
+    for _ in 0..50 {
+        if changes.load(Ordering::SeqCst) >= 1 {
+            saw = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(saw, "client was told tools/list_changed after the switch");
+    let after = client.list_all_tools().await.unwrap();
+    assert!(after.iter().all(|t| !t.name.starts_with("ui_") && t.name != "control_call"), "headless live list hides ui tools: {:?}", after.iter().map(|t| &t.name).collect::<Vec<_>>());
+    client.cancel().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

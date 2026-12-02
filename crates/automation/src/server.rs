@@ -33,10 +33,20 @@ pub enum Backend {
     Live(Arc<Live>),
 }
 
+/// Whether the usable MCP tool set is the headless one (no `ui_*` / `control_call`) or the
+/// desktop one (#18599).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolsetKind {
+    Headless,
+    Desktop,
+}
+
 #[derive(Clone)]
 pub struct PhotocraftMcp {
     backend: Arc<Backend>,
     tool_router: ToolRouter<Self>,
+    /// Last live tool set announced to the client; `None` until the first resolve (#18599).
+    pub(crate) last_toolset: Arc<Mutex<Option<ToolsetKind>>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -645,7 +655,33 @@ impl PhotocraftMcp {
             strict_schema(&mut schema);
             route.attr.input_schema = Arc::new(schema);
         }
-        PhotocraftMcp { backend: Arc::new(backend), tool_router }
+        PhotocraftMcp { backend: Arc::new(backend), tool_router, last_toolset: Arc::new(Mutex::new(None)) }
+    }
+
+    /// The usable tool set for the current backend / live target.
+    pub(crate) fn toolset_kind(&self) -> Option<ToolsetKind> {
+        match &*self.backend {
+            Backend::Headless(_) => Some(ToolsetKind::Headless),
+            Backend::Bridge(_) => Some(ToolsetKind::Desktop),
+            Backend::Live(live) => match live.current()? {
+                Target::Headless(_) => Some(ToolsetKind::Headless),
+                Target::Bridge(_) => Some(ToolsetKind::Desktop),
+            },
+        }
+    }
+
+    /// After a live resolve, tell the client when the usable tool set changed.
+    pub(crate) async fn notify_toolset_if_changed(&self, peer: &rmcp::service::Peer<RoleServer>) {
+        let kind = self.toolset_kind();
+        let changed = {
+            let mut last = self.last_toolset.lock().unwrap_or_else(PoisonError::into_inner);
+            let changed = matches!((*last, kind), (Some(prev), Some(now)) if prev != now);
+            *last = kind;
+            changed
+        };
+        if changed {
+            let _ = peer.notify_tool_list_changed().await;
+        }
     }
 
     /// Serve MCP over stdin/stdout until the client disconnects.
