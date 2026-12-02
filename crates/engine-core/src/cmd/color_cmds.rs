@@ -1537,16 +1537,24 @@ pub fn convert_profile_needs_adjustment_warning(s: &Session, p: &Value) -> Resul
         .and_then(Value::as_str)
         .ok_or_else(|| EngineError::BadParams { cmd: "edit.convertToProfile".into(), msg: "missing `profile`".into() })?;
     let dst = s.color().resolve(spec, Some(doc), None)?;
-    Ok(dst.color_space == ColorSpace::Gray && !profile_hue_layers(doc)?.is_empty())
+    Ok(dst.color_space == ColorSpace::Gray && !profile_discarded_adjustments(doc)?.is_empty())
 }
 
 /// Iterate groups without adding a recursive traversal of input documents.
-fn profile_hue_layers(doc: &Document) -> Result<Vec<photocraft_doc::LayerId>> {
+fn profile_discarded_adjustments(doc: &Document) -> Result<Vec<photocraft_doc::LayerId>> {
     let mut pending = crate::allocation::capacity(doc.layers.len(), "finding profile adjustment layers")?;
     pending.extend(doc.layers.iter());
     let mut ids = Vec::new();
     while let Some(layer) = pending.pop() {
-        if matches!(layer.content, LayerContent::Adjustment(photocraft_doc::Adjustment::HueSaturation { .. })) {
+        if matches!(
+            layer.content,
+            LayerContent::Adjustment(
+                photocraft_doc::Adjustment::HueSaturation { .. }
+                    | photocraft_doc::Adjustment::ColorBalance { .. }
+                    | photocraft_doc::Adjustment::Vibrance { .. }
+                    | photocraft_doc::Adjustment::BlackWhite { .. }
+            )
+        ) {
             ids.try_reserve(1).map_err(|_| EngineError::Other("not enough memory to find profile adjustment layers".into()))?;
             ids.push(layer.id);
         }
@@ -1598,16 +1606,17 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     if same && !flatten && !rasterize {
         return Ok(json!({ "profile": dst.description, "mode": format!("{:?}", doc.mode), "intent": intent.id(), "bpc": bpc, "converted": false }));
     }
-    // Only this measured path opts in to removing Hue/Saturation. Other adjustment kinds and
-    // source/destination modes and depths retain existing behavior, even with `discard`.
-    let discard_hue = discard_adjustments && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && dst.color_space == ColorSpace::Gray;
+    // Only this measured path opts in to removing the measured color adjustments (#19228).
+    // Other adjustment kinds, source/destination modes and depths retain existing behavior,
+    // even with `discard`.
+    let discard_measured_adjustments = discard_adjustments && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && dst.color_space == ColorSpace::Gray;
     s.edit("Convert to Profile", |doc, active| {
         if flatten {
             // Flatten consumes the displayed image; discarded hidden objects need no source read.
             flatten_for_profile(doc, active)?;
         } else {
-            if discard_hue {
-                let ids = profile_hue_layers(doc)?;
+            if discard_measured_adjustments {
+                let ids = profile_discarded_adjustments(doc)?;
                 if !ids.is_empty() {
                     let clips = crate::clip_group::Before::read(doc, &ids);
                     for id in ids {
@@ -1924,7 +1933,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "edit.convertToProfile",
             "Convert to Profile…",
             ["Edit"],
-            r##"{"profile":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk|working" (or a path to an .icc file),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"dither":bool=false (deterministic color quantization for 8-bit profile changes),"flatten":bool=false (flatten in the source profile before conversion),"rasterizePlaced":bool=false (freeze displayed Smart Object pixels; flatten takes precedence),"adjustmentLayers":"keep|discard"="keep" (discard only Hue/Saturation layers for RGB8-to-Gray; flatten takes precedence)}"##,
+            r##"{"profile":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk|working" (or a path to an .icc file),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"dither":bool=false (deterministic color quantization for 8-bit profile changes),"flatten":bool=false (flatten in the source profile before conversion),"rasterizePlaced":bool=false (freeze displayed Smart Object pixels; flatten takes precedence),"adjustmentLayers":"keep|discard"="keep" (discard Hue/Saturation, Color Balance, Vibrance and Black & White layers for RGB8-to-Gray; flatten takes precedence)}"##,
             convert_profile_enabled,
             convert_to_profile,
             true

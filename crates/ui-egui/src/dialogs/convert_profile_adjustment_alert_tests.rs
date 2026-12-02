@@ -184,7 +184,7 @@ fn the_warning_shows_three_standard_actions_with_original_wording() {
     h.get_by_role_and_label(Role::Button, "OK");
     h.get_by_role_and_label(Role::Button, "Cancel");
     h.get_by_role_and_label(Role::Button, "Flatten");
-    h.get_by_label_contains("Hue/Saturation adjustment layers");
+    h.get_by_label_contains("Color Balance, Vibrance and Black & White adjustment layers");
 }
 
 #[test]
@@ -225,4 +225,97 @@ fn other_adjustment_kinds_keep_the_existing_non_alert_path() {
     confirm(&mut app, id);
     assert!(question(&app).is_none());
     assert!(app.session.active().unwrap().doc.layers.iter().any(|layer| matches!(layer.content, LayerContent::Adjustment(Adjustment::Levels { .. }))));
+}
+
+const ADDED_GRAY_DISCARD_KINDS: [&str; 3] = ["colorBalance", "vibrance", "blackWhite"];
+
+/// Replace Hue/Saturation with a real command-created new kind, nested beside retained Levels.
+fn added_kind_fixture(kind: &str, depth: u32) -> (Box<PhotocraftApp>, photocraft_doc::LayerId) {
+    let mut app = fixture(depth);
+    app.session
+        .edit("remove Hue fixture", |doc, active| {
+            doc.remove(active.unwrap()).unwrap();
+            *active = doc.layers.last().map(|layer| layer.id);
+            Ok(())
+        })
+        .unwrap();
+    app.run(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("nest added kind", |doc, _| {
+            let layer = doc.remove(id).unwrap();
+            doc.layers.push(Layer::group(
+                "Outer",
+                vec![Layer::group("Inner", vec![Layer::new("Keep Levels", LayerContent::Adjustment(Adjustment::identity_levels())), layer])],
+            ));
+            Ok(())
+        })
+        .unwrap();
+    assert!(!has_hue(&app), "Hue/Saturation must not mask the new kind's warning");
+    (app, id)
+}
+
+#[test]
+fn added_kinds_alone_open_the_confirmation_and_ok_discards_nested_layers_once() {
+    for kind in ADDED_GRAY_DISCARD_KINDS {
+        let (mut app, id) = added_kind_fixture(kind, 8);
+        let before = app.session.active().unwrap().doc.clone();
+        let history = app.session.active().unwrap().history.past_len();
+        let dialog = form(&mut app, "gray-gamma-2.2", false);
+        confirm(&mut app, dialog);
+        assert!(question(&app).is_some(), "{kind}");
+        assert_eq!(*app.session.active().unwrap().doc, *before, "confirmation precedes conversion");
+        answer(&mut app, "proceed");
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.mode, photocraft_color::ColorMode::Grayscale);
+        assert!(st.doc.layer(id).is_none(), "{kind}");
+        assert!(st.doc.walk().iter().any(|(_, _, layer)| layer.name == "Keep Levels"));
+        assert!(st.doc.layers.iter().any(|layer| matches!(layer.content, LayerContent::Smart(_))));
+        assert_eq!(st.history.past_len(), history + 1);
+        assert_eq!(st.history.undo_label(), Some("Convert to Profile"));
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(*app.session.active().unwrap().doc, *before);
+    }
+}
+
+#[test]
+fn cancelling_an_added_kind_question_keeps_the_document_and_history() {
+    for kind in ADDED_GRAY_DISCARD_KINDS {
+        let (mut app, _) = added_kind_fixture(kind, 8);
+        let before = app.session.active().unwrap().doc.clone();
+        let history = app.session.active().unwrap().history.past_len();
+        let dialog = form(&mut app, "gray-gamma-2.2", false);
+        confirm(&mut app, dialog);
+        assert!(question(&app).is_some(), "{kind}");
+        answer(&mut app, "cancel");
+        assert_eq!(*app.session.active().unwrap().doc, *before);
+        assert_eq!(app.session.active().unwrap().history.past_len(), history);
+    }
+}
+
+#[test]
+fn added_kinds_keep_unmeasured_ui_depth_and_destination_paths() {
+    for kind in ADDED_GRAY_DISCARD_KINDS {
+        for (depth, destination) in [(16, "sgray"), (32, "sgray"), (8, "adobe-rgb-compat"), (8, "coated-cmyk"), (8, "lab-d50")] {
+            let (mut app, id) = added_kind_fixture(kind, depth);
+            let dialog = form(&mut app, destination, false);
+            confirm(&mut app, dialog);
+            assert!(question(&app).is_none(), "{kind} {depth} {destination}");
+            assert!(app.session.active().unwrap().doc.layer(id).is_some(), "{kind} {depth} {destination}");
+        }
+    }
+}
+
+#[test]
+fn added_kinds_with_flatten_prechecked_keep_the_existing_single_background_path() {
+    for kind in ADDED_GRAY_DISCARD_KINDS {
+        let (mut app, _) = added_kind_fixture(kind, 8);
+        let dialog = form(&mut app, "gray-gamma-2.2", true);
+        confirm(&mut app, dialog);
+        assert!(question(&app).is_none(), "{kind}");
+        let doc = &app.session.active().unwrap().doc;
+        assert_eq!(doc.mode, photocraft_color::ColorMode::Grayscale);
+        assert_eq!(doc.layers.len(), 1);
+        assert!(doc.background().is_some());
+    }
 }

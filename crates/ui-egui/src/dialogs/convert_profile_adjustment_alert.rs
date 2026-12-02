@@ -1,4 +1,4 @@
-//! The measured RGB-to-Gray Hue/Saturation question (#14264), before command dispatch.
+//! The measured RGB8-to-Gray color-adjustment question (#14264, #19228), before dispatch.
 //! The pending form retains its preview/action ownership; only a successful answer remembers it.
 
 use craft::behavior::IconId;
@@ -20,13 +20,16 @@ pub(crate) struct ConvertProfileAdjustments {
 
 pub(super) fn open(app: &mut PhotocraftApp, result: ParamResult, params: Value, captured: Value, token: Option<u64>) -> Result<Value, String> {
     let doc = app.active_doc_id()?;
-    let prompt = StandardPrompt::custom(tl!("Converting this RGB image to grayscale will remove its Hue/Saturation adjustment layers. Continue?").to_owned())
-        .title(tl!("Convert to Profile").to_owned())
-        .icon(IconId::new("warning"))
-        .button(PromptChoice::Proceed, tl!("OK").to_owned())
-        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-        .button(PromptChoice::Alternate, tl!("Flatten").to_owned())
-        .tag(ConvertProfileAdjustments { doc, result, params, captured, token });
+    let prompt = StandardPrompt::custom(
+        tl!("Converting this RGB image to grayscale will remove Hue/Saturation, Color Balance, Vibrance and Black & White adjustment layers. Continue?")
+            .to_owned(),
+    )
+    .title(tl!("Convert to Profile").to_owned())
+    .icon(IconId::new("warning"))
+    .button(PromptChoice::Proceed, tl!("OK").to_owned())
+    .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+    .button(PromptChoice::Alternate, tl!("Flatten").to_owned())
+    .tag(ConvertProfileAdjustments { doc, result, params, captured, token });
     alerts::open_prompt(app, prompt).map_err(|_| "another question is already open".to_owned())?;
     Ok(json!({"pending": true}))
 }

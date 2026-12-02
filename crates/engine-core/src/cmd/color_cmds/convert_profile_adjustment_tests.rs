@@ -142,3 +142,119 @@ fn failure_after_discard_does_not_commit_layer_removal() {
     assert_eq!(*s.active().unwrap().doc, *before);
     assert_eq!(s.active().unwrap().history.past_len(), steps);
 }
+
+const ADDED_GRAY_DISCARD_KINDS: [&str; 3] = ["colorBalance", "vibrance", "blackWhite"];
+
+/// Public command-created defaults, nested without a Hue/Saturation layer masking recognition.
+fn gray_kind_fixture(kind: &str, depth: u32) -> (Session, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":8,"height":8,"depth":depth})).unwrap();
+    s.execute("edit.assignProfile", json!({"profile":"srgb"})).unwrap();
+    s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("nest fixture", |doc, _| {
+        let layer = doc.remove(id).unwrap();
+        doc.layers.push(Layer::group("Outer", vec![Layer::group("Inner", vec![layer])]));
+        Ok(())
+    })
+    .unwrap();
+    (s, id)
+}
+
+#[test]
+fn scripted_rgb8_gray_discards_the_four_measured_kinds_keeps_levels_and_undoes_once() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":8,"height":8})).unwrap();
+    s.execute("edit.assignProfile", json!({"profile":"srgb"})).unwrap();
+    let background = s.active().unwrap().doc.background().unwrap().id;
+    let mut discarded = Vec::new();
+    let mut levels = None;
+    for kind in ["hueSaturation", "levels", "colorBalance", "vibrance", "blackWhite"] {
+        s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        if kind == "levels" {
+            levels = Some(id);
+        } else {
+            discarded.push(id);
+        }
+    }
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.past_len();
+    s.execute("edit.convertToProfile", json!({"profile":"gray-gamma-2.2","adjustmentLayers":"discard"})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.mode, ColorMode::Grayscale);
+    assert_eq!(st.doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>(), [background, levels.unwrap()]);
+    assert!(discarded.iter().all(|id| st.doc.layer(*id).is_none()));
+    assert_eq!(st.history.past_len(), history + 1);
+    assert_eq!(st.history.undo_label(), Some("Convert to Profile"));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.active().unwrap().doc, *before);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(discarded.iter().all(|id| s.active().unwrap().doc.layer(*id).is_none()));
+}
+
+#[test]
+fn each_new_kind_alone_nested_warns_and_is_discarded_in_the_conversion_edit() {
+    for kind in ADDED_GRAY_DISCARD_KINDS {
+        let (mut s, id) = gray_kind_fixture(kind, 8);
+        let params = json!({"profile":"gray-gamma-2.2","adjustmentLayers":"discard"});
+        assert!(convert_profile_needs_adjustment_warning(&s, &params).unwrap(), "{kind}");
+        let before = s.active().unwrap().doc.clone();
+        let history = s.active().unwrap().history.past_len();
+        s.execute("edit.convertToProfile", params).unwrap();
+        let st = s.active().unwrap();
+        assert!(st.doc.layer(id).is_none(), "{kind}");
+        assert_eq!(st.doc.layers.last().unwrap().name, "Outer");
+        assert_eq!(st.doc.layers.last().unwrap().children().unwrap()[0].name, "Inner");
+        assert_eq!(st.history.past_len(), history + 1);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(*s.active().unwrap().doc, *before);
+    }
+}
+
+#[test]
+fn added_kinds_keep_the_script_default_and_explicit_keep_behavior() {
+    for kind in ADDED_GRAY_DISCARD_KINDS {
+        for keep in [false, true] {
+            let (mut s, id) = gray_kind_fixture(kind, 8);
+            let mut params = json!({"profile":"gray-gamma-2.2"});
+            if keep {
+                params["adjustmentLayers"] = json!("keep");
+            }
+            s.execute("edit.convertToProfile", params).unwrap();
+            assert!(s.active().unwrap().doc.layer(id).is_some(), "{kind} explicit keep {keep}");
+        }
+    }
+}
+
+#[test]
+fn added_kinds_keep_unmeasured_depths_and_destination_modes() {
+    for kind in ADDED_GRAY_DISCARD_KINDS {
+        for (depth, destination) in [(16, "sgray"), (32, "sgray"), (8, "adobe-rgb-compat"), (8, "coated-cmyk"), (8, "lab-d50")] {
+            let (mut s, id) = gray_kind_fixture(kind, depth);
+            let params = json!({"profile":destination,"adjustmentLayers":"discard"});
+            assert!(!convert_profile_needs_adjustment_warning(&s, &params).unwrap(), "{kind} {depth} {destination}");
+            s.execute("edit.convertToProfile", params).unwrap();
+            assert!(s.active().unwrap().doc.layer(id).is_some(), "{kind} {depth} {destination}");
+        }
+        for source in ["sgray", "coated-cmyk", "lab-d50"] {
+            let (mut s, id) = gray_kind_fixture(kind, 8);
+            s.execute("edit.convertToProfile", json!({"profile":source})).unwrap();
+            let params = json!({"profile":"gray-gamma-2.2","adjustmentLayers":"discard"});
+            assert!(!convert_profile_needs_adjustment_warning(&s, &params).unwrap(), "source {source}");
+            s.execute("edit.convertToProfile", params).unwrap();
+            assert!(s.active().unwrap().doc.layer(id).is_some(), "source {source}");
+        }
+    }
+}
+
+#[test]
+fn unmeasured_adjustment_kinds_still_do_not_warn_or_discard() {
+    for kind in ["levels", "curves", "invert", "posterize", "threshold", "exposure", "brightnessContrast"] {
+        let (mut s, id) = gray_kind_fixture(kind, 8);
+        let params = json!({"profile":"gray-gamma-2.2","adjustmentLayers":"discard"});
+        assert!(!convert_profile_needs_adjustment_warning(&s, &params).unwrap(), "{kind}");
+        s.execute("edit.convertToProfile", params).unwrap();
+        assert!(s.active().unwrap().doc.layer(id).is_some(), "{kind}");
+    }
+}
