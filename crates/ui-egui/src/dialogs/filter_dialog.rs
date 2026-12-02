@@ -296,6 +296,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         .into_iter()
         // Optional parameters the generic dialog can't express keep their defaults.
         .filter(|p| {
+            if command == "layer.new.artboardFromLayers" && matches!(p.key.as_str(), "background" | "color") {
+                return false;
+            }
             !(matches!(
                 command,
                 "edit.fade" | "edit.findAndReplaceText" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers"
@@ -317,6 +320,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 // Global Light's angle runs -360 to 360 in whole degrees; every other dial is one turn.
                 let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
                 p = Param::new(p.key, p.label, kind);
+            }
+            if command == "layer.new.artboardFromLayers" && p.key == "name" {
+                p = p.select_on_focus();
             }
             // Artboard from Layers' Width and Height take 4 to 32000 px; a value typed outside is
             // clamped when the field is left (#14577).
@@ -566,7 +572,11 @@ pub(crate) fn title_of(label: &str) -> Label {
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
 /// gives it one (Arbitrary opens "Rotate Canvas", #14462).
 fn dialog_title(command: &str, label: &str) -> Label {
-    if command == super::rotate_canvas_ui::COMMAND { super::rotate_canvas_ui::title() } else { title_of(label) }
+    match command {
+        super::rotate_canvas_ui::COMMAND => super::rotate_canvas_ui::title(),
+        "layer.new.artboardFromLayers" => Label::from(tl!("New Artboard from Layers")),
+        _ => title_of(label),
+    }
 }
 
 /// The build closure of a command dialog over its values, over the active document's canvas: its droppers, the Blur
@@ -1454,6 +1464,9 @@ pub struct FilterPreviewKey {
     pub scratch: u64,
 }
 
+#[cfg(test)]
+#[path = "artboard_from_layers_fields_tests.rs"]
+mod artboard_from_layers_fields_tests;
 #[cfg(test)]
 mod artboard_from_layers_size_range_tests;
 #[cfg(test)]
