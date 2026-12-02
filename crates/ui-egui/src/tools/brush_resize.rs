@@ -33,10 +33,6 @@ const OPACITY_TRAVEL: f32 = 200.0;
 const TOLERANCE_TRAVEL: f32 = 400.0;
 /// The overlay alpha of the preview tint.
 const TINT_ALPHA: u8 = 110;
-/// The Background Eraser's third readout row: the reference shows "Opacity : 50 %" there, the
-/// tool's Tolerance after Reset Tool and not an opacity the tool has (#18053). Unmeasured for other
-/// Tolerance values, so the row stays at 50 until they are (#18053).
-const BACKGROUND_ERASER_READOUT_OPACITY: f64 = 50.0;
 
 /// The brush resize drag of the painting tools, kept in `PhotocraftApp::brush_resize`. The painting tool takes it
 /// out of the app for each call, so its methods get the app as an argument.
@@ -152,8 +148,8 @@ impl PaintResize {
 
     /// Asks for the diameter and level readout beside the pointer while a resize runs. `hud`, not `readout`: Show
     /// Transformation Values never hides it. The request lasts one pass, so the tool repeats it every pass.
-    /// The Background Eraser and Art History Brush get a third row, Opacity (#18053, #18512).
-    /// Color Replacement also gets that row, showing its Tolerance (#17760).
+    /// The Background Eraser shows its Tolerance on the third row labeled Opacity (#18053).
+    /// Art History Brush shows its Opacity (#18512), and Color Replacement shows its Tolerance (#17760).
     pub(crate) fn hud(&self, app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
         if !self.resize.active() {
             return;
@@ -165,7 +161,8 @@ impl PaintResize {
         // level row is already Opacity, and a second one would repeat it.
         if varies_hardness(app) {
             let opacity = match app.ui.tool {
-                Tool::BackgroundEraser => Some(BACKGROUND_ERASER_READOUT_OPACITY),
+                // This tool has no opacity: the reference shows its Tolerance, including 0 and 100 % (#18053).
+                Tool::BackgroundEraser => Some(f64::from(app.ui.tool_options.bg_tolerance)),
                 Tool::ArtHistoryBrush => Some((f64::from(app.session.tools.brush.opacity) * 100.0).round()),
                 _ => None,
             };

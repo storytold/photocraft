@@ -1,7 +1,8 @@
 //! Layer › New › Layer: Photoshop's New Layer options (name, Use Previous Layer to Create Clipping
 //! Mask, color label, mode, opacity, and Fill with neutral color), applied in one history step.
 
-use photocraft_doc::{BlendMode, LabelColor, Layer};
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_doc::{BlendMode, Document, LabelColor, Layer};
 use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Session};
@@ -10,6 +11,31 @@ const CMD: &str = "layer.new.layer";
 
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
+}
+
+/// The New Layer dialog only greys modes measured in RGB 32-bit and Lab 8-bit.
+pub fn greyed_modes(doc: &Document) -> &'static [BlendMode] {
+    match (doc.mode, doc.depth) {
+        (ColorMode::Rgb, SampleType::F32) | (ColorMode::Lab, SampleType::U8) => crate::pixel_fill::greyed_modes(doc.mode, doc.depth),
+        _ => &[],
+    }
+}
+
+fn check_mode_available(s: &Session, mode: BlendMode) -> Result<()> {
+    if let Some(st) = s.active()
+        && greyed_modes(&st.doc).contains(&mode)
+    {
+        crate::pixel_fill::check_mode_available(CMD, &st.doc, mode)?;
+    }
+    Ok(())
+}
+
+/// Refuse an unavailable mode before dispatch can settle a floating selection or the UI can commit a transform.
+pub(crate) fn precheck_mode(s: &Session, p: &Value) -> Result<()> {
+    if let Some(mode) = p.get("mode").and_then(Value::as_str).and_then(crate::commands::parse_blend) {
+        check_mode_available(s, mode)?;
+    }
+    Ok(())
 }
 
 /// The color that leaves everything below unchanged in `mode` (Photoshop's "Fill with
@@ -40,6 +66,7 @@ pub(crate) struct NewLayer {
 /// panel's ⌘/Ctrl-click), joining the clip group it lands in.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let NewLayer { clip, mode, opacity, label, neutral, below, name } = parse(p)?;
+    check_mode_available(s, mode)?;
     let place = if below { crate::layer_place::Place::Below } else { crate::layer_place::Place::Auto };
     let id = s.edit("New Layer", |doc, active| {
         let name = name.clone().unwrap_or_else(|| doc.next_layer_suggestion());

@@ -9,6 +9,10 @@ use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 #[path = "type_paste_lorem_greyed_tests.rs"]
 mod type_paste_lorem_greyed_tests;
 
+#[cfg(test)]
+#[path = "../stack_mode_check_mark_tests.rs"]
+mod stack_mode_check_mark_tests;
+
 /// Whether View › Zoom Out has stopped at a document-specific minimum.
 pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
     let Some(document) = app.session.active() else { return false };
@@ -62,8 +66,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if let Some(e) = crate::workspace_ui::is_enabled(app, id) {
         return e;
     }
-    if crate::analysis::handles(id) {
-        return true;
+    if let Some(enabled) = crate::analysis::enabled(app, id) {
+        return enabled;
     }
     // The view command wrapper otherwise uses the engine's document-level availability.
     if id == "type.pasteLoremIpsum" {
@@ -171,7 +175,7 @@ fn panel_of(id: &str) -> Option<&str> {
 
 /// Is a UI-level toggle currently on (for checkmarks)?
 pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    use photocraft_doc::{ColorMode, SampleType};
+    use photocraft_doc::{ColorMode, LayerContent, SampleType, StackMode};
     if let Some(c) = crate::view_cmds::checked(app, id) {
         return Some(c);
     }
@@ -191,6 +195,10 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     // that warp (#9798).
     if id == "edit.transform.warp" {
         return Some(crate::transform_tool::warps_active_layer(app));
+    }
+    if let Some(mode) = id.strip_prefix("layer.smartObjects.stackMode.").and_then(StackMode::from_id) {
+        let active_layer = app.session.active().and_then(|d| d.doc.layer(d.active_layer?));
+        return Some(matches!(active_layer.map(|layer| &layer.content), Some(LayerContent::Smart(smart)) if smart.stack_mode == Some(mode)));
     }
     if id == "view.proofColors" || id == "view.gamutWarning" {
         let Some(d) = app.session.active() else { return Some(false) };
