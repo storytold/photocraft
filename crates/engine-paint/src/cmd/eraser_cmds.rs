@@ -147,22 +147,33 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
         });
         hard.then(|| bounds.intersect(&canvas))
     }
-    let (area, img) = if sample_all {
-        crate::selection_cmds::sample_rgba8(s, true)?
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    // 8-bit RGB compares rendered colour levels (#11995); the active-layer Lab case compares
+    // stored levels with the same metric (#18067).
+    let rgb8 = d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8;
+    let match_rgb = |area, img: &[[u8; 4]]| {
+        let distance = if rgb8 { sel::ColorDistance::Spread } else { sel::ColorDistance::LargestChannel };
+        sel::wand_region_by(img, area, (x, y), tolerance, contiguous, anti_alias, None, distance)
+    };
+    let region = if sample_all {
+        let (area, img) = crate::selection_cmds::sample_rgba8(s, true)?;
+        match_rgb(area, &img)
     } else {
-        let d = s.active().ok_or(EngineError::NoDocument)?;
         let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
         // #18068: with a selection, a contiguous fill runs inside the selection's bounding rectangle, over selected
         // and unselected pixels alike, and a seed outside that rectangle finds nothing. A selection with partly
         // selected pixels and Sample All Layers were not measured and keep the whole canvas.
         let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
-        (area, sel::rgba8_image(surf, area))
+        if d.doc.mode == ColorMode::Lab && d.doc.depth == SampleType::U8 && surf.format().mode == ColorMode::Lab {
+            let data = sel::stored_levels_planes(surf, area);
+            let pixels = sel::WandPixels { area, data: &data, channels: surf.channels(), alpha: surf.format().alpha.then_some(3) };
+            let mut matcher = sel::WandMatch::new(tolerance, contiguous, anti_alias, sel::WandBound::AtMost);
+            matcher.distance = sel::ColorDistance::Spread;
+            sel::wand_region_on(&pixels, (x, y), &matcher)
+        } else {
+            match_rgb(area, &sel::rgba8_image(surf, area))
+        }
     };
-    // The reference's colour distance is measured for 8-bit RGB only (#11995).
-    let rgb8 = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8);
-    let distance = if rgb8 { sel::ColorDistance::Spread } else { sel::ColorDistance::LargestChannel };
-    let region = sel::wand_region_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance);
-    drop(img);
     let Some(region) = region else { return Ok(damage(s, Rect::EMPTY, false)) };
     let bg = s.tools.background;
     let channels = crate::color_channels::target(s, p)?.is_some();
@@ -361,6 +372,8 @@ mod magic_eraser_contiguous_selection_bounds_tests;
 mod magic_eraser_mode_refusal_tests;
 #[cfg(test)]
 mod magic_eraser_tolerance_tests;
+#[cfg(test)]
+mod magic_eraser_lab_levels_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

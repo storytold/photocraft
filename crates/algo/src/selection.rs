@@ -762,6 +762,9 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
         let v = px.data.get(i * CH..i * CH + CH)?;
         let d = if rgba {
             how.distance.rgb([v[0], v[1], v[2], v[3]], [target[0], target[1], target[2], target[3]])
+        } else if CH == 3 && alpha.is_none() && how.distance == ColorDistance::Spread {
+            // The Lab Magic Eraser uses the same spread for an opaque three-channel surface.
+            how.distance.rgb([v[0], v[1], v[2], 255], [target[0], target[1], target[2], 255])
         } else {
             (0..CH).filter(|&c| Some(c) != alpha).map(|c| (v[c] as i32 - target[c] as i32).abs()).max().unwrap_or(0)
         };
