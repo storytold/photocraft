@@ -316,10 +316,11 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
                 o[3] = d[3];
             }
             let m = from_rgba_into(fmt, o, &mut enc);
-            // A one-channel 8-bit target (Quick Mask, alpha channel, mask) mixed at a partial
-            // coverage takes an exact half between two levels down, as the reference application
-            // does: Black at 50 % over 255 is 127, not 128 (#17486).
-            if n == 1 && fmt.sample == SampleType::U8 && k < 1.0 {
+            // A one-channel 8-bit target (Quick Mask, alpha channel, mask) mixed at 50 % coverage
+            // takes an exact half between two levels down, as the reference application does:
+            // Black at 50 % over 255 is 127, not 128 (#17486). Other coverages were not measured
+            // and keep rounding a half up (30 % Black over 255 stays 179).
+            if n == 1 && fmt.sample == SampleType::U8 && (k - 0.5).abs() < 1e-6 {
                 enc[0] = half_down_u8(enc[0]);
             }
             photocraft_raster::encode_pixel(fmt, enc.get(..m.min(n)).unwrap_or(&[]), pb);

@@ -1,7 +1,7 @@
-//! Edit › Fill at a partial opacity into a one-channel 8-bit target (Quick Mask, alpha channel,
+//! Edit › Fill at 50 % opacity into a one-channel 8-bit target (Quick Mask, alpha channel,
 //! mask): an exact half between two 8-bit levels rounds down, as in the reference application,
-//! where Black at 50 % over a 255 Quick Mask gives 127 (#17486). Full-opacity blends and pixel
-//! layers keep their values.
+//! where Black at 50 % over a 255 Quick Mask gives 127 (#17486). Other opacities (not measured),
+//! full-opacity blends and pixel layers keep their values.
 
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
@@ -68,4 +68,13 @@ fn sixteen_bit_channel_keeps_todays_value() {
     fill(&mut q, gray(0), BlendMode::Normal, 0.5);
     let v = q.sample_channel(100, 50, 0);
     assert!((v - 0.5).abs() < 1.0 / 32768.0, "16-bit is not on the 8-bit grid: {v}");
+}
+
+#[test]
+fn black_at_30_percent_over_white_quick_mask_keeps_179() {
+    // Only 50 % was measured; 255 x 0.7 = 178.5 keeps rounding up, as today.
+    let mut q = quick_mask();
+    fill(&mut q, gray(0), BlendMode::Normal, 0.3);
+    assert_eq!(level(&q, 100, 50), 179, "inside, over 255");
+    assert_eq!(level(&q, 10, 10), 0, "outside, over 0");
 }
