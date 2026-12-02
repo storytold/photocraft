@@ -1150,6 +1150,20 @@ impl<'a> Planner<'a> {
         Ok(self.emit(p))
     }
 
+    /// In a 32-bit document the CPU takes an unfeathered vector mask's coverage in full precision
+    /// (`extents::mask_vals`), while the GPU reads it from `combined_mask`, which rounds the product
+    /// to 16 bits: a coverage within 1/131070 of full or of none would be classified as full or none
+    /// here and as partial there, which keeps HDR values here and clamps them there. A feathered mask
+    /// is read from that same surface on both sides, and a pixel mask is uploaded at full precision.
+    fn hiding_coverage_is_rounded(&self, layer: &Layer) -> bool {
+        use photocraft_compose::masks::feather_sigma;
+        let a = &layer.advanced;
+        let vector = layer.vector_mask.as_ref().filter(|v| a.vector_mask_hides_effects && v.enabled);
+        let pixel = layer.mask.as_ref().filter(|m| a.layer_mask_hides_effects && m.enabled);
+        let feathered = vector.is_some_and(|v| feather_sigma(v.feather) > 0.0) || pixel.is_some_and(|m| feather_sigma(m.feather) > 0.0);
+        self.cx.depth == photocraft_color::SampleType::F32 && vector.is_some() && !feathered
+    }
+
     /// `effects`, for a layer whose masks may hide its effects (`compose::advanced::hides_effects`):
     /// the layer's content and effects are planned without those masks (`unhid`; the effect maps
     /// are built from `effects_source`), then the finished result is mixed back towards the
@@ -1162,6 +1176,12 @@ impl<'a> Planner<'a> {
     fn effects_hiding(&mut self, layer: &'a Layer, clipped: &[&'a Layer], backdrop: Slot, atop: bool) -> Result<Slot, Unsupported> {
         if !photocraft_compose::advanced::hides_effects(layer) {
             return self.effects(layer, clipped, backdrop, atop);
+        }
+        if self.hiding_coverage_is_rounded(layer) {
+            return Err(Unsupported(format!(
+                "Vector Mask Hides Effects on `{}` in a 32-bit document, an unfeathered vector mask (composited on the CPU)",
+                layer.name
+            )));
         }
         let before = self.retain(backdrop);
         let outer = self.unhid.replace(layer);

@@ -1214,7 +1214,20 @@ fn masks_hiding_effects_in_every_depth() {
             l.fill_opacity = 0.7;
             hide_with(&mut l, hides);
             d.layers.push(l);
-            check(&mut g, &d, &format!("{depth:?}, {hides:?} hiding"));
+            let vector = matches!(hides, Hides::VectorMask | Hides::Both);
+            if depth == SampleType::F32 && vector {
+                // The CPU takes an unfeathered vector mask's coverage at full precision, the GPU
+                // from a 16-bit surface: the document stays on the CPU.
+                let e = photocraft_gpu::render_to_vec_stats(&mut g.comp, &g.device, &g.queue, &d, d.bounds())
+                    .expect_err("the GPU must refuse an unfeathered hiding vector mask in a 32-bit document");
+                assert!(e.to_string().contains("Vector Mask Hides Effects"), "{e}");
+                assert!(g.comp.supports(&d).is_err());
+                // Feathered, both sides read the same 16-bit surface.
+                d.layers.last_mut().unwrap().vector_mask.as_mut().unwrap().feather = 2.0;
+                check(&mut g, &d, &format!("{depth:?}, {hides:?} hiding, feathered vector mask"));
+            } else {
+                check(&mut g, &d, &format!("{depth:?}, {hides:?} hiding"));
+            }
         }
     }
 }
