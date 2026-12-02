@@ -166,6 +166,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     ] {
         tweak(&mut rules, path, |r| r.hidden());
     }
+    // The answer is internal state. The setting it controls is shown on the Tools page.
+    tweak(&mut rules, "tools.doubleClickLayerMaskAnswered", |r| r.hidden());
     // The web build has no Agents page (`custom_rows::AGENTS_PAGE`): it shows the settings PhotoCraft had before the
     // ArtCraft Launcher's switch.
     if cfg!(target_arch = "wasm32") {

@@ -112,6 +112,10 @@ impl StackDialog for MaskDoubleClickQuestion {
         dialog_id("photocraft.maskDoubleClick")
     }
 
+    fn key(&self) -> Option<&str> {
+        Some("layerMaskDoubleClick")
+    }
+
     fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {
         let shown = StandardPrompt::custom(tl!("What should double-clicking a layer mask do?"))
             .title(tl!("Layer Mask"))
@@ -121,6 +125,7 @@ impl StackDialog for MaskDoubleClickQuestion {
             .button(PromptChoice::Alternate, tl!("View Mask Properties"))
             .show(ui);
 
+        // Escape dismisses the question. The generic prompt otherwise chooses its alternate answer.
         match shown.closed? {
             CloseReason::Activated | CloseReason::Enter => shown.answer.map(|answer| DialogResult::Ok((*self, answer.choice))),
             _ => Some(DialogResult::Cancel),
@@ -140,9 +145,7 @@ fn show_properties(app: &mut PhotocraftApp) {
 
 pub(crate) fn take_double_click_answer(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(DialogResult::Ok((question, choice))) = app.framework.dialogs.take::<MaskDoubleClickQuestion>() else { return };
-    if !app.session.active().is_some_and(|st| {
-        st.doc.id == question.document && st.active_layer == Some(question.layer) && st.doc.layer(question.layer).is_some_and(|l| l.mask.is_some())
-    }) {
+    if !app.layer_mask_targeted() || !app.session.active().is_some_and(|st| st.doc.id == question.document && st.active_layer == Some(question.layer)) {
         return;
     }
     let enter_workspace = choice == PromptChoice::Proceed;

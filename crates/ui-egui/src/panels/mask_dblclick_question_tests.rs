@@ -103,3 +103,16 @@ fn a_vector_mask_or_disabled_setting_leaves_the_question_for_a_later_pixel_mask(
     double_click(&mut h, layer, LayerPart::LayerMask);
     assert!(h.query_by_role_and_label(Role::Button, ENTER).is_some());
 }
+
+#[test]
+fn an_answer_does_not_open_the_workspace_for_a_retargeted_channel() {
+    let (mut h, layer) = harness(&Arc::new(MemoryFiles::new()));
+    double_click(&mut h, layer, LayerPart::LayerMask);
+    assert!(h.query_by_role_and_label(Role::Button, ENTER).is_some());
+    h.state_mut().run("channel.target.composite", json!({})).unwrap();
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(!workspace(&h));
+    double_click(&mut h, layer, LayerPart::LayerMask);
+    assert!(h.query_by_role_and_label(Role::Button, ENTER).is_some(), "the question is still unanswered");
+}
