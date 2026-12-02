@@ -11,7 +11,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use winsafe::{HFILE, co};
+use winsafe::{HFILE, co, guard::CloseHandleGuard};
 
 /// The file-claim namespace of one admitted update.
 #[derive(Clone)]
@@ -24,11 +24,30 @@ struct Registry {
 
 /// A native document whose name and physical file remain reserved until this value is dropped.
 pub struct UpdateDocumentClaim {
+    owner: UpdateFileOwnership,
     path: String,
+    resolved: PathBuf,
     identity: photocraft_io::FileIdentity,
     _name_lease: Arc<File>,
     _file_lease: Arc<File>,
     _file: File,
+}
+
+impl std::fmt::Debug for UpdateDocumentClaim {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("UpdateDocumentClaim").finish_non_exhaustive()
+    }
+}
+
+pub(crate) struct UpdateDestinationClaim {
+    owner: UpdateFileOwnership,
+    path: String,
+    resolved: PathBuf,
+    parent: (u64, u64),
+    _directory: Arc<File>,
+    _parents: Vec<CloseHandleGuard<HFILE>>,
+    name: Arc<File>,
+    original: Option<UpdateDocumentClaim>,
 }
 
 impl UpdateDocumentClaim {
@@ -38,6 +57,10 @@ impl UpdateDocumentClaim {
 
     pub(crate) fn identity(&self) -> photocraft_io::FileIdentity {
         self.identity.clone()
+    }
+
+    pub(crate) fn owner(&self) -> &UpdateFileOwnership {
+        &self.owner
     }
 }
 
@@ -52,26 +75,59 @@ impl UpdateFileOwnership {
     /// Reserves an existing regular file. Its original spelling is kept for the document's path,
     /// and the decoder will verify the captured identity on the handle it actually reads.
     pub fn claim_document(&self, path: &str) -> io::Result<UpdateDocumentClaim> {
-        let requested = Path::new(path);
-        if !requested.is_absolute() {
-            return Err(invalid("an update file claim requires an absolute path"));
-        }
-        let _ = ordinary_name(requested)?;
-        let resolved = photocraft_engine::file_cmds::destination_identity(requested).ok_or_else(|| invalid("the document path could not be resolved"))?;
-        let name = ordinary_name(&resolved)?;
-        let parent = resolved.parent().ok_or_else(|| invalid("the document has no parent directory"))?;
-        let parent_id = local_directory_id(parent)?;
-        let _directory = self.lease(parent_id, "directory", "")?;
-        let name_lease = self.lease(parent_id, "name", &name.to_uppercase())?;
+        let (resolved, parent) = resolve(path)?;
+        let _directory = self.lease(parent, "directory", "")?;
+        let name = self.lease(parent, "name", &ordinary_name(&resolved)?.to_uppercase())?;
+        let (file, identity) = read_document(&resolved)?;
+        self.pin_document(path, &resolved, parent, name, file, identity)
+    }
 
-        let file = OpenOptions::new().read(true).custom_flags(co::FILE_FLAG::OPEN_REPARSE_POINT.raw()).open(&resolved)?;
-        if is_reparse_point(&file.metadata()?) {
-            return Err(invalid("the claimed document must be a regular file"));
+    pub(crate) fn same_scope(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn reserve_destination(&self, path: &str, previous: Option<&UpdateDocumentClaim>) -> io::Result<UpdateDestinationClaim> {
+        let (resolved, parent) = resolve(path)?;
+        let parents = pin_parent(&resolved, parent)?;
+        let directory = self.lease(parent, "directory", "")?;
+        let name = self.lease(parent, "name", &ordinary_name(&resolved)?.to_uppercase())?;
+        let original = match read_document(&resolved) {
+            Ok((file, identity)) => Some(self.pin_document(path, &resolved, parent, Arc::clone(&name), file, identity)?),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        if let Some(previous) = previous
+            && (path == previous.path || resolved == previous.resolved)
+            && original.as_ref().is_none_or(|claim| claim.identity != previous.identity)
+        {
+            return Err(invalid("the open document's file changed on disk"));
         }
-        let identity = photocraft_io::FileIdentity::of_handle(&file)?;
-        let file_id = identity.windows_file_id.filter(|(volume, _)| *volume == parent_id.0).ok_or_else(|| invalid("the document has no usable file ID"))?;
+        let claim =
+            UpdateDestinationClaim { owner: self.clone(), path: path.to_owned(), resolved, parent, _directory: directory, _parents: parents, name, original };
+        claim.check()?;
+        Ok(claim)
+    }
+
+    fn pin_document(
+        &self,
+        path: &str,
+        resolved: &Path,
+        parent: (u64, u64),
+        name: Arc<File>,
+        file: File,
+        identity: photocraft_io::FileIdentity,
+    ) -> io::Result<UpdateDocumentClaim> {
+        let file_id = identity.windows_file_id.filter(|(volume, _)| *volume == parent.0).ok_or_else(|| invalid("the document has no usable file ID"))?;
         let file_lease = self.lease(file_id, "file", "")?;
-        Ok(UpdateDocumentClaim { path: path.to_owned(), identity, _name_lease: name_lease, _file_lease: file_lease, _file: file })
+        Ok(UpdateDocumentClaim {
+            owner: self.clone(),
+            path: path.to_owned(),
+            resolved: resolved.to_owned(),
+            identity,
+            _name_lease: name,
+            _file_lease: file_lease,
+            _file: file,
+        })
     }
 
     fn lease(&self, (volume, index): (u64, u64), kind: &str, name: &str) -> io::Result<Arc<File>> {
@@ -114,6 +170,97 @@ impl UpdateFileOwnership {
     }
 }
 
+impl UpdateDestinationClaim {
+    fn check_mapping(&self) -> io::Result<()> {
+        let found = photocraft_engine::file_cmds::destination_identity(Path::new(&self.path));
+        let parent = self.resolved.parent().ok_or_else(|| invalid("the save destination has no parent directory"))?;
+        if found.as_deref() != Some(self.resolved.as_path()) || directory_id(&open_directory(parent, true)?)? != self.parent {
+            return Err(invalid("the reserved save path changed"));
+        }
+        Ok(())
+    }
+
+    fn check(&self) -> io::Result<()> {
+        self.check_mapping()?;
+        let found = match read_document(&self.resolved) {
+            Ok((_, identity)) => Some(identity),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        if found.as_ref() != self.original.as_ref().map(|claim| &claim.identity) {
+            return Err(invalid("the save destination changed while it was reserved"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_bytes(&self, bytes: &[u8], progress: &dyn Fn(f32)) -> io::Result<()> {
+        photocraft_format::atomic::atomic_write_guarded(&self.resolved, bytes, progress, &|| self.check())
+    }
+
+    pub(crate) fn write_encoded(&self, encoded: &photocraft_io::Encoded, progress: &dyn Fn(f32)) -> io::Result<()> {
+        match encoded {
+            photocraft_io::Encoded::Bytes(bytes) => self.write_bytes(bytes, progress),
+            photocraft_io::Encoded::Psd(_) => photocraft_format::atomic::atomic_write_stream_guarded(
+                &self.resolved,
+                encoded.encoded_len().unwrap_or(0),
+                progress,
+                &mut |file| encoded.write_to(file),
+                &|| self.check(),
+            ),
+        }
+    }
+
+    pub(crate) fn published(&self) -> Result<UpdateDocumentClaim, String> {
+        let report = |error: io::Error| {
+            crate::i18n::fmt(tl!("The file was written. PhotoCraft could not renew its update claim: {error}"), &[("error", &error.to_string())])
+        };
+        self.check_mapping().map_err(report)?;
+        let (file, identity) = read_document(&self.resolved).map_err(report)?;
+        self.owner.pin_document(&self.path, &self.resolved, self.parent, Arc::clone(&self.name), file, identity).map_err(report)
+    }
+}
+
+impl crate::PhotocraftApp {
+    pub(crate) fn reserve_update_save(&self, path: &str, automation: bool) -> Result<Option<UpdateDestinationClaim>, String> {
+        let Some(owner) = &self.update_file_ownership else { return Ok(None) };
+        if automation {
+            return Err(tl!("Use File > Save while an application update is managing this document.").into());
+        }
+        let previous = self.update_document_claims.get(path).or_else(|| {
+            let active = self.session.active()?.path.as_deref()?;
+            self.update_document_claims.get(active)
+        });
+        owner.reserve_destination(path, previous).map(Some).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn remember_published_update_file(&mut self, claim: Option<UpdateDocumentClaim>) {
+        if let Some(claim) = claim {
+            self.update_document_claims.insert(claim.path().to_owned(), claim);
+        }
+    }
+}
+
+fn resolve(path: &str) -> io::Result<(PathBuf, (u64, u64))> {
+    let requested = Path::new(path);
+    if !requested.is_absolute() {
+        return Err(invalid("an update file claim requires an absolute path"));
+    }
+    let _ = ordinary_name(requested)?;
+    let resolved = photocraft_engine::file_cmds::destination_identity(requested).ok_or_else(|| invalid("the document path could not be resolved"))?;
+    let parent = resolved.parent().ok_or_else(|| invalid("the document has no parent directory"))?;
+    let id = local_directory_id(parent)?;
+    Ok((resolved, id))
+}
+
+fn read_document(path: &Path) -> io::Result<(File, photocraft_io::FileIdentity)> {
+    let file = OpenOptions::new().read(true).custom_flags(co::FILE_FLAG::OPEN_REPARSE_POINT.raw()).open(path)?;
+    if is_reparse_point(&file.metadata()?) {
+        return Err(invalid("the claimed document must be a regular file"));
+    }
+    let identity = photocraft_io::FileIdentity::of_handle(&file)?;
+    Ok((file, identity))
+}
+
 fn ordinary_name(path: &Path) -> io::Result<&str> {
     path.file_name()
         .and_then(std::ffi::OsStr::to_str)
@@ -121,12 +268,31 @@ fn ordinary_name(path: &Path) -> io::Result<&str> {
         .ok_or_else(|| invalid("the update path does not name an ordinary file"))
 }
 
-fn local_directory_id(path: &Path) -> io::Result<(u64, u64)> {
+fn pin_parent(path: &Path, expected: (u64, u64)) -> io::Result<Vec<CloseHandleGuard<HFILE>>> {
+    let parent = path.parent().ok_or_else(|| invalid("the save destination has no parent directory"))?;
+    let ancestors: Vec<_> = parent.ancestors().filter(|path| path.is_absolute()).collect();
+    let mut pinned = Vec::with_capacity(ancestors.len());
+    for directory in ancestors.into_iter().rev() {
+        let handle = open_directory(directory, false)?;
+        let identity = directory_id(&handle)?;
+        if directory == parent && identity != expected {
+            return Err(invalid("the reserved save directory changed"));
+        }
+        pinned.push(handle);
+    }
+    Ok(pinned)
+}
+
+fn open_directory(path: &Path, share_delete: bool) -> io::Result<CloseHandleGuard<HFILE>> {
     let path = path.to_str().ok_or_else(|| invalid("file identity requires a Unicode directory"))?;
-    let (file, _) = HFILE::CreateFile(
+    let mut share = co::FILE_SHARE::READ | co::FILE_SHARE::WRITE;
+    if share_delete {
+        share |= co::FILE_SHARE::DELETE;
+    }
+    HFILE::CreateFile(
         path,
         co::GENERIC::default(),
-        Some(co::FILE_SHARE::READ | co::FILE_SHARE::WRITE | co::FILE_SHARE::DELETE),
+        Some(share),
         None,
         co::DISPOSITION::OPEN_EXISTING,
         co::FILE_ATTRIBUTE::NORMAL,
@@ -134,11 +300,21 @@ fn local_directory_id(path: &Path) -> io::Result<(u64, u64)> {
         None,
         None,
     )
-    .map_err(os_error)?;
+    .map(|(file, _)| file)
+    .map_err(os_error)
+}
+
+fn directory_id(file: &HFILE) -> io::Result<(u64, u64)> {
     let info = file.GetFileInformationByHandle().map_err(os_error)?;
     if !info.dwFileAttributes.has(co::FILE_ATTRIBUTE::DIRECTORY) || info.dwFileAttributes.has(co::FILE_ATTRIBUTE::REPARSE_POINT) || info.nFileIndex() == 0 {
         return Err(invalid("the document's directory has no usable identity"));
     }
+    Ok((u64::from(info.dwVolumeSerialNumber), info.nFileIndex()))
+}
+
+fn local_directory_id(path: &Path) -> io::Result<(u64, u64)> {
+    let identity = directory_id(&open_directory(path, true)?)?;
+    let path = path.to_str().ok_or_else(|| invalid("file identity requires a Unicode directory"))?;
     // Use the 64-bit file index only on fixed NTFS volumes.
     let volume = winsafe::GetVolumePathName(path).map_err(os_error)?;
     if winsafe::GetDriveType(Some(&volume)) != co::DRIVE::FIXED {
@@ -147,10 +323,10 @@ fn local_directory_id(path: &Path) -> io::Result<(u64, u64)> {
     let mut serial = 0;
     let mut filesystem = String::new();
     winsafe::GetVolumeInformation(Some(&volume), None, Some(&mut serial), None, None, Some(&mut filesystem)).map_err(os_error)?;
-    if !filesystem.eq_ignore_ascii_case("NTFS") || serial != info.dwVolumeSerialNumber {
+    if !filesystem.eq_ignore_ascii_case("NTFS") || u64::from(serial) != identity.0 {
         return Err(invalid("update file ownership requires a fixed NTFS volume"));
     }
-    Ok((u64::from(serial), info.nFileIndex()))
+    Ok(identity)
 }
 
 fn check_directory(path: &Path) -> io::Result<()> {

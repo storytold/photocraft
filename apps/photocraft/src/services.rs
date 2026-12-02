@@ -200,7 +200,13 @@ fn save_file(
     settings: &photocraft_ui_egui::ExportSettings,
     ctl: &photocraft_ui_egui::jobs_ui::SaveCtl,
 ) -> Result<Vec<String>, String> {
-    save_through(doc, path, settings, ctl, |p, encoded, progress| write_encoded_atomic(Path::new(p), encoded, progress))
+    save_through(doc, path, settings, ctl, |p, encoded, progress| {
+        #[cfg(windows)]
+        if let Some(result) = ctl.write_guarded(encoded, progress) {
+            return result;
+        }
+        write_encoded_atomic(Path::new(p), encoded, progress)
+    })
 }
 
 type SharedRecovery = Rc<RefCell<Option<RecoveryStore>>>;

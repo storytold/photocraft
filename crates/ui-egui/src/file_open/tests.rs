@@ -50,6 +50,37 @@ fn claimed_update_open_reports_pending_until_its_document_is_installed() {
     assert!(other.claim_document(path).is_ok());
 }
 
+#[cfg(windows)]
+#[test]
+fn saving_an_admitted_document_keeps_its_current_file_claim() {
+    let ordinary = tempfile::tempdir().unwrap();
+    let coordination = tempfile::tempdir().unwrap();
+    let path = ordinary.path().join("document.pcraft");
+    let source = Document::with_background("Document", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, photocraft_color::Color::WHITE);
+    std::fs::write(&path, photocraft_format::save_to_bytes(&source, &Default::default()).unwrap()).unwrap();
+    let path = path.to_str().unwrap();
+    let ownership = crate::update_file_ownership::UpdateFileOwnership::new(coordination.path()).unwrap();
+    let services = Services {
+        export: Some(Box::new(|document, path, settings| {
+            photocraft_io::export(document, path, &settings.io_options()).map(|export| (export.bytes, export.warnings)).map_err(|error| error.to_string())
+        })),
+        write: Some(Box::new(|_, _| Err("an admitted save must use its reservation".into()))),
+        ..Default::default()
+    };
+    let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    assert_eq!(editor.open_claimed_native_document(ownership.claim_document(path).unwrap()), Ok(ClaimedOpenStatus::Open));
+
+    for layers_added in 1..=2 {
+        editor.session.execute("layer.new.layer", json!({})).unwrap();
+        editor.write_document(path.to_owned(), &crate::ExportSettings::default(), false).unwrap().unwrap();
+        let written = photocraft_format::load_from_bytes(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(written.layers.len(), source.layers.len() + layers_added);
+        let current = photocraft_io::FileIdentity::of_path(std::path::Path::new(path)).unwrap();
+        assert_eq!(editor.update_document_claims.get(path).unwrap().identity(), current);
+        assert!(!editor.session.active().unwrap().is_dirty());
+    }
+}
+
 /// Writes recorded by the fake writer: (path, bytes).
 type Written = Rc<RefCell<Vec<(String, Vec<u8>)>>>;
 

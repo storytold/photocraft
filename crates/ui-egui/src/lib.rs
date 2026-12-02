@@ -711,6 +711,8 @@ pub struct PhotocraftApp {
     pub(crate) held_memory_prompts: std::collections::VecDeque<open_prompt::MemoryPrompt>,
     #[cfg(windows)]
     update_document_claims: HashMap<String, update_file_ownership::UpdateDocumentClaim>,
+    #[cfg(windows)]
+    update_file_ownership: Option<update_file_ownership::UpdateFileOwnership>,
     pub(crate) prompt_order: std::collections::VecDeque<open_prompt::PromptKind>,
     pub(crate) held_record_again: Option<actions::record_again::Held>,
     pub(crate) held_insert_menu: Option<actions::menu_item::Held>,

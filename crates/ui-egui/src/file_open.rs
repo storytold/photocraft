@@ -345,6 +345,9 @@ impl PhotocraftApp {
     #[cfg(windows)]
     pub fn open_claimed_native_document(&mut self, claim: crate::update_file_ownership::UpdateDocumentClaim) -> Result<ClaimedOpenStatus, String> {
         let path = claim.path().to_owned();
+        if self.update_file_ownership.as_ref().is_some_and(|owner| !owner.same_scope(claim.owner())) {
+            return Err(tl!("The document belongs to a different update session.").into());
+        }
         let native = std::path::Path::new(&path);
         let extension = native.extension().and_then(std::ffi::OsStr::to_str);
         if !native.is_absolute() || !extension.is_some_and(|ext| ext.eq_ignore_ascii_case(photocraft_format::EXTENSION)) {
@@ -354,6 +357,7 @@ impl PhotocraftApp {
             return Err(tl!("That document is already open or opening in the updated editor.").into());
         }
         let status = crate::jobs_ui::start_claimed_native_open(self, &path, claim.identity())?;
+        self.update_file_ownership.get_or_insert_with(|| claim.owner().clone());
         self.update_document_claims.insert(path, claim);
         Ok(status)
     }

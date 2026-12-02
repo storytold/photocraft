@@ -595,10 +595,22 @@ impl PhotocraftApp {
         }
         let st = self.session.active().ok_or("no document")?;
         ensure_memory_to_save(&st.doc, &path)?;
+        #[cfg(windows)]
+        let destination = self.reserve_update_save(&path, false)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
         let (bytes, warnings) = export(&st.doc, &path, settings)?;
         let write = self.services.write.as_mut().ok_or("no writer configured")?;
+        #[cfg(windows)]
+        if let Some(destination) = destination {
+            destination.write_bytes(&bytes, &|_| {}).map_err(|error| error.to_string())?;
+            if !copy {
+                self.remember_published_update_file(Some(destination.published()?));
+            }
+        } else {
+            write(&path, &bytes)?;
+        }
+        #[cfg(not(windows))]
         write(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
         self.saved(doc, revision, &path, &warnings, copy);
@@ -815,6 +827,10 @@ impl PhotocraftApp {
     /// with an alpha channel or transparency, else 24; a DDS texture's: uncompressed without
     /// mipmaps; a JPEG's: the file's own quality, Baseline). Automation saves never prompt.
     pub fn save_automation_with(&mut self, path: Option<String>, choices: FormatChoices) -> Result<Value, String> {
+        #[cfg(windows)]
+        if self.update_file_ownership.is_some() {
+            return Err(tl!("Use File > Save while an application update is managing this document.").into());
+        }
         let target = {
             let state = self.session.active().ok_or("no document")?;
             // As File › Save: without `path` only a layered file is written back (#416).

@@ -97,6 +97,8 @@ pub const SAVE_JOB: &str = "file.save";
 #[derive(Debug, Default)]
 pub struct SaveState {
     finished: AtomicBool,
+    #[cfg(windows)]
+    published_update_file: std::sync::Mutex<Option<crate::update_file_ownership::UpdateDocumentClaim>>,
 }
 
 impl SaveState {
@@ -120,6 +122,10 @@ impl Drop for WorkerDone {
 /// be cancelled.
 pub struct SaveCtl {
     pub job: JobCtx,
+    #[cfg(windows)]
+    destination: Option<crate::update_file_ownership::UpdateDestinationClaim>,
+    #[cfg(windows)]
+    published: std::sync::Mutex<Option<crate::update_file_ownership::UpdateDocumentClaim>>,
 }
 
 impl SaveCtl {
@@ -138,6 +144,21 @@ impl SaveCtl {
     /// written.
     pub fn commit(&self) -> Result<(), String> {
         self.job.commit().map_err(|_| SAVE_CANCELLED.into())
+    }
+
+    /// If an update is managing this save, publish through its reservation and retain the new
+    /// file identity until the editor can install the save's result.
+    #[cfg(windows)]
+    pub fn write_guarded(&self, encoded: &photocraft_io::Encoded, progress: &dyn Fn(f32)) -> Option<Result<(), String>> {
+        self.destination.as_ref().map(|destination| {
+            let mut published = self.published.lock().map_err(|_| "the update save state stopped".to_owned())?;
+            if published.is_some() {
+                return Err("this update save has already published its file".into());
+            }
+            destination.write_encoded(encoded, progress).map_err(|error| error.to_string())?;
+            *published = Some(destination.published()?);
+            Ok(())
+        })
     }
 }
 
@@ -438,6 +459,8 @@ pub fn start_save(
     if app.jobs.saves.iter().any(|s| s.path == path) {
         return Err(crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]));
     }
+    #[cfg(windows)]
+    let destination = app.reserve_update_save(&path, automation)?;
     let (snapshot, doc, revision) = (Arc::clone(&st.doc), st.doc.id, st.revision);
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
@@ -450,16 +473,40 @@ pub fn start_save(
         &label,
         true,
         move |ctx| {
+            #[cfg(windows)]
+            let _done = WorkerDone(Arc::clone(&worker));
+            #[cfg(not(windows))]
             let _done = WorkerDone(worker);
-            let ctl = SaveCtl { job: ctx.clone() };
-            save(&snapshot, &target, &settings, &ctl)
-                .map_err(|e| if ctl.check().is_err() { photocraft_engine::EngineError::Cancelled } else { photocraft_engine::EngineError::Other(e) })
+            let ctl = SaveCtl {
+                job: ctx.clone(),
+                #[cfg(windows)]
+                destination,
+                #[cfg(windows)]
+                published: Default::default(),
+            };
+            let warnings = save(&snapshot, &target, &settings, &ctl)
+                .map_err(|e| if ctl.check().is_err() { photocraft_engine::EngineError::Cancelled } else { photocraft_engine::EngineError::Other(e) })?;
+            #[cfg(windows)]
+            if ctl.destination.is_some() {
+                let claim = ctl
+                    .published
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                    .ok_or_else(|| photocraft_engine::EngineError::Other("the save did not publish through its update file reservation".into()))?;
+                if !copy {
+                    *worker.published_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(claim);
+                }
+            }
+            Ok(warnings)
         },
         move |_, warnings: Vec<String>| Ok(json!({"path": result_path, "warnings": warnings})),
     );
     match started.map_err(|e| e.to_string())? {
         Started::Done(v) => {
             let warnings = warnings_of(&v);
+            #[cfg(windows)]
+            app.remember_published_update_file(state.published_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
             if automation {
                 app.saved_automation(doc, revision, &path, &warnings, copy);
             } else {
@@ -490,6 +537,8 @@ fn warnings_of(v: &Value) -> Vec<String> {
 fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, label: &str, outcome: JobOutcome) {
     match outcome {
         JobOutcome::Done(v) => {
+            #[cfg(windows)]
+            app.remember_published_update_file(save.state.published_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
             if save.automation {
                 app.saved_automation(save.doc, save.revision, &save.path, &warnings_of(&v), save.copy);
             } else {

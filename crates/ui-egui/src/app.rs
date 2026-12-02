@@ -221,6 +221,8 @@ impl PhotocraftApp {
             held_memory_prompts: Default::default(),
             #[cfg(windows)]
             update_document_claims: Default::default(),
+            #[cfg(windows)]
+            update_file_ownership: None,
             prompt_order: Default::default(),
             held_record_again: None,
             held_insert_menu: None,
