@@ -667,6 +667,9 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             if params.as_object().is_none_or(|object| object.is_empty()) =>
         {
             Some((|| {
+                if crate::type_tool::step_bare_caret_size(app, id) {
+                    return Ok(Value::Null);
+                }
                 let target = type_command_target(app).ok_or("the active layer is not a type layer")?;
                 app.run(id, target)
             })())
