@@ -1,5 +1,5 @@
-use photocraft_color::{ColorMode, SampleType};
-use photocraft_doc::{Document, Layer, LayerContent};
+use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
+use photocraft_doc::{AlphaChannel, Document, Layer, LayerContent};
 use photocraft_geom::Size;
 use photocraft_raster::Surface;
 
@@ -21,6 +21,29 @@ fn warns_about_layers(doc: &Document) -> bool {
 #[test]
 fn an_empty_background_row_needs_no_layer_loss_warning() {
     assert!(!warns_about_layers(&document()));
+    let mut renamed = document();
+    renamed.layers[0].name = "背景".into();
+    assert!(!warns_about_layers(&renamed));
+}
+
+#[test]
+fn flat_export_prints_the_ink_channels_behind_the_empty_background() {
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut doc = document();
+        doc.depth = depth;
+        doc.layers[0].content = LayerContent::Raster(Surface::new(doc.pixel_format()));
+        let mut surface = Surface::new(PixelFormat::new(ColorMode::Grayscale, depth, false));
+        surface.fill_rect(doc.bounds(), &[1.0]);
+        let mut ink = AlphaChannel::new("Black", surface);
+        ink.spot = Some((Color::BLACK, 1.0));
+        doc.channels.push(ink);
+        let original = photocraft_compose::flatten(&doc).get(0, 0);
+        assert!(original[0] < 0.3 && original[3] > 0.99, "fixture: {depth:?}: {original:?}");
+        let exported = crate::export(&doc, "ink.png", &Default::default()).unwrap();
+        let reopened = crate::import("ink.png", &exported.bytes).unwrap().document;
+        let pixel = photocraft_compose::flatten(&reopened).get(0, 0);
+        assert!(pixel[0] < 0.3 && pixel[3] > 0.99, "{depth:?}: {pixel:?}");
+    }
 }
 
 #[test]

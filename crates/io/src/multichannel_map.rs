@@ -1,6 +1,6 @@
 //! Multichannel documents <-> PSD colour mode 7.
 //!
-//! A Multichannel document has no layers: its image is a set of ink (spot) channels, stored in
+//! A Multichannel PSD has no layer section: its image is a set of ink (spot) channels, stored in
 //! [`Document::channels`] with ink density as the value (1 = solid ink, like every spot channel).
 //! A PSD stores the same planes the way Photoshop shows them in the Channels panel: 0 (black) =
 //! solid ink, max = paper. Alpha-type channels (DisplayInfo kind 0 / 1) are stored as-is, like the
@@ -22,7 +22,7 @@ const GRID_AND_GUIDES: u16 = 1032;
 /// Alpha identifiers: one u32 per extra channel.
 const ALPHA_IDENTIFIERS: u16 = 1053;
 /// Resources that only describe layers: target layer (1024), layer groups (1026), layer
-/// selection ids (1069) and layer groups enabled (1072). A Multichannel document has no layers.
+/// selection ids (1069) and layer groups enabled (1072). A Multichannel PSD has no layer section.
 const LAYER_ONLY_RESOURCES: [u16; 4] = [ids::LAYER_STATE, ids::LAYER_GROUP_INFO, 1069, 1072];
 
 /// Value of sample `i` of a big-endian plane.
@@ -114,13 +114,7 @@ pub(crate) fn document_to_psd(
     };
     // Image > Mode > Multichannel keeps an empty Background row for the Layers panel.
     // Its pixels live in the ink channels, so writing the planes discards no layer pixels.
-    let empty_background = match doc.layers.as_slice() {
-        [layer] if doc.is_background(layer.id) && layer.name == "Background" => layer.surface().is_some_and(|surface| {
-            surface.format() == doc.pixel_format() && surface.tile_count() == 0 && surface.default_pixel().iter().all(|&value| value == 0.0)
-        }),
-        _ => false,
-    };
-    if !doc.layers.is_empty() && !empty_background {
+    if !doc.is_multichannel_inks_only() {
         warnings.push("Multichannel documents have no layers: the layers were not written".into());
     }
     let canvas = doc.bounds();
