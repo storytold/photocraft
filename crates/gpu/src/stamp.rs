@@ -153,7 +153,6 @@ pub(crate) struct TailSave {
 struct CellPlan {
     cell: Cell,
     desired: Rect,
-    old: Option<Rect>,
 }
 
 /// The cells one stamp makes or grows, allocated and not yet part of the mask.
@@ -350,7 +349,7 @@ impl Compositor {
             .filter_map(|cell| {
                 let desired = cell_rect(cell, self.page).intersect(&area);
                 let old = self.residents.get(&(layer, Role::Mask, cell)).map(|r| r.region);
-                (old != Some(desired)).then_some(CellPlan { cell, desired, old })
+                (old != Some(desired)).then_some(CellPlan { cell, desired })
             })
             .collect();
         (area, plans)
