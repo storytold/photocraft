@@ -53,7 +53,7 @@ fn is_options_bar(id: &str) -> bool {
 /// Ids handled here (live menu items).
 pub fn handles(id: &str) -> bool {
     if let Some(k) = id.strip_prefix("view.show.") {
-        return show_slot(&mut Show::default(), k).is_some() || k == "all";
+        return show_slot(&mut Show::default(), k).is_some() || k == "all" || k == "none";
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         return snap_slot(&mut SnapTo::default(), k).is_some() || k == "all" || k == "none";
@@ -105,6 +105,8 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         "view.screenMode.cycle" | "view.screenMode.cycleBack" => app.ui.text_edit.is_none() && doc,
         "view.screenMode.fullScreen" | "view.screenMode.fullScreenWithMenuBar" => doc,
         "view.rotateView" | "view.actualSize" => doc,
+        // None is greyed when every Show item is already off (#18527).
+        "view.show.none" => !show_all_off(app),
         i if i.starts_with("window.arrange.") => arrange_command(&i["window.arrange.".len()..]).is_some_and(|command| {
             let windows = &app.ui.document_windows;
             command.arrangement().enabled(app.session.documents().len(), windows.docked.len(), windows.floating.len())
@@ -120,6 +122,15 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         i if wraps(i) => engine_enabled(),
         _ => true,
     })
+}
+
+/// Whether every View › Show flag is already off (including Grid and Guides in `extras`).
+fn show_all_off(app: &PhotocraftApp) -> bool {
+    let mut show = app.ui.view.show;
+    let show_off = ["layerEdges", "selectionEdges", "targetPath", "pixelGrid", "smartGuides", "brushPreview", "slices", "notes", "mesh", "editPins", "count", "canvasGuides", "artboardGuides"]
+        .iter()
+        .all(|k| show_slot(&mut show, k).is_none_or(|b| !*b));
+    show_off && !app.ui.extras.grid && !app.ui.extras.guides
 }
 
 /// A full screen mode with no document left (the last one closed) goes back to Standard Screen
@@ -344,6 +355,27 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             o.extras = true;
             app.ui.extras.grid = true;
             app.ui.extras.guides = true;
+            return Ok(json!(true));
+        }
+        if k == "none" {
+            // Every Show item off; rulers stay. Extras master switch is not measured (#18527).
+            o.show = Show {
+                layer_edges: false,
+                selection_edges: false,
+                target_path: false,
+                pixel_grid: false,
+                smart_guides: false,
+                brush_preview: false,
+                slices: false,
+                notes: false,
+                mesh: false,
+                edit_pins: false,
+                count: false,
+                canvas_guides: false,
+                artboard_guides: false,
+            };
+            app.ui.extras.grid = false;
+            app.ui.extras.guides = false;
             return Ok(json!(true));
         }
         let slot = show_slot(&mut o.show, k).ok_or("unknown Show item")?;
