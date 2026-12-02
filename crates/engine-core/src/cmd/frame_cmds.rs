@@ -481,6 +481,8 @@ mod content_name_tests;
 #[cfg(test)]
 mod convert_resize_tests;
 #[cfg(test)]
+mod from_layers_background_tests;
+#[cfg(test)]
 mod from_layers_hidden_tests;
 #[cfg(test)]
 mod from_layers_names_tests;
@@ -488,5 +490,3 @@ mod from_layers_names_tests;
 mod mode_tests;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod from_layers_background_tests;

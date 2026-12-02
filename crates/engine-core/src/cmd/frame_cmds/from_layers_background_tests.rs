@@ -49,9 +49,11 @@ fn empty_pixel_layer_frames_at_the_default_size_with_an_editable_empty_image() -
     s.execute("file.new", json!({"width": 600, "height": 400, "background": "white"}))?;
     let empty = s.execute("layer.new.layer", json!({"name": "Empty"}))?;
     let empty_id = empty["layer"].as_u64().ok_or_else(|| EngineError::Other("missing empty layer id".into()))?;
-    assert!(matches!(s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": empty_id})),
+    assert!(
+        matches!(s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": empty_id})),
         Err(EngineError::Other(message)) if message.contains("the layer is empty")),
-        "ordinary conversion still refuses an empty layer");
+        "ordinary conversion still refuses an empty layer"
+    );
 
     let result = s.execute("layer.new.frameFromLayers", json!({"layer": empty_id}))?;
     assert_eq!(result["frame"], json!([0, 0, 1920, 1080]));
