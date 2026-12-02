@@ -170,6 +170,8 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
         Tool::Eraser => {
             (brush.size, brush.hardness, brush.spacing) = ERASER_TOOL_TIP;
             brush.smoothing.amount = 0.0;
+            // The preset scales size with pressure independently of the options-bar override (#17664).
+            crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
         }
         Tool::BackgroundEraser => (brush.size, brush.hardness, brush.spacing) = BACKGROUND_ERASER_TIP,
         Tool::Healing => (brush.size, brush.hardness, brush.spacing) = HEALING_BRUSH_TIP,
@@ -335,3 +337,7 @@ mod pencil_reset_defaults_tests;
 #[cfg(test)]
 #[path = "remove_right_click_tests.rs"]
 mod remove_right_click_tests;
+
+#[cfg(test)]
+#[path = "../tools/eraser_default_pressure_size_tests.rs"]
+mod eraser_default_pressure_size_tests;
