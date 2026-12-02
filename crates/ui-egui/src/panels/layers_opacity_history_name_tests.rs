@@ -21,7 +21,8 @@ fn assert_history(app: &PhotocraftApp, before: usize, name: &str) {
     assert_eq!(history.entries().last().map(String::as_str), Some(name));
     assert_eq!(history.undo_label(), Some(name));
     let undo = crate::menus::base_rows(app).into_iter().find(|row| row.command.id == "edit.undo").unwrap();
-    assert_eq!(undo.label, format!("Undo {name}"));
+    let expected_undo = if name == "Master Opacity Change" { "Undo Master Opacity Change" } else { "Undo" };
+    assert_eq!(undo.label, expected_undo);
     assert_eq!(super::step_icon(name), IconId::new("layers"));
 }
 
@@ -56,4 +57,55 @@ fn move_tool_number_keys_use_the_same_opacity_and_fill_names() {
         assert!(crate::input::opacity_keys::fired(&mut app, &fired));
         assert_history(&app, before, name);
     }
+}
+
+fn cached_undo(app: &mut PhotocraftApp) -> String {
+    let ctx = app.ctx().clone();
+    crate::menus::model(app, &ctx).rows().iter().find(|row| row.command.id == "edit.undo").unwrap().label.clone()
+}
+
+#[test]
+fn the_menu_cache_follows_opacity_fill_undo_and_redo() {
+    let mut app = app();
+    assert_eq!(cached_undo(&mut app), "Undo");
+    app.run("layer.setProps", json!({"opacity": 0.4})).unwrap();
+    assert_eq!(cached_undo(&mut app), "Undo Master Opacity Change");
+    app.run("layer.setProps", json!({"fill": 0.3})).unwrap();
+    assert_eq!(cached_undo(&mut app), "Undo");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(cached_undo(&mut app), "Undo Master Opacity Change");
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(cached_undo(&mut app), "Undo");
+}
+
+#[test]
+fn the_undo_verb_and_step_name_translate_without_losing_the_dynamic_name() {
+    let mut app = app();
+    app.run("layer.setProps", json!({"opacity": 0.4})).unwrap();
+    assert_eq!(cached_undo(&mut app), "Undo Master Opacity Change");
+    let language = crate::i18n::fixture_lang("fr", "@id\tedit.undo\tAnnuler\n\tMaster Opacity Change\tOpacité principale\n");
+    crate::i18n::with_language(language, || {
+        assert_eq!(cached_undo(&mut app), "Annuler Opacité principale");
+    });
+}
+
+#[test]
+fn actions_library_undo_keeps_priority_over_the_opacity_step() {
+    let mut app = app();
+    app.run("layer.setProps", json!({"opacity": 0.4})).unwrap();
+    assert_eq!(cached_undo(&mut app), "Undo Master Opacity Change");
+    app.run("actions.newSet", json!({"name": "Keep"})).unwrap();
+    app.run("actions.clearAll", json!({"confirm": true})).unwrap();
+    assert_eq!(cached_undo(&mut app), "Undo Clear All Actions");
+}
+
+#[test]
+fn an_open_transform_keeps_its_own_undo_label() {
+    let mut app = app();
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    app.run("layer.setProps", json!({"opacity": 0.4})).unwrap();
+    assert_eq!(cached_undo(&mut app), "Undo Master Opacity Change");
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &ctx).unwrap();
+    assert_eq!(cached_undo(&mut app), "Undo");
 }
