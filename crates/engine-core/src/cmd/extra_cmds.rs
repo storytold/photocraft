@@ -516,10 +516,8 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
     // The New Layer dialog's values (#14819), checked before anything changes.
     let opts = background_layer_options(p)?;
     // The modes the New Layer dialog greys are refused, as `layer.new.layer` refuses them.
-    if let Some(mode) = opts.mode
-        && crate::new_layer::greyed_modes(&d.doc).contains(&mode)
-    {
-        crate::pixel_fill::check_mode_available("layer.new.layerFromBackground", &d.doc, mode)?;
+    if let Some(mode) = opts.mode {
+        crate::pixel_fill::check_layer_mode_available("layer.new.layerFromBackground", &d.doc, mode)?;
     }
     // The reference names the state "Make Layer" however the command runs (#16760).
     let id = s.edit("Make Layer", |doc, active| {
