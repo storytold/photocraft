@@ -531,7 +531,8 @@ impl CanvasTool for PaintTool<'_> {
             if let Some(cursor) = click_tool_cursor(tool, cx.precise()) {
                 return cursor;
             }
-            crate::brush_cursor::cursor(app, cx)
+            // This tool owns the paint state while the canvas host runs.
+            crate::brush_cursor::cursor(app, cx, self.state.stroke.is_some())
         })
     }
 
