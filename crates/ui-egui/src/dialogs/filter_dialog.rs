@@ -164,11 +164,7 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         let Some(r) = params.get("radius").and_then(Value::as_f64).filter(|r| r.is_finite()) else { return k };
         let r = r.clamp(0.2, 500.0);
         let whole: fn(f64) -> f64 = if params.get("preserve").and_then(Value::as_str) == Some("roundness") { f64::floor } else { f64::round };
-        let fits = |d: u32| {
-            let d = f64::from(d);
-            d <= r.floor() && (whole(r / d) * d - whole(r)).abs() <= 1.0
-        };
-        return (1..=k).rev().find(|&d| fits(d)).unwrap_or(1);
+        return rounded_radius_factor(r, k, whole);
     }
     // Mosaic rounds its cells to whole pixels: 10 px cells at k = 4 became 3 proxy px = 12 px.
     // Divide the cell size evenly instead.
@@ -179,6 +175,25 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         }
         _ => k,
     }
+}
+
+fn rounded_radius_factor(radius: f64, k: u32, whole: fn(f64) -> f64) -> u32 {
+    let full = whole(radius);
+    (1..=k)
+        .rev()
+        .find(|&factor| {
+            let factor = f64::from(factor);
+            factor <= radius.floor() && (whole(radius / factor) * factor - full).abs() <= 1.0
+        })
+        .unwrap_or(1)
+}
+
+/// Match Median's engine radius on an ordinary raster preview at its final zoom limit.
+pub(crate) fn median_preview_factor(params: &Value, k: u32) -> u32 {
+    let k = preview_factor("filter.noise.median", params, k);
+    let radius = params.get("radius").map_or(Some(1.0), Value::as_f64);
+    let Some(radius) = radius.filter(|r| r.is_finite()) else { return k };
+    rounded_radius_factor(radius.clamp(1.0, 500.0), k, |radius| f64::from((radius as f32).clamp(1.0, 500.0).round()))
 }
 
 /// Commands outside `filter.*` that get the schema dialog *with* live preview.
