@@ -101,3 +101,26 @@ fn quick_jpeg_encodes_untagged_rgb32_when_srgb_conversion_is_enabled() {
         }
     }
 }
+
+#[test]
+fn quick_jpeg_mattes_translucent_rgb32_before_the_srgb_transfer() {
+    for (background, convert_to_srgb, expected) in [("transparent", true, 188_u8), ("white", true, 188), ("transparent", false, 128)] {
+        let mut session = crate::session();
+        session.execute("file.new", json!({"width": 16, "height": 16, "depth": 32, "background": background})).unwrap();
+        session
+            .edit("Paint half-transparent black", |doc, _| {
+                let fmt = doc.pixel_format();
+                let mut layer = Layer::raster("Black", fmt);
+                layer.surface_mut().unwrap().fill_rect(doc.bounds(), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 0.0, 0.5]));
+                doc.insert_above(None, layer);
+                Ok(())
+            })
+            .unwrap();
+        session.execute("file.export.exportPreferences", json!({"quickExportFormat": "jpg", "jpegQuality": 100})).unwrap();
+        let image = export_image(&mut session, "quick.jpg", convert_to_srgb).convert(ChannelLayout::Rgb, SampleType::U8);
+        let center = (8 * 16 + 8) * 3;
+        for &channel in &image.data()[center..center + 3] {
+            assert!(channel.abs_diff(expected) <= 2, "{background}, convert={convert_to_srgb}: {channel}, expected {expected}");
+        }
+    }
+}
