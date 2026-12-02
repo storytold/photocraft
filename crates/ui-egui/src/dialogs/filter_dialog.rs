@@ -384,6 +384,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == super::auto_align_ui::COMMAND {
         list = super::auto_align_ui::params(app);
     }
+    if command == "edit.defineCustomShape" {
+        list.insert(0, custom_shape_preview_row(app, None));
+    }
     rows::custom_rows(app, command, &mut list);
     if command == color_settings_presets::COMMAND {
         // The Settings menu: Custom, a greyed group label and the named setups in groups (#14229).
@@ -399,6 +402,43 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         }));
     }
     list
+}
+
+/// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog.
+pub(crate) fn custom_shape_preview_row(app: &PhotocraftApp, spec: Option<&str>) -> Param {
+    use craft::ui::contract::{Props as _, Show as _};
+    use craft::ui::display::{Picture, PictureSize};
+    use craft::ui::list::ThumbSize;
+    use std::hash::{Hash, Hasher};
+
+    let path = app.session.active().and_then(|st| photocraft_engine::edit_menu_cmds::custom_shape_path(&st.doc, st.active_layer, spec).ok());
+    let image = std::sync::Arc::new(custom_shape_image(path.as_ref()));
+    let mut key = std::collections::hash_map::DefaultHasher::new();
+    image.pixels.hash(&mut key);
+    let key = key.finish();
+    Param::custom("__shapePreview", Label::Empty, move |ui, _, _| {
+        let render = || image.as_ref().clone();
+        Picture::new(tl!("Shape preview"), key, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
+    })
+    .beside_next()
+    .not_remembered()
+}
+
+/// White fill on an opaque black square. The existing shape rasterizer keeps the aspect
+/// ratio, centres the shape, folds holes and implicitly closes open subpaths.
+pub(crate) fn custom_shape_image(path: Option<&photocraft_doc::vector::Path>) -> egui::ColorImage {
+    const SIDE: u32 = 64;
+    let black = || egui::ColorImage::filled([SIDE as usize, SIDE as usize], egui::Color32::BLACK);
+    let Some(path) = path else { return black() };
+    let Some((x0, y0, x1, y1)) = path.control_bounds() else { return black() };
+    if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || x1 <= x0 || y1 <= y0 || !path.subpaths.iter().any(|sub| sub.knots.len() > 1) {
+        return black();
+    }
+    let coverage = photocraft_engine::presets::shapes::thumbnail(path, SIDE);
+    egui::ColorImage::new(
+        [SIDE as usize, SIDE as usize],
+        coverage.into_iter().map(|v| egui::Color32::from_gray((v.clamp(0.0, 1.0) * 255.0).round() as u8)).collect(),
+    )
 }
 
 /// Scale Layer Effects' row, as in Photoshop (#14996): a whole-percent field whose arrow opens a linear slider over
@@ -1573,3 +1613,7 @@ mod multi_channel_dialog_tests {
         assert_eq!(preview.layer(layer).unwrap().surface(), app.session.active().unwrap().doc.layer(layer).unwrap().surface());
     }
 }
+
+#[cfg(test)]
+#[path = "../define_custom_shape_thumbnail_tests.rs"]
+mod define_custom_shape_thumbnail_tests;

@@ -136,7 +136,10 @@ pub(crate) fn open(app: &mut PhotocraftApp, command: &str, name: &str) {
         "edit.defineCustomShape" => fields.set("path", name),
         _ => fields.set("name", name),
     }
-    let rows = build(app);
+    let mut rows = build(app);
+    if command == "edit.defineCustomShape" {
+        rows.insert(0, crate::filter_dialog::custom_shape_preview_row(app, Some(name)));
+    }
     let key = command.to_owned();
     let title = title(command);
     crate::dialogs::params::open_param(app, command, fields, Value::Null, move |fields: &mut DialogFields| {
