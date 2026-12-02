@@ -412,6 +412,9 @@ pub struct ToolState {
     /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
     /// Mask, the pixel (or layer mask) pair inside it (#17490).
     pub quick_mask_aside: ([[f32; 4]; 2], CmykPair),
+    /// How many "Sampled Brush N" defaults Define Brush Preset stored in this session, which gives the next N. Deleting
+    /// or renaming those presets doesn't lower it, and is not saved to settings (#18228).
+    pub sampled_brushes: u32,
 }
 
 /// Native CMYK inks associated with each color role.
@@ -565,6 +568,7 @@ impl Default for ToolState {
             cmyk_roles: [[None; 2]; 2],
             quick_mask_on: false,
             quick_mask_aside: (Self::MASK_COLORS, [None; 2]),
+            sampled_brushes: 0,
         }
     }
 }
