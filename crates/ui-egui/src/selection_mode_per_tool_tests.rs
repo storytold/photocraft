@@ -50,7 +50,7 @@ fn automation_and_tool_memory_ignore_modes_for_tools_without_the_control() {
 
 #[test]
 fn the_bar_shows_each_tools_own_selection_operation() {
-    use egui::accesskit::Toggled;
+    use egui::accesskit::{Role, Toggled};
     use egui_kittest::kittest::{NodeT, Queryable};
 
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_eframe(|cc| {
@@ -63,14 +63,14 @@ fn the_bar_shows_each_tools_own_selection_operation() {
     h.run_steps(4);
     call(h.state_mut(), "ui.set", json!({"tool":"singleRowMarquee"}));
     h.run_steps(4);
-    h.get_by_label("Intersect with selection").click();
+    h.get_by_role_and_label(Role::RadioButton, "Intersect with selection").click();
     h.run_steps(4);
     call(h.state_mut(), "ui.set", json!({"tool":"rectMarquee"}));
     h.run_steps(4);
-    assert_eq!(h.get_by_label("New selection").accesskit_node().toggled(), Some(Toggled::True));
+    assert_eq!(h.get_by_role_and_label(Role::RadioButton, "New selection").accesskit_node().toggled(), Some(Toggled::True));
     call(h.state_mut(), "ui.set", json!({"tool":"singleRowMarquee"}));
     h.run_steps(4);
-    assert_eq!(h.get_by_label("Intersect with selection").accesskit_node().toggled(), Some(Toggled::True));
+    assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Intersect with selection").accesskit_node().toggled(), Some(Toggled::True));
 }
 
 #[test]
