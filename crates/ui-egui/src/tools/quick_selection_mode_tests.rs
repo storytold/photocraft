@@ -93,6 +93,32 @@ fn drag_inside_the_selection_moves_the_outline_in_new_mode() {
     assert_eq!(alpha_at(&app, 340, 300), 0.0);
 }
 
+/// A New-mode drag inside the selection that comes back to its press point is a move by zero,
+/// not a click: the selection stays.
+#[test]
+fn a_drag_back_to_the_press_point_keeps_the_selection() {
+    let mut app = app();
+    app.run("select.rect", json!({"x": 80, "y": 80, "width": 240, "height": 200})).unwrap();
+    tool_event(&mut app, ToolEvent::Down { x: RED[0], y: RED[1], pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: RED[0] + 30.0, y: RED[1] + 20.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: RED[0], y: RED[1], pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: RED[0], y: RED[1] }, Modifiers::NONE);
+    assert!(selected(&app, RED), "the selection stays");
+    assert_ne!(last_step(&app).as_deref(), Some("Deselect"));
+}
+
+/// A New-mode drag near the canvas edge moves the outline partly off the canvas, the way a
+/// marquee drag does; it is not held inside the canvas.
+#[test]
+fn a_drag_inside_moves_the_outline_past_the_canvas_edge() {
+    let mut app = app();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 100})).unwrap();
+    drag(&mut app, [50.0, 50.0], [25.0, 25.0], Modifiers::NONE);
+    assert_eq!(last_step(&app).as_deref(), Some("Move Selection"));
+    assert!(!selected(&app, [80.0, 80.0]), "the outline moved up and left");
+    assert!(selected(&app, [50.0, 50.0]));
+}
+
 /// A New-mode stroke outside the selection replaces it: `select.quick` runs as "replace" and
 /// the old selection is gone.
 #[test]

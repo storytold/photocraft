@@ -297,14 +297,18 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                 && patch_drags_selection(app, xy[0], mods);
             if inside {
                 let (start, end) = (xy[0], xy[xy.len() - 1]);
-                if start == end {
+                // A click never leaves the press point; a drag that comes back to it moves by zero.
+                if xy.iter().all(|p| *p == start) {
                     let _ = app.run("select.deselect", json!({}));
                     return true;
                 }
                 if patch_drags_selection(app, end, mods) {
-                    let off = patch_offset(app, start, end);
-                    if off != [0, 0] {
-                        let _ = app.run("select.transformSelection", json!({"dx": i64::from(off[0]), "dy": i64::from(off[1]), "stepName": "Move Selection"}));
+                    // The outline may move partly off the canvas, as a marquee drag moves it; no
+                    // clamp to the canvas the way the Patch tool holds its source.
+                    let (dx, dy) = ((end[0] - start[0]).round(), (end[1] - start[1]).round());
+                    if dx.is_finite() && dy.is_finite() && (dx, dy) != (0.0, 0.0) {
+                        let (dx, dy) = (dx.clamp(-1e7, 1e7) as i64, dy.clamp(-1e7, 1e7) as i64);
+                        let _ = app.run("select.transformSelection", json!({"dx": dx, "dy": dy, "stepName": "Move Selection"}));
                     }
                     return true;
                 }
