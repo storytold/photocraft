@@ -60,6 +60,16 @@ fn shown(doc: &Document, id: LayerId) -> bool {
     doc.path_of(id).is_some_and(|path| (1..=path.len()).all(|n| path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(|l| l.visible)))
 }
 
+/// Whether the current target is an ordinary alpha channel whose own eye is off.
+/// The canvas uses this separately from the general hidden-layer probe, which is shared by painting tools.
+pub fn hidden_alpha_target(s: &Session) -> bool {
+    use crate::channel_cmds::ChannelTarget;
+
+    let Some(st) = s.active() else { return false };
+    let ChannelTarget::Alpha(index) = st.channel_view.target else { return false };
+    st.doc.channels.get(index).is_some_and(|channel| channel.spot.is_none() && !st.channel_view.alpha_shown(index))
+}
+
 /// Why command `id` with `params` must not run: its target layer is hidden, or a Color Replacement
 /// target it can't recolour ([`color_replacement_target`]). `None` for other commands, channel
 /// targets, and visible layers.
@@ -150,6 +160,10 @@ pub fn color_replacement_target(s: &Session, params: &Value) -> Option<&'static 
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "brush_hidden_channel_tests.rs"]
+mod brush_hidden_channel_tests;
 
 #[cfg(test)]
 #[path = "cmd/layer_multi_cmds/move_hidden_in_selection_tests.rs"]
