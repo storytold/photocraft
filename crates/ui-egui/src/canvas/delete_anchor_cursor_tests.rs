@@ -1,6 +1,7 @@
 //! Delete Anchor Point reports the action available at the targeted path's shown hit.
 
 use craft::behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
+use craft::ui::primitives::ToolIcon;
 use craft::ui::runtime::windows::WindowHost;
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -36,11 +37,15 @@ fn cursor(h: &mut H, point: [f32; 2], mods: Modifiers) -> Option<Cursor> {
 fn delete_anchor_cursor_follows_hits_and_modifiers_on_the_real_canvas() {
     let mut h = path();
     let (anchor, segment, handle, empty) = ([160.0, 60.0], [110.0, 60.0], [230.0, 20.0], [320.0, 250.0]);
-    assert!(matches!(cursor(&mut h, anchor, Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Subtract), .. }))));
+    assert!(
+        matches!(cursor(&mut h, anchor, Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::Tool { icon, badge: Some(CursorBadge::Subtract), .. })) if icon == ToolIcon::Pen.icon())
+    );
     for point in [segment, handle, empty] {
         assert_eq!(cursor(&mut h, point, Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::arrow(false))), "{point:?}");
     }
-    assert!(matches!(cursor(&mut h, segment, Modifiers::ALT), Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Add), .. }))));
+    assert!(
+        matches!(cursor(&mut h, segment, Modifiers::ALT), Some(Cursor::Painted(PaintedCursor::Tool { icon, badge: Some(CursorBadge::Add), .. })) if icon == ToolIcon::Pen.icon())
+    );
     assert_eq!(cursor(&mut h, anchor, Modifiers::ALT), Some(Cursor::Painted(PaintedCursor::arrow(true))));
     assert_eq!(cursor(&mut h, empty, Modifiers::ALT), Some(Cursor::Painted(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add))));
     for point in [anchor, segment] {
