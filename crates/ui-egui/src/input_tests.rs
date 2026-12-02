@@ -680,7 +680,9 @@ fn escape_resets_rotation_before_idle_deselection_for_paint_tools() {
         assert_eq!(h.state().session.active().unwrap().history.entries().len(), history, "view reset is not an edit");
         h.key_press(Key::Escape);
         h.run_steps(2);
-        assert!(h.state().session.active().unwrap().doc.selection.is_none(), "second Esc deselects normally");
+        // The Brush keeps the selection on an idle Esc (#17609); the Pencil deselects.
+        let kept = h.state().session.active().unwrap().doc.selection.is_some();
+        assert_eq!(kept, tool == crate::state::Tool::Brush, "{tool:?}: second Esc");
     }
 }
 

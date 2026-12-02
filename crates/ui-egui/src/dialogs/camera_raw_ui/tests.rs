@@ -468,6 +468,10 @@ std::thread_local! {
 /// test is about to take. The turn is held until the test's thread ends (nextest runs each test
 /// in its own process, where this costs nothing).
 fn raw_app() -> (Box<PhotocraftApp>, Vec<u8>) {
+    raw_app_with_files(None)
+}
+
+fn raw_app_with_files(files: Option<Arc<dyn craft::host::Files>>) -> (Box<PhotocraftApp>, Vec<u8>) {
     use photocraft_raw::testgen::{DngSpec, mosaic, scene};
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     RAW_OPEN_TURN.with(|held| {
@@ -480,6 +484,7 @@ fn raw_app() -> (Box<PhotocraftApp>, Vec<u8>) {
         import: Some(Box::new(|name: &str, b: &[u8], opts: &photocraft_io::ImportOptions| {
             photocraft_io::import_with_options(name, b, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
         })),
+        files,
         ..Default::default()
     };
     let (w, h) = (48, 32);
@@ -882,8 +887,9 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         }
     }
     let method = photocraft_io::raw::Demosaic::Ahd;
-    let raw = RawOpen { document, name: "pattern.dng".into(), path: None, bytes: None, decoded: None, developed_with: method, demosaic: method, crop: None };
-    let (unshown, _) = filmstrip::first_settings(&app, &raw);
+    let mut raw =
+        RawOpen { document, name: "pattern.dng".into(), path: None, bytes: None, decoded: None, developed_with: method, demosaic: method, crop: None };
+    let (unshown, _) = filmstrip::first_settings(&app, &mut raw);
     open_raw(&mut app, &ctx, raw).unwrap();
     let current = shown(&app);
     let tone = |p: &CameraRaw| [p.exposure, p.contrast, p.highlights, p.shadows, p.whites, p.blacks];
@@ -1098,7 +1104,15 @@ const LIGHTROOM_SIDECAR: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="
 /// folder with `sidecar` beside it when given. Returns the app, the raw's bytes, the folder,
 /// the raw's path and the recorded writes.
 fn raw_with_sidecar(tag: &str, sidecar: Option<&str>) -> (Box<PhotocraftApp>, Vec<u8>, std::path::PathBuf, String, Written) {
-    let (mut app, dng) = raw_app();
+    raw_with_sidecar_and_files(tag, sidecar, None)
+}
+
+fn raw_with_sidecar_and_files(
+    tag: &str,
+    sidecar: Option<&str>,
+    files: Option<Arc<dyn craft::host::Files>>,
+) -> (Box<PhotocraftApp>, Vec<u8>, std::path::PathBuf, String, Written) {
+    let (mut app, dng) = raw_app_with_files(files);
     let dir = std::env::temp_dir().join(format!("photocraft-sidecar-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1516,3 +1530,6 @@ fn done_keeps_the_raws_open_when_a_sidecar_write_fails() {
     assert!(app.raw.is_none() && !app.ui.status_error, "{}", app.ui.status);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[path = "sidecar_choice_tests.rs"]
+mod sidecar_choice_tests;
