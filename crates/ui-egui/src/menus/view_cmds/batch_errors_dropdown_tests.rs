@@ -205,8 +205,13 @@ fn logged_dialog_run_tries_non_images_and_ends_with_a_dismissible_summary() {
     h.run_steps(4);
     assert!(std::path::Path::new(&output).join("a.png").exists());
     assert!(log_text(&log).contains("notes.txt"));
+    assert_eq!(alerts(h.state()).len(), 1, "restoring the completion status reuses the existing alert");
     assert_eq!(alerts(h.state())[0]["message"], BATCH_ERRORS_MESSAGE);
     assert_eq!(h.state().ui.status, BATCH_ERRORS_MESSAGE);
+    assert!(
+        crate::notices::shown(h.state(), &h.ctx).iter().any(|(_, lines, _)| lines.iter().any(|line| line.contains("notes.txt"))),
+        "per-file details remain in their notice"
+    );
     assert_eq!(h.query_all_by_role_and_label(Role::Button, "OK").count(), 1);
     assert_eq!(h.query_all_by_role_and_label(Role::Button, "Cancel").count(), 0, "the completion alert has no Cancel answer");
     assert!(h.state().ui.status_error);
@@ -265,6 +270,28 @@ fn an_error_log_write_failure_is_not_reported_as_an_all_good_run() {
     assert!(result["errorLogError"].is_string());
     assert!(app.ui.status_error);
     assert_eq!(alerts(&app)[0]["message"], "Batch finished, but the error log could not be saved.");
+
+    // Both the log write and an input fail through the form: retain each notice once and keep
+    // the log-write status instead of replaying completion after the per-file detail notice.
+    let (temp, input, output) = source(true);
+    let mut h = harness(None);
+    let id = open(&mut h);
+    for (key, value) in
+        [("input", json!(input)), ("output", json!(output)), (super::BATCH_ERRORS, json!("log")), ("errorLog", json!(temp.path().to_string_lossy()))]
+    {
+        set(&mut h, id, key, value);
+    }
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert_eq!(alerts(h.state()).len(), 1);
+    assert_eq!(alerts(h.state())[0]["message"], "Batch finished, but the error log could not be saved.");
+    let notices = crate::notices::shown(h.state(), &h.ctx);
+    let log_errors: Vec<_> = notices.iter().filter(|(_, lines, tone)| lines.is_empty() && *tone == craft::theme::variant::Tone::Bad).collect();
+    assert_eq!(log_errors.len(), 1, "the log-write error is posted once: {notices:?}");
+    assert_eq!(h.state().ui.status, log_errors[0].0);
+    assert!(notices.iter().any(|(_, lines, _)| lines.iter().any(|line| line.contains("notes.txt"))), "the per-file failure notice is retained");
+    assert!(h.state().ui.status_error);
 }
 
 #[test]
