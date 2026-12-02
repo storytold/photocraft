@@ -330,8 +330,8 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>) -> Vec<Print
 }
 
 #[cfg(test)]
-#[path = "../../../tests/it/print_color_section_layout.rs"]
-mod print_color_section_layout;
+#[path = "print_color_section_layout_tests.rs"]
+mod print_color_section_layout_tests;
 
 /// The system's printers, as the engine lists them without waiting: the driver list where the
 /// driver API answers (Windows), else the spooler's.
