@@ -90,6 +90,14 @@ fn text_without_a_number_keeps_the_value_without_an_alert() {
 }
 
 #[test]
+fn a_typed_fraction_rounds_and_alerts_once() {
+    let mut h = bar();
+    type_into(&mut h, "37.5");
+    assert_eq!(h.state().ui.tool_options.fill_opacity, 38.0, "rounded, half away from zero");
+    assert_eq!(alerts(&h), vec![RANGE_ALERT.to_string()], "one alert");
+}
+
+#[test]
 fn a_value_in_range_applies_without_an_alert() {
     let mut h = bar();
     type_into(&mut h, "37");

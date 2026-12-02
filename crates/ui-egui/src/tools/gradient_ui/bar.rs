@@ -2,7 +2,7 @@
 //! that opens the gradient presets, the style, and for the Classic gradient the blend mode and Opacity, then Reverse
 //! and Dither.
 
-use craft::behavior::{IconId, NumberCodec};
+use craft::behavior::IconId;
 use craft::color_ui::ui::gradient::GradientStops;
 use craft::draw::ui::gradient::{GradientFillWords, GradientStyle, GradientSwatch};
 use craft::ui::buttons::IconButton;
@@ -123,8 +123,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             labelled(ui, tl!("Opacity"), |ui| {
                 let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
                     .range(1.0..=100.0)
-                    .step(1.0)
-                    .codec(NumberCodec::new(Env::of(ui).units().reader(None), 0))
+                    .whole_only(true)
                     .unit("%")
                     .scrub_by_label();
                 let shown = field.show(ui);
