@@ -1,14 +1,16 @@
 //! A flat OpenEXR save of an RGB 32-bit document, written a band of rows at a time: the composite
 //! (or the single layer) is read one band at a time, converted to linear light as
-//! [`super::prepare_flat`] converts the whole image, and handed to the scanline writer row by row.
-//! No full-size float composite, converted copy or channel plane is held; the encoded file is.
+//! [`super::prepare_flat`] converts the whole image, and handed to the writer row by row, or tile
+//! by tile when [`crate::ExrOptions::tiles`] is set. No full-size float composite, converted copy
+//! or channel plane is held; the encoded file is.
 //!
-//! The pixels are the ones [`super::export_flat`] writes through the whole-image encoder, with
-//! one difference: a composite whose bottom layer isn't an opaque pixel layer keeps its alpha
-//! even when every pixel turns out opaque (that is only known once the last row is written).
+//! With the default [`crate::ExrOptions`] the pixels are the ones [`super::export_flat`] writes
+//! through the whole-image encoder, with one difference: a composite whose bottom layer isn't an
+//! opaque pixel layer keeps its alpha even when every pixel turns out opaque (that is only known
+//! once the last row is written).
 
-use craft_exr::decode::{Compression, Error as ExrError, SampleType as ExrSample, Window};
-use craft_exr::write::{Channel, Metadata, Part, RowSamples, write_scanlines_with_metadata};
+use craft_exr::decode::{Compression, Error as ExrError, SampleType as ExrSample, Window, f16};
+use craft_exr::write::{Channel, Metadata, Part, RowSamples, TilePart, write_scanlines_with_metadata, write_tiles};
 use photocraft_codecs::{self as codecs, ExrCompression, Format, Image, SampleType as CSample};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::Document;
@@ -20,13 +22,20 @@ use crate::{ExportOptions, ExportResult, IoError};
 
 const NAMES: [&str; 4] = ["R", "G", "B", "A"];
 
+/// The edge of a tile in a tiled file, in pixels. It divides [`TILE_SIZE`], so every tile lies
+/// inside one band.
+const EXR_TILE: usize = 64;
+
+/// The largest finite half float; larger values are stored as it rather than as infinity.
+const HALF_MAX: f32 = 65504.0;
+
 /// Whether an OpenEXR export of `doc` is written in bands: RGB documents at 32 bits per channel,
 /// the documents Save As and Save a Copy offer OpenEXR for.
 pub(super) fn streams(doc: &Document) -> bool {
     doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32
 }
 
-/// `doc` as a single-part scanline OpenEXR, in bands of `rows` rows (0: sized to the document).
+/// `doc` as a single-part OpenEXR, in bands of `rows` rows (0: sized to the document).
 pub(super) fn export(doc: &Document, opts: &ExportOptions, ctl: &Interrupt, rows: i32) -> Result<ExportResult, IoError> {
     let mut warnings = Vec::new();
     let src = FlatSource::new(doc, &mut warnings, false, false)?;
@@ -54,47 +63,54 @@ fn write(
     warnings: &mut Vec<String>,
 ) -> Result<Option<ExportResult>, IoError> {
     let (w, h) = (doc.size.width, doc.size.height);
-    let layout = src.layout(alpha);
-    let channels = layout.channels();
-    let descriptors: Vec<Channel<'_>> = NAMES[..channels].iter().map(|&name| Channel { name, sample: ExrSample::F32 }).collect();
+    let channels = src.layout(alpha).channels();
+    let sample = if opts.exr.half { ExrSample::F16 } else { ExrSample::F32 };
+    let descriptors: Vec<Channel<'_>> = NAMES[..channels].iter().map(|&name| Channel { name, sample }).collect();
     let window = Window { x: 0, y: 0, width: w, height: h };
-    let part = Part { name: None, data_window: window, channels: &descriptors, compression: compression(opts.encode.exr_compression) };
+    let part = Part { name: None, data_window: window, channels: &descriptors, compression: compression(opts.exr.compression) };
     let metadata = Metadata { chromaticities: opts.encode.exr_chromaticities, text_attributes: &[] };
-    // Whole tiles of rows, so the compositor's bands and every OpenEXR block (at most 32 rows)
-    // line up with ours.
+    // Whole tiles of rows, so the compositor's bands and every OpenEXR block (at most 32 rows,
+    // or one 64-row tile) line up with ours.
     let tile = TILE_SIZE as usize;
-    let band_rows = if rows > 0 { rows as usize } else { (BAND_BYTES / (w as usize * 16).max(1) / tile).max(1) * tile };
-    let mut band = Band { y0: 0, y1: 0, samples: Vec::new() };
-    let mut fidelity: Vec<String> = Vec::new();
-    let (mut restart, mut failure) = (false, None);
+    let band_rows = if rows > 0 { (rows as usize).next_multiple_of(EXR_TILE) } else { (BAND_BYTES / (w as usize * 16).max(1) / tile).max(1) * tile };
+    let mut bands = Bands { doc, src, opts, ctl, alpha, band_rows, band: Band { y0: 0, y1: 0, samples: Vec::new() }, fidelity: Vec::new(), restart: false };
+    let mut failure = None;
+    let mut fail = |e: IoError| {
+        failure = Some(e);
+        ExrError::Encode("PhotoCraft could not produce OpenEXR pixels".into())
+    };
+    let w = w as usize;
     let mut out = std::io::Cursor::new(Vec::new());
-    let written = write_scanlines_with_metadata(&mut out, window, &[part], &metadata, |_, row, channel, samples| {
-        let fill = || -> Result<usize, IoError> {
-            if !(band.y0..band.y1).contains(&row) {
-                ctl.check().map_err(|_| IoError::Cancelled)?;
-                let y0 = row - row % band_rows;
-                let Some(next) = render(doc, src, alpha, y0, (y0 + band_rows).min(h as usize), &mut fidelity, opts)? else {
-                    restart = true;
-                    return Err(IoError::Cancelled);
-                };
-                band = next;
-                ctl.progress(0.99 * band.y1 as f32 / h.max(1) as f32);
+    let written = if opts.exr.tiles {
+        let edge = EXR_TILE as u32;
+        let parts = [TilePart { part, tile_width: edge, tile_height: edge }];
+        write_tiles(&mut out, window, &parts, &metadata, |_, at, tile| {
+            let (x0, y0, tw, th) = (at.x as usize, at.y as usize, at.width as usize, at.height as usize);
+            let band = bands.at(y0).map_err(&mut fail)?;
+            if y0 + th > band.y1 {
+                return Err(fail(IoError::Unsupported("OpenEXR tile outside the rendered band".into())));
             }
-            let RowSamples::F32(samples) = samples else { return Err(IoError::Unsupported("OpenEXR asked for a non-float channel".into())) };
-            let start = (row - band.y0) * w as usize * channels;
-            let values =
-                band.samples.get(start..start + w as usize * channels).ok_or_else(|| IoError::Unsupported("OpenEXR row outside the rendered band".into()))?;
-            for (dst, px) in samples.iter_mut().zip(values.chunks_exact(channels)) {
-                *dst = px.get(channel).copied().unwrap_or_default();
+            for channel in 0..channels {
+                tile.fill_channel(channel, |samples| {
+                    let values = (y0..y0 + th).flat_map(|y| {
+                        let start = ((y - band.y0) * w + x0) * channels;
+                        band.samples.get(start..start + tw * channels).unwrap_or_default().iter().skip(channel).step_by(channels).copied()
+                    });
+                    Ok(put(samples, values))
+                })?;
             }
-            Ok(samples.len())
-        };
-        fill().map_err(|e| {
-            failure = Some(e);
-            ExrError::Encode("PhotoCraft could not produce an OpenEXR row".into())
+            Ok(())
         })
-    });
-    if restart {
+    } else {
+        write_scanlines_with_metadata(&mut out, window, &[part], &metadata, |_, row, channel, samples| {
+            let band = bands.at(row).map_err(&mut fail)?;
+            let start = (row - band.y0) * w * channels;
+            let values =
+                band.samples.get(start..start + w * channels).ok_or_else(|| fail(IoError::Unsupported("OpenEXR row outside the rendered band".into())))?;
+            Ok(put(samples, values.iter().skip(channel).step_by(channels).copied()))
+        })
+    };
+    if bands.restart {
         // A translucent pixel without alpha: start again with it.
         return Ok(None);
     }
@@ -102,8 +118,49 @@ fn write(
         return Err(e);
     }
     written.map_err(|e| IoError::Unsupported(e.to_string()))?;
-    warnings.extend(fidelity);
+    warnings.extend(bands.fidelity);
     Ok(Some(ExportResult { bytes: out.into_inner(), warnings: std::mem::take(warnings) }))
+}
+
+/// Writes `values` into the writer's buffer in its stored type; the number written.
+fn put(samples: RowSamples<'_>, values: impl Iterator<Item = f32>) -> usize {
+    match samples {
+        RowSamples::F32(dst) => dst.iter_mut().zip(values).map(|(d, v)| *d = v).count(),
+        RowSamples::F16(dst) => dst.iter_mut().zip(values).map(|(d, v)| *d = f16::from_f32(v.clamp(-HALF_MAX, HALF_MAX))).count(),
+        RowSamples::U32(_) => 0,
+    }
+}
+
+/// The band the writer reads from, rendered again when it asks for a row outside it.
+struct Bands<'a, 'b> {
+    doc: &'a Document,
+    src: &'a FlatSource<'b>,
+    opts: &'a ExportOptions,
+    ctl: &'a Interrupt<'b>,
+    alpha: bool,
+    band_rows: usize,
+    band: Band,
+    fidelity: Vec<String>,
+    /// A translucent pixel showed up without alpha.
+    restart: bool,
+}
+
+impl Bands<'_, '_> {
+    /// The band holding `row`.
+    fn at(&mut self, row: usize) -> Result<&Band, IoError> {
+        if !(self.band.y0..self.band.y1).contains(&row) {
+            self.ctl.check().map_err(|_| IoError::Cancelled)?;
+            let h = self.doc.size.height as usize;
+            let y0 = row - row % self.band_rows;
+            let Some(next) = render(self.doc, self.src, self.alpha, y0, (y0 + self.band_rows).min(h), &mut self.fidelity, self.opts)? else {
+                self.restart = true;
+                return Err(IoError::Cancelled);
+            };
+            self.band = next;
+            self.ctl.progress(0.99 * self.band.y1 as f32 / h.max(1) as f32);
+        }
+        Ok(&self.band)
+    }
 }
 
 /// Rows `y0..y1` of the file, interleaved linear-light samples.
@@ -172,7 +229,16 @@ fn render(
             fidelity.push(f);
         }
     }
-    let samples = img.to_f32_samples().ok_or_else(|| IoError::Unsupported("OpenEXR rows are not float samples".into()))?;
+    let mut samples = img.to_f32_samples().ok_or_else(|| IoError::Unsupported("OpenEXR rows are not float samples".into()))?;
+    if opts.exr.premultiplied && img.layout().channels() == 4 {
+        // Associated alpha, from the linear-light colour.
+        for px in samples.as_chunks_mut::<4>().0 {
+            let a = px[3];
+            for v in &mut px[..3] {
+                *v *= a;
+            }
+        }
+    }
     Ok(Some(Band { y0, y1, samples }))
 }
 
@@ -225,6 +291,14 @@ mod tests {
             let whole = whole_image(&doc);
             assert_eq!(decoded.layout(), whole.layout(), "{count} layer(s)");
             assert_eq!(decoded.to_f32_samples(), whole.to_f32_samples(), "{count} layer(s)");
+            // The default options keep the whole-image encoder's file layout: scanlines, its
+            // compression and float samples.
+            let whole_file = codecs::encode(&whole, Format::OpenExr, &codecs::EncodeOptions::default()).unwrap();
+            let header = |bytes: &[u8]| {
+                let part = craft_exr::decode::parts(bytes, &Default::default()).unwrap().remove(0);
+                (part.tiled, part.compression, part.channels.iter().map(|c| c.sample).collect::<Vec<_>>())
+            };
+            assert_eq!(header(&streamed.bytes), header(&whole_file), "{count} layer(s)");
 
             // The bytes reader, and File > Open's block-by-block reader of a path.
             let mut reopened = vec![crate::import("flat.exr", &streamed.bytes).unwrap().document];
@@ -242,6 +316,55 @@ mod tests {
                     assert_eq!(&px[..channels], file, "{count} layer(s) at ({x}, {y})");
                 }
             }
+        }
+    }
+
+    /// A translucent document wider and taller than a few OpenEXR tiles, with partial edge tiles.
+    fn translucent_doc() -> Document {
+        let mut doc = Document::new("Options", Size::new(150, 200), ColorMode::Rgb, SampleType::F32);
+        let base = layer(&[(Rect::from_xywh(0, 0, 150, 120), [0.8, 0.4, 0.2, 0.5])]);
+        let detail = layer(&[(Rect::from_xywh(70, 30, 80, 170), [2.0, 0.5, -0.1, 0.25])]);
+        doc.layers = vec![base, detail].into();
+        doc
+    }
+
+    fn save(doc: &Document, exr: crate::ExrOptions) -> Vec<u8> {
+        export(doc, &ExportOptions { exr, ..Default::default() }, &Interrupt::NONE, 64).unwrap().bytes
+    }
+
+    /// The R, G, B and A samples as stored in the file.
+    fn stored(bytes: &[u8]) -> [Vec<f32>; 4] {
+        let part = craft_exr::decode::decode_part(bytes, 0, &|_| true, &Default::default()).unwrap();
+        ["R", "G", "B", "A"].map(|name| part.channel(name).unwrap().samples.to_f32())
+    }
+
+    #[test]
+    fn tiles_and_half_keep_the_scanline_pixels() {
+        let doc = translucent_doc();
+        let scanlines = save(&doc, Default::default());
+        let tiles = save(&doc, crate::ExrOptions { tiles: true, ..Default::default() });
+        let half = save(&doc, crate::ExrOptions { tiles: true, half: true, ..Default::default() });
+        let part = |bytes: &[u8]| craft_exr::decode::parts(bytes, &Default::default()).unwrap().remove(0);
+        assert!(!part(&scanlines).tiled && part(&tiles).tiled && part(&half).tiled);
+        assert_eq!(crate::import("tiles.exr", &tiles).unwrap().document.layers.len(), 1);
+        assert!(part(&half).channels.iter().all(|c| c.sample == ExrSample::F16));
+        let expected = stored(&scanlines);
+        assert_eq!(stored(&tiles), expected);
+        assert_eq!(stored(&half), expected.map(|c| c.iter().map(|&v| f16::from_f32(v).to_f32()).collect::<Vec<_>>()));
+    }
+
+    #[test]
+    fn premultiplied_alpha_is_stored_multiplied_and_straight_is_not() {
+        let doc = translucent_doc();
+        let straight = stored(&save(&doc, Default::default()));
+        let premultiplied = stored(&save(&doc, crate::ExrOptions { premultiplied: true, ..Default::default() }));
+        assert_eq!(premultiplied[3], straight[3]);
+        let alpha = &straight[3];
+        assert!(alpha.iter().any(|&a| a > 0.0 && a < 1.0));
+        for c in 0..3 {
+            let multiplied: Vec<f32> = straight[c].iter().zip(alpha).map(|(v, a)| v * a).collect();
+            assert_eq!(premultiplied[c], multiplied, "channel {c}");
+            assert_ne!(straight[c], multiplied, "channel {c}");
         }
     }
 }

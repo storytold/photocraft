@@ -6,7 +6,7 @@ use super::{
     DocId, ExportSettings, FormatChoices, PhotocraftApp, SAVE_OPTIONS_OPEN, SaveKind, Value, file_open, jobs_ui, json, notices, open_prompt, plain_raster,
     preset_files_ui, saved_revision_after_write,
 };
-use crate::{camera_raw_ui, dds_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
+use crate::{camera_raw_ui, dds_options_ui, exr_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
 
 impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
@@ -321,6 +321,12 @@ impl PhotocraftApp {
             tiff_options_ui::park(self, path.clone(), false, "file.saveAs")?;
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
+        // An RGB 32-bit OpenEXR asks for its layout, alpha, compression and sample type.
+        if choices.exr.is_none() && exr_options_ui::wants_prompt(self, &path) {
+            let copy = self.saves_copy(&path, None)?;
+            exr_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
+            return Ok(serde_json::json!({"path": path, "warnings": []}));
+        }
         let tiff_layers = choices.tiff.and_then(|t| t.layers);
         self.save_as_step(path, tiff_layers, choices)
     }
@@ -476,6 +482,10 @@ impl PhotocraftApp {
                         | "tiffCompression"
                         | "tiffTransparency"
                         | "tiffPyramid"
+                        | "exrCompression"
+                        | "exrTiles"
+                        | "exrPremultiplied"
+                        | "exrHalf"
                 )
             })
         {

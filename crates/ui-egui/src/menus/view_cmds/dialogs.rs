@@ -1251,6 +1251,10 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
                 crate::tiff_options_ui::park(app, path.clone(), true, "file.saveACopy")?;
                 return Ok(true);
             }
+            if crate::exr_options_ui::wants_prompt(app, &path) {
+                crate::exr_options_ui::park(app, path.clone(), true, "file.saveACopy")?;
+                return Ok(true);
+            }
             Ok(false)
         })?;
         if parked {

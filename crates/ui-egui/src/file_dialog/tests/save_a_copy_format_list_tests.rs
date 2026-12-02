@@ -135,6 +135,11 @@ fn exr_is_a_save_as_and_save_copy_format_of_32_bit_documents_only() {
             // Typed past the list, the extension is refused all the same.
             answer(&files, chose("/pics/flat.exr"));
             app.poll_file_dialog();
+            if offered {
+                // OpenEXR Options ask first; OK writes the file.
+                let id = crate::new_layer_ui::testing::top(&app);
+                crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+            }
         }
         let expected: &[&str] = if offered { &["/pics/flat.exr", "/pics/flat.exr"] } else { &[] };
         assert_eq!(*written.borrow(), expected, "{depth} bits");

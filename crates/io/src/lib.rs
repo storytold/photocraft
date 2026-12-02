@@ -447,6 +447,43 @@ pub struct ExportOptions {
     /// omit it; check the manifest's `full_composite` member ([`photocraft_format::read_full_composite`]
     /// reads it). Off by default.
     pub pcraft_full_composite: bool,
+    /// OpenEXR: compression, layout, alpha and sample type ([`ExrOptions`]). Tiles,
+    /// premultiplied alpha and half samples are written for RGB 32-bit documents only.
+    pub exr: ExrOptions,
+}
+
+/// OpenEXR save options. The default writes scanlines, straight alpha, ZIP and 32-bit float.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExrOptions {
+    /// Lossless compression of every block.
+    pub compression: photocraft_codecs::ExrCompression,
+    /// Write 64 × 64 pixel tiles instead of scanlines.
+    pub tiles: bool,
+    /// Store the colour multiplied by alpha (associated alpha) instead of straight colour.
+    pub premultiplied: bool,
+    /// Store 16-bit half floats instead of 32-bit floats.
+    pub half: bool,
+}
+
+impl ExrOptions {
+    /// The `exrCompression` names, in the order the options list them.
+    pub const COMPRESSIONS: [(&'static str, photocraft_codecs::ExrCompression); 5] = [
+        ("none", photocraft_codecs::ExrCompression::None),
+        ("rle", photocraft_codecs::ExrCompression::Rle),
+        ("zips", photocraft_codecs::ExrCompression::Zip1),
+        ("zip", photocraft_codecs::ExrCompression::Zip16),
+        ("piz", photocraft_codecs::ExrCompression::Piz),
+    ];
+
+    /// The compression `name` (`none`, `rle`, `zips`, `zip`, `piz`) stands for.
+    pub fn compression_from_name(name: &str) -> Option<photocraft_codecs::ExrCompression> {
+        Self::COMPRESSIONS.iter().find(|(n, _)| *n == name).map(|&(_, c)| c)
+    }
+
+    /// The name of `c` in [`Self::COMPRESSIONS`].
+    pub fn compression_name(c: photocraft_codecs::ExrCompression) -> &'static str {
+        Self::COMPRESSIONS.iter().find(|(_, x)| *x == c).map_or("zip", |&(n, _)| n)
+    }
 }
 
 impl Default for ExportOptions {
@@ -467,6 +504,7 @@ impl Default for ExportOptions {
             read_linked_files: true,
             pdf_spot_plates: true,
             pcraft_full_composite: false,
+            exr: ExrOptions::default(),
         }
     }
 }

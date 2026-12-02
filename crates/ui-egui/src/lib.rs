@@ -148,6 +148,7 @@ pub use dialogs::distort_ui;
 pub use dialogs::duplicate_layer_ui;
 pub use dialogs::equalize_ui;
 pub use dialogs::export_dialog;
+pub use dialogs::exr_options_ui;
 pub use dialogs::file_ui;
 pub use dialogs::fill_ui;
 pub use dialogs::filter_dialog;

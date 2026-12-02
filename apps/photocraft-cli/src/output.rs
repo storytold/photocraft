@@ -33,6 +33,12 @@ impl From<&ExportArgs> for ExportOptions {
             o.encode.dds.compression = c;
         }
         o.encode.dds.mipmaps = a.dds_mipmaps;
+        o.exr = photocraft_io::ExrOptions {
+            compression: a.exr_compression.unwrap_or_default(),
+            tiles: a.exr_tiles,
+            premultiplied: a.exr_premultiplied,
+            half: a.exr_half,
+        };
         o.psd_maximize_compatibility = !a.no_maximize_compatibility;
         // Conversions keep the whole packet unless asked, as Save As does (#733, #9466).
         if let Some(m) = a.metadata {

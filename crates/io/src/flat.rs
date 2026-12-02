@@ -2348,13 +2348,25 @@ fn with_alpha_channel(doc: &Document, img: Image, channel: &AlphaChannel, what: 
 /// every flat export, and of a layered TIFF (whose composite is a flat image to other readers),
 /// so export-wide policies on the image's metadata apply to both.
 pub(crate) fn encode_image(img: &Image, format: Format, opts: &ExportOptions, mut warnings: Vec<String>) -> Result<ExportResult, IoError> {
-    for w in codecs::fidelity_warnings_with(img, format, &opts.encode) {
+    let exr;
+    let encode = if format == Format::OpenExr {
+        // Tiles, premultiplied alpha and half samples are written by the banded OpenEXR save of
+        // RGB 32-bit documents only.
+        if opts.exr != (crate::ExrOptions { compression: opts.exr.compression, ..Default::default() }) {
+            return Err(IoError::Unsupported("OpenEXR tiles, premultiplied alpha and half samples need an RGB 32-bit document".into()));
+        }
+        exr = codecs::EncodeOptions { exr_compression: opts.exr.compression, ..opts.encode.clone() };
+        &exr
+    } else {
+        &opts.encode
+    };
+    for w in codecs::fidelity_warnings_with(img, format, encode) {
         if w.is_fatal() {
             return Err(IoError::Unsupported(w.to_string()));
         }
         warnings.push(w.to_string());
     }
-    let bytes = codecs::encode(img, format, &opts.encode)?;
+    let bytes = codecs::encode(img, format, encode)?;
     Ok(ExportResult { bytes, warnings })
 }
 

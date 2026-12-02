@@ -1766,6 +1766,33 @@ fn save_a_copy_writes_the_dpx_bits_asked_for() {
     }
 }
 
+/// The OpenEXR options reach the file: `exrTiles` writes a tiled file (its header describes the
+/// tiles) and unset options write scanlines. A bad value is refused before anything is written.
+#[test]
+fn save_a_copy_writes_the_exr_options_asked_for() {
+    let dir = tmp("exr-options");
+    let mut s = session(80, 70, 32);
+    let mut tiled = |params: Value| {
+        let out = join(&dir, "a.exr");
+        let mut p = params.clone();
+        p["path"] = json!(out);
+        s.execute("file.saveACopy", p).unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        assert_eq!(photocraft_io::import("a.exr", &bytes).unwrap().document.size, photocraft_geom::Size::new(80, 70), "{params}");
+        bytes.windows(8).any(|w| w == b"tiledesc")
+    };
+    assert!(!tiled(json!({})));
+    assert!(tiled(json!({"exrTiles": true, "exrCompression": "piz", "exrPremultiplied": true, "exrHalf": true})));
+    for bad in [json!({"exrCompression": "dwaa"}), json!({"exrTiles": "yes"})] {
+        let out = join(&dir, "bad.exr");
+        let mut p = bad.clone();
+        p["path"] = json!(out);
+        let r = s.execute("file.saveACopy", p);
+        assert!(matches!(r, Err(EngineError::BadParams { .. })), "{bad}: {r:?}");
+        assert!(!std::path::Path::new(&out).exists(), "{bad}: nothing written");
+    }
+}
+
 /// `ddsCompression` picks the DDS FourCC (or none, uncompressed) and `ddsMipmaps` the mip count
 /// in the header; unset, an uncompressed texture without mipmaps. Bad values are refused before
 /// anything is written.

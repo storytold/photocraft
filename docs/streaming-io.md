@@ -35,3 +35,10 @@ shared scanline writer (`craft_exr::write`) row by row. No full-size float compo
 copy or per-channel plane is held; the encoded file is. The file is a single-part flat scanline
 EXR, so it reopens through the block decoder above. Other modes and depths, and exports through
 a custom renderer, use the whole-image encoder.
+
+The OpenEXR options (`photocraft_io::ExrOptions`) choose the compression, 64 × 64 tiles instead
+of scanlines (the tiled writer takes the tiles from the same bands), premultiplied instead of
+straight alpha, and 16-bit half instead of 32-bit float samples. The defaults (ZIP scanlines,
+straight alpha, float) write the same bytes as before the options existed. Tiles, premultiplied
+alpha and half samples are written only on this banded path; the whole-image encoder refuses
+them.

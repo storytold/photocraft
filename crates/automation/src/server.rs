@@ -221,6 +221,18 @@ pub struct SaveParams {
     /// DDS: also write the full mip chain, each level a box filter of the one above.
     #[serde(default, rename = "ddsMipmaps")]
     pub dds_mipmaps: bool,
+    /// OpenEXR: compression, "none", "rle", "zips", "zip" (the default) or "piz".
+    #[serde(default, rename = "exrCompression")]
+    pub exr_compression: Option<String>,
+    /// OpenEXR: write 64 x 64 tiles instead of scanlines. RGB 32-bit documents only.
+    #[serde(default, rename = "exrTiles")]
+    pub exr_tiles: Option<bool>,
+    /// OpenEXR: store the colour multiplied by alpha instead of straight. RGB 32-bit documents only.
+    #[serde(default, rename = "exrPremultiplied")]
+    pub exr_premultiplied: Option<bool>,
+    /// OpenEXR: store 16-bit half floats instead of 32-bit floats. RGB 32-bit documents only.
+    #[serde(default, rename = "exrHalf")]
+    pub exr_half: Option<bool>,
     /// PDF: write the spot channels as overprinting Separation plates after the flattened image
     /// (a Multichannel document as plates alone). On by default; false writes the image only.
     #[serde(default, rename = "pdfSpotPlates")]
@@ -1315,6 +1327,11 @@ impl PhotocraftMcp {
             Ok(c) => c,
             Err(e) => return Ok(fail(e.to_string())),
         };
+        let exr_params = json!({"exrCompression": p.exr_compression, "exrTiles": p.exr_tiles, "exrPremultiplied": p.exr_premultiplied, "exrHalf": p.exr_half});
+        let exr = match photocraft_engine::file_cmds::exr_param(&exr_params, "save") {
+            Ok(exr) => exr,
+            Err(e) => return Ok(fail(e.to_string())),
+        };
         if let Some(q) = p.quality.filter(|q| !(1..=100).contains(q)) {
             return Ok(fail(format!("`quality` must be a whole number from 1 to 100, got {q}")));
         }
@@ -1327,9 +1344,9 @@ impl PhotocraftMcp {
             // The bridge forwards to the running app's `app.save`, which takes only an optional
             // path (without one it writes back to the document's own layered file, as headless
             // does), the Targa bits, the DDS options, the TIFF compression, transparency and
-            // pyramid, and Maximize Compatibility, so the other options are headless-only. Saying
-            // so beats saving with defaults while the caller believes their quality or format was
-            // applied.
+            // pyramid, the OpenEXR options and Maximize Compatibility, so the other options are
+            // headless-only. Saying so beats saving with defaults while the caller believes their
+            // quality or format was applied.
             let unsupported: Vec<&str> = [
                 p.format.is_some().then_some("format"),
                 p.quality.is_some().then_some("quality"),
@@ -1371,6 +1388,10 @@ impl PhotocraftMcp {
             if let Some(maximize) = p.maximize_compatibility {
                 params["maximizeCompatibility"] = json!(maximize);
             }
+            // The app's OpenEXR options, as its Save As takes them.
+            for (key, value) in exr_params.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
+                params[key] = value.clone();
+            }
             return to_result(b.call("app.save", params).await);
         }
         let Some(r) = self
@@ -1389,6 +1410,7 @@ impl PhotocraftMcp {
                 }
                 opts.encode.tiff_pyramid = p.tiff_pyramid;
                 opts.encode.dds = photocraft_io::DdsOptions { compression: dds_compression.unwrap_or_default(), mipmaps: p.dds_mipmaps };
+                opts.exr = exr.unwrap_or_default();
                 if let Some(maximize) = p.maximize_compatibility {
                     opts.psd_maximize_compatibility = maximize;
                 }
