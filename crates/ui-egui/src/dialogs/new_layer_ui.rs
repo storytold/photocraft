@@ -34,10 +34,14 @@ pub(crate) fn opacity_param() -> Param {
     Param::new("opacity", tl!("Opacity:"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)).unit(UnitKind::Percent)
 }
 
-/// New Layer's opacity row (#17373): a whole-percent field whose arrow opens a 0-100 % slider, as in the reference
-/// application. The arrow is no Tab stop.
+/// New Layer's opacity row (#17373, #17372): a whole-percent field whose arrow opens a 0-100 % slider, as in the
+/// reference application. The arrow is no Tab stop. Typed fractions round to whole percents on OK (`params`).
 fn layer_opacity_param() -> Param {
-    Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).decimals(0).unit(UnitKind::Percent).popup_slider()
+    Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+        .decimals(0)
+        .unit(UnitKind::Percent)
+        .popup_slider()
+        .whole_only()
 }
 
 fn layer_mode_param(doc: &Document) -> Param {
@@ -85,7 +89,12 @@ fn flag(f: &DialogFields, k: &str) -> bool {
 /// The `layer.new.layer` params the dialog stands for (opacity is a percentage in the dialog).
 pub fn params(f: &DialogFields) -> Value {
     let mode = mode(f);
-    let opacity = f.number("opacity").filter(|o| o.is_finite()).unwrap_or(100.0).clamp(0.0, 100.0) / 100.0;
+    // Whole percents (#17372): a typed fraction rounds half-up; an empty field (`None` while the key is present) is 0 %.
+    let opacity = match f.number("opacity") {
+        Some(o) if o.is_finite() => o.round().clamp(0.0, 100.0),
+        None if f.contains("opacity") => 0.0,
+        _ => 100.0,
+    } / 100.0;
     let mut p = json!({
         "clipToPrevious": flag(f, "clipToPrevious"),
         "color": f.text("color").and_then(LabelColor::from_id).unwrap_or_default().id(),
@@ -247,3 +256,7 @@ mod tests {
 #[cfg(test)]
 #[path = "new_layer_opacity_slider_tests.rs"]
 mod new_layer_opacity_slider_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_field_tests.rs"]
+mod new_layer_opacity_field_tests;
