@@ -103,6 +103,19 @@ fn soft_reduced_flow_pencil_block_sampled_and_smoothed_paths_keep_coverage_bits(
 }
 
 #[test]
+fn small_set_tips_at_high_pressure_keep_the_full_ceiling() {
+    for size in [1.0, 1.2] {
+        for pressure in [0.5, 0.99, 1.0] {
+            let stroke = stroke(eraser(size), pressure);
+            assert!(dabs(&stroke).iter().all(|dab| dab.opacity == 1.0), "size={size}, pressure={pressure}");
+            assert_legacy_coverage(&stroke);
+        }
+    }
+    let rows = alpha_rows(&paint(&stroke(eraser(1.0), 0.99), PixelFormat::RGBA8));
+    assert!(rows.iter().all(|a| *a < 128), "{rows:?}");
+}
+
+#[test]
 fn ordinary_brush_and_history_dabs_keep_their_original_full_ceiling() {
     let stroke = stroke(BrushSettings { erase: false, ..eraser(41.0) }, 0.01);
     assert!(dabs(&stroke).iter().all(|dab| dab.opacity == 1.0));

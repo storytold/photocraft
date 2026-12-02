@@ -855,12 +855,14 @@ impl DualBuilder {
 /// Tiny hard Eraser dabs retain their unfloored area as an accumulation ceiling: the radius
 /// and spacing floors must not make repeated light-pressure dabs erase a whole pixel.
 /// This measured area model reaches the legacy ceiling at diameter sqrt(2), before the
-/// already-matching 41 px / 0.05 and 101 px / 0.02 strokes. Unmeasured paths keep their ceiling.
+/// already-matching 41 px / 0.05 and 101 px / 0.02 strokes. Unmeasured paths keep their ceiling,
+/// as do tips whose set size is itself below sqrt(2): pressure did not shrink those below the floor.
 fn eraser_small_dab_ceiling(b: &BrushSettings, s: &StepInput, diameter: f32) -> f32 {
     let sd = &b.shape_dynamics;
     let pressure_size = if sd.enabled && sd.size.control != Control::Off { sd.size.control == Control::PenPressure } else { b.pressure_size };
     if pressure_size
         && s.point.pressure < 1.0
+        && b.size >= std::f32::consts::SQRT_2
         && diameter < std::f32::consts::SQRT_2
         && b.hardness >= 1.0
         && b.flow >= 1.0
