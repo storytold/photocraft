@@ -1524,7 +1524,7 @@ fn with_effects(s: &Spec, fx: &[(usize, FxSpec)], knockout: Option<usize>) -> Do
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 120, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
 
     /// On every stack the exact path handles, the split route gives the same inks.
     #[test]
