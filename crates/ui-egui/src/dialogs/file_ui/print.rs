@@ -307,7 +307,7 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>) -> Vec<Print
                 position("top", tl!("Top")),
                 position("left", tl!("Left")),
                 Param::new("scaleToFit", tl!("Scale to Fit Media"), ParamKind::bool(false)),
-                Param::new("scale", tl!("Scale (%)"), ParamKind::number(Some(1.0), Some(1000.0), 100.0, 1.0, 2))
+                Param::new("scale", tl!("Scale (%)"), ParamKind::number(Some(0.01), Some(1500.0), 100.0, 1.0, 2))
                     .enabled_when("scaleToFit", FieldValue::Bool(false)),
             ],
         ),

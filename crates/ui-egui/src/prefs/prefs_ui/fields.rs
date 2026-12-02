@@ -177,6 +177,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // RAW Defaults › Resolution drops a typed comma and alerts when it clamps (#18027), which the window's own
     // whole-number row does not.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
+    // The sharpening checkbox uses the saved medium's None value as off. Its two selects stay visible when off.
+    tweak(&mut rules, "rawDefaults.sharpenFor", |r| r.custom_rows());
+    tweak(&mut rules, "rawDefaults.sharpenAmount", |r| r.label("Amount").custom_rows());
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
     // themes), Rendering Mode's select, the Memory Usage block and its labelled percent checkbox.
     for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb", "performance.memoryUsagePercent"] {
