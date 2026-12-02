@@ -127,6 +127,8 @@ pub struct CustomShape {
 /// search query it belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FindCursor {
+    /// The document the match was found in: open documents can share layer ids (#19199).
+    pub doc: DocId,
     pub layer: LayerId,
     pub start: usize,
     pub end: usize,
@@ -145,7 +147,8 @@ pub struct EditState {
     pub custom_shapes: Vec<CustomShape>,
     /// Find and Replace Text position and the query it belongs to.
     pub find_cursor: Option<FindCursor>,
-    /// First layer visited in the current Find Next round (so wrapping stops before it).
+    /// First layer visited in the current Find Next round (so wrapping stops before it). It
+    /// belongs to `find_cursor`'s document and is dropped with the cursor.
     pub find_start: Option<LayerId>,
 }
 
