@@ -258,7 +258,13 @@ fn the_document_overflow_menu_scrolls_to_a_hidden_document() {
             break;
         }
         h.event(egui::Event::PointerMoved(popup.center()));
-        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -240.0), modifiers: egui::Modifiers::NONE });
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            phase: egui::TouchPhase::Move,
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -240.0),
+            modifiers: egui::Modifiers::NONE,
+        });
         h.run_steps(2);
     }
     let last = h
