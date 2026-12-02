@@ -721,7 +721,7 @@ mod tests {
         let published = destination.published()?;
         let after = published.handoff_revision();
         assert_ne!(before, after);
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         let _ = app.enable_update_file_protection(receiver);
         app.remember_published_update_file(Some(published));
         let current = app.autosave_update_file(Some(path)).unwrap();
