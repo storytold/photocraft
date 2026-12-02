@@ -312,7 +312,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         let wp = ["Window", "Workspace"];
         let entries = set.saved.iter().map(|w| {
             let id = format!("window.workspace.{}", w.id);
-            Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id))
+            Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id)).enabled(!perspective_crop)
         });
         for (k, it) in std::iter::once(Row::separator(&wp)).chain(entries).enumerate() {
             rows.insert(after + 1 + k, it);
@@ -331,12 +331,12 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // Window: the open documents in tab order, after a separator, the active one checked.
     if let Some(last) = rows.iter().rposition(|i| i.path.first().map(String::as_str) == Some("Window")) {
         let active = app.session.active_index();
-        let docs = app
-            .session
-            .documents()
-            .iter()
-            .enumerate()
-            .map(|(i, st)| Row::new(&["Window"], format!("{DOCUMENT_ITEM}{i}").as_str(), st.doc.name.clone()).kind(ItemKind::Check(active == Some(i))));
+        let docs = app.session.documents().iter().enumerate().map(|(i, st)| {
+            let current = active == Some(i);
+            Row::new(&["Window"], format!("{DOCUMENT_ITEM}{i}").as_str(), st.doc.name.clone())
+                .kind(ItemKind::Check(current))
+                .enabled(!perspective_crop || current)
+        });
         let listed: Vec<Row> = std::iter::once(Row::separator(&["Window"])).chain(docs).collect();
         if listed.len() > 1 {
             rows.splice(last + 1..last + 1, listed);

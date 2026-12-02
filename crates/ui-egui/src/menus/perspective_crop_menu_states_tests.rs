@@ -86,14 +86,15 @@ fn a_complete_quad_gates_file_and_window_actions_until_cleared() {
 
     let drawing = states(&mut app);
     let (gate, rules) = crate::menus::menu_gate(&app);
+    let rows = crate::menus::menu_rows(&app);
     for id in blocked {
         assert!(!drawing[id], "{id} is disabled with a completed quad");
+        assert!(!crate::menus::row(&rows, id).unwrap().enabled, "{id} is disabled in the menu model");
         assert!(!gate.allows_under(&rules, &CommandRef::new(id)), "{id} is blocked by the native menu gate");
     }
     for cmd in [WorkspaceCommands::Reset, WorkspaceCommands::New, WorkspaceCommands::Delete, WorkspaceCommands::Lock] {
         assert!(!crate::menus::allows(&app, &cmd.into()), "{cmd:?} is blocked under its runtime command");
     }
-    let rows = crate::menus::menu_rows(&app);
     for (menu, enabled) in [("Edit", true), ("Window", false)] {
         let row = rows.iter().find(|row| row.command.id == "edit.keyboardShortcuts" && row.path[0] == menu).unwrap();
         assert_eq!(row.enabled, enabled, "Keyboard Shortcuts in {menu}");
