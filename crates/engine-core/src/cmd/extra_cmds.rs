@@ -45,7 +45,20 @@ fn has_clip_and_selection(s: &Session) -> std::result::Result<(), String> {
 
 fn has_background(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    d.doc.background().map(|_| ()).ok_or_else(|| "the document has no Background layer".into())
+    d.doc.background().ok_or("the document has no Background layer")?;
+    background_convertible_in(d.doc.mode)
+}
+
+/// Layer from Background isn't available in Indexed, Bitmap and Multichannel documents, which
+/// keep their Background (#16762).
+fn background_convertible_in(mode: photocraft_color::ColorMode) -> std::result::Result<(), String> {
+    use photocraft_color::ColorMode::{Bitmap, Indexed, Multichannel};
+    match mode {
+        Indexed => Err("Layer from Background is not available in Indexed Color mode".into()),
+        Bitmap => Err("Layer from Background is not available in Bitmap mode".into()),
+        Multichannel => Err("Layer from Background is not available in Multichannel mode".into()),
+        _ => Ok(()),
+    }
 }
 
 /// The layers a layer-style command acts on: as [`crate::layer_multi_cmds::targets`], but with
@@ -492,9 +505,14 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
     if d.doc.background().is_none() && p.get("ifPresent").and_then(Value::as_bool) == Some(true) {
         return Ok(json!({"layer": null}));
     }
+    // `ifPresent` skips the precondition, so the mode is checked here too.
+    background_convertible_in(d.doc.mode).map_err(EngineError::Other)?;
     // `select: false`: the targeted layer stays targeted, as when a Photoshop action's `set`
     // names the Background while another layer is selected.
     let select = p.get("select").and_then(Value::as_bool).unwrap_or(true);
+    // `show: false`: an action's `set` step on the Background replays the conversion and keeps
+    // its visibility, like the implicit conversions.
+    let show = p.get("show").and_then(Value::as_bool).unwrap_or(true);
     // The reference names the state "Make Layer" however the command runs (#16760).
     let id = s.edit("Make Layer", |doc, active| {
         let bg = doc.background().ok_or(EngineError::Other("the document has no Background layer".into()))?;
@@ -503,6 +521,11 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
         let l = doc.background_mut().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         unlock_background(l);
         l.name = name;
+        // Only this explicit conversion shows a hidden Background, as in the reference
+        // application; implicit ones through `background_to_layer` keep its visibility.
+        if show {
+            l.visible = true;
+        }
         if select || active.is_none() {
             *active = Some(id);
         }
@@ -1040,7 +1063,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Layer From Background…",
             &["Layer", "New"],
             None,
-            r##"{"ifPresent":bool=false (true: a document without a Background is left as it is, as a Photoshop action's step needs on an image that opened as a normal layer),"select":bool=true (false: the targeted layer stays targeted)}"##,
+            r##"{"ifPresent":bool=false (true: a document without a Background is left as it is, as a Photoshop action's step needs on an image that opened as a normal layer),"select":bool=true (false: the targeted layer stays targeted),"show":bool=true (true: a hidden Background becomes a visible layer, as the menu command does; false: it keeps its visibility, as an action's step does)}"##,
             has_background,
             layer_from_background
         ),
@@ -1236,6 +1259,12 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+#[path = "layer_from_background_modes_tests.rs"]
+mod layer_from_background_modes_tests;
+#[cfg(test)]
+#[path = "layer_from_background_visible_tests.rs"]
+mod layer_from_background_visible_tests;
 #[cfg(test)]
 mod tests;
 

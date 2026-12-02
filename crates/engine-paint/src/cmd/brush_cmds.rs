@@ -9,7 +9,7 @@
 use crate::preset_store::PresetStoreExt;
 use photocraft_geom::Rect;
 use photocraft_paint::mixer::MixerSettings;
-use photocraft_paint::replace::{Limits, ReplaceMode, ReplaceSettings, Sampling, apply_color_replacement, color_replacement_effect};
+use photocraft_paint::replace::{Limits, ReplaceMode, ReplaceSettings, Sampling, ToleranceControl, apply_color_replacement, color_replacement_effect};
 use photocraft_paint::tile::PREVIEW_SIDE;
 use photocraft_paint::{BrushPreset, BrushSettings, Pattern, PresetCaptures, StoredTile, Stroke, StrokePoint, StrokeRenderer, TipShape, render_stroke_clipped};
 // The sampled-tip tile type, which the tests build tips from.
@@ -250,10 +250,13 @@ fn damage_json(s: &mut Session, dmg: Rect) -> Value {
 /// The target layer (`None` for a channel), brush and zoom of a stroke. On a mask or channel the
 /// eraser paints the background colour (Photoshop).
 fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option<photocraft_doc::LayerId>, BrushSettings, f32)> {
-    let gray = is_mask_target(p) || crate::channel_cmds::is_channel_target(p) || crate::color_channels::target(s, p)?.is_some();
-    let id = if crate::channel_cmds::is_channel_target(p) { None } else { Some(layer_id(s, p)?) };
-    let brush =
-        if gray && brush.erase { BrushSettings { erase: false, color: crate::color_cmds::swatch_in_doc(s, s.tools.background), ..brush } } else { brush };
+    use crate::channel_cmds::{Target, target_of};
+
+    let target = target_of(p);
+    let channel = matches!(target, Target::Alpha(_) | Target::QuickMask);
+    let gray = is_mask_target(p) || channel || crate::color_channels::target(s, p)?.is_some();
+    let id = if channel { None } else { Some(layer_id(s, p)?) };
+    let brush = if gray && brush.erase { target.erase_with_background(s, brush, flag(p, "erase", false) && !clear_mode(p)) } else { brush };
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
 }
 
@@ -382,11 +385,26 @@ fn apply_auto_erase(brush: &mut BrushSettings, surf: &Surface, start: Option<&St
 /// The Pencil's brush: the session brush made aliased (every pixel fully painted or untouched,
 /// dabs on the pixel grid), hard and at full flow, with the options-bar mode.
 fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
+    use photocraft_color::{ColorMode, SampleType, convert::rgb_to_gray};
+
     let mut brush = pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)?;
-    // A mask, an alpha channel or a single colour channel takes the colour as before.
-    let layer_pixels = !is_mask_target(p) && !crate::channel_cmds::is_channel_target(p) && crate::color_channels::target(s, p)?.is_none();
-    if layer_pixels {
+    if is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
+        return Ok(brush);
+    }
+    let colors = crate::color_channels::target(s, p)?;
+    if colors.is_none() {
         brush.color = pencil_gray_in_doc(s, brush.color);
+    } else if colors.is_some_and(|set| set.len() == 1)
+        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::U8)
+        && !brush.erase
+        && !flag(p, "block", false)
+        && !flag(p, "autoErase", false)
+    {
+        // A single RGB8 component takes the Pencil foreground's luma. The existing channel
+        // writeback keeps the other components intact.
+        let [r, g, b, alpha] = brush.color;
+        let gray = rgb_to_gray([r, g, b]);
+        brush.color = [gray, gray, gray, alpha];
     }
     Ok(brush)
 }
@@ -416,6 +434,20 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
     }
     let g = out[0].clamp(0.0, 1.0);
     [g, g, g, c[3]]
+}
+
+/// The Brush's colour on a layer mask of an 8- or 16-bit Grayscale document (#17644): the
+/// foreground's grey in the document's grey space ([`pencil_gray_in_doc`]), as the reference
+/// paints it (RGB 0,200,0 writes 153 with the default Dot Gain 20 % profile), not its luma. The
+/// Eraser (it paints the background colour), other targets, 32-bit documents and other modes
+/// (not measured) keep the colour.
+fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSettings {
+    let on_mask = p.get("target").and_then(Value::as_str) == Some("mask");
+    let depth_measured = s.active().is_some_and(|st| st.doc.depth != photocraft_color::SampleType::F32);
+    if on_mask && !brush.erase && depth_measured {
+        brush.color = pencil_gray_in_doc(s, brush.color);
+    }
+    brush
 }
 
 /// `brush` with the Pencil's hard, aliased tip, or the Eraser's Block (`"block": true`).
@@ -528,7 +560,7 @@ fn spacing_warning(brush: &BrushSettings, pts: &[StrokePoint]) -> Option<(f64, S
 /// dab only, the result also has the dab `pitch` in pixels and `warnings` saying so (#8389).
 pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.stroke")?;
-    let brush = with_blend_mode(resolve_brush(s, p, "paint.stroke")?, p);
+    let brush = mask_gray_in_doc(s, p, with_blend_mode(resolve_brush(s, p, "paint.stroke")?, p));
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Brush Tool" };
     if flag(p, "fill", false) {
         return fill_region(s, p, label, brush, pts);
@@ -692,7 +724,7 @@ impl LiveStroke {
             "paint.pencil" => true,
             other => return Err(bad(other, "live strokes are `paint.stroke` or `paint.pencil`")),
         };
-        let brush = if pencil { pencil_brush(s, p)? } else { with_blend_mode(resolve_brush(s, p, cmd)?, p) };
+        let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_blend_mode(resolve_brush(s, p, cmd)?, p)) };
         let (seed, fg) = (brush.seed, brush.color);
         let (layer, mut brush, zoom) = stroke_target(s, p, brush)?;
         let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -941,6 +973,11 @@ fn mixer_load_pixel(s: &mut Session, p: &Value) -> Result<Value> {
 /// channel or Quick Mask `target` is refused rather than recolouring the layer instead.
 fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSettings, photocraft_doc::LayerId)> {
     let cmd = "paint.colorReplacement";
+    // A mask, adjustment layer, group mask or channel target is refused first, with the
+    // reference application's words (#17782), as are some but not all colour channels (#17783).
+    if let Some(why) = photocraft_engine_core::hidden_target::color_replacement_target(s, p) {
+        return Err(EngineError::Other(why.into()));
+    }
     // The modes and depths the reference application refuses, with its words (#11923). The live
     // stroke runs this setup too, so it previews nothing in them. 32-bit Grayscale, CMYK and Lab,
     // Multichannel and Duotone weren't measured and keep painting.
@@ -972,6 +1009,8 @@ fn color_replacement_setup(s: &Session, p: &Value) -> Result<(Stroke, ReplaceSet
         limits: parse(p, cmd, "limits")?.unwrap_or(Limits::Contiguous),
         // 1..100 %, as the reference's field takes it: 0 and below run as 1 (#11930).
         tolerance: pct(p, "tolerance", 30.0).max(0.01),
+        // The popup's "Tolerance:" control (#17786): `penPressure` scales it by each dab's pressure.
+        tolerance_control: parse(p, cmd, "toleranceControl")?.unwrap_or(ToleranceControl::Off),
         anti_alias: flag(p, "antiAlias", true),
         color: brush.color,
         // The inks the foreground was picked as, when it was picked as CMYK (the same pair a Brush
@@ -1007,13 +1046,28 @@ fn color_replacement(s: &mut Session, p: &Value) -> Result<Value> {
 /// A `paint.colorReplacement` stroke shown while it is drawn: the same params, and the same
 /// recolouring per dab as the commit, so the preview at the last point is the committed result.
 pub fn live_color_replacement(s: &Session, p: &Value) -> Result<crate::retouch_cmds::LiveDab> {
-    let (stroke, rs, id) = color_replacement_setup(s, p)?;
+    let (mut stroke, rs, id) = color_replacement_setup(s, p)?;
     let cmyk = doc_cmyk_space(s);
+    // The same Anti-alias gate as the commit: only the Anti-alias-off branch of the effect reads a
+    // footprint's modulation map (#13160), so only that preview pays the second rasterising pass.
+    let keep_mods = !rs.anti_alias;
+    // The flag decides how each footprint is rasterised, per dab, so with Anti-alias off the
+    // starting points go in only after it is set: `with_effect` renders the points it is given, as
+    // `live_background_eraser` arranges for its transparency lock.
+    let first = if keep_mods { std::mem::take(&mut stroke.points) } else { Vec::new() };
     // The same CMYK space as the commit, so the preview's dabs recolour the same device colours.
     photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
-        crate::retouch_cmds::LiveDab::with_effect(s, "paint.colorReplacement", p, stroke, Some(id), 0, |pre| {
+        let live = crate::retouch_cmds::LiveDab::with_effect(s, "paint.colorReplacement", p, stroke, Some(id), 0, |pre| {
             Box::new(color_replacement_effect(pre.clone(), rs))
-        })
+        })?;
+        let live = if keep_mods {
+            let mut live = live.with_footprint_mods();
+            live.push(&first)?;
+            live
+        } else {
+            live
+        };
+        Ok::<_, EngineError>(live)
     })?
     .with_tail_preview()
 }
@@ -1130,6 +1184,9 @@ fn presets_set_current(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn has_selection_and_pixels(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document")?;
+    if crate::pattern_cmds::layer_mask_targeted(s) {
+        return Err("a layer mask is the target".into());
+    }
     // The area the command reads (selection, else canvas) is limited, not just the painted
     // extent, like Photoshop (#14275).
     let area = d.doc.selection.as_ref().map_or_else(|| d.doc.bounds(), |sel| sel.content_bounds().intersect(&d.doc.bounds()));
@@ -1541,7 +1598,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "paint.colorReplacement",
             "Color Replacement Tool",
-            r##"{"points":[…],"brush":{…}?,"size":px?,"mode":"hue|saturation|color|luminosity"="color","sampling":"continuous|once|backgroundSwatch"="continuous","limits":"contiguous|discontiguous|findEdges"="contiguous","tolerance":1..100=30,"antiAlias":bool=true,"color":"#rrggbb"?=foreground,"target":"pixels"="pixels","seed":u64?}"##,
+            r##"{"points":[…],"brush":{…}?,"size":px?,"mode":"hue|saturation|color|luminosity"="color","sampling":"continuous|once|backgroundSwatch"="continuous","limits":"contiguous|discontiguous|findEdges"="contiguous","tolerance":1..100=30,"toleranceControl":"off|penPressure|stylusWheel"="off" (penPressure: each dab uses tolerance x its pen pressure),"antiAlias":bool=true,"color":"#rrggbb"?=foreground,"target":"pixels"="pixels","seed":u64?}"##,
             crate::cmd::has_paintable,
             color_replacement,
             true
@@ -1638,6 +1695,10 @@ fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: 
 mod tests;
 
 #[cfg(test)]
+#[path = "../pencil_color_channel_grey_tests.rs"]
+mod pencil_color_channel_grey_tests;
+
+#[cfg(test)]
 #[path = "color_replacement_modes_tests.rs"]
 mod color_replacement_modes_tests;
 
@@ -1653,6 +1714,10 @@ mod mixer_live_tests;
 mod color_replacement_history_name_tests;
 
 #[cfg(test)]
+#[path = "color_replacement_channel_target_tests.rs"]
+mod color_replacement_channel_target_tests;
+
+#[cfg(test)]
 mod define_brush_merged_source_tests;
 
 #[cfg(test)]
@@ -1666,3 +1731,6 @@ mod filter_mask_stroke_tests;
 
 #[cfg(test)]
 mod define_brush_size_limit_tests;
+
+#[cfg(test)]
+mod define_brush_mask_target_tests;
