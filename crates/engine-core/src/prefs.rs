@@ -568,6 +568,8 @@ mod cmds;
 mod customize;
 mod files;
 #[cfg(test)]
+mod guides_grid_defaults_tests;
+#[cfg(test)]
 mod menus_hideable_tests;
 mod saved;
 mod shortcuts;
@@ -1070,13 +1072,13 @@ impl Default for GuidesGridAndSlices {
         Self {
             guide_color: "#4affff".into(),
             guide_style: LineStyle::Lines,
-            smart_guide_color: "#ff00ff".into(),
-            grid_color: "#8c8c8c".into(),
+            smart_guide_color: "#ff4aff".into(),
+            grid_color: "#828282".into(),
             grid_style: LineStyle::Lines,
-            gridline_every: 1.0,
-            grid_unit: Unit::Inches,
+            gridline_every: 2.0,
+            grid_unit: Unit::Centimeters,
             subdivisions: 4,
-            slice_color: "#38b5ff".into(),
+            slice_color: "#4a84ff".into(),
             show_slice_numbers: true,
         }
     }

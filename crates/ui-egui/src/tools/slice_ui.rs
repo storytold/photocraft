@@ -125,7 +125,7 @@ fn store(app: &mut PhotocraftApp, s: SliceToolSettings) {
 
 /// The slice colour from Preferences › Guides, Grid & Slices.
 pub fn slice_color(app: &PhotocraftApp) -> Srgba {
-    hex(&app.session.prefs().guides_grid_and_slices.slice_color, Srgba::rgb(f32::from(0x38_u8) / 255.0, f32::from(0xb5_u8) / 255.0, 1.0))
+    hex(&app.session.prefs().guides_grid_and_slices.slice_color, Srgba::rgb(f32::from(0x4a_u8) / 255.0, f32::from(0x84_u8) / 255.0, 1.0))
 }
 
 fn hex(s: &str, fallback: Srgba) -> Srgba {
