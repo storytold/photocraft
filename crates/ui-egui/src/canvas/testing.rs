@@ -232,6 +232,22 @@ pub(crate) fn click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     settle(app);
 }
 
+/// Presses the secondary button at `at` and leaves it down.
+pub(crate) fn secondary_press(app: &mut PhotocraftApp, at: [f64; 2]) {
+    shown(app);
+    let pos = to_screen(app, at);
+    WindowHost::of(&ctx(app)).inject_click(egui::ViewportId::ROOT, pos, PointerButton::Secondary, 1, Mods::NONE, true);
+    settle(app);
+}
+
+/// Lets the secondary button go at `at`.
+pub(crate) fn secondary_release(app: &mut PhotocraftApp, at: [f64; 2]) {
+    shown(app);
+    let pos = to_screen(app, at);
+    WindowHost::of(&ctx(app)).inject_release(egui::ViewportId::ROOT, Some(pos), Released::Button(PointerButton::Secondary));
+    settle(app);
+}
+
 /// A secondary-button press and release at `at`.
 pub(crate) fn secondary_click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     shown(app);
