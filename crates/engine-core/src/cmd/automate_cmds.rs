@@ -241,6 +241,10 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Runs the scripts bound to `event` (when Script Events are enabled). Returns how many ran.
 pub fn fire_event(s: &mut Session, event: &str) -> usize {
+    #[cfg(windows)]
+    if s.shared_update_files {
+        return 0;
+    }
     if s.file_menu.firing {
         return 0;
     }
@@ -295,6 +299,11 @@ pub fn document_opened(s: &mut Session) {
 /// document's identity again: a script that closed a different tab must not skip its assets, and
 /// one that closed the saved document must not generate a replacement tab's (#11121).
 pub fn document_saved(s: &mut Session, doc: photocraft_doc::DocId) -> Option<Value> {
+    // Image Assets writes its own files instead of using the editor's destination claim.
+    #[cfg(windows)]
+    if s.shared_update_files {
+        return None;
+    }
     fire_event(s, "saveDocument");
     let index = s.documents().iter().position(|st| st.doc.id == doc)?;
     crate::web_cmds::on_saved(s, index)

@@ -70,6 +70,15 @@ impl PhotocraftApp {
             self.fps = self.fps * 0.9 + (1.0 / dt).min(240.0) * 0.1;
         }
         self.last_frame_time = now;
+        #[cfg(windows)]
+        if self.update_receiver_is_parked() {
+            if !ctx.input(|input| input.viewport().close_requested()) && !self.window_lost() {
+                self.check_gpu(ctx);
+            }
+            self.poll_update_receiver(ctx);
+            craft::ui::shell::embed::logic(ctx, || discard_ui::close_decision(self));
+            return;
+        }
         self.sync_views();
         crate::brush_picker::note_recent(self);
         crate::memory_warning::tick(self, now);
@@ -150,6 +159,12 @@ impl PhotocraftApp {
     /// Shared UI body.
     pub fn ui_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(windows)]
+        if self.update_receiver_is_parked() {
+            ui.label(crate::update_receiver::waiting_message());
+            gpu_status::check_window(self, &ctx);
+            return;
+        }
         // A real UI pass, not a hidden `run_logic` tick, which leaves these input values stale:
         // only this phase counts toward settling.
         #[cfg(not(target_arch = "wasm32"))]

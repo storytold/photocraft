@@ -8,6 +8,14 @@ impl Session {
         !self.smart_links.is_empty() || self.documents().iter().any(|state| !crate::link_watch::linked_files(&state.doc).is_empty())
     }
 
+    /// Whether entering update file ownership would suspend existing file automation.
+    #[cfg(windows)]
+    pub fn has_active_file_automation(&self) -> bool {
+        let prefs = self.prefs();
+        (prefs.script_events.enabled && !prefs.script_events.bindings.is_empty())
+            || (prefs.plug_ins.generator_enabled && self.documents().iter().any(|state| self.file_menu.image_assets.contains(&state.doc.id)))
+    }
+
     #[cfg(windows)]
     pub fn set_update_file_restriction(&mut self, restricted: bool) -> bool {
         std::mem::replace(&mut self.shared_update_files, restricted)

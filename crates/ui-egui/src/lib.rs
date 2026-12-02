@@ -40,6 +40,8 @@ pub mod gpu_memo;
 pub mod gpu_status;
 #[cfg(windows)]
 pub mod update_file_ownership;
+#[cfg(windows)]
+pub mod update_receiver;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod gpu_tests {
     mod full_res_preview;
@@ -713,6 +715,8 @@ pub struct PhotocraftApp {
     update_document_claims: HashMap<String, update_file_ownership::UpdateDocumentClaim>,
     #[cfg(windows)]
     update_file_ownership: Option<update_file_ownership::UpdateFileOwnership>,
+    #[cfg(windows)]
+    update_receiver: Option<update_receiver::ReceiverState>,
     pub(crate) prompt_order: std::collections::VecDeque<open_prompt::PromptKind>,
     pub(crate) held_record_again: Option<actions::record_again::Held>,
     pub(crate) held_insert_menu: Option<actions::menu_item::Held>,

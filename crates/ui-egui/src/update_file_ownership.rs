@@ -240,6 +240,9 @@ impl crate::PhotocraftApp {
         if self.session.has_external_edit_family() {
             return Err(tl!("Close documents with linked smart objects or open smart object contents before opening the updated editor.").into());
         }
+        if self.session.has_active_file_automation() {
+            return Err(tl!("Turn off Script Events and Image Assets before opening the updated editor.").into());
+        }
         let mut claims = HashMap::new();
         for state in self.session.documents() {
             let Some(path) = state.path.as_deref() else { continue };
@@ -255,11 +258,7 @@ impl crate::PhotocraftApp {
         let result = enqueue();
         if result.is_err() {
             self.update_document_claims.clear();
-            self.update_file_ownership = None;
-            self.session.set_update_file_restriction(previous.engine_restricted);
-            self.services.write = previous.write;
-            self.services.write_new = previous.write_new;
-            self.services.automation_write = previous.automation_write;
+            self.restore_update_file_protection(previous);
         }
         result
     }
@@ -277,6 +276,14 @@ impl crate::PhotocraftApp {
             self.services.write = Some(Box::new(|_, _| Err(tl!("Use File > Save while an application update is managing files.").into())));
         }
         previous
+    }
+
+    pub(crate) fn restore_update_file_protection(&mut self, previous: OriginalWriters) {
+        self.update_file_ownership = None;
+        self.session.set_update_file_restriction(previous.engine_restricted);
+        self.services.write = previous.write;
+        self.services.write_new = previous.write_new;
+        self.services.automation_write = previous.automation_write;
     }
 
     pub(crate) fn reserve_update_save(&self, path: &str, automation: bool) -> Result<Option<UpdateDestinationClaim>, String> {

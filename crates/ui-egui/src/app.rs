@@ -223,6 +223,8 @@ impl PhotocraftApp {
             update_document_claims: Default::default(),
             #[cfg(windows)]
             update_file_ownership: None,
+            #[cfg(windows)]
+            update_receiver: None,
             prompt_order: Default::default(),
             held_record_again: None,
             held_insert_menu: None,
@@ -288,6 +290,13 @@ impl eframe::App for PhotocraftApp {
 
     /// Drain the platform's optional WinTab queue before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(windows)]
+        if self.update_receiver_is_parked() {
+            raw_input.events.clear();
+            raw_input.hovered_files.clear();
+            raw_input.dropped_files.clear();
+            return;
+        }
         let frame_start = gpu_canvas::now_ms();
         self.framework_before_input(ctx);
         #[cfg(not(target_arch = "wasm32"))]

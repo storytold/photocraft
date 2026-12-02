@@ -85,6 +85,10 @@ impl PhotocraftApp {
         order: Option<crate::jobs_ui::OpenOrder>,
     ) -> Result<Vec<String>, String> {
         #[cfg(windows)]
+        if self.update_receiver_is_parked() {
+            return Err(crate::update_receiver::waiting_message().into());
+        }
+        #[cfg(windows)]
         if self.update_file_ownership.is_some() {
             return Err(tl!("Use File > Open while an application update is managing files.").into());
         }
