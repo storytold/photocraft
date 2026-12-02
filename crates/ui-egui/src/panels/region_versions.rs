@@ -314,6 +314,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::canvas::filter_preview::canvas_key(app),
         crate::levels_clipping::canvas_key(app),
         crate::color_range_ui::canvas_key(app),
+        crate::filter_dialog::convert_profile_previewing(app),
     );
     let opening: Vec<_> = crate::jobs_ui::open_tabs(app).into_iter().map(|(job, _, fraction)| (job, fraction.map(f32::to_bits))).collect();
     let display = crate::monitor_status::view_display(app, app.ctx());
