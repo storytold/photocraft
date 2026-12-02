@@ -142,7 +142,7 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>, painting: bool) 
     if crate::canvas::cursor_policy::source_target(tool, option, prefs.painting, cx.caps_lock) {
         return crate::canvas::cursor_policy::sample_target();
     }
-    if painting && prefs.no_cursor_while_painting && !prefs.show_only_crosshair_while_painting {
+    if painting && prefs.no_cursor_while_painting && !prefs.show_only_crosshair_while_painting && !cx.caps_lock {
         return Cursor::Painted(PaintedCursor::Hidden);
     }
     let centre = crate::canvas::cursor_policy::brush_tip_centre(tool, option, prefs.show_crosshair_in_brush_tip);
