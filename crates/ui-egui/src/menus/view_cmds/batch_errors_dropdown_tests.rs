@@ -85,6 +85,24 @@ fn log_text(path: &std::path::Path) -> String {
     String::from_utf16(&words.iter().map(|word| u16::from_be_bytes(*word)).collect::<Vec<_>>()).unwrap()
 }
 
+fn path_is_elided(h: &H, path: &str) -> bool {
+    fn find(shape: &egui::Shape, path: &str) -> bool {
+        match shape {
+            egui::Shape::Text(shape) => {
+                let shown = shape.galley.text();
+                // Middle elision paints a new shortened galley; its original text stays in the access/tooltip record.
+                shown.split_once('…').is_some_and(|(head, tail)| {
+                    !head.is_empty() && !tail.is_empty() && path.starts_with(head) && path.ends_with(tail) && shown.len() < path.len()
+                })
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| find(shape, path)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().any(|shape| find(&shape.shape, path)),
+            _ => false,
+        }
+    }
+    h.output().shapes.iter().any(|shape| find(&shape.shape, path))
+}
+
 #[test]
 fn errors_dropdown_defaults_to_stop_and_lists_stop_before_log_with_a_disabled_save_button() {
     let mut h = harness(None);
@@ -101,7 +119,7 @@ fn errors_dropdown_defaults_to_stop_and_lists_stop_before_log_with_a_disabled_sa
 
 #[test]
 fn logging_enables_the_txt_picker_and_preserves_the_chosen_path_until_stop_is_sent() {
-    let files = Arc::new(ScriptedFiles::new());
+    let files = Arc::new(ScriptedFiles::held());
     let mut h = harness(Some(files.clone()));
     let id = open(&mut h);
     set(&mut h, id, super::BATCH_ERRORS, json!("log"));
@@ -113,11 +131,12 @@ fn logging_enables_the_txt_picker_and_preserves_the_chosen_path_until_stop_is_se
     assert_eq!(request.file_name.as_deref(), Some("Untitled.txt"));
     assert_eq!(request.filters, [FileFilter::new("Log (*.TXT)", &["txt"])]);
     assert!(request.directory.is_none(), "an empty path keeps the current picker start-folder policy");
-    let chosen = std::path::PathBuf::from("very-long-目录".repeat(12)).join("batch-errors.txt");
+    let chosen = std::path::PathBuf::from("very-long-folder".repeat(12)).join("batch-errors.txt");
     files.answer(Picked::Paths(vec![chosen.clone()])).unwrap();
     h.run_steps(4);
     let sent = params(&h, id);
     assert_eq!(sent["errorLog"], chosen.to_string_lossy().as_ref());
+    assert!(path_is_elided(&h, chosen.to_string_lossy().as_ref()), "the displayed long path is elided without changing the chosen path");
     assert_eq!(sent["stopOnError"], false);
     assert_eq!(sent["includeNonImages"], true);
     set(&mut h, id, super::BATCH_ERRORS, json!("stop"));
