@@ -290,6 +290,20 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
         return None;
     }
     if crate::brush_mode_menu::opens_on(app, tool, mods, Some(doc)) {
+        // A Shift+right-click over a live Gradient fill leaves its canvas controls in place (#17507).
+        if tool == Tool::Gradient
+            && !app.ui.tool_options.gradient_classic
+            && app.session.active().is_some_and(|st| {
+                st.doc.mode == photocraft_doc::ColorMode::Rgb
+                    && st.doc.depth == photocraft_doc::SampleType::U8
+                    && (0.0..f64::from(st.doc.size.width)).contains(&doc[0])
+                    && (0.0..f64::from(st.doc.size.height)).contains(&doc[1])
+            })
+            && super::paint_target(app).as_str() == Some("pixels")
+            && crate::gradient_ui::fill_layer_active(app)
+        {
+            return None;
+        }
         return Some(ContextPopup::Menu(MenuKind::BrushMode { plain: !crate::brush_mode_menu::is_gesture(tool, mods) }));
     }
     if crate::layer_pick_ui::is_gesture(tool, mods) {
