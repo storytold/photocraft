@@ -303,9 +303,11 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let sel = doc.selection.clone();
             let table = paint_color_table(doc, p);
             let canvas = doc.bounds();
+            let mode = doc.mode;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
             let mut brush = brush;
+            threshold_indexed_bitmap(mode, &mut brush);
             erase_locked(&mut brush, lock, bg, bg_inks);
             if auto_erase {
                 // A stroke in the table's colour starts on what the foreground painted as.
@@ -1617,6 +1619,25 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Indexed Color and Bitmap paint with a 50 % opacity threshold: at or above, full paint with a hard
+/// tip (flow and softness ignored); below, nothing. Dissolve keeps scattering by opacity and hardness (#17602).
+fn threshold_indexed_bitmap(mode: photocraft_color::ColorMode, brush: &mut BrushSettings) {
+    if !matches!(mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap) {
+        return;
+    }
+    if brush.mode == photocraft_color::BlendMode::Dissolve || brush.erase {
+        return;
+    }
+    if brush.opacity < 0.5 {
+        brush.opacity = 0.0;
+        brush.flow = 0.0;
+    } else {
+        brush.opacity = 1.0;
+        brush.flow = 1.0;
+    }
+    brush.hardness = 1.0;
+}
+
 /// The colour table painting on `p`'s target must stay inside: an Indexed Color document's,
 /// when the target is layer pixels (masks and channels are gray, not indexed).
 fn paint_color_table(doc: &photocraft_doc::Document, p: &Value) -> Option<photocraft_doc::ColorTable> {
@@ -1712,3 +1733,7 @@ mod define_brush_size_limit_tests;
 
 #[cfg(test)]
 mod define_brush_mask_target_tests;
+
+#[cfg(test)]
+#[path = "brush_indexed_threshold_opacity_tests.rs"]
+mod brush_indexed_threshold_opacity_tests;
