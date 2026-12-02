@@ -723,6 +723,10 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             return;
         }
     }
+    // The Eraser's Block mode ignores the brush size and hardness keys (#17695).
+    if crate::eraser_ui::block_mode_ignores_key(app, id) {
+        return;
+    }
     if id == EditCommands::Delete.id() {
         // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection targets:
         // ⌫/Delete edits the path, as in Photoshop (#5702, #12695, #13203), never Edit › Clear on the pixels under it.
