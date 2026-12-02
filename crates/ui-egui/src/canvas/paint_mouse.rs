@@ -166,6 +166,8 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
             brush.mixer.load_after_stroke = true;
             brush.mixer.clean_after_stroke = true;
             brush.mixer.sample_all_layers = false;
+            brush.transfer.enabled = true;
+            brush.transfer.flow.control = photocraft_engine::paint::brush::Control::PenPressure;
         }
         Tool::Eraser => {
             (brush.size, brush.hardness, brush.spacing) = ERASER_TOOL_TIP;

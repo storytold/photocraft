@@ -1158,6 +1158,8 @@ mod lasso_click_tests;
 #[cfg(test)]
 mod reset_tip_tests;
 #[cfg(test)]
+mod mixer_reset_transfer_flow_tests;
+#[cfg(test)]
 mod rotate_steps_tests;
 #[cfg(test)]
 mod window_options_toggle_tests;
