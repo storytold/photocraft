@@ -508,6 +508,7 @@ pub struct Tools {
     pub zoom_clicked_point_to_center: bool,
     pub enable_flick_panning: bool,
     pub vary_round_brush_hardness_on_hud: bool,
+    pub disable_brush_opacity_on_hud: bool,
     /// Round snapped vector and transform coordinates to whole pixels.
     pub snap_vector_tools_and_transforms_to_pixel_grid: bool,
     /// The size and angle readouts beside the pointer while a marquee or crop frame is drawn,
@@ -544,6 +545,7 @@ impl Default for Tools {
             zoom_clicked_point_to_center: false,
             enable_flick_panning: true,
             vary_round_brush_hardness_on_hud: true,
+            disable_brush_opacity_on_hud: false,
             snap_vector_tools_and_transforms_to_pixel_grid: true,
             show_transformation_values: true,
             show_highlight_on_rollover: true,
