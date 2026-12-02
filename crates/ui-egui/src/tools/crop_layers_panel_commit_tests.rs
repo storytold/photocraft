@@ -1,7 +1,9 @@
 //! #17660: a press in the Layers panel while a crop is pending commits the crop first (history **Crop**), then acts on
 //! the cropped document's rows; a right press opens no row menu, an eye toggles as its own state after the crop, a
 //! press in the Opacity field commits too. Switching to the Channels tab keeps the crop pending, and without a pending
-//! crop the panel works as before.
+//! crop the panel works as before. While the crop is pending the panel lists Crop Preview and Background in place of
+//! the layers (#17661), so a press lands on a row by its place: the second row, Background during the session, is
+//! Middle's place in the cropped document's list.
 
 use craft::behavior::geometry::CropBox;
 use craft::behavior::kurbo::Rect;
@@ -12,7 +14,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::Session;
 use serde_json::json;
 
-use crate::layers_panel_nodes::{click, layer_id, name_point};
+use crate::layers_panel_nodes::{click, layer_id, name_point, row};
 use crate::state::Tool;
 use crate::{PhotocraftApp, crop_ui};
 
@@ -41,6 +43,11 @@ fn pend(h: &mut H) {
     h.state_mut().canvas_tools.crop.tool.crop_to(CropBox::new(Rect::new(0.0, 0.0, 200.0, 150.0), 0.0));
     h.run_steps(3);
     assert!(crop_ui::pending(h.state()), "the frame is pending");
+}
+
+/// A point on the second row while the crop is pending: Background, standing in Middle's place.
+fn second_row(h: &H) -> Pos2 {
+    row(h, "Background").center()
 }
 
 fn width(h: &H) -> u32 {
@@ -91,7 +98,7 @@ fn a_left_click_on_a_row_commits_the_crop_then_selects_the_row() {
     let mut h = harness();
     pend(&mut h);
     let before = history(&h);
-    let at = name_point(&h, "Middle");
+    let at = second_row(&h);
     click(&mut h, at, Modifiers::NONE);
     cropped_then(&h, &before, 0);
     assert_eq!(active(&h).as_deref(), Some("Middle"));
@@ -102,7 +109,7 @@ fn a_right_click_on_a_row_commits_the_crop_and_opens_no_menu() {
     let mut h = harness();
     pend(&mut h);
     let before = history(&h);
-    let at = name_point(&h, "Middle");
+    let at = second_row(&h);
     right_click(&mut h, at);
     cropped_then(&h, &before, 0);
     assert!(!menu_open(&h), "the press that committed opens no row menu");
@@ -117,7 +124,7 @@ fn an_eye_click_commits_the_crop_then_hides_the_layer_as_its_own_state() {
     let mut h = harness();
     pend(&mut h);
     let before = history(&h);
-    let eye = h.get_by_label("Visibility Middle").rect().center();
+    let eye = h.get_by_label("Visibility Background").rect().center();
     click(&mut h, eye, Modifiers::NONE);
     cropped_then(&h, &before, 1);
     assert!(!visible(&h, "Middle"), "the eye hid the layer after the crop");

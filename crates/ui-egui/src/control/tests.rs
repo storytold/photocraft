@@ -735,7 +735,7 @@ fn ui_set_drives_the_crop_overlay_options() {
         json!({"cropOverlay": "spiral"}),
         json!({"cropOverlay": 1}),
         json!({"cropOverlayShow": "sometimes"}),
-        json!({"cropOverlayOrientation": 4}),
+        json!({"cropOverlayOrientation": 8}),
         json!({"cropOverlayOrientation": -1}),
         json!({"cropOverlayOrientation": "1"}),
         json!({"cropOverlay": "grid", "cropOverlayShow": "nope"}),

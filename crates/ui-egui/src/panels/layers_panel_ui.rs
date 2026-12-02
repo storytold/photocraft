@@ -125,6 +125,10 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
 /// The rows of the Layers panel menu, above the framework's own rows (Filter Options, Panel Options…, Collapse All Groups,
 /// Clip Thumbnails to Layer Bounds). Animation Options is not offered: PhotoCraft has no frame-unification buttons.
 pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    // A pending crop's panel menu has nothing for its rows, only Tab Group (#17661).
+    if crate::layer_row_ui::CropRows::of(app).is_some() {
+        return crop_rows();
+    }
     let command = |id: &str| PanelRow::Command(CommandRef::new(id));
     let any_hidden = app.session.active().is_some_and(|st| st.selected_layers().iter().any(|id| st.doc.layer(*id).is_some_and(|l| !l.visible)));
     // With the Background active the menu starts with Layer from Background…, the Layer › New entry (#16765).
@@ -149,6 +153,14 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let words = Env::of_root(app.ctx()).words::<LayersPanelWords>();
     rows.extend(craft::layers::ui::panel::panel_rows(&words));
     rows
+}
+
+/// The Layers panel menu during a pending crop: the Tab Group submenu of the commands that act on the panel's tab group.
+fn crop_rows() -> Vec<PanelRow> {
+    use craft::ui::docking::DockCommands;
+    let rows = [DockCommands::FloatGroup, DockCommands::CloseGroup, DockCommands::ToggleMinimized, DockCommands::StepGroupUp, DockCommands::StepGroupDown]
+        .map(|command| PanelRow::Command(CommandRef::from(command)));
+    vec![PanelRow::Submenu(tl!("Tab Group").to_string().into(), rows.to_vec())]
 }
 
 /// The states of the framework's settings rows: Show Filters and Clip Thumbnails are checked when on. Duplicate Layer…
