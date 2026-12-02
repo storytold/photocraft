@@ -1,0 +1,83 @@
+name: Verify PhotoCraft Windows print color routing
+on:
+  push:
+    branches: [verify/photocraft-windows-color-4859]
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  GDI_REV: 64e7afd4d1483512385012c340ecaaaf0f3beb7f
+jobs:
+  capture:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - name: Apply the contributor's ICM change to the locked driver checkout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CARGO_HOME = Join-Path $env:RUNNER_TEMP 'photocraft-color-cargo'
+          $disk = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -gt 0 -and $_.Root -match '^[A-Za-z]:\\$' } | Sort-Object -Descending Free | Select-Object -First 1
+          $env:CARGO_TARGET_DIR = Join-Path $disk.Root "photocraft-print-color-$env:GITHUB_RUN_ID"
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Unable to fetch locked dependencies' }
+          $directories = @(Get-ChildItem -Directory (Join-Path $env:CARGO_HOME 'git/checkouts/winprint.rs-*'))
+          $overlay = @($directories | ForEach-Object { Get-ChildItem -Directory $_.FullName } | Where-Object Name -eq $env:GDI_REV.Substring(0,7))
+          if ($overlay.Count -ne 1 -or (git -C $overlay[0].FullName rev-parse HEAD) -ne $env:GDI_REV) { throw 'Expected exactly one locked GDI checkout' }
+          $patch = Join-Path $env:GITHUB_WORKSPACE '.github/print-probe/winprint-27-on-locked-gdi.patch'
+          git -C $overlay[0].FullName apply --check -- $patch
+          if ($LASTEXITCODE) { throw 'The ICM patch no longer applies to the locked GDI checkout' }
+          git -C $overlay[0].FullName apply -- $patch
+          if ($LASTEXITCODE) { throw 'Unable to apply the ICM patch' }
+          "CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR" >> $env:GITHUB_ENV
+          "CARGO_HOME=$env:CARGO_HOME" >> $env:GITHUB_ENV
+          "GDI_MANIFEST=$(Join-Path $overlay[0].FullName 'crates/gdi/Cargo.toml')" >> $env:GITHUB_ENV
+      - name: Test validated GDI ICM and the native transport
+        shell: pwsh
+        run: |
+          cargo test --manifest-path $env:GDI_MANIFEST -- --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compile PhotoCraft and capture prints to a disposable local file queue
+        shell: pwsh
+        run: |
+          cargo build --locked -p photocraft-engine-core --example windows_print_color_qa
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./.github/print-probe/windows-color-capture.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: photocraft-windows-print-color
+          path: windows-color-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Test PhotoCraft's profile routing and print commands
+        if: '!cancelled()'
+        shell: pwsh
+        env:
+          PHOTOCRAFT_NO_PRINT: '1'
+        run: cargo test --locked -p photocraft-engine-core --lib -- print_cmds
+  inspect:
+    needs: capture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: photocraft-windows-print-color
+          path: windows-color-evidence
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: poppler-utils
+      - name: Inspect captured graphics and profile routing
+        run: python3 .github/print-probe/inspect-windows-color.py windows-color-evidence "$RUNNER_TEMP"

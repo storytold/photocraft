@@ -1,0 +1,168 @@
+From fe3074e1385aa9f488179202bd579c38fcdbdec8 Mon Sep 17 00:00:00 2001
+From: wvunderground <20594586+wvunderground@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 20:09:42 -0500
+Subject: [PATCH] gdi: driver-managed RGB follows the settings' ICM method
+
+ColorPolicy::DriverManaged always set ICM_OFF. When the validated DEVMODE
+asks for colour matching (dmICMMethod System, Driver or Device, marked
+valid in dmFields), that sent the sRGB DIB unconverted: an Epson SC-F100
+preset with System ICM printed far too blue, while Photoshop's Printer
+Manages Colors with the same settings printed correctly.
+
+DevMode::wants_icm reads the field defensively (dmSize must cover it;
+driver-defined methods and NONE answer false). The device context keeps
+that answer, and print uses ICM_ON for driver-managed pages when the
+settings ask for matching, ICM_OFF otherwise. Application-managed and
+unmanaged pages keep ICM_DONE_OUTSIDEDC.
+---
+ crates/gdi/README.md      |  2 +-
+ crates/gdi/src/lib.rs     | 59 ++++++++++++++++++++++++++++++++++++++-
+ crates/gdi/src/windows.rs | 18 +++++++++---
+ 3 files changed, 73 insertions(+), 6 deletions(-)
+
+diff --git a/crates/gdi/README.md b/crates/gdi/README.md
+index 0e38663..4446e4c 100644
+--- a/crates/gdi/README.md
++++ b/crates/gdi/README.md
+@@ -1,6 +1,6 @@
+ # craft-winprint-gdi
+
+-Safe Windows driver settings, printable geometry and RGB/GDI transport. Other platforms return Unsupported. Callers compose page pixels and vector strokes and perform ICC conversion; the transport owns no app or document state. Manual copies use a validated single-copy DEVMODE. Application-managed and unmanaged RGB use ICM_DONE_OUTSIDEDC, reapplied after StartPage; driver-managed RGB uses ICM_OFF. Driver automatic color correction still belongs to its settings.
++Safe Windows driver settings, printable geometry and RGB/GDI transport. Other platforms return Unsupported. Callers compose page pixels and vector strokes and perform ICC conversion; the transport owns no app or document state. Manual copies use a validated single-copy DEVMODE. Application-managed and unmanaged RGB use ICM_DONE_OUTSIDEDC, reapplied after StartPage; driver-managed RGB follows the validated DEVMODE: ICM_ON when its dmICMMethod asks for color matching (System, Driver or Device), so the sRGB image is matched as the settings ask, else ICM_OFF. Driver automatic color correction still belongs to its settings.
+
+ The Win32 module is isolated; no unsafe code is required in consumers. This package is a separate Cargo workspace, so tests do not enable the root package's PDFium feature. Run cargo test --manifest-path crates/gdi/Cargo.toml. Ignored driver tests require Microsoft Print to PDF and must be run only in a task-owned Windows test environment.
+
+diff --git a/crates/gdi/src/lib.rs b/crates/gdi/src/lib.rs
+index 0cd8b39..26809af 100644
+--- a/crates/gdi/src/lib.rs
++++ b/crates/gdi/src/lib.rs
+@@ -124,6 +124,29 @@ impl DevMode {
+         })
+     }
+
++    /// Whether these settings ask for image color matching (`dmICMMethod` System, Driver or
++    /// Device, marked valid in `dmFields`). Settings that ask for none, leave the field unmarked
++    /// or predate it (a `dmSize` without it) answer `false`; so do driver-defined methods.
++    #[cfg(any(windows, test))]
++    pub(crate) fn wants_icm(&self) -> bool {
++        const DM_ICMMETHOD: u32 = 0x0080_0000;
++        const ICM_METHOD_AT: usize = 188;
++        let u32_at = |at: usize| {
++            self.0
++                .get(at..at + 4)
++                .and_then(|b| <[u8; 4]>::try_from(b).ok())
++                .map(u32::from_le_bytes)
++        };
++        let size = self
++            .0
++            .get(DM_SIZE_AT..DM_SIZE_AT + 2)
++            .map_or(0, |w| usize::from(u16::from_le_bytes([w[0], w[1]])));
++        // DMICMMETHOD_SYSTEM = 2, DMICMMETHOD_DRIVER = 3, DMICMMETHOD_DEVICE = 4.
++        size >= ICM_METHOD_AT + 4
++            && u32_at(72).is_some_and(|f| f & DM_ICMMETHOD != 0)
++            && u32_at(ICM_METHOD_AT).is_some_and(|m| matches!(m, 2..=4))
++    }
++
+     /// Hex, for JSON parameters and remembered print settings.
+     pub fn to_hex(&self) -> String {
+         self.0.iter().map(|b| format!("{b:02x}")).collect()
+@@ -202,7 +225,9 @@ impl Primitive {
+ /// One print job.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum ColorPolicy {
+-    /// The driver applies its color settings to the RGB image.
++    /// The driver applies its color settings to the RGB image. When those settings ask for
++    /// color matching (`dmICMMethod` System, Driver or Device), ICM is on for the page, so the
++    /// sRGB image is matched as they ask; otherwise ICM is off.
+     DriverManaged,
+     /// The caller has converted the pixels into the printer's RGB space.
+     ApplicationManaged,
+@@ -416,6 +441,38 @@ mod tests {
+         );
+     }
+
++    /// Driver-managed RGB follows the settings' own ICM method: an Epson SC-F100 preset with
++    /// dmICMMethod System printed sRGB values unconverted (far too blue) under ICM_OFF and
++    /// matched Photoshop's Printer Manages Colors under ICM_ON.
++    #[test]
++    fn icm_follows_the_settings_icm_method() {
++        let with = |size: u16, fields: u32, method: u32| {
++            let mut b = devmode(size, 16);
++            b[72..76].copy_from_slice(&fields.to_le_bytes());
++            if usize::from(size) >= 192 {
++                b[188..192].copy_from_slice(&method.to_le_bytes());
++            }
++            DevMode::from_bytes(b).unwrap()
++        };
++        const ICM: u32 = 0x0080_0000;
++        for method in [2, 3, 4] {
++            assert!(with(220, ICM, method).wants_icm(), "method {method}");
++        }
++        assert!(!with(220, ICM, 1).wants_icm(), "DMICMMETHOD_NONE");
++        assert!(!with(220, ICM, 0).wants_icm(), "no method");
++        assert!(
++            !with(220, ICM, 256).wants_icm(),
++            "driver-defined methods keep ICM off"
++        );
++        assert!(!with(220, 0, 2).wants_icm(), "dmICMMethod not marked valid");
++        assert!(
++            !with(156, ICM, 2).wants_icm(),
++            "settings too old to carry the field"
++        );
++        // An Epson SC-F100 preset as the driver returns it: dmFields 0x7809b0f, System ICM.
++        assert!(with(220, 0x0780_9b0f, 2).wants_icm());
++    }
++
+     #[test]
+     fn device_rect_is_relative_to_the_printable_corner() {
+         // A3 at 360 dpi with a 3 mm (8.5 pt) unprintable margin.
+diff --git a/crates/gdi/src/windows.rs b/crates/gdi/src/windows.rs
+index c5f5021..ef5a61a 100644
+--- a/crates/gdi/src/windows.rs
++++ b/crates/gdi/src/windows.rs
+@@ -18,7 +18,7 @@ use windows_sys::Win32::Graphics::Printing::{
+     PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_4W,
+ };
+ use windows_sys::Win32::Storage::Xps::{AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
+-use windows_sys::Win32::UI::ColorSystem::{ICM_DONE_OUTSIDEDC, ICM_OFF, SetICMMode};
++use windows_sys::Win32::UI::ColorSystem::{ICM_DONE_OUTSIDEDC, ICM_OFF, ICM_ON, SetICMMode};
+
+ use crate::{
+     ColorPolicy, DevMode, Job, Page, Primitive, PrintError, Printed, Printer, Result, RgbImage,
+@@ -212,8 +212,9 @@ pub fn properties(
+     }
+ }
+
+-/// A printer device context, deleted on drop.
+-struct Dc(HDC);
++/// A printer device context, deleted on drop, and whether the driver-validated settings it was
++/// created with ask for image color matching ([`DevMode::wants_icm`]).
++struct Dc(HDC, bool);
+
+ impl Dc {
+     fn create(printer: &str, settings: Option<&DevMode>, manual_copies: bool) -> Result<Self> {
+@@ -262,7 +263,11 @@ impl Dc {
+         if hdc.is_null() {
+             return Err(last_error(&format!("opening printer “{printer}”")));
+         }
+-        Ok(Dc(hdc))
++        Ok(Dc(hdc, merged.as_ref().is_some_and(DevMode::wants_icm)))
++    }
++
++    fn wants_icm(&self) -> bool {
++        self.1
+     }
+
+     fn cap(&self, index: u32) -> i32 {
+@@ -441,6 +446,11 @@ pub fn print(job: &Job<'_>, image: &RgbImage<'_>, rect: (f64, f64, f64, f64)) ->
+         fwType: 0,
+     };
+     let color_mode = match job.color_policy {
++        // Follow the validated settings: with dmICMMethod System, Driver or Device they ask for
++        // the sRGB image to be color matched (System: GDI converts it through the printer's
++        // associated profile), and ICM_OFF would send its values unconverted. Settings asking
++        // for no matching keep ICM_OFF.
++        ColorPolicy::DriverManaged if dc.wants_icm() => ICM_ON,
+         ColorPolicy::DriverManaged => ICM_OFF,
+         // ICM_OFF enables old-style halftone correction. Pixels converted by the caller
+         // need both DC conversion and that correction off (Microsoft SetICMMode contract).
