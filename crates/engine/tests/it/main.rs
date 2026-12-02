@@ -66,6 +66,7 @@ mod crop_content_aware_layers;
 mod crop_delete_off_background;
 mod csh_import;
 mod current_affinity_artboards;
+mod define_brush_sampled_number;
 mod duplicate_layer_comps;
 mod duplicate_slices;
 mod duplicate_variables;
