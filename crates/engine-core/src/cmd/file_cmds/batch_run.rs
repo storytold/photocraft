@@ -1,4 +1,4 @@
-use super::open::import_at_raw_ppi;
+use super::open::{import_at_raw_ppi, raw_open_resolution};
 use super::paths::{extension, file_name, join, list_files, list_images, read_file, sanitize, stem, write_file};
 use super::processing::parse_steps;
 use super::save::{SaveOpts, encode, save_doc, save_doc_as};
@@ -283,7 +283,7 @@ fn process_outputs<'a>(
     f: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Value {
     // The scratch sessions have default preferences; a raw opens at the user's Raw Defaults.
-    let raw_ppi = f64::from(s.prefs().raw_defaults.resolution);
+    let raw_ppi = raw_open_resolution(s);
     let action_prefs = s.prefs().actions.clone();
     let authorize = s.authorize;
     let mut files = Vec::new();
@@ -1028,7 +1028,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         save.preserve_alpha = true;
     }
     let authorize = s.authorize;
-    let raw_ppi = super::open::raw_open_resolution(s);
+    let raw_ppi = raw_open_resolution(s);
     let action_prefs = s.prefs().actions.clone();
     // An empty recorded Content-Aware Fill step plays with the remembered workspace settings.
     let caf_workspace = s.prefs().dialogs.get(crate::atn_cmds::CAF_WORKSPACE_PREFS).cloned();
