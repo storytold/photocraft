@@ -280,6 +280,24 @@ fn claim_single_instance(
                     Break(())
                 }
                 single_instance::Launch::Primary(primary) => Continue(Some(primary)),
+                single_instance::Launch::Unconfirmed(reason) => {
+                    log::warn!("file-open handoff unconfirmed: {reason}");
+                    let message = photocraft_ui_egui::i18n::t(
+                        "PhotoCraft could not confirm that the running window received the files. Check its tabs before opening them again.",
+                    );
+                    use std::io::Write as _;
+                    let _ = writeln!(std::io::stderr(), "{message}");
+                    #[cfg(any(windows, target_os = "linux"))]
+                    if startup_report::needs_dialog(control) {
+                        let _ = rfd::MessageDialog::new()
+                            .set_title("PhotoCraft")
+                            .set_description(message)
+                            .set_level(rfd::MessageLevel::Warning)
+                            .set_buttons(rfd::MessageButtons::Ok)
+                            .show();
+                    }
+                    std::process::exit(1);
+                }
                 single_instance::Launch::Standalone(reason) => {
                     log::warn!("starting a separate PhotoCraft: {reason}");
                     Continue(None)
