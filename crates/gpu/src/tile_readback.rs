@@ -7,8 +7,9 @@
 //! bytes) and starts mapping it; [`MaskReadback::poll`] returns the tiles of the requests that
 //! finished, in the order they were requested, converting R16F to `f32`. At most
 //! [`MAX_IN_FLIGHT`] requests are out at once and as many idle buffers are kept for reuse
-//! (each at most 4 MiB, 32 MiB together), so a stroke's read-back memory stays bounded. The
-//! handle is shared (`Clone`): one thread may request while another polls, but only one thread
+//! (each at most 4 MiB, 32 MiB together), so a stroke's read-back memory stays bounded: a new
+//! buffer is made only after idle ones make room for it, and a request that [`poll`] has taken
+//! to decode counts until it returns. The handle is shared (`Clone`): one thread may request while another polls, but only one thread
 //! polls at a time.
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -25,6 +26,8 @@ const TILE_BYTES: u64 = 64 * 256;
 pub const MAX_TILES_PER_BUFFER: usize = 256;
 /// Requests in flight at most, and idle staging buffers kept.
 pub const MAX_IN_FLIGHT: usize = 8;
+/// Staging bytes held at most, idle and in flight: [`MAX_IN_FLIGHT`] full buffers.
+const STAGING_LIMIT: u64 = MAX_IN_FLIGHT as u64 * MAX_TILES_PER_BUFFER as u64 * TILE_BYTES;
 
 const PENDING: u8 = 0;
 const MAPPED: u8 = 1;
@@ -47,6 +50,18 @@ struct State {
     pool: Vec<wgpu::Buffer>,
     flights: VecDeque<Flight>,
     bytes: u64,
+    /// Requests [`MaskReadback::poll`] has taken off `flights` and is still decoding, and their
+    /// staging bytes: they are out until it returns their tiles.
+    detached: usize,
+    detached_bytes: u64,
+}
+
+impl State {
+    /// Staging bytes held now: idle, in flight and being decoded.
+    fn staging(&self) -> u64 {
+        let live = self.flights.iter().filter_map(|f| f.buffer.as_ref()).map(wgpu::Buffer::size);
+        self.pool.iter().map(wgpu::Buffer::size).chain(live).sum::<u64>() + self.detached_bytes
+    }
 }
 
 /// A shared queue of coverage-tile read-backs.
@@ -69,15 +84,15 @@ impl MaskReadback {
         self.state().bytes
     }
 
-    /// Bytes of the staging buffers held now, idle and in flight.
+    /// Bytes of the staging buffers held now, idle, in flight and being decoded by `poll`.
     pub fn staging_bytes(&self) -> u64 {
-        let s = self.state();
-        s.pool.iter().chain(s.flights.iter().filter_map(|f| f.buffer.as_ref())).map(wgpu::Buffer::size).sum()
+        self.state().staging()
     }
 
     /// Requests made and not yet returned by [`poll`](Self::poll).
     pub fn in_flight(&self) -> usize {
-        self.state().flights.len()
+        let s = self.state();
+        s.flights.len() + s.detached
     }
 
     /// Ask for the coverage tiles `keys` (`(x / 64, y / 64)`) of `layer`'s external mask as they
@@ -103,18 +118,22 @@ impl MaskReadback {
         }
         let mut state = self.state();
         let take = keys.len().min(MAX_TILES_PER_BUFFER);
-        if take == 0 || state.flights.len() >= MAX_IN_FLIGHT {
+        if take == 0 || state.flights.len() + state.detached >= MAX_IN_FLIGHT {
             return Ok(0);
         }
         let cells = comp.external_mask_cells(layer);
         let mut slots = Vec::with_capacity(take);
         let mut copies = Vec::new();
         for &key in keys.iter().take(take) {
-            let (x, y) = (key.0 * TILE, key.1 * TILE);
-            let held = cells.iter().find(|(r, _)| r.x0 <= x && x + TILE <= r.x1 && r.y0 <= y && y + TILE <= r.y1);
+            // In i64: a key near the i32 limit must read as absent, not overflow.
+            let (x, y) = (i64::from(key.0) * i64::from(TILE), i64::from(key.1) * i64::from(TILE));
+            let inside = |r: &super::Rect| {
+                i64::from(r.x0) <= x && x + i64::from(TILE) <= i64::from(r.x1) && i64::from(r.y0) <= y && y + i64::from(TILE) <= i64::from(r.y1)
+            };
+            let held = cells.iter().find(|(r, _)| inside(r));
             slots.push((key, held.map(|_| copies.len() as u32)));
             if let Some((r, t)) = held {
-                copies.push((*t, (x - r.x0) as u32, (y - r.y0) as u32));
+                copies.push((*t, (x - i64::from(r.x0)) as u32, (y - i64::from(r.y0)) as u32));
             }
         }
         let half = copies.first().is_some_and(|(t, _, _)| t.format() == wgpu::TextureFormat::R16Float);
@@ -125,12 +144,19 @@ impl MaskReadback {
             let pooled = state.pool.iter().enumerate().filter(|(_, b)| b.size() >= need).min_by_key(|(_, b)| b.size()).map(|(i, _)| i);
             let buffer = match pooled {
                 Some(i) => state.pool.swap_remove(i),
-                None => device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("pc_mask_readback"),
-                    size: need,
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                    mapped_at_creation: false,
-                }),
+                None => {
+                    // Idle buffers too small for this request make room first, the smallest first.
+                    while state.staging() + need > STAGING_LIMIT {
+                        let Some(smallest) = state.pool.iter().enumerate().min_by_key(|(_, b)| b.size()).map(|(i, _)| i) else { break };
+                        state.pool.swap_remove(smallest);
+                    }
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("pc_mask_readback"),
+                        size: need,
+                        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                        mapped_at_creation: false,
+                    })
+                }
             };
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pc_mask_readback") });
             for (i, (texture, x, y)) in copies.iter().enumerate() {
@@ -169,6 +195,9 @@ impl MaskReadback {
             let mut ready = Vec::new();
             while state.flights.front().is_some_and(|f| f.buffer.is_none() || f.state.load(Ordering::Acquire) != PENDING) {
                 let Some(flight) = state.flights.pop_front() else { break };
+                // Still counted, with its buffer, until its tiles are returned below.
+                state.detached += 1;
+                state.detached_bytes += flight.buffer.as_ref().map_or(0, wgpu::Buffer::size);
                 ready.push(flight);
             }
             ready
@@ -176,6 +205,7 @@ impl MaskReadback {
         // Decoded without the lock, so that requests don't wait for it.
         let mut out = Vec::new();
         let mut idle = Vec::new();
+        let (taken, taken_bytes) = (ready.len(), ready.iter().filter_map(|f| f.buffer.as_ref()).map(wgpu::Buffer::size).sum::<u64>());
         for flight in ready {
             let zeros = || vec![0.0f32; (TILE * TILE) as usize];
             let Some(buffer) = flight.buffer else {
@@ -210,6 +240,8 @@ impl MaskReadback {
             idle.push(buffer);
         }
         let mut state = self.state();
+        state.detached -= taken;
+        state.detached_bytes -= taken_bytes;
         state.pool.append(&mut idle);
         while state.pool.len() > MAX_IN_FLIGHT {
             let Some(smallest) = state.pool.iter().enumerate().min_by_key(|(_, b)| b.size()).map(|(i, _)| i) else { break };

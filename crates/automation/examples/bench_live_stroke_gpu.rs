@@ -468,27 +468,40 @@ fn run_gpu(run: &GpuRun, g: &mut Frames<'_>, s: &mut Session, mut params: serde_
         live.feed_coverage(key, &values, tag);
     }
     backlog.clear();
-    let (keys, epoch) = live.unfed_keys();
-    let unread = keys.len();
-    let mut pending_keys = keys;
-    let mut arrived = Vec::new();
+    let mut unread = 0;
+    let mut arrived_total = 0;
+    let mut feed = 0.0;
     // Anything the stroke still has in flight arrives first, in request order.
     let wait_limit = std::time::Duration::from_secs(30);
     let deadline = Instant::now() + wait_limit;
-    while !pending_keys.is_empty() || readback.in_flight() > 0 {
-        if Instant::now() >= deadline {
-            return Err("the pen-up read-back did not finish within 30 s".into());
+    // A read-back the device dropped leaves its tiles unfed: ask again for what is left, a few
+    // times at most, so a device that keeps failing ends in the commit's refusal and not a loop.
+    for round in 0..4 {
+        let (keys, epoch) = live.unfed_keys();
+        if round == 0 {
+            unread = keys.len();
         }
-        let taken = readback.request(&*g.comp, device, queue, layer, &pending_keys, epoch)?;
-        pending_keys.drain(..taken);
-        arrived.extend(readback.poll(device, Some(wait_limit)));
+        if keys.is_empty() {
+            break;
+        }
+        let mut pending_keys = keys;
+        let mut arrived = Vec::new();
+        while !pending_keys.is_empty() || readback.in_flight() > 0 {
+            if Instant::now() >= deadline {
+                return Err("the pen-up read-back did not finish within 30 s".into());
+            }
+            let taken = readback.request(&*g.comp, device, queue, layer, &pending_keys, epoch)?;
+            pending_keys.drain(..taken);
+            arrived.extend(readback.poll(device, Some(wait_limit)));
+        }
+        arrived_total += arrived.len();
+        let fed = Instant::now();
+        for (key, values, tag) in &arrived {
+            live.feed_coverage(*key, values, *tag);
+        }
+        feed += ms(fed);
     }
-    let wait_readback = ms(t);
-    let t = Instant::now();
-    for (key, values, tag) in &arrived {
-        live.feed_coverage(*key, values, *tag);
-    }
-    let feed = ms(t);
+    let wait_readback = ms(t) - feed;
     params["points"] = json!(pts);
     params["seed"] = json!(seed);
     // What the canvas redraws at release, as the other modes: where laying effects out again moved
@@ -538,7 +551,7 @@ fn run_gpu(run: &GpuRun, g: &mut Frames<'_>, s: &mut Session, mut params: serde_
         (readback.bytes_requested() - stroke_bytes) as f64 / 1e6,
         fed_keys.len(),
         fed_during - fed_keys.len(),
-        arrived.len(),
+        arrived_total,
         stats.tiles_uploaded,
         stats.bytes_uploaded as f64 / 1e6,
         total + pen_up,
