@@ -120,6 +120,15 @@ fn dialog(app: &PhotocraftApp) -> Option<(DialogId, Value, bool)> {
     Some((d.id(), app.with_mask_target(key, crate::filter_dialog::params_of(&fields)), d.is_previewing()))
 }
 
+/// Whether dialog `id` may preview `params`: the actions panel permits it, and a Lens Blur depth channel still names a
+/// channel of the document the dialog opened on.
+fn allowed(app: &PhotocraftApp, id: DialogId, params: &Value) -> bool {
+    let Some(key) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|d| d.key()) else { return false };
+    let captured = crate::dialogs::params::captured(app, key);
+    crate::filter_dialog::validate_lens_blur_document(app, key, &captured, params.get("depthMap").and_then(Value::as_str)).is_ok()
+        && crate::actions::authorize_panel_preview(app, id, key, params).is_ok()
+}
+
 /// Why document `idx`'s `target` can't preview on the GPU (the CPU preview then runs), or `None`.
 pub fn ineligible(app: &PhotocraftApp, idx: usize, params: &Value) -> Option<&'static str> {
     let Some(gpu) = app.gpu.as_ref() else { return Some("no GPU canvas") };
@@ -269,6 +278,11 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&FilterGpuPreview> {
         hide(app);
         return None;
     };
+    // The checks the CPU preview makes before it evaluates settings (`canvas::ensure_filter_preview`).
+    if !allowed(app, dialog_id, &params) {
+        hide(app);
+        return None;
+    }
     let target = app.session.documents().get(idx)?.active_layer?;
     let open = app.framework.dialogs.open_serial(dialog_id).unwrap_or(0);
     let session = PreviewSession::new(doc_id.0, revision, target.0).and(dialog_id.value()).and(open).and(SESSION_PART);
