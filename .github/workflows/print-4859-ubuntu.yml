@@ -1,0 +1,33 @@
+name: PhotoCraft print candidate on Ubuntu
+
+on:
+  push:
+    branches: [verify/print-4859-photocraft-ubuntu]
+
+permissions:
+  contents: read
+
+jobs:
+  engine-print:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      PHOTOCRAFT_NO_PRINT: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@main
+        with:
+          packages: libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libgtk-3-dev
+      - name: Run the engine's print tests including the IPP loopback server
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/engine-print.log"
+          cargo test --locked -p photocraft-engine-core --lib cmd::print_cmds::tests -- --test-threads=2 | tee "$log"
+          grep -F 'cmd::print_cmds::tests::cups::a_named_server_is_printed_to_over_ipp ... ok' "$log"
+          grep -F 'cmd::print_cmds::tests::cups::uncertain_default_never_submits_to_the_only_visible_printer ... ok' "$log"
