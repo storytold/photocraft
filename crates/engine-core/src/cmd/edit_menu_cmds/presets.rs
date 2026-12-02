@@ -5,14 +5,20 @@ use photocraft_doc::vector::PathOp;
 // ------------------------------------------------------------------ Define Brush / Custom Shape
 
 pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = match p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()) {
-        Some(n) => n.to_string(),
-        None => {
-            let n = s.tools.presets.iter().filter(|b| b.name.starts_with("Sampled Brush")).count() + 1;
-            format!("Sampled Brush {n}")
-        }
-    };
-    s.execute("brush.defineFromSelection", json!({"name": name}))
+    let typed = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
+    // The default counts the defaults stored this session; presets that merely share the name don't raise it (#18228). A
+    // number a preset already uses is skipped, since storing under that name would replace that preset; the store matches
+    // names ignoring ASCII case, so this does too.
+    let mut number = s.tools.sampled_brushes.saturating_add(1);
+    while typed.is_none() && s.tools.presets.iter().any(|b| b.name.eq_ignore_ascii_case(&format!("Sampled Brush {number}"))) {
+        number = number.saturating_add(1);
+    }
+    let name = typed.map_or_else(|| format!("Sampled Brush {number}"), str::to_string);
+    let defined = s.execute("brush.defineFromSelection", json!({"name": name}))?;
+    if typed.is_none() {
+        s.tools.sampled_brushes = number;
+    }
+    Ok(defined)
 }
 
 /// The path Define Custom Shape uses: `"work"`, a saved path name, else the work path, the

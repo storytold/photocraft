@@ -60,6 +60,7 @@ fn keeps_box_drag(id: &str) -> bool {
         "view.zoomOut",
         "view.fitOnScreen",
         "view.actualPixels",
+        "view.actualSize",
         "view.rotateView",
         "view.resetView",
         "view.darkenInterface",
@@ -85,6 +86,10 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     // document runs; a command that edits it first would make the drag's box stale and lose it.
     if !keeps_box_drag(id) {
         crate::type_box_preview::end_drag(app);
+    }
+    // An item the menu greys for the layer selection opens nothing when invoked anyway (#18501).
+    if let Some(why) = crate::enable_rules::refusal(app, id, &params) {
+        return Err(why);
     }
     if crate::discard_ui::intercept(app, id, &params) {
         return Ok(Value::Null);

@@ -228,7 +228,13 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
 pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
     let sel = selected(s);
     if sel.len() < 2 {
-        // ⌘E on a lone group is Photoshop's Merge Group (#3832); on a layer, Merge Down.
+        // ⌘E on a lone clip base is Merge Clipping Mask (#18481); on a lone group, Photoshop's Merge Group (#3832); on a
+        // layer, Merge Down.
+        if let Some(&id) = sel.first()
+            && s.active().is_some_and(|d| merges_clipping_mask(&d.doc, id))
+        {
+            return merge_clipping_mask(s, id);
+        }
         if let Some(&id) = sel.first()
             && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Group(_)))
         {
@@ -296,6 +302,66 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
     })?;
     reselect(s, vec![mid], Some(mid));
     Ok(json!({ "layer": mid.0 }))
+}
+
+/// `⌘E` on `id` alone is Merge Clipping Mask: a visible pixel-bearing top-level layer with layers clipped to it. A base
+/// inside a group, with a layer or vector mask or effects, a group or an adjustment layer as the base, and a hidden base
+/// were not measured (#18481) and keep Merge Down or Merge Group. So does a base whose Fill, Blend If, Advanced Blending
+/// or excluded channels the merged layer could not carry without changing the composite (review of #18858).
+pub fn merges_clipping_mask(doc: &Document, id: LayerId) -> bool {
+    let Some(l) = doc.layer(id) else { return false };
+    doc.path_of(id).is_some_and(|p| p.len() == 1)
+        && l.visible
+        && l.mask.is_none()
+        && l.vector_mask.is_none()
+        && l.effects.items.is_empty()
+        && l.fill_opacity >= 1.0
+        && l.blend_if.is_default()
+        && l.advanced.is_default()
+        && l.excluded_channels == 0
+        && !matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_))
+        && !crate::clip_group::clipped_to(doc, id).is_empty()
+}
+
+/// Merge Clipping Mask: the base and the layers clipped to it become one layer with the base's id, name, place, blend mode,
+/// opacity, locks, colour label and link. Clipped pixels are blended inside the base's pixels and dropped outside it, so
+/// the composite does not change; hidden clipped layers are discarded, as Merge Layers does.
+fn merge_clipping_mask(s: &mut Session, base_id: LayerId) -> Result<Value> {
+    s.edit("Merge Clipping Mask", |doc, active| {
+        let clipped = crate::clip_group::clipped_to(doc, base_id);
+        let base = doc.layer(base_id).ok_or(EngineError::NoLayer(base_id))?.clone();
+        let format = doc.pixel_format();
+        // The group alone, the base drawn plainly: its blend mode and opacity stay on the result.
+        let mut plain = base.clone();
+        plain.blend = photocraft_doc::BlendMode::Normal;
+        plain.opacity = 1.0;
+        let mut solo = Document::new("merge", doc.size, format.mode, format.sample);
+        solo.icc_profile = doc.icc_profile.clone();
+        let mut stack = vec![plain];
+        stack.extend(clipped.iter().filter_map(|id| doc.layer(*id)).filter(|l| l.visible).cloned());
+        solo.layers = stack.into();
+        // A Background stays canvas-sized and opaque; any other layer keeps its pixels outside the canvas.
+        let pixels = if doc.is_background(base_id) {
+            crate::pixels::composite_layers(&solo, format, None)
+        } else {
+            crate::pixels::composite_layers_uncropped(&solo, PixelFormat::new(format.mode, format.sample, true))
+        };
+        let mut merged = Layer::new(base.name.clone(), LayerContent::Raster(pixels));
+        merged.id = base_id;
+        merged.blend = base.blend;
+        merged.opacity = base.opacity;
+        merged.locks = base.locks;
+        merged.label = base.label;
+        merged.link_group = base.link_group;
+        for id in &clipped {
+            doc.remove(*id);
+        }
+        *doc.layer_mut(base_id).ok_or(EngineError::NoLayer(base_id))? = merged;
+        *active = Some(base_id);
+        Ok(())
+    })?;
+    reselect(s, vec![base_id], Some(base_id));
+    Ok(json!({ "layer": base_id.0 }))
 }
 
 /// Next visible layer row below the deleted target, then rows above in reverse order.
