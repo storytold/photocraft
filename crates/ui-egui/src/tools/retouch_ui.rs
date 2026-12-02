@@ -281,10 +281,50 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                 return true;
             }
             let size = app.session.tools.brush.size;
-            let mode = if mods.alt { "subtract" } else { "add" };
             let xy: Vec<[f64; 2]> = points.iter().map(|q| [q[0], q[1]]).collect();
             let (sample_all, enhance) = (o.sample_all.quick_selection, o.enhance_edge);
+            let selected = crate::tool_feedback::has_selection(app);
+            // Mode New over an existing selection, with no ⇧ or ⌥ (#12925): a press inside the
+            // selection clicks deselect it (one "Deselect" step) and drags move the outline
+            // ("Move Selection"), leaving the bar New; a stroke outside replaces the selection
+            // below. A drag that starts inside and ends outside was not measured and keeps
+            // today's Add stroke.
+            let inside = !xy.is_empty()
+                && o.quick_selection_mode == crate::state::QuickSelectionMode::New
+                && !mods.shift
+                && !mods.alt
+                && selected
+                && patch_drags_selection(app, xy[0], mods);
+            if inside {
+                let (start, end) = (xy[0], xy[xy.len() - 1]);
+                if start == end {
+                    let _ = app.run("select.deselect", json!({}));
+                    return true;
+                }
+                if patch_drags_selection(app, end, mods) {
+                    let off = patch_offset(app, start, end);
+                    if off != [0, 0] {
+                        let _ = app.run("select.transformSelection", json!({"dx": i64::from(off[0]), "dy": i64::from(off[1]), "stepName": "Move Selection"}));
+                    }
+                    return true;
+                }
+            }
+            let mode = if inside {
+                "add"
+            } else {
+                crate::tool_feedback::mode_name(crate::tool_feedback::selection_op(Tool::QuickSelection, o.quick_selection_mode.bar(), mods, selected))
+            };
             let r = app.run("select.quick", json!({"points": xy, "size": size, "mode": mode, "enhanceEdge": enhance, "sampleAllLayers": sample_all}));
+            // The first plain New-mode stroke on an empty image switches the bar to Add (#12925).
+            // It stays Add after a Deselect until New is clicked or Reset Tool sets New again.
+            if o.quick_selection_mode == crate::state::QuickSelectionMode::New
+                && !mods.shift
+                && !mods.alt
+                && !selected
+                && r.as_ref().is_ok_and(|v| v.get("changed").and_then(Value::as_bool) == Some(true))
+            {
+                app.ui.tool_options.quick_selection_mode = crate::state::QuickSelectionMode::Add;
+            }
             report_smart_result(app, r, tl!("Quick Selection found nothing there"));
             return true;
         }
@@ -845,3 +885,7 @@ mod smudge_bar_angle_tests;
 #[cfg(test)]
 #[path = "../smudge_bar_pressure_size_tests.rs"]
 mod smudge_bar_pressure_size_tests;
+
+#[cfg(test)]
+#[path = "quick_selection_mode_tests.rs"]
+mod quick_selection_mode_tests;

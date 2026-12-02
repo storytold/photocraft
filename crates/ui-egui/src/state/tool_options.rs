@@ -18,6 +18,33 @@ pub enum ObjectFinderMode {
     Manual,
 }
 
+/// Quick Selection › the options bar's selection mode (#12925): New, Add or Subtract, with no
+/// Intersect for this tool. The first New-mode stroke on an empty image switches the bar to Add;
+/// Reset Tool sets New.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
+pub enum QuickSelectionMode {
+    /// A stroke outside the selection replaces it; a click inside deselects and a drag inside
+    /// moves the outline.
+    #[default]
+    New,
+    /// A stroke adds to the selection.
+    Add,
+    /// A stroke subtracts from the selection.
+    Subtract,
+}
+
+impl QuickSelectionMode {
+    /// The mode as the options-bar index (0 New, 1 Add, 2 Subtract), in the order the shared
+    /// selection operations are numbered.
+    pub fn bar(self) -> u8 {
+        match self {
+            QuickSelectionMode::New => 0,
+            QuickSelectionMode::Add => 1,
+            QuickSelectionMode::Subtract => 2,
+        }
+    }
+}
+
 /// Options-bar state for tools (Photoshop keeps these per tool).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
 #[serde(default)]
@@ -141,6 +168,8 @@ pub struct ToolOptions {
     pub smudge_mode: photocraft_color::BlendMode,
     /// Quick Selection enhance edge.
     pub enhance_edge: bool,
+    /// Quick Selection › the options bar's New / Add / Subtract mode (#12925).
+    pub quick_selection_mode: QuickSelectionMode,
     /// Pen: a work path or a shape layer.
     pub vector_mode: VectorMode,
     /// Pen, Freeform Pen and Curvature Pen › Path Operations (#1397): how a new path combines with
@@ -540,6 +569,7 @@ impl Default for ToolOptions {
             finger_painting: false,
             smudge_mode: photocraft_color::BlendMode::Normal,
             enhance_edge: false,
+            quick_selection_mode: QuickSelectionMode::New,
             vector_mode: VectorMode::Path,
             pen_path_op: default_pen_path_op(),
             shape_path_op: default_shape_path_op(),
