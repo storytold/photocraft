@@ -28,6 +28,8 @@ use photocraft_ui_egui::{PhotocraftApp, os_window};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use winsafe::{HPROCESS, HPROCESSLIST, HVERSIONINFO, LANGID, co};
 
+mod admission;
+
 const SWITCH: &str = "--internal-explicit-update-v1";
 const MAX_BOOTSTRAP_BYTES: usize = 4096;
 const STARTUP_LIMIT: Duration = Duration::from_secs(45);
@@ -43,27 +45,31 @@ static TARGET_WRITER: OnceLock<File> = OnceLock::new();
 struct Launch {
     nonce: String,
     source_pid: u32,
+    source_created: u64,
     source_sha256: String,
     package_sha256: String,
     target_sha256: String,
     version: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Ready {
     launch: Launch,
     target_pid: u32,
+    target_created: u64,
 }
 
 pub(crate) struct Bootstrap {
     launch: Launch,
     owner: UpdateFileOwnership,
+    directory: PathBuf,
 }
 
 pub(crate) struct WaitingEditor {
     launch: Launch,
     send: SyncSender<ExplicitUpdateOffer>,
+    directory: PathBuf,
 }
 
 /// A prepared child whose native window, launch identity and input fence were confirmed.
@@ -72,7 +78,7 @@ pub(crate) struct WaitingEditor {
 pub(crate) struct ReadySource {
     child: StagedWindowsChild,
     owner: UpdateFileOwnership,
-    launch: Launch,
+    ready: Ready,
     channel: ExplicitUpdateChannel,
     input: BufReader<ChildStdout>,
     output: ChildStdin,
@@ -89,10 +95,11 @@ pub(crate) fn start_source(stage: &StagedWindowsPortable, root: &Path, stop: &St
     owner_only::create_private_dir(&ownership, &user).map_err(problem)?;
     let owner = UpdateFileOwnership::new(&ownership).map_err(problem)?;
     let running = std::env::current_exe().map_err(problem)?;
-    let _source_image = pinned_image(&running)?;
+    let _source_image = pinned_regular_file(&running)?;
     let launch = Launch {
         nonce: generate_token().map_err(|error| error.to_string())?,
         source_pid: std::process::id(),
+        source_created: creation_time(&HPROCESS::GetCurrentProcess())?,
         source_sha256: sha256_file(&running)?,
         package_sha256: stage.package_sha256().into(),
         target_sha256: stage.executable_sha256().into(),
@@ -100,13 +107,13 @@ pub(crate) fn start_source(stage: &StagedWindowsPortable, root: &Path, stop: &St
     };
     let mut child = stage.spawn_isolated(root, &launch.nonce, OsStr::new(SWITCH), stop, verify_capability)?;
     let (output, input) = child.take_pipes().ok_or("the update process has no startup pipes")?;
-    let (input, output) = await_ready(&mut child, &launch, BufReader::new(input), output, stop)?;
+    let (ready, input, output) = await_ready(&mut child, &launch, BufReader::new(input), output, stop)?;
     confirm_target_writer(root)?;
     if child.try_wait().map_err(problem)?.is_some() {
         return Err("the verified update editor exited after readiness".into());
     }
     let channel = ExplicitUpdateChannel::new(launch.nonce.clone())?;
-    Ok(ReadySource { child, owner, launch, channel, input, output, install_hold })
+    Ok(ReadySource { child, owner, ready, channel, input, output, install_hold })
 }
 
 fn verify_capability(image: &Path) -> Result<(), String> {
@@ -130,7 +137,7 @@ fn await_ready(
     mut input: BufReader<ChildStdout>,
     mut output: ChildStdin,
     stop: &Stop,
-) -> Result<(BufReader<ChildStdout>, ChildStdin), String> {
+) -> Result<(Ready, BufReader<ChildStdout>, ChildStdin), String> {
     let frame = bootstrap_frame(launch)?;
     let (send, result) = mpsc::sync_channel(1);
     let deadline = Instant::now() + STARTUP_LIMIT;
@@ -154,12 +161,13 @@ fn await_ready(
         match result.recv_timeout(remaining.min(STARTUP_POLL)) {
             Ok(answer) => {
                 let (ready, input, output) = answer?;
-                confirm_ready(launch, child.id(), &ready)?;
+                let target = HPROCESS::OpenProcess(co::PROCESS::QUERY_LIMITED_INFORMATION, false, child.id()).map_err(|error| error.to_string())?;
+                confirm_ready(launch, child.id(), creation_time(&target)?, &ready)?;
                 stop.check()?;
                 if child.try_wait().map_err(problem)?.is_some() {
                     return Err("the verified update editor exited during readiness".into());
                 }
-                return Ok((input, output));
+                return Ok((ready, input, output));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err("the update startup channel ended before readiness".into()),
@@ -167,8 +175,8 @@ fn await_ready(
     }
 }
 
-fn confirm_ready(launch: &Launch, child_pid: u32, ready: &Ready) -> Result<(), String> {
-    if ready.target_pid != child_pid || &ready.launch != launch {
+fn confirm_ready(launch: &Launch, child_pid: u32, child_created: u64, ready: &Ready) -> Result<(), String> {
+    if ready.target_pid != child_pid || ready.target_created != child_created || &ready.launch != launch {
         return Err("the ready reply does not match the original child and release".into());
     }
     Ok(())
@@ -208,6 +216,7 @@ impl Bootstrap {
             || launch.version != env!("PHOTOCRAFT_BUILT_VERSION")
             || launch.target_sha256 != source.target_sha256
             || launch.source_pid != source.pid
+            || launch.source_created != source.created
             || launch.source_sha256 != source.sha256
         {
             return Err("the startup offer differs from the running app pair".into());
@@ -232,13 +241,13 @@ impl Bootstrap {
         os_window::select_identity(os_window::LaunchIdentity::UpdateReceiver)?;
         let owner = UpdateFileOwnership::new(&ownership).map_err(problem)?;
         TARGET_WRITER.set(writer).map_err(|_| "the updated profile already has a writer")?;
-        Ok(Self { launch, owner })
+        Ok(Self { launch, owner, directory: directory.to_owned() })
     }
 
     pub(crate) fn attach(self, app: &mut PhotocraftApp) -> Result<WaitingEditor, String> {
         let (send, offers) = mpsc::sync_channel(1);
         app.wait_for_explicit_update(self.owner, offers)?;
-        Ok(WaitingEditor { launch: self.launch, send })
+        Ok(WaitingEditor { launch: self.launch, send, directory: self.directory })
     }
 }
 
@@ -249,7 +258,7 @@ impl WaitingEditor {
         }
         let context = app.ctx().clone();
         let channel = ExplicitUpdateChannel::new(self.launch.nonce.clone())?;
-        let ready = Ready { launch: self.launch, target_pid: std::process::id() };
+        let ready = Ready { launch: self.launch, target_pid: std::process::id(), target_created: creation_time(&HPROCESS::GetCurrentProcess())? };
         std::thread::Builder::new()
             .name("photocraft-update-receiver".into())
             .spawn(move || {
@@ -257,7 +266,7 @@ impl WaitingEditor {
                 let result = (|| -> Result<(), String> {
                     let frame = bootstrap_frame(&ready)?;
                     output.write_all(&frame).and_then(|()| output.flush()).map_err(problem)?;
-                    channel.receive(&mut io::stdin().lock(), &mut output, self.send, &context)
+                    channel.receive(&mut io::stdin().lock(), &mut output, self.send, &context, |path| admission::authorize_offer(&self.directory, &ready, path))
                 })();
                 if let Err(error) = result {
                     log::warn!("PhotoCraft update receiver: {error}");
@@ -271,6 +280,7 @@ impl WaitingEditor {
 
 struct SignedSource {
     pid: u32,
+    created: u64,
     sha256: String,
     target_sha256: String,
 }
@@ -288,17 +298,16 @@ fn signed_source(target: &Path) -> Result<SignedSource, String> {
     }
     let pid = parent_pid.filter(|pid| *pid != 0).ok_or("the update source process is missing")?;
     let source = HPROCESS::OpenProcess(co::PROCESS::QUERY_LIMITED_INFORMATION | co::PROCESS::SYNCHRONIZE, false, pid).map_err(|error| error.to_string())?;
-    let source_created = source.GetProcessTimes().map_err(|error| error.to_string())?.0;
-    let target_created = HPROCESS::GetCurrentProcess().GetProcessTimes().map_err(|error| error.to_string())?.0;
-    if u64::from(source_created) > u64::from(target_created) {
+    let created = creation_time(&source)?;
+    if created > creation_time(&HPROCESS::GetCurrentProcess())? {
         return Err("the update source PID was reused".into());
     }
     let source_path: PathBuf = source.QueryFullProcessImageName(co::PROCESS_NAME::WIN32).map_err(|error| error.to_string())?.into();
     if !source_path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("photocraft.exe")) {
         return Err("the update source is not a PhotoCraft desktop process".into());
     }
-    let _source_file = pinned_image(&source_path)?;
-    let _target_file = pinned_image(target)?;
+    let _source_file = pinned_regular_file(&source_path)?;
+    let _target_file = pinned_regular_file(target)?;
     let a = executable_version(&source_path).ok_or("missing signed source version")?;
     let b = executable_version(target).ok_or("missing signed target version")?;
     if !a.pre.is_empty()
@@ -313,10 +322,14 @@ fn signed_source(target: &Path) -> Result<SignedSource, String> {
     if source.WaitForSingleObject(Some(0)).map_err(|error| error.to_string())? != co::WAIT::TIMEOUT {
         return Err("the update source has exited".into());
     }
-    Ok(SignedSource { pid, sha256, target_sha256 })
+    Ok(SignedSource { pid, created, sha256, target_sha256 })
 }
 
-fn pinned_image(path: &Path) -> Result<File, String> {
+fn creation_time(process: &HPROCESS) -> Result<u64, String> {
+    process.GetProcessTimes().map(|times| times.0.into()).map_err(|error| error.to_string())
+}
+
+fn pinned_regular_file(path: &Path) -> Result<File, String> {
     let file = OpenOptions::new()
         .read(true)
         .share_mode(co::FILE_SHARE::READ.raw())
@@ -325,7 +338,7 @@ fn pinned_image(path: &Path) -> Result<File, String> {
         .map_err(problem)?;
     let metadata = file.metadata().map_err(problem)?;
     if !metadata.is_file() || metadata.file_attributes() & co::FILE_ATTRIBUTE::REPARSE_POINT.raw() != 0 {
-        return Err("the signed image must be an ordinary file".into());
+        return Err("the update path must name an ordinary file".into());
     }
     Ok(file)
 }
@@ -390,18 +403,20 @@ mod tests {
         let launch = Launch {
             nonce: "21".repeat(32),
             source_pid: 100,
+            source_created: 11,
             source_sha256: "32".repeat(32),
             package_sha256: "43".repeat(32),
             target_sha256: "54".repeat(32),
             version: "1.2.3".into(),
         };
-        let frame = bootstrap_frame(&Ready { launch: launch.clone(), target_pid: 200 }).unwrap();
+        let frame = bootstrap_frame(&Ready { launch: launch.clone(), target_pid: 200, target_created: 22 }).unwrap();
         let ready: Ready = read_bootstrap(&mut frame.as_slice()).unwrap();
-        assert!(confirm_ready(&launch, 200, &ready).is_ok());
-        assert!(confirm_ready(&launch, 201, &ready).is_err());
+        assert!(confirm_ready(&launch, 200, 22, &ready).is_ok());
+        assert!(confirm_ready(&launch, 201, 22, &ready).is_err());
+        assert!(confirm_ready(&launch, 200, 23, &ready).is_err());
         let mut changed_release = launch.clone();
         changed_release.package_sha256 = "65".repeat(32);
-        assert!(confirm_ready(&changed_release, 200, &ready).is_err());
+        assert!(confirm_ready(&changed_release, 200, 22, &ready).is_err());
         assert!(read_bootstrap::<Ready>(&mut &frame[..frame.len() - 1]).is_err());
     }
 

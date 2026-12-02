@@ -96,14 +96,16 @@ impl ExplicitUpdateChannel {
 
     /// Forward the first matching parent offer to the parked native editor and return its reply.
     /// The caller creates the bounded editor channel and starts this worker only after readiness.
+    /// `authorize` must provide the attested file revision before the editor receives the path.
     pub fn receive(
         self,
         input: &mut impl BufRead,
         output: &mut impl Write,
         editor: SyncSender<ExplicitUpdateOffer>,
         context: &egui::Context,
+        authorize: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<(), String> {
-        let result = self.receive_inner(input, output, &editor, context);
+        let result = self.receive_inner(input, output, &editor, context, authorize);
         // Also wake an empty fenced editor after EOF, a malformed frame or a refused reply.
         drop(editor);
         context.request_repaint();
@@ -116,18 +118,26 @@ impl ExplicitUpdateChannel {
         output: &mut impl Write,
         editor: &SyncSender<ExplicitUpdateOffer>,
         context: &egui::Context,
+        authorize: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<(), String> {
         let offer: Offer = read(input)?;
         if offer.launch_nonce != self.launch_nonce || offer.sequence != FIRST_OFFER {
             return Err("the file offer does not match the admitted update launch".into());
         }
-        let (reply, result) = mpsc::channel();
-        editor.try_send(ExplicitUpdateOffer { path: offer.path, reply }).map_err(|_| "the update editor is no longer waiting for a file")?;
-        context.request_repaint();
-        let outcome = match result.recv_timeout(EDITOR_REPLY_LIMIT).map_err(|error| error.to_string())? {
-            Ok(ClaimedOpenStatus::Open) => ReceiptOutcome::Open {},
-            Ok(ClaimedOpenStatus::Pending) => ReceiptOutcome::Pending {},
+        let outcome = match authorize(&offer.path) {
             Err(reason) => ReceiptOutcome::Refused { reason },
+            Ok(file_revision) => {
+                let (reply, result) = mpsc::channel();
+                editor
+                    .try_send(ExplicitUpdateOffer { path: offer.path, file_revision, reply })
+                    .map_err(|_| "the update editor is no longer waiting for a file")?;
+                context.request_repaint();
+                match result.recv_timeout(EDITOR_REPLY_LIMIT).map_err(|error| error.to_string())? {
+                    Ok(ClaimedOpenStatus::Open) => ReceiptOutcome::Open {},
+                    Ok(ClaimedOpenStatus::Pending) => ReceiptOutcome::Pending {},
+                    Err(reason) => ReceiptOutcome::Refused { reason },
+                }
+            }
         };
         let bytes = encode(&Receipt { launch_nonce: self.launch_nonce, sequence: offer.sequence, outcome })?;
         output.write_all(&bytes).and_then(|()| output.flush()).map_err(|error| error.to_string())
@@ -169,9 +179,16 @@ mod tests {
             scope.spawn(move || {
                 let offer = requests.recv().unwrap();
                 assert_eq!(offer.path, ORDINARY);
+                assert_eq!(offer.file_revision, "43".repeat(32));
                 offer.reply.send(Ok(ClaimedOpenStatus::Pending)).unwrap();
             });
-            ExplicitUpdateChannel::new(nonce.clone()).unwrap().receive(&mut request.as_slice(), &mut receipt, send, &ctx).unwrap();
+            ExplicitUpdateChannel::new(nonce.clone())
+                .unwrap()
+                .receive(&mut request.as_slice(), &mut receipt, send, &ctx, |path| {
+                    assert_eq!(path, ORDINARY);
+                    Ok("43".repeat(32))
+                })
+                .unwrap();
         });
         let mut sent = Vec::new();
         assert_eq!(ExplicitUpdateChannel::new(nonce).unwrap().offer(ORDINARY.into(), &mut sent, &mut receipt.as_slice()), OfferOutcome::Pending);

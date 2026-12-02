@@ -34,7 +34,8 @@ pub enum ClaimedOpenStatus {
 }
 
 #[cfg(windows)]
-pub(crate) fn is_native_update_document_path(path: &str) -> bool {
+/// Whether an explicit update offer names an absolute native document path.
+pub fn is_native_update_document_path(path: &str) -> bool {
     let path = std::path::Path::new(path);
     path.is_absolute() && path.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case(photocraft_format::EXTENSION))
 }

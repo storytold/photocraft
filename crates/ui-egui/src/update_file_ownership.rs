@@ -59,6 +59,24 @@ impl UpdateDocumentClaim {
         self.identity.clone()
     }
 
+    /// Bind the offered revision to the name's actual open file, independently of the path.
+    pub fn handoff_revision(&self) -> String {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"PhotoCraft update file revision v1");
+        let (volume, index) = self.identity.windows_file_id.unwrap_or_default();
+        hash.update(&volume.to_le_bytes());
+        hash.update(&index.to_le_bytes());
+        hash.update(&self.identity.len.to_le_bytes());
+        let (before_epoch, offset) = match self.identity.modified.duration_since(std::time::UNIX_EPOCH) {
+            Ok(offset) => (0, offset),
+            Err(offset) => (1, offset.duration()),
+        };
+        hash.update(&[before_epoch]);
+        hash.update(&offset.as_secs().to_le_bytes());
+        hash.update(&offset.subsec_nanos().to_le_bytes());
+        hash.finalize().to_hex().to_string()
+    }
+
     pub(crate) fn owner(&self) -> &UpdateFileOwnership {
         &self.owner
     }
