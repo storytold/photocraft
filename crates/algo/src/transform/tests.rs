@@ -366,3 +366,81 @@ fn homography_is_identity() {
     assert!(!Homography([1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]).is_identity());
     assert!(!Homography([1.0, 0.1, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]).is_identity());
 }
+
+#[test]
+fn bicubic_reduction_keeps_source_edge_samples_and_ignores_pixels_outside_the_rect() {
+    let rect = Rect::new(-8, 6, 16, 22);
+    let half = Homography([0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0]);
+    let dst = Rect::new(-4, 3, 8, 11);
+    for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        for alpha in [1.0, 0.25] {
+            let mut src = Surface::new(fmt);
+            src.fill_rect(rect, &[1.0, 0.0, 0.0, alpha]);
+            let inside = src.rgba(0, 8);
+            let clean = warp_surface(&src, rect, &half, Interp::Bicubic).unwrap();
+            src.fill_rect(Rect::new(rect.x1, rect.y0, rect.x1 + 3, rect.y1), &[0.0, 0.0, 1.0, 1.0]);
+            let with_extra = warp_surface(&src, rect, &half, Interp::Bicubic).unwrap();
+            assert_eq!(with_extra.read_region(dst), clean.read_region(dst), "{fmt:?} {alpha}");
+            for (x, y) in [(dst.x0, dst.y0), (dst.x1 - 1, dst.y1 - 1), (0, 6)] {
+                let pixel = clean.rgba(x, y);
+                assert!(pixel.iter().zip(inside).all(|(got, want)| (*got - want).abs() < 1e-6), "{fmt:?}: {pixel:?} at ({x},{y})");
+            }
+            assert_eq!(clean.rgba(dst.x1, 6)[3], 0.0);
+        }
+    }
+}
+
+#[test]
+fn bicubic_reduction_antialiases_fractional_placement_edges() {
+    let rect = Rect::new(0, 0, 9, 8);
+    let mut src = Surface::new(PixelFormat::RGBA32F);
+    src.fill_rect(rect, &[1.0, 0.0, 0.0, 1.0]);
+    let half = Homography([0.5, 0.0, 0.25, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0]);
+    let out = warp_surface(&src, rect, &half, Interp::Bicubic).unwrap();
+    for (x, expected) in [(0, 0.75), (1, 1.0), (3, 1.0), (4, 0.75), (5, 0.0)] {
+        assert!((out.rgba(x, 2)[3] - expected).abs() < 1e-6, "alpha at x={x}: {:?}", out.rgba(x, 2));
+    }
+}
+
+#[test]
+fn bicubic_reduction_preserves_coverage_of_a_reflected_fractional_crop() {
+    let crop = Rect::new(-7, 5, 54, 42);
+    // The reflected crop covers [7.25, 37.75] × [7.25, 25.75] in the destination.
+    let h = Homography([-0.5, 0.0, 34.25, 0.0, 0.5, 4.75, 0.0, 0.0, 1.0]);
+    for (format, tolerance) in [(PixelFormat::RGBA8, 0.5 / 255.0), (PixelFormat::RGBA16, 0.5 / 65535.0), (PixelFormat::RGBA32F, 1e-6)] {
+        let mut src = Surface::new(format);
+        src.fill_rect(Rect::new(-12, 0, 59, 47), &[1.0, 0.0, 0.0, 1.0]);
+        src.fill_rect(crop, &[0.125, 0.375, 0.625, 0.5]);
+        let out = warp_surface(&src, crop, &h, Interp::Bicubic).unwrap();
+        let want = src.rgba(0, 6);
+        for (x, y, coverage) in [(7, 7, 0.5625), (10, 7, 0.75), (37, 25, 0.5625), (37, 12, 0.75), (8, 8, 1.0), (6, 7, 0.0), (38, 25, 0.0)] {
+            let pixel = out.rgba(x, y);
+            assert!((pixel[3] - coverage * want[3]).abs() <= tolerance + 1e-7, "{format:?}, ({x}, {y}): {pixel:?}");
+            if coverage > 0.0 {
+                assert!(pixel[..3].iter().zip(&want[..3]).all(|(got, want)| (got - want).abs() <= tolerance), "{format:?}, ({x}, {y}): {pixel:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reduced_subpixel_object_keeps_its_covered_area() {
+    let mut src = Surface::new(PixelFormat::RGBA32F);
+    let rect = Rect::new(0, 0, 60, 36);
+    src.fill_rect(rect, &[0.125, 0.125, 0.125, 1.0]);
+    let h = Homography([0.001, 0.0, 10.95, 0.0, 0.001, 7.97, 0.0, 0.0, 1.0]);
+    let out = warp_surface(&src, rect, &h, Interp::Bicubic).unwrap();
+    // A rectangle covering [10.95, 11.01] × [7.97, 8.006] intersects four pixels.
+    for (x, y, overlap) in [(10, 7, 0.05 * 0.03), (11, 7, 0.01 * 0.03), (10, 8, 0.05 * 0.006), (11, 8, 0.01 * 0.006)] {
+        let actual = out.rgba(x, y);
+        assert!((actual[3] - overlap).abs() < 1e-7, "({x}, {y}): expected {overlap}, got {actual:?}");
+        assert_eq!(&actual[..3], &[0.125; 3]);
+    }
+    assert_eq!(out.content_bounds(), Rect::new(10, 7, 12, 9));
+
+    // The same source fits entirely within one destination pixel at this placement.
+    let h = Homography([0.001, 0.0, 10.47, 0.0, 0.001, 7.48, 0.0, 0.0, 1.0]);
+    let out = warp_surface(&src, rect, &h, Interp::Bicubic).unwrap();
+    assert!((out.rgba(10, 7)[3] - 0.06 * 0.036).abs() < 1e-7);
+    assert_eq!(out.content_bounds(), Rect::new(10, 7, 11, 8));
+}

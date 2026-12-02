@@ -12,7 +12,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 use serde::{Deserialize, Serialize};
 
-use crate::resample::{Resample, resize_surface};
+use crate::resample::prefilter_transform;
 
 /// 3×3 projective matrix, row-major: `[x', y', w'] = H · [x, y, 1]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -393,6 +393,9 @@ fn warp(
     }
     let mut h = *h;
     let mut src_rect = src_rect;
+    let corners = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
+        .map(|(x, y)| h.apply(x as f64, y as f64));
+    let mut edges = [src_rect.x0, src_rect.y0, src_rect.x1, src_rect.y1].map(f64::from);
     // Pre-reduce for large downscales (bicubic alone aliases below ~50%). With a clip, the scale
     // that matters is the one at the source point landing in the clip's centre.
     let (cx, cy) = match clip.and_then(|c| Some((c, h.inverse()?))) {
@@ -405,17 +408,19 @@ fn warp(
     // brought down by the whole local scale first and the warp samples it at about 1:1; a plain
     // 4×4 kernel at 50 % aliased (Photoshop 27.11 Free Transform, 50 % of an impulse image).
     // Bilinear samples the source directly, as Photoshop's does (exact at 50 % without a prefilter).
-    if interp == Interp::Bicubic && scale < 0.999 && scale > 0.0 {
+    let prefiltered = interp == Interp::Bicubic && scale < 0.999 && scale > 0.0;
+    if prefiltered {
         let f = scale.max(1.0 / 64.0);
-        reduced = resize_surface(src, f, f, Resample::Bicubic);
+        // Prefilter with the same edge samples as the warp. Transparency outside the quad
+        // belongs to the final coverage calculation.
+        reduced = prefilter_transform(src, f, src_rect, ctl);
         src = &reduced;
         h = h.mul(&Homography([1.0 / f, 0.0, 0.0, 0.0, 1.0 / f, 0.0, 0.0, 0.0, 1.0]));
         src_rect = crate::resample::scaled_rect(src_rect, f, f);
+        edges = edges.map(|edge| edge * f);
     }
+    let [left, top, right, bottom] = edges;
     let Some(inv) = h.inverse() else { return Ok(out) };
-    // Destination bounds: the warped corners (plus a pixel for filter support).
-    let corners = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
-        .map(|(x, y)| h.apply(x as f64, y as f64));
     // A sampled pixel's inverse w is 1 / (forward w at its source point). While the forward w keeps one sign over the source
     // (plus the margin the sampler reads), every sampled pixel lies at least `w_lo` from the inverse horizon, so clipping a tile
     // there keeps its footprint exact and bounded even when a steep Distort brings that horizon into the tile (#2271).
@@ -522,6 +527,10 @@ fn warp(
         let extent = |e: f64| if e.is_finite() && e > 1e-12 { e } else { 1.0 };
         let foot_u = extent((dx.0 - o.0).abs() + (dy.0 - o.0).abs());
         let foot_v = extent((dx.1 - o.1).abs() + (dy.1 - o.1).abs());
+        // When the reduced object is narrower than a pixel, its whole span bounds the overlap.
+        let (max_u, max_v) = if prefiltered { (((right - left) / foot_u).min(1.0), ((bottom - top) / foot_v).min(1.0)) } else { (1.0, 1.0) };
+        let (u0, v0) = (f64::from(src_rect.x0) - 1.0, f64::from(src_rect.y0) - 1.0);
+        let (u1, v1) = (f64::from(src_rect.x1), f64::from(src_rect.y1));
         let w = t.width() as usize;
         let len = w.checked_mul(t.height() as usize).and_then(|v| v.checked_mul(n)).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
         let bytes = len.checked_mul(std::mem::size_of::<f32>()).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
@@ -535,11 +544,33 @@ fn warp(
                 if front.is_some_and(|s| s * inv.w(x as f64 + 0.5, y as f64 + 0.5) <= 0.0) {
                     continue;
                 }
-                let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
-                let (u, v) = (u - 0.5, v - 0.5);
-                if u < src_rect.x0 as f64 - 1.0 || v < src_rect.y0 as f64 - 1.0 || u > src_rect.x1 as f64 || v > src_rect.y1 as f64 {
+                let (uc, vc) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
+                if !uc.is_finite() || !vc.is_finite() {
                     continue;
                 }
+                let (u, v) = (uc - 0.5, vc - 0.5);
+                let outside = u < u0 || v < v0 || u > u1 || v > v1;
+                if outside && !prefiltered {
+                    continue;
+                }
+                let opacity = if interp == Interp::Nearest {
+                    1.0
+                } else {
+                    // Coverage uses the fractional geometric edges of the prefiltered source.
+                    let cu = ((uc - left).min(right - uc) / foot_u + 0.5).clamp(0.0, max_u);
+                    let cv = ((vc - top).min(bottom - vc) / foot_v + 0.5).clamp(0.0, max_v);
+                    cu * cv
+                };
+                if opacity <= 0.0 {
+                    continue;
+                }
+                let (u, v) = if outside {
+                    // A subpixel placement can cover part of a pixel whose centre is far
+                    // past the frame. Repeat the source edge within the covered part.
+                    (u.clamp(u0, u1), v.clamp(v0, v1))
+                } else {
+                    (u, v)
+                };
                 acc[..n].fill(0.0);
                 match interp {
                     Interp::Nearest => {
@@ -566,22 +597,13 @@ fn warp(
                             for (i, wxi) in wx.iter().enumerate() {
                                 let k = wxi * wyj;
                                 for (c, s) in acc.iter_mut().enumerate().take(n) {
-                                    *s += clamped(ix - 1 + i as i32, iy - 1 + j as i32, c) * k;
+                                    *s += clamped(ix.saturating_add(i as i32 - 1), iy.saturating_add(j as i32 - 1), c) * k;
                                 }
                             }
                         }
                     }
                 }
-                if interp != Interp::Nearest {
-                    // How much of this pixel the warped source rect covers, per axis.
-                    let (uc, vc) = (u + 0.5, v + 0.5);
-                    let cu = ((uc - src_rect.x0 as f64).min(src_rect.x1 as f64 - uc) / foot_u + 0.5).clamp(0.0, 1.0);
-                    let cv = ((vc - src_rect.y0 as f64).min(src_rect.y1 as f64 - vc) / foot_v + 0.5).clamp(0.0, 1.0);
-                    for s in acc.iter_mut().take(n) {
-                        *s *= cu * cv;
-                    }
-                }
-                let al = acc[a].clamp(0.0, 1.0);
+                let al = (acc[a] * opacity).clamp(0.0, 1.0);
                 if al <= 0.0 {
                     continue;
                 }
