@@ -693,6 +693,21 @@ fn independent_of_document(id: &str) -> bool {
     PREFIXES.iter().any(|p| id.starts_with(p)) || IDS.contains(&id)
 }
 
+/// The path and the identity observed on the handle used to decode it.
+#[derive(Clone, Debug)]
+pub struct OpenedFile {
+    pub path: String,
+    pub identity: photocraft_io::FileIdentity,
+}
+
+/// A decoded document waiting for the shell to resolve an open prompt.
+#[derive(Debug)]
+pub struct HeldOpen {
+    pub document: Document,
+    pub read_only: bool,
+    pub opened_file: Option<OpenedFile>,
+}
+
 /// Imports the file at `path`, taking its identity from the very handle it decodes.
 ///
 /// `expected` is the identity approved for this file, if any. It is checked against the opened
@@ -1295,7 +1310,7 @@ impl Session {
         let refuse_linked = self.shared_update_files || matches!(&verification, OpenVerification::ClaimedNative(_));
         let test_memory_scope = photocraft_io::memory::TestMemoryScope::capture();
         enum WorkResult {
-            Decoded(Box<(photocraft_io::ImportResult, bool)>),
+            Decoded { imported: Box<(photocraft_io::ImportResult, bool)>, opened_file: Option<OpenedFile> },
             PreflightNeeded { required: u64, soft_limit: u64, hard_limit: u64, available_ram: Option<u64>, source: OpenSource, fingerprint: SourceFingerprint },
         }
         self.start_job_with_spawn(
@@ -1334,7 +1349,7 @@ impl Session {
                         ctx.progress(0.02, "Decoding");
                         let res = ctx.stage(0.02, 0.95, "Decoding", |ctl| photocraft_io::import_for_open_with(&name_w, &bytes, &opts, ctl));
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported)),
+                            Ok(imported) => WorkResult::Decoded { imported: Box::new(imported), opened_file: None },
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // The buffer cannot change while it is decoded, so the identity
                                 // captured before reading is still exact.
@@ -1354,11 +1369,18 @@ impl Session {
                             OpenVerification::Ordinary(_) => import_path(&name_w, &p, &opts, expected_fingerprint, ctl, &mut opened),
                             #[cfg(windows)]
                             OpenVerification::ClaimedNative(claim) => {
-                                photocraft_io::import_claimed_native_document(&name_w, std::path::Path::new(&p), claim, &opts, ctl)
+                                let decoded = photocraft_io::import_claimed_native_document(&name_w, std::path::Path::new(&p), claim, &opts, ctl);
+                                if decoded.is_ok() {
+                                    opened = Some(claim.clone());
+                                }
+                                decoded
                             }
                         });
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported)),
+                            Ok(imported) => {
+                                let opened_file = opened.map(|identity| OpenedFile { path: p, identity });
+                                WorkResult::Decoded { imported: Box::new(imported), opened_file }
+                            }
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // This identity is the one read from the handle that was
                                 // estimated, and the verified import refused a handle that is
@@ -1378,7 +1400,7 @@ impl Session {
 
                 match &outcome {
                     WorkResult::PreflightNeeded { .. } => Ok(outcome),
-                    WorkResult::Decoded(imported) => {
+                    WorkResult::Decoded { imported, .. } => {
                         #[cfg(windows)]
                         if refuse_linked && !crate::link_watch::linked_files(&imported.0.document).is_empty() {
                             return Err(EngineError::Other("The update editor cannot open a document with linked smart objects.".into()));
@@ -1423,7 +1445,7 @@ impl Session {
                         "uncertainCapacityWarning": uncertain_capacity,
                     }))
                 }
-                WorkResult::Decoded(imported) => {
+                WorkResult::Decoded { imported, opened_file } => {
                     let (mut r, damaged) = *imported;
                     crate::file_cmds::tag_exr_colorspace(s, &name_a, &mut r.document);
                     crate::file_cmds::raw_defaults(s, &r.warnings, &mut r.document);
@@ -1431,13 +1453,14 @@ impl Session {
                     let damaged = confirm_damage && damaged;
                     let question = s.color().open_question(&r.document).filter(|_| !raw);
                     if damaged || question.is_some() {
-                        let held = s.hold_open(r.document, r.source_read_only);
+                        let held = s.hold_open_with_source(HeldOpen { document: r.document, read_only: r.source_read_only, opened_file });
                         return Ok(json!({"held": held, "name": name_a, "warnings": r.warnings, "color": question, "damaged": damaged}));
                     }
                     let (index, color) = s.open_document(r.document, None);
                     let id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
                     if let Some(st) = s.active_mut() {
                         st.source_read_only = r.source_read_only;
+                        st.opened_file = opened_file;
                     }
                     Ok(json!({"document": index, "docId": id.0, "name": name_a, "warnings": r.warnings, "color": color}))
                 }

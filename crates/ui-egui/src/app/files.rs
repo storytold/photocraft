@@ -145,6 +145,7 @@ impl PhotocraftApp {
             self,
             open_prompt::Held {
                 doc,
+                opened_file: None,
                 read_only: photocraft_io::affinity::is_affinity(bytes),
                 damage_pending: damaged,
                 name: name.to_string(),
@@ -604,7 +605,6 @@ impl PhotocraftApp {
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
         let (bytes, warnings) = export(&st.doc, &path, settings)?;
-        let write = self.services.write.as_mut().ok_or("no writer configured")?;
         #[cfg(windows)]
         if let Some(destination) = destination {
             destination.write_bytes(&bytes, &|_| {}).map_err(|error| error.to_string())?;
@@ -612,10 +612,10 @@ impl PhotocraftApp {
                 self.remember_published_update_file(Some(destination.published()?));
             }
         } else {
-            write(&path, &bytes)?;
+            self.services.write.as_mut().ok_or("no writer configured")?(&path, &bytes)?;
         }
         #[cfg(not(windows))]
-        write(&path, &bytes)?;
+        self.services.write.as_mut().ok_or("no writer configured")?(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
         self.saved(doc, revision, &path, &warnings, copy);
         Ok(Some((path, warnings)))
@@ -738,6 +738,12 @@ impl PhotocraftApp {
             }
         } else if self.disk_stamps.get(&doc).is_some_and(|(own, _)| own == path) {
             // A copy written over the document's own file is this app's change too.
+            let _ = self.with_document(doc, |app| {
+                if let Some(state) = app.session.active_mut() {
+                    state.opened_file = None;
+                }
+                Ok(())
+            });
             self.remember_stamp(doc, path);
         }
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);

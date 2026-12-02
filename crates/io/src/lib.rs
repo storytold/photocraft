@@ -869,6 +869,8 @@ pub fn import_file_for_open_with(
 /// stops for a high-memory approval, the identity is read again from a duplicate of the same
 /// handle: a file rewritten in place while its estimate was checked is refused, so the approval
 /// always refers to the bytes that will be decoded.
+/// A successful ordinary decode only supplies an identity if the same handle still
+/// reports it after decoding.
 ///
 /// A missing or unreadable metadata field fails the open instead of decoding under an identity
 /// that cannot be verified.
@@ -972,6 +974,8 @@ fn import_verified_file(
             return Err(IoError::SourceChanged);
         }
         *identity_out = Some(after);
+    } else if result.is_ok() {
+        *identity_out = FileIdentity::of_handle(&watch).ok().filter(|after| after == &identity);
     }
     result
 }

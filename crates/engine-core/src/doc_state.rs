@@ -10,6 +10,9 @@ pub struct DocState {
     /// Anchor of range selection (the last plainly or command-clicked layer).
     pub layer_anchor: Option<LayerId>,
     pub path: Option<String>,
+    /// The original on-disk source read into this tab, when it was verified at decode time.
+    #[plain_data(assume = "OpenedFile contains an owned path and read-only file metadata")]
+    pub opened_file: Option<crate::jobs::OpenedFile>,
     /// An Affinity document (or its preview) must not acquire the native source as its Save path.
     pub source_read_only: bool,
     /// Counts the edit steps: save state ([`Self::is_dirty`]) and damage measure from it. Views key on the `Tracked`
@@ -153,6 +156,7 @@ impl DocState {
             history,
             layer_anchor: active_layer,
             path,
+            opened_file: None,
             source_read_only: false,
             revision: 1,
             saved_revision: 1,

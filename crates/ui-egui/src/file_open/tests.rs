@@ -130,6 +130,48 @@ fn retained_source_claims_its_live_tab_and_keeps_ordinary_open_local() {
     assert!(matches!(peer.claim_document(separate), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
 }
 
+#[cfg(windows)]
+#[test]
+fn retained_source_refuses_a_path_changed_after_decode() {
+    let ordinary = tempfile::tempdir().unwrap();
+    let coordination = tempfile::tempdir().unwrap();
+    let path = ordinary.path().join("opened.pcraft");
+    let earlier = ordinary.path().join("earlier.pcraft");
+    let document = Document::with_background("Ordinary", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, photocraft_color::Color::WHITE);
+    let bytes = photocraft_format::save_to_bytes(&document, &Default::default()).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let decoded = photocraft_io::FileIdentity::of_path(&path).unwrap();
+    let services = Services {
+        file_stamp: Some(Box::new(|path| {
+            let identity = photocraft_io::FileIdentity::of_path(std::path::Path::new(path)).ok()?;
+            Some(crate::FileStamp { len: identity.len, modified: Some(identity.modified), windows_file_id: identity.windows_file_id })
+        })),
+        ..Default::default()
+    };
+    let mut source = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    source.background_jobs = true;
+    source.open_path(path.to_str().unwrap()).unwrap();
+    let tab = source.jobs.opens.pop().unwrap();
+    let result = source.session.wait_job(tab.job).unwrap();
+    let _ = source.session.poll_jobs();
+
+    std::fs::rename(&path, earlier).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let replacement = photocraft_io::FileIdentity::of_path(&path).unwrap();
+    assert_ne!(decoded.windows_file_id, replacement.windows_file_id);
+    crate::jobs_ui::finish_open_tab(&mut source, &tab, &result).unwrap();
+    let state = source.session.active().unwrap();
+    assert_eq!(state.path.as_deref(), path.to_str());
+    assert_eq!(state.opened_file.as_ref().unwrap().identity, decoded);
+    assert_eq!(source.disk_stamps.get(&state.doc.id).unwrap().1.windows_file_id, replacement.windows_file_id);
+
+    let owner = crate::update_file_ownership::UpdateFileOwnership::new(coordination.path()).unwrap();
+    let error = source.admit_update_file_ownership::<()>(owner.clone(), || panic!("a changed file reached the update offer")).unwrap_err();
+    assert!(error.contains("could not verify"), "{error}");
+    assert!(source.update_file_ownership.is_none());
+    assert!(owner.claim_document(path.to_str().unwrap()).is_ok());
+}
+
 /// Writes recorded by the fake writer: (path, bytes).
 type Written = Rc<RefCell<Vec<(String, Vec<u8>)>>>;
 

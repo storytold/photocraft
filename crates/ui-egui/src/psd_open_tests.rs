@@ -586,6 +586,7 @@ fn profile_cancel_cancels_whole_queue_including_memory_prompts() {
         &mut app,
         crate::open_prompt::Held {
             doc: photocraft_doc::Document::new("test", photocraft_geom::Size::new(4, 4), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8),
+            opened_file: None,
             read_only: false,
             damage_pending: false,
             name: "profile.psd".into(),
@@ -618,6 +619,7 @@ fn mixed_prompts_follow_arrival_order_fifo() {
         &mut app,
         crate::open_prompt::Held {
             doc: photocraft_doc::Document::new("test", photocraft_geom::Size::new(4, 4), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8),
+            opened_file: None,
             read_only: false,
             damage_pending: true,
             name: "first_damage.psd".into(),

@@ -244,11 +244,7 @@ impl crate::PhotocraftApp {
         for state in self.session.documents() {
             let Some(path) = state.path.as_deref() else { continue };
             let claim = owner.claim_document(path).map_err(|error| error.to_string())?;
-            let identity = &claim.identity;
-            let stamp_matches = self.disk_stamps.get(&state.doc.id).is_some_and(|(recorded, stamp)| {
-                recorded == path && stamp.len == identity.len && stamp.modified == Some(identity.modified) && stamp.windows_file_id == identity.windows_file_id
-            });
-            if !stamp_matches {
+            if !state.opened_file.as_ref().is_some_and(|opened| opened.path == path && opened.identity == claim.identity) {
                 return Err(crate::i18n::fmt(tl!("PhotoCraft could not verify the open document's file: {path}"), &[("path", path)]));
             }
             claims.insert(path.to_owned(), claim);
