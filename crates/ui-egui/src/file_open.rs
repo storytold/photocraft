@@ -12,6 +12,12 @@ use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use photocraft_doc::DocId;
 use photocraft_engine::file_cmds::{is_template, untitled_name};
 
+/// The existing open that was revealed instead of opening a second copy.
+pub(crate) enum ExistingOpen {
+    Document,
+    Pending,
+}
+
 /// A request from the operating system, delivered by the platform shell through
 /// [`Services::os_events`](crate::Services::os_events).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,16 +27,6 @@ pub enum OsEvent {
     /// Quit (e.g. the Dock menu's Quit, log out): goes through the normal close path, which asks
     /// about unsaved changes.
     Quit,
-}
-
-/// The updated editor's result for a file already admitted by the host.
-#[cfg(windows)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClaimedOpenStatus {
-    /// A document tab already owns the open.
-    Open,
-    /// The normal open job or its user prompt still owns the request.
-    Pending,
 }
 
 #[cfg(windows)]
@@ -358,16 +354,11 @@ impl PhotocraftApp {
 
     /// Accept one native file from the update host and retain its claim while the open or tab lives.
     #[cfg(windows)]
-    pub fn open_claimed_native_document(&mut self, claim: crate::update_file_ownership::UpdateDocumentClaim) -> Result<ClaimedOpenStatus, String> {
-        self.open_claimed_native_document_in_order(claim, None)
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn open_claimed_native_document_in_order(
+    pub(crate) fn open_claimed_native_document(
         &mut self,
         claim: crate::update_file_ownership::UpdateDocumentClaim,
         order: Option<crate::jobs_ui::OpenOrder>,
-    ) -> Result<ClaimedOpenStatus, String> {
+    ) -> Result<(), String> {
         if self.update_receiver_is_parked() {
             return Err(crate::update_receiver::waiting_message().into());
         }
@@ -495,31 +486,35 @@ impl PhotocraftApp {
         opened
     }
 
-    /// Show the document already open from the file at `path`, or its tab while it is still
-    /// opening in the background, as Photoshop does, rather than open a second copy bound to the
-    /// same file (#6598). True when there was one.
+    /// Show the existing open rather than open a second copy bound to the same file (#6598).
     pub(crate) fn show_if_open(&mut self, path: &str) -> bool {
+        self.reveal_existing_open(path).is_some()
+    }
+
+    /// Reveal the matching document or its pending open using the ordinary Open identity rules.
+    pub(crate) fn reveal_existing_open(&mut self, path: &str) -> Option<ExistingOpen> {
         let canon = canonical(path);
         let same = |p: &str| same_file(p, path, canon.as_deref());
-        if let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(same)) {
+        let existing = if let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(same)) {
             self.session.set_active(i);
             self.jobs.focus = None;
+            ExistingOpen::Document
         } else if let Some(o) = self.jobs.opens.iter().find(|o| o.path.as_deref().is_some_and(|p| !is_template(p) && same(p))) {
             // A template still loading opens as another Untitled, as it does once loaded.
             self.jobs.focus = Some(o.job);
+            ExistingOpen::Pending
         } else if self.held_memory_prompts.iter().any(|m| m.path.as_deref().is_some_and(|p| !is_template(p) && same(p))) {
             // The file's high-memory prompt is already waiting: show it, don't queue a second
             // prompt and a second open for the same file. A template still opens again as
             // another Untitled, like one that is still loading.
             crate::open_prompt::advance_memory(self);
-            self.ui.chrome.home = None;
-            return true;
+            ExistingOpen::Pending
         } else {
-            return false;
-        }
+            return None;
+        };
         // The document count didn't change, so the Home screen wouldn't give way by itself.
         self.ui.chrome.home = None;
-        true
+        Some(existing)
     }
 
     /// Report one failed open in an OK alert, naming its source file once. Pass the source path

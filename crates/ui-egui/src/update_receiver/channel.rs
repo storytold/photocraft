@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{ClaimedOpenStatus, ExplicitUpdateOffer, GrantedDocument};
+use super::{ExplicitUpdateOffer, GrantedDocument};
 
 // Allow the UTF-8 representation of a long Windows path while bounding each complete message.
 const MAX_FRAME_BYTES: usize = 256 * 1024;
@@ -30,8 +30,6 @@ pub enum OfferOutcome {
     NotSent(String),
     /// The document already has a tab in the receiving editor.
     Open,
-    /// The receiving editor accepted the ordinary Open job or its prompt.
-    Pending,
     /// The matching receiver confirmed that it refused the offer.
     Refused(String),
     /// The offer may have arrived. Keep the source claims and never resubmit on this channel.
@@ -58,7 +56,6 @@ struct Receipt {
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 enum ReceiptOutcome {
     Open {},
-    Pending {},
     Refused { reason: String },
 }
 
@@ -93,7 +90,6 @@ impl ExplicitUpdateChannel {
         };
         match receipt.outcome {
             ReceiptOutcome::Open {} => OfferOutcome::Open,
-            ReceiptOutcome::Pending {} => OfferOutcome::Pending,
             ReceiptOutcome::Refused { reason } => OfferOutcome::Refused(reason),
         }
     }
@@ -141,8 +137,7 @@ impl ExplicitUpdateChannel {
                     .map_err(|_| "the update editor is no longer waiting for a file")?;
                 context.request_repaint();
                 match result.recv_timeout(EDITOR_REPLY_LIMIT).map_err(|error| error.to_string())? {
-                    Ok(ClaimedOpenStatus::Open) => ReceiptOutcome::Open {},
-                    Ok(ClaimedOpenStatus::Pending) => ReceiptOutcome::Pending {},
+                    Ok(()) => ReceiptOutcome::Open {},
                     Err(reason) => ReceiptOutcome::Refused { reason },
                 }
             }
@@ -177,7 +172,7 @@ mod tests {
     const ORDINARY: &str = r"C:\fixtures\ordinary.pcraft";
 
     #[test]
-    fn the_bound_offer_preserves_the_editors_pending_result() {
+    fn the_bound_offer_returns_the_editors_open_receipt() {
         let nonce = "21".repeat(32);
         let (send, requests) = mpsc::sync_channel::<ExplicitUpdateOffer>(1);
         let ctx = egui::Context::default();
@@ -190,7 +185,7 @@ mod tests {
                 assert_eq!(offer.authorization.revision, "43".repeat(32));
                 assert!(offer.authorization.reservation.is_valid());
                 assert!(!offer.reply_finished.load(Ordering::Acquire));
-                offer.reply.send(Ok(ClaimedOpenStatus::Pending)).unwrap();
+                offer.reply.send(Ok(())).unwrap();
                 offer.reply_finished
             });
             ExplicitUpdateChannel::new(nonce.clone())
@@ -208,7 +203,7 @@ mod tests {
         });
         assert!(reply_finished.load(Ordering::Acquire));
         let mut sent = Vec::new();
-        assert_eq!(ExplicitUpdateChannel::new(nonce).unwrap().offer(ORDINARY.into(), &mut sent, &mut receipt.as_slice()), OfferOutcome::Pending);
+        assert_eq!(ExplicitUpdateChannel::new(nonce).unwrap().offer(ORDINARY.into(), &mut sent, &mut receipt.as_slice()), OfferOutcome::Open);
         assert_eq!(sent, request);
     }
 
@@ -223,7 +218,7 @@ mod tests {
         let mut unknown = serde_json::to_vec(&serde_json::json!({
             "launch_nonce": nonce,
             "sequence": FIRST_OFFER,
-            "outcome": {"status": "pending", "extra": true},
+            "outcome": {"status": "pending"},
         }))
         .unwrap();
         unknown.push(b'\n');

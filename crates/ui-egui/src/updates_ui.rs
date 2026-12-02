@@ -147,7 +147,6 @@ impl PhotocraftApp {
         use crate::update_receiver::OfferOutcome;
         let status = match outcome {
             OfferOutcome::Open => tl!("The document is open in the updated editor."),
-            OfferOutcome::Pending => tl!("The updated editor is opening the document."),
             OfferOutcome::NotSent(reason) | OfferOutcome::Refused(reason) | OfferOutcome::Indeterminate(reason) => {
                 crate::notices::error(self, reason);
                 return;
@@ -177,8 +176,31 @@ pub(crate) fn start_explicit_open(app: &mut PhotocraftApp, path: String) -> Resu
     if !app.can_open_in_updated_editor() {
         return Err(tl!("The updated editor is unavailable for this open.").into());
     }
-    if app.show_if_open(&path) {
-        return Err(tl!("That document is already open or opening in this editor.").into());
+    if let Some(existing) = app.reveal_existing_open(&path) {
+        use crate::file_open::ExistingOpen;
+        let target = app.stable_update_release().and_then(|release| release.version.as_ref()).map(ToString::to_string);
+        let Some(target) = target else {
+            return Err(tl!("The updated editor is unavailable for this open.").into());
+        };
+        let reason = match existing {
+            ExistingOpen::Document if app.session.active().is_some_and(|document| document.is_dirty()) => {
+                tl!("This tab has unsaved edits. The handoff opens closed files only.")
+            }
+            ExistingOpen::Document => tl!("This handoff can only open files that are closed in the current editor."),
+            ExistingOpen::Pending => tl!("The file is already opening in the current editor."),
+        };
+        let message = crate::i18n::fmt(
+            tl!("{document} will stay in PhotoCraft {current}. It could not move to PhotoCraft {target}. {reason}"),
+            &[
+                ("document", &crate::file_open::display_name(&path)),
+                ("current", photocraft_engine::build_info::VERSION),
+                ("target", &target),
+                ("reason", reason),
+            ],
+        );
+        craft::ui::runtime::access::announce(app.ctx(), message.clone(), craft::ui::runtime::access::Politeness::Polite);
+        crate::dialogs::alerts::alert(app, message.clone());
+        return Err(message);
     }
     let start = app.updates_rt.explicit_open.clone().ok_or("the desktop update host is unavailable")?;
     start(app, path)?;
@@ -370,6 +392,77 @@ mod tests {
         assert!(!app.file_dialog_open());
         app.observe_explicit_update(|_| true);
         assert!(!app.can_open_in_updated_editor());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_dirty_open_tab_stays_editable_when_the_updated_editor_cannot_take_it() {
+        use egui::accesskit::Role;
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+
+        let mut app = app();
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("untouched.pcraft");
+        app.run("file.new", serde_json::json!({"width": 32, "height": 32})).unwrap();
+        let original = photocraft_format::save_to_bytes(&app.session.active().unwrap().doc, &Default::default()).unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let path = path.to_str().unwrap();
+        app.session.saved_to(path.into());
+        app.run("layer.new.layer", serde_json::json!({})).unwrap();
+        let document = app.session.active().unwrap();
+        let (id, revision) = (document.doc.id, document.revision);
+        assert!(document.is_dirty());
+
+        let offered = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let observed = offered.clone();
+        app.enable_explicit_update_open(move |_, path| {
+            observed.replace(Some(path));
+            Ok(())
+        });
+        preview_release(&mut app, "99.0.0", "https://example.invalid");
+        let ctx = app.ctx().clone();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !app.can_open_in_updated_editor() {
+            assert!(std::time::Instant::now() < deadline, "the updater did not publish the inspected release");
+            app.updates_rt.updater.as_mut().unwrap().tick(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let refusal = start_explicit_open(&mut app, path.into()).unwrap_err();
+        assert!(refusal.contains("untouched.pcraft") && refusal.contains("unsaved edits"));
+        assert!(refusal.contains(photocraft_engine::build_info::VERSION) && refusal.contains("99.0.0"));
+        assert!(offered.borrow().is_none(), "a refused tab must never reach the host");
+        let document = app.session.active().unwrap();
+        assert_eq!((document.doc.id, document.revision), (id, revision));
+        assert_eq!(std::fs::read(path).unwrap(), original);
+
+        crate::theme::install_fonts(&ctx);
+        crate::theme::apply(&ctx, &crate::theme::AppTheme::pro());
+        let mut harness = Harness::builder()
+            .with_context(ctx)
+            .with_size(egui::vec2(640.0, 480.0))
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+        harness.run_steps(4);
+        let alert = harness.get_by_role(Role::AlertDialog);
+        assert_eq!(alert.accesskit_node().description().as_deref(), Some(refusal.as_str()));
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(4);
+        assert!(harness.query_all_by_role(Role::AlertDialog).next().is_none());
+
+        let app = harness.state_mut();
+        app.run("layer.new.layer", serde_json::json!({})).unwrap();
+        let document = app.session.active().unwrap();
+        assert_eq!(document.doc.id, id);
+        assert!(document.is_dirty() && document.revision != revision);
+
+        let other = fixture.path().join("unopened.pcraft");
+        std::fs::write(&other, &original).unwrap();
+        let other = other.to_string_lossy().into_owned();
+        start_explicit_open(app, other.clone()).unwrap();
+        assert_eq!(offered.borrow().as_deref(), Some(other.as_str()));
     }
 
     #[cfg(windows)]

@@ -715,20 +715,26 @@ mod tests {
         let reservation = claim.handoff_reservation().clone();
         let before = claim.handoff_revision();
         let grant_digest = "12".repeat(32);
-        claim.restrict_receiver(&reservation, grant_digest.clone())?;
+        drop(claim);
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.restore_updated_profile(
+            receiver.clone(),
+            crate::update_receiver::GrantedDocument { reservation: reservation.clone(), revision: before.clone(), grant_digest: grant_digest.clone() },
+        )
+        .map_err(io::Error::other)?;
+        let claim = receiver.claim_recovery_document(path, None)?;
         let destination = receiver.reserve_destination(path, Some(&claim))?;
         destination.write_bytes(b"document saved by the updated editor", &|_| {})?;
         let published = destination.published()?;
         let after = published.handoff_revision();
         assert_ne!(before, after);
-        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let _ = app.enable_update_file_protection(receiver);
         app.remember_published_update_file(Some(published));
         let current = app.autosave_update_file(Some(path)).unwrap();
         let wrong_grant = UpdateRecoveryFile::Claimed { grant_digest: "34".repeat(32), file_revision: after };
         drop(destination);
         drop(claim);
         drop(app);
+        drop(receiver);
 
         let reopened = UpdateFileOwnership::new(directory.path())?;
         reopened.restore_receiver(reservation, before, grant_digest)?;

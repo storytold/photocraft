@@ -7,7 +7,7 @@ use std::sync::{
 };
 
 use crate::PhotocraftApp;
-use crate::file_open::{ClaimedOpenStatus, is_native_update_document_path};
+use crate::file_open::is_native_update_document_path;
 use crate::jobs_ui::OpenOrder;
 use crate::update_file_ownership::{UpdateDocumentReservation, UpdateFileOwnership};
 
@@ -23,7 +23,7 @@ pub struct ExplicitUpdateOffer {
     /// The document and revision attested by the source's durable grant.
     pub authorization: GrantedDocument,
     /// Whether the regular PhotoCraft import attached the offered document or refused it.
-    pub reply: Sender<Result<ClaimedOpenStatus, String>>,
+    pub reply: Sender<Result<(), String>>,
     // The transport has finished its reply attempt. An empty receiver can then close.
     reply_finished: Arc<AtomicBool>,
 }
@@ -49,7 +49,7 @@ pub(crate) struct UpdateOpenCompletion {
     pub(crate) order: OpenOrder,
     path: String,
     identity: photocraft_io::FileIdentity,
-    reply: Sender<Result<ClaimedOpenStatus, String>>,
+    reply: Sender<Result<(), String>>,
     reply_finished: Arc<AtomicBool>,
 }
 
@@ -195,7 +195,7 @@ impl PhotocraftApp {
                 // OpenOrder follows this attempt through the worker and its ordinary open prompts.
                 let order = OpenOrder { batch: crate::jobs_ui::begin_batch(self), seq: 0 };
                 self.update_open_completion = Some(UpdateOpenCompletion { order, path, identity: claim.identity(), reply, reply_finished });
-                if let Err(reason) = self.open_claimed_native_document_in_order(claim, Some(order)) {
+                if let Err(reason) = self.open_claimed_native_document(claim, Some(order)) {
                     self.refuse_update_open(Some(order), reason);
                 }
                 crate::jobs_ui::end_batch(self);
@@ -216,7 +216,7 @@ impl PhotocraftApp {
         });
         if attached {
             // The installed tab owns its claim even if the receipt is lost.
-            let _ = completion.reply.send(Ok(ClaimedOpenStatus::Open));
+            let _ = completion.reply.send(Ok(()));
         }
     }
 
@@ -262,7 +262,7 @@ mod tests {
         GrantedDocument { revision: claim.handoff_revision(), grant_digest: "12".repeat(32), reservation: claim.handoff_reservation().clone() }
     }
 
-    fn already_replied(path: &str, authorization: GrantedDocument, reply: Sender<Result<ClaimedOpenStatus, String>>) -> ExplicitUpdateOffer {
+    fn already_replied(path: &str, authorization: GrantedDocument, reply: Sender<Result<(), String>>) -> ExplicitUpdateOffer {
         ExplicitUpdateOffer { path: path.into(), authorization, reply, reply_finished: Arc::new(AtomicBool::new(true)) }
     }
 
@@ -314,7 +314,7 @@ mod tests {
         offer.send(already_replied(&first, first_grant, reply)).ok().unwrap();
         offer.send(already_replied(&separate, separate_grant, extra_reply)).ok().unwrap();
         editor.poll_update_receiver(&ctx);
-        assert_eq!(result.try_recv().unwrap(), Ok(ClaimedOpenStatus::Open));
+        assert_eq!(result.try_recv().unwrap(), Ok(()));
         assert_eq!(extra_result.try_recv(), Err(TryRecvError::Disconnected));
         assert!(!editor.update_receiver_is_parked());
         assert_eq!(editor.session.documents().len(), 1);
@@ -356,7 +356,7 @@ mod tests {
             crate::jobs_ui::tick(&mut editor, &context);
             match result.try_recv() {
                 Ok(receipt) => {
-                    assert_eq!(receipt, Ok(ClaimedOpenStatus::Open));
+                    assert_eq!(receipt, Ok(()));
                     break;
                 }
                 Err(TryRecvError::Empty) => {
@@ -483,22 +483,6 @@ mod tests {
         assert!(editor.update_receiver_is_parked());
         assert!(editor.allow_close);
         assert!(editor.session.documents().is_empty());
-    }
-
-    #[test]
-    fn a_recovered_profile_cannot_attach_an_autosave_to_a_changed_save_path() {
-        let ordinary = tempfile::tempdir().unwrap();
-        let coordination = tempfile::tempdir().unwrap();
-        let selected = ordinary.path().join("selected.pcraft");
-        std::fs::write(&selected, b"before update").unwrap();
-        let path = selected.to_str().unwrap();
-        let owner = UpdateFileOwnership::new(coordination.path()).unwrap();
-        let grant = authorization(&owner, path);
-        let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
-        editor.restore_updated_profile(owner.clone(), grant).unwrap();
-        assert!(owner.claim_recovery_document(path, None).is_ok());
-        std::fs::write(&selected, b"saved in a different revision of the document").unwrap();
-        assert!(owner.claim_recovery_document(path, None).is_err());
     }
 
     #[test]

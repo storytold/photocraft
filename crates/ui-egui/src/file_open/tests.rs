@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 #[cfg(windows)]
 #[test]
-fn claimed_update_open_reports_pending_until_its_document_is_installed() {
+fn a_background_claim_protects_the_file_until_its_tab_closes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("incoming.pcraft");
     let source = Document::with_background("Incoming", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, photocraft_color::Color::WHITE);
@@ -26,11 +26,11 @@ fn claimed_update_open_reports_pending_until_its_document_is_installed() {
     let other = crate::update_file_ownership::UpdateFileOwnership::new(coordination.path()).unwrap();
     let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     editor.background_jobs = true;
-    assert_eq!(editor.open_claimed_native_document(owning.claim_document(path).unwrap()), Ok(ClaimedOpenStatus::Pending));
+    editor.open_claimed_native_document(owning.claim_document(path).unwrap(), None).unwrap();
     assert!(editor.session.documents().is_empty());
     assert!(matches!(other.claim_document(path), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
     assert!(other.claim_document(separate.to_str().unwrap()).is_ok());
-    assert!(editor.open_claimed_native_document(owning.claim_document(path).unwrap()).is_err());
+    assert!(editor.open_claimed_native_document(owning.claim_document(path).unwrap(), None).is_err());
 
     let ctx = editor.ctx().clone();
     let start = std::time::Instant::now();
@@ -68,7 +68,7 @@ fn saving_an_admitted_document_keeps_its_current_file_claim() {
         ..Default::default()
     };
     let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), services);
-    assert_eq!(editor.open_claimed_native_document(ownership.claim_document(path).unwrap()), Ok(ClaimedOpenStatus::Open));
+    editor.open_claimed_native_document(ownership.claim_document(path).unwrap(), None).unwrap();
 
     for layers_added in 1..=2 {
         editor.session.execute("layer.new.layer", json!({})).unwrap();

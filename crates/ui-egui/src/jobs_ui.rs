@@ -364,20 +364,10 @@ pub(crate) fn start_claimed_native_open(
     path: &str,
     claim: photocraft_io::FileIdentity,
     order: Option<OpenOrder>,
-) -> Result<crate::file_open::ClaimedOpenStatus, String> {
-    use crate::file_open::ClaimedOpenStatus;
+) -> Result<(), String> {
     let name = crate::file_open::display_name(path);
-    match app.session.start_claimed_native_open(&name, path.to_owned(), claim, app.background_jobs).map_err(|error| error.to_string())? {
-        Started::Done(result) => {
-            finish_open(app, &name, Some(path), None, &result, None, order)?;
-            let opened = app.session.documents().iter().any(|state| state.path.as_deref() == Some(path));
-            Ok(if opened { ClaimedOpenStatus::Open } else { ClaimedOpenStatus::Pending })
-        }
-        Started::Job(job) => {
-            track_open(app, OpenTab { job, name, path: Some(path.to_owned()), error_source: None, slot: None, order });
-            Ok(ClaimedOpenStatus::Pending)
-        }
-    }
+    let started = app.session.start_claimed_native_open(&name, path.to_owned(), claim, app.background_jobs).map_err(|error| error.to_string())?;
+    finish_started_open(app, &name, Some(path.to_owned()), None, None, order, started)
 }
 
 /// A file opening in the background gets its tab: focused, with the status line naming it.
