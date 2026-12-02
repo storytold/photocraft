@@ -1057,7 +1057,7 @@ fn merging_down_applies_the_inherited_fill_to_the_baked_ink() {
     let cases = [(1.0f32, [1.0, 0.5, 1.0, 0.5], all), (0.5, [0.25, 0.125, 0.5, 0.25], all), (0.0, [0.0; 4], top_only)];
     for (fill, after, baked) in cases {
         for depth in [8, 16, 32] {
-            let mut s = Session::new();
+            let mut s = crate::session();
             s.execute("file.new", json!({"width": 160, "height": 120, "depth": depth, "background": "transparent"})).unwrap();
             let lower = rect_layer(&mut s, Rect::new(10, 10, 50, 50));
             let upper = rect_layer(&mut s, Rect::new(110, 10, 150, 50));
