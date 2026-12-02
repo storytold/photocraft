@@ -1,7 +1,7 @@
 use super::manage::fix_view_now;
 use super::planes::{GraySurface, color_count, materialize};
 use super::refs::{ChanRef, bad, parse_ref};
-use super::view::{ChannelTarget, touch};
+use super::view::{ChannelTarget, color_names, display_mode, touch};
 use super::{ColorMode, Document, EngineError, Layer, LayerId, Rect, Result, Session, Surface, Value, from_rgba, json, list};
 
 // ---------------------------------------------------------------------------------------------
@@ -518,11 +518,16 @@ pub(super) fn target_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 /// The channel shortcuts' modifier as the platform writes it, for error messages (`⌘4`, `Ctrl+4`).
 pub(super) const SLOT_KEY: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
 
+/// Number of component shortcuts before the alpha shortcuts, matching the channel rows in Indexed mode.
+pub(super) fn shortcut_color_count(doc: &Document) -> usize {
+    let count = color_names(display_mode(doc)).len();
+    if count > 1 { count } else { 0 }
+}
+
 /// ⌘2 composite, ⌘3… colour channels then alpha channels (Photoshop CC defaults).
 pub(super) fn target_slot(s: &mut Session, slot: usize) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let colors = color_count(doc);
-    let shown_colors = if colors > 1 { colors } else { 0 };
+    let shown_colors = shortcut_color_count(doc);
     let t = match slot {
         2 => ChannelTarget::Composite,
         n if n - 3 < shown_colors => ChannelTarget::Color(n - 3),
