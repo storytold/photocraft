@@ -57,7 +57,14 @@ fn destructive_adjustments_all_depths_and_modes_one_undo_step() {
     for (id, params) in &cases {
         for depth in DEPTHS {
             for mode in MODES {
+                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests).
                 let mut s = session(depth, mode);
+                if id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab") {
+                    let steps = s.active().unwrap().history.past_len();
+                    assert!(s.execute(id, params.clone()).is_err(), "{id} {depth} {mode}: refused");
+                    assert_eq!(s.active().unwrap().history.past_len(), steps, "{id} {depth} {mode}: no history step");
+                    continue;
+                }
                 let before = rgba(&s, 3, 3);
                 let steps = s.active().unwrap().history.past_len();
                 s.execute(id, params.clone()).unwrap_or_else(|e| panic!("{id} {depth} {mode}: {e}"));
@@ -271,7 +278,7 @@ fn color_lookup_file_round_trips_psd_in_its_own_format() {
         let mut s = session(8, "rgb");
         let r = s.execute("layer.newAdjustmentLayer.colorLookup", json!({"data": text, "fileName": file_name})).unwrap();
         let id = photocraft_doc::LayerId(r["layer"].as_u64().unwrap());
-        let want = LutSource { format, bytes: std::sync::Arc::new(text.as_bytes().to_vec()) };
+        let want = LutSource { format, bytes: std::sync::Arc::new(text.as_bytes().to_vec()), data_order_bgr: false, table_order_rgb: false };
         let source_of = |s: &Session| match adjustment_of(s, id) {
             Adjustment::ColorLookup { source, .. } => source,
             other => panic!("{other:?}"),

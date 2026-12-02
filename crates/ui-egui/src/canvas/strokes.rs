@@ -542,17 +542,10 @@ pub(super) fn feed_live_stroke_waiting(app: &mut PhotocraftApp, stroke: &PaintSt
     if l.preview_failed {
         return;
     }
-    let pose = &app.stylus.stroke;
-    // The same times `stroke_points` gives the commit (from the drag's first point).
-    let t0 = app.stylus.point_ms(0);
     let pts: Vec<_> = (l.fed..stroke.points.len())
         .filter_map(|i| {
             let p = stroke.points.get(i)?;
-            let t = pose.get(i).or(pose.last()).copied().unwrap_or_default();
-            let mut sp = photocraft_engine::paint::StrokePoint::new(p[0], p[1], p[2] as f32);
-            (sp.tilt_x, sp.tilt_y, sp.rotation) = (t[0], t[1], t[2]);
-            sp.time = app.stylus.point_ms(i) - t0;
-            Some(sp)
+            Some(app.stylus.stroke_point(i, p))
         })
         .collect();
     l.fed = stroke.points.len();
@@ -775,15 +768,10 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) {
         return;
     };
     // Points the live stroke hasn't rendered yet (the release frame's last moves).
-    let t0 = app.stylus.point_ms(0);
     let rest: Vec<_> = (l.fed..d.points.len())
         .filter_map(|i| {
             let q = d.points.get(i)?;
-            let t = app.stylus.stroke.get(i).or(app.stylus.stroke.last()).copied().unwrap_or_default();
-            let mut sp = photocraft_engine::paint::StrokePoint::new(q[0], q[1], q[2] as f32);
-            (sp.tilt_x, sp.tilt_y, sp.rotation) = (t[0], t[1], t[2]);
-            sp.time = app.stylus.point_ms(i) - t0;
-            Some(sp)
+            Some(app.stylus.stroke_point(i, q))
         })
         .collect();
     // What the live stroke's thread was still painting, then those points.
@@ -879,3 +867,15 @@ pub(crate) fn multiple_color_target(app: &PhotocraftApp) -> bool {
         && photocraft_engine::mask_view_cmds::current(st).is_none()
         && photocraft_engine::color_channels::selected(&app.session).is_some_and(|colors| colors.len() > 1)
 }
+
+/// A real Eraser mode change starts a new sequence of Shift-click strokes.
+pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
+    if app.ui.tool_options.eraser_mode != mode {
+        app.ui.tool_options.eraser_mode = mode.into();
+        app.last_stroke_end = None;
+    }
+}
+
+#[cfg(test)]
+#[path = "eraser_shift_click_mode_change_tests.rs"]
+mod eraser_shift_click_mode_change_tests;

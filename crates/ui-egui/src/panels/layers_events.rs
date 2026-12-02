@@ -140,7 +140,9 @@ fn thumb_click_actions(doc: &photocraft_doc::Document, id: LayerId, part: LayerP
         let params = match part {
             LayerPart::LayerMask | LayerPart::VectorMask => mask_kind(part).map(|k| crate::mask_thumbs_ui::load_params(l, k, mods)),
             LayerPart::FrameShape if l.frame.is_some() => Some(crate::mask_thumbs_ui::load_params(l, MaskKind::Vector, mods)),
-            LayerPart::Pixels | LayerPart::FrameShape if !doc.is_background(id) => {
+            // A group's folder icon has no pixels of its own to load (#16785); its masks load above. (An artboard row
+            // shows no such thumbnail.)
+            LayerPart::Pixels | LayerPart::FrameShape if !doc.is_background(id) && !l.is_group() => {
                 Some(json!({"channel": "transparency", "layer": id.0, "operation": craft::behavior::geometry::SelectionOperation::from_mods(mods).name()}))
             }
             _ => None,
@@ -262,7 +264,14 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                     }
                 }
                 LayerDrop::Mask(mv) if mv.part == LayerPart::LayerMask => {
-                    actions.push(("layer.layerMask.moveTo".into(), json!({"layer": mv.layer.0, "to": mv.to.0, "copy": mv.copy})));
+                    use crate::dialogs::replace_layer_mask_prompt as replace;
+                    let target = doc.layer(mv.to);
+                    if target.is_some_and(replace::asks_before_replacing) {
+                        // Asks "Replace Layer Mask?" first, unless "Don't show again" was ticked (#16787).
+                        actions.extend(replace::ask(app, mv.layer, mv.to, mv.copy));
+                    } else if target.is_some_and(|l| l.mask.is_none()) {
+                        actions.push(replace::move_action(mv.layer, mv.to, mv.copy, false));
+                    }
                 }
                 _ => {}
             }
@@ -324,6 +333,14 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         return;
     }
     match part {
+        // A second click on the targeted vector mask un-targets it: the pixels take the target and
+        // Paths drops the mask's path (#16783). The layer mask stays targeted instead.
+        Some(LayerPart::VectorMask) if was_active && app.ui.vector_mask_target => {
+            if app.ui.selected_path.as_deref() == Some("layer") {
+                app.ui.selected_path = None;
+            }
+            actions.push(("ui.vectorMaskTarget".into(), json!(false)));
+        }
         Some(LayerPart::VectorMask) => {
             app.ui.selected_path = Some("layer".into());
             actions.push(("ui.vectorMaskTarget".into(), json!(true)));
@@ -371,7 +388,11 @@ fn activate(
             let command = match on {
                 ActivateOn::Thumbnail(LayerPart::LayerMask | LayerPart::VectorMask) => {
                     let kind = if on == ActivateOn::Thumbnail(LayerPart::VectorMask) { MaskKind::Vector } else { MaskKind::Pixel };
-                    actions.push((if kind == MaskKind::Vector { "ui.vectorMaskTarget" } else { "ui.maskTarget" }.into(), json!(true)));
+                    // A plain double click's first click has already targeted the vector mask, or un-targeted the
+                    // targeted one, which this leaves as it is (#16783).
+                    if kind == MaskKind::Pixel || !ctx.input(|i| i.modifiers.is_none()) {
+                        actions.push((if kind == MaskKind::Vector { "ui.vectorMaskTarget" } else { "ui.maskTarget" }.into(), json!(true)));
+                    }
                     match crate::mask_thumbs_ui::double_click_command(app, kind) {
                         Some((cmd, val)) => actions.push((cmd.into(), val)),
                         None => actions.push(("ui.properties".into(), json!(true))),
@@ -564,8 +585,21 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRow
         return;
     }
     let Some(id) = layer else { return };
+    // A vector mask thumbnail's entry acts on the clicked layer; the toggle says its direction so the
+    // history step is named Enable or Disable Vector Mask (#16781).
+    if let Some(command) = command.strip_prefix(layers_tree::VECTOR_MASK) {
+        let mut params = json!({"layer": id.0});
+        if command == "layer.vectorMask.enabled" {
+            let Some(enabled) = app.session.active().and_then(|st| st.doc.layer(id)).and_then(|l| l.vector_mask.as_ref()).map(|m| m.enabled) else { return };
+            params["enabled"] = json!(!enabled);
+        }
+        actions.push((command.to_string(), params));
+        return;
+    }
     if command == layers_tree::SELECT_PIXELS {
         actions.push(("select.loadSelection".into(), layers_tree::select_pixels(id)));
+    } else if let Some(operation) = command.strip_prefix(layers_tree::LOAD_PIXELS) {
+        actions.push(("select.loadSelection".into(), json!({"channel": "transparency", "layer": id.0, "operation": operation})));
     } else if let Some(operation) = command.strip_prefix(layers_tree::LOAD_MASK) {
         actions.push(("select.loadSelection".into(), json!({"channel": "mask", "layer": id.0, "operation": operation})));
     } else if command == layers_tree::MASK_REFINE {
@@ -574,6 +608,9 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRow
     } else if command == layers_tree::MASK_OPTIONS {
         actions.push(("ui.maskTarget".into(), json!(true)));
         actions.push(("channel.options".into(), Value::Null));
+    } else if command == layers_tree::MASK_ENHANCE {
+        actions.push(("ui.maskTarget".into(), json!(true)));
+        actions.push(("select.selectAndMask".into(), Value::Null));
     } else {
         let _ = ctx;
         actions.push((command.to_string(), Value::Null));
@@ -669,3 +706,11 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
         let _ = app.run(&id, p);
     }
 }
+
+#[cfg(test)]
+#[path = "layers_vector_mask_click_tests.rs"]
+mod layers_vector_mask_click_tests;
+
+#[cfg(test)]
+#[path = "layers_mask_menu_tests.rs"]
+mod layers_mask_menu_tests;

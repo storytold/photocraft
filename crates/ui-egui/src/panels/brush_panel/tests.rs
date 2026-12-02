@@ -633,6 +633,7 @@ fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
     match shape {
         egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
         egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect_text(s, out)),
+        egui::Shape::PaintChunk(shapes) => shapes.iter().map(|clipped| &clipped.shape).for_each(|s| collect_text(s, out)),
         _ => {}
     }
 }

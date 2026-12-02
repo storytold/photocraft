@@ -116,7 +116,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
     let page = DocRect::new(0.0, 0.0, w, h);
 
-    if app.ui.extras.grid && app.ui.view.extras {
+    if app.ui.extras.grid {
         let major = grid_major_px(&g, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
         let [r, gr, b] = pref_rgb(&g.grid_color, [140, 140, 140]);
         CanvasGrid::new("Grid")
