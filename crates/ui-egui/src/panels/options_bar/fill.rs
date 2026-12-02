@@ -92,6 +92,30 @@ pub(crate) const PAINT_BUCKET_OPACITY_ALERT: &str = "An integer between 1% and 1
 /// the framework's wording of a whole-number range without a unit.
 pub(crate) const PAINT_BUCKET_TOLERANCE_ALERT: &str = "An integer between 0 and 255 is required. Closest value inserted.";
 
+/// Whether the active document is in Indexed Color mode, where the Paint Bucket's bar reads Threshold and greys
+/// Anti-alias (#17748).
+fn bucket_indexed(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
+}
+
+/// The Paint Bucket's Mode list. In an Indexed Color document Normal reads "Threshold" and only Threshold and
+/// Dissolve are enabled, Behind and Clear greyed too, as the reference shows it; the stored mode is unchanged
+/// (#17748). Other modes keep the list as it was.
+pub(crate) fn bucket_mode_entries(app: &PhotocraftApp) -> Vec<Entry<PaintMode>> {
+    let indexed = bucket_indexed(app);
+    let entries = mode_entries(Tool::PaintBucket, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), indexed);
+    if !indexed {
+        return entries;
+    }
+    entries
+        .into_iter()
+        .map(|entry| match entry.value() {
+            Some(PaintMode::Blend(BlendMode::Normal | BlendMode::Dissolve)) | None => entry,
+            Some(_) => entry.enabled(false),
+        })
+        .collect()
+}
+
 /// The Paint Bucket's members: Fill source, Mode, Opacity, Tolerance, Anti-alias, Contiguous and All Layers. Opacity
 /// takes whole percents 1..100 and Tolerance whole numbers 0..255; a value typed past either range becomes the
 /// closest one with the reference's alert, as does a fraction typed in Tolerance; a fraction typed in Opacity rounds
@@ -100,7 +124,8 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if app.ui.tool != Tool::PaintBucket {
         return;
     }
-    let entries = mode_entries(Tool::PaintBucket, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), false);
+    let indexed = bucket_indexed(app);
+    let entries = bucket_mode_entries(app);
     let sources = [Entry::new(false, tl!("Foreground").to_owned()), Entry::new(true, tl!("Pattern").to_owned())];
     // The Source dropdown stands alone, without a caption, as in the reference.
     Select::new(tl!("Source").to_owned(), bind_tracked!(app.ui.tool_options => bucket_fill_pattern), &sources)
@@ -149,7 +174,8 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .tooltip(tl!("Range of colors to fill"))
         .show(ui);
     let (anti_alias, contiguous, all_layers) = bind_tracked!(app.ui.tool_options => anti_alias, contiguous, sample_all.paint_bucket);
-    Checkbox::new(anti_alias).label(tl!("Anti-alias").to_owned()).tooltip(tl!("Smoothes edge transition").to_owned()).show(ui);
+    // An Indexed Color document greys Anti-alias and keeps its checked state (#17748).
+    Checkbox::new(anti_alias).label(tl!("Anti-alias").to_owned()).tooltip(tl!("Smoothes edge transition").to_owned()).enabled(!indexed).show(ui);
     Checkbox::new(contiguous).label(tl!("Contiguous").to_owned()).tooltip(tl!("Fill only contiguous pixels").to_owned()).show(ui);
     Checkbox::new(all_layers).label(tl!("All Layers").to_owned()).tooltip(tl!("Fill composite image").to_owned()).show(ui);
     if opacity.is_some() {
@@ -162,3 +188,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let _ = crate::dialogs::alerts::alert(app, tl!(PAINT_BUCKET_TOLERANCE_ALERT));
     }
 }
+
+#[cfg(test)]
+#[path = "paint_bucket_indexed_bar_tests.rs"]
+mod paint_bucket_indexed_bar_tests;
