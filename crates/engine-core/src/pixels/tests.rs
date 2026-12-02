@@ -109,11 +109,8 @@ fn tiled_adjustment_matches_one_pass_over_the_content() {
     let representative = [&adjustments[0], &adjustments[14]];
     for (idx, fmt) in formats.into_iter().enumerate() {
         let s = layer(fmt);
-        let (kinds, sels): (Vec<&(&str, serde_json::Value)>, &[Option<&Surface>]) = if idx == 0 {
-            (adjustments.iter().collect(), &[None, Some(&soft)])
-        } else {
-            (representative.to_vec(), &[Some(&soft)])
-        };
+        let (kinds, sels): (Vec<&(&str, serde_json::Value)>, &[Option<&Surface>]) =
+            if idx == 0 { (adjustments.iter().collect(), &[None, Some(&soft)]) } else { (representative.to_vec(), &[Some(&soft)]) };
         for (kind, p) in kinds {
             let adj = crate::adjust_params::from_params(kind, p, None, fmt.mode).unwrap_or_else(|e| panic!("{kind}: {e}"));
             for &sel in sels {
