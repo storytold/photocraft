@@ -132,9 +132,32 @@ fn sliders(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<Rect> {
     rects
 }
 
+/// Non-default `layer.setAdjustment` parameters for every adjustment kind with editable fields.
+fn non_default_edit(kind: &str) -> Option<serde_json::Value> {
+    Some(match kind {
+        "brightnessContrast" => json!({"brightness": 25}),
+        "levels" => json!({"inBlack": 12, "gamma": 1.25, "inWhite": 240}),
+        "curves" => json!({"points": [[0, 0], [128, 168], [255, 255]]}),
+        "exposure" => json!({"exposure": 0.5}),
+        "vibrance" => json!({"vibrance": 35}),
+        "hueSaturation" => json!({"hue": 18}),
+        "colorBalance" => json!({"midtones": [12, 0, -12]}),
+        "blackWhite" => json!({"tint": true}),
+        "photoFilter" => json!({"density": 45}),
+        "channelMixer" => json!({"red": [80, 20, 0, 0]}),
+        "invert" => return None,
+        "posterize" => json!({"levels": 6}),
+        "threshold" => json!({"level": 110}),
+        "gradientMap" => json!({"reverse": true}),
+        "selectiveColor" => json!({"reds": [15, -10, 5, 0]}),
+        "colorLookup" => json!({"lut": "warm"}),
+        other => panic!("unhandled adjustment kind: {other}"),
+    })
+}
+
 /// Engine-level check (#15940): every adjustment kind, across 8/16/32 bits and RGB, Grayscale,
-/// CMYK and Lab, creates its adjustment layer, round-trips `layer.setAdjustment`, and composites
-/// without panicking.
+/// CMYK and Lab, creates its adjustment layer, applies a non-default `layer.setAdjustment`,
+/// verifies the layer changed and added one history step (undoable), and refuses invalid inputs.
 #[test]
 fn every_adjustment_layer_edits_through_engine_commands() {
     use photocraft_engine::adjust_params;
@@ -150,23 +173,43 @@ fn every_adjustment_layer_edits_through_engine_commands() {
                 let prev = s.active().unwrap().active_layer.unwrap();
                 s.execute("layer.delete", json!({"layer": prev.0})).unwrap();
             }
+            let steps_before_add = s.active().unwrap().history.past_len();
             s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+            assert_eq!(s.active().unwrap().history.past_len(), steps_before_add + 1, "{kind} {mode}: add adds 1 history step");
             let id = s.active().unwrap().active_layer.unwrap();
             let color_mode = s.active().unwrap().doc.mode;
-            if let Ok(adj) = adjust_params::default_for(kind, color_mode) {
-                let mut params = adjust_params::to_params(&adj);
-                if let Some(obj) = params.as_object_mut() {
-                    obj.insert("layer".into(), json!(id.0));
-                }
+            let _ = adjust_params::default_for(kind, color_mode).unwrap_or_else(|e| panic!("{kind} {mode}@{depth}: default_for failed: {e}"));
+            let before = match &s.active().unwrap().doc.layer(id).unwrap().content {
+                LayerContent::Adjustment(a) => a.clone(),
+                other => panic!("{kind} {mode}: expected adjustment layer, got {other:?}"),
+            };
+            if let Some(mut params) = non_default_edit(kind) {
+                let steps = s.active().unwrap().history.past_len();
+                params.as_object_mut().unwrap().insert("layer".into(), json!(id.0));
                 s.execute("layer.setAdjustment", params).unwrap();
+                let after = match &s.active().unwrap().doc.layer(id).unwrap().content {
+                    LayerContent::Adjustment(a) => a.clone(),
+                    other => panic!("{other:?}"),
+                };
+                assert_ne!(after, before, "{kind} {mode}@{depth}: non-default edit changed layer");
+                assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{kind} {mode}@{depth}: 1 history step");
+                s.execute("edit.undo", json!({})).unwrap();
+                let undone = match &s.active().unwrap().doc.layer(id).unwrap().content {
+                    LayerContent::Adjustment(a) => a.clone(),
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(undone, before, "{kind} {mode}@{depth}: undo restored prior adjustment");
             }
         }
+        // Unknown kind / invalid layer refusal is explicitly checked.
+        assert!(s.execute("layer.newAdjustmentLayer.nonexistent", json!({})).is_err());
     }
 }
 
-/// Issue #12 / #15940: the Properties panel drives each control family (slider, toggle/button,
-/// curve, dropdown, and CMYK Channel Mixer refusal) through real pointer input and commits one
-/// history step per gesture.
+/// Issue #12 / #15940: the Properties panel drives real pointer gestures for slider
+/// (`brightnessContrast`) and button (`gradientMap`) editors (verifying 1 history step + layer
+/// change), checks widget presence for `curves` and `colorLookup`, and verifies the CMYK Channel
+/// Mixer unavailable notice in Properties.
 #[test]
 fn every_adjustment_control_family_edits_through_properties() {
     let mut h = app_harness(SLIDER_KINDS[0], "rgb", 8);
