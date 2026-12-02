@@ -1,6 +1,5 @@
 //! #18991 through the Preferences dialog and memoized document canvas.
 
-use craft::theme::Rgba;
 use egui::{Color32, Shape, vec2};
 use egui_kittest::Harness;
 use photocraft_engine::prefs::{LineStyle, Unit};
@@ -15,16 +14,8 @@ const DRAFT_GRID: [u8; 3] = [0xee, 0x54, 0x33];
 const DRAFT_GUIDE: [u8; 3] = [0x5a, 0x92, 0x20];
 const DRAFT_SLICE: [u8; 3] = [0xd9, 0x87, 0x3d];
 
-fn color([r, g, b]: [u8; 3]) -> Rgba {
-    Rgba::rgb(r, g, b)
-}
-
 fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
-}
-
-fn draft(app: &mut PhotocraftApp, key: &str, value: PrefValue) {
-    assert!(set_draft(app, &format!("{PAGE}.{key}"), value));
 }
 
 fn shapes<'a>(h: &'a Harness<'static, Box<PhotocraftApp>>) -> impl Iterator<Item = &'a Shape> {
@@ -74,7 +65,7 @@ fn open_preferences_redraws_grid_and_slices_until_cancel_or_ok() {
             overlay.guide_style = LineStyle::Lines;
             overlay.show_slice_numbers = true;
         });
-        app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+        app.run("file.new", json!({"width": 400, "height": 300, "resolution": 72})).unwrap();
         app.run("view.newGuide", json!({"orientation": "vertical", "position": 150})).unwrap();
         app.run("slice.new", json!({"rect": [60, 60, 80, 80]})).unwrap();
         app.ui.extras.grid = true;
@@ -97,18 +88,21 @@ fn open_preferences_redraws_grid_and_slices_until_cancel_or_ok() {
     open_preferences(h.state_mut(), PAGE);
     h.run_steps(2);
     let on = |app: &mut PhotocraftApp| {
-        draft(app, "gridColor", PrefValue::Color(color(DRAFT_GRID)));
-        draft(app, "gridStyle", PrefValue::Choice("dashedLines".into()));
-        draft(app, "gridlineEvery", PrefValue::Float(1.0));
-        draft(app, "gridUnit", PrefValue::Choice("cm".into()));
-        draft(app, "subdivisions", PrefValue::Int(2));
-        draft(app, "sliceColor", PrefValue::Color(color(DRAFT_SLICE)));
-        draft(app, "showSliceNumbers", PrefValue::Bool(false));
-        draft(app, "guideColor", PrefValue::Color(color(DRAFT_GUIDE)));
+        let prefs = app.framework.dialogs.get_mut::<PrefsDialog>().unwrap();
+        let draft = prefs.doc.as_mut().unwrap().draft_mut();
+        draft.set("guidesGridAndSlices.gridColor", &hex(DRAFT_GRID));
+        draft.set("guidesGridAndSlices.gridStyle", &LineStyle::Dashed);
+        draft.set("guidesGridAndSlices.gridlineEvery", &1.0);
+        draft.set("guidesGridAndSlices.gridUnit", &Unit::Centimeters);
+        draft.set("guidesGridAndSlices.subdivisions", &2);
+        draft.set("guidesGridAndSlices.sliceColor", &hex(DRAFT_SLICE));
+        draft.set("guidesGridAndSlices.showSliceNumbers", &false);
+        draft.set("guidesGridAndSlices.guideColor", &hex(DRAFT_GUIDE));
     };
     on(h.state_mut());
     h.run_steps(3);
-    assert!(marks(&h, DRAFT_GRID) > old_grid, "the canvas shows the closer dashed draft grid");
+    let draft_grid = marks(&h, DRAFT_GRID);
+    assert!(draft_grid > old_grid, "closer dashed grid should draw more marks, observed {draft_grid} draft and {old_grid} saved");
     assert_eq!(marks(&h, GRID), 0);
     assert_eq!(marks(&h, SLICE), 0);
     assert!(marks(&h, DRAFT_SLICE) > 0, "the slice outline uses the draft colour");
