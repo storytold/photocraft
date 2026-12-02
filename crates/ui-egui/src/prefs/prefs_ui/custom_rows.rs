@@ -38,6 +38,8 @@ const LIGHT_THEME: &str = "interface.lightTheme";
 const DARK_THEME: &str = "interface.darkTheme";
 const FAVORITE_THEMES: &str = "interface.favoriteThemes";
 const DENSITY: &str = "interface.density";
+const RAW_XMP_SIDECARS: &str = "rawDefaults.writeXmpSidecars";
+const RAW_IGNORE_XMP_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
@@ -91,6 +93,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             MEMORY_PERCENT => memory_percent_row(ui, draft),
             MEMORY_MB => self.memory_mb_row(ui, draft),
             RENDERING_MODE => rendering_mode_row(ui, draft),
+            RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
             GPU_ADAPTER => self.gpu_rows(ui, draft),
             SCRATCH_DISKS => scratch_disks_row(ui, draft),
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
@@ -149,6 +152,43 @@ fn choose(ui: &mut egui::Ui, label: &str, salt: &'static str, current: String, o
         picked = Select::new(label.to_string(), Bind::given(current.clone()), &entries).id_salt(salt).show(ui).value().cloned();
     });
     picked
+}
+
+/// The reference offers embedded DNG XMP, sidecars, or ignoring sidecars. Embedded DNG writing
+/// is not supported here, so the selector exposes the two implemented choices and keeps the
+/// legacy choice to write only when Done is requested.
+fn raw_xmp_sidecars_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let ignore: bool = draft.get(RAW_IGNORE_XMP_SIDECARS).unwrap_or(false);
+    let write: bool = draft.get(RAW_XMP_SIDECARS).unwrap_or(true);
+    let current = if ignore {
+        "ignore"
+    } else if write {
+        "sidecars"
+    } else {
+        "readOnly"
+    };
+    let options = [
+        ("sidecars".into(), tl!("Always use sidecar XMP files").to_string()),
+        ("ignore".into(), tl!("Ignore sidecar XMP files").to_string()),
+        ("readOnly".into(), tl!("Use sidecars, write only on Done").to_string()),
+    ];
+    if let Some(selected) = choose(ui, tl!("Sidecars"), "raw-xmp-sidecars", current.to_string(), &options) {
+        match selected.as_str() {
+            "sidecars" => {
+                draft.set(RAW_XMP_SIDECARS, &true);
+                draft.set(RAW_IGNORE_XMP_SIDECARS, &false);
+            }
+            "ignore" => {
+                draft.set(RAW_XMP_SIDECARS, &false);
+                draft.set(RAW_IGNORE_XMP_SIDECARS, &true);
+            }
+            "readOnly" => {
+                draft.set(RAW_XMP_SIDECARS, &false);
+                draft.set(RAW_IGNORE_XMP_SIDECARS, &false);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The choices a preference path lists, with their shown labels.

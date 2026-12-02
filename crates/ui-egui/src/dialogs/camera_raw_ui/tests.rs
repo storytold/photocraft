@@ -1516,3 +1516,6 @@ fn done_keeps_the_raws_open_when_a_sidecar_write_fails() {
     assert!(app.raw.is_none() && !app.ui.status_error, "{}", app.ui.status);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[path = "sidecar_choice_tests.rs"]
+mod sidecar_choice_tests;
