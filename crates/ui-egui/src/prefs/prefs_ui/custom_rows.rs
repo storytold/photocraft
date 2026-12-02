@@ -10,7 +10,7 @@ use craft::theme_store::ui::AppearancePage;
 use craft::theme_store::{SelectionChange, SuiteView};
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -22,7 +22,7 @@ use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
 
-use super::fields::{PrefPages, choice_label};
+use super::fields::{PAINT_CROSSHAIR, PAINT_NO_CURSOR, PAINT_NO_CURSOR_LABEL, PrefPages, choice_label};
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, SettingsDraft};
 
@@ -98,6 +98,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             "tools.tabletInput" => tablet_input_row(ui, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
+            PAINT_CROSSHAIR | PAINT_NO_CURSOR => painting_cursor_row(ui, key, draft, self.lang),
             _ => {}
         }
         false
@@ -139,6 +140,34 @@ fn gpu_memory_lines(app: &PhotocraftApp) -> Vec<String> {
 /// A line of help text under a row.
 fn help(ui: &mut egui::Ui, text: &str) {
     Text::new(text.to_string()).role(TypeRole::Caption).show(ui);
+}
+
+/// Draws either mutually exclusive stroke cursor option over the current draft.
+fn painting_cursor_row(ui: &mut egui::Ui, key: &str, draft: &mut SettingsDraft, fallback_lang: crate::i18n::Lang) {
+    let crosshair = draft.get(PAINT_CROSSHAIR).unwrap_or(false);
+    // An edited preferences file can contain both. Show the effective crosshair option so it can be turned off.
+    let hidden = !crosshair && draft.get(PAINT_NO_CURSOR).unwrap_or(false);
+    let (checked, enabled, other, english) = if key == PAINT_CROSSHAIR {
+        (crosshair, !hidden, PAINT_NO_CURSOR, "Show only crosshair while painting")
+    } else {
+        (hidden, !crosshair, PAINT_CROSSHAIR, PAINT_NO_CURSOR_LABEL)
+    };
+    let i18n = crate::i18n::framework_i18n();
+    let code = draft.get::<String>("interface.language");
+    let lang = match code.as_deref() {
+        Some("auto") => i18n.system_lang(),
+        code => code.and_then(|code| i18n.from_code(code)).or_else(|| i18n.from_code(fallback_lang.code())).unwrap_or(craft::i18n::Lang::EN),
+    };
+    let label = i18n.tid(lang, &format!("setting.{key}"), english);
+    let label = if label.is_empty() { english } else { label };
+    let mut value = checked;
+    Field::new(label.to_owned()).id_salt(key).layout(FieldLayout::After).enabled(enabled).show(ui, |ui, _| {
+        Checkbox::new(Bind::bound(&mut value)).show(ui);
+    });
+    if value != checked {
+        draft.set(key, &value);
+        draft.set(other, &false);
+    }
 }
 
 /// A select over `(id, label)` options; the id picked this pass.

@@ -8,6 +8,10 @@ use photocraft_engine::prefs::{self, SECTIONS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+pub(super) const PAINT_CROSSHAIR: &str = "cursors.showOnlyCrosshairWhilePainting";
+pub(super) const PAINT_NO_CURSOR: &str = "cursors.noCursorWhilePainting";
+pub(super) const PAINT_NO_CURSOR_LABEL: &str = "No Cursor While Painting";
+
 /// The engine's editable preference pages, by their serde names: the settings struct the window's document is
 /// built over. The engine's other preference fields (shortcuts, layouts, remembered dialogs) are not Preferences
 /// pages and stay out of the document.
@@ -182,6 +186,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb", "performance.memoryUsagePercent"] {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
+    // The two stroke cursor checkboxes need to read each other's draft value to decide whether they are enabled.
+    tweak(&mut rules, PAINT_CROSSHAIR, |r| r.custom_rows());
+    tweak(&mut rules, PAINT_NO_CURSOR, |r| r.label(PAINT_NO_CURSOR_LABEL).custom_rows());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
 
