@@ -377,6 +377,12 @@ impl PhotocraftApp {
             tiff_options_ui::park(self, path.clone(), false, "file.save")?;
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
+        // So does an RGB 32-bit OpenEXR, so its options aren't reset to the defaults.
+        if choices.exr.is_none() && exr_options_ui::wants_prompt(self, &path) {
+            let copy = self.saves_copy(&path, None)?;
+            exr_options_ui::park(self, path.clone(), copy, "file.save")?;
+            return Ok(serde_json::json!({"path": path, "warnings": []}));
+        }
         self.save_in_place(path, choices)
     }
 

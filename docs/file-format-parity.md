@@ -35,7 +35,7 @@ XL are missing (gap G10). Remaining: 300–500 h including PSD fidelity.
 | AVIF | R/W | no (#463) | optional feature, off by default | |
 | JPEG XL | R/W | inside DNG only | no | |
 | HEIF/HEIC | R/W(HEIF) | yes (pure-Rust heic-rs, `heif` feature, on in releases) | no | 8/16-bit |
-| OpenEXR | R/W | yes | yes | f16/f32; deep EXR and Cryptomatte readers (`corpus/exr`); Save As and Save a Copy of an RGB 32-bit document ask OpenEXR Options: Layout (Scanlines or Tiles), Alpha (Straight or Premultiplied), Compression (None, RLE, ZIPS, ZIP or PIZ) and Sample Type (32-bit Float or 16-bit Half), starting at Scanlines, Straight, ZIP and 32-bit Float (`exrCompression`, `exrTiles`, `exrPremultiplied`, `exrHalf`; `--exr-compression`, `--exr-tiles`, `--exr-premultiplied`, `--exr-half`) |
+| OpenEXR | R/W | yes | yes | f16/f32; deep EXR and Cryptomatte readers (`corpus/exr`); File › Save, Save As and Save a Copy of an RGB 32-bit document ask OpenEXR Options: Layout (Scanlines or Tiles), Alpha (Straight or Premultiplied), Compression (None, RLE, ZIPS, ZIP or PIZ) and Sample Type (32-bit Float or 16-bit Half), starting at Scanlines, Straight, ZIP and 32-bit Float (`exrCompression`, `exrTiles`, `exrPremultiplied`, `exrHalf`; `--exr-compression`, `--exr-tiles`, `--exr-premultiplied`, `--exr-half`) |
 | Radiance HDR | R/W | yes | yes | f32 |
 | Portable Bit Map (PBM/PGM/PPM/PNM/PFM/PAM) | R/W | yes | yes | 8/16/32f |
 | FITS | R/W (FITS Liberator plug-in) | yes | yes | 8/16/32f gray or RGB, header cards kept; no fpack, no debayer |

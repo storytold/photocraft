@@ -1886,9 +1886,18 @@ pub fn export_flat_with_renderer(
         return export_png_streamed_with_renderer(doc, opts, ctl, 0, renderer);
     }
     // Save As offers OpenEXR for RGB 32-bit documents; their file is written a band of rows at a
-    // time. A custom renderer keeps the whole-image path below.
-    if format == Format::OpenExr && renderer.is_none() && exr_stream::streams(doc) {
-        return exr_stream::export(doc, opts, ctl, 0);
+    // time. A custom renderer keeps the whole-image path below, unless the options ask for tiles,
+    // premultiplied alpha or half samples, which only the banded writer writes.
+    let exr_options = opts.exr != crate::ExrOptions { compression: opts.exr.compression, ..Default::default() };
+    if format == Format::OpenExr && (renderer.is_none() || exr_options) && exr_stream::streams(doc) {
+        let mut r = exr_stream::export(doc, opts, ctl, 0)?;
+        if let Some(renderer) = &mut renderer {
+            renderer.push_diagnostic(
+                "custom renderer unsupported: OpenEXR tiles, premultiplied alpha and half samples use the CPU compositor; falling back to CPU".into(),
+            );
+            r.warnings.extend(renderer.drain_diagnostics());
+        }
+        return Ok(r);
     }
 
     if let Some(r) = renderer {

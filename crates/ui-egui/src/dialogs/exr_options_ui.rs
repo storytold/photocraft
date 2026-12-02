@@ -1,4 +1,4 @@
-//! OpenEXR Options: what File › Save As and Save a Copy ask before writing an OpenEXR from an RGB
+//! OpenEXR Options: what File › Save, Save As and Save a Copy ask before writing an OpenEXR from an RGB
 //! 32-bit document: the layout (scanlines or tiles), the alpha (straight or premultiplied), the
 //! compression (none, RLE, ZIPS, ZIP or PIZ) and the sample type (32-bit float or 16-bit half).
 //! The defaults write the file the save wrote before these options existed: ZIP scanlines with
@@ -6,7 +6,8 @@
 //!
 //! The shared format options dialog has no OpenEXR page, so this is a parameter form. The save is
 //! parked (`format_prompts::ParkedSave`) while the form is up and written once answered, recorded
-//! as `file.saveAs` or `file.saveACopy` with the options' params. Cancel drops the save. The form
+//! as `file.saveAs` or `file.saveACopy` (`file.save` when File › Save rewrites the document's own
+//! OpenEXR) with the options' params. Cancel drops the save. The form
 //! remembers its last answer. Scripts skip the prompt by passing any of `exrCompression`,
 //! `exrTiles`, `exrPremultiplied` or `exrHalf`.
 
@@ -102,6 +103,8 @@ fn options(fields: &DialogFields) -> ExrOptions {
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let Some(save) = app.parked_save.take_if(|save| matches!(save.format, ParkedFormat::Exr)) else { return };
     let options = options(&result.fields);
+    // The next prompt starts at this answer.
+    result.remember(ctx);
     let settings = ExportSettings { exr: options, ..save.settings(app) };
     let mut step = save.step();
     record(options, &mut step);
