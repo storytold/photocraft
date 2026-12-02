@@ -742,9 +742,12 @@ pub use photocraft_engine_core::LiveCommit;
 ///   far ([`amplifies_rounding`]): a threshold (Hard Mix, Lighter or Darker Color, Dissolve's
 ///   alpha cutoff, XOR's bits), a division (Color Burn, Color Dodge, Vivid Light, Divide,
 ///   Reflect, Glow and the Paint.NET burn and dodge) or a hue taken from a near-grey colour (Hue,
-///   Saturation); or it has Blend If, or is a Threshold or Posterize adjustment. The preview blends
+///   Saturation), including the blend mode of one of its enabled effects; or it has Blend If, or
+///   is a Threshold or Posterize adjustment. The preview blends
 ///   the stroke in floating point and the commit rounds it to the layer's depth, so such a
 ///   difference could flip a pixel (Hard Mix turning black to white);
+/// - the target holds 32-bit float samples: the mask holds a stroke's strength in 16 bits at most,
+///   and an HDR value scales that rounding up;
 /// - the group would pass the deepest nesting a document may hold.
 fn overlay_path(
     doc: &photocraft_doc::Document,
@@ -805,8 +808,14 @@ fn overlay_path(
     if doc.is_background(id) && any_layer(&doc.layers, &|l| l.advanced.knockout != photocraft_doc::Knockout::None) {
         return None;
     }
+    // The commit rounds to the layer's depth, which a 32-bit float stroke strength (the mask
+    // holds 16 bits) would lose.
+    if surf.format().sample == photocraft_color::SampleType::F32 {
+        return None;
+    }
     if any_layer(&doc.layers, &|l| {
         amplifies_rounding(l.blend)
+            || l.effects.items.iter().any(|e| e.enabled() && effect_amplifies_rounding(e))
             || !l.blend_if.is_default()
             || matches!(&l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Threshold { .. } | photocraft_doc::Adjustment::Posterize { .. }))
     }) {
@@ -842,6 +851,21 @@ fn amplifies_rounding(mode: photocraft_color::BlendMode) -> bool {
             | BlendMode::Hue
             | BlendMode::Saturation
     )
+}
+
+/// Whether an effect blends in a mode that [`amplifies_rounding`] names (a Bevel has two modes).
+fn effect_amplifies_rounding(e: &photocraft_doc::effects::Effect) -> bool {
+    use photocraft_doc::effects::Effect;
+    match e {
+        Effect::DropShadow(s) | Effect::InnerShadow(s) => amplifies_rounding(s.common.blend),
+        Effect::OuterGlow(g) | Effect::InnerGlow(g) => amplifies_rounding(g.common.blend),
+        Effect::Stroke(s) => amplifies_rounding(s.common.blend),
+        Effect::ColorOverlay { common, .. } | Effect::GradientOverlay { common, .. } | Effect::PatternOverlay { common, .. } => {
+            amplifies_rounding(common.blend)
+        }
+        Effect::Satin(s) => amplifies_rounding(s.common.blend),
+        Effect::BevelEmboss(b) => (b.highlight.enabled && amplifies_rounding(b.highlight.blend)) || (b.shadow.enabled && amplifies_rounding(b.shadow.blend)),
+    }
 }
 
 /// Whether `f` holds for any layer in `layers` or inside their groups.

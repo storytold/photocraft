@@ -370,6 +370,15 @@ fn is_overlay(s: &Session) -> bool {
     LiveStroke::begin_overlay(s, "paint.stroke", &p).unwrap().is_overlay()
 }
 
+/// A drop shadow that blends in `mode`.
+fn effect_in(mode: photocraft_color::BlendMode) -> photocraft_doc::effects::Effect {
+    let mut e = photocraft_doc::effects::Effect::default_drop_shadow();
+    if let photocraft_doc::effects::Effect::DropShadow(s) = &mut e {
+        s.common.blend = mode;
+    }
+    e
+}
+
 #[test]
 fn a_document_the_preview_would_show_differently_keeps_the_pixel_path() {
     use photocraft_color::BlendMode;
@@ -432,13 +441,29 @@ fn a_document_the_preview_would_show_differently_keeps_the_pixel_path() {
         ("Darker Color above", above(|l| l.blend = BlendMode::DarkerColor)),
         ("Color Dodge above", above(|l| l.blend = BlendMode::ColorDodge)),
         ("Hue above", above(|l| l.blend = BlendMode::Hue)),
+        ("a Hard Mix drop shadow above", above(|l| l.effects.items.push(effect_in(BlendMode::HardMix)))),
         ("Threshold above", above(|l| l.content = LayerContent::Adjustment(Adjustment::Threshold { level: 0.5 }))),
         ("Posterize above", above(|l| l.content = LayerContent::Adjustment(Adjustment::Posterize { levels: 4 }))),
     ];
     for (name, setup) in cases {
         assert!(!is_overlay(&scene(8, &*setup)), "{name}");
     }
+    assert!(!is_overlay(&scene(32, &|_| {})), "a 32-bit float target");
     // The same layers without the change that matters stay overlays.
+    assert!(is_overlay(&scene(8, &*above(|l| l.effects.items.push(effect_in(BlendMode::Multiply))))), "a Multiply drop shadow above");
+    assert!(
+        is_overlay(&scene(
+            8,
+            &*above(|l| {
+                let mut e = effect_in(BlendMode::HardMix);
+                if let photocraft_doc::effects::Effect::DropShadow(s) = &mut e {
+                    s.common.enabled = false;
+                }
+                l.effects.items.push(e);
+            })
+        )),
+        "a switched-off Hard Mix drop shadow above"
+    );
     assert!(is_overlay(&scene(8, &|s| tweak(s, |l| (l.blend, l.fill_opacity) = (BlendMode::Multiply, 0.5)))), "Fill below 100% in Multiply");
     assert!(is_overlay(&scene(8, &*above(|l| l.blend = BlendMode::Multiply))), "Multiply above");
 }
