@@ -18,10 +18,11 @@ fn has_fill(shape: &Shape, color: Color32) -> bool {
 
 fn check_swatches(app: &PhotocraftApp, expected: [Color32; 2], unexpected: [Color32; 2]) {
     let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(140.0, 140.0)));
-    let output = app.ctx().run_ui(RawInput { screen_rect, ..Default::default() }, |ui| {
+    let mut output = app.ctx().run_ui(RawInput { screen_rect, ..Default::default() }, |ui| {
         let mut active = Well::Primary;
         chip_pair(app, &mut active).show(ui);
     });
+    output.textures_delta.clear();
     for color in expected {
         assert!(output.shapes.iter().any(|shape| has_fill(&shape.shape, color)), "missing {color:?}");
     }
