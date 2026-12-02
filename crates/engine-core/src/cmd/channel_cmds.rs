@@ -24,6 +24,8 @@ use crate::commands::CommandSpec;
 use crate::{DocState, EngineError, Result, Session};
 
 #[cfg(test)]
+mod quick_mask_invert_history_tests;
+#[cfg(test)]
 mod tests;
 
 // ---------------------------------------------------------------------------------------------
@@ -31,6 +33,10 @@ mod tests;
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
+}
+fn can_new_channel(s: &Session) -> std::result::Result<(), String> {
+    let active = s.active().ok_or("no document open")?;
+    if active.doc.mode == ColorMode::Bitmap { Err("not available in Bitmap mode".into()) } else { Ok(()) }
 }
 fn has_channels(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
@@ -119,6 +125,9 @@ mod targeting;
 mod tone_target;
 mod view;
 
+#[cfg(test)]
+mod undo_channel_target_tests;
+
 use calc::{apply_image, calculations};
 use manage::{delete_channel, duplicate_channel, move_channel, new_channel, new_spot, options, rename_channel, set_visible};
 use planes::edit_mode;
@@ -147,8 +156,8 @@ pub(crate) use targeting::{
     targeted_channel,
 };
 pub use tone_target::{ToneTarget, resolve_tone_target};
-pub(crate) use view::fix_view;
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name};
+pub(crate) use view::{fix_view, restore_view_after_undo};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -195,7 +204,7 @@ pub fn specs() -> Vec<CommandSpec> {
             [],
             None,
             r##"{"name":str?,"fill":"black|white|selection"="black","color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"}"##,
-            has_doc,
+            can_new_channel,
             new_channel
         ),
         spec!(

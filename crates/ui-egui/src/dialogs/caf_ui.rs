@@ -37,7 +37,7 @@ mod lifecycle;
 mod preview;
 
 pub use lifecycle::open;
-pub(crate) use lifecycle::{describe, take};
+pub(crate) use lifecycle::{describe, on_job_event, recorded_from_workspace, recorded_to_workspace, take};
 use preview::{Base, compute_preview, plan_params};
 
 /// Longest side of the document proxy shown in the view (px).
@@ -50,6 +50,10 @@ const CANCELLED: &str = "cancelled";
 
 /// The hosted workspace as the dialog host stores it.
 pub(crate) type Hosted = HostedWorkspace<ContentAwareFillWorkspace>;
+
+pub(crate) fn owns_history_shortcuts(app: &PhotocraftApp) -> bool {
+    app.caf.as_ref().is_some_and(|workspace| app.top_dialog() == Some(workspace.id))
+}
 
 /// The app's side of the open workspace.
 pub(crate) struct CafApp {

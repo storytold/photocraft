@@ -65,6 +65,13 @@ fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
         x: a.x + (b.x - a.x) * f,
         y: a.y + (b.y - a.y) * f,
         pressure: a.pressure + (b.pressure - a.pressure) * ff,
+        pressure_present: if f <= 0.0 {
+            a.pressure_present
+        } else if f >= 1.0 {
+            b.pressure_present
+        } else {
+            a.pressure_present || b.pressure_present
+        },
         tilt_x: a.tilt_x + (b.tilt_x - a.tilt_x) * ff,
         tilt_y: a.tilt_y + (b.tilt_y - a.tilt_y) * ff,
         rotation: a.rotation + (b.rotation - a.rotation) * ff,
@@ -90,6 +97,7 @@ fn pull(brush: &StrokePoint, p: &StrokePoint, f: f64) -> StrokePoint {
         x: brush.x + (p.x - brush.x) * f,
         y: brush.y + (p.y - brush.y) * f,
         pressure: brush.pressure + (p.pressure - brush.pressure) * ff,
+        pressure_present: brush.pressure_present || p.pressure_present,
         tilt_x: brush.tilt_x + (p.tilt_x - brush.tilt_x) * ff,
         tilt_y: brush.tilt_y + (p.tilt_y - brush.tilt_y) * ff,
         rotation: (brush.rotation + dr * ff).rem_euclid(360.0),
@@ -387,10 +395,15 @@ impl PathWalker {
     }
 
     pub fn push(&mut self, p: StrokePoint, step_len: &impl Fn(&StrokePoint) -> f64, out: &mut impl FnMut(StepInput)) {
+        self.push_indexed(p, &|point, _| step_len(point), out);
+    }
+
+    /// The index belongs to the dab before the gap, including the initial dab at step zero.
+    fn push_indexed(&mut self, p: StrokePoint, step_len: &impl Fn(&StrokePoint, u64) -> f64, out: &mut impl FnMut(StepInput)) {
         let Some(a) = self.last else {
             self.last = Some(p);
             self.pending_first = Some(p);
-            self.next_at = step_len(&p);
+            self.next_at = step_len(&p, 0);
             return;
         };
         let (dx, dy) = (p.x - a.x, p.y - a.y);
@@ -415,13 +428,13 @@ impl PathWalker {
                         while self.next_at <= len + 1e-9 && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < MAX_STEPS_PER_STROKE {
                             let q = lerp_pt(&a, &p, (self.next_at / len).min(1.0));
                             self.emit(q, out);
-                            self.next_at += step_len(&q).max(0.25);
+                            self.next_at += step_len(&q, self.step.saturating_sub(1)).max(0.25);
                             emitted += 1;
                         }
                         // Cut short: the rest of the segment is skipped, spacing restarts at its end.
                         // Only when the cap held back a step that was still due; a segment that ends right at the cap keeps its carry-over.
                         let cut_short = emitted == MAX_DISTANCE_STEPS_PER_SEGMENT && self.next_at <= len + 1e-9;
-                        self.next_at = if cut_short { step_len(&p).max(0.25) } else { self.next_at - len };
+                        self.next_at = if cut_short { step_len(&p, self.step.saturating_sub(1)).max(0.25) } else { self.next_at - len };
                     }
                 }
                 Some(iv) => {
@@ -593,11 +606,15 @@ pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     b.size * f
 }
 
-/// Distance to the next step at `p`: the diameter there times the spacing.
-fn step_len_for(brush: &BrushSettings, p: &StrokePoint) -> f64 {
-    let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step: 0 };
+/// Distance after this dab: checked spacing uses its current pre-jitter short axis.
+/// Unchecked spacing falls back to the full diameter when a segment has no usable timestamps.
+fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
+    // The two initial Airbrush dabs share Fade step zero, as in DabBuilder::build_step.
+    let step = if brush.build_up { step.saturating_sub(1) } else { step };
+    let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step };
     let d = base_diameter(brush, &s).max(1.0);
-    f64::from(d * brush.spacing.max(0.01)).max(0.5)
+    let short_axis = if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * brush.roundness.clamp(0.01, 1.0) };
+    f64::from(short_axis * brush.spacing.max(0.01)).max(0.5)
 }
 
 /// Builds the primary dabs of a step (Shape Dynamics, Scattering, Transfer, Color, Texture depth).
@@ -616,7 +633,7 @@ impl DabBuilder {
     }
 
     pub fn step_len(&self, p: &StrokePoint) -> f64 {
-        step_len_for(&self.brush, p)
+        step_len_for(&self.brush, p, 0)
     }
 
     pub fn build(&mut self, s: &StepInput, out: &mut Vec<Dab>) {
@@ -642,6 +659,10 @@ impl DabBuilder {
             1
         };
         let base_d = base_diameter(b, s);
+        // A zero Size Fade ends the stroke; pressure, jitter and other fades keep their floors.
+        if sd.enabled && sd.size.control == Control::Fade && sd.size.minimum <= 0.0 && base_d <= 0.0 {
+            return;
+        }
         for _ in 0..count {
             let i = self.next_index;
             self.next_index += 1;
@@ -659,12 +680,21 @@ impl DabBuilder {
                 }
                 angle +=
                     control_angle(sd.angle.control, sd.angle.fade_steps, s) + rand_signed(seed, i, stream::ANGLE) * sd.angle.jitter.clamp(0.0, 1.0) * 180.0;
-                roundness = (roundness * scalar(&sd.roundness, s, r(stream::ROUNDNESS))).clamp(0.01, 1.0);
+                // Jitter alone keeps a quarter of the base tip; unmeasured controllers keep their existing range.
+                roundness = (roundness * scalar(&sd.roundness, s, r(stream::ROUNDNESS) * if sd.roundness.control == Control::Off { 0.75 } else { 1.0 }))
+                    .clamp(0.01, 1.0);
                 if sd.flip_x_jitter && r(stream::FLIP_X) < 0.5 {
                     fx = !fx;
+                    // Reflect the oriented tip, not just its local bitmap. Projection is unmeasured.
+                    if !sd.brush_projection {
+                        angle = -angle;
+                    }
                 }
                 if sd.flip_y_jitter && r(stream::FLIP_Y) < 0.5 {
                     fy = !fy;
+                    if !sd.brush_projection {
+                        angle = -angle;
+                    }
                 }
             }
             // Tilt Scale and Brush Projection (Shape Dynamics).
@@ -719,8 +749,18 @@ impl DabBuilder {
             };
             // Texture depth (per tip).
             let tx = &b.texture;
-            let depth =
-                if tx.enabled && tx.each_tip { tx.depth.clamp(0.0, 1.0) * scalar(&tx.depth_jitter, s, r(stream::DEPTH)) } else { tx.depth.clamp(0.0, 1.0) };
+            let depth = if tx.enabled && tx.each_tip {
+                // Texture Fade grows from Minimum Depth to Depth, unlike the other Fade controls.
+                // Reverse only its step so scalar keeps the same response curve, floor and jitter.
+                let depth_step = if tx.depth_jitter.control == Control::Fade {
+                    StepInput { step: u64::from(tx.depth_jitter.fade_steps.max(1)).saturating_sub(s.step), ..*s }
+                } else {
+                    *s
+                };
+                tx.depth.clamp(0.0, 1.0) * scalar(&tx.depth_jitter, &depth_step, r(stream::DEPTH))
+            } else {
+                tx.depth.clamp(0.0, 1.0)
+            };
             out.push(Dab {
                 center: c,
                 radius,
@@ -737,6 +777,7 @@ impl DabBuilder {
                 proj_scale,
                 wet,
                 mix,
+                pressure: s.point.pressure.clamp(0.0, 1.0),
             });
         }
     }
@@ -792,6 +833,7 @@ impl DualBuilder {
                 proj_scale: 1.0,
                 wet: 1.0,
                 mix: 1.0,
+                pressure: 1.0,
             });
         }
     }
@@ -810,8 +852,9 @@ pub fn apply_pose(b: &BrushSettings, mut p: StrokePoint) -> StrokePoint {
         if pose.override_rotation {
             p.rotation = pose.rotation;
         }
-        if pose.override_pressure {
+        if pose.override_pressure || !p.pressure_present {
             p.pressure = pose.pressure;
+            p.pressure_present = true;
         }
     }
     p
@@ -870,7 +913,7 @@ impl DabGenerator {
             // step list (the pixel-grid mode can emit 1e7 steps for one).
             let brush = &*self.step_brush;
             let builder = &mut self.builder;
-            self.walker.push(p, &|q| step_len_for(brush, q), &mut |s| builder.build_step(s, dabs));
+            self.walker.push_indexed(p, &|q, step| step_len_for(brush, q, step), &mut |s| builder.build_step(s, dabs));
             if let (Some(w), Some(db)) = (self.dual_walker.as_mut(), self.dual.as_mut()) {
                 let step = db.step_len(&p);
                 w.push(p, &|_| step, &mut |s| db.build(&s, dual));
@@ -883,7 +926,15 @@ impl DabGenerator {
         let mut sm = std::mem::take(&mut self.scratch);
         sm.clear();
         for p in pts {
-            self.smoother.push(*p, &mut sm);
+            // Resolve each endpoint before smoothing interpolates mouse and pen pressures.
+            // Keep overrides and the unmeasured tilt/rotation behavior after smoothing as before.
+            let mut p = *p;
+            if !self.builder.brush.pose.override_pressure && !p.pressure_present {
+                let posed = apply_pose(&self.builder.brush, p);
+                p.pressure = posed.pressure;
+                p.pressure_present = posed.pressure_present;
+            }
+            self.smoother.push(p, &mut sm);
         }
         self.walk(&sm, dabs, dual);
         self.scratch = sm;
@@ -978,7 +1029,7 @@ mod streaming_tests {
         for p in sm {
             let p = apply_pose(&builder.brush, p);
             let mut steps = Vec::new();
-            walker.push(p, &|q| builder.step_len(q), &mut |s| steps.push(s));
+            walker.push_indexed(p, &|q, step| step_len_for(&brush, q, step), &mut |s| steps.push(s));
             for s in &steps {
                 builder.build(s, &mut dabs);
             }

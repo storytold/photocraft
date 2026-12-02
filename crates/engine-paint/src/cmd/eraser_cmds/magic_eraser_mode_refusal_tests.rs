@@ -96,7 +96,8 @@ fn duotone_and_multichannel_keep_todays_behaviour() {
     for (case, mode) in [("Duotone", photocraft_color::ColorMode::Duotone), ("Multichannel", photocraft_color::ColorMode::Multichannel)] {
         let mut s = session(mode, SampleType::U8);
         let id = s.active().unwrap().active_layer.unwrap();
-        let r = s.execute("paint.magicEraser", json!({"x": 2, "y": 2, "antiAlias": false}));
+        // Inside the selection: a click outside its bounding rectangle erases nothing (#18068).
+        let r = s.execute("paint.magicEraser", json!({"x": 12, "y": 12, "antiAlias": false}));
         assert!(r.is_ok(), "{case}: keeps today's behaviour, answers {r:?}");
         assert_eq!(r.unwrap()["erased"], true, "{case}");
         assert_eq!(s.active().unwrap().doc.layer(id).unwrap().name, "Layer 0", "{case}");

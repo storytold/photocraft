@@ -57,7 +57,7 @@ pub const COLUMNS: &[(&str, &str)] = &[
     ("angle", "Angle"),
 ];
 
-pub use crate::state::{AnalysisState, DataPoints, LogRow, available};
+pub use crate::state::{AnalysisState, DATA_POINT_GROUPS, DataPoints, LogRow, available};
 
 // ------------------------------------------------------------------ helpers
 
@@ -314,45 +314,61 @@ fn scale_json(sc: &MeasurementScale) -> Value {
 fn select_data_points(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.analysis.selectDataPoints";
     let mut next = if p.get("reset").and_then(Value::as_bool) == Some(true) { DataPoints::default() } else { s.analysis.data_points.clone() };
+    // Full lists replace their source-specific choices. Shared choices from all supplied lists are
+    // combined, then explicit on/off updates apply in source order.
+    let mut shared = None::<Vec<&str>>;
+    let mut changes = Vec::new();
     for source in ["selection", "ruler", "count"] {
+        let Some(value) = p.get(source) else { continue };
         let avail = available(source);
-        let Some(v) = p.get(source) else { continue };
-        let list = next.of_mut(source);
-        match v {
-            // A full list of keys…
-            Value::Array(a) => {
-                let mut keys = Vec::new();
-                for k in a {
-                    let k = k.as_str().ok_or_else(|| bad(CMD, format!("`{source}` entries must be strings")))?;
-                    if !avail.contains(&k) {
-                        return Err(bad(CMD, format!("`{k}` is not a {source} data point ({})", avail.join("|"))));
+        let validate = |key: &str| {
+            if avail.contains(&key) { Ok(()) } else { Err(bad(CMD, format!("`{key}` is not a {source} data point ({})", avail.join("|")))) }
+        };
+        match value {
+            Value::Array(keys) => {
+                let shared = shared.get_or_insert_with(Vec::new);
+                next.selected.retain(|key| DataPoints::is_shared(key) || !avail.contains(&key.as_str()));
+                for key in keys {
+                    let key = key.as_str().ok_or_else(|| bad(CMD, format!("`{source}` entries must be strings")))?;
+                    validate(key)?;
+                    if DataPoints::is_shared(key) {
+                        shared.push(key);
+                    } else {
+                        next.set(key, true);
                     }
-                    keys.push(k.to_string());
                 }
-                *list = keys;
             }
-            // …or {key: on/off} changes.
-            Value::Object(o) => {
-                for (k, on) in o {
-                    if !avail.contains(&k.as_str()) {
-                        return Err(bad(CMD, format!("`{k}` is not a {source} data point ({})", avail.join("|"))));
-                    }
-                    let on = on.as_bool().ok_or_else(|| bad(CMD, format!("`{source}.{k}` must be a bool")))?;
-                    list.retain(|x| x != k);
-                    if on {
-                        list.push(k.clone());
-                    }
+            Value::Object(values) => {
+                for (key, on) in values {
+                    validate(key)?;
+                    let on = on.as_bool().ok_or_else(|| bad(CMD, format!("`{source}.{key}` must be a bool")))?;
+                    changes.push((key, on));
                 }
             }
             _ => return Err(bad(CMD, format!("`{source}` must be a list of keys or an object of bools"))),
         }
-        // Keep the column order.
-        list.sort_by_key(|k| COLUMNS.iter().position(|c| c.0 == k));
     }
+    if let Some(shared) = shared {
+        next.selected.retain(|key| !DataPoints::is_shared(key));
+        for key in shared {
+            next.set(key, true);
+        }
+    }
+    for (key, on) in changes {
+        next.set(key, on);
+    }
+    if next.selected.is_empty() {
+        return Err(bad(CMD, "select at least one data point"));
+    }
+    next.selected.sort_by_key(|key| COLUMNS.iter().position(|c| c.0 == key));
+    let reply = json!({
+        "selected": next.selected,
+        "dataPoints": {"selection": next.of("selection"), "ruler": next.of("ruler"), "count": next.of("count")},
+        "available": {"selection": available("selection"), "ruler": available("ruler"), "count": available("count")},
+        "columns": COLUMNS.iter().map(|&(key, name)| json!({"key": key, "name": name})).collect::<Vec<_>>(),
+    });
     s.analysis.data_points = next;
-    Ok(
-        json!({"dataPoints": s.analysis.data_points, "available": {"selection": available("selection"), "ruler": available("ruler"), "count": available("count")}, "columns": COLUMNS.iter().map(|c| json!({"key": c.0, "name": c.1})).collect::<Vec<_>>()}),
-    )
+    Ok(reply)
 }
 
 // ------------------------------------------------------------------ selection measurements
@@ -1055,6 +1071,27 @@ fn feature_values(m: &mut Map<String, Value>, f: &Feature, count: usize, factor:
     m.insert("histogram".into(), json!(f.histogram));
 }
 
+/// The start of Record Measurements' error when no data point is enabled for the source it records; the source's
+/// name and a full stop follow (#17407).
+pub const NO_DATA_POINTS: &str = "There are no measurement data points currently enabled for the ";
+
+/// The second line of that alert.
+pub const NO_DATA_POINTS_DETAIL: &str = "Data points must be set before measurements can be recorded.";
+
+/// The name the alert gives source `source` (`selection`, `ruler` or `count`).
+pub fn data_points_source_name(source: &str) -> &'static str {
+    match source {
+        "ruler" => "Ruler Tool",
+        "count" => "Count Tool",
+        _ => "Selection",
+    }
+}
+
+/// Record Measurements' error for `source` with no data point enabled: the alert's two lines.
+fn no_data_points(source: &str) -> String {
+    format!("{NO_DATA_POINTS}{}.\n{NO_DATA_POINTS_DETAIL}", data_points_source_name(source))
+}
+
 fn record(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.analysis.recordMeasurements";
     let d = doc(s)?;
@@ -1085,7 +1122,7 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
             let needs_gray = s
                 .analysis
                 .data_points
-                .selection
+                .selected
                 .iter()
                 .any(|key| matches!(key.as_str(), "grayMin" | "grayMax" | "grayMean" | "grayMedian" | "integratedDensity" | "histogram"));
             let (sum, feats) = selection_rows(&d, needs_gray)?;
@@ -1114,11 +1151,18 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
             rows.push(m);
         }
     }
+    // No data point enabled for the source: the reference application's alert, and nothing is recorded (no
+    // empty row, no label number used up, #17407).
+    let keep = s.analysis.data_points.of(source);
+    for row in &mut rows {
+        row.retain(|key, _| keep.contains(&key.as_str()));
+    }
+    if rows.iter().all(Map::is_empty) {
+        return Err(EngineError::Other(no_data_points(source)));
+    }
     s.analysis.next_measurement += 1;
-    let keep = s.analysis.data_points.of(source).to_vec();
     let mut ids = Vec::new();
-    for mut m in rows {
-        m.retain(|k, _| keep.iter().any(|x| x == k));
+    for m in rows {
         s.analysis.next_row += 1;
         ids.push(s.analysis.next_row);
         s.analysis.log.push(LogRow { id: s.analysis.next_row, values: m });
@@ -1408,5 +1452,12 @@ mod analysis_straighten_enabled_tests;
 #[cfg(test)]
 #[path = "analysis_straighten_selection_tests.rs"]
 mod analysis_straighten_selection_tests;
+#[cfg(test)]
+mod data_points_empty_set_tests;
+
+#[cfg(test)]
+mod data_points_one_list_tests;
+#[cfg(test)]
+mod record_no_data_points_tests;
 #[cfg(test)]
 mod tests;
