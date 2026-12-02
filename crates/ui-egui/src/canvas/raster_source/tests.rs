@@ -433,6 +433,53 @@ fn channel_views_show_live_strokes_and_drop_discarded_ones() {
 mod gpu_tests {
     use super::*;
 
+    #[test]
+    fn a_red_channel_adjustment_shows_the_edit_without_a_composite_texture() {
+        let _gpu = photocraft_testkit::gpu_lock();
+        let rs = match std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(crate::gpu_canvas::wgpu_setup(), Default::default())) {
+            Ok(rs) => rs,
+            Err(error) if std::env::var_os("PHOTOCRAFT_REQUIRE_GPU_TESTS").is_some() => std::panic::resume_unwind(error),
+            Err(_) => return,
+        };
+        let mut app = app_with(32, 24, "#8040c0");
+        app.background_jobs = false;
+        app.set_wgpu(rs);
+        app.run("channel.target", json!({"channel": "red"})).unwrap();
+        let ctx = app.ctx().clone();
+        let at = PixelRect::new(1, 1, 4, 3);
+        let pixels = |app: &mut PhotocraftApp| read(&OverlayPrep::new(app, &ctx, 0, None, None).unwrap().source(app), at, 1).pixels;
+        let before = pixels(&mut app);
+        let doc = app.session.active().unwrap().doc.clone();
+
+        let open = |app: &mut PhotocraftApp| {
+            let id = crate::adjust_dialog::open(app, "image.adjustments.levels").unwrap();
+            assert!(crate::adjust_dialog::apply_params(app, id, &json!({"inBlack": 100})));
+            id
+        };
+        let id = open(&mut app);
+        let (_, key, size) = crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).expect("the channel preview is ready");
+        let preview = pixels(&mut app);
+        assert_ne!(preview, before, "the changed red channel is shown");
+        assert!(preview.iter().all(|p| p.is_opaque()), "the channel view covers the base texture");
+        assert!(!app.gpu.as_ref().unwrap().has(key, size), "no hidden composite is uploaded");
+        assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &doc), "previewing does not edit the document");
+        crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+        assert_eq!(pixels(&mut app), before, "Cancel restores the original channel");
+
+        let id = open(&mut app);
+        assert_eq!(pixels(&mut app), preview, "reopening the dialog shows the same adjustment");
+        app.ui.view.pattern_preview = true;
+        assert_eq!(pixels(&mut app), preview, "the channel picture stays the same in Pattern Preview");
+        assert!(app.gpu.as_ref().unwrap().has(key, size), "the repeated background needs the composite");
+        app.ui.view.pattern_preview = false;
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        assert_eq!(pixels(&mut app), preview, "OK commits the pixels the overlay showed");
+        let old_layer = doc.layers[0].surface().unwrap();
+        let new_doc = &app.session.active().unwrap().doc;
+        let new_layer = new_doc.layers[0].surface().unwrap();
+        assert_eq!(old_layer.pixel(1, 1)[1..], new_layer.pixel(1, 1)[1..], "the other colour components and alpha are untouched");
+    }
+
     /// The proxy preview is the GPU canvas's: without a GPU a large document's adjustment previews through the CPU proxy,
     /// and the layer path shows nothing (`adjust_preview::cheap`).
     #[test]

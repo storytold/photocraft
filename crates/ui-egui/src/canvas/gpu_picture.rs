@@ -82,7 +82,7 @@ pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Opti
     // Performance › Low Resolution Previews is off.
     if app.gpu.is_some()
         && let Some((k, key, preview_size)) = ensure_adjust_proxy(app, idx, req.render_zoom)
-            .or_else(|| ensure_filter_preview(app, idx, ctx))
+            .or_else(|| ensure_filter_preview(app, idx, ctx).filter(|_| app.filter_preview.as_ref().is_none_or(|preview| !preview.key.overlay_only)))
             .or_else(|| ensure_proxy_preview(app, idx, req.render_zoom))
     {
         app.navigator_gpu.remove(&doc.id);

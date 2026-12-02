@@ -322,6 +322,8 @@ pub(crate) struct OverlayPrep {
     key: u64,
     revision: Revision,
     log_key: (photocraft_doc::DocId, u32),
+    /// Its own placement when the background is the committed GPU composite.
+    pub(crate) preview_bounds: Option<DRect>,
 }
 
 impl OverlayPrep {
@@ -339,7 +341,12 @@ impl OverlayPrep {
         let revision = shown.picture.revision(p.id, key);
         let log_key = cache_key(p.id, output);
         app.raster_logs.entry(log_key).or_default().overlay.record(revision, shown);
-        Some(OverlayPrep { idx, picture: p, overlay, tint, key, revision, log_key })
+        let preview_bounds = app
+            .filter_preview
+            .as_ref()
+            .filter(|preview| preview.key.overlay_only && preview.result.as_ref().is_some_and(|doc| Arc::ptr_eq(doc, &p.doc)))
+            .map(|_| p.bounds);
+        Some(OverlayPrep { idx, picture: p, overlay, tint, key, revision, log_key, preview_bounds })
     }
 
     /// The source over `app`, the app this was prepared with.
