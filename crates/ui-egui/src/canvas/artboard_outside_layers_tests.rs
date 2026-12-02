@@ -78,8 +78,9 @@ fn a_canvas_wide_fill_keeps_the_pasteboard_over_canvas_wide_pixels() {
 fn grouped_full_canvas_pixels_and_smart_objects_open_the_canvas() {
     let mut session = Session::new();
     session.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
-    session.execute("layer.new.artboard", json!({"rect": [200, 100, 300, 200]})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 200, 200]})).unwrap();
     let base_doc = (*session.active().unwrap().doc).clone();
+    assert_eq!(base_doc.bounds(), PixelRect::new(0, 0, 400, 300));
     let around = Point::new(100.0, 100.0);
 
     let mut pixels = Layer::raster("Pixels", base_doc.pixel_format());
@@ -100,6 +101,16 @@ fn grouped_full_canvas_pixels_and_smart_objects_open_the_canvas() {
     let mut tiled_group = base_doc.clone();
     tiled_group.layers.push(Layer::group("Combined", vec![top, bottom]));
     assert!(!in_pasteboard(&tiled_group, around), "group children together spanning the canvas open the canvas");
+
+    let mut q1 = Layer::raster("TopLeft", base_doc.pixel_format());
+    q1.surface_mut().unwrap().fill_rect(PixelRect::new(0, 0, 200, 150), &[1.0, 0.0, 0.0, 1.0]);
+    let mut q4 = Layer::raster("BottomRight", base_doc.pixel_format());
+    q4.surface_mut().unwrap().fill_rect(PixelRect::new(200, 150, 400, 300), &[0.0, 0.0, 1.0, 1.0]);
+    let mut diagonal_group = base_doc.clone();
+    diagonal_group.layers.push(Layer::group("Diagonal", vec![q1, q4]));
+    assert!(!in_pasteboard(&diagonal_group, around), "painted top-left quadrant stays uncovered");
+    assert!(in_pasteboard(&diagonal_group, Point::new(300.0, 75.0)), "empty top-right quadrant stays pasteboard");
+    assert!(in_pasteboard(&diagonal_group, Point::new(100.0, 225.0)), "empty bottom-left quadrant stays pasteboard");
 
     let mut cache = Surface::new(base_doc.pixel_format());
     cache.fill_rect(base_doc.bounds(), &[0.2, 0.6, 0.9, 1.0]);
