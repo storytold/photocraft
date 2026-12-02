@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use photocraft_doc::Document;
 use serde::{Deserialize, Serialize};
 
-use crate::{ByteSource, FormatError, PcraftWriter, Result, SaveOptions, SaveStats};
+use crate::{ByteSource, FormatError, PcraftWriter, Result, SaveOptions, SaveStats, manifest::Hash};
 
 /// Sidecar describing an autosave.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51,7 +51,7 @@ pub enum UpdateRecoveryFile {
 pub struct RecoveryEntry {
     pub info: RecoveryInfo,
     pub bundle: PathBuf,
-    committed_manifest: Option<blake3::Hash>,
+    committed_manifest: Option<Hash>,
 }
 
 struct Job {
@@ -400,7 +400,7 @@ fn sidecarless_entry(recovery_dir: &Path, bundle: &Path) -> Option<RecoveryEntry
     Some(RecoveryEntry { info, bundle: bundle.to_path_buf(), committed_manifest: None })
 }
 
-fn committed_manifest(bundle: &Path, key: &str) -> Option<(crate::Manifest, u64, blake3::Hash)> {
+fn committed_manifest(bundle: &Path, key: &str) -> Option<(crate::Manifest, u64, Hash)> {
     if key.is_empty() || sanitize(key) != key || !std::fs::symlink_metadata(bundle).is_ok_and(|m| m.is_dir()) {
         return None;
     }
@@ -410,18 +410,18 @@ fn committed_manifest(bundle: &Path, key: &str) -> Option<(crate::Manifest, u64,
     let raw = source.get(crate::store::MANIFEST, opts.max_manifest_bytes).ok()?;
     let manifest = crate::store::read_manifest_bytes(&raw, &opts).ok()?;
     let saved_at = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    Some((manifest, saved_at, blake3::hash(&raw)))
+    Some((manifest, saved_at, crate::store::hash_bytes(&raw)))
 }
 
 /// Load a recovered document.
 pub fn recover(entry: &RecoveryEntry) -> Result<Document> {
-    let Some(expected) = entry.committed_manifest else {
+    let Some(expected) = entry.committed_manifest.as_ref() else {
         return crate::load_path(&entry.bundle);
     };
     let opts = crate::LoadOptions::default();
     let source = crate::store::DirSource::new(&entry.bundle, &opts)?;
     let raw = source.get(crate::store::MANIFEST, opts.max_manifest_bytes)?;
-    if blake3::hash(&raw) != expected {
+    if &crate::store::hash_bytes(&raw) != expected {
         return Err(FormatError::corrupt("the recovery snapshot changed after it was listed"));
     }
     let manifest = crate::store::read_manifest_bytes(&raw, &opts)?;

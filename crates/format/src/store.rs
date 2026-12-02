@@ -65,7 +65,7 @@ fn decompress(data: &[u8], expected: usize, what: &str) -> Result<Vec<u8>> {
     decompress_bounded(data, expected, Some(expected), what)
 }
 
-fn hash_bytes(b: &[u8]) -> Hash {
+pub(crate) fn hash_bytes(b: &[u8]) -> Hash {
     craft_pcraft_bundle::hash_content(b)
 }
 
