@@ -406,7 +406,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
 
 /// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog.
 pub(crate) fn custom_shape_preview_row(app: &PhotocraftApp, spec: Option<&str>) -> Param {
-    use craft::ui::contract::{Props as _, Show as _};
+    use craft::ui::contract::Show as _;
     use craft::ui::display::{Picture, PictureSize};
     use craft::ui::list::ThumbSize;
     use std::hash::{Hash, Hasher};
@@ -435,10 +435,13 @@ pub(crate) fn custom_shape_image(path: Option<&photocraft_doc::vector::Path>) ->
         return black();
     }
     let coverage = photocraft_engine::presets::shapes::thumbnail(path, SIDE);
-    egui::ColorImage::new(
-        [SIDE as usize, SIDE as usize],
-        coverage.into_iter().map(|v| egui::Color32::from_gray((v.clamp(0.0, 1.0) * 255.0).round() as u8)).collect(),
-    )
+    // Raster preparation may yield no coverage. Keep the image's fixed dimensions in that
+    // case too, rather than passing mismatched dimensions and pixels to ColorImage::new.
+    let mut image = black();
+    for (pixel, value) in image.pixels.iter_mut().zip(coverage) {
+        *pixel = egui::Color32::from_gray((value.clamp(0.0, 1.0) * 255.0).round() as u8);
+    }
+    image
 }
 
 /// Scale Layer Effects' row, as in Photoshop (#14996): a whole-percent field whose arrow opens a linear slider over

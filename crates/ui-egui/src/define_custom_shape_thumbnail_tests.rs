@@ -61,7 +61,10 @@ fn holes_are_black_and_open_paths_are_filled_without_changing_the_path() {
 fn degenerate_paths_show_an_empty_black_square() {
     for points in [vec![[10.0, 10.0]], vec![[0.0, 0.0], [0.0, 100.0]], vec![[0.0, 10.0], [100.0, 10.0]]] {
         let path = Path { subpaths: vec![polygon(&points, false, PathOp::Combine)], ..Default::default() };
-        assert!(custom_shape_image(Some(&path)).pixels.iter().all(|p| *p == Color32::BLACK));
+        let image = custom_shape_image(Some(&path));
+        assert_eq!(image.size, [64, 64]);
+        assert_eq!(image.pixels.len(), 64 * 64);
+        assert!(image.pixels.iter().all(|p| *p == Color32::BLACK));
     }
     assert!(custom_shape_image(None).pixels.iter().all(|p| *p == Color32::BLACK));
 }
@@ -102,7 +105,7 @@ fn both_entry_points_show_a_read_only_thumbnail_left_of_name_and_store_the_path(
         let path = rectangle();
         let (mut h, id) = dialog(path.clone(), pen);
         let image = h.get_by_role_and_label(Role::Image, "Shape preview").rect();
-        let name = h.get_by_role_and_label(Role::TextInput, if pen { "Name:" } else { "Name" }).rect();
+        let name = h.get_by_role_and_label(Role::TextInput, "Name").rect();
         assert!(image.right() <= name.left(), "the image is left of Name");
         assert!((image.width() - image.height()).abs() < 1.0);
         let before = fields(h.state(), id).clone();
@@ -114,8 +117,10 @@ fn both_entry_points_show_a_read_only_thumbnail_left_of_name_and_store_the_path(
         assert_eq!(fields(h.state(), id), &before);
         assert!(h.state().session.edit_state.custom_shapes.is_empty());
         set(h.state_mut(), id, "name", json!("Thumbnail shape")).unwrap();
+        assert_eq!(fields(h.state(), id).text("path"), pen.then_some("work"));
+        assert!(h.state().session.active().unwrap().doc.work_path.is_some());
         let ctx = h.ctx.clone();
-        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap_or_else(|error| panic!("pen={pen}: {error}"));
         assert_eq!(h.state().session.edit_state.custom_shapes.last().unwrap().path, path);
     }
 }
@@ -126,6 +131,15 @@ fn path_resolution_is_the_same_for_preview_and_command_with_a_layer_path() {
     let ctx = h.ctx.clone();
     crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
     h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [200, 100, 50, 80], "fill": "#ff0000"})).unwrap();
+    // Creating a shape intentionally clears the Work Path. Restore the independent target
+    // after that command, so this fixture actually contains both paths being combined.
+    h.state_mut()
+        .session
+        .edit("restore targeted work path", |doc, _| {
+            doc.work_path = Some(rectangle());
+            Ok(())
+        })
+        .unwrap();
     let st = h.state().session.active().unwrap();
     let expected = photocraft_engine::edit_menu_cmds::custom_shape_path(&st.doc, st.active_layer, Some("work")).unwrap();
     assert_eq!(expected.subpaths.len(), 2, "the targeted and layer paths are both present");
