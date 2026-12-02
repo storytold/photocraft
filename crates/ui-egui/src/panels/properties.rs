@@ -15,6 +15,22 @@ use crate::PhotocraftApp;
 
 pub(super) mod adjustments;
 
+/// Bounds shown for a selection of several layers. The open box has document-space corners,
+/// while the stored layers keep their original geometry until the transform is committed.
+pub(super) fn transform_bounds(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
+    let st = app.session.active()?;
+    if st.selected_layers().len() <= 1 {
+        return None;
+    }
+    if let Some(t) = app.ui.transform.as_ref().filter(|t| t.layer == layer.id.0 && !t.selection && t.target.is_none() && t.path.is_none()) {
+        let [first, rest @ ..] = t.session.quad();
+        let bounds = rest.into_iter().fold([first.x, first.y, first.x, first.y], |b, p| [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)]);
+        return bounds.into_iter().all(f64::is_finite).then_some(bounds);
+    }
+    let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, st.selected_layers());
+    (!b.is_empty()).then(|| [b.x0, b.y0, b.x1, b.y1].map(f64::from))
+}
+
 /// What the panel's body shows, from what is targeted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Body {
@@ -27,6 +43,10 @@ enum Body {
     /// The active layer.
     Layer,
 }
+
+#[cfg(test)]
+#[path = "properties_transform_union_tests.rs"]
+mod properties_transform_union_tests;
 
 /// Icon for a layer kind (the same glyphs as the Layers panel's kind filter).
 fn kind_icon(content: &LayerContent) -> &'static str {

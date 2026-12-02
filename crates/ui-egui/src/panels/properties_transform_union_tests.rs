@@ -1,0 +1,121 @@
+//! #17862: Properties reads the selected layers' union and the open transform's live box.
+
+use egui::accesskit::Role;
+use egui::{Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_doc::LayerId;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+fn app() -> (Box<PhotocraftApp>, [u64; 2]) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1000, "height": 700})).unwrap();
+    let ids = [("A", [100, 100, 200, 200]), ("B", [500, 300, 300, 200])].map(|(name, [x, y, width, height])| {
+        let id = app.run("layer.new.layer", json!({"name": name})).unwrap()["layer"].as_u64().unwrap();
+        app.run("select.rect", json!({"x": x, "y": y, "width": width, "height": height})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        id
+    });
+    app.run("layer.select", json!({"layer": ids[0]})).unwrap();
+    app.run("layer.select", json!({"layer": ids[1], "mode": "add"})).unwrap();
+    app.ui.tool = crate::state::Tool::Brush;
+    (app, ids)
+}
+
+fn harness(app: Box<PhotocraftApp>) -> H {
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |_cc| app);
+    crate::panel_docking::show_panel(h.state_mut(), "properties", Some(true)).unwrap();
+    h.run_steps(8);
+    h
+}
+
+fn field<'a>(h: &'a H, label: &str) -> egui_kittest::Node<'a> {
+    let panel = crate::panel_docking::probe::group_rect(h, "properties").expect("the Properties panel");
+    h.query_all_by_role(Role::SpinButton)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == label) && panel.contains(n.rect().center()))
+        .unwrap_or_else(|| panic!("Properties has a {label} field"))
+}
+
+fn values(h: &H) -> [f64; 4] {
+    ["Width", "Height", "X position", "Y position"].map(|label| field(h, label).accesskit_node().numeric_value().expect("a numeric transform field"))
+}
+
+fn begin(h: &mut H, id: &str) {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, id, json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_some());
+}
+
+#[test]
+fn several_selected_layers_show_the_union_before_and_after_opening_a_box() {
+    let (app, _) = app();
+    let mut h = harness(app);
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let steps = h.state().session.active().unwrap().history.past_len();
+    assert_eq!(values(&h), [700.0, 400.0, 100.0, 100.0]);
+    begin(&mut h, "edit.transform.distort");
+    assert_eq!(values(&h), [700.0, 400.0, 100.0, 100.0]);
+    crate::transform_tool::cancel(h.state_mut());
+    h.run_steps(4);
+    assert_eq!(values(&h), [700.0, 400.0, 100.0, 100.0]);
+    assert!(h.state().session.active().unwrap().doc == doc, "reading the panel never edits layers");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
+}
+
+#[test]
+fn properties_follow_live_distort_skew_and_perspective_without_a_document_edit() {
+    for id in ["edit.transform.distort", "edit.transform.skew", "edit.transform.perspective"] {
+        let (app, _) = app();
+        let mut h = harness(app);
+        begin(&mut h, id);
+        let revision = h.state().session.active().unwrap().revision;
+        let version = crate::panels::region_versions::panel(h.state(), "properties");
+        // A non-axis-aligned box, including a fractional negative origin, exercises all four
+        // extrema. The stored layers still have the original bounds during the session.
+        h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| {
+            b.quad = [[155.25, 137.5], [800.0, 120.0], [760.0, 500.0], [-20.5, 460.0]].map(|[x, y]| (x, y).into());
+        });
+        assert_eq!(h.state().session.active().unwrap().revision, revision);
+        assert_ne!(crate::panels::region_versions::panel(h.state(), "properties"), version, "a canvas edit invalidates the panel's replay");
+        h.run_steps(4);
+        assert_eq!(values(&h), [820.5, 380.0, -20.5, 120.0], "{id}");
+        crate::transform_tool::cancel(h.state_mut());
+        h.run_steps(4);
+        assert_eq!(values(&h), [700.0, 400.0, 100.0, 100.0]);
+    }
+}
+
+#[test]
+fn returning_to_one_selected_layer_restores_its_own_bounds() {
+    let (app, ids) = app();
+    let mut h = harness(app);
+    assert_eq!(values(&h), [700.0, 400.0, 100.0, 100.0]);
+    h.state_mut().run("layer.select", json!({"layer": ids[1]})).unwrap();
+    h.run_steps(4);
+    assert_eq!(values(&h), [300.0, 200.0, 500.0, 300.0]);
+    h.state_mut().run("layer.select", json!({"layer": ids[0]})).unwrap();
+    h.run_steps(4);
+    assert_eq!(values(&h), [200.0, 200.0, 100.0, 100.0]);
+}
+
+#[test]
+fn typing_an_absolute_position_keeps_editing_the_active_layer() {
+    let (app, ids) = app();
+    let mut h = harness(app);
+    field(&h, "X position").click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text("200".into()));
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.doc.layer(LayerId(ids[0])).unwrap().surface().unwrap().content_bounds().x0, 100);
+    assert_eq!(st.doc.layer(LayerId(ids[1])).unwrap().surface().unwrap().content_bounds().x0, 200);
+}
