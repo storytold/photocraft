@@ -7,13 +7,14 @@
 
 use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
 use craft::keymap::{CommandRef, Mods};
-use craft::ui::contract::{Bind, CommandSet as _};
+use craft::ui::contract::{Bind, CommandSet as _, Entry};
 use craft::ui::dialog::DialogResult;
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
 use craft::ui::patterns::dock::{HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::commands::CommandState;
 use craft::ui::value_drag::SliderScale;
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::Preferences;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -269,6 +270,8 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
         Some(_) | None => {}
     }
     if command == WorkspaceCommands::Reset {
+        let current = app.workspaces.set.current.clone();
+        restore_extras(app, &current);
         crate::dock::persist(app);
     }
     store(app);
@@ -314,6 +317,52 @@ pub fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
             let _ = delete_id(app, &id);
         }
     }
+}
+
+/// A row of the options bar's workspace switcher. Each runs the Window › Workspace command of the same row.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SwitcherPick {
+    /// Make workspace `id` current (`window.workspace.<id>`).
+    Workspace(String),
+    /// Reset the current workspace (`workspace.reset`).
+    Reset,
+    /// New Workspace… (`workspace.new`).
+    New,
+    /// Delete Workspace… (`workspace.delete`).
+    Delete,
+}
+
+impl SwitcherPick {
+    /// The id of the Window › Workspace command the row runs.
+    pub(crate) fn command(&self) -> String {
+        match self {
+            SwitcherPick::Workspace(id) => format!("window.workspace.{id}"),
+            SwitcherPick::Reset => "workspace.reset".into(),
+            SwitcherPick::New => "workspace.new".into(),
+            SwitcherPick::Delete => "workspace.delete".into(),
+        }
+    }
+}
+
+/// The rows of the options bar's workspace switcher, as in the reference application: the built-in workspaces sorted
+/// by name with the current one checked, the saved ones after them as Window › Workspace lists them, then Reset with
+/// the current workspace's name, New Workspace… and Delete Workspace…. Lock Workspace and Keyboard Shortcuts stay in
+/// the Window menu.
+pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<SwitcherPick>> {
+    let row = |w: &NamedWorkspace<String>| Entry::new(SwitcherPick::Workspace(w.id.clone()), w.name.clone()).checked(set.current == w.id);
+    let mut builtin: Vec<&NamedWorkspace<String>> = set.builtin.iter().collect();
+    builtin.sort_by_cached_key(|w| w.name.to_lowercase());
+    let mut rows: Vec<Entry<SwitcherPick>> = builtin.into_iter().map(row).collect();
+    if !set.saved.is_empty() {
+        rows.push(Entry::separator());
+        rows.extend(set.saved.iter().map(row));
+    }
+    rows.push(Entry::separator());
+    let current = set.find(&set.current).map_or("", |w| w.name.as_str());
+    rows.push(Entry::new(SwitcherPick::Reset, tl!("Reset {}").replacen("{}", current, 1)));
+    rows.push(Entry::new(SwitcherPick::New, tl!("New Workspace…").to_owned()));
+    rows.push(Entry::new(SwitcherPick::Delete, tl!("Delete Workspace…").to_owned()));
+    rows
 }
 
 /// The state of each workspace command, for the command source.
@@ -380,7 +429,7 @@ fn open_extras(app: &mut PhotocraftApp) -> Result<Value, String> {
 
 fn open_preview32(app: &mut PhotocraftApp) -> Option<Result<Value, String>> {
     let d = app.session.active()?;
-    let h = app.session.color.hdr.get(&d.doc.id).copied().unwrap_or_default();
+    let h = app.session.color().hdr.get(&d.doc.id).copied().unwrap_or_default();
     let method = if h.highlight_compression { "highlightCompression" } else { "exposureGamma" };
     let fields = DialogFields::from_pairs([
         ("method", FieldValue::Text(method.into())),
@@ -514,6 +563,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 }
 
 #[cfg(test)]
+#[path = "workspace_reset_captured_toolbar_tests.rs"]
+mod workspace_reset_captured_toolbar_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -624,7 +677,7 @@ mod tests {
         }
         crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
         let d = app.session.active().unwrap().doc.id;
-        assert_eq!((app.session.color.hdr[&d].exposure, app.session.color.hdr[&d].gamma), (1.5, 1.5));
+        assert_eq!((app.session.color().hdr[&d].exposure, app.session.color().hdr[&d].gamma), (1.5, 1.5));
 
         // Highlight Compression disables the two ranges.
         menu(&mut app, PREVIEW32, &json!({})).expect("handled").unwrap();

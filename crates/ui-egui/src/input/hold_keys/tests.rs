@@ -218,6 +218,7 @@ fn painted_paths(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<Vec<Pos2>> {
         match s {
             egui::Shape::Path(p) if !p.closed => out.push(p.points.clone()),
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::PaintChunk(v) => v.iter().map(|clipped| &clipped.shape).for_each(|s| walk(s, out)),
             _ => {}
         }
     }
@@ -596,7 +597,7 @@ fn cmd_after_committing_type_moves_and_duplicates_the_text_layer() {
     }
 }
 
-/// An open type box counts as editing whatever is in it, as in Photoshop: ⌘ held is not the Move
+/// An open type box counts as editing whatever is in it, as in the reference app: ⌘ held is not the Move
 /// tool, ⌘-arrows and ⌘⌥-arrows leave the text layer where it is (no nudge, no copy), a ⌘ press
 /// on a guide does not take it, and the box stays open on `layer`.
 fn assert_cmd_is_the_type_boxs(h: &mut Harness<'static, Box<PhotocraftApp>>, tool: Tool, layer: photocraft_doc::LayerId, why: &str) {

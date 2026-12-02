@@ -1,6 +1,7 @@
 use super::convert::{RawStart, apply_raw_conversions, open_pixels, open_raw_pixels, output_sharpening, raw_conversions};
-use super::sidecar::{read_sidecar, write_sidecar};
+use super::sidecar::{read_configured_sidecar, write_sidecar};
 use super::{CameraRaw, LayerId, PhotocraftApp, Rect, Value, json};
+use photocraft_engine::color_cmds::ColorExt;
 
 /// Opens the dialog on the active layer.
 /// Where OK writes: a new filter on the layer, or an existing smart filter (by index).
@@ -80,7 +81,7 @@ pub fn queue_open_dialog(
         demosaic: method,
         decoded: None,
         // Read now: a filmstrip raw that is never shown still opens with its sidecar's crop.
-        crop: path.and_then(read_sidecar).and_then(|(_, report, _)| report.crop),
+        crop: path.and_then(|path| read_configured_sidecar(app, path)).and_then(|(_, report, _)| report.crop),
     };
     let held = super::filmstrip::HeldRaw::new(app, raw);
     app.raw_shelf.push(held);
@@ -96,6 +97,11 @@ pub(super) fn open_raw(app: &mut PhotocraftApp, ctx: &egui::Context, raw: RawOpe
 /// [`open_raw`], or with `kept` settings and the settings they started from (a filmstrip raw
 /// shown again).
 pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut raw: RawOpen, kept: Option<(CameraRaw, CameraRaw)>) -> Result<(), String> {
+    // A filmstrip entry may have captured its crop before the user changed this preference.
+    // Recheck at display time so an ignored sidecar cannot affect the eventual open.
+    if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
+        raw.crop = None;
+    }
     let index = document_index(app, raw.document).ok_or("the raw document was closed")?;
     app.session.set_active(index);
     let (layer, surf, _) = crate::distort_ui::active_pixels(app)?;
@@ -107,7 +113,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     // status bar names what it could not apply.
     let mut params = CameraRaw::default();
     let mut from_sidecar = false;
-    if let Some((loaded, report, file)) = raw.path.as_deref().and_then(read_sidecar) {
+    if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
         params = loaded;
         raw.crop = report.crop;
         from_sidecar = true;
@@ -195,6 +201,9 @@ pub(super) fn raw_stage(p: &CameraRaw) -> photocraft_io::raw::Tone {
 pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpen, loaded: Option<&CameraRaw>) -> Result<Value, String> {
     let index = document_index(app, raw.document).ok_or("the raw document was closed")?;
     write_sidecar(app, raw, params, loaded);
+    // `open_all` can commit never-shown filmstrip raws whose crop was captured before Ignore
+    // was selected. Recheck at commit so the preference covers those cached entries too.
+    let crop = if app.session.prefs().raw_defaults.ignore_xmp_sidecars { None } else { raw.crop };
     let tuning = photocraft_io::raw::RawTuning {
         temperature: params.temperature,
         tint: params.tint,
@@ -207,7 +216,7 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
         dehaze: params.dehaze,
         // The sidecar's crop: re-developing crops the document, before the Camera Raw step, so
         // the post-crop vignette centres on the crop as in Camera Raw.
-        crop: raw.crop,
+        crop,
     };
     // The open itself: the default settings, developed with the method it was opened with.
     let as_opened = photocraft_io::raw::RawTuning { demosaic: raw.developed_with, ..Default::default() };
@@ -402,7 +411,7 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         crop: None,
     };
     let mut params = CameraRaw::default();
-    let sidecar = path.and_then(read_sidecar).map(|(loaded, report, _)| {
+    let sidecar = path.and_then(|path| read_configured_sidecar(app, path)).map(|(loaded, report, _)| {
         raw.crop = report.crop;
         loaded
     });

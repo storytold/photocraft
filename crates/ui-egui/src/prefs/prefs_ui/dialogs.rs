@@ -15,7 +15,7 @@ use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog
 #[cfg(test)]
 use craft::ui::patterns::preferences::PrefValue;
 use craft::ui::patterns::preferences::{
-    Closed, PageInfo, PreferencesDraft, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, SettingsDocument, StandardPage,
+    Closed, PageInfo, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, SettingsDocument, StandardPage,
 };
 use craft::ui::runtime::env::{Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
@@ -68,6 +68,14 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
             crate::monitor_status::read_now(app);
             dialog(crate::filter_dialog::open(app, "edit.colorSettings"))
         }
+        "edit.findAndReplaceText"
+            if app
+                .session
+                .active()
+                .is_some_and(|st| st.doc.walk().iter().all(|(_, _, layer)| !matches!(layer.content, photocraft_doc::LayerContent::Text(_)))) =>
+        {
+            Some(Ok(Value::Null))
+        }
         "edit.fade" | "edit.findAndReplaceText" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers" => {
             if !app.session.is_enabled(id) {
                 return Some(Err(photocraft_engine::commands::find(id)
@@ -91,8 +99,9 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
 /// The edits Apply or OK made, as the `values` of `prefs.set` and the paths `prefs.reset` takes.
 type Edits = (Value, Vec<String>);
 
-/// What OK answers with: the edits the window made that no pass has handed on yet.
-pub(crate) struct PrefsAnswer(Vec<Edits>);
+/// What OK answers with: the edits the window made that no pass has handed on yet, and the range alert of a value
+/// clamped in the pass that closed it (Enter in a field is also the window's OK).
+pub(crate) struct PrefsAnswer(Vec<Edits>, Option<String>);
 
 /// The open Preferences window, a dialog on the framework's host under the key `preferences`.
 pub(crate) struct PrefsDialog {
@@ -111,6 +120,8 @@ pub(crate) struct PrefsDialog {
     custom: PrefsCustom,
     /// The colour row whose swatch was pressed, until `take` opens the picker for it.
     pick: Option<ColorRequest>,
+    /// The message of a typed value a custom row clamped to its range, until `take` opens the alert for it.
+    range_alert: Option<String>,
     /// The edits Apply or OK made, until `take` writes them.
     edits: Vec<Edits>,
 }
@@ -176,32 +187,50 @@ impl StackDialog for PrefsDialog {
         let out = with_env(
             ui,
             |set| set.words = Some(WordsOverride::Replace(words)),
-            |ui| PreferencesWindow::new(Bind::bound(&mut self.state)).remember(SaveKey::new("photocraft.preferences")).show(ui, &mut with_custom),
+            |ui| {
+                PreferencesWindow::new(Bind::bound(&mut self.state))
+                    // The reference application's layout: framed page list and groups, OK, Cancel, Prev and Next
+                    // in a column at the right (#17014).
+                    .layout(PreferencesLayout::Classic)
+                    .remember(SaveKey::new("photocraft.preferences"))
+                    .show(ui, &mut with_custom)
+            },
         );
         self.doc = Some(with_custom.custom(()));
         if let Some(request) = out.pick_color {
             self.pick = Some(request);
         }
+        if let Some(message) = ui.data_mut(|data| data.remove_temp::<String>(super::custom_rows::range_alert_id())) {
+            self.range_alert = Some(message);
+        }
         self.file_edits();
         out.closed.map(|closed| match closed {
-            Closed::Ok => DialogResult::Ok(PrefsAnswer(std::mem::take(&mut self.edits))),
+            Closed::Ok => DialogResult::Ok(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take())),
             _ => DialogResult::Cancel,
         })
     }
 
     fn confirm(&mut self, _ctx: &egui::Context) -> Option<PrefsAnswer> {
         self.apply().ok()?;
-        Some(PrefsAnswer(std::mem::take(&mut self.edits)))
+        Some(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take()))
     }
 
     fn json_fields(&self) -> Option<Value> {
-        let values = self.doc.as_ref()?.draft().to::<Value>()?;
+        let mut values = self.doc.as_ref()?.draft().to::<Value>()?;
+        if let Some(general) = values.get_mut("general").and_then(Value::as_object_mut) {
+            general.remove("resetWarningDialogs");
+        }
         Some(json!({"values": values, "page": self.state.selected}))
     }
 
-    fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+    fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
         match field {
-            "values" => self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}")),
+            "values" => {
+                if let Some(general) = value.get_mut("general").and_then(Value::as_object_mut) {
+                    general.insert("resetWarningDialogs".into(), json!(false));
+                }
+                self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))
+            }
             "page" => {
                 self.state.selected = value.as_str().ok_or("`page` is not valid: not text")?.to_string();
                 Ok(())
@@ -231,7 +260,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         }
     };
     let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();
-    let doc = doc.pages(pages).rules(rules());
+    let doc = doc.pages(pages).rules(rules(app.ctx()));
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
     let doc = doc.custom_page(super::custom_rows::AGENTS_PAGE);
@@ -243,7 +272,8 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     let custom = PrefsCustom::new(app, false);
     let saved_rev = app.session.prefs.rev();
     let words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), host.lang()));
-    app.framework.dialogs.open(PrefsDialog { doc: Some(doc), state, saved_rev, labels: host.lang(), words, custom, pick: None, edits: Vec::new() });
+    let dialog = PrefsDialog { doc: Some(doc), state, saved_rev, labels: host.lang(), words, custom, pick: None, range_alert: None, edits: Vec::new() };
+    app.framework.dialogs.open(dialog);
 }
 
 /// The language the draft's `interface.language` names, as the code stored in the draft.
@@ -300,19 +330,27 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
 /// Carries the window's requests out after a host pass: the answer it ended with, the edits Apply filed, the colour
 /// picker its swatch asked for and the picker's answer. A window that is gone takes its picker with it.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let mut batches = match app.framework.dialogs.take::<PrefsDialog>() {
-        Some(DialogResult::Ok(PrefsAnswer(edits))) => edits,
-        _ => Vec::new(),
+    let (mut batches, mut range_alert) = match app.framework.dialogs.take::<PrefsDialog>() {
+        Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => (edits, range_alert),
+        _ => (Vec::new(), None),
     };
     let mut picked = None;
     if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
         batches.append(&mut dialog.edits);
         picked = dialog.pick.take();
+        range_alert = dialog.range_alert.take().or(range_alert);
     } else {
         crate::color_picker_ui::cancel_window_picker(app, ctx, PickWindow::Preferences);
     }
     if let Some(request) = picked {
         crate::color_picker_ui::open_for_window(app, PickWindow::Preferences, request);
+    }
+    if let Some(message) = range_alert {
+        let _ = crate::dialogs::alerts::alert(app, message);
+    }
+    // The reset button requests its own confirmation, even when Preferences closes in this pass.
+    if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_warning_dialogs_id())).unwrap_or(false) {
+        crate::dialogs::alerts::ask_reset_warning_dialogs(app);
     }
     if let Some((key, color)) = crate::color_picker_ui::answer_for_window(app, PickWindow::Preferences)
         && let Some(doc) = app.framework.dialogs.get_mut::<PrefsDialog>().and_then(|d| d.doc.as_mut())
@@ -325,6 +363,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         dialog.state.error = Some(error);
     }
 }
+
+#[cfg(test)]
+#[path = "../reset_warning_dialogs_tests.rs"]
+mod reset_warning_dialogs_tests;
 
 /// Applies the open window's draft as its Apply button does and keeps the window open. `Err` when it is closed, a
 /// colour picker it opened is still open, or the engine refuses a value.
@@ -352,5 +394,42 @@ pub(crate) fn set_draft(app: &mut PhotocraftApp, key: &str, value: PrefValue) ->
             true
         }
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod find_replace_empty_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn find_replace_empty_menu_invocation_is_silent() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        let command = "edit.findAndReplaceText";
+        assert!(!crate::menus::is_enabled(&app, command));
+        assert!(crate::menus::invoke(&mut app, &ctx, command, json!({})).is_err());
+
+        app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+        assert!(crate::menus::is_enabled(&app, command));
+        let before = app.session.active().unwrap().doc.clone();
+        let history = app.session.active().unwrap().history.entries();
+        let status = (app.ui.status.clone(), app.ui.status_error);
+        assert_eq!(crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap(), Value::Null);
+        assert!(!app.dialog_open());
+        assert_eq!((app.ui.status.clone(), app.ui.status_error), status);
+        assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
+        assert_eq!(app.session.active().unwrap().history.entries(), history);
+
+        app.run("type.create", json!({"text": "word", "size": 8})).unwrap();
+        app.run("layer.setProps", json!({"locked": true})).unwrap();
+        assert!(!crate::menus::is_enabled(&app, command));
+        assert!(crate::menus::invoke(&mut app, &ctx, command, json!({})).is_err());
+        assert!(!app.dialog_open());
+        app.run("layer.setProps", json!({"locked": false})).unwrap();
+        assert!(crate::menus::is_enabled(&app, command));
+        let result = crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
+        assert!(result.get("dialog").is_some(), "{result}");
+        assert!(app.dialog_open());
     }
 }
