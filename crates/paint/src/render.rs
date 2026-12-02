@@ -273,6 +273,36 @@ pub(crate) fn rect_around(d: &Dab, reach: f32) -> Rect {
     Rect::new(cx.saturating_sub(rr), cy.saturating_sub(rr), cx.saturating_add(rr).saturating_add(1), cy.saturating_add(rr).saturating_add(1))
 }
 
+/// Shared renderer eligibility; cursor metadata must not guess a different painted path.
+pub(crate) fn sampled_pixel_hotspot_applies(
+    b: &BrushSettings,
+    binary: bool,
+    dimensions: Option<(usize, usize)>,
+    d: &Dab,
+    dual: bool,
+    pixel_hotspot: bool,
+) -> bool {
+    // Only binary, untransformed native/enlarged primary tips were measured. Keep grey,
+    // transformed, jittered, dual and reduced-size mip sampling on their existing mapping.
+    pixel_hotspot
+        && binary
+        && !dual
+        && !b.dual_brush.enabled
+        && !b.aliased
+        && d.angle == 0.0
+        && d.roundness == 1.0
+        && !d.flip_x
+        && !d.flip_y
+        && d.proj_scale >= 0.999
+        && (!b.shape_dynamics.enabled || b.shape_dynamics.size.jitter == 0.0)
+        && dimensions.is_some_and(|(w, h)| 2.0 * d.radius >= w.max(h) as f32)
+}
+
+/// Source edge-space coordinates of the centre texel, independently on each axis.
+pub(crate) fn sampled_pixel_hotspot(width: f32, height: f32) -> (f32, f32) {
+    ((width * 0.5).floor() + 0.5, (height * 0.5).floor() + 0.5)
+}
+
 impl BrushContext {
     pub fn new(brush: &BrushSettings) -> Self {
         let brush = brush.bounded_for_render();
@@ -297,27 +327,13 @@ impl BrushContext {
     }
 
     fn uses_pixel_hotspot(&self, m: &Mips, d: &Dab, dual: bool) -> bool {
-        // Only binary, untransformed native/enlarged primary tips were measured. Keep grey,
-        // transformed, jittered, dual and reduced-size mip sampling on their existing mapping.
-        let b = &self.brush;
-        self.pixel_hotspot
-            && m.binary
-            && !dual
-            && !b.dual_brush.enabled
-            && !b.aliased
-            && d.angle == 0.0
-            && d.roundness == 1.0
-            && !d.flip_x
-            && !d.flip_y
-            && d.proj_scale >= 0.999
-            && (!b.shape_dynamics.enabled || b.shape_dynamics.size.jitter == 0.0)
-            && m.levels.first().is_some_and(|(w, h, _)| 2.0 * d.radius >= *w.max(h) as f32)
+        sampled_pixel_hotspot_applies(&self.brush, m.binary, m.levels.first().map(|(w, h, _)| (*w, *h)), d, dual, self.pixel_hotspot)
     }
 
     fn sampled_hotspot(&self, m: &Mips, d: &Dab, dual: bool) -> (f32, f32) {
         let (w, h, _) = &m.levels[0];
         let (x, y) = (*w as f32 * 0.5, *h as f32 * 0.5);
-        if self.uses_pixel_hotspot(m, d, dual) { (x.floor() + 0.5, y.floor() + 0.5) } else { (x, y) }
+        if self.uses_pixel_hotspot(m, d, dual) { sampled_pixel_hotspot(*w as f32, *h as f32) } else { (x, y) }
     }
 
     /// Texture value at a document pixel (bilinear, tiled).

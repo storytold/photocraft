@@ -182,3 +182,39 @@ fn an_enlarged_small_tip_keeps_coverage_past_the_old_centered_square_in_the_real
         assert!((coverage(&surface, 128, 34) - 0.0625).abs() <= tolerance + 1e-6, "the vertical fringe is retained too");
     }
 }
+
+#[test]
+fn mixed_axis_cursor_translation_uses_the_exact_renderers_source_hotspot() {
+    for (w, h, expected) in [(10, 9, [0.0, 0.1]), (9, 10, [0.1, 0.0])] {
+        for size in [10.0, 15.0] {
+            for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
+                let b = brush(w, h, size);
+                let offset = crate::outline::sampled_cursor_offset(&b, Some(format)).unwrap();
+                assert_eq!(offset, expected);
+                let ctx = BrushContext::new(&b).for_format(Some(format));
+                let d = Dab::round(Point::new(30.5, 30.5), size / 2.0, 1.0);
+                let mips = ctx.tip.as_deref().unwrap();
+                assert!(ctx.uses_pixel_hotspot(mips, &d, false));
+                let (hx, hy) = ctx.sampled_hotspot(mips, &d, false);
+                let scale = 2.0 / w.max(h) as f32;
+                // The contour stores source INDEX centres; raster coordinates store texel EDGE
+                // space. Check both axes at independent source positions, not a recentered box.
+                for (x, y) in [(0.0, 0.0), (2.25, 3.75), (6.0, 7.0)] {
+                    let corrected = [(x - w as f32 * 0.5) * scale + offset[0], (y - h as f32 * 0.5) * scale + offset[1]];
+                    let rendered = [(x + 0.5 - hx) * scale, (y + 0.5 - hy) * scale];
+                    for (outline, raster) in corrected.into_iter().zip(rendered) {
+                        assert!((outline - raster).abs() < 1e-6, "{w}x{h}@{size}: {outline} vs {raster}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        crate::outline::sampled_cursor_offset(&brush(10, 10, 15.0), Some(PixelFormat::RGBA8)).is_none(),
+        "all-even contours are already registered correctly"
+    );
+    assert!(
+        crate::outline::sampled_cursor_offset(&brush(9, 9, 15.0), Some(PixelFormat::RGBA8)).is_none(),
+        "unmeasured odd/odd outlines keep their prior geometry"
+    );
+}
