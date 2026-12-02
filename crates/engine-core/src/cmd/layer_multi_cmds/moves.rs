@@ -704,11 +704,8 @@ pub fn preview_move(doc: &Document, p: &Value, add_copy: bool) -> Option<Documen
         return None;
     }
     let target_path = doc.path_of(target)?;
-    for id in &moved_ids {
-        let path = doc.path_of(*id)?;
-        if target_path.starts_with(&path) && !(copy && *id == target && position != "into") {
-            return None;
-        }
+    if inside_a_source(doc, &moved_ids, target, &target_path, position, copy).is_err() {
+        return None;
     }
     if position == "into" && !doc.layer(target)?.is_group() {
         return None;
@@ -830,6 +827,34 @@ fn apply_move(doc: &mut Document, moved_ids: &[LayerId], target: LayerId, pos: &
     Ok(copies)
 }
 
+/// Why the layers can't go to `target` (at `target_path`, `position`) when it is one of them or
+/// inside one: a move can't, and neither can a copy of an artboard, except beside itself
+/// (boards stay at the top level). A copy of anything else is a new layer, made before it is
+/// placed, so it may land beside its own source or inside it.
+fn inside_a_source(
+    doc: &Document,
+    moved_ids: &[LayerId],
+    target: LayerId,
+    target_path: &[usize],
+    position: &str,
+    copy: bool,
+) -> std::result::Result<(), &'static str> {
+    for &id in moved_ids {
+        let Some(path) = doc.path_of(id) else { continue };
+        if !target_path.starts_with(&path) {
+            continue;
+        }
+        if !copy {
+            return Err("target cannot be one of the moved layers or its descendant");
+        }
+        let beside_itself = id == target && position != "into";
+        if !beside_itself && doc.layer(id).is_some_and(|l| l.artboard().is_some()) {
+            return Err("an artboard can't be copied into itself");
+        }
+    }
+    Ok(())
+}
+
 /// Selected descendants of a moved group remain inside their parent; only top-level
 /// selected nodes are detached, and every reference is validated before editing.
 pub fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
@@ -906,15 +931,7 @@ pub fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
         // Preserve single-layer drag-to-self semantics.
         return Ok(Value::Null);
     }
-    // Also rejects dragging a selected group onto any of its descendants.
-    for id in &moved_ids {
-        let path = doc.path_of(*id).ok_or(EngineError::NoLayer(*id))?;
-        // A copy may land beside its own source (not inside it).
-        let beside_itself = copy && *id == target && pos != "into";
-        if target_path.starts_with(&path) && !beside_itself {
-            return Err(bad(CMD, "target cannot be one of the moved layers or its descendant"));
-        }
-    }
+    inside_a_source(doc, &moved_ids, target, &target_path, pos, copy).map_err(|why| bad(CMD, why))?;
     if pos == "into" && doc.layer(target).is_none_or(|l| !l.is_group()) {
         return Err(bad(CMD, "target is not a group"));
     }

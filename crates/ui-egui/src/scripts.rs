@@ -118,11 +118,9 @@ const MAX_RUN_DOCUMENTS: u32 = 64;
 const MAX_RUN_APP_TIME: Duration = Duration::from_secs(30 * 60);
 
 impl RunBudget {
-    /// Whether the run may still have the app run command `id` at all: app time left. Deleting
-    /// a layer is let through without it, so a script's cleanup of a copy it couldn't place
-    /// (`duplicate` of a group into itself) never leaves the copy behind; it makes nothing.
-    fn open(&self, id: &str) -> Result<(), String> {
-        if self.app_time >= MAX_RUN_APP_TIME && id != "layer.delete" {
+    /// Whether the run may still have the app run a command at all: app time left.
+    fn open(&self) -> Result<(), String> {
+        if self.app_time >= MAX_RUN_APP_TIME {
             return Err(tl!("The script has used all the time PhotoCraft gives a script's commands.").into());
         }
         Ok(())
@@ -131,9 +129,10 @@ impl RunBudget {
     /// Charge command `id`, which makes `copies` layers when it duplicates them (a group with
     /// everything in it, or a whole document), or say why the run may not run it.
     fn charge(&mut self, id: &str, params: &Value, copies: u32) -> Result<(), String> {
-        self.open(id)?;
+        self.open()?;
         let layers = match id {
-            "layer.new.layer" | "layer.new.group" | "type.create" => 1,
+            // A new document starts with a layer of its own.
+            "layer.new.layer" | "layer.new.group" | "type.create" | "file.new" => 1,
             "layer.duplicate" => copies.max(1),
             // A move with `copy` duplicates the layer where it goes.
             "layer.moveTo" if copying(params) => copies.max(1),
@@ -204,7 +203,7 @@ impl ScriptCommands for AppCommands<'_> {
     fn execute(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         let target = params.as_object_mut().and_then(|m| m.remove(ON_DOCUMENT)).and_then(|v| v.as_u64());
         // Counting the copies walks the layers: checked first, and its time is the app's too.
-        self.budget.open(id)?;
+        self.budget.open()?;
         let started = web_time::Instant::now();
         let copies = self.copies(id, target, &params);
         self.budget.app_time += started.elapsed();

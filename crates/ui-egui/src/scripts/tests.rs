@@ -667,12 +667,14 @@ fn a_runs_work_in_the_app_is_bounded() {
     let mut budget = RunBudget { layers: MAX_RUN_LAYERS - 1, documents: MAX_RUN_DOCUMENTS, ..RunBudget::default() };
     assert_eq!(budget.charge("layer.new.layer", &Value::Null, 0), Ok(()));
     assert!(budget.charge("layer.duplicate", &Value::Null, 1).unwrap_err().contains("layers"));
-    assert!(budget.charge("file.new", &Value::Null, 0).unwrap_err().contains("documents"));
     assert_eq!(budget.charge("layer.setProps", &Value::Null, 0), Ok(()), "other commands still run");
     budget.app_time = MAX_RUN_APP_TIME;
     assert!(budget.charge("layer.setProps", &Value::Null, 0).is_err());
-    // Deleting a layer makes nothing, and cleans up a copy a script couldn't place.
-    assert_eq!(budget.charge("layer.delete", &Value::Null, 0), Ok(()));
+    // A new document counts against the documents, and its first layer against the layers.
+    let mut budget = RunBudget { documents: MAX_RUN_DOCUMENTS, ..RunBudget::default() };
+    assert!(budget.charge("file.new", &Value::Null, 0).unwrap_err().contains("documents"));
+    let mut budget = RunBudget { layers: MAX_RUN_LAYERS, ..RunBudget::default() };
+    assert!(budget.charge("file.new", &Value::Null, 0).unwrap_err().contains("layers"));
 }
 
 /// Duplicating a group or a document copies everything in it, and the run pays for each copy.

@@ -97,30 +97,12 @@ fn count(ctx: &mut Context, output: usize) -> JsResult<()> {
 /// Run a session command. Only the commands in [`crate::commands`] with the parameters they
 /// allow get through, the same check the script host's supervisor applies.
 pub(crate) fn command(ctx: &mut Context, id: &str, params: Value) -> JsResult<Value> {
-    command_charged(ctx, id, params, (true, true))
-}
-
-/// Stop the run now unless `calls` more host calls fit in its bounds: before calls that must not
-/// be split, so the first is not made when a later one would be refused.
-pub(crate) fn room_for(ctx: &mut Context, calls: usize) -> JsResult<()> {
-    let room = shared(ctx)?.borrow().bounds.room_for(calls);
-    room.map_err(|m| stop(ctx, Stop::Fault(m)))
-}
-
-/// [`command`], with the budget charged (and a stop taken) before and after it only as
-/// `charged` says. Two commands that must not be split by a stop run with the charge between
-/// them left out: the first not charged after, the second not before.
-pub(crate) fn command_charged(ctx: &mut Context, id: &str, params: Value, charged: (bool, bool)) -> JsResult<Value> {
     crate::commands::check_command(id, &params).map_err(error)?;
-    if charged.0 {
-        checkpoint(ctx)?;
-    }
+    checkpoint(ctx)?;
     count(ctx, 0)?;
     let result = shared(ctx)?.borrow_mut().host.execute(id, params);
     // A slow command counts too: charge again once it returned.
-    if charged.1 {
-        checkpoint(ctx)?;
-    }
+    checkpoint(ctx)?;
     result.map_err(|e| error(e.0))
 }
 
