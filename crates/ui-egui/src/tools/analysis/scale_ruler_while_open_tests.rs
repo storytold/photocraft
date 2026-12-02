@@ -6,7 +6,6 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use serde_json::json;
 
-use super::super::dialogs::Kind;
 use super::{CanvasHost, scale_ruler_on};
 use crate::PhotocraftApp;
 use crate::state::Tool;
