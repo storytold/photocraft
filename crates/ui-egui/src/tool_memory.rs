@@ -16,6 +16,7 @@
 //! `Preferences::group_tools` (#3569), so a tool picked from a flyout stays on its toolbar slot
 //! and its key after a restart. A name this version doesn't know is skipped, as with the options.
 
+use craft::behavior::geometry::crop::CropGuide;
 use craft::color_ui::ui::{SampleSize, SampleSource};
 use craft::draw::ui::crop::{FIELD_MAX, RATIO_MAX};
 use craft::draw::ui::{LINE_WEIGHT_RANGE, RADIUS_RANGE};
@@ -674,7 +675,8 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     if !photocraft_engine::sample_cmds::SAMPLE_SIZES.contains(&o.magic_wand_sample_size) {
         o.magic_wand_sample_size = d.magic_wand_sample_size;
     }
-    if o.crop.guide_orientation >= o.crop.guide.orientations() {
+    // Triangle and Golden Spiral share one counter, so any guide keeps a value the spiral can show.
+    if o.crop.guide_orientation >= CropGuide::ORIENTATIONS {
         o.crop.guide_orientation = 0;
     }
     // PLAN: `StrokeOptions::valid` is gone; the stroke built from the options is checked through `validate`, as `valid` did (owner of StrokeOptions).
