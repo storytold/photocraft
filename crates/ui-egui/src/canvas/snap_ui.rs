@@ -170,10 +170,9 @@ fn pixel_grid(app: &PhotocraftApp) -> bool {
         return false;
     }
     let Some(t) = app.ui.transform.as_ref() else {
-        return matches!(
-            app.ui.tool,
-            Tool::Pen | Tool::CurvaturePen | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line
-        );
+        // Shape boxes use the whole gesture's bounds. Rounding their points here loses the
+        // fractions needed to enclose the box.
+        return matches!(app.ui.tool, Tool::Pen | Tool::CurvaturePen | Tool::Line);
     };
     if t.selection || t.session.warp().is_some() || t.content_aware.is_some() || t.target.is_some() {
         return false;

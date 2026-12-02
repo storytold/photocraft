@@ -22,6 +22,7 @@ const GEAR: &str = "Set additional shape and path options";
 fn app(set: impl FnOnce(&mut ToolOptions)) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.run("prefs.set", json!({"path": "tools.snapVectorToolsAndTransformsToPixelGrid", "value": false})).unwrap();
     app.ui.tool = Tool::Rectangle;
     set(&mut app.ui.tool_options);
     app

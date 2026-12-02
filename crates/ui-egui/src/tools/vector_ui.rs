@@ -452,3 +452,7 @@ pub(crate) fn cancel_stale_pen(app: &mut PhotocraftApp) -> bool {
     app.ui.status_error = true;
     true
 }
+
+#[cfg(test)]
+#[path = "../shape_pixel_snap_outward_tests.rs"]
+mod shape_pixel_snap_outward_tests;

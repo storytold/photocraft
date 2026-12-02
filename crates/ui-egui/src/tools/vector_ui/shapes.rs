@@ -127,13 +127,28 @@ pub(super) fn align_line_edges(a: [f64; 2], b: [f64; 2], weight: f64, keep_angle
     Some((a, b, weight))
 }
 
-/// A box on whole pixels (position and size rounded on their own) unless `whole` is off, `None`
-/// under 1 px a side. The one rounding rule of every box shape, so the preview and the commit draw
-/// the same path.
-fn whole_box(rect: &Rect, whole: bool) -> Option<Rect> {
+#[derive(Clone, Copy)]
+enum BoxSnap {
+    Fractional,
+    Nearest,
+    Outward,
+}
+
+/// The preference applies to box drags of these tools. Line and the Pen tools still snap points.
+pub(super) fn box_pixel_grid(app: &PhotocraftApp, kind: ShapeKind) -> bool {
+    matches!(kind, ShapeKind::Rectangle | ShapeKind::Ellipse | ShapeKind::Triangle | ShapeKind::Polygon | ShapeKind::Star)
+        && app.session.prefs().tools.snap_vector_tools_and_transforms_to_pixel_grid
+}
+
+fn whole_box(rect: &Rect, snap: BoxSnap) -> Option<Rect> {
     let r = rect.abs();
-    let (x0, y0, w, h) = if whole { (r.x0.round(), r.y0.round(), r.width().round(), r.height().round()) } else { (r.x0, r.y0, r.width(), r.height()) };
-    (w >= 1.0 && h >= 1.0).then(|| Rect::new(x0, y0, x0 + w, y0 + h))
+    let snapped = match snap {
+        BoxSnap::Fractional => r,
+        BoxSnap::Nearest => Rect::from_origin_size(r.origin().round(), (r.width().round(), r.height().round())),
+        BoxSnap::Outward if r.width() >= 1.0 && r.height() >= 1.0 => r.expand(),
+        BoxSnap::Outward => return None,
+    };
+    (snapped.width() >= 1.0 && snapped.height() >= 1.0).then_some(snapped)
 }
 
 /// Whether a drag of `kind` lands on whole pixels. The Triangle (#13370), Rectangle (#13346),
@@ -147,22 +162,28 @@ pub(super) fn snaps_to_pixels(app: &PhotocraftApp, kind: ShapeKind) -> bool {
         && !o.align_edges)
 }
 
-/// `geometry` as a drag commits it: boxes on whole pixels, a line aligned to pixel edges
-/// ([`align_line_edges`]; `keep_angle` for a ⇧-constrained one). `whole` off keeps a box's
-/// fractions ([`snaps_to_pixels`]). `None` when too small to draw.
-/// The one place the rounding lives: `shape_outline` and `finish_drag` both call it.
-fn snapped(geometry: &ShapeGeometry, keep_angle: bool, whole: bool) -> Option<ShapeGeometry> {
+/// The snapped geometry shared by the preview and the commit. The tool's Align Edges applies
+/// independently of the pixel grid preference. Constrained boxes keep rounding position and size
+/// separately so a whole-pixel size or square is preserved.
+fn snapped(app: &PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, shift: bool) -> Option<ShapeGeometry> {
+    let snap = if box_pixel_grid(app, kind) {
+        if shift || (kind == ShapeKind::Rectangle && app.ui.tool_options.rect_constraint != "unconstrained") { BoxSnap::Nearest } else { BoxSnap::Outward }
+    } else if snaps_to_pixels(app, kind) {
+        BoxSnap::Nearest
+    } else {
+        BoxSnap::Fractional
+    };
     Some(match geometry {
-        ShapeGeometry::Rect { rect, radii } => ShapeGeometry::Rect { rect: whole_box(rect, whole)?, radii: *radii },
-        ShapeGeometry::Ellipse { rect } => ShapeGeometry::Ellipse { rect: whole_box(rect, whole)? },
-        ShapeGeometry::Triangle { rect, corner_radius } => ShapeGeometry::Triangle { rect: whole_box(rect, whole)?, corner_radius: *corner_radius },
-        ShapeGeometry::Polygon { rect, sides, star_ratio } => ShapeGeometry::Polygon { rect: whole_box(rect, whole)?, sides: *sides, star_ratio: *star_ratio },
-        ShapeGeometry::Custom { rect, keep_proportions } => ShapeGeometry::Custom { rect: whole_box(rect, whole)?, keep_proportions: *keep_proportions },
+        ShapeGeometry::Rect { rect, radii } => ShapeGeometry::Rect { rect: whole_box(rect, snap)?, radii: *radii },
+        ShapeGeometry::Ellipse { rect } => ShapeGeometry::Ellipse { rect: whole_box(rect, snap)? },
+        ShapeGeometry::Triangle { rect, corner_radius } => ShapeGeometry::Triangle { rect: whole_box(rect, snap)?, corner_radius: *corner_radius },
+        ShapeGeometry::Polygon { rect, sides, star_ratio } => ShapeGeometry::Polygon { rect: whole_box(rect, snap)?, sides: *sides, star_ratio: *star_ratio },
+        ShapeGeometry::Custom { rect, keep_proportions } => ShapeGeometry::Custom { rect: whole_box(rect, snap)?, keep_proportions: *keep_proportions },
         ShapeGeometry::Line { from, to, weight } => {
             if from.distance(*to) < 1.0 {
                 return None;
             }
-            let (a, b, weight) = align_line_edges([from.x, from.y], [to.x, to.y], weight.max(1.0), keep_angle)?;
+            let (a, b, weight) = align_line_edges([from.x, from.y], [to.x, to.y], weight.max(1.0), shift)?;
             ShapeGeometry::Line { from: Point::new(a[0], a[1]), to: Point::new(b[0], b[1]), weight }
         }
         other => other.clone(),
@@ -260,7 +281,7 @@ fn report(app: &mut PhotocraftApp, e: String) {
 /// it): Path mode adds the outline to the Work Path, Custom Shape places the preset, the others
 /// make a shape layer. A geometry too small to draw changes nothing.
 pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods) {
-    let Some(geometry) = snapped(geometry, mods.shift, snaps_to_pixels(app, kind)) else { return };
+    let Some(geometry) = snapped(app, kind, geometry, mods.shift) else { return };
     if draws_path(&app.ui.tool_options) {
         // Path mode: the outline joins the work path (one more subpath), and no layer is made.
         let Some(outline) = outline_of(app, kind, &geometry) else { return };
@@ -433,7 +454,7 @@ fn outline_of(app: &PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry) ->
 
 /// The outline a Shape-tool drag draws for `geometry`, as the commit makes it.
 fn shape_outline(app: &PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, keep_angle: bool) -> Option<photocraft_doc::vector::Path> {
-    outline_of(app, kind, &snapped(geometry, keep_angle, snaps_to_pixels(app, kind))?)
+    outline_of(app, kind, &snapped(app, kind, geometry, keep_angle)?)
 }
 
 /// The preview and command both use the full float tool colours, including transparent paint.
@@ -471,8 +492,8 @@ fn path_on_screen(path: &photocraft_doc::vector::Path, view: &CanvasView) -> pho
     out
 }
 
-/// Paints the fill and stroke of the Shape-tool drag in progress, with the path and the stroke of
-/// the commit. The accent outline over its halo is the framework tool's own paint.
+/// Paints the drag with the path and stroke of the commit. When the pixel grid setting applies
+/// to a box, the outline is drawn here too so it follows the snapped path.
 pub fn show_preview(app: &PhotocraftApp, ui: &egui::Ui, at: egui::Rect, view: &CanvasView) {
     let Some((kind, geometry)) = super::host::shape_preview(app) else { return };
     let shift = craft::ui::runtime::pointer::mods(ui.ctx()).shift;
@@ -490,7 +511,23 @@ pub fn show_preview(app: &PhotocraftApp, ui: &egui::Ui, at: egui::Rect, view: &C
     }
     // This lightweight screen overlay retains the existing display-colour behaviour; document
     // rendering still goes through its format/profile path when the shape is committed.
-    crate::shape_stroke_ui::paint_shape_preview(&ui.painter().with_clip_rect(at), &shape);
+    let painter = ui.painter().with_clip_rect(at);
+    crate::shape_stroke_ui::paint_shape_preview(&painter, &shape);
+    if box_pixel_grid(app, kind) {
+        let strokes = craft::ui::style::StyleCx::with_root(ui.ctx(), |cx| {
+            let overlay = &cx.tokens.color.overlay;
+            [
+                egui::Stroke::new(cx.tokens.stroke.thick, cx.color(overlay.halo).egui()),
+                egui::Stroke::new(cx.tokens.stroke.medium, cx.color(overlay.line).egui()),
+            ]
+        });
+        for line in photocraft_vector::flatten::flatten_path(&shape.path, 0.5) {
+            let points: Vec<_> = line.pts.iter().map(|&(x, y)| egui::pos2(x as f32, y as f32)).collect();
+            for stroke in strokes {
+                painter.add(if line.closed { egui::Shape::closed_line(points.clone(), stroke) } else { egui::Shape::line(points.clone(), stroke) });
+            }
+        }
+    }
 }
 
 /// A click of a Shape tool: the Create Shape dialog for the clicked kind, none in Path mode.

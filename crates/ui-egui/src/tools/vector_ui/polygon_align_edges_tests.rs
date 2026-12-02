@@ -26,6 +26,7 @@ const SNAPPED: [f64; 4] = [10.0, 11.0, 30.0, 20.0];
 fn drawn(set: impl FnOnce(&mut ToolOptions), from: [f64; 2], to: [f64; 2]) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.run("prefs.set", json!({"path": "tools.snapVectorToolsAndTransformsToPixelGrid", "value": false})).unwrap();
     app.ui.tool = Tool::Polygon;
     set(&mut app.ui.tool_options);
     let rect = craft::behavior::kurbo::Rect::new(from[0], from[1], to[0], to[1]);
@@ -65,6 +66,7 @@ fn on_by_default_the_box_snaps_and_off_it_keeps_the_drags_fractions() {
 fn path_and_pixels_mode_keep_snapping_with_the_greyed_checkbox_off() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.run("prefs.set", json!({"path": "tools.snapVectorToolsAndTransformsToPixelGrid", "value": false})).unwrap();
     app.ui.tool_options.align_edges = false;
     for mode in [VectorMode::Path, VectorMode::Pixels] {
         app.ui.tool_options.shape_mode = mode;

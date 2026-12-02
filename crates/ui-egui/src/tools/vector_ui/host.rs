@@ -72,7 +72,7 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
         if tool == Tool::Rectangle {
             options = options.constraints(super::shapes::constraints_of(o));
         }
-        state.shapes.options(options).preview(true);
+        state.shapes.options(options).preview(!super::shapes::box_pixel_grid(app, super::kind_of(tool)));
         return Which::Shapes;
     }
     match tool {
@@ -160,6 +160,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 super::shapes::finish_drag(app, state.shapes.kind(), &after, mods);
             }
             ShapeDragEvent::Click { at, kind, .. } => {
+                let at = if super::shapes::box_pixel_grid(app, kind) { at.round() } else { at };
                 super::shapes::click(app, kind, [at.x, at.y]);
             }
             _ => {}
