@@ -165,11 +165,11 @@ fn stroke_points_carry_tilt_only_when_present() {
     s.record_pointer(0.0, None);
     s.begin_stroke();
     s.record_point();
-    assert_eq!(s.stroke_points(&pts)[1], vec![10.0, 0.0, 0.7, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+    assert_eq!(s.stroke_points(&pts)[1], vec![10.0, 0.0, 0.7, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
     s.record_pointer(10.0, Some(reading(PenSample { pressure: 0.7, tilt_x: 30.0, tilt_y: 10.0, rotation: 45.0, eraser: false })));
     s.record_point();
     let out = s.stroke_points(&pts);
-    assert_eq!(out[0], vec![0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+    assert_eq!(out[0], vec![0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
     // Degrees survive the radians of the runtime's reading.
     let tail = &out[2][3..6];
     assert!([30.0, 10.0, 45.0].iter().zip(tail).all(|(w, g)| (w - g).abs() < 1e-3), "{tail:?}");
@@ -181,7 +181,7 @@ fn use_pressure_off_ignores_pen_and_touch() {
     s.record_pointer(0.0, Some(reading(PenSample { pressure: 0.2, tilt_x: 40.0, ..Default::default() })));
     assert_eq!((s.sample(), s.pressure()), (None, 1.0));
     s.begin_stroke();
-    assert_eq!(s.stroke_points(&[[1.0, 2.0, 1.0]]), vec![vec![1.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]], "no tilt or pen pressure either");
+    assert_eq!(s.stroke_points(&[[1.0, 2.0, 1.0]]), vec![vec![1.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]], "no tilt or pen pressure either");
 }
 
 #[test]
@@ -294,6 +294,7 @@ fn native_mouse_and_full_pressure_pen_keep_distinct_live_and_command_samples() {
     let live: Vec<_> = points.iter().enumerate().map(|(i, p)| s.stroke_point(i, p)).collect();
     assert_eq!(live, parsed, "preview and commit see the same pose, time and pressure provenance");
     assert_eq!(parsed.iter().map(|p| p.pressure_present).collect::<Vec<_>>(), vec![false, true, false]);
+    assert_eq!(parsed.iter().map(|p| p.rotation_present).collect::<Vec<_>>(), vec![false, true, false], "a pen reporting 0° stays distinct from the mouse");
     assert!(parsed.iter().all(|p| p.pressure == 1.0));
     s.use_pressure = false;
     s.record_pointer(48.0, Some(reading(pen(1.0))));

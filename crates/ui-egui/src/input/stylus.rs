@@ -316,6 +316,7 @@ impl Stylus {
     pub(crate) fn stroke_point(&self, i: usize, p: &[f64; 3]) -> photocraft_paint::StrokePoint {
         let mut sp = photocraft_paint::StrokePoint::new(p[0], p[1], p[2] as f32);
         sp.pressure_present = self.pressure_present.get(i).or(self.pressure_present.last()).copied().unwrap_or(true);
+        sp.rotation_present = sp.pressure_present;
         let t = self.stroke.get(i).or(self.stroke.last()).copied().unwrap_or_default();
         (sp.tilt_x, sp.tilt_y, sp.rotation) = (t[0], t[1], t[2]);
         sp.time = self.point_ms(i) - self.point_ms(0);
@@ -325,9 +326,9 @@ impl Stylus {
     /// Stroke points for `paint.stroke`: `[x, y, pressure]`, extended with
     /// `tiltX, tiltY, rotation` when the drag carried any tilt or rotation, and with `timeMs`
     /// (from the drag's first point) when its points carry times. Mouse samples also carry
-    /// wheel and an explicit absent-pressure marker, so pressure 1 stays distinct from no pen.
+    /// wheel and explicit pressure/rotation markers. A pen's 0° remains distinct from no reading.
     pub fn stroke_points(&self, points: &[[f64; 3]]) -> Vec<Vec<f64>> {
-        let has_pose = self.stroke.iter().any(|t| t.iter().any(|v| *v != 0.0));
+        let has_pose = self.pressure_present.iter().any(|present| *present) || self.stroke.iter().any(|t| t.iter().any(|v| *v != 0.0));
         let t0 = self.point_ms(0);
         let has_time = self.times.iter().any(|t| *t != t0);
         points
@@ -343,12 +344,13 @@ impl Stylus {
                     v.push(self.point_ms(i) - t0);
                 }
                 if !self.stroke_point(i, p).pressure_present {
-                    // Preserve the first eight legacy fields; the ninth records provenance.
+                    // Preserve the first nine legacy fields; the tenth records absent rotation.
                     if v.len() < 6 {
                         v.resize(6, 0.0);
                     }
                     v.resize(7, self.point_ms(i) - t0);
                     v.push(1.0);
+                    v.push(0.0);
                     v.push(0.0);
                 }
                 v

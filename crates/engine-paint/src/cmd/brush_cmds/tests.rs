@@ -1813,3 +1813,39 @@ fn invalid_object_pressure_presence_rejects_the_whole_stroke_without_document_ch
         }
     }
 }
+
+#[test]
+fn rotation_presence_survives_legacy_arrays_objects_and_command_replay() {
+    for (point, expected) in [
+        (json!([10, 20]), false),
+        (json!([10, 20, 1]), false),
+        (json!([10, 20, 1, 0, 0, 0]), true),
+        (json!([10, 20, 1, 0, 0, 90]), true),
+        (json!([10, 20, 1, 0, 0, 0, 16, 1, 0]), false),
+        (json!([10, 20, 1, 0, 0, 0, 16, 1, 0, 1]), true),
+        (json!({"x": 10, "y": 20}), false),
+        (json!({"x": 10, "y": 20, "rotation": 0}), true),
+        (json!({"x": 10, "y": 20, "rotation": 0, "pressurePresent": false}), false),
+        (json!({"x": 10, "y": 20, "rotation": 0, "rotationPresent": true, "pressurePresent": false}), true),
+    ] {
+        let parsed = super::parse_points(&json!({"points": [point]}), "paint.mixerBrush").unwrap();
+        assert_eq!(parsed[0].rotation_present, expected);
+        let replay = super::parse_points(&json!({"points": serde_json::to_value(&parsed).unwrap()}), "paint.mixerBrush").unwrap();
+        assert_eq!(replay, parsed);
+    }
+}
+
+#[test]
+fn invalid_rotation_metadata_rejects_the_whole_stroke() {
+    for invalid in [
+        json!([20, 20, 1, 0, 0, null]),
+        json!([20, 20, 1, 0, 0, 0, 0, 1, 0, 2]),
+        json!({"x": 20, "y": 20, "rotation": null}),
+        json!({"x": 20, "y": 20, "rotationPresent": "false"}),
+    ] {
+        let mut s = session(80, 40);
+        let before = s.active().unwrap().doc.clone();
+        assert!(s.execute("paint.mixerBrush", json!({"points": [[10, 20], invalid]})).is_err());
+        assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    }
+}
