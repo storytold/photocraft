@@ -139,6 +139,16 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
     match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
         Ok(surf) => Ok(surf.clone()),
         Err(_)
+            if cmd == "paint.historyBrush"
+                && flag(p, "eraseToHistory", false)
+                && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask
+                && id.is_some_and(|id| source_doc.layer(id).is_none() && st.doc.layer(id).is_some_and(|layer| layer.mask.is_some())) =>
+        {
+            // A missing layer is distinct from an existing layer without a mask. Only the former
+            // was measured for the History Eraser; channels and the brushes keep their refusals.
+            Err(EngineError::Other("Cannot erase to history because the source history state has no matching layer.".into()))
+        }
+        Err(_)
             if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
                 && source_doc.layers.len() == 1
                 && (flag(p, "eraseToHistory", false)
