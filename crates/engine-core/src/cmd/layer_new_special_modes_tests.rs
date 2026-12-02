@@ -82,7 +82,9 @@ fn artboard_from_layers_keeps_its_rule_in_the_three_modes() {
     let mut mc = crate::session();
     mc.execute("file.new", json!({"width": 16, "height": 16, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
     mc.execute("image.mode.multichannel", json!({})).unwrap();
-    assert_eq!(mc.disabled_reason("layer.new.artboardFromLayers").as_deref(), Some("select one or more layers"));
+    // The conversion keeps its Background selected (#18164), and the reference application's
+    // right-click menu on that row offers Artboard from Layers….
+    assert!(mc.is_enabled("layer.new.artboardFromLayers"));
 }
 
 #[test]
