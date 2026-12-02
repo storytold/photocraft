@@ -82,6 +82,27 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
+/// A key of what the bar shows of the open session: the box, its skew, the phase, the interpolation, the reference
+/// point, the Warp group's values and the armed split. A drag on the canvas changes them without a command, so the
+/// options bar's content version holds this key.
+pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let t = app.ui.transform.as_ref()?;
+    let s = &t.session;
+    let state = s.state();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for p in state.quad.iter().chain([&state.pivot]) {
+        (p.x.to_bits(), p.y.to_bits()).hash(&mut hasher);
+    }
+    (s.skew_v().to_bits(), s.phase(), s.interpolation(), s.reference_point(), s.allows()).hash(&mut hasher);
+    if let Some(w) = s.warp() {
+        let v = warp_values(w);
+        (v.style, v.vertical, v.bend.to_bits(), v.horizontal.to_bits(), v.vertical_distortion.to_bits(), v.grid, w.on_type).hash(&mut hasher);
+    }
+    app.transform_preview.as_ref().and_then(|pv| pv.split).hash(&mut hasher);
+    Some(hasher.finish())
+}
+
 /// The units of the W and H menu, in Photoshop's order.
 fn size_unit_entries() -> Vec<Entry<UnitKind>> {
     let name = |name: &str| Label::from(name.to_string());
@@ -112,12 +133,17 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
 }
 
 /// The Warp menu's styles in Photoshop's order: None, Custom and the presets, then Cylinder
-/// (#4112). Custom and Cylinder are not offered over type (#3004: Warp Text has neither), and a
-/// cylinder has no splits or grid (its handles are its own).
+/// (#4112). Over type, None and Cylinder are not offered and Custom is listed greyed (#3004: Warp
+/// Text has neither Custom nor Cylinder; #12499: the reference lists Custom greyed and no None),
+/// and a cylinder has no splits or grid (its handles are its own).
 pub(super) fn style_entries() -> Vec<WarpStyleEntry> {
     let entry = |s: WarpStyle| WarpStyleEntry::new(s.id(), s.label()).preset(s.is_preset());
     WarpStyle::all()
-        .map(|s| if s == WarpStyle::Custom { entry(s).over_type(false) } else { entry(s) })
+        .map(|s| match s {
+            WarpStyle::None => entry(s).over_type(false),
+            WarpStyle::Custom => entry(s).greyed_over_type(true),
+            _ => entry(s),
+        })
         .chain(std::iter::once(entry(WarpStyle::Cylinder).over_type(false).splits(false)))
         .collect()
 }
@@ -187,11 +213,11 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
     set_warp(app, next);
 }
 
-/// Back to the untouched box: the default one-patch grid over the box, no bend (over type, the
-/// None style). One undo step through the session, and no Split tool armed.
+/// Back to the untouched box: the default one-patch grid over the box, no bend (over type, Arc at
+/// Bend 0, as Warp opens there, #12499). One undo step through the session, and no Split tool armed.
 pub fn reset_warp(app: &mut PhotocraftApp) {
     let Some((b, on_type)) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| (w.warp.bounds, w.on_type)) else { return };
-    set_warp(app, if on_type { Warp::none(b) } else { Warp::custom(BezierMesh::identity(b, 1, 1), b) });
+    set_warp(app, if on_type { Warp { style: WarpStyle::Arc, ..Warp::none(b) } } else { Warp::custom(BezierMesh::identity(b, 1, 1), b) });
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.split = None;
     }
