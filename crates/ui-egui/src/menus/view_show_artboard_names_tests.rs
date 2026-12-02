@@ -2,7 +2,7 @@ use craft::menu::ItemKind;
 use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use photocraft_engine::Session;
 use serde_json::{Value, json};
 
