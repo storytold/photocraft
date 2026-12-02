@@ -176,3 +176,30 @@ fn only_the_bound_instance_of_shared_contents_changes() {
     assert_eq!(composite_at(doc, 50, 50), [255, 0, 0, 255], "the other instance keeps its contents");
     assert_eq!(crate::smart_cmds::contents_of(doc, copy).unwrap().0, "red.png");
 }
+
+#[test]
+fn clipping_that_leaves_nothing_visible_empties_the_smart_object_as_it_empties_a_pixel_layer() {
+    // A 100×20 image opaque only in its 10 left columns, filled into the 100×100 layer (×5, centred)
+    // and clipped: the visible part is columns 40..60, all transparent.
+    let dir = scratch("clipped-away");
+    let red = png(&dir, "red.png", 100, 100, "#ff0000");
+    let mut edge = Document::new("edge", photocraft_geom::Size::new(100, 20), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let fmt = edge.pixel_format();
+    let mut l = photocraft_doc::Layer::raster("edge", fmt);
+    l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 10, 20), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 1.0, 1.0]));
+    edge.layers.push(l);
+    let path = dir.join("edge.png");
+    std::fs::write(&path, photocraft_io::export(&edge, "png", &photocraft_io::ExportOptions::default()).unwrap().bytes).unwrap();
+    let edge = path.to_string_lossy().into_owned();
+    for smart in [false, true] {
+        let mut s = crate::session();
+        let layer = placed(&mut s, &red, smart);
+        define(&mut s, layer, json!({"method": "fill", "clip": true}));
+        sets(&mut s, &[("one", &edge)]);
+        s.execute("image.applyDataSet", json!({"name": "one"})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert_eq!(is_smart(doc, layer), smart);
+        assert!(doc.layer(layer).and_then(|l| l.surface()).is_none_or(|s| s.content_bounds().is_empty()), "smart={smart}");
+        assert_eq!(composite_at(doc, 150, 150), composite_at(doc, 20, 20), "smart={smart}: the background shows");
+    }
+}
