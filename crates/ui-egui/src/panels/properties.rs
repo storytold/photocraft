@@ -49,7 +49,8 @@ pub(super) fn transform_bounds(app: &PhotocraftApp, layer: &Layer) -> Option<[f6
         // Pixel frames are integral, including the live readout of their transformed edges.
         return bounds.map(|b| b.map(f64::round));
     }
-    let b = tc::transform_frame_of(&st.doc, st.selected_layers());
+    // Match the live branch's content semantics, excluding empty selection-frame margins.
+    let b = tc::transform_bounds_of(&st.doc, st.selected_layers());
     (!b.is_empty()).then(|| [b.x0, b.y0, b.x1, b.y1].map(f64::from))
 }
 

@@ -171,6 +171,9 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     let row = TransformRow::new(BoxState::new(corners, corners[0]), 0.0);
     let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
         TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
+            // These editors use current_frame, which requires the active layer's surface.
+            // A selected group can contribute a union readout without an editable frame.
+            .enabled(layer.surface().is_some())
             .groups(groups)
             .document(Size::new(dw, dh))
             .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))

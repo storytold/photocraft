@@ -158,6 +158,42 @@ fn several_selected_layers_show_the_union_before_and_after_opening_a_box() {
 }
 
 #[test]
+fn a_pixel_selection_with_empty_margins_keeps_the_static_and_live_content_union() {
+    let (mut app, _) = app();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 900, "height": 600})).unwrap();
+    let mut h = harness(app);
+    let before = h.state().session.active().unwrap().doc.clone();
+    let steps = h.state().session.active().unwrap().history.past_len();
+    assert_eq!(values(&h), [700.0, 400.0, 100.0, 100.0], "the pixel selection's empty margins are not layer content");
+    begin(&mut h, "edit.transform.distort");
+    assert_eq!(values(&h), [700.0, 400.0, 100.0, 100.0], "opening an untouched box does not jump");
+    crate::transform_tool::cancel(h.state_mut());
+    h.run_steps(4);
+    assert_eq!(values(&h), [700.0, 400.0, 100.0, 100.0]);
+    assert_eq!(h.state().session.active().unwrap().doc, before);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
+}
+
+#[test]
+fn a_surface_less_active_group_shows_read_only_union_and_raster_fields_stay_editable() {
+    let (mut app, ids) = app();
+    let group = app.run("layer.new.group", json!({"name": "Empty group"})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.select", json!({"layer": ids[1]})).unwrap();
+    app.run("layer.select", json!({"layer": group, "mode": "add"})).unwrap();
+    assert!(app.session.active().unwrap().doc.layer(LayerId(group)).unwrap().surface().is_none());
+    let mut h = harness(app);
+    assert_eq!(values(&h), [300.0, 200.0, 500.0, 300.0]);
+    for label in ["Width", "Height", "X position", "Y position"] {
+        assert!(field(&h, label).accesskit_node().is_disabled(), "{label}: no surface-dependent dead editor");
+    }
+    h.state_mut().run("layer.select", json!({"layer": ids[1], "mode": "add"})).unwrap();
+    h.run_steps(4);
+    for label in ["Width", "Height", "X position", "Y position"] {
+        assert!(!field(&h, label).accesskit_node().is_disabled(), "{label}: raster edits remain available");
+    }
+}
+
+#[test]
 fn properties_follow_live_distort_skew_and_perspective_without_a_document_edit() {
     for (id, quad, expected) in [
         ("edit.transform.distort", [[200.0, 150.0], [800.0, 100.0], [800.0, 500.0], [100.0, 500.0]], [646.0, 363.0, 154.0, 137.0]),
