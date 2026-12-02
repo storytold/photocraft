@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::{PhotocraftApp, dialogs::alerts};
 
-const DOUBLE_CLICK_QUESTION: &str = "layer.layerMask.doubleClick";
+pub(crate) const DOUBLE_CLICK_QUESTION: &str = "layer.layerMask.doubleClick";
 
 /// Which of a layer's masks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

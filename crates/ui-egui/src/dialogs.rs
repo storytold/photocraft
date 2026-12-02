@@ -698,7 +698,8 @@ const ENGINE_READ_SHARED: &[&str] = &[photocraft_engine::atn_cmds::CAF_WORKSPACE
 /// Where the remembered value of the preference entry `key` goes: `None` keeps it in `Preferences.dialogs`, else the
 /// scope it moves to. Order: keep, then route, then the generic `photocraft.<key>`.
 fn memory_destination(key: &str) -> Option<String> {
-    if ENGINE_READ.contains(&key) || WARNING_DIALOG_KEYS.contains(&key) {
+    // The mask choice follows the Tools setting and is retained separately from resettable warnings.
+    if ENGINE_READ.contains(&key) || WARNING_DIALOG_KEYS.contains(&key) || key == crate::mask_thumbs_ui::DOUBLE_CLICK_QUESTION {
         return None;
     }
     // The keys the app passes to a workspace or dialog (`select.refineEdge.workspace`, `edit.contentAwareFill.workspace`,
