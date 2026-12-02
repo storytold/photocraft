@@ -110,6 +110,9 @@ fn the_picker_skips_an_unavailable_mode_for_pointer_arrows_and_type_ahead() {
     h.event(Event::Text("Darken".into()));
     h.run_steps(3);
     assert_mode(&h, "Multiply");
+    // Start a second search after the picker's one-second type-ahead buffer expires.
+    let next_search = h.ctx.input(|input| input.time) + 1.25;
+    h.input_mut().time = Some(next_search);
     h.event(Event::Text("Hue".into()));
     h.run_steps(3);
     assert_mode(&h, "Hue");
