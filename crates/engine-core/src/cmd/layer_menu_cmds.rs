@@ -81,8 +81,10 @@ pub(crate) fn has_effects(s: &Session) -> Enabled {
 /// greys the entry while two or more layers are selected and never scales a multi-selection
 /// (#14993).
 fn scale_effects_enabled(s: &Session) -> Enabled {
-    has_effects(s)?;
-    if s.active().is_some_and(|d| d.selected_layers().len() > 1) { Err("Scale Effects needs a single selected layer".into()) } else { Ok(()) }
+    if s.active().is_some_and(|d| d.selected_layers().len() > 1) {
+        return Err("Scale Effects needs a single selected layer".into());
+    }
+    has_effects(s)
 }
 
 fn has_content_options(s: &Session) -> Enabled {
