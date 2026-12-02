@@ -3,6 +3,7 @@
 //! written.
 
 use super::*;
+use crate::color_cmds::ColorExt;
 use photocraft_geom::Rect;
 
 /// 64 x 48, transparent, with two boards: "Clear" (transparent, a red square inside, half the
