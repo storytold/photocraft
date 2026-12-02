@@ -23,7 +23,8 @@ fn active_id(app: &PhotocraftApp) -> u64 {
 #[test]
 fn behind_is_greyed_on_the_background_and_locked_or_solid_fill_layers() {
     let mut app = app();
-    let bg = app.session.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l.id).find(|id| app.session.active().unwrap().doc.is_background(*id)).unwrap();
+    let bg =
+        app.session.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l.id).find(|id| app.session.active().unwrap().doc.is_background(*id)).unwrap();
     app.run("layer.select", json!({"layer": bg.0})).unwrap();
     assert!(!gradient_behind_enabled(&app), "Background");
     assert!(!enabled(&app, Item::Behind));
@@ -81,7 +82,8 @@ fn a_kept_behind_choice_shows_and_paints_as_normal_where_greyed() {
     app.ui.tool_options.gradient_behind = true;
     assert!(gradient_behind_enabled(&app));
 
-    let bg = app.session.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l.id).find(|id| app.session.active().unwrap().doc.is_background(*id)).unwrap();
+    let bg =
+        app.session.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l.id).find(|id| app.session.active().unwrap().doc.is_background(*id)).unwrap();
     app.run("layer.select", json!({"layer": bg.0})).unwrap();
     assert!(!gradient_behind_enabled(&app));
     assert!(app.ui.tool_options.gradient_behind, "choice kept");
