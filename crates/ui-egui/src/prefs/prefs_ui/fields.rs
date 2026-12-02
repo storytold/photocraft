@@ -177,6 +177,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
+    tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
+        r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
+            .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
+    });
     // WinTab is a Windows-only opt-in, drawn with its note; the row labels itself.
     if cfg!(target_os = "windows") {
         tweak(&mut rules, "tools.tabletInput", |r| r.custom_rows());
