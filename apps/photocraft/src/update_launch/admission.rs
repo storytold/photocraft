@@ -1,10 +1,11 @@
 //! Durable authority for the one document offer. The path is sent only by the admitted source.
 
-use std::io::{Read as _, Write as _};
+use std::ffi::OsStr;
+use std::io::{BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use craft::platform::owner_only;
-use craft_update::{self_update::StagedWindowsChild, updater::InstallHold};
+use craft_update::{Stop, http::sha256_file, self_update::StagedWindowsChild, updater::InstallHold};
 use photocraft_ui_egui::file_open::is_native_update_document_path;
 use photocraft_ui_egui::update_file_ownership::UpdateDocumentReservation;
 use photocraft_ui_egui::update_receiver::{GrantedDocument, OfferOutcome};
@@ -26,6 +27,7 @@ pub(crate) struct SourceRecovery {
     close: RecoveredClose,
 }
 
+#[derive(Clone)]
 pub(crate) struct RecoveredClose {
     root: PathBuf,
     grant: Grant,
@@ -41,6 +43,54 @@ impl RecoveredClose {
             app.release_retained_update_scope();
         }
         Ok(result)
+    }
+
+    /// Reopen the original profile without offering a document. The child independently
+    /// authenticates this launch and acquires its writer lease before acknowledging readiness.
+    pub(crate) fn reopen(&self, stop: &Stop) -> Result<StagedWindowsChild, String> {
+        stop.check()?;
+        let directory = self.root.join(&self.grant.launch_directory);
+        let user = owner_only::current_user_sid().map_err(problem)?;
+        for path in [&self.root, &directory, &directory.join("profile")] {
+            super::verify_private_directory(path, &user)?;
+        }
+        let probe = super::writer_handle(&self.root, false)?;
+        probe.try_lock().map_err(|error| error.to_string())?;
+        let current = read_grant(&self.root)?;
+        if close_receipt(&current)? != close_receipt(&self.grant)? || path_exists(&directory.join(CLOSE_NAME))? {
+            return Err("the saved update changed or already closed".into());
+        }
+        let source = std::env::current_exe().map_err(problem)?;
+        let _pin = pinned_regular_file(&source)?;
+        let source_sha256 = sha256_file(&source)?;
+        let process = winsafe::HPROCESS::GetCurrentProcess();
+        let launch = Launch {
+            nonce: photocraft_automation::security::generate_token().map_err(|error| error.to_string())?,
+            source_pid: std::process::id(),
+            source_created: super::creation_time(&process)?,
+            source_sha256,
+            package_sha256: current.receiver.launch.package_sha256.clone(),
+            target_sha256: current.receiver.launch.target_sha256.clone(),
+            version: current.receiver.launch.version.clone(),
+            recovery_grant: Some(close_receipt(&current)?.grant_digest),
+        };
+        verify_recovery_grant(&directory, &current, &launch)?;
+        let image = directory.join(format!("{}.exe", photocraft_ui_egui::UPDATE_APP.id));
+        // The receiver must acquire this same lock. If another writer took it first, the
+        // bootstrap refuses without opening the profile.
+        drop(probe);
+        let mut child =
+            StagedWindowsChild::restart_isolated(&self.root, &image, &launch.target_sha256, OsStr::new(super::SWITCH), stop, super::verify_capability)?;
+        // The prior durable grant already exists. If readiness is lost after this child
+        // starts restoring the profile, do not terminate its potentially active writer.
+        child.retain_for_recovery();
+        let (output, input) = child.take_pipes().ok_or("the reopened editor has no startup pipes")?;
+        let _ = super::await_ready(&mut child, &launch, BufReader::new(input), output, stop)?;
+        confirm_target_writer(&self.root)?;
+        if child.try_wait().map_err(problem)?.is_some() {
+            return Err("the reopened editor exited before it could restore its work".into());
+        }
+        Ok(child)
     }
 }
 
@@ -103,7 +153,7 @@ pub(super) fn require_uncommitted(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Grant {
     schema: u32,
@@ -250,17 +300,17 @@ impl AdmittedSource {
         if self.child.try_wait().map_err(problem)?.is_none() || !app.retained_update_can_release() {
             return Ok(ReleaseCheck::Waiting);
         }
+        self.recovery_grant()?.try_release(app)
+    }
+
+    pub(crate) fn recovery_grant(&self) -> Result<RecoveredClose, String> {
         let directory = self.child.directory();
         let root = directory.parent().ok_or("the update has no private transaction directory")?;
         let grant = read_grant(root)?;
         if grant.receiver != self.ready || grant.launch_directory != directory_name(directory)? {
             return Err("the closing editor does not match the source's admitted writer".into());
         }
-        let result = retire_if_drained(root, &grant)?;
-        if matches!(result, ReleaseCheck::Released) {
-            app.release_retained_update_scope();
-        }
-        Ok(result)
+        Ok(RecoveredClose { root: root.to_path_buf(), grant })
     }
 }
 

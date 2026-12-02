@@ -25,6 +25,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if id == crate::updates_ui::OPEN_IN_UPDATED_EDITOR {
         return app.can_open_in_updated_editor();
     }
+    #[cfg(windows)]
+    if id == crate::updates_ui::REOPEN_UPDATED_EDITOR {
+        return app.update_reopen_enabled() == Some(true);
+    }
     // Shortcut-only: the tool host owns presses during a gesture.
     if id == "layer.selectUnderCursor" {
         return app.session.active().is_some() && !app.brush_resize.active();

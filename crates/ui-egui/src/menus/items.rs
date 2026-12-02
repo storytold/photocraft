@@ -21,7 +21,7 @@ use super::{DOCUMENT_ITEM, PhotocraftApp, TOP_MENUS, UI_COMMANDS};
 /// the scans of the bridged rows and the workspace commands last.
 pub fn is_live(id: &str) -> bool {
     #[cfg(windows)]
-    if id == crate::updates_ui::OPEN_IN_UPDATED_EDITOR {
+    if matches!(id, crate::updates_ui::OPEN_IN_UPDATED_EDITOR | crate::updates_ui::REOPEN_UPDATED_EDITOR) {
         return true;
     }
     static UI_IDS: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
@@ -326,6 +326,12 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             at + 1,
             Row::new(&["Help"], crate::updates_ui::OPEN_IN_UPDATED_EDITOR, "Open in Updated PhotoCraft…").enabled(app.can_open_in_updated_editor()),
         );
+    }
+    #[cfg(windows)]
+    if let Some(enabled) = app.update_reopen_enabled()
+        && let Some(at) = rows.iter().position(|row| row.command.id == "help.checkForUpdates")
+    {
+        rows.insert(at + 1, Row::new(&["Help"], crate::updates_ui::REOPEN_UPDATED_EDITOR, "Reopen Updated PhotoCraft").enabled(enabled));
     }
     // Help: the link items and update check, a separator, then System Info and About.
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.systemInfo" || i.command.id == "help.about") {

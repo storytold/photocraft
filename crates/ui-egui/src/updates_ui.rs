@@ -10,6 +10,18 @@ type UpdateObserver = Box<dyn FnMut(&mut PhotocraftApp) -> bool>;
 type ExplicitOpen = std::rc::Rc<dyn Fn(&mut PhotocraftApp, String) -> Result<(), String>>;
 #[cfg(windows)]
 pub(crate) const OPEN_IN_UPDATED_EDITOR: &str = "help.openInUpdatedEditor";
+#[cfg(windows)]
+pub(crate) const REOPEN_UPDATED_EDITOR: &str = "help.reopenUpdatedEditor";
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ReopenAction {
+    #[default]
+    Hidden,
+    Ready,
+    Requested,
+    Starting,
+}
 
 /// The update checker's state (desktop); the web build has none.
 pub(crate) struct Runtime {
@@ -26,6 +38,8 @@ pub(crate) struct Runtime {
     observer: Option<UpdateObserver>,
     #[cfg(windows)]
     explicit_open: Option<ExplicitOpen>,
+    #[cfg(windows)]
+    reopen: ReopenAction,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -48,6 +62,8 @@ impl Default for Runtime {
             observer: None,
             #[cfg(windows)]
             explicit_open: None,
+            #[cfg(windows)]
+            reopen: ReopenAction::Hidden,
         }
     }
 }
@@ -75,6 +91,31 @@ impl PhotocraftApp {
             && self.update_file_ownership.is_none()
             && !self.file_dialog_open()
             && self.stable_update_release().is_some()
+    }
+
+    /// Offer a local action only while the old source is retaining a recoverable grant.
+    pub fn offer_update_reopen(&mut self, show: bool) {
+        self.updates_rt.reopen = if show { ReopenAction::Ready } else { ReopenAction::Hidden };
+        self.ctx().request_repaint();
+    }
+
+    /// The host consumes the user request exactly once and keeps the action disabled while starting.
+    pub fn take_update_reopen_request(&mut self) -> bool {
+        if self.updates_rt.reopen != ReopenAction::Requested {
+            return false;
+        }
+        self.updates_rt.reopen = ReopenAction::Starting;
+        true
+    }
+
+    pub(crate) fn update_reopen_enabled(&self) -> Option<bool> {
+        (self.updates_rt.reopen != ReopenAction::Hidden).then(|| self.updates_rt.reopen == ReopenAction::Ready && !self.file_dialog_open())
+    }
+
+    /// Readiness confirms the window and its writer. Its own recovery may still be running.
+    pub fn report_update_reopened(&mut self) {
+        self.offer_update_reopen(false);
+        update_status(self, tl!("The updated editor reopened and is restoring its saved work."));
     }
 
     fn stable_update_release(&self) -> Option<&craft::update::Release> {
@@ -141,11 +182,29 @@ pub(crate) fn start_explicit_open(app: &mut PhotocraftApp, path: String) -> Resu
     }
     let start = app.updates_rt.explicit_open.clone().ok_or("the desktop update host is unavailable")?;
     start(app, path)?;
-    let message = tl!("Starting the updated editor.");
+    update_status(app, tl!("Starting the updated editor."));
+    Ok(serde_json::json!({"status": "starting"}))
+}
+
+#[cfg(windows)]
+pub(crate) fn reopen_updated_editor(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    if app.automation_input || app.session.authorize.is_some() || app.programmatic_playback {
+        return Err(tl!("Use the Help menu to reopen the updated editor.").into());
+    }
+    if !(params.is_null() || params.as_object().is_some_and(serde_json::Map::is_empty)) || app.update_reopen_enabled() != Some(true) {
+        return Err(tl!("The updated editor is unavailable to reopen.").into());
+    }
+    app.updates_rt.reopen = ReopenAction::Requested;
+    app.ctx().request_repaint();
+    update_status(app, tl!("Reopening the updated editor."));
+    Ok(serde_json::json!({"status": "starting"}))
+}
+
+#[cfg(windows)]
+fn update_status(app: &mut PhotocraftApp, message: &str) {
     craft::ui::runtime::access::announce(app.ctx(), message.to_owned(), craft::ui::runtime::access::Politeness::Polite);
     app.ui.status = message.into();
     app.ui.status_error = false;
-    Ok(serde_json::json!({"status": "starting"}))
 }
 
 /// Help ▸ Check for Updates: starts a check whose outcome the result window shows.
@@ -306,6 +365,24 @@ mod tests {
         assert!(!app.file_dialog_open());
         app.observe_explicit_update(|_| true);
         assert!(!app.can_open_in_updated_editor());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reopening_uses_the_retained_grant_and_accepts_one_local_request() {
+        let mut app = app();
+        let context = app.ctx().clone();
+        assert!(menus::invoke(&mut app, &context, REOPEN_UPDATED_EDITOR, Value::Null).is_err());
+        app.offer_update_reopen(true);
+        assert!(menus::invoke(&mut app, &context, REOPEN_UPDATED_EDITOR, serde_json::json!({"path": "another.pcraft"})).is_err());
+        app.programmatic_playback = true;
+        assert!(menus::invoke(&mut app, &context, REOPEN_UPDATED_EDITOR, Value::Null).is_err());
+        app.programmatic_playback = false;
+        assert!(menus::invoke(&mut app, &context, REOPEN_UPDATED_EDITOR, Value::Null).is_ok());
+        assert!(menus::invoke(&mut app, &context, REOPEN_UPDATED_EDITOR, Value::Null).is_err());
+        assert!(app.take_update_reopen_request());
+        assert!(!app.take_update_reopen_request());
+        assert_eq!(app.update_reopen_enabled(), Some(false));
     }
 
     #[test]

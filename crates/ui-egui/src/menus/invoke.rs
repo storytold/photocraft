@@ -139,6 +139,10 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if id == crate::updates_ui::OPEN_IN_UPDATED_EDITOR {
         return Some(crate::updates_ui::pick_explicit_open(app, params));
     }
+    #[cfg(windows)]
+    if id == crate::updates_ui::REOPEN_UPDATED_EDITOR {
+        return Some(crate::updates_ui::reopen_updated_editor(app, params));
+    }
     // Layer › Copy CSS: the engine writes the CSS, the clipboard is the shell's (#9372).
     if id == photocraft_engine::layer_css_cmds::ID {
         return Some(app.run(id, params.clone()).inspect(|r| {

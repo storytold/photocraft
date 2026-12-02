@@ -8,7 +8,11 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use craft_update::{Http, Stop, self_update::stage_windows_portable, updater::InstallHold};
+use craft_update::{
+    Http, Stop,
+    self_update::{StagedWindowsChild, stage_windows_portable},
+    updater::InstallHold,
+};
 use photocraft_ui_egui::{PhotocraftApp, UPDATE_APP, file_open::is_native_update_document_path, update_receiver::OfferOutcome};
 
 use super::{
@@ -24,25 +28,115 @@ const CLOSE_POLL: Duration = Duration::from_secs(1);
 
 /// Keep the installer hold through native teardown if the recovered writer is still live.
 pub(crate) fn observe_recovered_close(app: &mut PhotocraftApp, close: RecoveredClose, hold: Rc<RefCell<Option<(InstallHold, SourceLease)>>>) {
-    let mut check_at = Instant::now();
+    let mut recovery = RecoverySession { close, state: RecoveryState::Watching { child: None, check_at: Instant::now() } };
     app.observe_explicit_update(move |app| {
-        if Instant::now() >= check_at {
-            match close.try_release(app) {
-                Ok(ReleaseCheck::Waiting) => check_at = Instant::now() + CLOSE_POLL,
-                Ok(ReleaseCheck::Released) => {
-                    drop(hold.borrow_mut().take());
-                    return false;
-                }
-                Ok(ReleaseCheck::RecoveryRequired) => return false,
-                Err(error) => {
-                    log::warn!("Retaining the recovered writer reservation: {error}");
-                    return false;
+        if recovery.poll(app) {
+            return true;
+        }
+        drop(hold.borrow_mut().take());
+        false
+    });
+}
+
+struct RecoverySession {
+    close: RecoveredClose,
+    state: RecoveryState,
+}
+
+enum RecoveryState {
+    Watching { child: Option<StagedWindowsChild>, check_at: Instant },
+    Available,
+    Starting(RestartAttempt),
+    Held,
+}
+
+struct RestartAttempt {
+    stop: Arc<Stop>,
+    result: Receiver<Result<StagedWindowsChild, String>>,
+}
+
+impl Drop for RestartAttempt {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+impl RecoverySession {
+    /// Return false only after the file reservation and durable decision are released.
+    fn poll(&mut self, app: &mut PhotocraftApp) -> bool {
+        self.state = match std::mem::replace(&mut self.state, RecoveryState::Held) {
+            RecoveryState::Watching { mut child, check_at } => {
+                if Instant::now() < check_at {
+                    app.ctx().request_repaint_after(check_at.saturating_duration_since(Instant::now()));
+                    RecoveryState::Watching { child, check_at }
+                } else {
+                    let release = match child.as_mut().map(StagedWindowsChild::try_wait).transpose().map_err(problem) {
+                        Ok(Some(None)) => Ok(ReleaseCheck::Waiting),
+                        Ok(_) => self.close.try_release(app),
+                        Err(error) => Err(error),
+                    };
+                    match release {
+                        Ok(ReleaseCheck::Waiting) => watch_recovered_child(app, child),
+                        Ok(ReleaseCheck::Released) => {
+                            app.offer_update_reopen(false);
+                            return false;
+                        }
+                        Ok(ReleaseCheck::RecoveryRequired) => {
+                            app.offer_update_reopen(true);
+                            RecoveryState::Available
+                        }
+                        Err(error) => {
+                            app.offer_update_reopen(false);
+                            app.report_explicit_update(OfferOutcome::Indeterminate(error));
+                            RecoveryState::Held
+                        }
+                    }
                 }
             }
-        }
-        app.ctx().request_repaint_after(check_at.saturating_duration_since(Instant::now()));
+            RecoveryState::Available if app.take_update_reopen_request() => match self.begin_reopen(app.ctx()) {
+                Ok(attempt) => RecoveryState::Starting(attempt),
+                Err(error) => reopen_failed(app, error),
+            },
+            RecoveryState::Starting(attempt) => match attempt.result.try_recv() {
+                Ok(Ok(child)) => {
+                    app.report_update_reopened();
+                    watch_recovered_child(app, Some(child))
+                }
+                Ok(Err(error)) => reopen_failed(app, error),
+                Err(TryRecvError::Empty) => RecoveryState::Starting(attempt),
+                Err(TryRecvError::Disconnected) => reopen_failed(app, "The updated editor ended before confirming recovery.".into()),
+            },
+            state => state,
+        };
         true
-    });
+    }
+
+    fn begin_reopen(&self, ctx: &egui::Context) -> Result<RestartAttempt, String> {
+        let (send, result) = mpsc::sync_channel(1);
+        let stop = Arc::new(Stop::default());
+        let worker_stop = Arc::clone(&stop);
+        let close = self.close.clone();
+        let ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name("photocraft-update-recovery".into())
+            .spawn(move || {
+                let _ = send.send(close.reopen(&worker_stop));
+                ctx.request_repaint();
+            })
+            .map_err(problem)?;
+        Ok(RestartAttempt { stop, result })
+    }
+}
+
+fn watch_recovered_child(app: &PhotocraftApp, child: Option<StagedWindowsChild>) -> RecoveryState {
+    app.ctx().request_repaint_after(CLOSE_POLL);
+    RecoveryState::Watching { child, check_at: Instant::now() + CLOSE_POLL }
+}
+
+fn reopen_failed(app: &mut PhotocraftApp, error: String) -> RecoveryState {
+    app.report_explicit_update(OfferOutcome::Indeterminate(error));
+    app.offer_update_reopen(false);
+    watch_recovered_child(app, None)
 }
 
 pub(crate) fn register_source_open(app: &mut PhotocraftApp, activity: Rc<SourceActivity>) {
@@ -73,7 +167,7 @@ enum State {
     Preparing(Preparation),
     Offering { writer: AdmittedSource, result: Receiver<OfferOutcome>, deadline: Instant },
     Retained { writer: AdmittedSource, check_at: Instant },
-    RecoveryRequired { _writer: AdmittedSource },
+    RecoveryRequired { writer: AdmittedSource, recovery: Option<RecoverySession> },
     Finished,
 }
 
@@ -158,14 +252,25 @@ impl SourceUpdate {
                     match writer.try_release(app) {
                         Ok(ReleaseCheck::Waiting) => (retained(writer, ctx), None),
                         Ok(ReleaseCheck::Released) => (State::Finished, None),
-                        Ok(ReleaseCheck::RecoveryRequired) => (
-                            State::RecoveryRequired { _writer: writer },
-                            Some(OfferOutcome::Indeterminate(
-                                "The updated editor exited without a normal close. PhotoCraft is keeping its file reserved.".into(),
-                            )),
-                        ),
-                        Err(error) => (State::RecoveryRequired { _writer: writer }, Some(OfferOutcome::Indeterminate(error))),
+                        Ok(ReleaseCheck::RecoveryRequired) => match writer.recovery_grant() {
+                            Ok(close) => {
+                                app.offer_update_reopen(true);
+                                (
+                                    State::RecoveryRequired { writer, recovery: Some(RecoverySession { close, state: RecoveryState::Available }) },
+                                    Some(OfferOutcome::Indeterminate("The updated editor exited before closing normally. Use Help to reopen it.".into())),
+                                )
+                            }
+                            Err(error) => (State::RecoveryRequired { writer, recovery: None }, Some(OfferOutcome::Indeterminate(error))),
+                        },
+                        Err(error) => (State::RecoveryRequired { writer, recovery: None }, Some(OfferOutcome::Indeterminate(error))),
                     }
+                }
+            }
+            State::RecoveryRequired { writer, recovery: Some(mut recovery) } => {
+                if recovery.poll(app) {
+                    (State::RecoveryRequired { writer, recovery: Some(recovery) }, None)
+                } else {
+                    (State::Finished, None)
                 }
             }
             state => (state, None),
