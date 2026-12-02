@@ -29,7 +29,8 @@ fn erase(s: &mut Session, tolerance: i32) -> Result<Vec<bool>> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let id = st.active_layer.ok_or(EngineError::NoDocument)?;
     let surface = st.doc.layer(id).and_then(|layer| layer.surface()).ok_or(EngineError::NoLayer(id))?;
-    Ok((0..st.doc.bounds().width()).map(|x| surface.rgba(x, 1)[3] == 0.0).collect())
+    let bounds = st.doc.bounds();
+    Ok((bounds.x0..bounds.x1).map(|x| surface.rgba(x, 1)[3] == 0.0).collect())
 }
 
 #[test]
