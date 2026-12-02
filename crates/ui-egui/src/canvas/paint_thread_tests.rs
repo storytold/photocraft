@@ -350,3 +350,25 @@ fn a_pen_or_mouse_release_alone_does_not_reach_the_document() {
     assert!(events_reach_document(&with_key));
     assert!(events_reach_document(&[button(true), touch(egui::TouchPhase::Start)]));
 }
+
+/// Saving for recovery after the window's device is lost writes a released stroke that is still
+/// being committed: until it lands, its document looks saved.
+#[test]
+fn saving_for_recovery_lands_a_pending_stroke_first() {
+    let mut app = app_for(Tool::Brush);
+    let st = app.session.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    let release = release_with_commit_pending(&mut app);
+    let slow = release_soon(release);
+    let written = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = written.clone();
+    app.services.autosave = Some(Box::new(move |doc, _, _| {
+        let top = doc.layers.last().and_then(|l| l.surface());
+        seen.set(top.is_some_and(|s| s.rgba(60, 30)[3] > 0.5));
+        Ok(())
+    }));
+    crate::gpu_status::save_for_recovery(&mut app).unwrap();
+    slow.join().unwrap();
+    assert!(written.get(), "the snapshot written for recovery holds the stroke");
+    assert!(app.pending_stroke.is_none());
+}
