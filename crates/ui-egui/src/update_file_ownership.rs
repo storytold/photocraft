@@ -174,7 +174,8 @@ impl UpdateDestinationClaim {
     fn check_mapping(&self) -> io::Result<()> {
         let found = photocraft_engine::file_cmds::destination_identity(Path::new(&self.path));
         let parent = self.resolved.parent().ok_or_else(|| invalid("the save destination has no parent directory"))?;
-        if found.as_deref() != Some(self.resolved.as_path()) || directory_id(&open_directory(parent, true)?)? != self.parent {
+        let handle = open_directory(parent, true)?;
+        if found.as_deref() != Some(self.resolved.as_path()) || directory_id(&handle)? != self.parent {
             return Err(invalid("the reserved save path changed"));
         }
         Ok(())
@@ -385,7 +386,8 @@ fn directory_id(file: &HFILE) -> io::Result<(u64, u64)> {
 }
 
 fn local_directory_id(path: &Path) -> io::Result<(u64, u64)> {
-    let identity = directory_id(&open_directory(path, true)?)?;
+    let handle = open_directory(path, true)?;
+    let identity = directory_id(&handle)?;
     let path = path.to_str().ok_or_else(|| invalid("file identity requires a Unicode directory"))?;
     // Use the 64-bit file index only on fixed NTFS volumes.
     let volume = winsafe::GetVolumePathName(path).map_err(os_error)?;
