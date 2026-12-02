@@ -370,7 +370,7 @@ fn footprint_holds_an_edge(img: &RgbImage, seeds: &[bool], d: &[f32], grow: f32,
 /// pixels centred at `at`, clipped to `window`. A document pixel is fully selected when the brush
 /// disc covers it whole, and partly selected in the band that reaches [`CLICK_MARGIN`] document
 /// pixels beyond the disc - the same margin at every brush size, where the model's footprint
-/// growth `grow + grow_frac * radius` scales with it (#12922, Photoshop 25.4: 7, 33 and 103 px
+/// growth `grow + grow_frac * radius` scales with it (#12922, Photoshop: 7, 33 and 103 px
 /// wide for brushes 5, 30 and 100). The band's values run 128 to 254, as Photoshop's rim does.
 fn click_disc(window: Rect, at: (f32, f32), r: f32) -> Vec<u8> {
     let w = window.width() as usize;

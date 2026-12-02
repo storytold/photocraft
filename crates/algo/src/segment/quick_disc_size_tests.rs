@@ -1,6 +1,6 @@
 //! #12922: one click with the Quick Selection brush on a uniform area.
 //!
-//! Measured in Photoshop 25.4 on an 800 x 600 RGB/8 document that is white everywhere, Background
+//! Measured in Photoshop on an 800 x 600 RGB/8 document that is white everywhere, Background
 //! active, Reset Tool, Sample All Layers off, one click at (400, 100). The bounds are
 //! `(left, top, right, bottom)` with `right`/`bottom` exclusive, then fully selected pixels and
 //! partly selected pixels:
