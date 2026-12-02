@@ -447,6 +447,30 @@ mod tests {
     }
 
     #[test]
+    fn the_cpu_fallback_prompt_hides_retry_after_a_panic_but_keeps_it_after_device_loss() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use photocraft_gpu::Fault;
+
+        crate::i18n::with_language(crate::i18n::Lang::EN, || {
+            for (fault, offers_retry) in [(Fault::Panicked("upload panic".into()), false), (Fault::Lost("device lost".into()), true)] {
+                let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+                let reason = fault.to_string();
+                app.gpu_fault = Some(fault);
+                queue_fallback_notice(&mut app, reason);
+                let mut h = Harness::builder()
+                    .with_size(egui::vec2(900.0, 600.0))
+                    .with_context(app.ctx().clone())
+                    .build_ui_state(|ui, app| crate::dialogs::run(app, ui), app);
+                h.run_steps(3);
+                assert!(h.query_by_label("Keep Using CPU").is_some(), "the recovery prompt is visible");
+                assert_eq!(h.query_by_label("Retry GPU").is_some(), offers_retry);
+                assert_eq!(h.query_by_label("Retry GPU requires a restart. Save your work first.").is_some(), offers_retry);
+                assert!(h.query_by_label("Retry GPU tries the graphics processor again now.").is_none());
+            }
+        });
+    }
+
+    #[test]
     fn failed_preference_save_keeps_recovery_warning_open() {
         let files = std::sync::Arc::new(craft::settings::testing::MemoryFiles::new());
         let mut app = launch(&files);
