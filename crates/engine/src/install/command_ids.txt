@@ -1017,3 +1017,4 @@ actions.delete
 actions.toggle
 actions.rename
 actions.setColor
+path.arrange
