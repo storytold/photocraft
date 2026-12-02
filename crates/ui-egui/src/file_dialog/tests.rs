@@ -9,6 +9,9 @@ use craft::automation::actions::ActionStep;
 use craft::host::{FileFilter, ScriptedFiles};
 use craft::ui::dialog::DialogId;
 
+#[path = "tests/save_a_copy_format_list_tests.rs"]
+mod save_a_copy_format_list_tests;
+
 /// The paths the app's writer was given.
 type Written = Rc<RefCell<Vec<String>>>;
 
@@ -907,6 +910,8 @@ fn convert_to_linked_asks_where_to_write_the_contents() {
 #[test]
 fn quick_export_selected_layers_writes_separate_pngs_with_one_prompt() {
     let (mut app, files, written) = app();
+    app.services.write_new = app.services.write.take();
+    let out = tempfile::tempdir().unwrap();
     app.run("layer.new.layer", json!({"name": "Same/name"})).unwrap();
     app.run("paint.bucket", json!({"x": 0, "y": 0, "color": "#ff0000"})).unwrap();
     app.run("layer.new.layer", json!({"name": "Same/name"})).unwrap();
@@ -929,12 +934,13 @@ fn quick_export_selected_layers_writes_separate_pngs_with_one_prompt() {
     assert_eq!(files.requests().len(), 1, "one destination for the entire selection");
     // Selection changes while choosing a destination must not change the captured sources.
     app.run("layer.select", json!({"layer": selected[0].0})).unwrap();
-    answer(&files, chose("selected.png"));
+    assert_eq!(files.requests()[0].kind, craft::host::PickKind::Folder);
+    answer(&files, Picked::Paths(vec![out.path().to_path_buf()]));
     app.poll_file_dialog();
     assert_eq!(written.borrow().len(), selected.len());
     assert_eq!(sources.borrow().len(), selected.len());
-    assert_eq!(written.borrow()[0], "selected.png");
-    assert_eq!(written.borrow()[1], "selected-2-Same_name.png");
+    assert_eq!(written.borrow()[0], out.path().join("Same_name-1.png").to_string_lossy());
+    assert_eq!(written.borrow()[1], out.path().join("Same_name.png").to_string_lossy());
     assert_eq!(selected.len(), 2, "Select All Layers leaves the locked Background out");
     assert_eq!(app.session.active().unwrap().doc, before);
     assert!(!app.ui.status_error, "{}", app.ui.status);
@@ -1047,6 +1053,8 @@ fn an_unavailable_dialog_is_reported_and_a_cancelled_one_is_not() {
 #[test]
 fn openraster_save_never_overwrites_what_it_cannot_hold() {
     let (mut app, files, written) = app();
+    // The plain in-place-save control deliberately excludes metadata OpenRaster cannot hold.
+    Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).metadata.xmp = None;
     app.run("layer.new.layer", json!({})).unwrap();
     app.session.active_mut().unwrap().path = Some("/pics/art.ora".into());
     let ctx = egui::Context::default();
@@ -1598,7 +1606,7 @@ fn every_open_format_has_its_own_filter() {
 
 /// The save types of a Save dialog suggesting `suggested`: (name, extensions).
 fn save_types(suggested: &str) -> Vec<(String, Vec<String>)> {
-    save_request("document", suggested).filters.into_iter().map(|f| (f.name, f.extensions)).collect()
+    save_request("document", suggested, None).filters.into_iter().map(|f| (f.name, f.extensions)).collect()
 }
 
 /// Every flat format Save As offers is one PhotoCraft writes, and ICO is among them (#4357).
@@ -1620,12 +1628,12 @@ fn save_as_offers_only_writable_formats_including_ico() {
     let netpbm = save_types("Untitled").into_iter().find(|(name, _)| name == "Netpbm").map(|(_, exts)| exts);
     assert_eq!(netpbm, Some(vec!["pnm".to_string()]));
     // The suggested name itself becomes .pnm, as macOS keeps it (CodeRabbit on #9775).
-    let named = |suggested: &str| save_request("document", suggested).file_name;
+    let named = |suggested: &str| save_request("document", suggested, None).file_name;
     assert_eq!(named("scans/image.pgm").as_deref(), Some("image.pnm"));
     assert_eq!(named("image.PFM").as_deref(), Some("image.pnm"));
     assert_eq!(named("image.png").as_deref(), Some("image.png"));
     assert_eq!(named("Untitled-1").as_deref(), Some("Untitled-1"));
-    assert_eq!(save_request("document", "scans/image.pgm").directory.as_deref(), Some(Path::new("scans")));
+    assert_eq!(save_request("document", "scans/image.pgm", None).directory.as_deref(), Some(Path::new("scans")));
     // Also when Save As starts from a subtype's name: no filter offers that subtype again.
     for name in ["image.pbm", "image.pgm", "image.ppm", "image.pam", "image.pfm"] {
         let types = save_types(name);

@@ -59,6 +59,14 @@ pub struct MenuModel {
 }
 
 impl MenuModel {
+    /// The tagged, translated menus before any platform layout: what the native bar and the Help search lay out
+    /// themselves, so a bar is never laid out twice.
+    pub fn source(&self) -> &MenuBar {
+        &self.built.source
+    }
+}
+
+impl MenuModel {
     /// The rows with labels as shown, after the user's Edit › Menus customization; each translated label carries its
     /// English name.
     pub fn rows(&self) -> &[Row] {
@@ -69,6 +77,7 @@ impl MenuModel {
 /// One build of the model: the rows and the bar laid out from them.
 struct Built {
     rows: Vec<Row>,
+    source: MenuBar,
     bar: MenuBar,
 }
 
@@ -129,6 +138,10 @@ fn find<'a>(rows: &'a mut [Row], id: &str) -> Option<&'a mut Row> {
 /// A live row shows the chord the runtime's keymap runs its command for (`commands::chord`: overrides included, a
 /// key another command wins left out); a catalogue row shows its text.
 fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option<Chord> {
+    // Quick Mask has a key binding without a hint in the Select menu.
+    if id == crate::panels::QUICK_MASK {
+        return None;
+    }
     if is_live(id) {
         return craft::ui::runtime::commands::chord(app.ctx(), &crate::shortcut_dispatch::keymap_command(id));
     }
@@ -227,6 +240,18 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         item.label = "Merge Group".into();
     }
+    // And Merge Clipping Mask with just the base of a clip group selected (#18481).
+    if let Some(st) = app.session.active()
+        && st.selected_layers().len() <= 1
+        && st.active_layer.is_some_and(|id| photocraft_engine::layer_multi_cmds::merges_clipping_mask(&st.doc, id))
+        && let Some(item) = find(&mut rows, "layer.mergeLayers")
+    {
+        item.label = "Merge Clipping Mask".into();
+    }
+    // Edit › Fade names the step it fades (#13803).
+    if let Some(item) = find(&mut rows, "edit.fade") {
+        item.label = photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session);
+    }
     // The File quick-export command uses the format selected in Export Preferences.
     // On the web it intentionally downloads PNG until the quick-export service supports
     // the other formats; the Layer quick-export command also always produces PNG.
@@ -248,6 +273,12 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // Smart Objects › Reveal in Finder names this platform's file manager (UI-217-19).
     if let Some(item) = find(&mut rows, "layer.smartObjects.revealInFinder") {
         item.label = reveal_label().into();
+    }
+    // Window › Arrange › New Window names the active document (#16888).
+    if let Some(st) = app.session.active()
+        && let Some(item) = find(&mut rows, "window.arrange.newWindowForDocument")
+    {
+        item.label = format!("New Window for {}", st.doc.name);
     }
     // File › Open Recent: a dynamic submenu of recently opened files, after Open as Smart Object… (#14053).
     if let Some(after) = rows.iter().position(|i| i.command.id == "file.openAsSmartObject").or_else(|| rows.iter().position(|i| i.command.id == "file.openAs"))
@@ -332,9 +363,15 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     rows
 }
 
-/// [`base_rows`] with Edit › Menus applied: hidden rows dropped and the chosen colours set.
+/// [`base_rows`] as the menus show them: Layer › New's two Background entries narrowed to the one that applies, then
+/// Edit › Menus applied (hidden rows dropped and the chosen colours set).
 pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let mut rows = base_rows(app);
+    // Layer › New lists Layer from Background… while the document has a Background (or none is open) and Background
+    // from Layer while it has none, in the same slot (#16761). The Keyboard Shortcuts dialog keeps both.
+    let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
+    let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
+    rows.retain(|r| r.command.id != other);
     let prefs = app.session.prefs();
     let hidden = prefs.menus.hidden.iter().filter(|id| photocraft_engine::prefs::MenuCustomization::hideable(id)).cloned();
     let colors = if prefs.interface.show_menu_colors {
@@ -399,6 +436,11 @@ pub(crate) fn fresh_bar(app: &PhotocraftApp) -> MenuBar {
     build(app).bar
 }
 
+/// The platform the menus are laid out for: the shell's, so a test can run the macOS layout on any build.
+pub(crate) fn target(ctx: &egui::Context) -> Target {
+    Target::of_shell(&craft::ui::runtime::windows::shell_of(ctx, egui::ViewportId::ROOT))
+}
+
 fn build(app: &PhotocraftApp) -> Built {
     let lang = crate::i18n::current();
     let mut rows = menu_rows(app);
@@ -435,7 +477,15 @@ fn build(app: &PhotocraftApp) -> Built {
     let label = |s: &'static str| crate::i18n::tr(lang, s).to_string();
     let keys = |chord: &Chord| craft::ui::runtime::commands::holder(app.ctx(), chord);
     let options = LayoutOptions::new(crate::native_menu::APP_NAME).label(&label).keys(&keys);
-    let mut bar = layout(&bar, Target::current(), &options).bar;
     translate_titles(&mut bar, lang);
-    Built { rows, bar }
+    let laid = layout(&bar, target(app.ctx()), &options).bar;
+    Built { rows, source: bar, bar: laid }
 }
+
+#[cfg(test)]
+#[path = "background_entry_swap_tests.rs"]
+mod background_entry_swap_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "quick_mask_shortcut_text_tests.rs"]
+mod quick_mask_shortcut_text_tests;

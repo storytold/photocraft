@@ -58,6 +58,7 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("view.zoomOut", "Zoom Out", &["View"], Some("Cmd+-")),
     ("view.fitOnScreen", "Fit on Screen", &["View"], Some("Cmd+0")),
     ("view.actualPixels", "100%", &["View"], Some("Cmd+1")),
+    ("view.actualSize", "Actual Size", &["View"], None),
     ("view.rotateView", "Rotate View", &[], None),
     ("view.rotateLeft", "Rotate View Left", &["View"], Some("Alt+Shift+,")),
     ("view.rotateRight", "Rotate View Right", &["View"], Some("Alt+Shift+.")),

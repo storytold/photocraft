@@ -79,9 +79,20 @@ impl PrefPages {
     }
 }
 
+/// A missing optional script font must not prevent opening Preferences. Keep that locale selectable
+/// by its code; native names are used when egui's active font stack can draw them.
+fn language_label(ctx: &egui::Context, native: &str, code: &str) -> String {
+    // Automation can open Preferences before egui's first pass, when fonts_mut() panics.
+    let can_draw = native.is_ascii() || (ctx.cumulative_pass_nr() > 0 && ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(12.0), native)));
+    if can_draw { native.to_string() } else { code.to_string() }
+}
+
+/// The order RAW Defaults lists its color spaces in; a space not named here comes last.
+const RAW_SPACE_ORDER: [&str; 4] = ["adobeRgb", "displayP3", "proPhoto", "srgb"];
+
 /// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
 /// at launch, and the labels and groups the window shows.
-pub(super) fn rules() -> Vec<SettingRule> {
+pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     let defaults = prefs::Preferences::default().to_json();
     let mut rules: BTreeMap<String, SettingRule> = BTreeMap::new();
     for (section, _) in SECTIONS {
@@ -96,11 +107,14 @@ pub(super) fn rules() -> Vec<SettingRule> {
             }
             if path == "interface.language" {
                 let mut pairs: Vec<(String, String)> = vec![("auto".into(), "Auto".into())];
-                pairs.extend(crate::i18n::Lang::for_picker().into_iter().map(|l| (l.code().to_string(), l.name().to_string())));
+                pairs.extend(crate::i18n::Lang::for_picker().into_iter().map(|l| (l.code().to_string(), language_label(ctx, l.name(), l.code()))));
                 let refs: Vec<(&str, &str)> = pairs.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some(options) = prefs::choices(&path) {
-                let labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
+                let mut labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
+                if path == "rawDefaults.colorSpace" {
+                    labelled.sort_by_key(|(id, _)| RAW_SPACE_ORDER.iter().position(|o| o == id).unwrap_or(usize::MAX));
+                }
                 let refs: Vec<(&str, &str)> = labelled.iter().map(|(id, label)| (*id, label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some((lo, hi)) = prefs::range(&path) {
@@ -124,13 +138,14 @@ pub(super) fn rules() -> Vec<SettingRule> {
         }
     }
 
-    // Drawn elsewhere or not at all: the theme keys follow the Appearance row, View › Rulers sets showRulers, and the
+    // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers, and the
     // GPU row draws the adapter, backend and GPU switch together.
     for path in [
         "interface.theme",
         "interface.lightTheme",
         "interface.darkTheme",
         "interface.favoriteThemes",
+        "interface.density",
         "unitsAndRulers.showRulers",
         "performance.useGpu",
         "performance.gpuBackend",
@@ -156,19 +171,15 @@ pub(super) fn rules() -> Vec<SettingRule> {
     }
 
     // Rows the app draws itself (`PrefsCustom`).
-    for path in [
-        "performance.memoryUsagePercent",
-        "performance.gpuAdapter",
-        "tools.pressureCurve",
-        "scratchDisks.disks",
-        "fileHandling.recentFiles",
-        "type.favoriteFonts",
-    ] {
+    for path in ["performance.gpuAdapter", "tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
+    // RAW Defaults › Resolution drops a typed comma and alerts when it clamps (#18027), which the window's own
+    // whole-number row does not.
+    tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
-    // themes), Rendering Mode's select and the Memory Usage block.
-    for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb"] {
+    // themes), Rendering Mode's select, the Memory Usage block and its labelled percent checkbox.
+    for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb", "performance.memoryUsagePercent"] {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
     // The favourite fonts are the user's library, not a Type setting.
@@ -191,7 +202,7 @@ pub(super) fn rules() -> Vec<SettingRule> {
 /// `prefs::Interface` lists its fields in this order.
 fn interface_group(key: &str) -> &'static str {
     match key {
-        "appearanceMode" | "darkTheme" | "lightTheme" | "favoriteThemes" | "canvasColor" | "canvasCustomColor" | "canvasBorder" => "Appearance",
+        "appearanceMode" | "darkTheme" | "lightTheme" | "favoriteThemes" | "density" | "canvasColor" | "canvasCustomColor" | "canvasBorder" => "Appearance",
         "language" | "uiFontSize" | "uiScale" => "Presentation",
         _ => "Options",
     }
@@ -226,6 +237,9 @@ fn label_override(key: &str) -> Option<&'static str> {
         "lowLatencyDrawing" => "Low-Latency Drawing (vsync off, applies at next launch)",
         "sizeLimitMb" => "Scratch Size Limit (MB, 0 = No Limit)",
         "gpuMemoryMb" => "GPU Memory (MB, 0 = Automatic)",
+        "openInCameraRaw" => "Open in RAW Develop",
+        "openAsSmartObject" => "Open as Smart Object",
+        "writeXmpSidecars" => "Write XMP sidecars",
         _ => return None,
     })
 }
@@ -250,6 +264,13 @@ pub(super) fn choice_label(v: &str) -> String {
         "ahd" => "AHD (adaptive homogeneity)".into(),
         "mhc" => "Malvar–He–Cutler".into(),
         "cpu" => "CPU (no GPU acceleration)".into(),
+        // The print dialog's name for this space, so one catalog key covers both.
+        "adobeRgb" => "Adobe RGB (1998) compatible".into(),
+        "displayP3" => "Display P3".into(),
+        "proPhoto" => "ProPhoto RGB".into(),
+        "srgb" => "sRGB IEC61966-2.1".into(),
+        "glossy" => "Glossy Paper".into(),
+        "matte" => "Matte Paper".into(),
         v => spelled(v),
     }
 }
@@ -286,3 +307,21 @@ pub(super) fn read_at_launch(path: &str) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod language_label_tests {
+    use super::{language_label, rules};
+
+    #[test]
+    fn preferences_language_choices_are_safe_before_the_first_pass() {
+        let ctx = egui::Context::default();
+        assert_eq!(ctx.cumulative_pass_nr(), 0);
+        assert_eq!(language_label(&ctx, "தமிழ்", "ta"), "ta");
+        assert_eq!(language_label(&ctx, "English", "en"), "English");
+        assert!(!rules(&ctx).is_empty());
+    }
+}
+
+#[cfg(test)]
+#[path = "../raw_defaults_labels_tests.rs"]
+mod raw_defaults_labels_tests;

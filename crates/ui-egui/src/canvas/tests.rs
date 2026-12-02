@@ -1,6 +1,6 @@
 use super::document_display::{CanvasHost, active_view};
 use super::*;
-use craft::behavior::canvas::ZoomLadder;
+use craft::behavior::canvas::ZoomScheme;
 use craft::behavior::kurbo::Size;
 use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::primitives::Revision;
@@ -666,6 +666,7 @@ fn flattened_paint_shapes(output: &egui::FullOutput) -> Vec<&egui::Shape> {
     fn open<'a>(shape: &'a egui::Shape, into: &mut Vec<&'a egui::Shape>) {
         match shape {
             egui::Shape::Vec(list) => list.iter().for_each(|shape| open(shape, into)),
+            egui::Shape::PaintChunk(list) => list.iter().map(|clipped| &clipped.shape).for_each(|shape| open(shape, into)),
             shape => into.push(shape),
         }
     }
@@ -919,7 +920,7 @@ fn torn_off_document_is_not_drawn_again_in_the_main_window() {
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(680.0, 480.0)).with_context(app.ctx().clone()).build_ui_state(
             |ui, (app, ready): &mut (Box<PhotocraftApp>, bool)| {
                 if *ready {
-                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| document_area(app, ui));
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| testing::document_area(app, ui));
                 }
             },
             (app, false),
@@ -936,7 +937,7 @@ fn torn_off_document_is_not_drawn_again_in_the_main_window() {
 
 /// The zoom typed into a zoom field: the field's percent, kept inside the zoom range of the document.
 fn type_zoom(view: &mut View, percent: f32) {
-    view.zoom = ZoomLadder::clamp(f64::from(percent) / 100.0, Size::new(f64::from(view.doc_size[0]), f64::from(view.doc_size[1]))) as f32;
+    view.zoom = ZoomScheme::PHOTOSHOP.clamp(f64::from(percent) / 100.0, Size::new(f64::from(view.doc_size[0]), f64::from(view.doc_size[1]))) as f32;
     view.clear_pending();
 }
 
@@ -990,7 +991,7 @@ fn a_new_window_for_document_keeps_its_own_view() {
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_context(app.ctx().clone()).build_ui_state(
         |ui, (app, ready): &mut (Box<PhotocraftApp>, bool)| {
             if *ready {
-                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| document_area(app, ui));
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| testing::document_area(app, ui));
                 extra_windows(app, ui);
             }
         },
@@ -1028,7 +1029,7 @@ fn a_tiled_document_follows_navigator_and_status_bar_zoom() {
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_context(app.ctx().clone()).build_ui_state(
             |ui, (app, ready): &mut (Box<PhotocraftApp>, bool)| {
                 if *ready {
-                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| document_area(app, ui));
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| testing::document_area(app, ui));
                 }
             },
             (app, false),
@@ -1189,4 +1190,62 @@ mod gpu_tests {
         // The shared texture's key is the same for both displays.
         assert_eq!(texture_key(canvas_display(&app, &doc, Some(1)).0.as_deref(), &doc), texture_key(canvas_display(&app, &doc, Some(4)).0.as_deref(), &doc));
     }
+}
+
+/// #18368: the Crop frame belongs to the active document. Another document on screen beside it (a floating window, a
+/// tiled pane) shows none, so a drag on it where the active frame's corner would land leaves the frame alone; the same
+/// drag on the active document's canvas resizes the frame.
+#[test]
+fn a_drag_on_another_documents_canvas_leaves_the_crop_frame_alone() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300, "name": "other"})).unwrap();
+    app.run("file.new", json!({"width": 400, "height": 300, "name": "cropped"})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::Crop;
+    assert_eq!(app.session.active_index(), Some(1));
+    for view in &mut app.ui.views {
+        view.zoom = 1.0;
+        view.center = [200.0, 150.0];
+        view.clear_pending();
+    }
+    // Both documents show at 100 %, side by side: the same document point lies at the same place in each canvas.
+    let other = Rect::from_min_size(pos2(20.0, 20.0), vec2(440.0, 340.0));
+    let cropped = other.translate(vec2(480.0, 0.0));
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(960.0, 400.0)).with_context(app.ctx().clone()).build_ui_state(
+        move |ui, app: &mut Box<PhotocraftApp>| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                for (idx, rect) in [(1, cropped), (0, other)] {
+                    let view = app.ui.views[idx].clone();
+                    canvas_view(app, ui, CanvasHost::main(idx), rect, view, idx == 1);
+                }
+            });
+        },
+        app,
+    );
+    h.run_steps(4);
+    let frame = h.state().canvas_tools.crop.tool.frame().expect("the active document shows the Crop frame");
+    // The frame's bottom-right corner on the active document's canvas, and where it would land on the other one.
+    let corner = |canvas: Rect| canvas.center() + vec2(frame.rect.x1 as f32 - 200.0, frame.rect.y1 as f32 - 150.0);
+    fn drag(h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, from: Pos2) {
+        let to = from - vec2(120.0, 90.0);
+        h.hover_at(from);
+        h.run_steps(2);
+        h.drag_at(from);
+        h.run_steps(1);
+        for step in [0.25_f32, 0.5, 1.0] {
+            h.hover_at(from + (to - from) * step);
+            h.run_steps(1);
+        }
+        h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    }
+
+    drag(&mut h, corner(other));
+    let tool = &h.state().canvas_tools.crop.tool;
+    assert_eq!(tool.frame(), Some(frame), "a drag on another document's canvas leaves the active document's frame alone");
+    assert!(!tool.modified(), "a drag on another document's canvas starts no crop edit");
+
+    drag(&mut h, corner(cropped));
+    let after = h.state().canvas_tools.crop.tool.frame().expect("the frame stays");
+    assert!(after.rect.width() < frame.rect.width(), "the same drag on the active document's canvas resizes its frame: {after:?}");
 }
