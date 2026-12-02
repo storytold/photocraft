@@ -151,3 +151,33 @@ fn native_save_reopens_the_background_and_psd_keeps_the_existing_channel_represe
         }
     }
 }
+
+#[test]
+fn layer_new_keeps_the_layer_from_background_slot_greyed() {
+    let mut session = session(8);
+    session.execute("image.mode.multichannel", json!({})).unwrap();
+    // Layer › New shows Layer from Background… in that slot while the document has a Background.
+    assert!(doc(&session).background().is_some());
+    assert!(!session.is_enabled("layer.new.layerFromBackground"));
+    assert!(session.execute("layer.new.layerFromBackground", json!({})).is_err());
+    assert_background(doc(&session));
+}
+
+#[test]
+fn pixel_edits_of_the_background_are_refused_and_the_inks_stay() {
+    for depth in [8, 16, 32] {
+        let mut session = session(depth);
+        session.execute("image.mode.multichannel", json!({})).unwrap();
+        let before = doc(&session).clone();
+        // Without the row these found no active layer; the empty row must not turn them into
+        // edits that report success and change nothing.
+        for id in ["image.adjustments.invert", "filter.blur.gaussianBlur", "edit.clear"] {
+            assert!(!session.is_enabled(id), "{depth}-bit {id} is greyed");
+            let error = session.execute(id, json!({})).unwrap_err().to_string();
+            assert!(error.contains("channel"), "{depth}-bit {id}: {error}");
+        }
+        assert_background(doc(&session));
+        assert!(doc(&session).is_multichannel_inks_only());
+        assert_channels_equal(&before, doc(&session), 0.0);
+    }
+}

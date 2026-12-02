@@ -39,3 +39,12 @@ fn other_layer_structures_keep_the_layer_path() {
     doc.layers.push(Layer::raster("Other", doc.pixel_format()));
     assert!(!doc.is_multichannel_inks_only());
 }
+
+#[test]
+fn transparent_tiles_keep_the_ink_path() {
+    // An edit that allocates tiles but writes only transparent pixels leaves the row empty.
+    let mut doc = document(SampleType::U8);
+    doc.layers[0].surface_mut().unwrap().write_pixel(0, 0, &[0.0; 4]);
+    assert!(doc.layers[0].surface().unwrap().tile_count() > 0);
+    assert!(doc.is_multichannel_inks_only());
+}
