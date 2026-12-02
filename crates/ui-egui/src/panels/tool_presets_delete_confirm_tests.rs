@@ -8,7 +8,7 @@ use crate::state::Tool;
 use crate::{PhotocraftApp, Services};
 
 const PRESET: &str = "Test crop preset";
-const EMPTY: &str = "No presets for the current tool.";
+const EMPTY: &str = "No tool presets are defined for the current tool.";
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn add_preset(app: &mut PhotocraftApp) {
