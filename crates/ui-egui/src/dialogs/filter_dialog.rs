@@ -446,6 +446,13 @@ fn scale_effects_row(p: Param) -> Param {
 pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> DialogFields {
     let mut fields = DialogFields::new();
     overlay(params, &command_defaults(app, command, params), &mut fields);
+    if command == CONVERT_PROFILE
+        && let Some((dither, flatten)) = convert_profile_option_state(app)
+    {
+        // Enable conditions compare FieldValue variants, not their JSON equivalents.
+        fields.set(CONVERT_DITHER_ENABLED, FieldValue::Bool(dither));
+        fields.set(CONVERT_FLATTEN_ENABLED, FieldValue::Bool(flatten));
+    }
     // Replace Color starts from the foreground colour.
     if command == rows::REPLACE_COLOR {
         let fg = app.session.tools.foreground;
@@ -499,12 +506,6 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     }
     if command == "view.proofSetup" {
         proof_setup_defaults(app, &mut map);
-    }
-    if command == CONVERT_PROFILE
-        && let Some((dither, flatten)) = convert_profile_option_state(app)
-    {
-        map.insert(CONVERT_DITHER_ENABLED.into(), json!(dither));
-        map.insert(CONVERT_FLATTEN_ENABLED.into(), json!(flatten));
     }
     if command == "edit.colorSettings"
         && let Ok(Value::Object(current)) = serde_json::to_value(&app.session.color().settings)

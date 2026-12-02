@@ -85,6 +85,9 @@ fn fresh_dither_is_on_with_the_measured_depth_and_mode_enabled_states() {
         let mut h = harness();
         document(&mut h, mode, depth, 1);
         let id = open(&mut h);
+        let form = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
+        assert_eq!(form.fields().get(CONVERT_DITHER_ENABLED), Some(&FieldValue::Bool(enabled)), "typed enable flag for {mode} {depth}");
+        assert_eq!(form.fields().get(CONVERT_FLATTEN_ENABLED), Some(&FieldValue::Bool(false)));
         assert_eq!(checkbox(&h, "Dither"), (enabled, true), "{mode} {depth}");
         assert_eq!(checkbox(&h, "Flatten"), (false, false));
         assert_eq!(sent(&h, id)["flatten"], false);
