@@ -370,7 +370,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Edit"],
             None,
             r##"{"name":text}"##,
-            |s| if s.is_enabled("brush.defineFromSelection") { Ok(()) } else { Err("select pixels to define a brush from".into()) },
+            |s| s.disabled_reason("brush.defineFromSelection").map_or(Ok(()), Err),
             define_brush_preset
         ),
         spec!(
