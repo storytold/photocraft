@@ -251,7 +251,7 @@ struct InfoMenuFacts {
 fn info_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     let facts = InfoMenuFacts { available: has_color_samplers(app), visible: !app.ui.analysis.hide_color_samplers };
     derived_states(app, name, &facts, || {
-        vec![(CommandRef::from(InfoCommand::ColorSamplers), CommandState::new().enabled(facts.available).checked(facts.visible))]
+        vec![(CommandRef::from(InfoCommand::ColorSamplers), CommandState::new().enabled(facts.available).checked(!facts.available || facts.visible))]
     })
 }
 

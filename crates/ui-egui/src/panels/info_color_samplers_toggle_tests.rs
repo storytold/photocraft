@@ -73,7 +73,7 @@ fn color_samplers_toggle_is_session_wide_and_requires_points_in_the_active_docum
     assert_eq!(crate::analysis::sampler_at(&app, POINT), Some(0), "the sampler tools can still find the stored point");
 
     add_document(&mut app);
-    assert_eq!(menu_state(&app), state(false, false));
+    assert_eq!(menu_state(&app), state(false, true), "empty documents show the disabled item checked");
     fire(&mut app);
     add_sampler(&mut app);
     assert_eq!(menu_state(&app), state(true, false));
