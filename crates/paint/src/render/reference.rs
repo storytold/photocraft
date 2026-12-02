@@ -5,7 +5,7 @@ use crate::{soft_exp, tip_reach, tip_shape};
 use photocraft_geom::Point;
 
 impl BrushContext {
-    fn rasterize_reference(&self, d: &Dab, dual: bool, rect: Rect, out: &mut Vec<f32>, mut depth: Option<&mut Vec<f32>>) {
+    pub(super) fn rasterize_reference(&self, d: &Dab, dual: bool, rect: Rect, out: &mut Vec<f32>, mut depth: Option<&mut Vec<f32>>) {
         let (w, h) = (rect.width() as usize, rect.height() as usize);
         out.clear();
         out.resize(w * h, 0.0);
@@ -42,6 +42,8 @@ impl BrushContext {
             }
             None => (0, 1.0, 1.0, 1.0),
         };
+        let (hot_x, hot_y) =
+            if mips.is_some_and(|m| self.uses_pixel_hotspot(m, d, dual)) { ((tw / 2.0).floor() + 0.5, (th / 2.0).floor() + 0.5) } else { (tw / 2.0, th / 2.0) };
         // A pixel offset from the dab centre in tip space: to y-up, project, rotate by -angle, flip.
         let to_tip = |dx: f32, dy: f32| {
             let (mut ux, mut uy) = (dx, -dy);
@@ -97,7 +99,7 @@ impl BrushContext {
                         (val, dd / rm)
                     }
                     Some(m) => {
-                        let (px, py) = (u * inv_scale + tw / 2.0, -(v / ro) * inv_scale + th / 2.0);
+                        let (px, py) = (u * inv_scale + hot_x, -(v / ro) * inv_scale + hot_y);
                         if px < -1.0 || py < -1.0 || px > tw + 1.0 || py > th + 1.0 {
                             continue;
                         }
