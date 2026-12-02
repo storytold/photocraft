@@ -65,6 +65,8 @@ mod gradient_mode_greyed_tests;
 #[cfg(test)]
 mod count_show_extras_tests;
 #[cfg(test)]
+mod crop_layers_panel_commit_tests;
+#[cfg(test)]
 mod crop_mode_tests;
 #[cfg(test)]
 mod freeform_shift_tests;
