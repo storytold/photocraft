@@ -14,7 +14,7 @@ fn native_source_reads_match_mode_surface_conversion_at_every_depth() {
             for gray in [Builtin::DotGain20Compat, Builtin::GrayGamma22] {
                 for (intent, bpc) in [(Intent::RelativeColorimetric, true), (Intent::AbsoluteColorimetric, false)] {
                     let transform = Transform::new(profile.profile(), gray.profile(), intent, bpc).unwrap();
-                    let alloc = GrayAlloc { transform: &transform, mode, selection: None };
+                    let alloc = GrayAlloc { transform: &transform, mode, selection: None, gradients: &[] };
                     let buffer = alloc.surface(&source, rect).unwrap().unwrap();
                     // The same per-pixel transform and source-depth write as Mode > Grayscale.
                     let native = source.pixel(2, 2);
@@ -42,16 +42,23 @@ fn only_contributing_native_channels_must_be_finite() {
     let mut selection = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
     selection.fill_rect(rect, &[0.0]);
     source.fill_rect(rect, &[f32::NAN, 0.0, 0.0, 0.0, 1.0]);
-    assert!(GrayAlloc { transform: &transform, mode: ColorMode::Cmyk, selection: Some(&selection) }.surface(&source, rect).is_ok());
-    assert!(matches!(GrayAlloc { transform: &transform, mode: ColorMode::Cmyk, selection: None }.surface(&source, rect), Err(AllocError::Source(_))));
+    assert!(GrayAlloc { transform: &transform, mode: ColorMode::Cmyk, selection: Some(&selection), gradients: &[] }.surface(&source, rect).is_ok());
+    assert!(matches!(
+        GrayAlloc { transform: &transform, mode: ColorMode::Cmyk, selection: None, gradients: &[] }.surface(&source, rect),
+        Err(AllocError::Source(_))
+    ));
     source.fill_rect(rect, &[f32::INFINITY, 0.0, 0.0, 0.0, 0.0]);
-    assert_eq!(GrayAlloc { transform: &transform, mode: ColorMode::Cmyk, selection: None }.surface(&source, rect).unwrap().unwrap().px, [[0.0; 4]]);
+    assert_eq!(
+        GrayAlloc { transform: &transform, mode: ColorMode::Cmyk, selection: None, gradients: &[] }.surface(&source, rect).unwrap().unwrap().px,
+        [[0.0; 4]]
+    );
 }
 
 #[test]
 fn source_buffer_size_overflow_is_a_fallible_error() {
     let transform = Transform::new(Builtin::CoatedCmyk.profile(), Builtin::DotGain20Compat.profile(), Intent::RelativeColorimetric, true).unwrap();
     let source = Surface::new(PixelFormat::new(ColorMode::Cmyk, SampleType::F32, true));
-    let result = GrayAlloc { transform: &transform, mode: ColorMode::Cmyk, selection: None }.surface(&source, Rect::new(0, 0, i32::MAX, i32::MAX));
+    let result =
+        GrayAlloc { transform: &transform, mode: ColorMode::Cmyk, selection: None, gradients: &[] }.surface(&source, Rect::new(0, 0, i32::MAX, i32::MAX));
     assert!(matches!(result, Err(AllocError::Allocation(AllocationError::SizeOverflow))));
 }

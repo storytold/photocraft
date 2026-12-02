@@ -103,7 +103,7 @@ fn remaining_native_sources_keep_the_exact_legacy_capture_instead_of_new_errors(
     for command in ["brush.defineFromSelection", "edit.defineBrushPreset"] {
         for mode in ["cmyk", "lab"] {
             for depth in [8, 16, 32] {
-                for kind in ["gradient", "pattern", "effect", "shape-stroked", "frame-stroked", "group-frame", "mixed-cache"] {
+                for kind in ["pattern", "effect", "shape-stroked", "frame-stroked", "group-frame", "mixed-cache"] {
                     for gray in [Builtin::DotGain20Compat, Builtin::GrayGamma22] {
                         let mut s = source(mode, depth, None);
                         assert!(photocraft_compose::gray_bands::supports(&s.active().unwrap().doc));

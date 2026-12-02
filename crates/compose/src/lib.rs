@@ -205,6 +205,10 @@ pub(crate) trait BufferAlloc {
     fn fill(&self, _fill: &photocraft_doc::Fill) -> Option<photocraft_doc::Fill> {
         None
     }
+    /// Borrow metadata prepared once for a particular layer, without cloning it per tile.
+    fn gradient(&self, _layer: photocraft_doc::LayerId) -> Option<(&photocraft_doc::Fill, &gradient_fill::Ramp, bool)> {
+        None
+    }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error>;
     fn clone(&self, buffer: &Buffer) -> Result<Buffer, Self::Error>;
     fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error>;

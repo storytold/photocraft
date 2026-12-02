@@ -1196,24 +1196,19 @@ fn has_selection_and_pixels(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
+mod native_gradient_projection;
+
 fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
-    use crate::color_cmds::ColorExt;
-    let native_gray = s
-        .active()
-        .filter(|d| photocraft_compose::gray_bands::supports(&d.doc))
-        .map(|d| {
-            craft_cms::Transform::new(
-                &s.color().document_profile(&d.doc),
-                &s.color().working(photocraft_color::ColorMode::Grayscale),
-                s.color().settings.intent(),
-                s.color().settings.bpc,
-            )
-            .map_err(|e| bad("brush.defineFromSelection", format!("cannot convert brush source to gray: {e}")))
-        })
-        .transpose()?;
-    define_from_selection_with_renderer(s, p, |doc, area, sink| {
-        if let Some(transform) = &native_gray {
-            photocraft_compose::gray_bands::render(doc, area, 0, transform, sink).map_err(|e| match e {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let area = doc.selection.as_ref().map_or_else(|| doc.bounds(), |sel| sel.content_bounds().intersect(&doc.bounds()));
+    let remaining = crate::allocation::MAX_DENSE_BYTES.saturating_sub(brush_capture_working_bytes(doc, area, true));
+    let remaining = usize::try_from(remaining).map_err(|_| crate::allocation::error("defining a brush from the selection", "working budget overflowed"))?;
+    let native = native_gradient_projection::prepare(s, remaining)?;
+    let native_gray = native.is_some();
+    let preparation_bytes = native.as_ref().map_or(0, |prepared| prepared.preparation_bytes as u64);
+    define_from_selection_with_renderer_budget(s, p, native_gray, preparation_bytes, |doc, area, sink| {
+        if let Some(prepared) = &native {
+            photocraft_compose::gray_bands::render_with_gradients(doc, area, 0, &prepared.transform, &prepared.gradients, sink).map_err(|e| match e {
                 photocraft_compose::gray_bands::Error::Allocation(e) => photocraft_compose::RenderBandsError::Allocation(e),
                 photocraft_compose::gray_bands::Error::Sink(e) => photocraft_compose::RenderBandsError::Sink(e),
                 photocraft_compose::gray_bands::Error::Source(e) => photocraft_compose::RenderBandsError::Sink(bad("brush.defineFromSelection", e)),
@@ -1224,9 +1219,34 @@ fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+fn brush_capture_working_bytes(doc: &photocraft_doc::Document, area: Rect, native_gray: bool) -> u64 {
+    let len = u64::from(area.width()).saturating_mul(u64::from(area.height()));
+    let mask_bytes = doc.selection.as_ref().map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
+    let band_rows = area.height().min(photocraft_compose::band_rows_for(area.width(), 0) as u32);
+    let band_pixel_bytes = if native_gray { 36 } else { 16 };
+    let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(band_pixel_bytes);
+    len.saturating_mul(4u64.saturating_add(mask_bytes)).saturating_add(band_bytes)
+}
+
+#[cfg(test)]
 fn define_from_selection_with_renderer(
     s: &mut Session,
     p: &Value,
+    render: impl FnOnce(
+        &photocraft_doc::Document,
+        photocraft_geom::Rect,
+        &mut dyn FnMut(photocraft_compose::Buffer) -> Result<()>,
+    ) -> std::result::Result<(), photocraft_compose::RenderBandsError<EngineError>>,
+) -> Result<Value> {
+    let native_gray = s.active().is_some_and(|d| photocraft_compose::gray_bands::supports(&d.doc));
+    define_from_selection_with_renderer_budget(s, p, native_gray, 0, render)
+}
+
+fn define_from_selection_with_renderer_budget(
+    s: &mut Session,
+    p: &Value,
+    native_gray: bool,
+    preparation_bytes: u64,
     render: impl FnOnce(
         &photocraft_doc::Document,
         photocraft_geom::Rect,
@@ -1254,13 +1274,7 @@ fn define_from_selection_with_renderer(
     // Sparse canvases can span huge areas. Density and selection remain live while the
     // compositor holds one RGBA band, not a full-canvas RGBA plane; account for that
     // actual maximum band before allocating any sampling buffers.
-    let mask_bytes = sel.map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
-    let band_rows = area.height().min(photocraft_compose::band_rows_for(area.width(), 0) as u32);
-    // Native conversion holds the source channels beside RGBA, bounded by the same band.
-    let native_gray = photocraft_compose::gray_bands::supports(&d.doc);
-    let band_pixel_bytes = if native_gray { 36 } else { 16 };
-    let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(band_pixel_bytes);
-    let dense_bytes = (len as u64).saturating_mul(4u64.saturating_add(mask_bytes)).saturating_add(band_bytes);
+    let dense_bytes = brush_capture_working_bytes(&d.doc, area, native_gray).saturating_add(preparation_bytes);
     if dense_bytes > crate::allocation::MAX_DENSE_BYTES {
         return Err(EngineError::Other(format!(
             "defining a brush from the selection would need {} MB of working memory for a {} x {} px area (limit {} MB); the document was not changed",
@@ -1794,3 +1808,6 @@ mod define_brush_native_gray_fallback_tests;
 
 #[cfg(test)]
 mod define_brush_native_style_gray_tests;
+
+#[cfg(test)]
+mod define_brush_native_gradient_gray_tests;
