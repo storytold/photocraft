@@ -9,11 +9,17 @@ const SEARCH: &str = "edit.search";
 pub(crate) struct FindBindings {
     ctrl: bool,
     meta: bool,
+    allowed: bool,
 }
 
 impl FindBindings {
+    pub(crate) fn with_current_availability(self, app: &PhotocraftApp) -> Self {
+        Self { allowed: (self.ctrl || self.meta) && shortcuts::command_allowed(app, SEARCH), ..self }
+    }
+
     pub(crate) fn matches(self, key: &str, mods: Modifiers, composing: bool) -> bool {
-        !composing
+        self.allowed
+            && !composing
             && !mods.alt
             && !mods.shift
             && key.eq_ignore_ascii_case("f")
@@ -24,14 +30,14 @@ impl FindBindings {
 pub(crate) fn active_find_bindings(app: &PhotocraftApp) -> FindBindings {
     let primary = shortcuts::chord(app, SEARCH).map(|chord| chord.to_egui_shortcut());
     let alternates = shortcuts::effective_alternates(app, SEARCH);
-    search_find_bindings(primary.into_iter().chain(alternates.iter().filter_map(|key| shortcuts::parse(key))))
+    search_find_bindings(primary.into_iter().chain(alternates.iter().filter_map(|key| shortcuts::parse(key)))).with_current_availability(app)
 }
 
 fn search_find_bindings(shortcuts: impl IntoIterator<Item = KeyboardShortcut>) -> FindBindings {
     // Match the modifiers eframe reports for each of the browser's two Find chords.
     let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
     let meta = Modifiers::MAC_CMD | Modifiers::COMMAND;
-    let mut bindings = FindBindings::default();
+    let mut bindings = FindBindings { allowed: true, ..FindBindings::default() };
     for shortcut in shortcuts {
         if shortcut.logical_key == Key::F {
             bindings.ctrl |= ctrl.matches_exact(shortcut.modifiers);
@@ -76,5 +82,23 @@ mod tests {
             prefs.alternate_shortcuts.insert(SEARCH.into(), vec!["Cmd+F".into()]);
         });
         assert!(ctrl_f(&app), "an alternate Search shortcut can own the canvas chord");
+    }
+
+    #[test]
+    fn browser_find_stays_available_while_about_blocks_canvas_search() -> Result<(), String> {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
+        let ctx = app.ctx().clone();
+        let bindings = active_find_bindings(&app);
+        let canvas_owns_find = |bindings: FindBindings| bindings.matches("f", Modifiers::CTRL, false);
+        assert!(canvas_owns_find(bindings));
+
+        photocraft_ui_egui::menus::invoke(&mut app, &ctx, "help.about", serde_json::json!({}))?;
+        let about = app.top_dialog().ok_or("About dialog did not open")?;
+        let blocked = bindings.with_current_availability(&app);
+        assert!(!canvas_owns_find(blocked));
+
+        photocraft_ui_egui::dialogs::cancel(&mut app, &ctx, about)?;
+        assert!(canvas_owns_find(blocked.with_current_availability(&app)));
+        Ok(())
     }
 }

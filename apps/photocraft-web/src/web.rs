@@ -412,11 +412,15 @@ impl WebShell {
             self.actions_revision = session.actions().list.revision();
         }
         let prefs_revision = session.prefs.rev();
-        if self.prefs_revision != Some(prefs_revision) {
-            self.find_bindings.set(active_find_bindings(&self.app));
+        let find_bindings = if self.prefs_revision != Some(prefs_revision) {
             self.presets.stage_action_keys(crate::preset_bridge::ActionKeys::from_preferences(session.prefs()));
             self.prefs_revision = Some(prefs_revision);
-        }
+            active_find_bindings(&self.app)
+        } else {
+            // A dialog can change command availability without editing preferences.
+            self.find_bindings.get().with_current_availability(&self.app)
+        };
+        self.find_bindings.set(find_bindings);
         if let Some(db) = self.database.clone()
             && let Some(batch) = self.presets.begin()
         {
