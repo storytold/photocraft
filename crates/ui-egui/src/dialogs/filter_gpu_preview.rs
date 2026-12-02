@@ -1,13 +1,12 @@
-//! Gaussian Blur's live preview on the GPU (#5772): while the dialog is open, the target layer's
-//! content is a GPU layer operator (`photocraft_gpu::GaussianBlur`) and the canvas composites the
-//! committed document with it, only where the view (and the dialog's preview window) shows, under
-//! a session-tagged preview key (`preview_session`). A slider change re-runs the blur on the GPU;
-//! nothing is read back or flattened on the CPU.
+//! The live preview of Gaussian Blur, Unsharp Mask, High Pass, Box Blur, Minimum, Maximum, Custom, Displace and the distort filters ([`COMMANDS`]) on the GPU (#5772): while
+//! the dialog is open, the target layer's content is a GPU layer operator (`photocraft_gpu::GaussianBlur`) and the canvas composites the
+//! committed document with it, only where the view (and the dialog's preview pane) shows, under a
+//! preview key of the dialog lane (`craft::imaging::ui::LivePreview`). A slider change re-runs the
+//! blur on the GPU; nothing is read back or flattened on the CPU.
 //!
-//! Zoomed out, the preview runs on a reduced proxy of the document (Phase 2): the CPU preview's
-//! factor `k`, its document and layer ids flipped (`adjust_preview::proxy_base`), the blur's
-//! lengths scaled by `k` as the CPU preview scales them, composited into the proxy's own texture
-//! and drawn scaled by `k` ([`gpu_proxy`]).
+//! Zoomed out, the preview runs on a reduced proxy of the document: the CPU preview's factor `k`, its document and layer
+//! ids flipped (`adjust_preview::proxy_base`), the blur's lengths scaled by `k` as the CPU preview scales them, composited
+//! into the proxy's own texture and drawn scaled by `k` ([`gpu_proxy`]).
 //!
 //! Anything this path can't preview exactly stays on the CPU preview (`canvas::ensure_filter_preview`),
 //! unchanged: see [`ineligible`]. If the GPU fails to draw it (out of memory, a device fault), the
@@ -16,43 +15,40 @@
 //!
 //! After OK the operator stays until the background job that applies the filter lands, so the
 //! canvas never flashes the unfiltered image ([`confirmed`]).
+//!
+//! The dialog's preview pane draws the result from the canvas's own texture: [`pane_overlay`] is the
+//! drawing the pane runs over its picture, and the part of the document it shows joins the damage.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use craft::imaging::ui::live_preview::{LivePreview, PreviewKey, PreviewLane, PreviewSession, settings_hash};
+use craft::ui::canvas::PixelRect;
+use craft::ui::dialog::{DialogId, StackDialog as _};
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, SharedOverlay};
 use photocraft_doc::{DocId, Document, LayerContent, LayerId};
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_geom::Rect;
 use photocraft_gpu::{GaussianBlur, LayerOperator, OperatorTarget, SeparableBlur};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::preview_session::{PreviewSession, hash};
+use crate::gpu_canvas::ViewParams;
 
-/// Tag of the filter preview keys (never another preview's).
-const TAG: u64 = 1 << 57;
-/// Bits of a key naming the session, between the settings hash and [`TAG`].
-const SESSION_BITS: u32 = 17;
-/// The one filter this path previews so far.
+/// Gaussian Blur: the blur itself, and the command the others fall back to for questions asked with no dialog open.
 pub const COMMAND: &str = "filter.blur.gaussianBlur";
-
 /// Unsharp Mask: the same blur, combined with the source (`photocraft_gpu::Combine::Unsharp`).
 pub const UNSHARP: &str = "filter.sharpen.unsharpMask";
-
 /// High Pass: the same blur, as `0.5 + source - blurred` (`photocraft_gpu::Combine::HighPass`).
 pub const HIGH_PASS: &str = "filter.other.highPass";
-
 /// Box Blur: a uniform kernel or one box pass.
 pub const BOX_BLUR: &str = "filter.blur.boxBlur";
-
 /// Minimum and Maximum: an extreme over a square or a disc (`SeparableBlur::Extreme`, `Disc`).
 pub const MINIMUM: &str = "filter.other.minimum";
 pub const MAXIMUM: &str = "filter.other.maximum";
-
 /// Custom: a 5×5 convolution (`SeparableBlur::Convolve`).
 pub const CUSTOM: &str = "filter.other.custom";
-
 /// Displace: the source sampled where an open document's map shifts it.
 pub const DISPLACE: &str = "filter.distort.displace";
-
 /// The distort filters that are a mapping (`photocraft_algo::separable::Warp`).
 pub const DISTORTS: [&str; 8] = [
     "filter.distort.twirl",
@@ -64,7 +60,6 @@ pub const DISTORTS: [&str; 8] = [
     "filter.distort.zigZag",
     "filter.distort.shear",
 ];
-
 /// The filters this path previews.
 pub const COMMANDS: [&str; 16] = [
     COMMAND,
@@ -90,18 +85,27 @@ type Map = (Arc<Vec<[f32; 4]>>, [u32; 2]);
 
 /// What a session's map was made from: the map document, its revision, `mapLayer`, the factor.
 type MapKey = (DocId, u64, Option<u64>, u32);
+/// The largest radius any of them takes (Box Blur's; the engine clamps the others to theirs): the session's region is
+/// what a blur of it reaches.
+const MAX_RADIUS: f64 = 2000.0;
+/// Names a GPU session among the dialog lane's others (the CPU preview's, `canvas::session_of`).
+const SESSION_PART: u64 = 0x6770_7531;
 
 /// One filter dialog's GPU preview session.
 pub struct FilterGpuPreview {
-    s: PreviewSession,
-    dialog: u64,
+    /// The keys, region, covered area and settle time of the session (the dialog lane).
+    live: LivePreview,
+    doc: DocId,
+    /// The document revision the session began at: a switch asked for another revision is not this session's.
+    revision: u64,
+    dialog: DialogId,
     target: LayerId,
     /// The selection, shared by every operator of the session (its identity keys the GPU's copy).
     selection: Option<Arc<photocraft_raster::Surface>>,
     /// The target's and the selection's content bounds, measured when the session started.
     measured: Measured,
-    /// The settings hash shown and its operator; `None` when the dialog's Preview is off.
-    shown: Option<(u64, LayerOperator)>,
+    /// The settings hash shown, its operator and its key; `None` when the dialog's Preview is off.
+    shown: Option<(u64, LayerOperator, PreviewKey)>,
     /// The GPU couldn't draw it: the dialog previews on the CPU from now on.
     failed: bool,
     /// Failed only because the GPU canvas couldn't draw the document (a smaller canvas budget, a
@@ -109,15 +113,18 @@ pub struct FilterGpuPreview {
     unfit: bool,
     /// After a failure, the preview key the canvas texture still shows, held on screen until the
     /// CPU preview arrives (rather than the unfiltered document in between).
-    held: Option<u64>,
+    held: Option<PreviewKey>,
     /// After a failure zoomed out: the proxy's texture (its last drawn preview) is held on screen
     /// the same way.
     held_proxy: bool,
     /// OK applied the filter as a background job: the preview stays until it lands.
     committing: bool,
-    /// The document part the dialog's preview window shows (it joins the damage). Set while the
-    /// dialog draws, with the app borrowed shared.
-    window: std::cell::Cell<Option<Rect>>,
+    /// The key the canvas showed before the switch [`switch_region`] is answering, for [`switch_damage`].
+    from: std::cell::Cell<PreviewKey>,
+    /// The document part the dialog's preview pane shows (it joins the damage); set by the pane's overlay as it draws.
+    window: Arc<Mutex<Option<Rect>>>,
+    /// The canvas's GPU view of the document, for the pane's overlay to draw from; refreshed by [`pane_overlay`].
+    view: Arc<Mutex<Option<ViewParams>>>,
     /// Zoomed out: the reduced proxy the preview runs on instead.
     proxy: Option<FilterProxy>,
     /// The Navigator's picture of the preview ([`navigator_doc`]).
@@ -150,15 +157,32 @@ struct FilterProxy {
     region: Rect,
 }
 
+/// The framework's pixel rectangle of a document rectangle; an empty one is the default empty rectangle.
+fn pixel_rect(r: &Rect) -> PixelRect {
+    if r.is_empty() { PixelRect::default() } else { PixelRect::new(r.x0, r.y0, r.x1, r.y1) }
+}
+
+/// The document rectangle of a framework pixel rectangle.
+fn doc_rect(r: PixelRect) -> Rect {
+    Rect::new(r.x0, r.y0, r.x1, r.y1)
+}
+
+/// The time of the pass the app runs in, in seconds: the clock of the live preview's settle time.
+fn now_s(app: &PhotocraftApp) -> f64 {
+    app.ctx().input(|i| i.time)
+}
+
 /// The open filter dialog this path could preview: (dialog id, its command, params, Preview on).
-fn dialog(app: &PhotocraftApp) -> Option<(u64, &'static str, Value, bool)> {
-    let d = app.ui.dialogs.iter().find(|d| d.fields.contains_key("__filter"))?;
-    let command = d.fields.get("__command").and_then(Value::as_str).and_then(|c| COMMANDS.into_iter().find(|k| *k == c))?;
-    if d.fields.contains_key("__smartFilter") || crate::select_mask_view::owns(&d.fields) {
+fn dialog(app: &PhotocraftApp) -> Option<(DialogId, &'static str, Value, bool)> {
+    let d = app.framework.dialogs.get::<HostedParamDialog>()?;
+    let key = d.key()?;
+    let command = COMMANDS.into_iter().find(|c| *c == key)?;
+    // A smart filter edit previews through its own stack.
+    if crate::smart_filter_dialog::owns(key) || crate::smart_filter_dialog::is_target(&crate::dialogs::params::captured(app, key)) {
         return None;
     }
-    let preview = d.fields.get("__preview").and_then(Value::as_bool) == Some(true);
-    Some((d.id, command, crate::filter_dialog::params_of(&d.fields), preview))
+    let Value::Object(fields) = crate::filter_dialog::command_params(key, d.fields()) else { return None };
+    Some((d.id(), command, app.with_mask_target(key, crate::filter_dialog::params_of(&fields)), d.is_previewing()))
 }
 
 /// The command the open dialog previews, or Gaussian Blur's.
@@ -201,7 +225,7 @@ pub fn ineligible(app: &PhotocraftApp, idx: usize, params: &Value) -> Option<&'s
     if photocraft_compose::effects::has_effects(layer) || under_effects(&doc.layers, target, 0) {
         return Some("the layer or a group around it has effects");
     }
-    // Zoomed out the preview runs on a reduced proxy (a later phase); at 100 % every pixel.
+    // Zoomed out the preview runs on a reduced proxy, which must show this document as the CPU's does; at 100 % every pixel.
     if crate::canvas::filter_preview_factor(app, doc, command(app), params) > 1 && !photocraft_compose::proxy::proxy_faithful(doc) {
         return Some("zoomed out, and a proxy can't show this document");
     }
@@ -272,6 +296,13 @@ impl Measured {
         };
         Some(Measured { command, on, content, selection: doc.selection.as_ref().map(photocraft_raster::Surface::content_bounds), depth })
     }
+
+    /// The area a filter with `params` changes: its output area within the selection and the document.
+    fn area(self, doc: &Document, params: &Value) -> Option<Rect> {
+        let fp = photocraft_engine::filters::params_for(self.command, params)?;
+        let bounds = self.selection.filter(|b| !b.is_empty()).unwrap_or(doc.bounds());
+        Some(photocraft_algo::output_area(&fp, self.content, bounds, self.selection))
+    }
 }
 
 /// The blur for `params` on `target` of `doc`, exactly as the engine applies it
@@ -285,11 +316,9 @@ fn blur_for(
     measured: Measured,
     map: Option<Map>,
 ) -> Option<(GaussianBlur, Rect)> {
-    let Measured { command, on, content, selection: sel_bounds, depth } = measured;
-    let fp = photocraft_engine::filters::params_for(command, params)?;
-    let bounds = sel_bounds.filter(|b| !b.is_empty()).unwrap_or(doc.bounds());
-    let area = photocraft_algo::output_area(&fp, content, bounds, sel_bounds);
-    let extent = photocraft_algo::separable::edge_extent(doc.bounds(), content);
+    let fp = photocraft_engine::filters::params_for(measured.command, params)?;
+    let area = measured.area(doc, params)?;
+    let extent = photocraft_algo::separable::edge_extent(doc.bounds(), measured.content);
     let blur = match fp {
         // `distort2::displace`: the map from an open document, the scale in pixels.
         photocraft_algo::FilterParams::Displace { horizontal, vertical, stretch, undefined, .. } => {
@@ -297,7 +326,7 @@ fn blur_for(
             let mapping = photocraft_gpu::Mapping::Displace { map, map_size, scale: [horizontal / 100.0 * 128.0, vertical / 100.0 * 128.0], stretch };
             SeparableBlur::Remap(Arc::new(photocraft_gpu::RemapParams {
                 mapping,
-                bounds,
+                bounds: measured.selection.filter(|b| !b.is_empty()).unwrap_or(doc.bounds()),
                 undefined: match undefined {
                     photocraft_algo::UndefinedAreas::Wrap => photocraft_gpu::Undefined::Wrap,
                     photocraft_algo::UndefinedAreas::Repeat => photocraft_gpu::Undefined::Repeat,
@@ -306,15 +335,20 @@ fn blur_for(
             }))
         }
         // The other distort filters: their mapping as the CPU works it out (`Warp`).
-        _ => match photocraft_algo::separable::Warp::of(&fp, bounds) {
-            Some((warp, edge)) => SeparableBlur::Remap(Arc::new(photocraft_gpu::RemapParams { mapping: gpu_warp(warp), bounds, undefined: gpu_edge(edge) })),
-            None => gpu_blur(photocraft_algo::separable::Separable::of(&fp)?),
-        },
+        _ => {
+            let bounds = measured.selection.filter(|b| !b.is_empty()).unwrap_or(doc.bounds());
+            match photocraft_algo::separable::Warp::of(&fp, bounds) {
+                Some((warp, edge)) => {
+                    SeparableBlur::Remap(Arc::new(photocraft_gpu::RemapParams { mapping: gpu_warp(warp), bounds, undefined: gpu_edge(edge) }))
+                }
+                None => gpu_blur(photocraft_algo::separable::Separable::of(&fp)?),
+            }
+        }
     };
     // Lock Transparency keeps a layer's alpha; a mask has none.
-    let keep_alpha = on == OperatorTarget::Content && doc.effective_locks(target).transparency;
-    let op = GaussianBlur::new(blur, extent, area, selection, keep_alpha, depth)?;
-    // Unsharp Mask combines the blur with the source.
+    let keep_alpha = measured.on == OperatorTarget::Content && doc.effective_locks(target).transparency;
+    let op = GaussianBlur::new(blur, extent, area, selection, keep_alpha, measured.depth)?;
+    // Unsharp Mask and High Pass combine the blur with the source.
     let op = match fp {
         photocraft_algo::FilterParams::UnsharpMask { amount, threshold, .. } => op.unsharp(amount, threshold)?,
         photocraft_algo::FilterParams::HighPass { .. } => op.high_pass(),
@@ -408,9 +442,9 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&FilterGpuPreview> {
     // (Only for the session's own document: views of others ask too.)
     if let Some(p) = app.filter_gpu_preview.as_mut()
         && p.committing
-        && p.s.doc == doc_id
+        && p.doc == doc_id
     {
-        if p.s.revision == revision && app.session.job_on(doc_id).is_some() {
+        if p.revision == revision && app.session.job_on(doc_id).is_some() {
             return app.filter_gpu_preview.as_ref();
         }
         p.committing = false;
@@ -422,7 +456,7 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&FilterGpuPreview> {
     // Another document's OK: its session stays as it is while the job applies (this document
     // previews on the CPU meanwhile), and is retired here once it has landed.
     if let Some(p) = app.filter_gpu_preview.as_ref().filter(|p| p.committing) {
-        let (doc, revision) = (p.s.doc, p.s.revision);
+        let (doc, revision) = (p.doc, p.revision);
         let applying = app.session.documents().iter().any(|st| st.doc.id == doc && st.revision == revision) && app.session.job_on(doc).is_some();
         if applying {
             return None;
@@ -443,38 +477,52 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&FilterGpuPreview> {
         return None;
     };
     let target = app.session.documents().get(idx)?.active_layer?;
-    let on = [u8::from(targets(app) == OperatorTarget::Mask)];
-    let session = hash(&[&doc_id.0.to_le_bytes(), &revision.to_le_bytes(), &target.0.to_le_bytes(), &dialog_id.to_le_bytes(), &on, command.as_bytes()]);
-    if app.filter_gpu_preview.as_ref().is_none_or(|p| p.s.session != session || p.s.doc != doc_id) {
+    let open = app.framework.dialogs.open_serial(dialog_id).unwrap_or(0);
+    let on = targets(app);
+    let session = PreviewSession::new(doc_id.0, revision, target.0)
+        .and(dialog_id.value())
+        .and(open)
+        .and(SESSION_PART)
+        .and(u64::from(on == OperatorTarget::Mask))
+        .and(settings_hash(&[command.as_bytes()]));
+    if app.filter_gpu_preview.as_ref().is_none_or(|p| p.live.session() != Some(session) || p.doc != doc_id) {
         if let Some(reason) = ineligible(app, idx, &params) {
             log::debug!("filter preview on the CPU: {reason}");
             if let Some(p) = app.filter_gpu_preview.take() {
-                clear_operators(app, p.s.doc);
+                clear_operators(app, p.doc);
             }
             return None;
         }
         // Settings this session couldn't run (Displace without a map, a reach past the limit) stay
         // on the CPU without measuring and building again every frame; new settings try again.
-        let settings = hash(&[params.to_string().as_bytes()]);
+        let settings = settings_hash(&[params.to_string().as_bytes()]);
         if app.filter_gpu_refused == Some((session, settings)) {
             return None;
         }
         hide(app);
         let st = app.session.documents().get(idx)?;
         let selection = st.doc.selection.clone().map(Arc::new);
-        let made = Measured::of(&st.doc, target, command, targets(app)).and_then(|measured| {
-            let made = make_map(app, command, &params, 1, &[]);
+        let made = Measured::of(&st.doc, target, command, on).and_then(|measured| {
+            let map = make_map(app, command, &params, 1, &[]);
             let st = app.session.documents().get(idx)?;
-            let (_, region) = blur_for(&st.doc, target, &params, selection.clone(), measured, made.as_ref().map(|(_, m)| m.clone()))?;
-            Some((measured, made, region))
+            blur_for(&st.doc, target, &params, selection.clone(), measured, map.as_ref().map(|(_, m)| m.clone()))?;
+            // The session's region, read once: what a blur of the largest radius changes; Displace and the distort filters can
+            // change anywhere.
+            let anywhere = command == DISPLACE || DISTORTS.contains(&command);
+            let reach = if anywhere { st.doc.bounds() } else { measured.area(&st.doc, &json!({"radius": MAX_RADIUS}))? };
+            Some((measured, map, reach.intersect(&st.doc.bounds())))
         });
-        let Some((measured, made, region)) = made else {
+        let Some((measured, map, reach)) = made else {
             app.filter_gpu_refused = Some((session, settings));
             return None;
         };
         app.filter_gpu_refused = None;
+        let mut live = LivePreview::new(PreviewLane::Dialog);
+        live.begin(session, pixel_rect(&reach));
         app.filter_gpu_preview = Some(FilterGpuPreview {
-            s: PreviewSession::new(TAG, SESSION_BITS, doc_id, revision, session, region),
+            live,
+            doc: doc_id,
+            revision,
             dialog: dialog_id,
             target,
             selection,
@@ -485,10 +533,12 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&FilterGpuPreview> {
             held: None,
             held_proxy: false,
             committing: false,
-            window: std::cell::Cell::new(None),
+            from: std::cell::Cell::new(PreviewKey::NONE),
+            window: Arc::default(),
+            view: Arc::default(),
             proxy: None,
             nav: None,
-            maps: made.into_iter().collect(),
+            maps: map.into_iter().collect(),
         });
     }
     // The GPU canvas can stop drawing this document mid-session (a smaller canvas budget, a
@@ -524,7 +574,7 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&FilterGpuPreview> {
         hide(app);
         return None;
     }
-    let h = hash(&[params.to_string().as_bytes()]);
+    let h = settings_hash(&[command.as_bytes(), params.to_string().as_bytes()]);
     if !preview {
         hide(app);
         return app.filter_gpu_preview.as_ref();
@@ -542,14 +592,14 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&FilterGpuPreview> {
     }
     hide_proxy(app);
     let p = app.filter_gpu_preview.as_ref()?;
-    if p.shown.as_ref().is_none_or(|(sh, _)| *sh != h) {
+    if p.shown.as_ref().is_none_or(|(sh, ..)| *sh != h) {
         if app.filter_gpu_refused == Some((session, h)) {
             return None;
         }
         let map = displace_map(app, command, &params, 1);
         let p = app.filter_gpu_preview.as_ref()?;
         let st = app.session.documents().get(idx)?;
-        let Some((blur, region)) = blur_for(&st.doc, p.target, &params, p.selection.clone(), p.measured, map) else {
+        let Some((blur, area)) = blur_for(&st.doc, p.target, &params, p.selection.clone(), p.measured, map) else {
             // Settings the GPU can't run (a reach past its limit, Displace without a map): the
             // CPU preview for them, without building again every frame.
             hide(app);
@@ -561,25 +611,26 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&FilterGpuPreview> {
         if let Some(gpu) = app.gpu.as_ref() {
             gpu.set_operators(doc_id, vec![op.clone()]);
         }
+        let now = now_s(app);
         let p = app.filter_gpu_preview.as_mut()?;
-        // A larger radius changes more: the switch recomposites the larger area.
-        p.s.region = p.s.region.union(&region);
-        p.shown = Some((h, op));
+        // The key records what this setting changes: a switch between two of them recomposites both areas.
+        let key = p.live.key_in(h, now, pixel_rect(&area));
+        p.shown = Some((h, op, key));
     }
     app.filter_gpu_preview.as_ref()
 }
 
 /// Register the session's shown operators again: after Retry GPU, the new canvas has none (they
-/// lived in the old one's resources), and with unchanged settings `update` wouldn't set them. The
-/// zoomed-out proxy's texture is drawn again too.
+/// lived in the old one's resources), and with unchanged settings `update` wouldn't set them.
 pub(crate) fn rebind(app: &mut PhotocraftApp) {
     // A failed session's operators are gone and stay so: one that failed only because the canvas
     // couldn't draw it builds them again in `update` once the new canvas can.
     let Some(gpu) = app.gpu.clone() else { return };
     let Some(p) = app.filter_gpu_preview.as_mut().filter(|p| !p.failed) else { return };
-    if let Some((_, op)) = p.shown.as_ref() {
-        gpu.set_operators(p.s.doc, vec![op.clone()]);
+    if let Some((_, op, _)) = p.shown.as_ref() {
+        gpu.set_operators(p.doc, vec![op.clone()]);
     }
+    // The zoomed-out proxy's texture is drawn again too.
     if let Some(g) = p.proxy.as_mut() {
         if let Some((_, op)) = g.shown.as_ref() {
             gpu.set_operators(g.base.id, vec![op.clone()]);
@@ -598,7 +649,7 @@ fn hide(app: &mut PhotocraftApp) {
 fn hide_main(app: &mut PhotocraftApp) {
     let Some(p) = app.filter_gpu_preview.as_mut() else { return };
     if p.shown.take().is_some() {
-        let doc = p.s.doc;
+        let doc = p.doc;
         clear_operators(app, doc);
     }
 }
@@ -612,9 +663,8 @@ fn hide_proxy(app: &mut PhotocraftApp) {
     }
 }
 
-/// The zoomed-out preview at factor `k` for settings `params` (hash `h`): the session's proxy,
-/// made once per factor, with the blur's lengths scaled by `k` on its copy of the target, exactly
-/// as the CPU preview runs it on its proxy.
+/// The zoomed-out preview at factor `k` for settings `params` (hash `h`): the session's proxy, made once per factor, with
+/// the blur's lengths scaled by `k` on its copy of the target, exactly as the CPU preview runs it on its proxy.
 fn update_proxy<'a>(app: &'a mut PhotocraftApp, idx: usize, k: u32, params: &Value, h: u64) -> Option<&'a FilterGpuPreview> {
     let p = app.filter_gpu_preview.as_ref()?;
     let (session_target, stale) = (p.target, p.proxy.as_ref().is_none_or(|g| g.k != k));
@@ -630,12 +680,11 @@ fn update_proxy<'a>(app: &'a mut PhotocraftApp, idx: usize, k: u32, params: &Val
         let m = app.filter_gpu_preview.as_ref()?.measured;
         let measured = Measured::of(&base, target, m.command, m.on)?;
         let selection = base.selection.clone().map(Arc::new);
-        let region = Rect::EMPTY;
-        let g = FilterProxy { k, base: Arc::new(base), target, selection, measured, shown: None, drawn: None, region };
+        let g = FilterProxy { k, base: Arc::new(base), target, selection, measured, shown: None, drawn: None, region: Rect::EMPTY };
         app.filter_gpu_preview.as_mut()?.proxy = Some(g);
     }
     // (Refused settings at this factor are kept apart from the full-size ones.)
-    let refused = (app.filter_gpu_preview.as_ref()?.s.session.wrapping_add(u64::from(k)), h);
+    let refused = (app.filter_gpu_preview.as_ref()?.live.session()?.and(u64::from(k)), h);
     let g = app.filter_gpu_preview.as_ref()?.proxy.as_ref()?;
     if g.shown.as_ref().is_none_or(|(sh, _)| *sh != h) {
         if app.filter_gpu_refused == Some(refused) {
@@ -664,9 +713,9 @@ fn update_proxy<'a>(app: &'a mut PhotocraftApp, idx: usize, k: u32, params: &Val
     app.filter_gpu_preview.as_ref()
 }
 
-/// The zoomed-out preview of document `idx` for the canvas: its proxy composited into the proxy's
-/// own texture (the changed area on a settings change), as (factor, texture key, size), drawn
-/// scaled by the factor. `None` at 100 % (see [`display_doc`]) or when the GPU doesn't preview.
+/// The zoomed-out preview of document `idx` for the canvas: its proxy composited into the proxy's own texture (the changed
+/// area on a settings change), as (factor, texture key, size), drawn scaled by the factor. `None` at 100 % (see
+/// [`display_doc`]) or when the GPU doesn't preview.
 pub fn gpu_proxy(app: &mut PhotocraftApp, idx: usize) -> Option<(u32, u64, [u32; 2])> {
     let p = update(app, idx)?;
     if p.failed {
@@ -719,7 +768,7 @@ pub fn gpu_keys(app: &PhotocraftApp) -> Option<u64> {
 pub fn navigator_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
     let st = app.session.documents().get(idx)?;
     let p = app.filter_gpu_preview.as_ref()?;
-    if p.s.doc != st.doc.id {
+    if p.doc != st.doc.id {
         return None;
     }
     if p.failed {
@@ -735,8 +784,7 @@ pub fn navigator_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Documen
         return None;
     }
     let (_, command, params, _) = dialog(app)?;
-    let params = app.with_mask_target(command, params);
-    let h = hash(&[command.as_bytes(), params.to_string().as_bytes()]);
+    let h = settings_hash(&[command.as_bytes(), params.to_string().as_bytes()]);
     let longest = st.doc.size.width.max(st.doc.size.height);
     // The largest factor that keeps the proxy at least the Navigator's size.
     let k = (longest / crate::canvas::NAVIGATOR_SIDE).max(1);
@@ -753,6 +801,7 @@ pub fn navigator_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Documen
     // As the CPU preview runs it: on the document at factor `k` (which scales the filter's
     // lengths), with the open documents a filter reads (Displace's map, reduced the same way).
     let documents: Vec<Arc<Document>> = app.session.documents().iter().map(|d| d.doc.clone()).collect();
+    let color = app.session.color().settings.clone();
     let st = app.session.documents().get(idx)?;
     let ran = crate::filter_dialog::preview_document_for_target(
         &st.doc,
@@ -763,7 +812,7 @@ pub fn navigator_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Documen
         None,
         st.channel_view.target,
         &documents,
-        &app.session.color.settings,
+        &color,
         Some((app.session.tools.foreground, app.session.tools.background)),
     );
     // Settings the filter refuses show the document, without running it again every frame.
@@ -788,11 +837,11 @@ pub fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>
         let p = update(app, idx)?;
         match (p.failed, p.shown.as_ref()) {
             (true, _) => p.held?,
-            (false, Some((h, _))) => p.s.key(*h),
+            (false, Some((.., key))) => *key,
             (false, None) => return None,
         }
     };
-    Some((app.session.documents().get(idx)?.doc.clone(), key))
+    Some((app.session.documents().get(idx)?.doc.clone(), key.raw()))
 }
 
 /// Whether the open filter dialog previews on the GPU (so the CPU preview must stand aside).
@@ -804,9 +853,9 @@ pub fn on_gpu(app: &mut PhotocraftApp, idx: usize) -> bool {
 /// on the CPU for the rest of the dialog. `texture` is the preview key the canvas texture still
 /// shows (the failed refresh drew nothing): held on screen until the CPU preview arrives.
 pub fn failed(app: &mut PhotocraftApp, doc: DocId, texture: Option<u64>) {
-    if let Some(p) = app.filter_gpu_preview.as_mut().filter(|p| p.s.doc == doc) {
+    if let Some(p) = app.filter_gpu_preview.as_mut().filter(|p| p.doc == doc) {
         log::warn!("filter preview falls back to the CPU: the GPU couldn't draw it");
-        p.held = texture.filter(|k| p.s.owns(*k));
+        p.held = texture.map(PreviewKey::from_raw).filter(|k| !k.is_none() && p.live.owns(*k));
         // Zoomed out, the proxy's texture still holds its last drawn preview.
         p.held_proxy = p.proxy.as_ref().is_some_and(|g| g.shown.is_some() && g.drawn.is_some());
         p.failed = true;
@@ -830,57 +879,97 @@ pub fn confirmed(app: &mut PhotocraftApp, running: bool) {
     }
 }
 
-/// See [`PreviewSession::switch_region`].
+/// The canvas area to recomposite when document `doc` (at `revision`) switches from the preview key `from` to `to` (raw
+/// keys, display transform removed): both must be this session's previews or the committed document (0). `None` means
+/// "everything". The areas the two keys change, or the session's region where one has no area of its own.
 pub fn switch_region(app: &PhotocraftApp, doc: DocId, revision: u64, from: u64, to: u64) -> Option<Rect> {
-    app.filter_gpu_preview.as_ref()?.s.switch_region(doc, revision, from, to)
+    let p = app.filter_gpu_preview.as_ref().filter(|p| p.doc == doc && p.revision == revision)?;
+    let (from, to) = (PreviewKey::from_raw(from), PreviewKey::from_raw(to));
+    if !(p.live.owns(from) && p.live.owns(to) && (!from.is_none() || !to.is_none())) {
+        return None;
+    }
+    p.from.set(from);
+    Some(doc_rect(p.live.changed(from, to).unwrap_or_else(|| p.live.region())))
 }
 
-/// See [`PreviewSession::switch_damage`]: what the view and the dialog's preview window show.
+/// The part of a switch's area (from [`switch_region`]) to composite now: to a preview, only what the view and the
+/// dialog's preview pane show (`visible`, document pixels), remembered so [`uncovered`] catches up as they move; back to
+/// the committed document (key 0), the whole area.
 pub fn switch_damage(app: &mut PhotocraftApp, to: u64, region: Rect, visible: Rect) -> Rect {
-    match app.filter_gpu_preview.as_mut() {
-        Some(p) => {
-            let shown = p.window.get().map_or(visible, |w| visible.union(&w));
-            p.s.switch_damage(to, region, shown)
-        }
-        None => region,
-    }
+    let Some(p) = app.filter_gpu_preview.as_mut() else { return region };
+    let shown = pane_window(p).map_or(visible, |w| visible.union(&w));
+    let to = PreviewKey::from_raw(to);
+    let from = p.from.get();
+    p.live.switch(from, to, pixel_rect(&shown)).map_or(region, doc_rect)
 }
 
-/// See [`PreviewSession::uncovered`]: the view and the dialog's preview window.
+/// Where the main canvas texture (showing preview `key`) is out of date within what the view and the dialog's preview
+/// pane show: the region's visible part when they moved past what was composited. Marks it covered.
 pub fn uncovered(app: &mut PhotocraftApp, doc: DocId, key: u64, visible: Rect) -> Option<Rect> {
-    // A held preview can't be drawn any more (its operator is gone): never redraw under its key.
-    let p = app.filter_gpu_preview.as_mut().filter(|p| !p.failed)?;
-    let shown = p.window.get().map_or(visible, |w| visible.union(&w));
-    p.s.uncovered(doc, key, shown)
+    let p = app.filter_gpu_preview.as_mut().filter(|p| p.doc == doc && !p.failed)?;
+    let shown = pane_window(p).map_or(visible, |w| visible.union(&w));
+    p.live.uncovered(PreviewKey::from_raw(key), pixel_rect(&shown)).map(doc_rect)
 }
 
-/// The canvas's GPU view of the document the dialog `dialog` previews on the GPU, for its preview
-/// window to draw from the same texture, after noting `rect` (the document part the window shows)
-/// so the canvas composites the preview there too. `None` while the GPU path isn't showing.
-pub fn window_view(app: &PhotocraftApp, dialog: u64, rect: Rect) -> Option<(crate::gpu_canvas::ViewParams, u32)> {
+/// The document part the preview pane showed in its last pass.
+fn pane_window(p: &FilterGpuPreview) -> Option<Rect> {
+    *p.window.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The drawing for dialog `dialog`'s preview pane while the GPU path shows its preview: the pane's picture (a clear
+/// placeholder the size of the document) stays under it, and this draws the canvas's own texture over it, as the
+/// Navigator draws it, for the part of the document the pane shows. `None` while the GPU path isn't showing, and then
+/// the pane shows its CPU picture.
+pub fn pane_overlay(app: &PhotocraftApp, dialog: DialogId) -> Option<SharedOverlay> {
     let p = app.filter_gpu_preview.as_ref().filter(|p| p.dialog == dialog && !p.failed)?;
-    // Zoomed out: the proxy's texture, which holds its whole preview, at its factor.
-    if let Some(g) = p.proxy.as_ref().filter(|g| g.shown.is_some() && g.drawn == g.shown.as_ref().map(|(h, _)| *h)) {
-        let params = *app.canvas_gpu.get(&p.s.doc)?;
-        return (params.doc == g.base.id.0).then_some((params, g.k));
-    }
-    p.shown.as_ref()?;
-    p.window.set(Some(rect));
-    let params = *app.canvas_gpu.get(&p.s.doc)?;
-    let st = app.session.documents().iter().find(|st| st.doc.id == p.s.doc)?;
-    ([st.doc.size.width, st.doc.size.height] == params.doc_size && params.doc == p.s.doc.0).then_some((params, 1))
-}
-
-/// The preview key the canvas texture of document `doc` shows while it previews (the window draws
-/// from that texture only then).
-pub fn shown_key(app: &PhotocraftApp, doc: DocId) -> Option<u64> {
-    let p = app.filter_gpu_preview.as_ref().filter(|p| p.s.doc == doc && !p.failed)?;
-    p.shown.as_ref().map(|(h, _)| p.s.key(*h))
+    // The canvas's view of the document.
+    let params = *app.canvas_gpu.get(&p.doc)?;
+    // Zoomed out: the proxy's texture, which holds its whole preview, at its factor `k` document pixels per texel; at
+    // 100 %: the document's own texture, at the same size.
+    let k = if let Some(g) = p.proxy.as_ref().filter(|g| g.shown.is_some() && g.drawn == g.shown.as_ref().map(|(h, _)| *h)) {
+        if params.doc != g.base.id.0 {
+            return None;
+        }
+        g.k
+    } else {
+        p.shown.as_ref()?;
+        let st = app.session.documents().iter().find(|st| st.doc.id == p.doc)?;
+        if [st.doc.size.width, st.doc.size.height] != params.doc_size || params.doc != p.doc.0 {
+            return None;
+        }
+        1
+    };
+    let k = k.max(1) as f32;
+    *p.view.lock().unwrap_or_else(PoisonError::into_inner) = Some(params);
+    let (view, window) = (Arc::clone(&p.view), Arc::clone(&p.window));
+    Some(Arc::new(move |painter, transform, picture| {
+        let Some(params) = *view.lock().unwrap_or_else(PoisonError::into_inner) else { return };
+        // The part of the picture the well shows, in document pixels (the picture is the document at k 1).
+        let shown = picture.intersect(painter.painter.clip_rect());
+        if transform.scale <= 0.0 || shown.width() <= 0.0 || shown.height() <= 0.0 {
+            return;
+        }
+        let at = |p: egui::Pos2| ((p.x - picture.min.x) / transform.scale, (p.y - picture.min.y) / transform.scale);
+        let ((x0, y0), (x1, y1)) = (at(shown.min), at(shown.max));
+        // Only the full-size preview composites where it is shown: the proxy's texture holds all of its preview.
+        if k == 1.0 {
+            let source = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32);
+            *window.lock().unwrap_or_else(PoisonError::into_inner) = Some(source);
+        }
+        let view = ViewParams {
+            zoom: transform.scale * k,
+            center: [(x0 + x1) / 2.0 / k, (y0 + y1) / 2.0 / k],
+            rotation: 0.0,
+            view_key: egui::Id::unique(("filter-preview-pane", dialog.value())).value(),
+            ..params
+        };
+        crate::gpu_canvas::GpuCanvas::paint(&painter.painter, shown, view);
+    }))
 }
 
 /// Drop the session of a closed document.
 pub(crate) fn retain_documents(app: &mut PhotocraftApp) {
-    if app.filter_gpu_preview.as_ref().is_some_and(|p| !app.session.documents().iter().any(|st| st.doc.id == p.s.doc)) {
+    if app.filter_gpu_preview.as_ref().is_some_and(|p| !app.session.documents().iter().any(|st| st.doc.id == p.doc)) {
         app.filter_gpu_preview = None;
     }
 }

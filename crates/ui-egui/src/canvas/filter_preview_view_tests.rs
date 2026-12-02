@@ -18,7 +18,7 @@ fn render_state() -> Option<eframe::egui_wgpu::RenderState> {
 }
 
 /// A `depth`-bit document of coloured stripes with Solarize's dialog open, previewed at 100 %.
-fn previewing(rs: eframe::egui_wgpu::RenderState, depth: u32) -> PhotocraftApp {
+fn previewing(rs: eframe::egui_wgpu::RenderState, depth: u32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.set_wgpu(rs);
     app.background_jobs = false;
@@ -156,8 +156,8 @@ fn the_canvas_shows_the_full_resolution_preview_before_and_after_a_pan() {
     let Some(rs) = render_state() else { return };
     let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs);
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_pixels_per_point(1.0).renderer(renderer).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::ThemeKind::ALL[0]);
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.set_wgpu(cc.wgpu_render_state.clone().unwrap());
         app.run("file.new", json!({"width": 4000, "height": 3000})).unwrap();
         app.run("edit.fill", json!({"color": "#1a33e6"})).unwrap();
@@ -225,5 +225,23 @@ fn a_failed_upload_is_not_recorded() {
     let key = app.filter_preview.as_ref().unwrap().key.doc.0 ^ (1u64 << 61);
     app.gpu_health().unwrap().mark(photocraft_gpu::Fault::Error("Validation Error".into()));
     upload_filter_preview_view(&mut app, key, DRect::new(300, 200, 900, 600));
+    assert!(app.filter_preview.as_ref().unwrap().uploaded.is_empty(), "nothing is on the texture");
+}
+
+/// A preview published while its whole upload fails (a GPU fault) records nothing as uploaded, so the
+/// view's upload tries again rather than taking the texture as shown.
+#[test]
+fn a_failed_whole_upload_is_not_recorded() {
+    let _guard = photocraft_testkit::gpu_lock();
+    let Some(rs) = render_state() else { return };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.set_wgpu(rs);
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 2400, "height": 2200})).unwrap();
+    crate::filter_dialog::open(&mut app, "filter.stylize.solarize").unwrap();
+    app.ui.views.get_mut(0).expect("the new document's view").zoom = 0.25;
+    app.gpu_health().unwrap().mark(photocraft_gpu::Fault::Error("Validation Error".into()));
+    let (k, _, _) = ensure_filter_preview(&mut app, 0, &egui::Context::default()).expect("a preview");
+    assert_eq!(k, 2, "a reduced preview, which goes up whole");
     assert!(app.filter_preview.as_ref().unwrap().uploaded.is_empty(), "nothing is on the texture");
 }
