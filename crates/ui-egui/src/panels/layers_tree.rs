@@ -884,6 +884,12 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                     out.iter().position(|entry| entry.value().is_some_and(|value| value == "layer.selectLinkedLayers")).map_or(out.len(), |index| index + 1);
                 out.insert(at, Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
+            if target.part.is_none() && !target.on_selection && !background && !l.is_group() {
+                let command = photocraft_engine::layer_css_cmds::ID;
+                out.push(Entry::separator());
+                out.push(Entry::new(command.to_string(), tl!("Copy CSS").to_string()).enabled(crate::menus::is_enabled(app, command)));
+                out.push(Entry::separator());
+            }
             if !target.on_selection
                 && let LayerContent::Text(text) = &l.content
                 && let Some(clipping_mask) =
@@ -1088,3 +1094,7 @@ mod layers_row_menu_adjustment_entries_tests;
 #[cfg(test)]
 #[path = "layers_indexed_lock_row_tests.rs"]
 mod layers_indexed_lock_row_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_copy_css_svg_tests.rs"]
+mod layers_row_menu_copy_css_svg_tests;
