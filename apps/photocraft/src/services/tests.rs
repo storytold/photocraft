@@ -407,7 +407,10 @@ fn an_unreadable_file_in_a_flatpak_says_how_to_reach_it() {
     let sandboxed = unreadable_file_message(path, &error, Some("ai.storyteller.photocraft"));
     assert!(sandboxed.starts_with(&plain), "{sandboxed}");
     assert!(sandboxed.contains("File › Open"), "{sandboxed}");
-    assert!(sandboxed.ends_with(r#"`flatpak override --user --filesystem="/media/me/HDD 2TB/Imgs" ai.storyteller.photocraft`"#), "{sandboxed}");
+    assert!(sandboxed.ends_with("`flatpak override --user --filesystem='/media/me/HDD 2TB/Imgs' ai.storyteller.photocraft`"), "{sandboxed}");
+    // The folder is one literal shell word: no expansion, and a quote in the name survives.
+    let odd = unreadable_file_message(std::path::Path::new("/media/me/$Photos/Bob's/cat.png"), &error, Some("ai.storyteller.photocraft"));
+    assert!(odd.ends_with(r"--filesystem='/media/me/$Photos/Bob'\''s' ai.storyteller.photocraft`"), "{odd}");
 }
 
 #[test]

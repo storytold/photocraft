@@ -326,9 +326,15 @@ fn unreadable_file_message(path: &std::path::Path, error: &std::io::Error, flatp
     let Some(app_id) = flatpak_id.filter(|id| !id.is_empty()) else { return message };
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(path);
     format!(
-        "{message}. PhotoCraft runs as a Flatpak and can only read files in folders it has access to: open the file with File › Open, or share its folder with `flatpak override --user --filesystem=\"{}\" {app_id}`",
-        folder.display()
+        "{message}. PhotoCraft runs as a Flatpak and can only read files in folders it has access to: open the file with File › Open, or share its folder with `flatpak override --user --filesystem={} {app_id}`",
+        shell_literal(&folder.display().to_string())
     )
+}
+
+/// `text` as one literal POSIX shell word: single-quoted, so `$`, backquotes and spaces stay as
+/// they are, with each `'` closed, escaped and reopened.
+fn shell_literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// Whether the X11 clipboard advertises `text/uri-list`, or `None` when arboard uses Wayland,
