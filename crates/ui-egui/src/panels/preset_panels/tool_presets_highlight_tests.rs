@@ -97,3 +97,49 @@ fn new_rename_and_delete_keep_their_selection_behavior() {
         assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
     }
 }
+
+/// Flipping a pen is temporary, while an explicit choice during the override owns the tool.
+#[test]
+fn a_temporary_pen_eraser_keeps_the_preset_but_an_explicit_eraser_clears_it() {
+    use crate::stylus::{PenSample, Stylus};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for only in [false, true] {
+        for platform in [false, true] {
+            let mut app = app(only);
+            pick(&mut app);
+            let eraser = Arc::new(AtomicBool::new(false));
+            if platform {
+                let read = Arc::clone(&eraser);
+                app.services.pen_end = Some(Box::new(move || Some(read.load(Ordering::Relaxed))));
+            }
+            let set_end = |app: &mut PhotocraftApp, flipped| {
+                eraser.store(flipped, Ordering::Relaxed);
+                if !platform {
+                    app.stylus.feed.set(Some(PenSample { eraser: flipped, ..Default::default() }));
+                }
+            };
+            set_end(&mut app, false);
+            assert!(!Stylus::sync_eraser_tool(&mut app));
+            for _ in 0..2 {
+                set_end(&mut app, true);
+                assert!(Stylus::sync_eraser_tool(&mut app));
+                assert_eq!(app.ui.tool, Tool::Eraser);
+                assert_eq!(crate::tool_memory::selected(&app), Tool::Brush);
+                assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some(BRUSH));
+                set_end(&mut app, false);
+                assert!(Stylus::sync_eraser_tool(&mut app));
+                assert_eq!(app.ui.tool, Tool::Brush);
+                assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some(BRUSH));
+            }
+            set_end(&mut app, true);
+            assert!(Stylus::sync_eraser_tool(&mut app));
+            crate::tool_memory::select(&mut app, Tool::Eraser);
+            assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+            set_end(&mut app, false);
+            assert!(!Stylus::sync_eraser_tool(&mut app));
+            assert_eq!(app.ui.tool, Tool::Eraser, "an explicit selection is not undone by the pen tip");
+            assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+        }
+    }
+}

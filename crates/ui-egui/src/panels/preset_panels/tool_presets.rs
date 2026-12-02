@@ -11,8 +11,10 @@ use crate::state::Tool;
 /// Gradient / Classic gradient mode sits outside the reference application's tool presets (#17494).
 const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
 
-/// A tool change clears the panel's highlight. A clicked preset already names the tool it switches to, so it stays selected.
+/// A chosen tool change clears the highlight; the pen's temporary eraser end keeps the selected tool.
+/// A clicked preset already names the tool it switches to, so it stays selected.
 pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
+    let current = crate::tool_memory::selected(app);
     let other_tool = app
         .ui
         .presets_ui
@@ -20,7 +22,7 @@ pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
         .get("toolPresets")
         .and_then(|name| app.session.presets().tool_presets.iter().find(|preset| &preset.name == name))
         .and_then(|preset| Tool::from_name(&preset.tool))
-        .is_some_and(|tool| tool != app.ui.tool);
+        .is_some_and(|tool| tool != current);
     if other_tool {
         app.ui.presets_ui.selected.remove("toolPresets");
     }
