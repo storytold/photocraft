@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 
+mod actual_size;
 mod arrange;
 pub(crate) mod dialogs;
 mod dispatch;
@@ -222,3 +223,7 @@ mod file_info_title_labels_tests;
 #[cfg(test)]
 #[path = "view_show_slices_default_tests.rs"]
 mod view_show_slices_default_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/actual_size_tests.rs"]
+mod actual_size_tests;
