@@ -36,12 +36,12 @@ fn convert_profile_preview_suffix_follows_the_checkbox_immediately() {
     let normal = title(&app);
     assert_eq!(normal, "oracle @ 100% (RGB/8)");
     let dialog = open(&mut app, CONVERT);
-    set(&mut app, dialog, "__preview", json!(true));
+    set(&mut app, dialog, "preview", json!(true));
     assert_eq!(title(&app), "oracle @ 100% (RGB/8/Preview)");
     assert!(app.filter_preview.is_none(), "the title does not wait for the pixel preview worker");
-    set(&mut app, dialog, "__preview", json!(false));
+    set(&mut app, dialog, "preview", json!(false));
     assert_eq!(title(&app), normal);
-    set(&mut app, dialog, "__preview", json!(true));
+    set(&mut app, dialog, "preview", json!(true));
     assert!(title(&app).ends_with("/Preview)"));
 }
 
@@ -52,7 +52,7 @@ fn ok_and_cancel_each_restore_the_normal_title() {
         let normal = title(&app);
         let dialog = open(&mut app, CONVERT);
         set(&mut app, dialog, "profile", json!("srgb"));
-        set(&mut app, dialog, "__preview", json!(true));
+        set(&mut app, dialog, "preview", json!(true));
         assert!(title(&app).ends_with("/Preview)"));
         let ctx = app.ctx().clone();
         if confirm {
@@ -71,7 +71,7 @@ fn only_the_active_document_gets_the_suffix() {
     app.run("file.new", json!({"width": 40, "height": 30, "name": "other", "background": "white"})).unwrap();
     app.sync_views();
     let dialog = open(&mut app, CONVERT);
-    set(&mut app, dialog, "__preview", json!(true));
+    set(&mut app, dialog, "preview", json!(true));
     assert_eq!(tab_title_at(&app, 0, 50.0), "oracle @ 50% (RGB/8)");
     assert_eq!(tab_title_at(&app, 1, 100.0), "other @ 100% (RGB/8/Preview)");
 }
@@ -82,7 +82,7 @@ fn other_preview_dialogs_keep_their_normal_tab_title() {
         let mut app = app();
         let normal = title(&app);
         let dialog = open(&mut app, command);
-        set(&mut app, dialog, "__preview", json!(true));
+        set(&mut app, dialog, "preview", json!(true));
         assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(dialog).unwrap().is_previewing());
         assert_eq!(title(&app), normal, "{command}");
     }
@@ -97,7 +97,7 @@ fn existing_mode_depth_and_layer_labels_stay_in_front_of_the_suffix() {
         app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
         let normal = title(&app);
         let dialog = open(&mut app, CONVERT);
-        set(&mut app, dialog, "__preview", json!(true));
+        set(&mut app, dialog, "preview", json!(true));
         let expected = format!("{}/Preview)", normal.strip_suffix(')').unwrap());
         assert_eq!(title(&app), expected, "{mode}/{depth}");
     }
@@ -107,10 +107,10 @@ fn existing_mode_depth_and_layer_labels_stay_in_front_of_the_suffix() {
 fn preview_checkbox_changes_the_cached_document_area_version() {
     let mut app = app();
     let dialog = open(&mut app, CONVERT);
-    set(&mut app, dialog, "__preview", json!(false));
+    set(&mut app, dialog, "preview", json!(false));
     let before = crate::panels::region_versions::canvas(&app);
-    set(&mut app, dialog, "__preview", json!(true));
+    set(&mut app, dialog, "preview", json!(true));
     assert_ne!(crate::panels::region_versions::canvas(&app), before);
-    set(&mut app, dialog, "__preview", json!(false));
+    set(&mut app, dialog, "preview", json!(false));
     assert_eq!(crate::panels::region_versions::canvas(&app), before);
 }
