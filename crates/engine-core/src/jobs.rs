@@ -955,6 +955,12 @@ pub enum OpenSource {
     Path(String),
 }
 
+enum OpenVerification {
+    Ordinary(Option<SourceFingerprint>),
+    #[cfg(windows)]
+    ClaimedNative(photocraft_io::FileIdentity),
+}
+
 /// The command id open jobs report (there is no engine command: opening is the shell's).
 pub const OPEN_JOB: &str = "file.open";
 
@@ -1197,7 +1203,7 @@ impl Session {
         expected_fingerprint: Option<SourceFingerprint>,
         background: bool,
     ) -> Result<Started> {
-        self.start_open_inner(name, source, confirm_damage, true, approved_estimate, expected_fingerprint, background)
+        self.start_open_inner(name, source, confirm_damage, true, approved_estimate, OpenVerification::Ordinary(expected_fingerprint), background)
     }
 
     /// Open a file in the background: read (for a path) and decode on a worker, with progress
@@ -1210,7 +1216,7 @@ impl Session {
     /// result is `{held, name, warnings, color}` (`color` the question): take it with
     /// [`Session::take_held_open`] once answered.
     pub fn start_open(&mut self, name: &str, source: OpenSource) -> Result<Started> {
-        self.start_open_inner(name, source, false, false, None, None, true)
+        self.start_open_inner(name, source, false, false, None, OpenVerification::Ordinary(None), true)
     }
 
     /// Interactive opening: hold a damaged PSD until the user answers a damage
@@ -1223,7 +1229,15 @@ impl Session {
     /// Interactive open with an explicit background/inline choice: damaged PSD content and
     /// high-memory preflights wait for the user instead of opening non-interactively.
     pub fn start_open_for_user_with_background(&mut self, name: &str, source: OpenSource, background: bool) -> Result<Started> {
-        self.start_open_inner(name, source, true, false, None, None, background)
+        self.start_open_inner(name, source, true, false, None, OpenVerification::Ordinary(None), background)
+    }
+
+    /// Opens one previously claimed PhotoCraft document through the usual open job. The file
+    /// is decoded using the admitted handle identity, and linked smart objects are refused before
+    /// the result is installed in the editor.
+    #[cfg(windows)]
+    pub fn start_claimed_native_open(&mut self, name: &str, path: String, claim: photocraft_io::FileIdentity, background: bool) -> Result<Started> {
+        self.start_open_inner(name, OpenSource::Path(path), false, false, None, OpenVerification::ClaimedNative(claim), background)
     }
 
     /// Place a file's bytes in the background, like `file.placeEmbedded` (`linked`: `file.placeLinked`
@@ -1255,7 +1269,7 @@ impl Session {
         confirm_damage: bool,
         approve_high_memory: bool,
         approved_estimate: Option<u64>,
-        expected_fingerprint: Option<SourceFingerprint>,
+        verification: OpenVerification,
         background: bool,
     ) -> Result<Started> {
         let label = format!("Opening {name}");
@@ -1289,7 +1303,12 @@ impl Session {
                     OpenSource::Bytes(_) => Some(SourceFingerprint::of(&source)?),
                     OpenSource::Path(_) => None,
                 };
-                if let Some(expected) = &expected_fingerprint
+                let expected_fingerprint = match &verification {
+                    OpenVerification::Ordinary(expected) => expected.as_ref(),
+                    #[cfg(windows)]
+                    OpenVerification::ClaimedNative(_) => None,
+                };
+                if let Some(expected) = expected_fingerprint
                     && let Some(current) = &initial_fingerprint
                     && !expected.matches(current)
                 {
@@ -1318,9 +1337,23 @@ impl Session {
                     }
                     OpenSource::Path(p) => {
                         let mut opened = None;
-                        let res = ctx.stage(0.0, 0.95, "Decoding", |ctl| import_path(&name_w, &p, &opts, expected_fingerprint.as_ref(), ctl, &mut opened));
+                        let res = ctx.stage(0.0, 0.95, "Decoding", |ctl| match &verification {
+                            OpenVerification::Ordinary(_) => import_path(&name_w, &p, &opts, expected_fingerprint, ctl, &mut opened),
+                            #[cfg(windows)]
+                            OpenVerification::ClaimedNative(claim) => {
+                                photocraft_io::import_claimed_native_document(&name_w, std::path::Path::new(&p), claim, &opts, ctl)
+                            }
+                        });
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported)),
+                            Ok(imported) => {
+                                #[cfg(windows)]
+                                if matches!(&verification, OpenVerification::ClaimedNative(_))
+                                    && !crate::link_watch::linked_files(&imported.0.document).is_empty()
+                                {
+                                    return Err(EngineError::Other("The updated editor cannot open a document with linked smart objects.".into()));
+                                }
+                                WorkResult::Decoded(Box::new(imported))
+                            }
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // This identity is the one read from the handle that was
                                 // estimated, and the verified import refused a handle that is

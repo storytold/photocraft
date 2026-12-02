@@ -881,6 +881,35 @@ pub fn import_file_for_open_verified(
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
 ) -> Result<(ImportResult, bool), IoError> {
+    import_verified_file(name, path, expected, false, opts, ctl, identity_out)
+}
+
+/// Opens the claimed file with the native document decoder. The claim must include the Windows
+/// file ID, and the identity is checked on the same handle before and after reading.
+#[cfg(windows)]
+pub fn import_claimed_native_document(
+    name: &str,
+    path: &std::path::Path,
+    claim: &FileIdentity,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<(ImportResult, bool), IoError> {
+    if claim.windows_file_id.is_none() {
+        return Err(IoError::SourceChanged);
+    }
+    import_verified_file(name, path, Some(claim), true, opts, ctl, &mut None)
+}
+
+#[cfg(any(unix, windows))]
+fn import_verified_file(
+    name: &str,
+    path: &std::path::Path,
+    expected: Option<&FileIdentity>,
+    native_document_only: bool,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+    identity_out: &mut Option<FileIdentity>,
+) -> Result<(ImportResult, bool), IoError> {
     let read_failed = |e: std::io::Error| IoError::Read(format!("{}: {e}", path.display()));
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let source = craft_psd::FileSource::open(path).map_err(read_failed)?;
@@ -893,8 +922,14 @@ pub fn import_file_for_open_verified(
     // the identity from it after parsing, and never from a path that may point elsewhere now.
     let watch = source.file().try_clone().map_err(read_failed)?;
     let mut magic = [0u8; 4];
-    let psd = !has_extension(name, photocraft_format::EXTENSION) && craft_psd::ReadAt::read_at(&source, 0, &mut magic).is_ok() && is_psd(&magic);
-    let result = if psd {
+    let psd = !native_document_only
+        && !has_extension(name, photocraft_format::EXTENSION)
+        && craft_psd::ReadAt::read_at(&source, 0, &mut magic).is_ok()
+        && is_psd(&magic);
+    let result = if native_document_only {
+        let bytes = photocraft_format::read::read_all(&mut source.file(), craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
+        import_for_open_with_as(name, &bytes, Some(photocraft_format::EXTENSION), opts, ctl)
+    } else if psd {
         import_source_with_options(name, craft_psd::Source::new(source), ctl, opts)
     } else {
         // Read from the handle that was just identified, not by opening the path again.
