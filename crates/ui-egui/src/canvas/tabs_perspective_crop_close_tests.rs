@@ -1,5 +1,5 @@
 use egui::accesskit::Role;
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
+use egui::{Event, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -88,7 +88,8 @@ fn a_complete_quad_protects_its_dirty_document_from_tab_and_tile_close() -> Resu
         assert_eq!(h.state().session.active().map(|doc| doc.doc.id), active);
         assert_eq!(perspective_crop_ui::quad(h.state()), quad);
 
-        h.key_press(Key::Escape);
+        // Reset through the tool before testing a partial session, independently of the tab's focus.
+        perspective_crop_ui::cancel(h.state_mut());
         h.run_steps(3);
         assert!(perspective_crop_ui::quad(h.state()).is_none());
         let corner = to_screen(h.state(), [40.0, 30.0]);
