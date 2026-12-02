@@ -64,9 +64,9 @@ fn gradient_fill_opacity_stops_become_alpha() {
 /// `gs99`, which Photoshop doesn't write, so every gradient opened as Classic.
 #[test]
 fn gradient_fill_reads_the_interpolation_method() {
+    use craft_psd::descriptor::{Id, Value};
     use photocraft_color::Color;
     use photocraft_doc::{Fill, GradientStyle};
-    use photocraft_psd::descriptor::{Id, Value};
     let f = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 1.0, GradientStyle::Linear, false);
     let (k, data) = super::write_fill(&f);
     let d = super::parse_prefix_versioned(&data).unwrap();
@@ -84,8 +84,8 @@ fn gradient_fill_reads_the_interpolation_method() {
 
 #[test]
 fn lab_descriptor_colours_round_trip() {
+    use craft_psd::descriptor::{Descriptor, Value};
     use photocraft_color::ColorMode;
-    use photocraft_psd::descriptor::{Descriptor, Value};
     let d = Descriptor::new("LbCl").with("Lmnc", Value::Double(19.07)).with("A   ", Value::Double(52.29)).with("B   ", Value::Double(-85.08));
     let c = super::color_from_desc(&d).unwrap();
     assert_eq!(c.mode, ColorMode::Lab);
@@ -103,8 +103,8 @@ fn lab_descriptor_colours_round_trip() {
 /// psd-tools `stroke-color-descriptors-hsb-with-rgb-mode.psd`, used to be dropped (#6774).
 #[test]
 fn hsb_descriptor_colours_parse() {
+    use craft_psd::descriptor::{Descriptor, Value};
     use photocraft_doc::Fill;
-    use photocraft_psd::descriptor::{Descriptor, Value};
     let hsb = |h: f64, s: f64, b: f64| {
         Descriptor::new("HSBC").with("H   ", Value::UnitFloat { unit: *b"#Ang", value: h }).with("Strt", Value::Double(s)).with("Brgh", Value::Double(b))
     };
@@ -165,6 +165,7 @@ fn gradient_stop_alpha_round_trips_once() {
         offset: (0.0, 0.0),
         dither: false,
         align: true,
+        interpolation: None,
     };
     let (k, d) = super::fill_to_desc(&fill);
     let Fill::Gradient { stops, opacity_stops, .. } = super::fill_from_desc(&k, &d).unwrap() else { panic!("grad") };
@@ -174,8 +175,8 @@ fn gradient_stop_alpha_round_trips_once() {
 
 #[test]
 fn blending_ranges_map_to_blend_if() {
+    use craft_psd::layer::BlendingRanges;
     use photocraft_doc::{BlendIf, BlendRange};
-    use photocraft_psd::layer::BlendingRanges;
     // Full ranges (what every layer without Blend If carries) → the default setting.
     assert_eq!(super::blend_if_from_ranges(&BlendingRanges::full(3)), BlendIf::default());
     assert_eq!(super::blend_if_from_ranges(&BlendingRanges::default()), BlendIf::default());
@@ -239,9 +240,16 @@ fn brst_round_trip() {
 }
 
 #[test]
+fn brst_ignores_truncated_and_trailing_bytes() {
+    assert_eq!(super::parse_brst(&[]), 0);
+    assert_eq!(super::parse_brst(&[0, 0, 0]), 0);
+    assert_eq!(super::parse_brst(&[0, 0, 0, 2, 0xff, 0xee]), 0b100);
+}
+
+#[test]
 fn placed_layer_warp_is_read() {
+    use craft_psd::descriptor::ObjectArray;
     use photocraft_geom::warp::WarpStyle;
-    use photocraft_psd::descriptor::ObjectArray;
     let e = |t: &str, v: &str| Value::Enumerated { type_id: Id::new(t), value: Id::new(v) };
     let bounds = Descriptor::new("Rctn")
         .with("Top ", Value::UnitFloat { unit: *b"#Pxl", value: 0.0 })
@@ -317,6 +325,7 @@ fn fills_roundtrip() {
             offset: (0.125, -0.375),
             dither: true,
             align: false,
+            interpolation: None,
         },
         Fill::Pattern { name: "Bubbles".into(), scale: 0.5, id: "abc".into(), angle: 30.0, link: false, phase: (3.0, -2.0) },
     ] {
@@ -330,6 +339,226 @@ fn fills_roundtrip() {
                 }
             }
             _ => assert_eq!(back, f),
+        }
+    }
+}
+
+/// A Photoshop gradient fill (`GdFl`) descriptor: colour stops `(location 0..4096, rgb 0..1,
+/// midpoint % of the segment it ends)`, opacity stops `(location, %, midpoint %)`, Smoothness
+/// `intr` (0..4096) and the method code (`gradientsInterpolationMethod`, as Photoshop 27.11
+/// writes it).
+fn photoshop_gdfl(colours: &[(i32, [f64; 3], i32)], opacity: &[(i32, f64, i32)], intr: f64, method: &str) -> Descriptor {
+    let clrs = colours
+        .iter()
+        .map(|(loc, c, mid)| {
+            let rgb = Descriptor::new("RGBC")
+                .with("Rd  ", Value::Double(c[0] * 255.0))
+                .with("Grn ", Value::Double(c[1] * 255.0))
+                .with("Bl  ", Value::Double(c[2] * 255.0));
+            Value::Descriptor(
+                Descriptor::new("Clrt")
+                    .with("Clr ", Value::Descriptor(rgb))
+                    .with("Type", Value::Enumerated { type_id: Id::new("Clry"), value: Id::new("UsrS") })
+                    .with("Lctn", Value::Integer(*loc))
+                    .with("Mdpn", Value::Integer(*mid)),
+            )
+        })
+        .collect();
+    let trns = opacity
+        .iter()
+        .map(|(loc, op, mid)| {
+            Value::Descriptor(
+                Descriptor::new("TrnS")
+                    .with("Opct", Value::UnitFloat { unit: *b"#Prc", value: *op })
+                    .with("Lctn", Value::Integer(*loc))
+                    .with("Mdpn", Value::Integer(*mid)),
+            )
+        })
+        .collect();
+    let grad = Descriptor::new("Grdn")
+        .with("Nm  ", Value::Text(UnicodeString::new_nul("Custom")))
+        .with("GrdF", Value::Enumerated { type_id: Id::new("GrdF"), value: Id::new("CstS") })
+        .with("Intr", Value::Double(intr))
+        .with("Clrs", Value::List(clrs))
+        .with("Trns", Value::List(trns));
+    Descriptor::new("null")
+        .with("Angl", Value::UnitFloat { unit: *b"#Ang", value: 90.0 })
+        .with("Type", Value::Enumerated { type_id: Id::new("GrdT"), value: Id::new("Lnr ") })
+        .with("Grad", Value::Descriptor(grad))
+        .with("gradientsInterpolationMethod", Value::Enumerated { type_id: Id::new("gradientInterpolationMethodType"), value: Id::new(method) })
+}
+
+/// Red → green (midpoint 30 %) → blue (midpoint 50 %), opaque.
+const THREE: [(i32, [f64; 3], i32); 3] = [(0, [1.0, 0.0, 0.0], 50), (2048, [0.0, 1.0, 0.0], 30), (4096, [0.0, 0.0, 1.0], 50)];
+const OPAQUE: [(i32, f64, i32); 2] = [(0, 100.0, 50), (4096, 100.0, 50)];
+
+/// Write then read a fill.
+fn rewritten(f: &Fill) -> Fill {
+    let (k, data) = write_fill(f);
+    parse_fill(&k, &data).unwrap()
+}
+
+/// #13557: a gradient fill with Smoothness 100 (Photoshop's default) keeps Photoshop's three
+/// stops, their midpoint, the Smoothness and the method next to the dense stops it renders, and
+/// a save writes them back, so reading it again gives the same fill.
+#[test]
+fn gradient_fill_keeps_photoshops_stops_midpoints_and_smoothness() {
+    use photocraft_compose::gradient_fill::Ramp;
+    let f = fill_from_desc(b"GdFl", &photoshop_gdfl(&THREE, &OPAQUE, 4096.0, "Gcls")).unwrap();
+    let Fill::Gradient { stops, midpoints, interpolation: Some(src), .. } = &f else { panic!("{f:?}") };
+    assert!(stops.len() > 90, "rendered from the baked stops: {}", stops.len());
+    assert!(midpoints.is_empty(), "the bake folds the midpoints in");
+    assert_eq!(src.stops.len(), 3, "Photoshop's three stops are kept");
+    assert_eq!((src.method.as_str(), src.smoothness), ("classic", 100.0));
+    assert!((src.midpoints[0] - 0.3).abs() < 1e-6 && (src.midpoints[1] - 0.5).abs() < 1e-6, "{:?}", src.midpoints);
+    assert_eq!(*stops, crate::gradient_bake::bake_interpolation(src), "the baked stops are the kept gradient baked");
+    // The PSD writer writes Photoshop's gradient, not the 97 baked stops.
+    let (_, data) = write_fill(&f);
+    let d = parse_prefix_versioned(&data).unwrap();
+    let Some(Value::List(clrs)) = get_desc(&d, "Grad").and_then(|g| g.get("Clrs")) else { panic!("Clrs") };
+    assert_eq!(clrs.len(), 3);
+    assert_eq!(num(get_desc(&d, "Grad").and_then(|g| g.get("Intr"))), Some(4096.0));
+    assert_eq!(enum_of(&d, "gradientsInterpolationMethod"), Some(&b"Gcls"[..]));
+    let back = rewritten(&f);
+    assert_eq!(back, f, "read → write → read keeps the fill");
+    // It renders as it did.
+    let (a, b) = (Ramp::new(&f).unwrap(), Ramp::new(&back).unwrap());
+    for k in 0..=20 {
+        assert_eq!(a.sample(k as f32 / 20.0), b.sample(k as f32 / 20.0));
+    }
+}
+
+/// #13557: Smoothness 0 with a method other than Classic (Perceptual here) is kept too; plain
+/// Smoothness 0 Classic needs no baking and stays three stops with their midpoints.
+#[test]
+fn gradient_fill_source_by_method_and_smoothness() {
+    let perceptual = fill_from_desc(b"GdFl", &photoshop_gdfl(&THREE, &OPAQUE, 0.0, "Perc")).unwrap();
+    let Fill::Gradient { stops, interpolation: Some(src), .. } = &perceptual else { panic!("{perceptual:?}") };
+    assert!(stops.len() > 3);
+    assert_eq!((src.stops.len(), src.method.as_str(), src.smoothness), (3, "perceptual", 0.0));
+    let back = rewritten(&perceptual);
+    assert_eq!(back, perceptual);
+    let classic = fill_from_desc(b"GdFl", &photoshop_gdfl(&THREE, &OPAQUE, 0.0, "Gcls")).unwrap();
+    let Fill::Gradient { stops, midpoints, interpolation: None, .. } = &classic else { panic!("{classic:?}") };
+    assert_eq!(stops.len(), 3, "a plain gradient keeps its stops as they are");
+    assert_eq!(midpoints.len(), 2);
+    assert_eq!(rewritten(&classic), classic);
+}
+
+/// #13557: Photoshop's own opacity stops (with their midpoint) are kept and written back with
+/// the colours, so a Perceptual fade isn't baked a second time on the next read.
+#[test]
+fn gradient_fill_keeps_photoshops_opacity_stops() {
+    let fade = [(0, 100.0, 50), (4096, 20.0, 35)];
+    let f = fill_from_desc(b"GdFl", &photoshop_gdfl(&THREE, &fade, 4096.0, "Perc")).unwrap();
+    let Fill::Gradient { opacity_stops, interpolation: Some(src), .. } = &f else { panic!("{f:?}") };
+    assert!(opacity_stops.len() > 2, "the opacity renders baked");
+    assert_eq!(src.opacity_stops, vec![(0.0, 1.0), (1.0, 0.2)]);
+    assert!((src.opacity_midpoints[0] - 0.35).abs() < 1e-6);
+    assert_eq!(rewritten(&f), f);
+}
+
+/// #13557: a record left behind by an edit that replaced the stops (not through it) is not
+/// written: the save holds the stops the fill renders.
+#[test]
+fn gradient_fill_writes_its_stops_when_the_record_is_stale() {
+    let mut f = fill_from_desc(b"GdFl", &photoshop_gdfl(&THREE, &OPAQUE, 4096.0, "Gcls")).unwrap();
+    let Fill::Gradient { stops, .. } = &mut f else { panic!() };
+    *stops = vec![(0.0, Color::WHITE), (1.0, Color::BLACK)];
+    let back = rewritten(&f);
+    let Fill::Gradient { stops, interpolation: None, .. } = &back else { panic!("{back:?}") };
+    assert_eq!(stops, &vec![(0.0, Color::WHITE), (1.0, Color::BLACK)]);
+}
+
+/// #13557: hostile kept gradients (NaN and out-of-range values, too few stops, an unknown
+/// method) neither panic nor get written.
+#[test]
+fn hostile_gradient_fill_records_are_safe() {
+    use photocraft_doc::effects::GradientInterpolation;
+    let mut src = GradientInterpolation::new("perceptual", f32::NAN, vec![(f32::NAN, Color::WHITE), (7.0, Color::BLACK), (-3.0, Color::WHITE)]);
+    src.midpoints = vec![f32::INFINITY, -5.0, 9.0, 0.5];
+    src.opacity_stops = vec![(f32::NAN, 2.0)];
+    src.opacity_midpoints = vec![f32::NAN];
+    let baked = crate::gradient_bake::bake_interpolation(&src);
+    assert!(baked.iter().all(|(t, c)| t.is_finite() && c.c.iter().all(|v| v.is_finite())));
+    let _ = crate::gradient_bake::bake_interpolation_opacity(&src);
+    let mut f = Fill::gradient(baked, 0.0, 1.0, GradientStyle::Linear, false);
+    if let Fill::Gradient { interpolation, .. } = &mut f {
+        *interpolation = Some(Box::new(src.clone()));
+    }
+    let _ = rewritten(&f);
+    for broken in
+        [GradientInterpolation::new("wavy", 50.0, vec![(0.0, Color::BLACK), (1.0, Color::WHITE)]), GradientInterpolation::new("classic", 50.0, vec![])]
+    {
+        assert!(!crate::gradient_bake::interpolation_matches(&broken, &[], &[]), "{broken:?}");
+    }
+}
+
+/// #13557: a kept gradient with a single opacity stop below 100 % keeps that opacity when it is
+/// written: one stop holds across the whole ramp, it is not saved as opaque.
+#[test]
+fn gradient_fill_keeps_a_single_translucent_opacity_stop() {
+    use photocraft_compose::gradient_fill::Ramp;
+    let f = fill_from_desc(b"GdFl", &photoshop_gdfl(&THREE, &[(2048, 50.0, 50)], 4096.0, "Gcls")).unwrap();
+    let Fill::Gradient { interpolation: Some(src), .. } = &f else { panic!("{f:?}") };
+    assert_eq!(src.opacity_stops, vec![(0.5, 0.5)]);
+    let back = rewritten(&f);
+    let (a, b) = (Ramp::new(&f).unwrap(), Ramp::new(&back).unwrap());
+    for k in 0..=20 {
+        let t = k as f32 / 20.0;
+        assert!((a.sample(t)[3] - b.sample(t)[3]).abs() < 1e-4, "at {t}: {:?} vs {:?}", a.sample(t), b.sample(t));
+        assert!((b.sample(t)[3] - 0.5).abs() < 1e-3, "at {t}: {:?}", b.sample(t));
+    }
+}
+
+#[test]
+fn tysh_preservation_fallback_survives_missing_descriptor() {
+    let mut bytes = vec![0u8; 52];
+    let expected = [1.0f64, 0.0, 0.0, 1.0, 25.0, 30.0];
+    for (i, v) in expected.iter().enumerate() {
+        bytes[2 + i * 8..10 + i * 8].copy_from_slice(&v.to_be_bytes());
+    }
+    let (text, transform) = super::parse_tysh(&bytes).unwrap();
+    assert!(text.is_empty());
+    assert_eq!(transform.m, expected);
+    assert!(super::parse_tysh(&bytes[..51]).is_none());
+}
+
+#[test]
+fn oversized_tysh_preserves_fallback_geometry_without_decoding_text() {
+    let mut bytes = vec![0u8; craft_psd::text::envelope::MAX_BYTES + 1];
+    let expected = [1.0f64, 0.0, 0.0, 1.0, 25.0, 30.0];
+    for (i, v) in expected.iter().enumerate() {
+        bytes[2 + i * 8..10 + i * 8].copy_from_slice(&v.to_be_bytes());
+    }
+    let (text, transform) = super::parse_tysh(&bytes).unwrap();
+    assert!(text.is_empty());
+    assert_eq!(transform.m, expected);
+    assert!(photocraft_text::psd::transform_is_safe(&transform));
+}
+
+/// CodeRabbit on #18551: a kept gradient whose colour stops are translucent (and that has no
+/// opacity stops) stays translucent through a save: a saved stop colour carries no alpha, so the
+/// writer puts it into the opacity stops.
+#[test]
+fn gradient_fill_keeps_translucent_stop_colours_on_save() {
+    use photocraft_compose::gradient_fill::Ramp;
+    use photocraft_doc::effects::GradientInterpolation;
+    // Linear and Perceptual bake opacity stops differently from the colours' alpha, so they need the render stops.
+    // Smooth renders the nearest stop's alpha, which linear opacity stops don't give back, so it does too; Classic at
+    // Smoothness 0 keeps the record.
+    let cases = [("classic", 100.0, 0.25), ("linear", 100.0, 0.25), ("perceptual", 100.0, 0.25), ("smooth", 0.0, 0.75), ("classic", 0.0, 0.75)];
+    for (method, smoothness, end) in cases {
+        let src = GradientInterpolation::new(method, smoothness, vec![(0.0, Color::rgba(1.0, 0.0, 0.0, 0.25)), (1.0, Color::rgba(0.0, 0.0, 1.0, end))]);
+        let mut f = Fill::gradient(crate::gradient_bake::bake_interpolation(&src), 90.0, 1.0, GradientStyle::Linear, false);
+        if let Fill::Gradient { interpolation, .. } = &mut f {
+            *interpolation = Some(Box::new(src));
+        }
+        let back = rewritten(&f);
+        let (a, b) = (Ramp::new(&f).unwrap(), Ramp::new(&back).unwrap());
+        for k in 0..=10 {
+            let t = k as f32 / 10.0;
+            assert!((a.sample(t)[3] - b.sample(t)[3]).abs() < 1e-3, "{method} {smoothness} at {t}: {:?} before, {:?} after the save", a.sample(t), b.sample(t));
         }
     }
 }
