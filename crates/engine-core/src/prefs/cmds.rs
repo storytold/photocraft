@@ -11,6 +11,9 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "edit.assignProfile.layers",
     "notes.delete.confirmation",
     "contentAwareMove.noPixelsSelected",
+    "contentAwareFill.customSampling",
+    "quickMask.noPixelsSelected",
+    "objectSelection.notFound",
     "layer.layerMask.replace",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.

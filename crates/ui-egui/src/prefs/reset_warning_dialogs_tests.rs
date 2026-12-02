@@ -134,3 +134,47 @@ fn automation_can_reset_warnings_without_opening_a_dialog_or_recording_an_action
     assert_eq!(app.run(RESET_WARNING_DIALOGS, json!({}))?["reset"], 0);
     Ok(())
 }
+
+#[test]
+fn closing_preferences_does_not_consume_the_pending_reset_confirmation() {
+    use super::super::custom_rows::reset_warning_dialogs_id;
+
+    for confirm_preferences in [false, true] {
+        let files = Arc::new(MemoryFiles::new());
+        let mut h = harness(&files, Some("general"));
+        seed(h.state_mut());
+        let ctx = h.ctx.clone();
+        let id = craft::ui::dialog::dialog_id("photocraft.preferences");
+        // The General button has emitted its request when the host also closes Preferences.
+        ctx.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
+        let dialogs = &mut h.state_mut().framework.dialogs;
+        let closed = if confirm_preferences { dialogs.confirm_by_id(&ctx, id) } else { dialogs.cancel_by_id(&ctx, id) };
+        assert!(closed);
+        assert!(!super::window_open(h.state()));
+        super::take(h.state_mut(), &ctx);
+        h.run_steps(4);
+        assert!(h.query_all_by_label(ASK).next().is_some());
+        assert!(alerts::dismissed(h.state(), WARNING), "closing Preferences does not confirm the reset");
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert_restored(h.state());
+        assert!(h.query_all_by_label(ASK).next().is_none(), "the request is consumed once");
+    }
+}
+
+#[test]
+fn reset_restores_dismissals_from_object_selection_quick_mask_and_content_aware_fill() -> Result<(), String> {
+    let keys = ["objectSelection.notFound", "quickMask.noPixelsSelected", "contentAwareFill.customSampling"];
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.edit_prefs(|prefs| {
+        for key in keys {
+            prefs.dialogs.insert(key.into(), json!({"skip": true}));
+        }
+    });
+    assert_eq!(app.run(RESET_WARNING_DIALOGS, json!({}))?["reset"], keys.len());
+    for key in keys {
+        assert!(!alerts::dismissed(&app, key));
+        assert_eq!(app.session.prefs().dialogs.get(key).and_then(|v| v.get(WARNING_DIALOG_RESTORED)), Some(&Value::Bool(true)));
+    }
+    Ok(())
+}

@@ -122,8 +122,6 @@ pub(crate) struct PrefsDialog {
     pick: Option<ColorRequest>,
     /// The message of a typed value a custom row clamped to its range, until `take` opens the alert for it.
     range_alert: Option<String>,
-    /// General's reset button asks for confirmation outside the staged draft.
-    reset_warning_dialogs: bool,
     /// The edits Apply or OK made, until `take` writes them.
     edits: Vec<Edits>,
 }
@@ -205,7 +203,6 @@ impl StackDialog for PrefsDialog {
         if let Some(message) = ui.data_mut(|data| data.remove_temp::<String>(super::custom_rows::range_alert_id())) {
             self.range_alert = Some(message);
         }
-        self.reset_warning_dialogs |= ui.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_warning_dialogs_id())).unwrap_or(false);
         self.file_edits();
         out.closed.map(|closed| match closed {
             Closed::Ok => DialogResult::Ok(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take())),
@@ -284,7 +281,6 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         custom,
         pick: None,
         range_alert: None,
-        reset_warning_dialogs: false,
         edits: Vec::new(),
     };
     app.framework.dialogs.open(dialog);
@@ -349,12 +345,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         _ => (Vec::new(), None),
     };
     let mut picked = None;
-    let mut reset_warning_dialogs = false;
     if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
         batches.append(&mut dialog.edits);
         picked = dialog.pick.take();
         range_alert = dialog.range_alert.take().or(range_alert);
-        reset_warning_dialogs = std::mem::take(&mut dialog.reset_warning_dialogs);
     } else {
         crate::color_picker_ui::cancel_window_picker(app, ctx, PickWindow::Preferences);
     }
@@ -364,7 +358,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(message) = range_alert {
         let _ = crate::dialogs::alerts::alert(app, message);
     }
-    if reset_warning_dialogs {
+    // The reset button requests its own confirmation, even when Preferences closes in this pass.
+    if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_warning_dialogs_id())).unwrap_or(false) {
         crate::dialogs::alerts::ask_reset_warning_dialogs(app);
     }
     if let Some((key, color)) = crate::color_picker_ui::answer_for_window(app, PickWindow::Preferences)
