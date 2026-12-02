@@ -55,7 +55,7 @@ impl SourceUpdate {
                     worker_stop.check()?;
                     let user = craft::platform::owner_only::current_user_sid().map_err(problem)?;
                     super::verify_private_directory(&root, &user)?;
-                    let http = Http::new(&format!("{}/Update", UPDATE_APP.name)).map_err(problem)?;
+                    let http = Http::new(&format!("{}/Update", UPDATE_APP.name))?;
                     let stage = stage_windows_portable(&UPDATE_APP, &release, &http, &root, &worker_stop, &mut |_| {})?;
                     start_source(&stage, &root, &worker_stop, install_hold).map(|source| (source, path))
                 })();

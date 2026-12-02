@@ -344,11 +344,12 @@ fn pinned_regular_file(path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-fn writer_handle(root: &Path, create_new: bool) -> Result<File, String> {
+fn writer_handle(root: &Path, create: bool) -> Result<File, String> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
-        .create_new(create_new)
+        .create(create)
+        .truncate(false)
         .share_mode((co::FILE_SHARE::READ | co::FILE_SHARE::WRITE).raw())
         .custom_flags(co::FILE_FLAG::OPEN_REPARSE_POINT.raw())
         .open(root.join(TARGET_WRITER_NAME))
@@ -363,6 +364,7 @@ fn writer_handle(root: &Path, create_new: bool) -> Result<File, String> {
 fn acquire_target_writer(root: &Path) -> Result<File, String> {
     let file = writer_handle(root, true)?;
     file.try_lock().map_err(|error| error.to_string())?;
+    admission::require_uncommitted(root)?;
     Ok(file)
 }
 
@@ -427,7 +429,12 @@ mod tests {
         assert!(confirm_target_writer(directory.path()).is_err());
         let writer = acquire_target_writer(directory.path()).unwrap();
         assert!(confirm_target_writer(directory.path()).is_ok());
+        assert!(acquire_target_writer(directory.path()).is_err());
         drop(writer);
+        assert!(confirm_target_writer(directory.path()).is_err());
+        assert!(acquire_target_writer(directory.path()).is_ok());
+        fs::write(directory.path().join(admission::GRANT_NAME), []).unwrap();
+        assert!(acquire_target_writer(directory.path()).is_err());
         assert!(confirm_target_writer(directory.path()).is_err());
     }
 }

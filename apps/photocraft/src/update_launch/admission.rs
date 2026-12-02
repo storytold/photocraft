@@ -13,8 +13,18 @@ use super::{
     problem,
 };
 
-const GRANT_NAME: &str = "explicit-open-grant.json";
+pub(super) const GRANT_NAME: &str = "explicit-open-grant.json";
 const SCHEMA: u32 = 1;
+
+/// Once a grant path exists, only recovery may take the writer lease, including when
+/// the record is malformed. This check runs while the fresh receiver holds that lease.
+pub(super) fn require_uncommitted(root: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(root.join(GRANT_NAME)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(problem(error)),
+        Ok(_) => Err("The prior update must be recovered before starting another editor.".into()),
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
