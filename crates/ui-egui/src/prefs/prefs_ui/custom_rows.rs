@@ -176,9 +176,78 @@ fn choices_of(path: &str) -> Vec<(String, String)> {
     prefs::choices(path).unwrap_or(&[]).iter().map(|o| (o.to_string(), choice_label(o))).collect()
 }
 
-/// Where a numeric row leaves its range alert for the Preferences window to open after the pass.
+/// A modal validation message left by a custom numeric row for the dialog host.
+#[derive(Clone)]
+pub(super) struct RangeNotice {
+    pub(super) title: &'static str,
+    pub(super) message: String,
+}
+
 pub(super) fn range_alert_id() -> egui::Id {
     egui::Id::unique("photocraft.preferences.range-alert")
+}
+
+/// RAW Defaults › Resolution: whole numbers within [`prefs::RawDefaults::RESOLUTION`], as the reference application's
+/// field takes them (#18027). A typed comma is dropped, so "72,5" is 725. A typed value past the range keeps the
+/// closest end and leaves the message that says so under [`range_alert_id`].
+fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let (lo, hi) = prefs::RawDefaults::RESOLUTION.into_inner();
+    let (lo, hi) = (f64::from(lo), f64::from(hi));
+    let stored: u32 = draft.get(RAW_RESOLUTION).unwrap_or_else(|| prefs::RawDefaults::default().resolution);
+    let start = f64::from(stored);
+    let env = Env::of(ui);
+    // The reader's expressions and relative input stay; only the comma goes before it reads.
+    let reader = env.units().reader(None);
+    let codec = NumberCodec::new(reader.clone(), 0).parse_with(move |text| reader.read(&text.replace(',', ""), Some(start)).ok());
+    let shown = NumberField::new(tl!("Resolution"), Bind::given(Some(start))).range(lo..=hi).step(1.0).codec(codec).show(ui);
+    if let Some(next) = shown.edit.events.landed().cloned().flatten() {
+        draft.set(RAW_RESOLUTION, &(next.round().clamp(lo, hi) as u32));
+    }
+    if shown.out_of_range.is_some() {
+        // The sentence of a value with a unit: the reference words this field's alert with "A value".
+        let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
+        let message = env.words::<TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: "PhotoCraft", message }));
+    }
+}
+
+/// None is the saved off state. Show Screen as the disabled choice and start there when turned on.
+fn raw_sharpen_for_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let stored: RawSharpen = draft.get(RAW_SHARPEN_FOR).unwrap_or_default();
+    let was_on = stored != RawSharpen::None;
+    let mut on = was_on;
+    let mut medium = if was_on { stored } else { RawSharpen::Screen };
+    let options = [
+        Entry::new(RawSharpen::Screen, tl!("Screen").to_string()),
+        Entry::new(RawSharpen::Glossy, tl!("Glossy Paper").to_string()),
+        Entry::new(RawSharpen::Matte, tl!("Matte Paper").to_string()),
+    ];
+    Row::new().show(ui, |ui, _| {
+        Checkbox::new(Bind::bound(&mut on)).label(tl!("Sharpen For")).show(ui);
+        Select::new(tl!("Output Medium").to_string(), Bind::bound(&mut medium), &options).enabled(on).show(ui);
+    });
+    let next = if on { medium } else { RawSharpen::None };
+    if next != stored {
+        draft.set(RAW_SHARPEN_FOR, &next);
+    }
+}
+
+fn raw_sharpen_amount_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let on = draft.get::<RawSharpen>(RAW_SHARPEN_FOR).unwrap_or_default() != RawSharpen::None;
+    let stored: RawSharpenAmount = draft.get(RAW_SHARPEN_AMOUNT).unwrap_or_default();
+    let mut amount = stored;
+    let options = [
+        Entry::new(RawSharpenAmount::Low, tl!("Low").to_string()),
+        Entry::new(RawSharpenAmount::Standard, tl!("Standard").to_string()),
+        Entry::new(RawSharpenAmount::High, tl!("High").to_string()),
+    ];
+    let label = tl!("Amount");
+    Field::new(label.to_string()).show(ui, |ui, _| {
+        Select::new(label.to_string(), Bind::bound(&mut amount), &options).enabled(on).show(ui);
+    });
+    if amount != stored {
+        draft.set(RAW_SHARPEN_AMOUNT, &amount);
+    }
 }
 
 /// The grid field and its alert use the unit's precision. Only the alert pads trailing zeroes.
@@ -238,72 +307,9 @@ fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, (lo, hi): (f64, f64),
         let low = units.number_ungrouped(lo, decimals..=decimals);
         let high = units.number_ungrouped(hi, decimals..=decimals);
         let message = template.fill(&[("low", &low), ("high", &high)]);
-        ui.data_mut(|data| data.insert_temp(range_alert_id(), message));
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences"), message }));
     }
     shown.edit.events.landed().cloned().flatten()
-}
-
-/// RAW Defaults › Resolution: whole numbers within [`prefs::RawDefaults::RESOLUTION`], as the reference application's
-/// field takes them (#18027). A typed comma is dropped, so "72,5" is 725. A typed value past the range keeps the
-/// closest end and leaves the message that says so under [`range_alert_id`].
-fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-    let (lo, hi) = prefs::RawDefaults::RESOLUTION.into_inner();
-    let (lo, hi) = (f64::from(lo), f64::from(hi));
-    let stored: u32 = draft.get(RAW_RESOLUTION).unwrap_or_else(|| prefs::RawDefaults::default().resolution);
-    let start = f64::from(stored);
-    let env = Env::of(ui);
-    // The reader's expressions and relative input stay; only the comma goes before it reads.
-    let reader = env.units().reader(None);
-    let codec = NumberCodec::new(reader.clone(), 0).parse_with(move |text| reader.read(&text.replace(',', ""), Some(start)).ok());
-    let shown = NumberField::new(tl!("Resolution"), Bind::given(Some(start))).range(lo..=hi).step(1.0).codec(codec).show(ui);
-    if let Some(next) = shown.edit.events.landed().cloned().flatten() {
-        draft.set(RAW_RESOLUTION, &(next.round().clamp(lo, hi) as u32));
-    }
-    if shown.out_of_range.is_some() {
-        // The sentence of a value with a unit: the reference words this field's alert with "A value".
-        let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
-        let message = env.words::<TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
-        ui.data_mut(|data| data.insert_temp(range_alert_id(), message));
-    }
-}
-
-/// None is the saved off state. Show Screen as the disabled choice and start there when turned on.
-fn raw_sharpen_for_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-    let stored: RawSharpen = draft.get(RAW_SHARPEN_FOR).unwrap_or_default();
-    let was_on = stored != RawSharpen::None;
-    let mut on = was_on;
-    let mut medium = if was_on { stored } else { RawSharpen::Screen };
-    let options = [
-        Entry::new(RawSharpen::Screen, tl!("Screen").to_string()),
-        Entry::new(RawSharpen::Glossy, tl!("Glossy Paper").to_string()),
-        Entry::new(RawSharpen::Matte, tl!("Matte Paper").to_string()),
-    ];
-    Row::new().show(ui, |ui, _| {
-        Checkbox::new(Bind::bound(&mut on)).label(tl!("Sharpen For")).show(ui);
-        Select::new(tl!("Output Medium").to_string(), Bind::bound(&mut medium), &options).enabled(on).show(ui);
-    });
-    let next = if on { medium } else { RawSharpen::None };
-    if next != stored {
-        draft.set(RAW_SHARPEN_FOR, &next);
-    }
-}
-
-fn raw_sharpen_amount_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
-    let on = draft.get::<RawSharpen>(RAW_SHARPEN_FOR).unwrap_or_default() != RawSharpen::None;
-    let stored: RawSharpenAmount = draft.get(RAW_SHARPEN_AMOUNT).unwrap_or_default();
-    let mut amount = stored;
-    let options = [
-        Entry::new(RawSharpenAmount::Low, tl!("Low").to_string()),
-        Entry::new(RawSharpenAmount::Standard, tl!("Standard").to_string()),
-        Entry::new(RawSharpenAmount::High, tl!("High").to_string()),
-    ];
-    let label = tl!("Amount");
-    Field::new(label.to_string()).show(ui, |ui, _| {
-        Select::new(label.to_string(), Bind::bound(&mut amount), &options).enabled(on).show(ui);
-    });
-    if amount != stored {
-        draft.set(RAW_SHARPEN_AMOUNT, &amount);
-    }
 }
 
 /// A checkbox enabling a 1–95 % field; off stores no value.

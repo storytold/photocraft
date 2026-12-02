@@ -1,6 +1,7 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_engine::prefs::{GuidesGridAndSlices, SavedPrefsExt, gridline_range};
 use serde_json::{Value, json};
 
 use super::{apply_window, open_preferences};
@@ -65,7 +66,7 @@ fn alerts(h: &H) -> Vec<String> {
 }
 
 fn dismiss_alert(h: &mut H) {
-    h.get_by_role(Role::AlertDialog).get_by_label("OK").click();
+    h.get_by_role_and_label(Role::AlertDialog, "Preferences").get_by_label("OK").click();
     h.run_steps(4);
 }
 
@@ -107,6 +108,9 @@ fn typing_out_of_range_grid_values_clamps_and_names_the_limits() {
     dismiss_alert(&mut h);
     assert_eq!(shown(&h, "Gridline every"), "0.0625");
 
+    type_number(&mut h, "Subdivisions", "4.6");
+    assert_eq!(shown(&h, "Subdivisions"), "5");
+    assert!(alerts(&h).is_empty(), "in-range fractions still round to an integer");
     type_number(&mut h, "Subdivisions", "0");
     assert_eq!(alerts(&h), ["An integer between 1 and 100 is required. Closest value inserted."]);
     dismiss_alert(&mut h);
@@ -147,4 +151,21 @@ fn prefs_set_checks_grid_spacing_against_the_final_unit_atomically() {
     let prefs = session.execute("prefs.set", json!({"path": "", "value": {"guidesGridAndSlices": {"gridUnit": "inches", "gridlineEvery": 0.0625}}})).unwrap();
     assert!(prefs.is_object());
     assert_eq!(session.execute("prefs.get", json!({"path": SPACING})).unwrap(), Value::from(0.0625));
+}
+
+#[test]
+fn resetting_one_grid_setting_keeps_spacing_valid_for_the_resulting_unit() {
+    const SPACING: &str = "guidesGridAndSlices.gridlineEvery";
+    const UNIT: &str = "guidesGridAndSlices.gridUnit";
+    let mut session = photocraft_engine::Session::new();
+    session.load_prefs_json(r#"{"guidesGridAndSlices":{"gridUnit":"mm","gridlineEvery":3.5}}"#).unwrap();
+    session.execute("prefs.set", json!({"path": "guidesGridAndSlices.subdivisions", "value": 5})).unwrap();
+    assert_eq!(session.execute("prefs.get", json!({"path": SPACING})).unwrap(), 3.5, "unrelated edits preserve legacy spacing");
+    assert_eq!(session.execute("prefs.reset", json!({"path": SPACING})).unwrap(), 10.0);
+    assert_eq!(session.execute("prefs.get", json!({"path": UNIT})).unwrap(), "mm");
+
+    session.execute("prefs.set", json!({"path": SPACING, "value": 50_000})).unwrap();
+    let default_unit = GuidesGridAndSlices::default().grid_unit;
+    assert_eq!(session.execute("prefs.reset", json!({"path": UNIT})).unwrap(), default_unit.name());
+    assert_eq!(session.execute("prefs.get", json!({"path": SPACING})).unwrap(), gridline_range(default_unit).1);
 }

@@ -1837,6 +1837,12 @@ impl Preferences {
         let mut root = self.to_json();
         set_path(&mut root, path, def)?;
         *self = serde_json::from_value(root).map_err(|e| e.to_string())?;
+        if matches!(path, validate::GRIDLINE_EVERY | validate::GRID_UNIT) {
+            // Resetting just one field can pair its default with a unit or spacing outside that unit's range.
+            let grid = &mut self.guides_grid_and_slices;
+            let (lo, hi) = gridline_range(grid.grid_unit);
+            grid.gridline_every = grid.gridline_every.clamp(lo, hi);
+        }
         if let Some(favorites) = favorites {
             self.type_.favorite_fonts = favorites;
         }

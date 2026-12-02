@@ -56,6 +56,7 @@ pub fn is_hidden(path: &str) -> bool {
 pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance.gpuAdapter"];
 
 pub(super) const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
+pub(super) const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
 
 /// Gridline Every bounds depend on the grid unit, independently of the ruler unit.
 pub fn gridline_range(unit: Unit) -> (f64, f64) {
