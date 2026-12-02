@@ -42,6 +42,7 @@ const DENSITY: &str = "interface.density";
 const RAW_XMP_SIDECARS: &str = "rawDefaults.writeXmpSidecars";
 const RAW_IGNORE_XMP_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
+pub(super) const SPRING_TIMING: &str = "tools.springLoadedTimingMs";
 const RAW_SHARPEN_FOR: &str = "rawDefaults.sharpenFor";
 const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
@@ -109,6 +110,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             "tools.tabletInput" => tablet_input_row(ui, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
+            SPRING_TIMING => spring_timing_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
             _ => {}
@@ -210,10 +212,48 @@ fn choices_of(path: &str) -> Vec<(String, String)> {
     prefs::choices(path).unwrap_or(&[]).iter().map(|o| (o.to_string(), choice_label(o))).collect()
 }
 
-/// Where [`raw_resolution_row`] leaves the message of a value it clamped, in the frame's memory: the row has no app to
-/// open an alert on, so the window takes the message after its pass.
+/// A modal validation message left by a custom numeric row for the dialog host.
+#[derive(Clone)]
+pub(super) struct RangeNotice {
+    pub(super) title: &'static str,
+    pub(super) message: String,
+}
+
 pub(super) fn range_alert_id() -> egui::Id {
     egui::Id::unique("photocraft.preferences.range-alert")
+}
+
+/// Timing Sensitivity edits only the draft. The slider and the number share the same whole millisecond range.
+fn spring_timing_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let (lo, hi) = prefs::Tools::SPRING_LOADED_TIMING_MS.into_inner();
+    let range = f64::from(lo)..=f64::from(hi);
+    let current = draft.get(SPRING_TIMING).unwrap_or_else(|| prefs::Tools::default().spring_loaded_timing_ms);
+    let label = tl!("Timing Sensitivity");
+    Field::new(label).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            let shown = NumberField::new(label, Bind::given(Some(f64::from(current))))
+                .range(range.clone())
+                .step(1.0)
+                .max_decimals(0)
+                .whole_only(true)
+                .popup_slider(range.clone())
+                .show(ui);
+            Text::new(tl!("milliseconds")).show(ui);
+            if let Some(alert) = &shown.out_of_range {
+                let env = Env::of(ui);
+                let (low, high) = (env.units().number(f64::from(lo), 0..=0), env.units().number(f64::from(hi), 0..=0));
+                let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+                ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences"), message }));
+                // Whole-number fields round typed fractions. Timing Sensitivity keeps the previous value instead.
+                if alert.typed.fract() != 0.0 {
+                    return;
+                }
+            }
+            if let Some(next) = shown.edit.events.landed().copied().flatten() {
+                draft.set(SPRING_TIMING, &(next as u32));
+            }
+        });
+    });
 }
 
 /// RAW Defaults › Resolution: whole numbers within [`prefs::RawDefaults::RESOLUTION`], as the reference application's
@@ -236,7 +276,7 @@ fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         // The sentence of a value with a unit: the reference words this field's alert with "A value".
         let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
         let message = env.words::<TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
-        ui.data_mut(|data| data.insert_temp(range_alert_id(), message));
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: "PhotoCraft", message }));
     }
 }
 

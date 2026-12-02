@@ -214,6 +214,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
 
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
+    tweak(&mut rules, super::custom_rows::SPRING_TIMING, |r| r.custom_rows().shown_when("tools.springLoadedToolShortcuts", "true"));
     rules.into_values().collect()
 }
 
@@ -250,6 +251,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "notificationAutoHide" => "Auto Hide Notifications",
         "notificationDurationSeconds" => "Notification Duration (seconds)",
         "bundleNudges" => "Bundle Arrow-Key Nudges",
+        "springLoadedToolShortcuts" => "Spring-loaded Tool Shortcuts",
         "nudgeBundlePauseMs" => "Nudge Bundle Pause (ms)",
         "doNotAppendCopy" => "Do not append \"copy\" to filename when saving a copy",
         "pcraftFullComposite" => "Save Full-Size Composite in .pcraft Files",

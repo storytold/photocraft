@@ -505,6 +505,11 @@ pub struct Tools {
     pub show_tooltips: bool,
     /// Tool keys cycle a tool group only with ⇧ held (Photoshop's "Use Shift Key for Tool Switch", on by default there too).
     pub use_shift_key_for_tool_switch: bool,
+    /// Holding a tool shortcut can switch tools temporarily.
+    pub spring_loaded_tool_shortcuts: bool,
+    /// Minimum hold time for a temporary switch without canvas input, in milliseconds.
+    #[serde(deserialize_with = "spring_loaded_timing_ms")]
+    pub spring_loaded_timing_ms: u32,
     pub zoom_clicked_point_to_center: bool,
     pub enable_flick_panning: bool,
     pub vary_round_brush_hardness_on_hud: bool,
@@ -541,6 +546,8 @@ impl Default for Tools {
         Self {
             show_tooltips: true,
             use_shift_key_for_tool_switch: true,
+            spring_loaded_tool_shortcuts: true,
+            spring_loaded_timing_ms: *Self::SPRING_LOADED_TIMING_MS.start(),
             zoom_clicked_point_to_center: false,
             enable_flick_panning: true,
             vary_round_brush_hardness_on_hud: true,
@@ -557,6 +564,22 @@ impl Default for Tools {
             nudge_bundle_pause_ms: 1000,
         }
     }
+}
+
+impl Tools {
+    /// Timing Sensitivity in Preferences › Tools.
+    pub const SPRING_LOADED_TIMING_MS: std::ops::RangeInclusive<u32> = 200..=2000;
+}
+
+// A hand-edited settings file can hold an out-of-range value. Load it at the nearest valid
+// millisecond so an unrelated Preferences edit can still be applied.
+fn spring_loaded_timing_ms<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u32, D::Error> {
+    let saved = f64::deserialize(d)?;
+    if saved.is_nan() {
+        return Err(serde::de::Error::custom("the hold time is not a number"));
+    }
+    let (lo, hi) = Tools::SPRING_LOADED_TIMING_MS.into_inner();
+    Ok(saved.round().clamp(f64::from(lo), f64::from(hi)) as u32)
 }
 
 /// Preferences › Tools › Pressure Curve, ready to evaluate: the same monotone cubic every brush

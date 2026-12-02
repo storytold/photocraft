@@ -9,6 +9,7 @@ use super::*;
 
 /// Frames are 1/60 s apart, so a hold is a count of frames.
 const DT: f32 = 1.0 / 60.0;
+const LONG_HOLD_SECS: f64 = 0.4;
 
 /// The whole app with a 400×300 document at 100 %: the runtime takes the keys of a frame and reports the fired
 /// commands to the app in the next one, so every key event runs two frames (`key_event`).
@@ -90,7 +91,7 @@ fn a_tap_switches_tools_for_good() {
 fn a_held_letter_gives_the_previous_tool_back() {
     let mut h = harness(Tool::Brush);
     down(&mut h, Key::E);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS);
     assert_eq!(h.state().ui.tool, Tool::Eraser, "the temporary tool is the tool shown meanwhile");
     up(&mut h, Key::E);
     assert_eq!(h.state().ui.tool, Tool::Brush);
@@ -125,7 +126,7 @@ fn shift_letter_cycles_and_never_springs() {
     key_event(&mut h, Key::B, true, false, Modifiers::SHIFT);
     assert_eq!(h.state().ui.tool, Tool::Pencil);
     assert_eq!(h.state().ui.spring, None);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS);
     key_event(&mut h, Key::B, false, false, Modifiers::SHIFT);
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(2);
@@ -135,7 +136,7 @@ fn shift_letter_cycles_and_never_springs() {
     let mut h = harness(Tool::Brush);
     h.state_mut().session.edit_prefs(|p| p.tools.use_shift_key_for_tool_switch = false);
     key_event(&mut h, Key::E, true, false, Modifiers::SHIFT);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS);
     key_event(&mut h, Key::E, false, false, Modifiers::SHIFT);
     h.run_steps(2);
     assert_eq!(h.state().ui.tool, Tool::Eraser);
@@ -181,7 +182,7 @@ fn the_newest_letter_wins_and_release_restores_the_original() {
 fn a_tool_picked_while_a_letter_is_held_stands() {
     let mut h = harness(Tool::Brush);
     down(&mut h, Key::E);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS);
     h.state_mut().ui.tool = Tool::Lasso;
     up(&mut h, Key::E);
     assert_eq!(h.state().ui.tool, Tool::Lasso);

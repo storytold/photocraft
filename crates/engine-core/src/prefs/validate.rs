@@ -113,6 +113,10 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "actions.pauseSeconds" => (1.0, 60.0),
         "fileHandling.recentFileCount" => (0.0, 100.0),
         "tools.nudgeBundlePauseMs" => (100.0, 10_000.0),
+        "tools.springLoadedTimingMs" => {
+            let (lo, hi) = super::Tools::SPRING_LOADED_TIMING_MS.into_inner();
+            (f64::from(lo), f64::from(hi))
+        }
         "fileHandling.rasterizeSvgGroupsDeeperThan" => (0.0, photocraft_doc::MAX_GROUP_DEPTH as f64),
         "interface.notificationDurationSeconds" => (1.0, 120.0),
         "export.jpegQuality" | "export.webpQuality" => (1.0, 100.0),
@@ -263,7 +267,7 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
             return Err(format!("`{path}` must be within {lo}..{hi} (got {x})"));
         }
         // Loading rounds a saved fraction, so a fraction has to be refused here (#17773).
-        if path == "rawDefaults.resolution" && x.fract() != 0.0 {
+        if matches!(path, "rawDefaults.resolution" | "tools.springLoadedTimingMs") && x.fract() != 0.0 {
             return Err(format!("`{path}` must be a whole number (got {x})"));
         }
     }
