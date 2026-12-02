@@ -96,6 +96,9 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
         let pixel_layer = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
         return (!hidden && pixel_layer && layer_refusal(app, tool) == Some(LOCKED)).then(|| tl!(REMOVE_LOCKED).to_string());
     }
+    if tool == Tool::Brush && photocraft_engine::hidden_target::hidden_alpha_target(&app.session) {
+        return Some(tl!("Could not use the brush tool because the target channel is hidden.").to_owned());
+    }
     // A Spot Healing press on a hidden empty pixel layer, Sample All Layers off, is refused quietly (#12581).
     if hidden && spot_healing_quiet(app, tool) {
         return None;
