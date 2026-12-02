@@ -340,3 +340,22 @@ fn an_idle_options_bar_leaves_the_tool_options_revision() {
     h.run_steps(10);
     assert_eq!(h.state().ui.tool_options.revision(), changed, "the bar's run after a change");
 }
+
+/// A command that changes nothing the Properties panel's Transform section shows (a layer's opacity) replays the
+/// section while the panel around it runs; one that moves the layer runs it, with the new position.
+#[test]
+fn an_opacity_change_replays_the_properties_transform_section() {
+    let mut h = harness();
+    h.state_mut().run("layer.duplicate", json!({})).unwrap();
+    h.run_steps(4);
+    let layer = h.state().session.active().and_then(|st| st.active_layer).expect("the copy is active");
+    let shown = |h: &H| views_ran(h, "TransformBody<") + views(h, "TransformBody<", MemoRun::Replayed);
+    h.state_mut().run("layer.setProps", json!({"opacity": 0.5})).unwrap();
+    h.run_steps(1);
+    assert!(views_ran(&h, "region_versions::PanelBody<") > 0, "an opacity change runs the panel bodies");
+    assert_eq!(views_ran(&h, "TransformBody<"), 0, "the Transform section replays: it shows nothing an opacity change moves");
+    assert!(shown(&h) > 0, "the replayed section still shows");
+    h.state_mut().run("layer.translate", json!({"layer": layer.0, "dx": 5, "dy": 0})).unwrap();
+    h.run_steps(1);
+    assert!(views_ran(&h, "TransformBody<") > 0, "a move runs the Transform section");
+}
