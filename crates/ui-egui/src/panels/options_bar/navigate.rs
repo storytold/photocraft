@@ -67,7 +67,12 @@ fn view_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             write_view(app, index, &view, !shown.view.is_empty());
         } else {
             let shown = NavigateBar::rotate_view(Bind::bound(&mut view)).show(ui);
-            write_view(app, index, &view, !shown.view.is_empty());
+            let edited = !shown.view.is_empty();
+            write_view(app, index, &view, edited);
+            if edited && let Some(stored) = app.ui.views.get_mut(index) {
+                // The bounded angle field keeps -180 as a distinct endpoint; the general camera write wraps it to +180.
+                stored.rotation = view.rotation as f32;
+            }
         }
     }
     if options != before {
