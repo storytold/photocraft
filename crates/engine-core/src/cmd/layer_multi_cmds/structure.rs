@@ -306,7 +306,8 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
 
 /// `⌘E` on `id` alone is Merge Clipping Mask: a visible pixel-bearing top-level layer with layers clipped to it. A base
 /// inside a group, with a layer or vector mask or effects, a group or an adjustment layer as the base, and a hidden base
-/// were not measured (#18481) and keep Merge Down or Merge Group.
+/// were not measured (#18481) and keep Merge Down or Merge Group. So does a base whose Fill, Blend If, Advanced Blending
+/// or excluded channels the merged layer could not carry without changing the composite (review of #18858).
 pub fn merges_clipping_mask(doc: &Document, id: LayerId) -> bool {
     let Some(l) = doc.layer(id) else { return false };
     doc.path_of(id).is_some_and(|p| p.len() == 1)
@@ -314,6 +315,10 @@ pub fn merges_clipping_mask(doc: &Document, id: LayerId) -> bool {
         && l.mask.is_none()
         && l.vector_mask.is_none()
         && l.effects.items.is_empty()
+        && l.fill_opacity >= 1.0
+        && l.blend_if.is_default()
+        && l.advanced.is_default()
+        && l.excluded_channels == 0
         && !matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_))
         && !crate::clip_group::clipped_to(doc, id).is_empty()
 }
