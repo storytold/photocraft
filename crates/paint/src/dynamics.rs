@@ -747,9 +747,8 @@ impl DabBuilder {
             let (mut opacity, mut flow) = (1.0, b.flow);
             if tr.enabled {
                 // Pressure for Opacity overrides the preset's Opacity Control and its Minimum
-                // (#17766); the Opacity Jitter still applies. With the control Off the preset is
-                // read as before.
-                opacity = if b.pressure_opacity && tr.opacity.control != Control::Off {
+                // (#17766), also with the control Off; the Opacity Jitter still applies.
+                opacity = if b.pressure_opacity {
                     scalar(&Dynamic { control: Control::Off, minimum: 0.0, ..tr.opacity }, s, r(stream::OPACITY))
                 } else {
                     scalar(&tr.opacity, s, r(stream::OPACITY))
