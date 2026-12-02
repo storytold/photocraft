@@ -2,7 +2,7 @@
 //! Blur, Sharpen. The brush engine (`photocraft-paint`) decides *where* and *how strongly* each dab
 //! applies; these functions decide *what* happens to the pixels.
 //!
-//! Shadows Dodge and Highlights Burn are fitted to strokes measured in the reference application
+//! Shadows Dodge and Highlights Burn are fitted to single dabs measured in the reference application
 //! (8-bit RGB, with and without Protect Tones); the other four curves are our own design. Every
 //! curve keeps tones in order at every strength. "Protect Tones" moves luma along its curve and
 //! scales the channels by new ÷ old luma, as the reference does, so a colour keeps its hue and
@@ -35,9 +35,9 @@ fn smoothstep(lo: f32, hi: f32, v: f32) -> f32 {
 /// The dodge/burn transfer for one value `v` (0..1) with strength `e` (0..1). Monotone in `v`.
 /// `protect` selects the Protect Tones curve, which is applied to luma.
 ///
-/// The constants of Shadows Dodge and Highlights Burn come from reference strokes at one Exposure
-/// each (Shadows Dodge 50 %, Highlights Burn 100 %); their strength grows linearly with Exposure,
-/// as the reference's Highlights Burn does between 50 % and 100 % (#12659).
+/// The constants of Shadows Dodge and Highlights Burn come from single reference dabs at 50 % and
+/// 100 % Exposure (#11533, #12659); in the reference one dab's tone change grows linearly with
+/// Exposure.
 #[inline]
 pub fn tone_curve(v: f32, e: f32, range: ToneRange, burn: bool, protect: bool) -> f32 {
     let v = v.max(0.0);
@@ -45,11 +45,11 @@ pub fn tone_curve(v: f32, e: f32, range: ToneRange, burn: bool, protect: bool) -
     let u = v.min(1.0);
     match (range, burn, protect) {
         // Protected, black stays put and the lift fades out above the shadows; the slope at black
-        // stays at 1 + 0.8e, so scaling a near-black colour by its luma ratio keeps a cast faint.
-        (ToneRange::Shadows, false, true) => v + 0.8 * e * v * (1.0 - smoothstep(0.0, 0.7, u)),
-        (ToneRange::Shadows, false, false) => v + 0.55 * e * (1.0 - u),
-        (ToneRange::Highlights, true, true) => v - 0.195 * e * v * smoothstep(0.15, 0.64, u),
-        (ToneRange::Highlights, true, false) => v * (1.0 - 0.418 * e),
+        // stays at 1 + 0.4e, so scaling a near-black colour by its luma ratio keeps a cast faint.
+        (ToneRange::Shadows, false, true) => v + 0.4 * e * v * (1.0 - smoothstep(0.0, 0.72, u)),
+        (ToneRange::Shadows, false, false) => v + 0.196 * e * (1.0 - u),
+        (ToneRange::Highlights, true, true) => v - 0.196 * e * v * smoothstep(0.09, 0.7, u),
+        (ToneRange::Highlights, true, false) => v * (1.0 - 0.196 * e),
         // Gamma bend, weighted to peak at mid-grey: 0 and 1 are fixed points.
         (ToneRange::Midtones, _, _) => {
             let w = (4.0 * v * (1.0 - v)).clamp(0.0, 1.0);
@@ -460,32 +460,26 @@ mod tests {
         }
     }
 
-    /// One stroke, hard 60 px brush, 8-bit RGB, measured in the reference application (#11533).
-    /// Unprotected, the measured greys scatter by a few levels around a straight line.
+    /// One dab, hard tip, 8-bit RGB, measured in the reference application (#11533, #12659).
     #[test]
-    fn shadows_dodge_and_highlights_burn_match_the_reference() {
-        type Sample = ([u8; 3], [u8; 3]);
-        let grey = |pairs: &[(u8, u8)]| pairs.iter().map(|&(a, b)| ([a; 3], [b; 3])).collect::<Vec<Sample>>();
-        let cases: [(ToneRange, bool, f32, bool, f32, Vec<Sample>); 4] = [
-            (ToneRange::Shadows, false, 0.5, true, 1.0, {
-                let mut s = grey(&[(0, 0), (32, 44), (64, 81), (128, 138), (192, 193), (230, 230), (255, 255)]);
-                s.extend([([8, 8, 13], [12, 12, 19]), ([10, 8, 8], [14, 11, 11]), ([26, 20, 20], [36, 28, 28])]);
-                s
-            }),
-            (ToneRange::Shadows, false, 0.5, false, 4.0, grey(&[(0, 74), (32, 89), (64, 120), (128, 165), (192, 208), (255, 255)])),
-            (ToneRange::Highlights, true, 1.0, true, 1.0, {
-                let mut s = grey(&[(0, 0), (32, 32), (64, 63), (128, 108), (192, 155), (230, 184), (255, 204)]);
-                s.push(([230, 200, 180], [184, 161, 146]));
-                s
-            }),
-            (ToneRange::Highlights, true, 1.0, false, 3.0, grey(&[(32, 19), (64, 36), (128, 73), (192, 115), (255, 145)])),
+    fn shadows_dodge_and_highlights_burn_match_one_reference_dab() {
+        const GREYS: [u8; 9] = [0, 32, 64, 96, 128, 160, 192, 224, 255];
+        let cases: [(ToneRange, bool, f32, bool, [u8; 9]); 7] = [
+            (ToneRange::Shadows, false, 1.0, true, [0, 45, 83, 113, 139, 164, 193, 224, 255]),
+            (ToneRange::Shadows, false, 1.0, false, [50, 76, 102, 127, 153, 179, 205, 230, 255]),
+            (ToneRange::Shadows, false, 0.5, false, [25, 54, 83, 112, 141, 169, 198, 227, 255]),
+            (ToneRange::Highlights, true, 1.0, true, [0, 32, 63, 88, 108, 131, 155, 180, 204]),
+            (ToneRange::Highlights, true, 0.5, true, [0, 32, 63, 92, 118, 145, 173, 202, 229]),
+            (ToneRange::Highlights, true, 1.0, false, [0, 26, 51, 77, 103, 129, 154, 180, 205]),
+            (ToneRange::Highlights, true, 0.5, false, [0, 29, 58, 87, 115, 144, 173, 202, 230]),
         ];
-        for (range, burn, e, protect, levels, samples) in cases {
-            for (input, want) in samples {
-                let got = dodge_burn(input.map(|v| f32::from(v) / 255.0), e, range, burn, protect).map(|v| (v * 255.0).round());
-                for (g, w) in got.iter().zip(want) {
-                    assert!((g - f32::from(w)).abs() <= levels, "{range:?} burn={burn} e={e} protect={protect}: {input:?} -> {got:?}, reference {want:?}");
-                }
+        let samples =
+            cases.iter().flat_map(|&(range, burn, e, protect, out)| GREYS.iter().zip(out).map(move |(&i, o)| (range, burn, e, protect, [i; 3], [o; 3])));
+        let colour = (ToneRange::Highlights, true, 1.0, true, [230, 200, 180], [184, 161, 146]);
+        for (range, burn, e, protect, input, want) in samples.chain([colour]) {
+            let got = dodge_burn(input.map(|v| f32::from(v) / 255.0), e, range, burn, protect).map(|v| (v * 255.0).round());
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - f32::from(w)).abs() <= 1.0, "{range:?} burn={burn} e={e} protect={protect}: {input:?} -> {got:?}, reference {want:?}");
             }
         }
     }

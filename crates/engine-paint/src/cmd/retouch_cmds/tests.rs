@@ -463,26 +463,26 @@ fn dodge_does_not_compound_within_a_stroke() {
 }
 
 #[test]
-fn a_dodge_or_burn_stroke_matches_the_reference_measurements() {
-    // One stroke, hard 60 px brush, 8-bit RGB, measured in the reference application (#11533).
+fn one_dodge_or_burn_dab_matches_the_reference_measurements() {
+    // One click, hard 60 px tip, 8-bit RGB, measured in the reference application (#11533).
     let cases = [
-        ("paint.dodge", "shadows", 50, true, [8u8, 8, 13], [12u8, 12, 19]),
-        ("paint.dodge", "shadows", 50, true, [26, 20, 20], [36, 28, 28]),
-        ("paint.dodge", "shadows", 50, true, [64, 64, 64], [81, 81, 81]),
+        ("paint.dodge", "shadows", 100, true, [32u8, 32, 32], [45u8, 45, 45]),
+        ("paint.dodge", "shadows", 100, true, [96, 96, 96], [113, 113, 113]),
+        ("paint.dodge", "shadows", 50, false, [0, 0, 0], [25, 25, 25]),
         ("paint.burn", "highlights", 100, true, [255, 255, 255], [204, 204, 204]),
         ("paint.burn", "highlights", 100, true, [230, 200, 180], [184, 161, 146]),
-        ("paint.burn", "highlights", 100, false, [128, 128, 128], [73, 73, 73]),
+        ("paint.burn", "highlights", 100, false, [128, 128, 128], [103, 103, 103]),
     ];
     for (cmd, range, exposure, protect, input, want) in cases {
-        let mut s = session(160, 80, 8, "rgb");
+        let mut s = session(100, 80, 8, "rgb");
         let c = input.map(|v: u8| f32::from(v) / 255.0);
         paint_layer(&mut s, |_, _| [c[0], c[1], c[2], 1.0]);
-        let p = json!({"points": [[20, 40], [140, 40]], "size": 60, "hardness": 100, "range": range, "exposure": exposure, "protectTones": protect});
+        let p = json!({"points": [[50, 40]], "size": 60, "hardness": 100, "range": range, "exposure": exposure, "protectTones": protect});
         s.execute(cmd, p).unwrap();
-        let got = rgba(&s, 80, 40);
+        let got = rgba(&s, 50, 40);
         for i in 0..3 {
             let level = (got[i] * 255.0).round();
-            assert!((level - f32::from(want[i])).abs() <= 2.0, "{cmd} {range} {exposure}% protect={protect}: {input:?} -> {got:?}, reference {want:?}");
+            assert!((level - f32::from(want[i])).abs() <= 1.0, "{cmd} {range} {exposure}% protect={protect}: {input:?} -> {got:?}, reference {want:?}");
         }
     }
 }
