@@ -1549,5 +1549,9 @@ mod crop_delete_forced_modes_tests;
 mod crop_bitmap_fill_tests;
 
 #[cfg(test)]
+#[path = "crop_multichannel_fill_tests.rs"]
+mod crop_multichannel_fill_tests;
+
+#[cfg(test)]
 #[path = "crop_indexed_palette_tests.rs"]
 mod crop_indexed_palette_tests;
