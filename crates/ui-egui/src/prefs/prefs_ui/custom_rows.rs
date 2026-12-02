@@ -251,7 +251,7 @@ fn spring_timing_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
                 }
             }
             if let Some(next) = shown.edit.events.landed().copied().flatten() {
-                draft.set(SPRING_TIMING, &(next as u32));
+                draft.set(SPRING_TIMING, &(next.round() as u32));
             }
         });
     });

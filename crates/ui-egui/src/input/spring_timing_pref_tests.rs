@@ -84,6 +84,30 @@ fn timing_settings_validate_and_round_trip_through_saved_preferences() {
     assert_eq!(get(&mut restored, "tools.overscroll"), false, "loading an older file preserves adjacent settings");
 }
 
+#[test]
+fn the_hold_threshold_includes_a_release_at_the_deadline() {
+    let mut h = harness(Tool::Brush);
+    set(&mut h, TIMING, json!(500));
+    h.input_mut().time = Some(3.0);
+    down(&mut h, Key::E);
+    let pressed_at = h.state().ui.spring.as_ref().expect("the tool key is held").since;
+    h.input_mut().time = Some(pressed_at + 0.5);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Brush, "a release precisely at the threshold restores the previous tool");
+}
+
+#[test]
+fn disabling_spring_loading_during_a_hold_cancels_the_pending_restore() {
+    let mut h = harness(Tool::Brush);
+    down(&mut h, Key::E);
+    assert!(h.state().ui.spring.is_some());
+    set(&mut h, ENABLED, json!(false));
+    wait(&mut h, 0.4);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    assert!(h.state().ui.spring.is_none());
+}
+
 type PrefsHarness = Harness<'static, Box<PhotocraftApp>>;
 
 fn preferences() -> PrefsHarness {
