@@ -66,6 +66,7 @@ const COMMANDS: [&str; 2] = ["brush.defineFromSelection", "edit.defineBrushPrese
 
 fn rgb_source(depth: u32, rgba: [f32; 4]) -> Session {
     let mut s = crate::session();
+    s.execute("edit.colorSettings", json!({"workingGray": Builtin::GrayGamma22.id()})).unwrap();
     s.execute("file.new", json!({"width": 40, "height": 40, "depth": depth, "background": "#ffffff"})).unwrap();
     s.edit("Colour square", |doc, active| {
         doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(10, 10, 30, 30), &rgba);
@@ -164,7 +165,7 @@ fn tagged_rgb_uses_the_document_encoding() {
                 Ok(())
             })
             .unwrap();
-        let explicit = craft_cms::cached(Builtin::LinearSrgb.profile(), Builtin::SGray.profile(), TransformOptions::default()).unwrap();
+        let explicit = craft_cms::cached(Builtin::LinearSrgb.profile(), Builtin::GrayGamma22.profile(), TransformOptions::default()).unwrap();
         let mut gray = [0.0f32; 16];
         explicit.eval(&[0.5, 0.5, 0.5], &mut gray).unwrap();
         let actual = define_square(&mut tagged, command, false);
