@@ -519,3 +519,6 @@ mod brush_noise_strength_tests;
 
 #[cfg(test)]
 mod brush_size_fade_end_tests;
+
+#[cfg(test)]
+mod pencil_pressure_min_width_tests;

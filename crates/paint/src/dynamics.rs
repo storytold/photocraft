@@ -613,7 +613,15 @@ pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     } else if b.pressure_size {
         f = s.point.pressure.clamp(0.0, 1.0);
     }
-    b.size * f
+    let diameter = b.size * f;
+    let pressure_controlled = if sd.enabled && sd.size.control != Control::Off { sd.size.control == Control::PenPressure } else { b.pressure_size };
+    if pressure_controlled && b.aliased && !b.square && b.hardness >= 1.0 && matches!(&*b.tip, crate::brush::TipShape::Round) {
+        // Light Pencil pressure keeps an opaque footprint instead of collapsing to one pixel.
+        // Small tips retain a smaller floor: a 3 px Pencil reaches 2 px, and a 1 px Pencil stays 1 px.
+        diameter.max((b.size * 0.5).ceil().min(3.0))
+    } else {
+        diameter
+    }
 }
 
 /// Distance after this dab: checked spacing uses its current pre-jitter short axis.
