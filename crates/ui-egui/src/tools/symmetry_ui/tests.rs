@@ -85,3 +85,33 @@ fn menu_selects_all_modes_resets_positions_and_preserves_work_path_choice() {
     pick(&mut app, &ctx, SymmetryCommand::Off);
     assert!(preset(&app).is_none());
 }
+
+/// #19088: on a non-square canvas the drawn Diagonal guide is the line the brush mirrors across,
+/// also after Transform Symmetry turns it.
+#[test]
+fn diagonal_guide_is_the_line_the_brush_mirrors_across() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width":800,"height":600})).unwrap();
+    app.ui.tool = Tool::Brush;
+    let page = Size::new(800.0, 600.0);
+    let mirrors_across_the_guide = |p: PresetSymmetry| {
+        let [guide] = to_framework(p).unwrap().segments(page)[..] else { panic!("one diagonal guide") };
+        let dot = photocraft_paint::StrokePoint { x: 170.0, y: 142.0, ..Default::default() };
+        let mirrored = &p.reflected_passes(&[dot])[0][0];
+        // Reflecting across the drawn line gives the brush's copy: the midpoint lies on it and
+        // the jump is square to it.
+        let along = guide.p1 - guide.p0;
+        let mid = Point::new((dot.x + mirrored.x) / 2.0, (dot.y + mirrored.y) / 2.0) - guide.p0;
+        let jump = (mirrored.x - dot.x, mirrored.y - dot.y);
+        assert!(along.cross(mid).abs() / along.hypot() < 1e-6, "the mirror's midpoint is off the guide {guide:?}");
+        assert!((along.x * jump.0 + along.y * jump.1).abs() / along.hypot() < 1e-6, "the mirror is not square to the guide {guide:?}");
+        assert!(jump.0.hypot(jump.1) > 1.0, "the test dot is off the axis");
+    };
+    app.run("paint.setSymmetry", json!({"mode":"diagonal"})).unwrap();
+    let p = preset(&app).unwrap();
+    let d = p.directions()[0];
+    assert!((d[1] / d[0] - 0.75).abs() < 1e-9, "the painting axis follows the 800x600 diagonal: {d:?}");
+    mirrors_across_the_guide(p);
+    app.run("paint.setSymmetry", json!({"mode":"diagonal","center":[300.0,200.0],"rotation":p.rotation + 30.0})).unwrap();
+    mirrors_across_the_guide(preset(&app).unwrap());
+}
