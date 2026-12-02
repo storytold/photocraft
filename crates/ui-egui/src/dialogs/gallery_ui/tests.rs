@@ -502,19 +502,23 @@ fn gallery_browser_paints_filter_thumbnails() {
 }
 
 #[test]
-fn gallery_replaces_blank_thumbnails_when_reopened_on_paint() {
+fn gallery_paints_fixed_thumbnails_on_empty_and_painted_layers() {
     let mut app = app();
     app.run("layer.new.layer", json!({})).unwrap();
     let mut gallery = open_gallery(app);
-    let blank = painted_thumbnails(&gallery);
-    assert!(!blank.is_empty() && blank.iter().all(|size| *size == [1, 1]), "the first layer has no pixels");
+    assert!(source_of(gallery.state()).src.content_bounds().is_empty());
+    let artistic = GalleryFilter::ALL.iter().filter(|f| f.category() == GalleryFilter::ColoredPencil.category()).count();
+    let empty = painted_thumbnails(&gallery);
+    assert_eq!(empty.len(), artistic, "every Artistic tile is painted on the empty layer");
+    assert!(empty.iter().all(|size| size[0] > 1 && size[1] > 1), "empty-layer thumbnails: {empty:?}");
     let ctx = gallery.ctx.clone();
     ui(gallery.state_mut(), json!({"cancel": true})).unwrap();
     take(gallery.state_mut(), &ctx);
     gallery.state_mut().run("edit.fill", json!({"color": "#3366cc"})).unwrap();
     crate::menus::invoke(gallery.state_mut(), &ctx, KEY, json!({})).unwrap();
     gallery.run_steps(4);
+    assert!(!source_of(gallery.state()).src.content_bounds().is_empty());
     let painted = painted_thumbnails(&gallery);
-    assert_eq!(painted.len(), blank.len(), "every Artistic tile has a picture");
-    assert!(painted.iter().all(|size| size[0] > 1 && size[1] > 1), "reopening still paints blank previews: {painted:?}");
+    assert_eq!(painted.len(), artistic, "every Artistic tile is painted after reopening");
+    assert!(painted.iter().all(|size| size[0] > 1 && size[1] > 1), "reopened thumbnails: {painted:?}");
 }
