@@ -240,6 +240,14 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         item.label = "Merge Group".into();
     }
+    // And Merge Clipping Mask with just the base of a clip group selected (#18481).
+    if let Some(st) = app.session.active()
+        && st.selected_layers().len() <= 1
+        && st.active_layer.is_some_and(|id| photocraft_engine::layer_multi_cmds::merges_clipping_mask(&st.doc, id))
+        && let Some(item) = find(&mut rows, "layer.mergeLayers")
+    {
+        item.label = "Merge Clipping Mask".into();
+    }
     // Edit › Fade names the step it fades (#13803).
     if let Some(item) = find(&mut rows, "edit.fade") {
         item.label = photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session);
