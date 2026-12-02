@@ -66,6 +66,28 @@ fn the_gradient_bar_shows_mask_paint_controls_only_for_layer_masks() {
         assert_eq!(has_opacity(&h), expected, "{command}: Opacity");
     }
 
+    for (command, expected) in [("layer.newFillLayer.solidColor", true), ("layer.newFillLayer.gradient", false)] {
+        let mut app = app();
+        app.run(command, json!({})).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.hideLayers", json!({"layer": layer.0})).unwrap();
+        app.run("channel.target", json!({"channel": "mask"})).unwrap();
+        let active = app.session.active().unwrap();
+        assert_eq!(active.active_layer, Some(layer));
+        assert!(!active.doc.layer(layer).unwrap().visible);
+        assert_eq!(crate::canvas::paint_target(&app).as_str(), Some("mask"));
+        let h = bar(app);
+        assert_eq!(has_normal_mode(&h), expected, "hidden {command}: Mode");
+        assert_eq!(has_opacity(&h), expected, "hidden {command}: Opacity");
+    }
+
+    let mut vector_mask = app();
+    vector_mask.run("layer.newAdjustmentLayer.curves", json!({})).unwrap();
+    vector_mask.run("layer.vectorMask.revealAll", json!({})).unwrap();
+    vector_mask.run("channel.target", json!({"channel": "vectorMask"})).unwrap();
+    let h = bar(vector_mask);
+    assert!(!has_normal_mode(&h) && !has_opacity(&h), "the adjustment layer's vector mask");
+
     let mut h = bar(masked_pixels());
     assert!(has_normal_mode(&h) && has_opacity(&h));
     h.state_mut().run("channel.target", json!({"channel": "composite"})).unwrap();
