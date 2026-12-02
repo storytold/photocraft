@@ -85,14 +85,20 @@ fn color_samplers_toggle_is_session_wide_and_requires_points_in_the_active_docum
     assert_eq!(sampler_rows(&mut app).len(), 1);
 }
 
-fn open_menu(h: &mut AppHarness) {
-    let at = h.get_by_role_and_label(Role::Tab, "Info").rect().center();
+fn click(h: &mut AppHarness, at: Pos2) {
     h.event(Event::PointerMoved(at));
     h.run_steps(1);
     for pressed in [true, false] {
-        h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
-        h.run_steps(2);
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
     }
+    h.run_steps(4);
+}
+
+fn open_menu(h: &mut AppHarness) {
+    let info = h.get_by_role_and_label(Role::TabPanel, "Info");
+    let at = info.get_by_role_and_label(Role::Button, "Panel Menu").rect().center();
+    click(h, at);
 }
 
 fn sampler_mark(shape: &Shape, at: Pos2) -> bool {
@@ -125,15 +131,16 @@ fn the_info_flyout_hides_and_restores_the_readout_and_canvas_marker_without_hist
 
     assert!(shows_marker(&h));
     assert_eq!(sampler_rows(h.state_mut()).len(), 1);
+    let stored = h.state_mut().run("view.colorSamplers.list", json!({})).unwrap();
+    let active = h.state().session.active().unwrap();
+    let (revision, history) = (active.revision, active.history.past_len());
+
     open_menu(&mut h);
     let row = h.get_by_role_and_label(Role::MenuItemCheckBox, MENU_LABEL);
     assert_eq!(row.accesskit_node().toggled(), Some(Toggled::True));
     assert!(!row.accesskit_node().is_disabled());
-    let stored = h.state_mut().run("view.colorSamplers.list", json!({})).unwrap();
-    let active = h.state().session.active().unwrap();
-    let (revision, history) = (active.revision, active.history.past_len());
-    h.get_by_role_and_label(Role::MenuItemCheckBox, MENU_LABEL).click();
-    h.run_steps(4);
+    let at = row.rect().center();
+    click(&mut h, at);
 
     assert!(!shows_marker(&h));
     assert!(sampler_rows(h.state_mut()).is_empty());
@@ -144,8 +151,8 @@ fn the_info_flyout_hides_and_restores_the_readout_and_canvas_marker_without_hist
     open_menu(&mut h);
     let row = h.get_by_role_and_label(Role::MenuItemCheckBox, MENU_LABEL);
     assert_eq!(row.accesskit_node().toggled(), Some(Toggled::False));
-    row.click();
-    h.run_steps(4);
+    let at = row.rect().center();
+    click(&mut h, at);
     assert!(shows_marker(&h));
     assert_eq!(sampler_rows(h.state_mut()).len(), 1);
 
