@@ -887,7 +887,7 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         return Err(EngineError::Other("nothing to crop: pass x/y/width/height or make a selection".into()));
     }
     s.set_sampler_map(target.sampler_map(r));
-    let extension = s.tools.background;
+    let extension = crop_extension(s);
     // Only the Crop tool's frame (an explicit rectangle) resizes a canvas-sized artboard; a
     // selection crop leaves boards as they are.
     let tool_frame = explicit.is_some();
@@ -1108,10 +1108,17 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
                 Ok(())
             })?;
         }
-        crate::mode_cmds::rotate_arbitrary_with(s, &json!({"angle": angle, "direction": "ccw"}), false, false)?;
+        // An Indexed document keeps to its colour table: the turn takes the nearest pixel, and the
+        // corners it uncovers get the border's palette colour (#17677).
+        let extension = crop_extension(s);
+        let indexed = s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed);
+        let interpolation = if indexed { "nearest" } else { "bicubic" };
+        let background = std::mem::replace(&mut s.tools.background, extension);
+        let turned = crate::mode_cmds::rotate_arbitrary_with(s, &json!({"angle": angle, "direction": "ccw", "interpolation": interpolation}), false, false);
+        s.tools.background = background;
+        turned?;
         // Color Sampler points follow the crop's origin shift too (the rotation moved them above).
         s.set_sampler_map(crop_target.sampler_map(target));
-        let extension = s.tools.background;
         s.edit("Crop", |doc, active| {
             crop_doc(doc, CMD, target, delete, extension)?;
             fit_canvas_artboard(doc, board);
@@ -1126,6 +1133,21 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
         st.history.set_current_label("Content-aware Crop");
     }
     Ok(crop_result(s, json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height(), "angle": angle })))
+}
+
+/// The colour a crop fills the area past the canvas with: the background colour, or on an Indexed
+/// Color document the colour table's entry nearest to it (Euclidean RGB, a tie to the lower index),
+/// so the table keeps its entries (#17677).
+fn crop_extension(s: &Session) -> [f32; 4] {
+    let bg = s.tools.background;
+    let Some(table) = s.active().filter(|d| d.doc.mode == ColorMode::Indexed).and_then(|d| d.doc.color_table.as_ref()) else {
+        return bg;
+    };
+    if table.colors.is_empty() {
+        return bg;
+    }
+    let [r, g, b] = table.rgb(table.nearest([bg[0], bg[1], bg[2]]));
+    [r, g, b, bg[3]]
 }
 
 /// The pixels a turned crop reads, in document coordinates before the turn: the source of the
@@ -1529,3 +1551,7 @@ mod crop_bitmap_fill_tests;
 #[cfg(test)]
 #[path = "crop_multichannel_fill_tests.rs"]
 mod crop_multichannel_fill_tests;
+
+#[cfg(test)]
+#[path = "crop_indexed_palette_tests.rs"]
+mod crop_indexed_palette_tests;
