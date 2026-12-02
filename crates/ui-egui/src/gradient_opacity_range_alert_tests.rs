@@ -60,8 +60,10 @@ fn alerts(h: &H) -> Vec<String> {
 }
 
 /// The reference's alert for the field's range, in the app's unit spelling (a space before the
-/// unit, as every unit-bearing range alert reads).
-const RANGE_ALERT: &str = "An integer between 1 % and 100 % is required. Closest value inserted.";
+/// unit, as every unit-bearing range alert reads). The reference words it "An integer" because
+/// its field commits whole numbers, which #18641 adds; until then the shared alert words a
+/// fractional field "A value".
+const RANGE_ALERT: &str = "A value between 1 % and 100 % is required. Closest value inserted.";
 
 #[test]
 fn a_value_above_the_range_alerts_once_and_leaves_100() {
@@ -87,14 +89,6 @@ fn text_without_a_number_keeps_the_value_without_an_alert() {
     type_into(&mut h, "abc");
     assert_eq!(h.state().ui.tool_options.fill_opacity, 50.0);
     assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
-}
-
-#[test]
-fn a_typed_fraction_rounds_and_alerts_once() {
-    let mut h = bar();
-    type_into(&mut h, "37.5");
-    assert_eq!(h.state().ui.tool_options.fill_opacity, 38.0, "rounded, half away from zero");
-    assert_eq!(alerts(&h), vec![RANGE_ALERT.to_string()], "one alert");
 }
 
 #[test]

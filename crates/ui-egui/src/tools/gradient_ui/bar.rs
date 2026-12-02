@@ -121,11 +121,8 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             let mut out_of_range = None;
             labelled(ui, tl!("Opacity"), |ui| {
-                let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
-                    .range(1.0..=100.0)
-                    .whole_only(true)
-                    .unit("%")
-                    .scrub_by_label();
+                let field =
+                    NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity)))).range(1.0..=100.0).unit("%").scrub_by_label();
                 let shown = field.show(ui);
                 if let Some(next) = shown.value().copied().flatten() {
                     app.ui.tool_options.fill_opacity = next as f32;
