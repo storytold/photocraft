@@ -144,3 +144,36 @@ fn a_damaged_layer_tag_still_restores_the_composites_measurement_scale() {
     assert!(!back.warnings.is_empty());
     assert_eq!(back.document.measurement.scale, scale());
 }
+
+#[test]
+fn flat_tiff_preserves_raw_pascal_scale_names_through_both_import_paths() {
+    let raw = annotations_map::write_scale_resource(&scale());
+    for extras in [false, true] {
+        let mut doc = document(ColorMode::Rgb, SampleType::U8, false);
+        if extras {
+            let mut surface = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+            surface.fill_rect(doc.bounds(), &[0.5]);
+            doc.channels.push(AlphaChannel::new("Selection", surface));
+        }
+        for name in [b"scale label".to_vec(), vec![0xe9], vec![0xff], vec![0xc3, 0xa9], (0x80..=0xff).collect()] {
+            let mut image = photocraft_codecs::decode(&tiff(&doc, false)).unwrap();
+            let mut res = image.meta.photoshop_resources.as_deref().map(|bytes| resources_from_bytes(bytes).unwrap().0).unwrap_or_default();
+            res.retain(|resource| resource.id != SCALE);
+            let mut scale_resource = ImageResource::new(SCALE, raw.clone());
+            scale_resource.name = name.clone();
+            res.push(scale_resource);
+            image.meta.photoshop_resources = Some(resources_to_bytes(&res).unwrap());
+            let mut bytes = photocraft_codecs::encode(&image, photocraft_codecs::Format::Tiff, &Default::default()).unwrap();
+            for _ in 0..3 {
+                let back = import("scale.tif", &bytes).unwrap().document;
+                assert_eq!(back.measurement.scale, scale());
+                assert_eq!(back.channels.len(), usize::from(extras));
+                bytes = tiff(&back, false);
+                let res = resources(&bytes);
+                let scale_resource = res.iter().find(|resource| resource.id == SCALE).unwrap();
+                assert_eq!(scale_resource.name, name, "extras={extras}: names are legacy bytes, even when they resemble UTF-8");
+                assert_eq!(scale_resource.data, raw);
+            }
+        }
+    }
+}

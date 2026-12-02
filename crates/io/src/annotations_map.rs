@@ -319,7 +319,10 @@ pub(crate) fn import_scale_resource(doc: &mut Document, resource: Option<ImageRe
         doc.measurement.scale = scale;
     }
     doc.metadata.psd_resources.retain(|(id, _, _)| *id != MEASUREMENT_SCALE);
-    doc.metadata.psd_resources.push((MEASUREMENT_SCALE, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data)));
+    // Image-resource names are legacy Pascal bytes, separate from the descriptor's UTF-16 logical units.
+    // MacRoman is reversible for every byte; lossy UTF-8 would collapse distinct names to the replacement character.
+    let name = encoding_rs::MACINTOSH.decode_without_bom_handling(&resource.name).0.into_owned();
+    doc.metadata.psd_resources.push((MEASUREMENT_SCALE, name, Arc::new(resource.data)));
 }
 
 /// Merge the scale into TIFF metadata without replacing channel or other image resources.
@@ -328,7 +331,10 @@ pub(crate) fn write_tiff_scale(doc: &Document, bytes: &mut Option<Vec<u8>>) -> R
     let scale = fresh_scale_resource(doc).map(|data| ImageResource::new(MEASUREMENT_SCALE, data)).or_else(|| {
         doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == MEASUREMENT_SCALE).filter(|_| keep_raw_scale(doc)).map(|(id, name, data)| {
             let mut resource = ImageResource::new(*id, data.to_vec());
-            resource.name = crate::psd_export::legacy_name(name);
+            let (encoded, _, unmappable) = encoding_rs::MACINTOSH.encode(name);
+            // Imported MacRoman names always encode exactly. Keep the existing fallback for a caller-supplied name
+            // outside that legacy alphabet rather than emitting the encoder's HTML character references.
+            resource.name = if unmappable { crate::psd_export::legacy_name(name) } else { encoded.into_owned() };
             resource
         })
     });
@@ -590,6 +596,50 @@ mod tiff_scale_tests {
         doc.measurement.scale = MeasurementScale::default();
         write_tiff_scale(&doc, &mut bytes).unwrap();
         assert_eq!(bytes, Some(original));
+    }
+
+    #[test]
+    fn retained_tiff_scale_pascal_names_roundtrip_every_byte_without_utf8_guessing() {
+        let scale = MeasurementScale { pixel_length: 100.0, logical_length: 2.0, units: "cm".into() };
+        let names = [
+            Vec::new(),
+            b"Scale".to_vec(),
+            vec![0xe9],
+            vec![0xff],
+            vec![0x8e],             // MacRoman e-acute, not a malformed Unicode descriptor string.
+            vec![0xc3, 0xa9],       // Valid UTF-8-looking bytes are still a legacy Pascal name.
+            vec![0xef, 0xbb, 0xbf], // A BOM-looking prefix is also three ordinary name bytes.
+            (0x80..=0xff).collect(),
+            (0..=0xfe).collect(), // The maximum Pascal name length, including control bytes.
+        ];
+        let mut decoded_names = std::collections::HashSet::new();
+        for name in names {
+            for data in [write_scale_resource(&scale), vec![0, 0, 0, 16, 1]] {
+                let mut resource = ImageResource::new(MEASUREMENT_SCALE, data.clone());
+                resource.name = name.clone();
+                let original = craft_psd::tiff::resources_to_bytes(&[resource]).unwrap();
+                let mut bytes = original.clone();
+                for _ in 0..3 {
+                    let mut doc = Document::new("Scale", photocraft_doc::Size::new(3, 2), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+                    import_scale_resource(&mut doc, tiff_scale_resource(Some(&bytes)));
+                    let stored = &doc.metadata.psd_resources[0].1;
+                    if name == [0x8e] {
+                        assert_eq!(stored, "é");
+                    }
+                    if name == b"Scale" {
+                        assert_eq!(stored, "Scale");
+                    }
+                    if name == [0xe9] || name == [0xff] {
+                        decoded_names.insert(stored.clone());
+                    }
+                    let mut written = None;
+                    write_tiff_scale(&doc, &mut written).unwrap();
+                    bytes = written.expect("a retained scale resource");
+                    assert_eq!(bytes, original, "the Pascal name, padding and opaque descriptor remain byte-exact: {name:?}");
+                }
+            }
+        }
+        assert_eq!(decoded_names.len(), 2, "distinct non-UTF-8 names do not collapse together");
     }
 
     #[test]
