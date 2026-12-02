@@ -725,6 +725,8 @@ pub struct PhotocraftApp {
     update_close: Option<update_receiver::CloseApproval>,
     #[cfg(windows)]
     update_receiver: Option<update_receiver::ReceiverState>,
+    #[cfg(windows)]
+    update_open_completion: Option<update_receiver::UpdateOpenCompletion>,
     pub(crate) prompt_order: std::collections::VecDeque<open_prompt::PromptKind>,
     pub(crate) held_record_again: Option<actions::record_again::Held>,
     pub(crate) held_insert_menu: Option<actions::menu_item::Held>,

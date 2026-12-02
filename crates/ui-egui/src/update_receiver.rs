@@ -8,6 +8,7 @@ use std::sync::{
 
 use crate::PhotocraftApp;
 use crate::file_open::{ClaimedOpenStatus, is_native_update_document_path};
+use crate::jobs_ui::OpenOrder;
 use crate::update_file_ownership::{UpdateDocumentReservation, UpdateFileOwnership};
 
 mod channel;
@@ -21,7 +22,7 @@ pub struct ExplicitUpdateOffer {
     pub path: String,
     /// The document and revision attested by the source's durable grant.
     pub authorization: GrantedDocument,
-    /// Whether the regular PhotoCraft import opened, was queued or was refused.
+    /// Whether the regular PhotoCraft import attached the offered document or refused it.
     pub reply: Sender<Result<ClaimedOpenStatus, String>>,
 }
 
@@ -39,6 +40,13 @@ pub struct GrantedDocument {
 pub(crate) enum ReceiverState {
     Waiting { owner: UpdateFileOwnership, offers: Receiver<ExplicitUpdateOffer> },
     Closing,
+}
+
+pub(crate) struct UpdateOpenCompletion {
+    pub(crate) order: OpenOrder,
+    path: String,
+    identity: photocraft_io::FileIdentity,
+    reply: Sender<Result<ClaimedOpenStatus, String>>,
 }
 
 pub(crate) struct CloseApproval {
@@ -152,22 +160,59 @@ impl PhotocraftApp {
         };
         // The transport's one request ends here even if a second offer was queued.
         drop(offers);
-        let result = if is_native_update_document_path(&path) {
+        let claim = if is_native_update_document_path(&path) {
             owner.claim_document(&path).map_err(|error| error.to_string()).and_then(|claim| {
                 if claim.handoff_revision() != authorization.revision {
                     return Err(tl!("The offered document changed before the updated editor could open it.").into());
                 }
                 claim.restrict_receiver(&authorization.reservation, authorization.grant_digest).map_err(|error| error.to_string())?;
-                self.open_claimed_native_document(claim)
+                Ok(claim)
             })
         } else {
             Err(tl!("Choose a PhotoCraft document (.pcraft) to open in the updated editor.").into())
         };
-        if result.is_err() {
-            self.close_update_receiver(ctx);
+        match claim {
+            Ok(claim) => {
+                // OpenOrder follows this attempt through the worker and its ordinary open prompts.
+                let order = OpenOrder { batch: crate::jobs_ui::begin_batch(self), seq: 0 };
+                self.update_open_completion = Some(UpdateOpenCompletion { order, path, identity: claim.identity(), reply });
+                if let Err(reason) = self.open_claimed_native_document_in_order(claim, Some(order)) {
+                    self.refuse_update_open(Some(order), reason);
+                    self.close_update_receiver(ctx);
+                }
+                crate::jobs_ui::end_batch(self);
+            }
+            Err(reason) => {
+                self.close_update_receiver(ctx);
+                let _ = reply.send(Err(reason));
+            }
         }
-        // Once a document was accepted, it keeps its claim even if the parent misses the reply.
-        let _ = reply.send(result);
+    }
+
+    pub(crate) fn confirm_update_open(&mut self, order: Option<OpenOrder>, document: crate::DocId) {
+        let Some(completion) = self.take_update_open_completion(order) else { return };
+        let attached = self.session.documents().iter().any(|state| {
+            state.doc.id == document
+                && state.path.as_deref() == Some(completion.path.as_str())
+                && state.opened_file.as_ref().is_some_and(|file| file.identity == completion.identity)
+        });
+        if attached {
+            // The installed tab owns its claim even if the receipt is lost.
+            let _ = completion.reply.send(Ok(ClaimedOpenStatus::Open));
+        }
+    }
+
+    pub(crate) fn refuse_update_open(&mut self, order: Option<OpenOrder>, reason: String) {
+        if let Some(completion) = self.take_update_open_completion(order) {
+            let _ = completion.reply.send(Err(reason));
+        }
+    }
+
+    fn take_update_open_completion(&mut self, order: Option<OpenOrder>) -> Option<UpdateOpenCompletion> {
+        if self.update_open_completion.as_ref()?.order != order? {
+            return None;
+        }
+        self.update_open_completion.take()
     }
 
     fn close_update_receiver(&mut self, ctx: &egui::Context) {
@@ -251,6 +296,48 @@ mod tests {
         assert!(editor.reserve_update_save(&first, false).is_err());
         let source = UpdateFileOwnership::new(coordination.path()).unwrap();
         assert!(source.claim_document(&separate).is_ok());
+    }
+
+    #[test]
+    fn a_background_update_open_is_acknowledged_only_after_attachment() {
+        let ordinary = tempfile::tempdir().unwrap();
+        let coordination = tempfile::tempdir().unwrap();
+        let path = ordinary.path().join("work.pcraft");
+        let document = Document::with_background("Work", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        std::fs::write(&path, photocraft_format::save_to_bytes(&document, &Default::default()).unwrap()).unwrap();
+        let path = path.to_str().unwrap();
+        let owner = UpdateFileOwnership::new(coordination.path()).unwrap();
+        let grant = authorization(&owner, path);
+        let (offer, requests) = mpsc::channel();
+        let (reply, result) = mpsc::channel();
+        let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+        editor.background_jobs = true;
+        editor.wait_for_explicit_update(owner, requests).unwrap();
+        offer.send(ExplicitUpdateOffer { path: path.into(), authorization: grant, reply }).ok().unwrap();
+
+        let context = editor.ctx().clone();
+        editor.poll_update_receiver(&context);
+        assert_eq!(editor.jobs.opens.len(), 1);
+        assert!(editor.session.documents().is_empty());
+        assert_eq!(result.try_recv(), Err(TryRecvError::Empty));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            crate::jobs_ui::tick(&mut editor, &context);
+            match result.try_recv() {
+                Ok(receipt) => {
+                    assert_eq!(receipt, Ok(ClaimedOpenStatus::Open));
+                    break;
+                }
+                Err(TryRecvError::Empty) => {
+                    assert!(std::time::Instant::now() < deadline, "the attached document was not acknowledged");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(TryRecvError::Disconnected) => panic!("the open receipt was dropped before attachment"),
+            }
+        }
+        assert_eq!(editor.session.active().unwrap().path.as_deref(), Some(path));
+        assert!(editor.update_open_completion.is_none());
     }
 
     #[test]

@@ -362,17 +362,18 @@ pub(crate) fn start_claimed_native_open(
     app: &mut PhotocraftApp,
     path: &str,
     claim: photocraft_io::FileIdentity,
+    order: Option<OpenOrder>,
 ) -> Result<crate::file_open::ClaimedOpenStatus, String> {
     use crate::file_open::ClaimedOpenStatus;
     let name = crate::file_open::display_name(path);
     match app.session.start_claimed_native_open(&name, path.to_owned(), claim, app.background_jobs).map_err(|error| error.to_string())? {
         Started::Done(result) => {
-            finish_open(app, &name, Some(path), None, &result, None, None)?;
+            finish_open(app, &name, Some(path), None, &result, None, order)?;
             let opened = app.session.documents().iter().any(|state| state.path.as_deref() == Some(path));
             Ok(if opened { ClaimedOpenStatus::Open } else { ClaimedOpenStatus::Pending })
         }
         Started::Job(job) => {
-            track_open(app, OpenTab { job, name, path: Some(path.to_owned()), error_source: None, slot: None, order: None });
+            track_open(app, OpenTab { job, name, path: Some(path.to_owned()), error_source: None, slot: None, order });
             Ok(ClaimedOpenStatus::Pending)
         }
     }
@@ -435,6 +436,11 @@ pub(crate) fn end_batch(app: &mut PhotocraftApp) {
         app.held_memory_prompts.iter().filter_map(|m| m.order.map(|o| o.batch)).chain(app.held_opens.iter().filter_map(|h| h.order.map(|o| o.batch))).collect();
     let JobsUi { opens, batches, .. } = &mut app.jobs;
     batches.retain(|b| opens.iter().any(|o| o.order.is_some_and(|x| x.batch == b.id)) || waiting.contains(&b.id));
+    #[cfg(windows)]
+    if app.update_open_completion.as_ref().is_some_and(|completion| !batches.iter().any(|batch| batch.id == completion.order.batch)) {
+        // An unconfirmed disappearance of the attempt leaves the sender uncertain.
+        app.update_open_completion = None;
+    }
 }
 
 /// The tab position for a member of a set that just opened: after the members before it that
@@ -765,10 +771,14 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
                 let reason =
                     if tab.name != crate::file_open::display_name(source) { err.strip_prefix(&format!("{}: ", tab.name)).unwrap_or(&err) } else { &err };
                 app.open_failed(source, reason);
+                #[cfg(windows)]
+                app.refuse_update_open(tab.order, reason.to_owned());
             }
             JobOutcome::Cancelled => {
                 app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &tab.name)]);
                 app.ui.status_error = false;
+                #[cfg(windows)]
+                app.refuse_update_open(tab.order, tl!("Opening the document was canceled.").into());
             }
         }
         end_batch(app);
@@ -896,7 +906,10 @@ fn finish_open(
     if let Some(slot) = tab_slot(app, slot, order) {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
-    after_open(app, document, name, path, &warnings, None)
+    after_open(app, document, name, path, &warnings, None)?;
+    #[cfg(windows)]
+    app.confirm_update_open(order, document);
+    Ok(())
 }
 
 /// What every open does for its admitted document: remember where it came from, say

@@ -400,6 +400,8 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     };
     app.session.set_active(index);
     crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, bytes.as_ref())?;
+    #[cfg(windows)]
+    app.confirm_update_open(order, document);
     Ok(json!({"document": index, "action": action}))
 }
 

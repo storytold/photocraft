@@ -359,6 +359,15 @@ impl PhotocraftApp {
     /// Accept one native file from the update host and retain its claim while the open or tab lives.
     #[cfg(windows)]
     pub fn open_claimed_native_document(&mut self, claim: crate::update_file_ownership::UpdateDocumentClaim) -> Result<ClaimedOpenStatus, String> {
+        self.open_claimed_native_document_in_order(claim, None)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn open_claimed_native_document_in_order(
+        &mut self,
+        claim: crate::update_file_ownership::UpdateDocumentClaim,
+        order: Option<crate::jobs_ui::OpenOrder>,
+    ) -> Result<ClaimedOpenStatus, String> {
         if self.update_receiver_is_parked() {
             return Err(crate::update_receiver::waiting_message().into());
         }
@@ -378,7 +387,7 @@ impl PhotocraftApp {
         let previous = self.update_file_ownership.is_none().then(|| self.enable_update_file_protection(claim.owner().clone()));
         let identity = claim.identity();
         self.update_document_claims.insert(path.clone(), claim);
-        let result = crate::jobs_ui::start_claimed_native_open(self, &path, identity);
+        let result = crate::jobs_ui::start_claimed_native_open(self, &path, identity, order);
         if result.is_err() {
             self.update_document_claims.remove(&path);
             if let Some(previous) = previous {

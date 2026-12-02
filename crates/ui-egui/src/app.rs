@@ -253,6 +253,8 @@ impl PhotocraftApp {
             update_close: None,
             #[cfg(windows)]
             update_receiver: None,
+            #[cfg(windows)]
+            update_open_completion: None,
             prompt_order: Default::default(),
             held_record_again: None,
             held_insert_menu: None,
