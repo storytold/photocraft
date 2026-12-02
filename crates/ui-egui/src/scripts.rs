@@ -47,6 +47,9 @@ pub enum ScriptDialog {
     SaveFile,
     /// `Folder.selectDialog`.
     SelectFolder,
+    /// A ScriptUI dialog's `show()`: `{"id", "window"}`, the window's controls. The answer is
+    /// the user's event, `{"event", "id", "values"}` (see `photocraft_script_js::scriptui`).
+    Window,
 }
 
 impl ScriptDialog {
@@ -63,6 +66,9 @@ pub enum ScriptEvent {
     Output(String),
     /// Show this dialog and [`ScriptRun::answer`] it.
     Dialog { kind: ScriptDialog, args: Value },
+    /// Show or update a ScriptUI palette with its controls (`Some`), or hide a window (`None`).
+    /// Needs no answer.
+    Window { id: u32, window: Option<Value> },
     /// The run ended; `Err` holds the message for the user.
     Finished(Result<(), String>),
 }
@@ -279,6 +285,11 @@ struct Active {
     started_ms: f64,
     /// It has written a line: the output window opened for it.
     wrote: bool,
+    /// Its ScriptUI dialogs on the dialog stack, by window id: each stays there between its
+    /// events, until the script hides it.
+    windows: std::collections::BTreeMap<u32, DialogId>,
+    /// Its shown palettes, by window id, with their controls.
+    palettes: std::collections::BTreeMap<u32, Value>,
 }
 
 #[derive(Clone, Copy)]
@@ -337,6 +348,8 @@ pub(crate) fn start(app: &mut PhotocraftApp, start: ScriptStart) -> Result<Value
         budget: RunBudget::default(),
         started_ms: crate::gpu_canvas::now_ms(),
         wrote: false,
+        windows: std::collections::BTreeMap::new(),
+        palettes: std::collections::BTreeMap::new(),
     });
     let template = "Running script {name}…";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
@@ -524,6 +537,7 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 }
             }
             ScriptEvent::Dialog { kind, args } => open_dialog(app, kind, &args),
+            ScriptEvent::Window { id, window } => window_shown(app, ctx, id, window),
             ScriptEvent::Finished(result) => {
                 finish(app, ctx, result);
                 return;
@@ -546,12 +560,16 @@ const WAITING_REPAINT: Duration = Duration::from_millis(250);
 /// modal state (the shortcut recorder, a full-window workspace, a pending crop), where a click
 /// would run nothing either.
 fn held(app: &PhotocraftApp) -> bool {
-    let own = app.scripts.run.as_ref().is_some_and(|a| a.dialog.is_some());
-    !own && (app.dialog_open()
+    let Some(a) = app.scripts.run.as_ref() else { return false };
+    if a.dialog.is_some() {
+        return false;
+    }
+    // The run's own ScriptUI dialogs stay open while its handlers run: they hold nothing.
+    app.framework.dialogs.stack().ids().any(|d| !a.windows.values().any(|w| *w == d))
         || crate::prefs_ui::shortcuts_open(app)
         || app.smart_svg.modal_open()
         || crate::distort_ui::modal_workspace(app).is_some()
-        || crate::crop_ui::pending(app))
+        || crate::crop_ui::pending(app)
 }
 
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, result: Result<(), String>) {
@@ -562,9 +580,13 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, result: Result<(), Strin
         app.framework.dialogs.cancel_by_id(ctx, id);
         // An alert's or a confirmation's result is kept by its instance, and nothing else takes
         // it; a prompt's goes to its family, which finds no run to answer.
-        if kind != ScriptDialog::Prompt {
+        if matches!(kind, ScriptDialog::Alert | ScriptDialog::Confirm) {
             let _ = app.framework.dialogs.take_by_id::<StandardPrompt>(id);
         }
+    }
+    // Its ScriptUI dialogs go with it, waiting or not.
+    for id in active.windows.values() {
+        close_window(app, ctx, *id);
     }
     match &result {
         Ok(()) => {
@@ -705,10 +727,56 @@ fn open_dialog(app: &mut PhotocraftApp, kind: ScriptDialog, args: &Value) {
                     .extra_buttons(vec![(STOP_ACTION.to_owned(), FooterButton::new(tl!(STOP_SCRIPT).to_string(), DialogRole::Other))])
             })
         }
+        ScriptDialog::Window => {
+            let Some(window) = args.get("id").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok()) else {
+                // A window the app can't name could never be answered: the run is stopped rather
+                // than left waiting.
+                if let Some(a) = app.scripts.run.as_mut() {
+                    a.run.cancel();
+                }
+                return;
+            };
+            let tree = args.get("window").cloned().unwrap_or(Value::Null);
+            let heading = title(&name, tree["text"].as_str().unwrap_or_default());
+            let kept = app.scripts.run.as_ref().and_then(|a| a.windows.get(&window).copied());
+            match kept.and_then(|id| app.framework.dialogs.get_mut_by_id::<window::ScriptWindow>(id).map(|w| (id, w))) {
+                // The same dialog, waiting again: it stayed on the stack while the handler ran.
+                Some((id, w)) => {
+                    w.wait(tree);
+                    id
+                }
+                None => {
+                    let id = app.framework.dialogs.open(window::ScriptWindow::new(token, window, heading, tree));
+                    if let Some(a) = app.scripts.run.as_mut() {
+                        a.windows.insert(window, id);
+                    }
+                    id
+                }
+            }
+        }
         ScriptDialog::OpenFile | ScriptDialog::SaveFile | ScriptDialog::SelectFolder => return,
     };
     if let Some(a) = app.scripts.run.as_mut() {
         a.dialog = Some(Open { kind, id: Some(id), token });
+    }
+}
+
+/// A ScriptUI window shown or updated without waiting (a palette), or hidden (a palette, or a
+/// dialog the script is done with).
+fn window_shown(app: &mut PhotocraftApp, ctx: &egui::Context, window: u32, tree: Option<Value>) {
+    let Some(a) = app.scripts.run.as_mut() else { return };
+    match tree {
+        // A dialog is shown only through its wait; only a palette's controls come this way.
+        Some(tree) if tree["style"] == "palette" => {
+            a.palettes.insert(window, tree);
+        }
+        Some(_) => {}
+        None => {
+            a.palettes.remove(&window);
+            if let Some(id) = a.windows.remove(&window) {
+                close_window(app, ctx, id);
+            }
+        }
     }
 }
 
@@ -793,8 +861,9 @@ pub(crate) fn waits_at(app: &PhotocraftApp) -> Option<DialogId> {
 /// A `TAKERS` row: the answer of an alert or a confirmation the run waits at (a prompt's comes
 /// through [`PROMPT_FAMILY`]). A dialog closed from outside answers as Escape would.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    take_windows(app);
     let Some(Open { kind, id: Some(id), .. }) = app.scripts.run.as_ref().and_then(|a| a.dialog) else { return };
-    if kind == ScriptDialog::Prompt {
+    if matches!(kind, ScriptDialog::Prompt | ScriptDialog::Window) {
         return;
     }
     let yes = match app.framework.dialogs.take_by_id::<StandardPrompt>(id) {
@@ -808,11 +877,73 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     answer(app, id, value);
 }
 
+/// Close ScriptUI dialog `id` now, and drop the result its close leaves: nothing waits for it.
+fn close_window(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) {
+    app.framework.dialogs.cancel_by_id(ctx, id);
+    let _ = app.framework.dialogs.take_by_id::<window::ScriptWindow>(id);
+}
+
+/// Automation's confirm of the run's ScriptUI dialog `id`: a click of its default button, which
+/// answers the run. `None` when `id` is no script window.
+pub(crate) fn confirm_window(app: &mut PhotocraftApp, id: DialogId) -> Option<Result<(), String>> {
+    let clicked = app.framework.dialogs.get_mut_by_id::<window::ScriptWindow>(id)?.click_default();
+    if clicked.is_ok() {
+        take_windows(app);
+    }
+    Some(clicked)
+}
+
+/// The run's ScriptUI dialogs: Stop Script on any of them stops the run, a dialog closed from
+/// outside (a parent, automation's cancel) closes its window as the user would, and the user's
+/// event at the dialog the run waits at answers it.
+fn take_windows(app: &mut PhotocraftApp) {
+    let Some(a) = app.scripts.run.as_ref() else { return };
+    let windows: Vec<(u32, DialogId)> = a.windows.iter().map(|(w, id)| (*w, *id)).collect();
+    let waiting = a.dialog.and_then(|open| (open.kind == ScriptDialog::Window).then_some(open.id).flatten());
+    for (window, id) in windows {
+        match app.framework.dialogs.take_by_id::<window::ScriptWindow>(id) {
+            Some(DialogResult::Ok(window::StopScript)) => {
+                // The dialog the run waits at, if another, closes with the run.
+                if let Some(a) = app.scripts.run.as_mut() {
+                    a.windows.remove(&window);
+                    if a.dialog.is_some_and(|open| open.id == Some(id)) {
+                        a.dialog = None;
+                    }
+                    a.run.cancel();
+                }
+                return;
+            }
+            Some(_) => {
+                if let Some(a) = app.scripts.run.as_mut() {
+                    a.windows.remove(&window);
+                }
+                // Gone from outside while the run waits at it: closed, as its close box would.
+                if waiting == Some(id) {
+                    answer(app, id, json!({ "event": "close", "id": window, "values": [] }));
+                }
+            }
+            None if waiting == Some(id) => {
+                let event = app.framework.dialogs.get_mut_by_id::<window::ScriptWindow>(id).and_then(window::ScriptWindow::take_event);
+                if let Some(event) = event {
+                    answer(app, id, event);
+                }
+            }
+            None => {}
+        }
+    }
+}
+
 // ---------- drawing ----------
 
 /// Draw what scripts wrote, and a way to stop a run that is busy without a dialog.
 pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     output_window(app, ctx);
+    if let Some(a) = app.scripts.run.as_ref() {
+        for (window, tree) in &a.palettes {
+            // Named as the script's, as its dialogs are.
+            window::palette(ctx, *window, tree, title(&a.name, tree["text"].as_str().unwrap_or_default()));
+        }
+    }
     if let Some(active) = app.scripts.run.as_mut()
         && active.dialog.is_none()
     {
@@ -878,6 +1009,8 @@ fn stop_window(ctx: &egui::Context, active: &mut Active) {
         active.run.cancel();
     }
 }
+
+mod window;
 
 #[cfg(test)]
 mod tests;

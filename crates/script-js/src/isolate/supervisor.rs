@@ -14,11 +14,11 @@ use serde_json::Value;
 
 use super::limits::{self, Containment, Exit, Meter, STATUS_ACCESS_VIOLATION, STATUS_STACK_BUFFER_OVERRUN, STATUS_STACK_OVERFLOW};
 use super::protocol::{
-    FrameError, FromHost, MAX_FRAME_DEPTH, MAX_FRAME_VALUES, MAX_FROM_HOST, MAX_LINE, MAX_MESSAGE, MAX_TO_HOST, ToHost, check_command, check_dialog_args, cut,
-    encode_frame, read_frame, send_frame,
+    FrameError, FromHost, MAX_FRAME_DEPTH, MAX_FRAME_VALUES, MAX_FROM_HOST, MAX_LINE, MAX_MESSAGE, MAX_TO_HOST, ToHost, check_command, check_dialog_args,
+    check_window, cut, encode_frame, read_frame, send_frame,
 };
 use super::{SCRIPT_HOST_FLAG, host};
-use crate::bounds::{MAX_CALLS, MAX_OUTPUT_BYTES};
+use crate::bounds::{MAX_CALLS, MAX_OUTPUT_BYTES, MAX_WINDOW_BYTES};
 use crate::{Modal, RunOptions};
 
 /// Memory a host may use unless the options say otherwise: less on a 32-bit system, whose
@@ -99,6 +99,9 @@ pub enum Event {
     /// Show this dialog, then [`Reply::Dialog`] with the answer (`null` for an alert or a
     /// cancelled prompt, a boolean for confirm, a string for prompt).
     Dialog(Modal),
+    /// Show or update (`Some`, the window's controls) or hide (`None`) a ScriptUI window that
+    /// does not wait. Needs no reply.
+    Window { id: u32, window: Option<Value> },
     /// The run ended. After this, close any dialog of the run that is still open.
     Finished(Result<(), Failure>),
 }
@@ -358,6 +361,8 @@ struct Shared {
     output: std::sync::atomic::AtomicUsize,
     /// Output lines relayed so far.
     relayed: std::sync::atomic::AtomicUsize,
+    /// Bytes of window updates relayed so far.
+    windows: std::sync::atomic::AtomicUsize,
     /// Requests (commands and dialogs) handed to the interface's queue so far.
     requests: std::sync::atomic::AtomicUsize,
     time_limit: Duration,
@@ -407,7 +412,7 @@ impl Shared {
     /// bytes and a dialog no output, so the byte bound alone would not hold them.
     fn relay_one(&self) -> bool {
         if self.relayed.fetch_add(1, Ordering::SeqCst) >= MAX_CALLS {
-            self.kill(Verdict::Violation(format!("more than {MAX_CALLS} commands, dialogs and output lines")));
+            self.kill(Verdict::Violation(format!("more than {MAX_CALLS} commands, dialogs, output lines and window updates")));
             return false;
         }
         true
@@ -659,6 +664,7 @@ impl IsolatedJob {
             reported: AtomicBool::new(false),
             output: std::sync::atomic::AtomicUsize::new(0),
             relayed: std::sync::atomic::AtomicUsize::new(0),
+            windows: std::sync::atomic::AtomicUsize::new(0),
             requests: std::sync::atomic::AtomicUsize::new(0),
             time_limit: options.time_limit,
             memory_limit,
@@ -1151,6 +1157,24 @@ fn relay(output: &mut ChildStdout, shared: &Shared, events: &SyncSender<Event>, 
                     return None;
                 }
                 Event::Output(line)
+            }
+            FromHost::Window { id, window } => {
+                if !shared.relay_one() {
+                    return None;
+                }
+                if let Some(Err(d)) = window.as_ref().map(check_window) {
+                    shared.kill(Verdict::Violation(d));
+                    return None;
+                }
+                // Bounded on their own: the interface handles every update, keeping the latest
+                // controls of each window.
+                let len = window.as_ref().map_or(0, |w| w.to_string().len());
+                let total = shared.windows.fetch_add(len, Ordering::SeqCst).saturating_add(len);
+                if total > MAX_WINDOW_BYTES {
+                    shared.kill(Verdict::Violation(format!("more than {} MiB of window updates", MAX_WINDOW_BYTES >> 20)));
+                    return None;
+                }
+                Event::Window { id, window }
             }
             // Handled before this match; listed so the match is complete.
             FromHost::Finished { .. } => return None,

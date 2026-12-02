@@ -387,6 +387,8 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
         }
     };
     Some(match req.method.as_str() {
+        // A script window's set may click one of its buttons, which lets the script go on.
+        "ui.dialog.set" if let Some(error) = script_answer_refused(app, id) => err(error),
         "ui.dialog.set" => set(app, ctx, id, p),
         "ui.dialog.confirm" => confirm(app, ctx, id, p),
         // Cancelling a script's dialog answers it too (`null`, `false`): judged as confirming is.
@@ -466,6 +468,10 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         && let Err(error) = authorize(&command, &params)
     {
         return err(error);
+    }
+    // A script window stays open when its default button is clicked: the click answers the run.
+    if let Some(clicked) = crate::scripts::confirm_window(app, id) {
+        return Reply::from_result(clicked.map(|()| Value::Null));
     }
     // The unsaved-changes prompt answers with what is left to answer: whether another prompt or a file dialog is open.
     let unsaved = is_unsaved(app, id);

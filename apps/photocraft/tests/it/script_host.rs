@@ -129,6 +129,50 @@ fn a_run_adds_files_to_a_chosen_folder_but_does_not_replace_its_files() {
 
 /// The app finds a command's document by the parameter the script host names it with: the two
 /// crates must spell it the same, or every edit would run on whichever document is active.
+/// A ScriptUI dialog and a palette through the shipped host: the palette's controls reach the
+/// app without waiting, the dialog waits for the user's click, its handler runs in the host
+/// between events, and both are hidden at the end.
+#[test]
+fn a_scriptui_dialog_and_palette_run_in_the_shipped_host() {
+    let mut commands = Commands(Session::new());
+    let mut run = start(
+        "var p = new Window('palette', 'Progress'); p.add('statictext', undefined, 'busy'); p.show();
+         var w = new Window('dialog', 'Count');
+         var label = w.add('statictext', undefined, '0');
+         var more = w.add('button', undefined, 'More');
+         more.onClick = function () { label.text = String(Number(label.text) + 1); if (label.text == '2') w.close(7); };
+         var r = w.show(); p.close();
+         $.writeln(r, ' ', label.text);",
+    );
+    let (mut lines, mut windows, mut asked) = (Vec::new(), Vec::new(), Vec::new());
+    // Every event of each pump, in order: a palette's update and the dialog after it can come
+    // in one.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut ended = None;
+    while ended.is_none() {
+        assert!(Instant::now() < deadline, "the run never ended");
+        for event in run.pump(&mut commands, Duration::from_millis(8)) {
+            match event {
+                ScriptEvent::Output(line) => lines.push(line),
+                ScriptEvent::Window { id, window } => windows.push((id, window.map(|w| w["style"].clone()))),
+                ScriptEvent::Dialog { kind: ScriptDialog::Window, args } => {
+                    asked.push(args["window"]["children"][0]["text"].clone());
+                    let more = args["window"]["children"][1]["id"].clone();
+                    run.answer(json!({"event": "click", "id": more, "values": []})).unwrap();
+                }
+                other => ended = Some(other),
+            }
+        }
+    }
+    let ended = ended.unwrap();
+    assert_eq!(ended, ScriptEvent::Finished(Ok(())), "{lines:?}");
+    assert_eq!(lines, ["7 2"], "the handler ran once per click, in the host");
+    assert_eq!(asked, [json!("0"), json!("1")], "each wait shows the controls as the handler left them");
+    assert_eq!(windows.first(), Some(&(0, Some(json!("palette")))), "the palette came without a wait");
+    let hidden: Vec<u32> = windows.iter().filter(|(_, w)| w.is_none()).map(|(id, _)| *id).collect();
+    assert_eq!(hidden.len(), 2, "the dialog and the palette were hidden: {windows:?}");
+}
+
 #[test]
 fn the_app_and_the_script_host_name_a_commands_document_alike() {
     assert_eq!(photocraft_ui_egui::ON_DOCUMENT, photocraft_script_js::commands::ON_DOCUMENT);

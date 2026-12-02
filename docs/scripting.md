@@ -29,11 +29,22 @@ platform gains a test run or a feature.
 - Ask the user for files and folders with `File.openDialog`, `File.saveDialog` and
   `Folder.selectDialog`, and save copies with `saveAs` and `exportDocument` (see Saves and the
   file system below).
+- Build windows with ScriptUI (`new Window("dialog" | "palette", title)` and `add`): groups,
+  panels, static text, buttons, checkboxes, radio buttons, edit fields, drop-down lists, list
+  boxes, progress bars and sliders, with `onClick` and `onChange` handlers, `defaultElement` and
+  `cancelElement`. A dialog's `show()` waits for the user and runs the handlers between events;
+  it is one of the app's dialogs, titled "Script: <name>", and stays one dialog while a handler
+  runs, its controls off meanwhile. Enter clicks the default button and Escape the cancel button
+  (or closes the window). Automation lists its values (`ui.inspect`), sets them by control id and
+  clicks a button with `ui.dialog.set` (`"field": "click"`), and `ui.dialog.confirm` clicks the
+  default button. A palette doesn't wait: it shows over the canvas while the script goes on,
+  updated by `update()` and `app.refresh()`, its controls only shown. At most 4,096 controls a
+  run, nested at most 16 deep, and 256 MiB of palette updates.
 - Each edit names the document it is for, so a tab the user switches or closes while the script
   runs can't make it edit another document. A run's edits of one document are one History step.
 
-A busy run offers **Stop** after half a second, and each of a script's dialogs has **Stop
-Script**, so a script that keeps asking can still be ended. While a script's dialog is open, the
+A busy run offers **Stop** after half a second, and each of a script's dialogs (ScriptUI's
+included) has **Stop Script**, so a script that keeps asking can still be ended. While a script waits at its dialog, the
 app runs no other command, as under any of its own dialogs; the automation channel included.
 While the app is in another dialog (or another modal state, such as a pending crop), the script's
 next command waits, as a click would; the app notices a run that ended meanwhile (its host died)
@@ -70,8 +81,8 @@ resident size as a second line. The app's own allocator is the system's, unchang
 
 **Other limits.** The run's clock stops while the app answers a command or the user a dialog,
 but a command answer may take at most 30 minutes and an open dialog at most 12 hours before the
-run ends. A run may compute for 30 minutes in all. Commands, dialogs and output lines together
-are capped in number per run, and output at 32 MiB. The app gives one run's commands at most 30
+run ends. A run may compute for 30 minutes in all. Commands, dialogs, output lines and window
+updates together are capped in number per run, and output at 32 MiB. The app gives one run's commands at most 30
 minutes of its own time.
 
 A run may make at most 10,000 layers and 64 documents, counting every layer a duplicate copies.
@@ -133,8 +144,10 @@ breaks its own host process.
 ## Still to do
 
 - Run the tests on macOS and FreeBSD, and by hand on every platform.
-- ScriptUI windows, the Scripts Manager, script steps in actions, and scripts in the browser,
-  each in its own pull request.
+- The Scripts Manager, script steps in actions, and scripts in the browser, each in its own pull
+  request.
+- Interactive palettes (their handlers don't run), and ScriptUI's `tabbedpanel`, `treeview` and
+  `image` controls (adding one is an error; `iconbutton` is drawn as a plain button).
 - Text file reads and writes for scripts, within the files the user chose in the run; the Action
   Manager (`ActionReference`, `executeAction`, `executeActionGet`) for the descriptor-based
   scripts; `doc.save()`.

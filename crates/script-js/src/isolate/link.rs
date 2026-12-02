@@ -59,6 +59,11 @@ impl Host for LinkHost {
         let _ = self.send(&FromHost::Output { line });
     }
 
+    /// Needs no reply: the window is drawn by the app while the run goes on.
+    fn window(&mut self, id: u32, window: Option<&Value>) -> Result<(), HostError> {
+        self.send(&FromHost::Window { id, window: window.cloned() }).map_err(|e| HostError(format!("the window could not be shown: {e}")))
+    }
+
     /// The host has nothing else to do: wait for the answer here.
     fn modal(&mut self, kind: ModalKind, args: &Value) -> Result<Value, HostError> {
         self.send(&FromHost::Dialog { kind: kind.into(), args: args.clone() }).map_err(|e| HostError(format!("The dialog could not be shown: {e}")))?;

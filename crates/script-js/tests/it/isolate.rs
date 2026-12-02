@@ -62,6 +62,8 @@ struct Seen {
     result: Result<(), Failure>,
     lines: Vec<String>,
     dialogs: Vec<ModalKind>,
+    /// Window updates: the window id and whether it was shown (`true`) or hidden.
+    windows: Vec<(u32, bool)>,
     elapsed: Duration,
 }
 
@@ -70,7 +72,7 @@ struct Seen {
 fn drive(job: &mut IsolatedJob, mut session: Option<&mut Session>, answers: &[Value], mut each: impl FnMut(&mut IsolatedJob, &Event)) -> Seen {
     let start = Instant::now();
     let mut answers: VecDeque<Value> = answers.iter().cloned().collect();
-    let (mut lines, mut dialogs) = (Vec::new(), Vec::new());
+    let (mut lines, mut dialogs, mut windows) = (Vec::new(), Vec::new(), Vec::new());
     loop {
         assert!(start.elapsed() < Duration::from_secs(60), "the run never finished");
         let Some(event) = job.poll(Duration::from_millis(20)) else { continue };
@@ -88,7 +90,8 @@ fn drive(job: &mut IsolatedJob, mut session: Option<&mut Session>, answers: &[Va
                 dialogs.push(m.kind);
                 let _ = job.reply(Reply::Dialog(answers.pop_front().unwrap_or(Value::Null)));
             }
-            Event::Finished(result) => return Seen { result, lines, dialogs, elapsed: start.elapsed() },
+            Event::Window { id, window } => windows.push((id, window.is_some())),
+            Event::Finished(result) => return Seen { result, lines, dialogs, windows, elapsed: start.elapsed() },
         }
     }
 }
@@ -433,8 +436,9 @@ fn an_untrusted_host_cannot_reach_other_commands_or_oversize_the_app() {
         ("bad params", frame(&json!({"type": "execute", "id": "document.activate", "params": {"offset": 1}})), Some("is not one it takes")),
         // A file picker with an argument its kind doesn't take (only Open takes `multiple`).
         ("file picker", frame(&json!({"type": "dialog", "kind": "save_file", "args": {"multiple": true}})), None),
-        // Nor is a message the protocol doesn't have: a window.
-        ("window", frame(&json!({"type": "window", "id": 0, "window": null})), None),
+        // A window whose controls are not an object.
+        ("window", frame(&json!({"type": "window", "id": 0, "window": 5})), None),
+        // Nor is a message the protocol doesn't have.
         ("own history key", frame(&json!({"type": "execute", "id": "session.inspect", "params": {"coalesce": "someone-else"}})), None),
         ("oversize", vec![0xFF, 0xFF, 0xFF, 0x7F], None),
         ("malformed", frame(&json!({"type": "format_disk"})), None),
@@ -605,7 +609,7 @@ fn a_host_that_streams_too_many_empty_lines_is_stopped() {
     paths.iter().for_each(|p| drop(std::fs::remove_file(p)));
     report("empty line flood host", &seen);
     assert_eq!(failure(&seen).kind, FailureKind::HostViolation);
-    assert!(failure(&seen).message.contains("dialogs and output lines"), "{}", failure(&seen).message);
+    assert!(failure(&seen).message.contains("output lines and window updates"), "{}", failure(&seen).message);
     assert_eq!(seen.lines.len(), photocraft_script_js::bounds::MAX_CALLS);
 }
 
@@ -1155,4 +1159,120 @@ fn a_poll_with_no_time_limit_still_returns_the_next_event() {
         Some(Event::Output(line)) => assert_eq!(line, "here"),
         other => panic!("{other:?}"),
     }
+}
+
+/// A ScriptUI dialog in the script host: its handlers run live between events, without
+/// replaying the script, and a palette's updates arrive without waiting.
+#[test]
+fn a_scriptui_dialog_runs_its_handlers_live_in_the_script_host() {
+    let src = r#"
+        $.writeln("start");
+        var w = new Window("dialog", "Count");
+        var label = w.add("statictext", undefined, "0");
+        var more = w.add("button", undefined, "More");
+        more.onClick = function () { label.text = String(Number(label.text) + 1); };
+        w.add("button", undefined, "OK");
+        var r = w.show();
+        var p = new Window("palette");
+        p.add("progressbar", undefined, 0, 10);
+        p.show();
+        p.close();
+        $.writeln(r, " ", label.text);
+    "#;
+    let events = [json!({"event": "click", "id": 2}), json!({"event": "click", "id": 2}), json!({"event": "click", "id": 3})];
+    let mut job = IsolatedJob::spawn(src.into(), options("scriptui")).unwrap();
+    let mut labels = Vec::new();
+    let seen = drive(&mut job, None, &events, |_, e| {
+        if let Event::Dialog(m) = e {
+            labels.push(m.args["window"]["children"][0]["text"].clone());
+        }
+    });
+    report("scriptui", &seen);
+    assert!(seen.result.is_ok(), "{:?}", seen.result);
+    assert_eq!(seen.lines, ["start", "1 2"], "the script ran once, not once per event");
+    assert_eq!(seen.dialogs, [ModalKind::Window; 3]);
+    assert_eq!(labels, [json!("0"), json!("1"), json!("2")]);
+    assert_eq!(seen.windows, [(0, false), (4, true), (4, false)]);
+}
+
+/// A window too large for one frame to the app (control characters take six bytes each in JSON)
+/// is the script's error, not a window silently left as it was.
+#[test]
+fn a_window_too_large_to_send_is_the_scripts_error() {
+    let src = r#"
+        var p = new Window("palette");
+        p.add("statictext", undefined, new Array(12 * 1024 * 1024 + 1).join("\u0001"));
+        try { p.show(); $.writeln("shown"); } catch (e) { $.writeln("caught ", e.message.indexOf("could not be shown") >= 0); }
+        p.close();
+    "#;
+    let mut opts = options("bigwindow");
+    opts.time_limit = SLOW_LIMIT;
+    let mut job = IsolatedJob::spawn(src.into(), opts).unwrap();
+    let seen = drive(&mut job, None, &[], |_, _| {});
+    report("big window", &seen);
+    assert!(seen.result.is_ok(), "{:?}", seen.result);
+    assert_eq!(seen.lines, ["caught true"]);
+    assert!(seen.windows.is_empty(), "nothing was sent, and no hide either");
+}
+
+/// A progress palette sends its whole window with every update; those are bounded on their own,
+/// so a long batch is not stopped by the output lines' bound.
+#[test]
+fn a_progress_palette_is_not_held_to_the_output_bound() {
+    let src = r#"
+        var p = new Window("palette"), t = p.add("statictext", undefined, "");
+        var big = p.add("listbox"); for (var i = 0; i < 2000; i++) big.add("item", "row " + i + " xxxxxxxxxxxxxxxx");
+        p.show();
+        for (var n = 0; n < 1000; n++) { t.text = "file " + n; p.update(); }
+        p.close(); $.writeln("done");
+    "#;
+    let mut opts = options("progress");
+    opts.time_limit = SLOW_LIMIT;
+    let mut job = IsolatedJob::spawn(src.into(), opts).unwrap();
+    let mut sent = 0usize;
+    let seen = drive(&mut job, None, &[], |_, e| {
+        if let Event::Window { window: Some(w), .. } = e {
+            sent += serde_json::to_vec(w).map_or(0, |b| b.len());
+        }
+    });
+    report("progress palette", &seen);
+    assert!(seen.result.is_ok(), "{:?}", seen.result);
+    assert_eq!(seen.lines, ["done"]);
+    // Every update reached the interface (shown, 1000 updates, hidden), and together they are
+    // past what output lines may take: they are held to their own bound, not that one.
+    assert_eq!(seen.windows.len(), 1002, "{:?}", seen.windows.len());
+    assert!(sent > photocraft_script_js::bounds::MAX_OUTPUT_BYTES, "{sent}");
+}
+
+/// The deepest window a script may build reaches the interface through the script host.
+#[test]
+fn the_deepest_window_a_script_may_build_reaches_the_interface() {
+    let src = format!(
+        "var w = new Window('dialog'); var g = w; for (var i = 1; i < {}; i++) g = g.add('group'); g.add('button', undefined, 'OK'); w.show();",
+        photocraft_script_js::scriptui::MAX_DEPTH
+    );
+    let mut job = IsolatedJob::spawn(src, options("deepest")).unwrap();
+    let ok = photocraft_script_js::scriptui::MAX_DEPTH;
+    let seen = drive(&mut job, None, &[json!({"event": "click", "id": ok})], |_, _| {});
+    report("deepest window", &seen);
+    assert!(seen.result.is_ok(), "{:?}", seen.result);
+    assert_eq!(seen.dialogs, [ModalKind::Window]);
+}
+
+/// A host that sends a window nested deeper than the app accepts is stopped.
+#[cfg(unix)]
+#[test]
+fn a_host_sending_a_too_deep_window_is_stopped() {
+    let mut window = json!({"id": 0, "type": "group"});
+    // Over the app's nesting limit (16), under what serde_json itself refuses.
+    for i in 1..20 {
+        window = json!({"id": i, "type": "group", "children": [window]});
+    }
+    let frames = frame(&json!({"type": "window", "id": 0, "window": window}));
+    let (mut job, paths) = shell_host("deepwindow", &[("frames", frames)], "cat {frames}; sleep 30");
+    let seen = drive(&mut job, None, &[], |_, _| {});
+    paths.iter().for_each(|p| drop(std::fs::remove_file(p)));
+    report("deep window host", &seen);
+    assert_eq!(failure(&seen).kind, FailureKind::HostViolation);
+    assert!(failure(&seen).message.contains("nested more than 16 deep"), "{}", failure(&seen).message);
 }

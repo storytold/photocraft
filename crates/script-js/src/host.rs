@@ -37,4 +37,15 @@ pub trait Host {
     /// # Errors
     /// The dialog could not be shown or answered; the run ends with this message.
     fn modal(&mut self, kind: ModalKind, args: &Value) -> Result<Value, HostError>;
+
+    /// Show or update a ScriptUI window that does not wait for the user (a palette, or a dialog
+    /// between its events) with its controls, or hide it (`None`): `id` names the window, as the
+    /// window's id in `window`'s controls. The default ignores it.
+    ///
+    /// # Errors
+    /// The window could not be sent; the script gets this as a catchable error.
+    fn window(&mut self, id: u32, window: Option<&Value>) -> Result<(), HostError> {
+        let _ = (id, window);
+        Ok(())
+    }
 }

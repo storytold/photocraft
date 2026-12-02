@@ -734,3 +734,184 @@ fn duplicates_are_charged_the_layers_they_make() {
         assert_eq!(layers(commands.app), commands.budget.layers - charged, "merged: {merged}");
     }
 }
+
+/// The one shown control labelled `label`: a dialog also lays its body out once unseen.
+fn shown<'h>(h: &'h Harness<'static, Box<PhotocraftApp>>, label: &'h str) -> egui_kittest::Node<'h> {
+    use egui_kittest::kittest::NodeT as _;
+    let mut found = h.query_all_by_label(label).filter(|n| !n.accesskit_node().is_hidden());
+    let node = found.next().unwrap_or_else(|| panic!("no shown control labelled {label}"));
+    assert!(found.next().is_none(), "more than one shown control labelled {label}");
+    node
+}
+
+/// A ScriptUI dialog of window `id`: a label, a More button and a default OK.
+fn script_window(id: u32, label: &str) -> Act {
+    dialog(
+        ScriptDialog::Window,
+        json!({"id": id, "window": {"id": id, "type": "window", "style": "dialog", "text": "Count", "children": [
+            {"id": id + 1, "type": "statictext", "text": label},
+            {"id": id + 2, "type": "button", "text": "More"},
+            {"id": id + 3, "type": "button", "text": "OK", "default": true}
+        ]}}),
+    )
+}
+
+/// A ScriptUI dialog stays one dialog while its handler runs: the user's click answers the run,
+/// the handler's commands run (the dialog doesn't hold them back), and the same dialog waits again
+/// with the controls as the handler left them, until the script hides it.
+#[test]
+fn a_scriptui_dialog_answers_its_events_and_stays_between_them() {
+    let log = Log::default();
+    let program = vec![
+        Act::Run("file.new", json!({"width": 8, "height": 8})),
+        script_window(0, "0"),
+        Act::Run("layer.new.layer", json!({"name": "From the handler"})),
+        script_window(0, "1"),
+        Act::Emit(ScriptEvent::Window { id: 0, window: None }),
+    ];
+    let mut h = harness(vec![program], &log, vec![]);
+    start_named(h.state_mut(), "count.jsx");
+    h.run_steps(4);
+    let first = waits_at(h.state()).expect("the run waits at its window");
+    shown(&h, "More").click();
+    h.run_steps(6);
+    let answered = log.answers.borrow().clone();
+    assert_eq!((&answered[0]["event"], &answered[0]["id"]), (&json!("click"), &json!(2)));
+    assert_eq!(layer_names(h.state()), ["From the handler"], "the handler's command ran with its window open");
+    assert_eq!(waits_at(h.state()), Some(first), "the same dialog waits again");
+    shown(&h, "1");
+    shown(&h, "OK").click();
+    h.run_steps(6);
+    assert_eq!(log.answers.borrow().len(), 2);
+    assert!(!h.state().scripts.running() && !h.state().dialog_open(), "hidden when the script is done with it");
+}
+
+/// Automation lists a ScriptUI dialog with its values and clicks its buttons; an agent whose
+/// policy may not run scripts may not.
+#[test]
+fn automation_clicks_a_scriptui_dialog_unless_its_policy_refuses_scripts() {
+    for refused in [false, true] {
+        let log = Log::default();
+        let mut app = app(vec![vec![script_window(4, "0")]], &log);
+        start_named(&mut app, "count.jsx");
+        settle(&mut app);
+        if refused {
+            app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+        }
+        let id = open_id(&app).value().to_string();
+        let reply = call(&mut app, "ui.dialog.set", json!({"dialog": id, "field": "click", "value": 6}));
+        take(&mut app, &egui::Context::default());
+        if refused {
+            assert_ne!(reply["ok"], true, "{reply}");
+            assert!(log.answers.borrow().is_empty());
+        } else {
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(log.answers.borrow()[0]["id"], 6);
+        }
+    }
+}
+
+/// Stop Script on a ScriptUI dialog stops the run without an event for it.
+#[test]
+fn stop_script_at_a_scriptui_dialog_ends_the_run() {
+    let log = Log::default();
+    let mut h = harness(vec![vec![script_window(0, "0")]], &log, vec![]);
+    start_named(h.state_mut(), "count.jsx");
+    h.run_steps(4);
+    h.get_by_label("Stop Script").click();
+    h.run_steps(6);
+    assert_eq!(log.cancels.get(), 1);
+    assert!(log.answers.borrow().is_empty(), "{:?}", log.answers.borrow());
+    assert!(!h.state().scripts.running() && !h.state().dialog_open());
+}
+
+/// A palette is shown while the run goes on, and goes when the script hides it.
+#[test]
+fn a_palette_shows_until_the_script_hides_it() {
+    let log = Log::default();
+    let palette =
+        json!({"id": 3, "type": "window", "style": "palette", "text": "Progress", "children": [{"id": 4, "type": "statictext", "text": "Working on it"}]});
+    let program = vec![
+        Act::Emit(ScriptEvent::Window { id: 3, window: Some(palette) }),
+        dialog(ScriptDialog::Alert, json!(["Pause"])),
+        Act::Emit(ScriptEvent::Window { id: 3, window: None }),
+    ];
+    let mut h = harness(vec![program], &log, vec![]);
+    start_named(h.state_mut(), "batch.jsx");
+    h.run_steps(4);
+    shown(&h, "Working on it");
+    h.get_by_label("OK").click();
+    h.run_steps(6);
+    assert!(h.query_by_label("Working on it").is_none(), "hidden");
+}
+
+/// A dialog a handler opens goes over the window it came from, which stays the same dialog and
+/// waits again once the second is done.
+#[test]
+fn a_second_scriptui_dialog_goes_over_the_first() {
+    let log = Log::default();
+    let program =
+        vec![script_window(0, "first"), script_window(10, "second"), Act::Emit(ScriptEvent::Window { id: 10, window: None }), script_window(0, "first again")];
+    let mut app = app(vec![program], &log);
+    start_named(&mut app, "two.jsx");
+    settle(&mut app);
+    let first = open_id(&app);
+    assert_eq!(call(&mut app, "ui.dialog.set", json!({"dialog": first.value().to_string(), "field": "click", "value": 2}))["ok"], true);
+    take(&mut app, &egui::Context::default());
+    settle(&mut app);
+    let second = open_id(&app);
+    assert_ne!(second, first);
+    assert_eq!(app.framework.dialogs.stack().ids().filter(|d| *d == first).count(), 1, "the first is still open, under it");
+    assert_eq!(call(&mut app, "ui.dialog.set", json!({"dialog": second.value().to_string(), "field": "click", "value": 12}))["ok"], true);
+    take(&mut app, &egui::Context::default());
+    settle(&mut app);
+    assert_eq!(open_id(&app), first, "the first waits again as the same dialog");
+    assert!(!app.framework.dialogs.stack().ids().any(|d| d == second), "the second is gone");
+}
+
+/// Automation's confirm clicks a ScriptUI dialog's default button and says so; with no default
+/// button it says why not, and the run still waits.
+#[test]
+fn confirm_clicks_a_scriptui_dialogs_default_button() {
+    let log = Log::default();
+    let mut app = app(vec![vec![script_window(0, "0")]], &log);
+    start_named(&mut app, "count.jsx");
+    settle(&mut app);
+    let id = open_id(&app).value().to_string();
+    let reply = call(&mut app, "ui.dialog.confirm", json!({"dialog": id}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(log.answers.borrow()[0]["id"], 3, "the default button");
+
+    let log = Log::default();
+    let bare = dialog(
+        ScriptDialog::Window,
+        json!({"id": 0, "window": {"id": 0, "type": "window", "style": "dialog", "children": [{"id": 1, "type": "button", "text": "Go"}]}}),
+    );
+    let mut app = self::app(vec![vec![bare]], &log);
+    start_named(&mut app, "bare.jsx");
+    settle(&mut app);
+    let id = open_id(&app);
+    let reply = call(&mut app, "ui.dialog.confirm", json!({"dialog": id.value().to_string()}));
+    assert_ne!(reply["ok"], true, "{reply}");
+    assert!(log.answers.borrow().is_empty());
+    assert_eq!(waits_at(&app), Some(id));
+}
+
+/// Stop Script on a window under the dialog the run waits at (a handler's alert) stops the run,
+/// and the alert goes with it.
+#[test]
+fn stop_script_on_a_lower_window_closes_the_dialog_the_run_waits_at() {
+    let log = Log::default();
+    let mut h = harness(vec![vec![script_window(0, "0"), dialog(ScriptDialog::Alert, json!(["From the handler"]))]], &log, vec![]);
+    start_named(h.state_mut(), "count.jsx");
+    h.run_steps(4);
+    let window = waits_at(h.state()).unwrap();
+    shown(&h, "More").click();
+    h.run_steps(6);
+    assert_ne!(waits_at(h.state()), Some(window), "the run waits at the alert");
+    // The window's Stop Script, as a click on it would answer it.
+    h.state_mut().framework.dialogs.get_mut_by_id::<window::ScriptWindow>(window).unwrap().stop_for_test();
+    h.run_steps(6);
+    assert_eq!(log.cancels.get(), 1);
+    assert!(!h.state().scripts.running() && !h.state().dialog_open(), "the alert went with the run");
+}

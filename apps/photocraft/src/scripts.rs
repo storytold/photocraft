@@ -71,6 +71,7 @@ fn dialog_kind(kind: ModalKind) -> ScriptDialog {
         ModalKind::OpenFile => ScriptDialog::OpenFile,
         ModalKind::SaveFile => ScriptDialog::SaveFile,
         ModalKind::SelectFolder => ScriptDialog::SelectFolder,
+        ModalKind::Window => ScriptDialog::Window,
     }
 }
 
@@ -114,6 +115,10 @@ impl ScriptRun for HostRun {
                 // The host goes on running: its next message is likely close behind.
                 Event::Output(line) => {
                     out.push(ScriptEvent::Output(line));
+                    replied = true;
+                }
+                Event::Window { id, window } => {
+                    out.push(ScriptEvent::Window { id, window });
                     replied = true;
                 }
                 Event::Dialog(modal) => {

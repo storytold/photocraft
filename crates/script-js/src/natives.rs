@@ -119,6 +119,18 @@ pub(crate) fn modal_value(ctx: &mut Context, kind: ModalKind, args: Value) -> Js
     answer.map_err(|e| stop(ctx, Stop::Fault(e.0)))
 }
 
+/// Show, update (`Some`) or hide (`None`) a ScriptUI window that does not wait. Counted against
+/// the run's bounds, with the window's size; the host's time counts, as after a command.
+pub(crate) fn window_update(ctx: &mut Context, id: u32, window: Option<Value>) -> JsResult<()> {
+    checkpoint(ctx)?;
+    let bytes = window.as_ref().map_or(0, |w| w.to_string().len());
+    let counted = shared(ctx)?.borrow_mut().bounds.window(bytes);
+    counted.map_err(|m| stop(ctx, Stop::Fault(m)))?;
+    let sent = shared(ctx)?.borrow_mut().host.window(id, window.as_ref());
+    checkpoint(ctx)?;
+    sent.map_err(|e| error(e.0))
+}
+
 /// Open a modal dialog of `kind` with the script's arguments as text, and return the user's
 /// answer, waited for in the host call.
 fn modal(ctx: &mut Context, kind: ModalKind, args: &[JsValue]) -> JsResult<JsValue> {
@@ -439,6 +451,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .accessor(js_string!("activeDocument"), Some(get_active), Some(set_active), Attribute::ENUMERABLE)
         // The window is always in front of a script the user ran from it.
         .function(NativeFunction::from_fn_ptr(no_op), js_string!("bringToFront"), 0)
+        .function(NativeFunction::from_fn_ptr(crate::scriptui::refresh), js_string!("refresh"), 0)
         .build();
     crate::dom::install(ctx, &app)?;
     crate::descriptor::install(ctx, &app)?;
@@ -460,6 +473,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.register_global_property(js_string!("$"), dollar, Attribute::all())?;
 
     crate::unit_value::install(ctx)?;
+    crate::scriptui::install(ctx)?;
     crate::files::install(ctx)?;
     Ok(())
 }

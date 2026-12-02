@@ -60,6 +60,9 @@ pub enum FromHost {
     Output { line: String },
     /// Show a dialog; the host waits for [`ToHost::Dialog`].
     Dialog { kind: DialogKind, args: Value },
+    /// A ScriptUI window that does not wait (a palette, or a dialog between events) shown or
+    /// updated with its controls, or hidden (`None`). Needs no reply.
+    Window { id: u32, window: Option<Value> },
     /// The run ended: `None` when the script finished, or the message for the user.
     Finished { error: Option<String> },
 }
@@ -73,6 +76,7 @@ pub enum DialogKind {
     OpenFile,
     SaveFile,
     SelectFolder,
+    Window,
 }
 
 impl From<ModalKind> for DialogKind {
@@ -84,6 +88,7 @@ impl From<ModalKind> for DialogKind {
             ModalKind::OpenFile => Self::OpenFile,
             ModalKind::SaveFile => Self::SaveFile,
             ModalKind::SelectFolder => Self::SelectFolder,
+            ModalKind::Window => Self::Window,
         }
     }
 }
@@ -97,6 +102,7 @@ impl From<DialogKind> for ModalKind {
             DialogKind::OpenFile => Self::OpenFile,
             DialogKind::SaveFile => Self::SaveFile,
             DialogKind::SelectFolder => Self::SelectFolder,
+            DialogKind::Window => Self::Window,
         }
     }
 }
@@ -227,8 +233,8 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R, cap: usize) -> Result
     serde_json::from_slice(&body).map(Some).map_err(|e| FrameError::Malformed(e.to_string()))
 }
 
-/// Most JSON values one message may hold: far more than any command reply or dialog a script
-/// can make.
+/// Most JSON values one message may hold. A ScriptUI window is the largest legitimate message:
+/// 4,096 controls with their properties and list items fit with room to spare.
 pub const MAX_FRAME_VALUES: usize = 1 << 20;
 
 /// About how many JSON values `body` holds: the structural characters outside strings, which
@@ -329,7 +335,58 @@ pub fn check_dialog_args(kind: DialogKind, args: &Value) -> Result<(), String> {
             }
             Ok(())
         }
+        DialogKind::Window => {
+            let Value::Object(m) = args else { return Err("window dialog arguments that are not an object".into()) };
+            if let Some(key) = m.keys().find(|k| !matches!(k.as_str(), "id" | "window")) {
+                return Err(format!("unexpected window dialog argument {}", cut(key, 80)));
+            }
+            // The interface draws windows by a 32-bit id: a larger one could never be shown or
+            // answered, and the run would wait for it forever.
+            let id = m.get("id").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok());
+            match (id, m.get("window")) {
+                (Some(_), Some(w)) => check_window(w),
+                _ => Err("a window dialog without a 32-bit id and controls".into()),
+            }
+        }
     }
+}
+
+/// Most controls a window the app shows may have (the host makes at most
+/// [`crate::scriptui::MAX_ELEMENTS`]).
+const MAX_WINDOW_NODES: usize = crate::scriptui::MAX_ELEMENTS;
+
+/// A window's controls: an object tree of at most [`MAX_WINDOW_NODES`] controls, nested at most
+/// [`crate::scriptui::MAX_DEPTH`] deep, each with a 32-bit `id` and a `type`. Checked
+/// iteratively, so a hostile host cannot overflow the app's stack.
+///
+/// # Errors
+/// What is wrong with it, for the failure message.
+pub fn check_window(window: &Value) -> Result<(), String> {
+    let mut stack = vec![(window, 0usize)];
+    let mut nodes = 0usize;
+    while let Some((node, depth)) = stack.pop() {
+        nodes += 1;
+        if nodes > MAX_WINDOW_NODES {
+            return Err(format!("a window with more than {MAX_WINDOW_NODES} controls"));
+        }
+        if depth > crate::scriptui::MAX_DEPTH {
+            return Err(format!("a window nested more than {} deep", crate::scriptui::MAX_DEPTH));
+        }
+        let Value::Object(m) = node else { return Err("a window control that is not an object".into()) };
+        // The interface draws a control only when its id fits in 32 bits, as the window's must.
+        if m.get("id").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok()).is_none() || !m.get("type").is_some_and(Value::is_string) {
+            return Err("a window control without a 32-bit id or a type".into());
+        }
+        if let Some(kids) = m.get("children") {
+            let Value::Array(kids) = kids else { return Err("window children that are not a list".into()) };
+            // Checked before queueing them: a huge list is refused without allocating for it.
+            if nodes.saturating_add(stack.len()).saturating_add(kids.len()) > MAX_WINDOW_NODES {
+                return Err(format!("a window with more than {MAX_WINDOW_NODES} controls"));
+            }
+            stack.extend(kids.iter().map(|k| (k, depth + 1)));
+        }
+    }
+    Ok(())
 }
 
 fn check_text(text: &str) -> Result<(), String> {

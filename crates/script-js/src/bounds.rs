@@ -8,11 +8,17 @@ pub const MAX_CALLS: usize = 1 << 19;
 /// latest lines, but every line is sent and handled, so their total is bounded here.
 pub const MAX_OUTPUT_BYTES: usize = 32 << 20;
 
+/// Most bytes of ScriptUI window updates one run may send. Each update carries a whole window,
+/// and a palette that shows progress sends one per step, so these are bounded apart from the
+/// output lines.
+pub const MAX_WINDOW_BYTES: usize = 256 << 20;
+
 /// The calls and output a run has made so far.
 #[derive(Debug, Default)]
 pub struct Bounds {
     calls: usize,
     output: usize,
+    windows: usize,
     /// Why the run must stop, once a bound was crossed. Every later call fails with it.
     overflow: Option<String>,
 }
@@ -40,6 +46,21 @@ impl Bounds {
             Some(m) => Err(self.overflow.insert(m).clone()),
             None => Ok(()),
         }
+    }
+
+    /// Count one window update of `bytes` (serialized controls) as a host call: `Err` with the
+    /// reason once the run has sent more window updates than it may, or crossed another bound.
+    ///
+    /// # Errors
+    /// The named error of the bound crossed, now or by an earlier call.
+    pub fn window(&mut self, bytes: usize) -> Result<(), String> {
+        self.call(0)?;
+        self.windows = self.windows.saturating_add(bytes);
+        if self.windows > MAX_WINDOW_BYTES {
+            let m = format!("The script was stopped: it sent more than {} MiB of window updates.", MAX_WINDOW_BYTES >> 20);
+            return Err(self.overflow.insert(m).clone());
+        }
+        Ok(())
     }
 }
 

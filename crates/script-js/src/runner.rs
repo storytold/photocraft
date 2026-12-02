@@ -62,6 +62,10 @@ pub enum ModalKind {
     SaveFile,
     /// `Folder.selectDialog(prompt)`: `{"prompt"}`; the answer is a path or `null`.
     SelectFolder,
+    /// A ScriptUI dialog's `show()`: `{"id", "window"}`, the window's controls. The answer is
+    /// the user's event: `{"event": "click" | "change" | "changing" | "close", "id": control,
+    /// "values": [{"id": control, "value": …}]}`, the values the user changed (see `scriptui`).
+    Window,
 }
 
 /// A dialog the UI must answer before the run can continue.

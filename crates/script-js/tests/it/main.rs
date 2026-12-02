@@ -6,6 +6,7 @@ mod isolate;
 mod jobs;
 mod panic;
 mod run;
+mod scriptui;
 mod session_host;
 
 /// A clock tests move by hand, for time limits that must not depend on how fast the machine is.

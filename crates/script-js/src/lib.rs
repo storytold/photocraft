@@ -26,6 +26,7 @@ mod natives;
 pub mod preprocess;
 mod runner;
 mod scan;
+pub mod scriptui;
 mod unit_value;
 mod value;
 
