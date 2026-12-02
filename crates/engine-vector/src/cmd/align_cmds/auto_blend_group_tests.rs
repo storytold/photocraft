@@ -246,7 +246,7 @@ type Build = fn(&mut Session, LayerId, LayerId) -> Vec<LayerId>;
 /// Auto-Blend stays unavailable and changes neither the document nor the history.
 #[test]
 fn other_group_selections_keep_todays_refusal() {
-    let builds: [(&str, Build); 12] = [
+    let builds: [(&str, Build); 13] = [
         ("a group alone", |s, _, right| vec![group_of(s, right, "G")]),
         ("an empty group and a pixel layer", |s, left, _| {
             let r = s.execute("layer.new.group", json!({"name": "Empty"})).unwrap();
@@ -307,6 +307,12 @@ fn other_group_selections_keep_todays_refusal() {
                 Ok(())
             })
             .unwrap();
+            vec![left, g]
+        }),
+        ("a group clipped to the layer below and a pixel layer", |s, left, right| {
+            let g = group_of(s, right, "G");
+            s.execute("layer.createClippingMask", json!({"layer": g.0})).unwrap();
+            assert!(s.active().unwrap().doc.layer(g).unwrap().clipped, "Layer > Create Clipping Mask clips a group too");
             vec![left, g]
         }),
     ];
