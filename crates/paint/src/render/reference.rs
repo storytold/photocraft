@@ -4,6 +4,15 @@ use crate::tile::GrayTile;
 use crate::{soft_exp, tip_reach, tip_shape};
 use photocraft_geom::Point;
 
+/// Independent scalar form of the corrected hard-ellipse distance.
+fn hard_ellipse_reference_coverage(u: f32, v: f32, ro: f32, rm: f32, distance: f32) -> f32 {
+    if !distance.is_finite() {
+        return 0.0;
+    }
+    let normal = (u * ro * ro).hypot(v);
+    if normal > 0.0 { (0.5 + (rm - distance) * distance / normal).clamp(0.0, 1.0) } else { 1.0 }
+}
+
 impl BrushContext {
     fn rasterize_reference(&self, d: &Dab, dual: bool, rect: Rect, out: &mut Vec<f32>, mut depth: Option<&mut Vec<f32>>) {
         let (w, h) = (rect.width() as usize, rect.height() as usize);
@@ -56,6 +65,7 @@ impl BrushContext {
         // sampling only the pixel centre made a tiny dab's total coverage swing with its sub-pixel
         // position, and thin lines beaded.
         let small = mips.is_none() && !aliased && rm < SMALL_TIP_RADIUS;
+        let hard_ellipse = !dual && hardness >= 1.0 && ro < 1.0 && mips.is_none() && !aliased && !small && proj.is_none();
         let small_reach2 = (reach + 0.75) * (reach + 0.75);
         for yy in 0..h {
             let y = rect.y0 + yy as i32;
@@ -93,7 +103,13 @@ impl BrushContext {
                             continue;
                         }
                         let dd = d2.sqrt();
-                        let val = if aliased { if dd <= rm { 1.0 } else { 0.0 } } else { dab_coverage(dd, rm, hardness) };
+                        let val = if aliased {
+                            if dd <= rm { 1.0 } else { 0.0 }
+                        } else if hard_ellipse {
+                            hard_ellipse_reference_coverage(u, v, ro, rm, dd)
+                        } else {
+                            dab_coverage(dd, rm, hardness)
+                        };
                         (val, dd / rm)
                     }
                     Some(m) => {
@@ -129,7 +145,7 @@ impl BrushContext {
     }
 }
 
-fn compare(ctx: &BrushContext, dab: &Dab, dual: bool, rect: Rect, with_depth: bool) {
+pub(super) fn compare(ctx: &BrushContext, dab: &Dab, dual: bool, rect: Rect, with_depth: bool) {
     // Reused, dirty buffers also check clearing and resizing.
     let (mut actual, mut expected) = (vec![0.75; 19], vec![0.75; 19]);
     let (mut actual_depth, mut expected_depth) = (vec![0.25; 23], vec![0.25; 23]);
