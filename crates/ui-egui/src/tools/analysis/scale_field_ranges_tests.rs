@@ -14,7 +14,10 @@ use crate::{PhotocraftApp, Services};
 
 const COMMAND: &str = "image.analysis.setMeasurementScale";
 type H = Harness<'static, Box<PhotocraftApp>>;
-thread_local! { static MARK: Cell<char> = const { Cell::new('.') }; }
+thread_local! {
+    static MARK: Cell<char> = const { Cell::new('.') };
+    static GROUP: Cell<Option<char>> = const { Cell::new(None) };
+}
 
 fn open(width: u32, height: u32, scale: Option<Value>) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
@@ -24,7 +27,9 @@ fn open(width: u32, height: u32, scale: Option<Value>) -> H {
     }
     let mut h = Harness::builder().with_size(egui::vec2(1000.0, 700.0)).build_app(
         |ui, app| {
-            MARK.set(Env::of(ui).format().separators().0);
+            let (decimal, group) = Env::of(ui).format().separators();
+            MARK.set(decimal);
+            GROUP.set(group);
             crate::dialogs::run(app, ui);
         },
         app,
@@ -75,6 +80,22 @@ fn localized(text: &str) -> String {
     text.replace('.', &MARK.get().to_string())
 }
 
+/// Ignore only this environment's grouping mark between digits, retaining decimal spelling and the full message.
+fn ungrouped_alert(text: &str) -> String {
+    let mut written = String::new();
+    let mut chars = text.chars().peekable();
+    let mut previous = None;
+    while let Some(c) = chars.next() {
+        let grouping =
+            Some(c) == GROUP.get() && c != MARK.get() && previous.is_some_and(|c: char| c.is_ascii_digit()) && chars.peek().is_some_and(char::is_ascii_digit);
+        if !grouping {
+            written.push(c);
+        }
+        previous = Some(c);
+    }
+    written
+}
+
 #[test]
 fn document_diagonal_floor_is_exact_and_widened_before_squaring() {
     for (width, height, expected) in [(400, 300, 500.0), (1000, 1000, 1414.0), (100, 50, 111.0), (0, 0, 1.0)] {
@@ -93,7 +114,7 @@ fn pixel_lengths_commit_whole_and_raise_the_real_titled_alert() {
             type_and_tab(&mut h, Role::SpinButton, "Pixel Length", &typed);
             assert_eq!(fields(&h).number("pixelLength"), Some(expected), "{width}x{height}, {typed}");
             let message = alert(&h).expect("committing an invalid integer opens the actual range alert");
-            assert!(message.contains(&format!("An integer between 1 and {max} is required.")), "{message}");
+            assert!(ungrouped_alert(&message).contains(&format!("An integer between 1 and {max} is required.")), "{message}");
             assert!(message.contains("Closest value inserted."), "{message}");
             let titles: Vec<_> = h.query_all_by_role(Role::Dialog).chain(h.query_all_by_role(Role::AlertDialog)).map(|n| n.accesskit_node().label()).collect();
             assert_eq!(titles, vec![Some("Measurement Scale".into()), Some("Measurement Scale".into())]);
@@ -115,7 +136,7 @@ fn logical_bounds_alert_and_changed_value_rounds_only_at_ui_finish() {
         let message = alert(&h).expect("logical bounds raise the hosted alert");
         // The pinned shared alert trims trailing zeros. Its measured fixed-four-place upper bound spelling
         // remains a #17412 gap; this regression checks the real supported bounds/alert path, not that parity.
-        assert_eq!(message, format!("A number between {} and 10000 is required. Closest value inserted.", localized("0.0001")));
+        assert_eq!(ungrouped_alert(&message), format!("A number between {} and 10000 is required. Closest value inserted.", localized("0.0001")));
         dismiss_alert(&mut h);
     }
     type_and_tab(&mut h, Role::SpinButton, "Logical Length", &localized("2.123456"));
