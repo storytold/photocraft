@@ -122,7 +122,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
 }
 
 pub(super) fn reset_warning_dialogs_id() -> egui::Id {
-    egui::Id::new(RESET_WARNING_DIALOGS_ROW)
+    egui::Id::unique(RESET_WARNING_DIALOGS_ROW)
 }
 
 /// The GPU memory budget lines of Performance › Graphics.
