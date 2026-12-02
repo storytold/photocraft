@@ -5,12 +5,16 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into};
 use serde::{Deserialize, Serialize};
 
-/// How a fill lays down its colour: blended with a mode, or Clear, which erases what it covers
-/// (the Paint Bucket's Mode › Clear).
+/// How a fill lays down its colour: blended with a mode, Clear, which erases what it covers
+/// (the Paint Bucket's Mode › Clear), or Behind, which paints only into the pixels' transparency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FillMode {
     Blend(BlendMode),
     Clear,
+    /// The fill goes under each pixel at `fill α × coverage × (1 − α)`, as the Brush's Behind
+    /// lays it: opaque pixels keep what they have, transparent ones take the fill as in Normal
+    /// (#12531). Locked transparency leaves the layer as it is.
+    Behind,
 }
 
 /// Gradient tool shape.
@@ -74,6 +78,7 @@ fn composite_area(
     mode: FillMode,
     coverage: impl Fn(i32, i32) -> f32 + Sync,
     color: impl Fn(i32, i32) -> [f32; 4] + Sync,
+    blend_pixel: impl Fn(BlendMode, [f32; 4], [f32; 4], f32, bool) -> [f32; 4] + Sync,
     lock_transparency: bool,
     inks: Option<[f32; 4]>,
     rim: Option<&(dyn Fn(i32, i32) -> f32 + Sync)>,
@@ -93,7 +98,7 @@ fn composite_area(
             for x in r.x0..r.x1 {
                 let mut k = coverage(x, y);
                 let on_rim = match rim {
-                    Some(rim) if k <= 0.0 && !lock_transparency && matches!(mode, FillMode::Blend(_)) => rim(x, y),
+                    Some(rim) if k <= 0.0 && !lock_transparency && matches!(mode, FillMode::Blend(_) | FillMode::Behind) => rim(x, y),
                     _ => 0.0,
                 };
                 if k <= 0.0 && on_rim <= 0.0 {
@@ -113,18 +118,24 @@ fn composite_area(
                         continue;
                     }
                 }
+                // Behind leaves opaque and transparency-locked pixels unchanged; skip the
+                // encode and write, whose CMYK round trip can shift their inks (#12531 review).
+                if mode == FillMode::Behind && (lock_transparency || d[3] >= 1.0) {
+                    continue;
+                }
                 let o = match mode {
-                    FillMode::Blend(m) if lock_transparency => blend::composite_atop(m, d, color(x, y), k),
-                    FillMode::Blend(m) => blend::composite(m, d, color(x, y), k),
+                    FillMode::Blend(m) => blend_pixel(m, d, color(x, y), k, lock_transparency),
                     // Locked transparency keeps the alpha, so Clear leaves the pixel as it is.
                     FillMode::Clear if lock_transparency => d,
                     FillMode::Clear => [d[0], d[1], d[2], d[3] * (1.0 - k.min(1.0))],
+                    FillMode::Behind if lock_transparency => d,
+                    FillMode::Behind => behind(d, color(x, y), k),
                 };
                 from_rgba_into(&fmt, o, &mut enc);
                 // A colour picked as CMYK inks replaces fully covered pixels of a CMYK target as it is.
                 if let Some(i) = inks
                     && fmt.mode == photocraft_color::ColorMode::Cmyk
-                    && mode == FillMode::Blend(BlendMode::Normal)
+                    && (mode == FillMode::Blend(BlendMode::Normal) || (mode == FillMode::Behind && d[3] <= 0.0))
                     && k >= 1.0
                 {
                     enc[..4].copy_from_slice(&i);
@@ -146,7 +157,25 @@ fn composite_area(
     }
 }
 
-/// Gradient tool over `area` (the selection bounds or canvas).
+fn composite_blend(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], coverage: f32, lock_transparency: bool) -> [f32; 4] {
+    if lock_transparency { blend::composite_atop(mode, backdrop, source, coverage) } else { blend::composite(mode, backdrop, source, coverage) }
+}
+
+/// [`FillMode::Behind`] for one pixel: `src` laid under `d` at coverage `k`, with the Brush's
+/// Behind formula (`photocraft_paint`'s render): the fill's share is `src α × k × (1 − d α)`.
+fn behind(d: [f32; 4], src: [f32; 4], k: f32) -> [f32; 4] {
+    let da = d[3].clamp(0.0, 1.0);
+    let underneath = src[3].clamp(0.0, 1.0) * k.clamp(0.0, 1.0) * (1.0 - da);
+    let alpha = da + underneath;
+    if da >= 1.0 || alpha <= 0.0 || alpha.is_nan() {
+        return d;
+    }
+    let mix = |c: usize| (d[c] * da + src[c] * underneath) / alpha;
+    [mix(0), mix(1), mix(2), alpha]
+}
+
+/// Gradient tool over `area` (the selection bounds or canvas), composited by `mode` (a blend
+/// mode, or Behind, #12011).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_gradient(
     s: &mut Surface,
@@ -157,15 +186,26 @@ pub fn paint_gradient(
     stops: &[(f32, [f32; 4])],
     reverse: bool,
     opacity: f32,
-    blend_mode: BlendMode,
+    mode: FillMode,
     dither: bool,
     selection: Option<&Surface>,
     lock_transparency: bool,
 ) {
+    // 16-bit RGB and Grayscale get no dither noise: the reference's dither on and off give the
+    // same smooth ramp there (#17544). Other 16-bit models (CMYK, Lab) weren't measured and keep
+    // the noise, as do 8 and 32 bit.
+    let fmt = s.format();
+    let smooth_16 =
+        fmt.sample == photocraft_color::SampleType::U16 && matches!(fmt.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale);
+    let dither = dither && !smooth_16;
+    let hard_mix_rgb8 = mode == FillMode::Blend(BlendMode::HardMix)
+        && fmt.mode == photocraft_color::ColorMode::Rgb
+        && fmt.sample == photocraft_color::SampleType::U8
+        && !dither;
     composite_area(
         s,
         area,
-        FillMode::Blend(blend_mode),
+        mode,
         |x, y| opacity * selection.map_or(1.0, |m| m.sample_channel(x, y, 0)),
         |x, y| {
             // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
@@ -180,10 +220,33 @@ pub fn paint_gradient(
             }
             c
         },
+        |mode, backdrop, source, coverage, locked| {
+            if hard_mix_rgb8 {
+                composite_hard_mix_gradient(backdrop, source, coverage, locked)
+            } else {
+                composite_blend(mode, backdrop, source, coverage, locked)
+            }
+        },
         lock_transparency,
         None,
         None,
     );
+}
+
+fn composite_hard_mix_gradient(backdrop: [f32; 4], mut source: [f32; 4], coverage: f32, locked: bool) -> [f32; 4] {
+    // Round the comparison exactly as a Normal RGB8 gradient would store it. Equal sums
+    // take white for a dark source and black for a light source.
+    let quantize = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u16;
+    let blend_weight = if locked { 1.0 } else { backdrop[3] };
+    for (color, base) in source[..3].iter_mut().zip(&backdrop[..3]) {
+        let s = quantize(*color);
+        let sum = quantize(*base) + s;
+        let mixed = if sum > 255 || (sum == 255 && s <= 127) { 1.0 } else { 0.0 };
+        // In source-over, only the overlap uses the blend. The uncovered part keeps the
+        // unblended gradient colour. Normal then applies the existing coverage and alpha math.
+        *color = (1.0 - blend_weight) * *color + blend_weight * mixed;
+    }
+    composite_blend(BlendMode::Normal, backdrop, source, coverage, locked)
 }
 
 /// Paint bucket: fills the region similar to the seed pixel (on the layer's
@@ -312,7 +375,7 @@ fn fill_region(
     // The ring is only ever read for an unlocked Blend fill (see composite_area), and it is
     // empty when the region covers every pixel, so do not build it in those cases: on a large
     // canvas it is a bool per pixel plus a full scan of the mask.
-    let use_rim = rim && !lock_transparency && matches!(mode, FillMode::Blend(_)) && region.mask.contains(&0);
+    let use_rim = rim && !lock_transparency && matches!(mode, FillMode::Blend(_) | FillMode::Behind) && region.mask.contains(&0);
     let ring = if use_rim { rim_ring(region) } else { Vec::new() };
     let on_ring = |x: i32, y: i32| {
         let at = usize::try_from(y - b.y0).ok().zip(usize::try_from(x - b.x0).ok()).filter(|_| b.contains(x, y));
@@ -320,7 +383,7 @@ fn fill_region(
         if hit == Some(&true) { strength(x, y) } else { 0.0 }
     };
     let rim: Option<&(dyn Fn(i32, i32) -> f32 + Sync)> = if use_rim { Some(&on_ring) } else { None };
-    composite_area(s, b, mode, |x, y| region.at(x, y) * strength(x, y), src, lock_transparency, inks, rim);
+    composite_area(s, b, mode, |x, y| region.at(x, y) * strength(x, y), src, composite_blend, lock_transparency, inks, rim);
 }
 
 /// Over `region.bbox` (row-major): the pixels the region leaves uncovered that touch one of its
@@ -339,8 +402,20 @@ fn rim_ring(region: &crate::selection::Region) -> Vec<bool> {
 }
 
 #[cfg(test)]
+#[path = "gradient_dither_16bit_tests.rs"]
+mod gradient_dither_16bit_tests;
+
+#[cfg(test)]
 #[path = "paint_gradient_sample_tests.rs"]
 mod paint_gradient_sample_tests;
+
+#[cfg(test)]
+#[path = "gradient_hard_mix_tie_tests.rs"]
+mod gradient_hard_mix_tie_tests;
+
+#[cfg(test)]
+#[path = "gradient_hard_mix_rounded_source_tests.rs"]
+mod gradient_hard_mix_rounded_source_tests;
 
 #[cfg(test)]
 mod tests {
@@ -373,7 +448,7 @@ mod tests {
             &[(0.0, [0.0, 0.0, 0.0, 1.0]), (1.0, [1.0, 1.0, 1.0, 1.0])],
             false,
             1.0,
-            BlendMode::Normal,
+            FillMode::Blend(BlendMode::Normal),
             false,
             Some(&sel),
             false,
@@ -392,7 +467,20 @@ mod tests {
                 let a = Rect::new(0, 0, 4, 1);
                 s.fill_rect(a, &[1.0, 1.0, 1.0, 0.5]);
                 let black = [0.0, 0.0, 0.0, 1.0];
-                paint_gradient(&mut s, a, (0.0, 0.0), (4.0, 0.0), GradientShape::Linear, &[(0.0, black), (1.0, black)], false, 0.5, mode, false, None, true);
+                paint_gradient(
+                    &mut s,
+                    a,
+                    (0.0, 0.0),
+                    (4.0, 0.0),
+                    GradientShape::Linear,
+                    &[(0.0, black), (1.0, black)],
+                    false,
+                    0.5,
+                    FillMode::Blend(mode),
+                    false,
+                    None,
+                    true,
+                );
                 let p = s.rgba(2, 0);
                 assert!((p[0] - 0.5).abs() < 0.01 && (p[3] - 0.5).abs() < 0.01, "{fmt:?} {mode:?} {p:?}");
             }
@@ -483,6 +571,29 @@ mod tests {
         let edge = s.rgba(3, 0);
         assert!(edge[3] > 0.5, "the fill raised the partial pixel's alpha: {edge:?}");
         assert!(!is_inks(&raw(&s, 3)), "a blended destination keeps its own encoding: {:?}", raw(&s, 3));
+    }
+
+    /// #12531 review: Behind returns an opaque or transparency-locked pixel unchanged, so
+    /// composite_area must not run it through the RGB encode at all — on a CMYK target the
+    /// round trip is lossy and shifts the inks of artwork Behind cannot touch. The stored
+    /// channels stay byte for byte.
+    #[test]
+    fn behind_leaves_opaque_and_locked_cmyk_pixels_as_stored() {
+        let a = Rect::new(0, 0, 8, 1);
+        let green = |_, _| [0.0, 1.0, 0.0, 1.0];
+        // Opaque inks off the conversion lattice: a CMYK -> RGB -> CMYK trip moves them.
+        let mut s = Surface::new(PixelFormat::CMYKA8);
+        s.fill_rect(a, &[0.13, 0.37, 0.71, 0.29, 1.0]);
+        let before = s.read_region(a);
+        assert!(bucket_fill_inks(&mut s, a, (1, 0), 255.0, false, false, 1.0, None, false, green, None, FillMode::Behind));
+        assert_eq!(s.read_region(a), before, "opaque pixels keep their stored inks");
+
+        // Locked transparency: a partly transparent pixel is likewise returned unchanged.
+        let mut s = Surface::new(PixelFormat::CMYKA8);
+        s.fill_rect(a, &[0.13, 0.37, 0.71, 0.29, 0.5]);
+        let before = s.read_region(a);
+        assert!(bucket_fill_inks(&mut s, a, (1, 0), 255.0, false, false, 1.0, None, true, green, None, FillMode::Behind));
+        assert_eq!(s.read_region(a), before, "locked pixels keep their stored inks");
     }
 
     /// #11354 review: the soft rim a Clear leaves rises only partly. The reference application
