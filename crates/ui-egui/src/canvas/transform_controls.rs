@@ -139,7 +139,7 @@ const CONTROLS_LABEL: &str = "Transform controls";
 /// Move › Show Transform Controls over the canvas body `rect`: a `TransformBox` on [`frame`] whose inside and outside
 /// (past the corner rotate bands) and arrow keys stay the Move tool's. Its first `Begin` runs [`begin_controls`]; once
 /// a session starts, this pass's box events go to the session, and from the next pass the session's
-/// `TransformOverlay`, salted with the same [`BOX_ID_SALT`](crate::transform_tool::BOX_ID_SALT), carries the drag on.
+/// `TransformOverlay`, given the same [`box_id`](crate::transform_tool::box_id), carries the drag on.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, session_box_shown: bool) {
     if session_box_shown {
         return;
@@ -155,7 +155,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
         .reference_point(false)
         .inside_moves(false)
         .session_arrows(false)
-        .id_salt(crate::transform_tool::BOX_ID_SALT)
+        .id(crate::transform_tool::box_id(ui))
         .show_at(ui, rect);
     if !out.edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
         return;

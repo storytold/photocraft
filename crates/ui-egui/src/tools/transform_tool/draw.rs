@@ -125,7 +125,9 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         Some(w) => show_warp(t, pv, w, ui, rect, &mut out),
         None => {
             let settings = super::settings(app);
-            let show = |ui: &mut egui::Ui| TransformOverlay::new("Free Transform", &t.session, &settings).id_salt(super::BOX_ID_SALT).show_at(ui, rect);
+            // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.
+            let id = super::box_id(ui);
+            let show = |ui: &mut egui::Ui| TransformOverlay::new("Free Transform", &t.session, &settings).id(id).show_at(ui, rect);
             let shown = match box_menu_words(t, &pv.doc) {
                 Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
                 None => show(ui),
