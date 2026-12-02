@@ -572,11 +572,10 @@ pub(crate) fn title_of(label: &str) -> Label {
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
 /// gives it one (Arbitrary opens "Rotate Canvas", #14462).
 fn dialog_title(command: &str, label: &str) -> Label {
-    match command {
-        super::rotate_canvas_ui::COMMAND => super::rotate_canvas_ui::title(),
-        "layer.new.artboardFromLayers" => Label::from(tl!("New Artboard from Layers")),
-        _ => title_of(label),
+    if command == "layer.new.artboardFromLayers" {
+        return Label::from(tl!("New Artboard from Layers"));
     }
+    if command == super::rotate_canvas_ui::COMMAND { super::rotate_canvas_ui::title() } else { title_of(label) }
 }
 
 /// The build closure of a command dialog over its values, over the active document's canvas: its droppers, the Blur
