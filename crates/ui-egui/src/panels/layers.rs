@@ -34,6 +34,11 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let _ = Notice::new(Tone::Neutral, tl!("No document")).layout(NoticeLayout::Centred).show(ui);
         return;
     };
+    // A pending crop lists its own rows in place of the layers (#17661).
+    if let Some(rows) = crate::layer_row_ui::CropRows::of(app) {
+        crop_rows(app, ui, st, rows);
+        return;
+    }
     // While the drag shows another document, its rows take no drop.
     let foreign = crate::layer_transfer::source(app, &ctx).is_some_and(|source| source != st.doc.id);
     let settings = &app.ui.layers_settings;
@@ -79,4 +84,52 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         None => app.reorder_preview = None,
     }
     super::layers_events::apply_layers_events(app, &ctx, out.events);
+}
+
+/// The Layers panel during a pending crop in default mode: the Crop Preview row (and the Background row) in place of
+/// the layers, the Kind filter, the locks, Fill and the footer greyed. The rows only show: what the user does in the
+/// panel changes nothing until the crop is committed or cancelled.
+fn crop_rows(app: &PhotocraftApp, ui: &mut egui::Ui, st: &craft::ui::contract::Tracked<photocraft_engine::DocState>, rows: crate::layer_row_ui::CropRows) {
+    use craft::behavior::IconId;
+    use craft::layers::ui::filter::LayerFilterBar;
+    use craft::layers::ui::panel::{LayersPanel, LayersPanelWords};
+    use craft::layers::ui::thumbs::LayerThumb;
+    use craft::ui::contract::{Bind, Tracked};
+    use craft::ui::primitives::IconSpec;
+    use craft::ui::primitives::textures::{ThumbnailOptions, Thumbnails};
+    use craft::ui::runtime::env::{Env, with_env};
+    use craft::ui::sections::{FooterAction, FooterBar};
+
+    let ctx = ui.ctx().clone();
+    let settings = &app.ui.layers_settings;
+    // The filter bar is shown greyed above the panel, which draws none of its own.
+    if settings.show_filters {
+        let filter = app.ui.layer_filter.clone();
+        with_env(
+            ui,
+            |set| set.enabled = Some(false),
+            |ui| {
+                let _ = LayerFilterBar::new(Bind::given(filter)).show(ui);
+            },
+        );
+    }
+    let tree = Tracked::new(rows);
+    let thumbs = Thumbnails::<LayerThumb<photocraft_doc::LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
+    let source = crate::layer_row_ui::CropThumbs::new(&st.doc, st.revision(), app.session.tools.background);
+    let words = Env::of(ui).words::<LayersPanelWords>();
+    // The footer's buttons, as the panel draws them, dimmed.
+    let footer = move |ui: &mut egui::Ui| {
+        let icon = |name: &'static str| IconSpec::svg(IconId::new(name));
+        let actions = [
+            FooterAction::new(icon("trash"), tl!("Delete layer").to_string()),
+            FooterAction::new(icon("new_layer"), words.new_layer.clone()),
+            FooterAction::new(icon("new_folder"), words.new_group.clone()),
+            FooterAction::new(icon("adjustment_layer"), words.add_adjustment.clone()),
+            FooterAction::new(icon("layer_mask"), words.add_mask.clone()),
+            FooterAction::new(icon("fx"), words.add_style.clone()),
+            FooterAction::new(icon("link_layers"), words.link_layers.clone()),
+        ];
+        let _ = FooterBar::actions(actions.map(|action| action.enabled(false))).show_footer(ui);
+    };
+    let _ = LayersPanel::new(&tree).settings(settings).thumbnails(&thumbs, &source).filter_bar(false).footer(footer).document(st.doc.id).show(ui);
 }
