@@ -83,8 +83,9 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             // The Remove tool starts at its measured 19 px; the rest is the current brush (#12548).
             let size = if tool == Tool::Remove { REMOVE_TOOL_SIZE } else { current.size };
             let mut b = BrushSettings { smoothing: first_smoothing(), mode: photocraft_color::BlendMode::Normal, opacity, flow, size, ..current };
-            // Color Replacement's size follows pen pressure from its first use, as after Reset Tool (#17785).
-            if tool == Tool::ColorReplacement {
+            // Color Replacement's size follows pen pressure from its first use, as after Reset Tool (#17785),
+            // and so does the History Brush's (#17824).
+            if matches!(tool, Tool::ColorReplacement | Tool::HistoryBrush) {
                 crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
             }
             b
@@ -152,7 +153,8 @@ const ADJUSTMENT_BRUSH_TIP: (f32, f32) = (100.0, 0.0);
 /// [`CLONE_STAMP_TIP`] and the Art History Brush's [`ART_HISTORY_BRUSH_TIP`], both with no
 /// smoothing, the Remove tool's size [`REMOVE_TOOL_SIZE`], the Smudge tool's [`SMUDGE_TOOL_TIP`],
 /// the Color Replacement tool's [`COLOR_REPLACEMENT_TIP`] and the Pencil's [`PENCIL_TOOL_TIP`];
-/// the other tools keep the default tip.
+/// the History Brush keeps the default tip, with its size following pen pressure (#17824); the
+/// other tools keep the default tip.
 pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings {
     let mut brush = BrushSettings { smoothing: first_smoothing(), ..BrushSettings::default() };
     match tool {
@@ -192,6 +194,11 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
         Tool::Remove => brush.size = REMOVE_TOOL_SIZE,
         Tool::AdjustmentBrush => (brush.size, brush.hardness) = ADJUSTMENT_BRUSH_TIP,
         _ => {}
+    }
+    // The History Brush's tip follows pen pressure from its Shape Dynamics, not from the options bar's
+    // Pressure for Size (#17824).
+    if tool == Tool::HistoryBrush {
+        crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
     }
     session_fields(current, &brush)
 }
@@ -335,3 +342,7 @@ mod pencil_reset_defaults_tests;
 #[cfg(test)]
 #[path = "remove_right_click_tests.rs"]
 mod remove_right_click_tests;
+
+#[cfg(test)]
+#[path = "history_brush_default_pressure_size_tests.rs"]
+mod history_brush_default_pressure_size_tests;
