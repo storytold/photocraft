@@ -3,8 +3,9 @@
 //! Eraser they set the brush's Opacity (⇧: Flow, swapped while airbrush build-up is on; the Pencil has no Flow, so its ⇧
 //! digits set Opacity too, #11967); with the Gradient or Paint Bucket their
 //! Opacity; with tools that have no opacity of their own (Move, the selection tools, Type…) the
-//! active layer's Opacity (⇧: Fill); with the Background Eraser its Tolerance (#11907). Tools whose
-//! number is a strength or exposure are left alone.
+//! active layer's Opacity (⇧: Fill); with the Background Eraser its Tolerance (#11907); with Color
+//! Replacement its Tolerance (#11927); with Magic Eraser its Opacity (#11999). Tools whose number
+//! is a strength or exposure are left alone.
 //! The `tools.smoothing.N` commands (⌥+digit) set the Smoothing of the tools that show it (Brush, Pencil, Eraser; #11892).
 //!
 //! The keys arrive as fired commands: the framework's `OpacityDigit` set (pair timing in `DigitKeys`) and the app
@@ -33,6 +34,10 @@ enum Target {
     ToolOpacity,
     /// The Background Eraser's Tolerance option.
     BgTolerance,
+    /// Color Replacement's Tolerance option.
+    CrTolerance,
+    /// The Magic Eraser's Opacity option.
+    MagicEraserOpacity,
     /// The active layer's opacity (⇧: fill).
     Layer,
     None,
@@ -44,8 +49,10 @@ fn target(tool: Tool) -> Target {
         Tool::Pencil => Target::Brush { flow: false },
         Tool::Gradient | Tool::PaintBucket => Target::ToolOpacity,
         Tool::BackgroundEraser => Target::BgTolerance,
+        Tool::ColorReplacement => Target::CrTolerance,
+        Tool::MagicEraser => Target::MagicEraserOpacity,
         // Their options-bar number is a strength, exposure or tolerance, not this opacity.
-        t if t.is_brushlike() || t == Tool::MagicEraser => Target::None,
+        t if t.is_brushlike() => Target::None,
         _ => Target::Layer,
     }
 }
@@ -92,6 +99,8 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
     let tool = app.ui.tool;
     let build_up = app.session.tools.brush.build_up && !crate::eraser_ui::pencil_mode(app, tool) && !crate::eraser_ui::block_mode(app, tool);
     let shift = shift ^ (build_up && matches!(target(tool), Target::Brush { flow: true }));
+    // The Paint Bucket has no Flow: its ⇧ digits set Opacity like the plain ones (#17743).
+    let shift = shift && tool != Tool::PaintBucket;
     match (target(app.ui.tool), shift) {
         // The Pencil has no Flow: its ⇧ digits set Opacity like the plain ones (#11967).
         (Target::Brush { flow: false }, _) | (Target::Brush { flow: true }, false) => {
@@ -108,9 +117,19 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         (Target::Brush { flow: true }, true) => {
             let _ = app.run("tools.setBrush", json!({ "brush": { "flow": v.max(0.01) } }));
         }
-        (Target::ToolOpacity, false) => app.ui.tool_options.fill_opacity = percent,
+        // The field starts at 1%. The Paint Bucket's `00` is 100%, as the Brush's is (#17742); the
+        // Gradient's was not measured, so it keeps the 1% the field can hold.
+        (Target::ToolOpacity, false) => {
+            app.ui.tool_options.fill_opacity = match tool {
+                Tool::PaintBucket if percent <= 0.0 => 100.0,
+                _ => percent.max(1.0),
+            }
+        }
         // The Tolerance field starts at 1%; `00` (0%) keeps today's value rather than guessing.
         (Target::BgTolerance, false) if percent >= 1.0 => app.ui.tool_options.bg_tolerance = percent,
+        // The field starts at 1%; an unmeasured 00 keeps its existing value.
+        (Target::CrTolerance, false) if percent >= 1.0 => app.ui.tool_options.cr_tolerance = percent,
+        (Target::MagicEraserOpacity, _) if percent >= 1.0 => app.ui.tool_options.magic_eraser_opacity = percent,
         (Target::Layer, _) => {
             // The locked Background has no opacity or fill.
             let Some(st) = app.session.active() else { return };
@@ -124,6 +143,10 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "opacity_keys_bucket_double_zero_tests.rs"]
+mod bucket_double_zero_tests;
 
 #[cfg(test)]
 mod tests {
@@ -332,3 +355,7 @@ mod tests {
         assert!(h.state().session.tools.brush.size > size, "] still resizes");
     }
 }
+
+#[cfg(test)]
+#[path = "opacity_keys_bucket_shift_tests.rs"]
+mod bucket_shift_tests;

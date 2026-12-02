@@ -118,7 +118,7 @@ fn hard_edge_is_sharp() {
 fn sampled_tip_is_scaled_and_oriented() {
     // Tip: left half painted.
     let tip = GrayTile::from_fn(16, 16, |x, _| if x < 8 { 1.0 } else { 0.0 });
-    let b = BrushSettings { tip: TipShape::Sampled(tip), ..brush() };
+    let b = BrushSettings { tip: TipShape::Sampled(tip).into(), ..brush() };
     let d = Dab::round(Point::new(50.0, 50.0), 20.0, 1.0);
     let r = raster(&b, &d);
     assert!(at(&r, 40, 50) > 0.99 && at(&r, 60, 50) < 0.01);
@@ -855,20 +855,23 @@ fn wet_edges_and_noise() {
     let hb = BrushSettings { hardness: 1.0, ..b };
     let d = paint(&hb, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
     assert!(d.rgba(50 + 18, 50)[3] > d.rgba(50, 50)[3] + 0.2);
-    // Noise: soft tip coverage becomes grainy (more pixels near 0/1).
+    // Noise: soft coverage gets a light grain, not the old near-binary dither.
     let soft = BrushSettings { size: 40.0, hardness: 0.0, ..brush() };
     let a = paint(&soft, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
     let n = paint(&BrushSettings { noise: true, ..soft }, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
-    let extreme = |s: &Surface| {
-        (30..70)
-            .flat_map(|y| (30..70).map(move |x| (x, y)))
-            .filter(|&(x, y)| {
-                let v = s.rgba(x, y)[3];
-                !(0.15..=0.85).contains(&v)
-            })
-            .count()
-    };
-    assert!(extreme(&n) > extreme(&a) + 100, "{} vs {}", extreme(&n), extreme(&a));
+    let (mut sum, mut squares, mut count) = (0.0, 0.0, 0usize);
+    for y in 30..70 {
+        for x in 30..70 {
+            let delta = 255.0 * f64::from(a.rgba(x, y)[3] - n.rgba(x, y)[3]);
+            sum += delta;
+            squares += delta * delta;
+            count += 1;
+        }
+    }
+    let mean = sum / count as f64;
+    let deviation = (squares / count as f64 - mean * mean).max(0.0).sqrt();
+    assert!(mean.abs() <= 2.0, "Noise mean {mean}");
+    assert!((10.0..=20.0).contains(&deviation), "Noise std {deviation}");
 }
 
 #[test]
@@ -1084,7 +1087,7 @@ fn catch_up_on_stroke_end_finishes_the_pose_of_a_still_pen() {
 
 #[test]
 fn pose_axes_override_only_the_selected_stylus_components() {
-    let input = StrokePoint { x: 20.0, y: 30.0, pressure: 0.71, tilt_x: 13.0, tilt_y: -27.0, rotation: 67.0, wheel: 0.24, time: 73.0 };
+    let input = StrokePoint { x: 20.0, y: 30.0, pressure: 0.71, pressure_present: true, tilt_x: 13.0, tilt_y: -27.0, rotation: 67.0, wheel: 0.24, time: 73.0 };
     for enabled in [false, true] {
         for (x, y) in [(false, false), (true, false), (false, true), (true, true)] {
             let b: BrushSettings = serde_json::from_value(serde_json::json!({"pose": {
@@ -1351,7 +1354,7 @@ fn sampled_dabs_are_the_same_in_their_tight_box_with_rows_cut_to_the_tip() {
     // the pixels match scanning the whole square that fits any rotation, which is 0 elsewhere.
     let tip = GrayTile::from_fn(37, 23, |x, y| 0.05 + ((x * 7 + y * 13) % 11) as f32 / 11.0);
     let dual = DualBrush { enabled: true, tip: TipShape::Sampled(GrayTile::from_fn(15, 40, |x, _| 0.1 + (x % 3) as f32 / 3.0)), ..Default::default() };
-    let b = BrushSettings { tip: TipShape::Sampled(tip), dual_brush: dual, ..brush() };
+    let b = BrushSettings { tip: TipShape::Sampled(tip).into(), dual_brush: dual, ..brush() };
     let ctx = BrushContext::new(&b);
     let half_pi = std::f32::consts::FRAC_PI_2;
     for angle in [0.0, 0.3, -1.1, half_pi, half_pi + 1e-6, half_pi - 3e-7, 3.0, std::f32::consts::PI] {
@@ -1955,7 +1958,7 @@ fn general_loop_strokes_render_the_same_in_parallel_and_serially_at_every_depth(
     let tip = GrayTile::from_fn(16, 16, |x, y| if (x + y) % 3 == 0 { 1.0 } else { 0.4 });
     let mut textured = BrushSettings { size: 120.0, hardness: 0.3, ..brush() };
     textured.texture = Texture { enabled: true, pattern: Pattern::Tile(tip.clone()), each_tip: true, ..Default::default() };
-    let strokes = [BrushSettings { size: 120.0, tip: TipShape::Sampled(tip), color: [0.9, 0.2, 0.1, 1.0], ..brush() }, textured];
+    let strokes = [BrushSettings { size: 120.0, tip: TipShape::Sampled(tip).into(), color: [0.9, 0.2, 0.1, 1.0], ..brush() }, textured];
     let full = Rect::new(0, 0, 400, 200);
     let formats = [PixelFormat::RGBA8, PixelFormat::RGBA8.with_sample(SampleType::U16), PixelFormat::RGBA32F];
     struct Restore;
