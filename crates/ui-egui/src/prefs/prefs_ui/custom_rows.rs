@@ -3,6 +3,7 @@
 //! (`craft::automation::ui::agents`), drawn whole on the desktop. Every row edits the window's draft; nothing is
 //! written before Apply or OK.
 
+use craft::behavior::NumberCodec;
 use craft::theme::variant::Tone;
 use craft::theme::{ModeChoice, Size, ThemeId};
 use craft::theme_store::ui::AppearancePage;
@@ -15,10 +16,10 @@ use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::preferences::PathSetting;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::system_appearance;
+use craft::ui::runtime::env::{Env, system_appearance};
 use craft::ui::sections::Section;
 use craft::ui::style::TypeRole;
-use craft::ui::text::{NumberField, TextField};
+use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
 
 use super::fields::{PrefPages, choice_label};
@@ -37,6 +38,7 @@ const LIGHT_THEME: &str = "interface.lightTheme";
 const DARK_THEME: &str = "interface.darkTheme";
 const FAVORITE_THEMES: &str = "interface.favoriteThemes";
 const DENSITY: &str = "interface.density";
+const RAW_RESOLUTION: &str = "rawDefaults.resolution";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
@@ -95,6 +97,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
             "tools.tabletInput" => tablet_input_row(ui, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
+            RAW_RESOLUTION => raw_resolution_row(ui, draft),
             _ => {}
         }
         false
@@ -151,6 +154,36 @@ fn choose(ui: &mut egui::Ui, label: &str, salt: &'static str, current: String, o
 /// The choices a preference path lists, with their shown labels.
 fn choices_of(path: &str) -> Vec<(String, String)> {
     prefs::choices(path).unwrap_or(&[]).iter().map(|o| (o.to_string(), choice_label(o))).collect()
+}
+
+/// Where [`raw_resolution_row`] leaves the message of a value it clamped, in the frame's memory: the row has no app to
+/// open an alert on, so the window takes the message after its pass.
+pub(super) fn range_alert_id() -> egui::Id {
+    egui::Id::unique("photocraft.preferences.range-alert")
+}
+
+/// RAW Defaults › Resolution: whole numbers within [`prefs::RawDefaults::RESOLUTION`], as the reference application's
+/// field takes them (#18027). A typed comma is dropped, so "72,5" is 725. A typed value past the range keeps the
+/// closest end and leaves the message that says so under [`range_alert_id`].
+fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let (lo, hi) = prefs::RawDefaults::RESOLUTION.into_inner();
+    let (lo, hi) = (f64::from(lo), f64::from(hi));
+    let stored: u32 = draft.get(RAW_RESOLUTION).unwrap_or_else(|| prefs::RawDefaults::default().resolution);
+    let start = f64::from(stored);
+    let env = Env::of(ui);
+    // The reader's expressions and relative input stay; only the comma goes before it reads.
+    let reader = env.units().reader(None);
+    let codec = NumberCodec::new(reader.clone(), 0).parse_with(move |text| reader.read(&text.replace(',', ""), Some(start)).ok());
+    let shown = NumberField::new(tl!("Resolution"), Bind::given(Some(start))).range(lo..=hi).step(1.0).codec(codec).show(ui);
+    if let Some(next) = shown.edit.events.landed().cloned().flatten() {
+        draft.set(RAW_RESOLUTION, &(next.round().clamp(lo, hi) as u32));
+    }
+    if shown.out_of_range.is_some() {
+        // The sentence of a value with a unit: the reference words this field's alert with "A value".
+        let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
+        let message = env.words::<TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), message));
+    }
 }
 
 /// A checkbox enabling a 1–95 % field; off stores no value.
@@ -406,3 +439,6 @@ fn tablet_input_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     );
     help(ui, tl!("Applies at next launch."));
 }
+
+#[cfg(test)]
+mod raw_resolution_alert_tests;

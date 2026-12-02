@@ -4,7 +4,7 @@ use super::{
     Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
     from_rgba_into, has_pixel_layer, json, local_blur, local_sharpen, num, parse_blend, parse_brush, run_stroke, sponge, string, to_rgba,
 };
-use photocraft_algo::retouch::{luma, sponge_rgb, tone_curve};
+use photocraft_algo::retouch::{luma, single_channel_midtones, sponge_rgb, tone_curve};
 use photocraft_color::{ColorMode, SampleType};
 
 // ---------------------------------------------------------------------------------------------
@@ -203,6 +203,10 @@ fn linear_midtones(v: f32, e: f32, burn: bool) -> f32 {
     if burn { v - d } else { v + d }
 }
 
+/// The Grayscale and layer-mask reference was measured at Exposure 50 % only (#12675, #12689);
+/// other exposures keep the RGB curve.
+const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
+
 /// The 32-bit reference was measured at Exposure 50 % only (#12687, #12674); other exposures keep the
 /// gamma curve.
 const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
@@ -239,7 +243,7 @@ fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
 /// turned into its per-dab effect, for the commit and the live preview alike.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum DabTool {
-    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool },
+    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool },
     Sponge { saturate: bool, vibrance: bool },
     Focus { sharpen: bool, strength: f32, protect: bool, sigma: f32 },
     Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
@@ -301,6 +305,10 @@ impl DabTool {
                     range: tone_range(p, cmd)?,
                     exposure: num(p, "exposure", 50.0).clamp(1.0, 100.0) / 100.0,
                     protect: flag(p, "protectTones", true),
+                    // The layer's pixels or its layer mask: there a Grayscale surface takes the
+                    // reference's single-channel curve. An alpha channel, the Quick Mask and a
+                    // filter mask weren't measured.
+                    single: matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::Mask),
                 };
                 (tool, if burn { "Burn Tool" } else { "Dodge Tool" })
             }
@@ -346,19 +354,27 @@ impl DabTool {
     pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32) -> DabEffect {
         let sp = spacing;
         match self.clone() {
+            // An 8-bit Grayscale document or layer mask has its own default curve in the reference
+            // (#12675, #12689). Other depths, ranges, exposures, Protect Tones off and the other
+            // single-channel targets weren't measured and keep the RGB curve.
+            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true }
+                if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
+            {
+                tone_stroke(fmt, move |c| c.map(|v| single_channel_midtones(v, burn)))
+            }
             // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
             // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
             // exposures weren't measured there and keep the gamma curve, without clipping light
             // above white.
-            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true }
+            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
             {
                 tone_stroke(fmt, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
             }
-            Self::Tone { burn, range, exposure, protect } if fmt.sample == SampleType::F32 => {
+            Self::Tone { burn, range, exposure, protect, .. } if fmt.sample == SampleType::F32 => {
                 tone_stroke(fmt, move |c| dodge_burn_float(c, exposure, range, burn, protect))
             }
-            Self::Tone { burn, range, exposure, protect } => tone_stroke(fmt, move |c| dodge_burn(c, exposure, range, burn, protect)),
+            Self::Tone { burn, range, exposure, protect, .. } => tone_stroke(fmt, move |c| dodge_burn(c, exposure, range, burn, protect)),
             // Flow is already in the dab's coverage. The reference RGB response applies to integer
             // RGB surfaces, including 16-bit. Float RGB and the other models use the legacy curve.
             Self::Sponge { saturate, vibrance } if fmt.mode == ColorMode::Rgb && fmt.sample != SampleType::F32 => {
@@ -590,6 +606,10 @@ pub struct LiveDab {
     /// The document and revision the stroke started on, for strokes started from the session's
     /// active document ([`Self::with_effect`]); `None` for strokes on a prepared copy.
     base: Option<(photocraft_doc::DocId, u64)>,
+    /// Whether each footprint is built with the dab's modulation map
+    /// ([`photocraft_paint::retouch::Footprint::mods`], #13160) — only Color Replacement with
+    /// Anti-alias off reads it; the second rasterising pass is not paid by the other tools.
+    footprint_mods: bool,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
 }
@@ -704,6 +724,7 @@ impl LiveDab {
             tail: Rect::EMPTY,
             tool: None,
             base: None,
+            footprint_mods: false,
             points: Vec::new(),
         };
         live.push(&stroke.points)?;
@@ -726,6 +747,14 @@ impl LiveDab {
         self
     }
 
+    /// Build each footprint of this stroke with the dab's modulation map (see
+    /// [`photocraft_paint::retouch::Footprint::mods`], #13160). Call it before pushing any points:
+    /// the flag decides how the footprints are rasterised, per dab.
+    pub(crate) fn with_footprint_mods(mut self) -> Self {
+        self.footprint_mods = true;
+        self
+    }
+
     /// Everything the stroke has touched so far.
     pub fn bounds(&self) -> Rect {
         self.bounds
@@ -745,7 +774,8 @@ impl LiveDab {
                 continue;
             }
             let mut region = self.work.read(&self.pre_surf, self.neighborhood.read_rect(r, d));
-            (self.effect)(&mut region, &ctx.footprint(d, self.done.saturating_add(k)));
+            let fp = if self.footprint_mods { ctx.footprint_with_mods(d, self.done.saturating_add(k)) } else { ctx.footprint(d, self.done.saturating_add(k)) };
+            (self.effect)(&mut region, &fp);
             self.work.write(&self.pre_surf, &region.crop(r));
             dmg = dmg.union(&r);
         }
@@ -764,7 +794,7 @@ impl LiveDab {
 
     /// Render more points; returns the rectangle that changed.
     /// Invalid coordinates reject the whole batch without changing the preview.
-    /// Only the position and pressure of `pts` are used: the commands take no tilt or times.
+    /// Only the position and pressure (with whether it was supplied) of `pts` are used: the commands take no tilt or times.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -776,7 +806,7 @@ impl LiveDab {
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
-        let pts: Vec<_> = pts.iter().map(|q| StrokePoint::new(q.x, q.y, q.pressure)).collect();
+        let pts: Vec<_> = pts.iter().map(|q| StrokePoint { pressure_present: q.pressure_present, ..StrokePoint::new(q.x, q.y, q.pressure) }).collect();
         self.points.extend_from_slice(&pts);
         self.generator.push(&pts, &mut self.pending, &mut self.dual_pending);
         let dmg = self.run_new_dabs();
@@ -791,7 +821,12 @@ impl LiveDab {
             if !r.is_empty() {
                 let mut region = self.work.read(&self.pre_surf, r.inflate(self.neighborhood.halo()));
                 for (k, d) in ds.iter().enumerate() {
-                    (self.effect)(&mut region, &ctx.footprint(d, self.done.saturating_add(k)));
+                    let fp = if self.footprint_mods {
+                        ctx.footprint_with_mods(d, self.done.saturating_add(k))
+                    } else {
+                        ctx.footprint(d, self.done.saturating_add(k))
+                    };
+                    (self.effect)(&mut region, &fp);
                 }
                 tail = Some((r, region.crop(r)));
             }
@@ -881,6 +916,14 @@ mod smudge_refuses_indexed_tests;
 #[cfg(test)]
 #[path = "smudge_mode_tests.rs"]
 mod smudge_mode_tests;
+
+#[cfg(test)]
+#[path = "burn_grayscale_tests.rs"]
+mod burn_grayscale_tests;
+
+#[cfg(test)]
+#[path = "dodge_grayscale_tests.rs"]
+mod dodge_grayscale_tests;
 
 #[cfg(test)]
 #[path = "dodge_32bit_linear_tests.rs"]

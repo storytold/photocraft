@@ -355,6 +355,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
             crate::dialogs::canvas_input::arm_dropper(app, id, request.key);
         }
     }
+    // A picker armed during a canvas gesture makes the Eyedropper current once the gesture ends.
+    crate::dialogs::canvas_input::dropper_tool(app);
     live_preview::sync(app);
     for id in ids {
         match app.framework.dialogs.take_by_id::<ColorPickerDialog>(id) {
@@ -422,6 +424,14 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
         PickTarget::NewSolidFill { document } => crate::solid_fill_ui::confirm_new(app, *document, picked),
         PickTarget::Request { parent, key } => {
             if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(*parent) {
+                // The colour goes in with its inks at once, so an OK of the parent right after this one (an agent's next
+                // request, before a dialog pass has taken the answer) fills with it; a row with opacity keeps its own.
+                let [r, g, b] = picked.color.to_rgb_array();
+                let value = match dialog.fields().get(key) {
+                    Some(FieldValue::Rgba([.., a])) => FieldValue::Rgba([r, g, b, *a]),
+                    _ => FieldValue::Color([r, g, b]),
+                };
+                dialog.set_field(key.clone(), value);
                 dialog.set_field(ink_field(key), ink_value(picked.color, inks_of(picked)));
             }
             app.color_answers.push((*parent, key.clone(), picked.color));
@@ -481,3 +491,7 @@ mod screen_button_tests;
 #[cfg(test)]
 #[path = "color_picker_swatch_name_tests.rs"]
 mod swatch_name_tests;
+
+#[cfg(test)]
+#[path = "color_picker_eyedropper_tool_tests.rs"]
+mod eyedropper_tool_tests;
