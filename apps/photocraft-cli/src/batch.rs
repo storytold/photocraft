@@ -21,13 +21,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 }
 
 pub(crate) fn is_input(p: &Path) -> bool {
-    let known = |e: &str| {
-        matches!(e, "pcraft" | "psd" | "psb" | "pdn" | "ora" | "kra" | "krz" | "af" | "afdesign" | "afphoto" | "afpub" | "xcf" | "xcfgz")
-            || photocraft_codecs::from_extension(e).is_some_and(|f| photocraft_codecs::caps(f).read)
-    };
-    // Only GIMP's compound suffix is an image; an arbitrary .gz is not a batch input.
-    let gzipped_xcf = p.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".xcf.gz"));
-    p.is_file() && (gzipped_xcf || p.extension().is_some_and(|e| known(&e.to_string_lossy().to_ascii_lowercase())))
+    p.is_file() && p.file_name().is_some_and(|name| photocraft_engine::file_cmds::openable_name(&name.to_string_lossy()))
 }
 
 /// Drops the Save and view steps the desktop records from `action` (Batch saves each result
@@ -65,7 +59,8 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
     let inputs: Vec<photocraft_engine::file_cmds::BatchInput> = if a.recursive {
         photocraft_engine::file_cmds::list_images_tree(&in_dir.to_string_lossy(), &out_dir.to_string_lossy(), "photocraft-cli batch")?
             .into_iter()
-            .filter(|input| is_input(Path::new(&input.path)))
+            // The walker filters formats. Check the paths again after its UTF-8 conversion.
+            .filter(|input| Path::new(&input.path).is_file())
             .collect()
     } else {
         let mut images = Vec::new();

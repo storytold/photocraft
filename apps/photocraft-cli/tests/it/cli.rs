@@ -1608,15 +1608,45 @@ fn run_pairs_params_with_the_preceding_cmd() {
     assert!(err.contains("--params"), "{err}");
 }
 
+fn tiny_dng() -> Vec<u8> {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let (w, h) = (24, 16);
+    DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()
+}
+
+#[test]
+fn batch_discovers_supported_raw_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let input = root.join("in");
+    let nested = input.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    let dng = tiny_dng();
+    std::fs::write(input.join("root.dng"), &dng).unwrap();
+    std::fs::write(nested.join("child.dng"), &dng).unwrap();
+    std::fs::write(input.join("unsupported.CR3"), b"").unwrap();
+    std::fs::write(root.join("actions.json"), b"[]").unwrap();
+
+    for (out, extra, expected) in [("flat", &[][..], &["root.png"][..]), ("recursive", &["--recursive"][..], &["child.png", "root.png"][..])] {
+        let result = ok(bin().current_dir(root).args(["batch", "--actions", "actions.json", "--in", "in", "--out", out, "--format", "png"]).args(extra));
+        let stdout = result.stdout;
+        let summary = format!("{} succeeded, 0 failed", expected.len());
+        assert!(stdout.lines().any(|line| line == summary), "{stdout}");
+        let output = root.join(out);
+        assert_eq!(std::fs::read_dir(&output).unwrap().count(), expected.len());
+        for name in expected {
+            assert!(std::fs::read(output.join(name)).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "{out}/{name}");
+        }
+    }
+}
+
 /// #7789: `convert` opens a developed raw at Raw Defaults › Resolution (default 300 ppi), as
 /// `run`, `info` and the app do; it wrote 72.
 #[test]
 fn convert_opens_a_raw_at_the_raw_defaults_resolution() {
-    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
     let d = tmp("convert-raw");
-    let (w, h) = (24, 16);
     let (raw, psd) = (d.join("IMG_0001.dng"), d.join("IMG_0001.psd"));
-    std::fs::write(&raw, DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()).unwrap();
+    std::fs::write(&raw, tiny_dng()).unwrap();
     ok(bin().args(["convert"]).arg(&raw).arg(&psd));
     let doc = photocraft_io::import("IMG_0001.psd", &std::fs::read(&psd).unwrap()).unwrap().document;
     assert_eq!(doc.resolution_dpi, 300.0);
