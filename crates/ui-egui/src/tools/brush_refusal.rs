@@ -123,6 +123,12 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
             None => photocraft_engine::eraser_cmds::background_eraser_target_refusal(&app.session, &params).map(|why| tl!(why).to_owned()),
         };
     }
+    // An adjustment layer's content targeted (its thumbnail, or ⌘2 / `channel.target composite`):
+    // the Pencil alerts instead of painting the mask that `paint_target` falls back to (#17563).
+    // Kept before `tool_name`: the Pencil's hidden, locked and group alerts are not measured yet.
+    if !hidden && tool == Tool::Pencil && adjustment_content_targeted(app) {
+        return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", tl!("pencil"))]));
+    }
     let name = tool_name(app, tool)?;
     // The Art History Brush's (#12638) and the Color Replacement tool's (#11924) hidden alerts were measured on a
     // layer's pixels only: a hidden mask or channel target keeps the status bar.
@@ -301,6 +307,10 @@ mod eraser_hidden_alpha_alert_tests {
         assert_eq!(steps(&app), history + 1);
     }
 }
+
+#[cfg(test)]
+#[path = "../pencil_adjustment_content_alert_tests.rs"]
+mod pencil_adjustment_content_alert_tests;
 
 #[cfg(test)]
 #[path = "../spot_healing_refusal_alert_tests.rs"]
