@@ -1,0 +1,70 @@
+//! #13250 / #13265: a W or H edit of a live line and its "Scale Paths" name agree with what
+//! [`transform_shape`] can keep live.
+
+use super::*;
+
+/// Whether `transform_shape` keeps `live` parametric under `m`.
+fn kept_live(live: &LiveShape, m: &Affine) -> bool {
+    let mut sh = ShapeLayer { path: vector::shapes::live_path(live), live: Some(live.clone()), ..ShapeLayer::default() };
+    transform_shape(&mut sh, m);
+    sh.live.is_some()
+}
+
+/// A 100 px line with a 1 px long, 5 px wide end arrowhead on a 4 px shaft.
+fn short_head() -> LiveShape {
+    LiveShape::ArrowLine { from: [100.0, 300.0], to: [200.0, 300.0], weight: 4.0, start: false, end: true, width: 5.0, length: 1.0, concavity: 0.0 }
+}
+
+#[test]
+fn a_resize_that_would_drop_the_arrowhead_controls_is_refused() {
+    let live = short_head();
+    // W 50 would make the 1 px head 0.5 px, which the live line can't regenerate.
+    assert!(line_frame_scale(&live, 50.0, 5.0).is_none());
+    // H 2 would make the 5 px head 2 px wide and the shaft 1.6 px: still representable.
+    let m = line_frame_scale(&live, 100.0, 2.0).unwrap();
+    assert!(kept_live(&live, &m));
+    // H 0.5 would make the head 0.5 px wide: refused.
+    assert!(line_frame_scale(&live, 100.0, 0.5).is_none());
+}
+
+#[test]
+fn the_minimum_size_is_the_smallest_resize_that_keeps_the_line_live() {
+    let live = short_head();
+    let (min_w, min_h) = line_frame_min_size(&live).unwrap();
+    assert!((min_w - 100.0).abs() < 1e-9, "{min_w}");
+    assert!((min_h - 1.0).abs() < 1e-9, "{min_h}");
+    // A plain line and a line with no arrowheads have no minimum beyond a positive size.
+    let plain = LiveShape::Line { from: [0.0, 0.0], to: [10.0, 0.0], weight: 1.0 };
+    assert_eq!(line_frame_min_size(&plain), Some((0.0, 0.0)));
+    let rect = LiveShape::Rect { rect: [0.0, 0.0, 10.0, 10.0], radii: [0.0; 4] };
+    assert_eq!(line_frame_min_size(&rect), None);
+}
+
+#[test]
+fn every_resize_offered_keeps_the_line_live() {
+    let lines = [
+        short_head(),
+        LiveShape::ArrowLine { from: [10.0, 20.0], to: [130.0, 110.0], weight: 3.0, start: true, end: true, width: 12.0, length: 8.0, concavity: 20.0 },
+        LiveShape::Line { from: [10.0, 20.0], to: [130.0, 110.0], weight: 3.0 },
+    ];
+    for live in &lines {
+        for w in [0.25, 1.0, 7.5, 50.0, 99.0, 100.0, 150.0, 1000.0] {
+            for h in [0.05, 0.5, 1.0, 2.0, 12.0, 40.0] {
+                if let Some(m) = line_frame_scale(live, w, h) {
+                    assert!(kept_live(live, &m), "{live:?} {w} x {h}");
+                    assert_eq!(is_line_frame_scale(live, &m.m), m != Affine::IDENTITY, "{live:?} {w} x {h}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn scale_paths_is_named_only_when_the_line_stays_live() {
+    let live = LiveShape::Line { from: [100.0, 300.0], to: [200.0, 300.0], weight: 4.0 };
+    // Its cross-axis term (2^-32) is within a loose tolerance but not the one that keeps the line live.
+    let m = Affine { m: [2.0, 2f64.powi(-32), 0.0, 1.0, 0.0, 0.0] };
+    assert_eq!(is_line_frame_scale(&live, &m.m), kept_live(&live, &m));
+    let plain_scale = Affine { m: [2.0, 0.0, 0.0, 1.0, 0.0, 0.0] };
+    assert!(is_line_frame_scale(&live, &plain_scale.m) && kept_live(&live, &plain_scale));
+}
