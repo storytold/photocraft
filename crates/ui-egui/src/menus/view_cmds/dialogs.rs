@@ -60,6 +60,9 @@ fn open_form(app: &mut PhotocraftApp, id: &str, title: &str, params: Vec<Param>,
 
 /// [`open_form`] with its title already built (File Info's document name, #13824).
 fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<Param>, fields: DialogFields, fixed: Value) -> DialogId {
+    if id == crate::dialogs::lens_batch_ui::COMMAND {
+        crate::dialogs::lens_batch_ui::opened(app.ctx());
+    }
     let key = id.to_owned();
     let image_processor = id == image_processor_ui::COMMAND;
     let calculations = id == crate::dialogs::calculations_ui::COMMAND;

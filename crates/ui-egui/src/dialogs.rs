@@ -339,6 +339,9 @@ pub(crate) mod params {
                     dialog.answer_listing(request.key, files);
                 }
             }
+            if key.as_deref() == Some(super::lens_batch_ui::COMMAND) && footer.as_deref() == Some("lensProfile") {
+                super::lens_batch_ui::choose(app, id);
+            }
             if let (Some(action), Some(footer)) = (footer, family.and_then(|family| family.footer)) {
                 footer(app, ctx, id, &action);
             }

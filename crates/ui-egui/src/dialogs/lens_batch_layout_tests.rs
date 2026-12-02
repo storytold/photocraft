@@ -110,7 +110,6 @@ fn the_four_sections_and_their_rows_follow_the_reference_order() {
 #[test]
 fn edge_lists_the_reference_entries_in_order() {
     assert_eq!(labels("edge"), ["Edge Extension", "Transparency", "Black Color", "White Color"]);
-    assert_eq!(labels("profile"), ["Auto", "Generic", "None"]);
 }
 
 /// OK sends the params the form sent before the layout: the same keys.
@@ -119,7 +118,7 @@ fn ok_runs_the_command_with_the_same_params() {
     let (mut h, id) = opened();
     assert_eq!(
         params(&h, id),
-        json!({"input": ".", "output": "./corrected", "format": "psd", "profile": "auto", "correctDistortion": true, "correctVignette": false, "correctCA": false, "autoScale": true, "edge": "transparency"})
+        json!({"input": ".", "output": "./corrected", "format": "psd", "matchBestProfile": true, "profilePath": "", "correctDistortion": true, "correctVignette": false, "correctCA": false, "autoScale": true, "edge": "transparency"})
     );
     let sources = source_folder();
     let results = tempfile::tempdir().unwrap();

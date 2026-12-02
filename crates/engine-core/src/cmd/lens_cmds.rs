@@ -65,7 +65,7 @@ pub fn lens_params(cmd: &str, p: &Value, frame: Rect, info: Option<&exif::Camera
         "background" | "color" => EdgeMode::Color(crate::commands::color_param(cmd, p, "edgeColor", [0.0, 0.0, 0.0, 1.0])?),
         other => return Err(bad(cmd, format!("unknown edge `{other}` (transparency|edgeExtension|black|white|color)"))),
     };
-    lc.profile = profile_focal(cmd, p, info)?.map(lens::generic_profile);
+    lc.profile = lens_profile(cmd, p, info)?;
     if let Some(Value::Array(line)) = p.get("straighten") {
         let pt = |v: &Value| -> Option<[f64; 2]> { Some([v.get(0)?.as_f64()?, v.get(1)?.as_f64()?]) };
         let (Some(a), Some(b)) = (line.first().and_then(pt), line.get(1).and_then(pt)) else {
@@ -79,10 +79,62 @@ pub fn lens_params(cmd: &str, p: &Value, frame: Rect, info: Option<&exif::Camera
     Ok(lc)
 }
 
+/// Resolve a user profile once. Smart filters store the parsed calibration, so replay never
+/// depends on a profile file still existing or having the same contents.
+fn lens_profile(cmd: &str, p: &Value, info: Option<&exif::CameraInfo>) -> Result<Option<lens::LensProfile>> {
+    if let Some(value) = p.get("resolvedProfile") {
+        let profile: photocraft_algo::lcp::Profile =
+            serde::Deserialize::deserialize(value).map_err(|e| bad(cmd, format!("invalid resolved lens profile: {e}")))?;
+        profile.validate().map_err(|e| bad(cmd, e))?;
+        return Ok(Some(lens::LensProfile { name: profile.name.clone(), lcp: Some(profile), ..Default::default() }));
+    }
+    if p.get("matchBestProfile").and_then(Value::as_bool) == Some(true) {
+        return Ok(profile_focal(cmd, &json!({"profile": "auto"}), info)?.map(lens::generic_profile));
+    }
+    if let Some(value) = p.get("matchBestProfile")
+        && !value.is_boolean()
+    {
+        return Err(bad(cmd, "matchBestProfile must be a boolean"));
+    }
+    let path = p.get("profilePath").map(|v| v.as_str().ok_or_else(|| bad(cmd, "profilePath must be a string"))).transpose()?;
+    let xml = p.get("profileXml").filter(|v| !v.is_null()).map(|v| v.as_str().ok_or_else(|| bad(cmd, "profileXml must be a string"))).transpose()?;
+    let bytes = if let Some(xml) = xml {
+        if xml.len() > photocraft_algo::lcp::MAX_BYTES {
+            return Err(bad(cmd, "lens profile is too large"));
+        }
+        Some(xml.as_bytes().to_vec())
+    } else if let Some(path) = path.filter(|path| !path.is_empty()) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Some(
+                crate::allocation::read_file_within(path, photocraft_algo::lcp::MAX_BYTES as u64)
+                    .map_err(|e| bad(cmd, format!("cannot read lens profile: {e}")))?,
+            )
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            return Err(bad(cmd, "profile paths are unavailable on the web; supply profileXml"));
+        }
+    } else {
+        None
+    };
+    if let Some(bytes) = bytes {
+        let profile = photocraft_algo::lcp::parse(&bytes).map_err(|e| bad(cmd, e))?;
+        return Ok(Some(lens::LensProfile { name: profile.name.clone(), lcp: Some(profile), ..Default::default() }));
+    }
+    if p.get("matchBestProfile").and_then(Value::as_bool) == Some(false) {
+        return Err(bad(cmd, "choose an LCP profile file"));
+    }
+    Ok(profile_focal(cmd, p, info)?.map(lens::generic_profile))
+}
+
 /// The 35 mm-equivalent focal length of the generic profile the params ask for (`None`: no profile).
 fn profile_focal(cmd: &str, p: &Value, info: Option<&exif::CameraInfo>) -> Result<Option<f64>> {
     let focal = num(p, "focalLength", 0.0);
-    Ok(match p.get("profile").and_then(Value::as_str).unwrap_or("none") {
+    let kind =
+        if p.get("matchBestProfile").and_then(Value::as_bool) == Some(true) { "auto" } else { p.get("profile").and_then(Value::as_str).unwrap_or("none") };
+    Ok(match kind {
         "none" | "" => None,
         "generic" => Some(if focal > 0.0 { focal } else { 50.0 }),
         "auto" => info.and_then(|i| i.focal_length_35mm.or(i.focal_length)).or((focal > 0.0).then_some(focal)),
@@ -95,6 +147,12 @@ fn profile_focal(cmd: &str, p: &Value, info: Option<&exif::CameraInfo>) -> Resul
 fn resolved_lens_params(p: &Value, lc: &LensCorrection, focal: Option<f64>) -> Value {
     let mut q = p.clone();
     if let Value::Object(m) = &mut q {
+        m.remove("profilePath");
+        m.remove("profileXml");
+        m.remove("matchBestProfile");
+        if let Some(profile) = lc.profile.as_ref().and_then(|profile| profile.lcp.as_ref()) {
+            m.insert("resolvedProfile".into(), json!(profile));
+        }
         m.remove("straighten");
         m.remove("autoScale");
         m.remove("layer");
@@ -331,7 +389,8 @@ fn lens_correction(s: &mut Session, p: &Value) -> Result<Value> {
     let frame = st.doc.bounds();
     let info = camera_info(&st.doc);
     let lc = lens_params(LENS, p, frame, info.as_ref())?;
-    let stored = resolved_lens_params(p, &lc, profile_focal(LENS, p, info.as_ref())?);
+    let focal = if lc.profile.as_ref().is_some_and(|profile| profile.lcp.is_some()) { None } else { profile_focal(LENS, p, info.as_ref())? };
+    let stored = resolved_lens_params(p, &lc, focal);
     let t0 = Stopwatch::start();
     let id =
         run_filter(s, LENS, "Lens Correction", p, stored.clone(), matches!(lc.edge, EdgeMode::Transparency), &|surf, canvas| lens::correct(surf, canvas, &lc))?;
@@ -438,6 +497,16 @@ fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
         // Batch default: the EXIF-driven profile, as Photoshop's dialog suggests.
         m.entry("profile").or_insert(json!("auto"));
     }
+    if params.get("matchBestProfile").and_then(Value::as_bool) != Some(true) && (params.get("profilePath").is_some() || params.get("profileXml").is_some()) {
+        let profile = lens_profile(LENS_BATCH, &params, None)?;
+        if let Some(profile) = profile.and_then(|profile| profile.lcp)
+            && let Some(map) = params.as_object_mut()
+        {
+            map.insert("resolvedProfile".into(), json!(profile));
+            map.remove("profilePath");
+            map.remove("profileXml");
+        }
+    }
     let r = crate::file_cmds::process_files(s, &inputs, &output, &format, crate::file_cmds::SaveOpts::from_params(s, p, LENS_BATCH)?, "", &|scratch| {
         if scratch.active().is_some_and(|d| d.doc.layers.len() > 1) {
             scratch.execute("layer.flattenImage", json!({}))?;
@@ -470,7 +539,7 @@ fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-const LENS_DOC: &str = r##"{"profile":"none|auto|generic","focalLength":mm=0,"correctDistortion":bool=true,"correctVignette":bool=true,"correctCA":bool=true,"autoScale":bool=false,"distortion":-100..100=0,"redCyan":-100..100=0,"blueYellow":-100..100=0,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vertical":-100..100=0,"horizontal":-100..100=0,"angle":-180..180=0,"scale":50..150=100,"edge":"transparency|edgeExtension|black|white","straighten":[[x,y],[x,y]]?}"##;
+const LENS_DOC: &str = r##"{"profile":"none|auto|generic","profilePath":path?,"profileXml":string?,"matchBestProfile":bool?,"focalLength":mm=0,"correctDistortion":bool=true,"correctVignette":bool=true,"correctCA":bool=true,"autoScale":bool=false,"distortion":-100..100=0,"redCyan":-100..100=0,"blueYellow":-100..100=0,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vertical":-100..100=0,"horizontal":-100..100=0,"angle":-180..180=0,"scale":50..150=100,"edge":"transparency|edgeExtension|black|white","straighten":[[x,y],[x,y]]?}"##;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -553,6 +622,56 @@ mod tests {
     fn active_px(s: &Session, x: i32, y: i32) -> [f32; 4] {
         let d = s.active().unwrap();
         d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)
+    }
+
+    #[test]
+    fn lcp_profiles_apply_and_smart_filters_keep_the_calibration() {
+        let xml = r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" ImageXCenter="0.5" ImageYCenter="0.3333333333333333" RadialDistortParam1="0.5"/></CameraProfiles>"#;
+        for depth in [8, 16, 32] {
+            let mut s = session(depth);
+            let before = active_px(&s, 1, 1);
+            s.execute(LENS, json!({"profileXml": xml})).unwrap();
+            assert_eq!(active_px(&s, 1, 1)[3], 0.0);
+            s.undo();
+            assert_eq!(active_px(&s, 1, 1), before);
+            s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+            let result = s.execute(LENS, json!({"profileXml": xml})).unwrap();
+            assert!(result["params"]["resolvedProfile"].is_object());
+            assert!(result["params"].get("profileXml").is_none());
+            let st = s.active().unwrap();
+            let src = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+            assert!(apply_to_surface(LENS, &result["params"], src, st.doc.bounds()).is_some());
+        }
+        let frame = Rect::new(0, 0, 120, 80);
+        for p in [
+            json!({"profileXml": "<broken>"}),
+            json!({"profileXml": 5}),
+            json!({"profilePath": false}),
+            json!({"matchBestProfile": false}),
+            json!({"matchBestProfile": "yes"}),
+        ] {
+            assert!(lens_params(LENS, &p, frame, None).is_err(), "{p}");
+        }
+        let auto = lens_params(LENS, &json!({"matchBestProfile": true, "profileXml": xml}), frame, None).unwrap();
+        assert!(auto.profile.is_none(), "no lens metadata leaves the image unchanged");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn lcp_profile_paths_work_for_single_and_batch_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.lcp");
+        std::fs::write(&path, r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" RadialDistortParam1="0.5"/></CameraProfiles>"#).unwrap();
+        let mut s = session(8);
+        s.execute(LENS, json!({"profilePath": path})).unwrap();
+        let input = dir.path().join("source.png");
+        crate::file_cmds::save_doc(&s.active().unwrap().doc, input.to_str().unwrap(), None).unwrap();
+        let output = dir.path().join("out");
+        let result = s.execute(LENS_BATCH, json!({"files": [input], "output": output, "profilePath": path})).unwrap();
+        assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+        assert!(output.join("source.png").is_file());
+        std::fs::write(&path, "<broken>").unwrap();
+        assert!(s.execute(LENS_BATCH, json!({"files": [input], "output": output, "profilePath": path})).is_err());
     }
 
     #[test]

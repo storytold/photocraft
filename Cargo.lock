@@ -6622,6 +6622,7 @@ dependencies = [
  "craft-develop",
  "craft-develop-model",
  "craft-metadata",
+ "craft-xml",
  "criterion",
  "photocraft-color",
  "photocraft-geom",
