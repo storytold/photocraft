@@ -26,6 +26,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .selection_chosen(entry)
         .can_reset(modified)
         .delete_forced(super::delete_forced(app))
+        .no_background(super::no_background(app))
         .help(words.fill_help.clone())
         .show(ui);
     if out.settings_changed || out.ratio.is_some() || out.selection {
