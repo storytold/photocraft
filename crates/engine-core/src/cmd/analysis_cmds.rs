@@ -296,8 +296,10 @@ fn set_scale(s: &mut Session, p: &Value) -> Result<Value> {
         other => return Err(bad(CMD, format!("unknown preset `{other}` (default|custom)"))),
     };
     if next != cur {
+        // The reference names the step after the submenu entry that made it (#17410).
+        let label = if preset == "default" { "Set Default Measurement Scale" } else { "Custom Measurement Scale" };
         let n = next.clone();
-        s.edit("Set Measurement Scale", move |d, _| {
+        s.edit(label, move |d, _| {
             d.measurement.scale = n;
             Ok(())
         })?;
@@ -1459,5 +1461,7 @@ mod data_points_empty_set_tests;
 mod data_points_one_list_tests;
 #[cfg(test)]
 mod record_no_data_points_tests;
+#[cfg(test)]
+mod scale_history_names_tests;
 #[cfg(test)]
 mod tests;

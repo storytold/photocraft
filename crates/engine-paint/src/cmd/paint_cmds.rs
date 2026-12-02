@@ -221,12 +221,18 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let dither = b(p, "dither", true); // Photoshop dithers gradients by default (reduces banding).
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {
-        // At the measured Classic 50% setting, deep RGB and 16-bit CMYK pixels use 8-bit source coverage.
-        let opacity = if target == crate::channel_cmds::Target::Pixels
-            && (method_param.is_none() || method == Some(photocraft_io::GradientMethod::Classic))
-            && p.get("opacity").and_then(Value::as_f64) == Some(50.0)
-            && matches!((doc.mode, doc.depth), (ColorMode::Rgb, SampleType::U16 | SampleType::F32) | (ColorMode::Cmyk, SampleType::U16))
-        {
+        // The measured 50% setting uses 8-bit source coverage for these layer masks and Classic pixel gradients.
+        let opacity = if p.get("opacity").and_then(Value::as_f64) == Some(50.0)
+            && match target {
+                crate::channel_cmds::Target::Mask => {
+                    matches!((doc.mode, doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, _) | (ColorMode::Cmyk | ColorMode::Lab, SampleType::U8))
+                }
+                crate::channel_cmds::Target::Pixels => {
+                    (method_param.is_none() || method == Some(photocraft_io::GradientMethod::Classic))
+                        && matches!((doc.mode, doc.depth), (ColorMode::Rgb, SampleType::U16 | SampleType::F32) | (ColorMode::Cmyk, SampleType::U16))
+                }
+                _ => false,
+            } {
             128.0 / 255.0
         } else {
             opacity
