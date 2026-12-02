@@ -210,6 +210,11 @@ pub(super) fn replace_blending(p: &Value) -> Option<Option<Descriptor>> {
     if t.items.is_empty() {
         return Some(None);
     }
+    // A Set of a named layer loads its opacities and mode, not the Advanced checkboxes.
+    let named = p.get("layer").is_some_and(|l| !l.is_null());
+    if named && t.items.iter().any(|(k, _)| k.is("blendClipped") || k.is("transparencyShapesLayer")) {
+        return None;
+    }
     let layer = layer_ref(p)?;
     Some(Some(desc("null").with("null", layer).with("T   ", D::Descriptor(t))))
 }
@@ -222,6 +227,12 @@ pub(super) fn replace_from(d: &Descriptor) -> Mapped {
     let Some(mut p) = layer_target(layer).filter(|_| property.class_id.is("Prpr") && key.is("Lefx")) else { return unsupported };
     let Some(D::Descriptor(fx)) = d.get("T   ") else { return unsupported };
     if !keys(d, &["null", "T   "]) || fx.items.iter().any(|(k, _)| !photocraft_io::effects_map::is_known_effects_key(k.as_bytes())) {
+        return unsupported;
+    }
+    // The step plays the effects as they are, on the layer's own master switch: a Set that scales
+    // them or turns the switch off stays a kept step rather than play differently.
+    let scaled = fx.get("Scl ").is_some_and(|v| !matches!(v, D::UnitFloat { unit, value } if *unit == PCT && *value == 100.0));
+    if scaled || matches!(fx.get("masterFXSwitch"), Some(v) if *v != D::Boolean(true)) {
         return unsupported;
     }
     let (_, effects) = photocraft_io::effects_map::effects_from_descriptor(fx);

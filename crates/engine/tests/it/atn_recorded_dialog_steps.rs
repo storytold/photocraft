@@ -209,6 +209,12 @@ fn steps_the_file_cannot_hold_are_still_refused() {
         ("edit.transform", json!({"matrix": [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]})),
         ("layer.layerStyle.replace", layer_style_ok(LayerId(2), json!({"knockout": "deep"}))),
         ("layer.layerStyle.replace", light),
+        // A named layer's Set loads without the Advanced checkboxes.
+        ("layer.layerStyle.replace", {
+            let mut p = layer_style_ok(LayerId(2), json!({"transparencyShapesLayer": false}));
+            p["layer"] = json!("Shape");
+            p
+        }),
     ];
     for (id, params) in cases {
         let a = photocraft_engine::actions_cmds::Action::new("A", vec![photocraft_engine::actions_cmds::ActionStep::new(id, params.clone())]);
@@ -266,4 +272,25 @@ fn a_loaded_layer_style_set_saves_back_unchanged() {
     let Some(photocraft_doc::Effect::DropShadow(shadow)) = s.active().unwrap().doc.layers.last().unwrap().effects.items.first().cloned() else { panic!() };
     let o = shadow.common.opacity;
     assert!((o - 0.8).abs() < 1e-3 || (o - 80.0).abs() < 1e-3, "{o}");
+}
+
+/// A Set that scales the effects or turns them off loads as a kept step: the replayed step
+/// would draw them at their own size, on the layer's own switch.
+#[test]
+fn a_scaled_or_switched_off_layer_style_set_stays_a_kept_step() {
+    use craft_psd::atn;
+    use craft_psd::descriptor::Value as D;
+    use photocraft_engine::actions_cmds::{Action, ActionStep};
+    use photocraft_engine::atn_cmds::{export, import};
+    let mut step = layer_style_ok(LayerId(2), json!({}));
+    step.as_object_mut().unwrap().remove("layer");
+    let (bytes, _) = export("S", &[&Action::new("A", vec![ActionStep::new("layer.layerStyle.replace", step)])], &[], false).unwrap();
+    for (key, value) in [("Scl ", D::UnitFloat { unit: *b"#Prc", value: 200.0 }), ("masterFXSwitch", D::Boolean(false))] {
+        let mut file = atn::parse(&bytes).unwrap();
+        let item = &mut file.actions[0].items[0];
+        let Some(D::Descriptor(fx)) = item.descriptor.as_mut().unwrap().items.iter_mut().find(|(k, _)| k.is("T   ")).map(|(_, v)| v) else { panic!() };
+        fx.items.iter_mut().find(|(k, _)| k.is(key)).unwrap().1 = value;
+        let loaded = import(&atn::write(&file).unwrap()).unwrap();
+        assert_eq!(loaded.unsupported.len(), 1, "{key}");
+    }
 }
