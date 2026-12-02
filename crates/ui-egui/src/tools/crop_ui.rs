@@ -62,26 +62,27 @@ pub(crate) fn delete_forced(app: &PhotocraftApp) -> bool {
 }
 
 /// Why the Fill select's Content-Aware Fill entry is greyed, `None` while it can be picked (#17686): it synthesises
-/// pixels on a plain pixel layer, or on the Background when that is the only layer. A smart object, a shape, type or
-/// adjustment layer, or the Background with other layers above it, greys it. A selection of several layers and the
-/// other layer kinds were not measured and keep it enabled.
+/// pixels on a plain pixel layer, or on the Background when that is the only layer. Any other active layer (a smart
+/// object, a shape, type or adjustment layer), or the Background with other layers, greys it. `None` without a
+/// document or an active layer and with several layers selected (not measured), which keep the entry as it is.
 pub(crate) fn content_aware_unavailable(app: &PhotocraftApp) -> Option<String> {
-    use photocraft_doc::LayerContent;
     let st = app.session.active()?;
     if st.selected_layers().len() > 1 {
         return None;
     }
     let layer = st.doc.layer(st.active_layer()?)?;
-    match &layer.content {
-        LayerContent::Smart(_) | LayerContent::Shape(_) | LayerContent::Text(_) | LayerContent::Adjustment(_) => {
-            let kind = layer.content.kind_name().to_lowercase();
-            Some(format!("Content-Aware Fill is unavailable with {} {kind} layer active", layer.content.article()))
-        }
-        LayerContent::Raster(_) if st.doc.is_background(layer.id) && st.doc.layers.len() > 1 => {
-            Some("Content-Aware Fill is unavailable with the Background active while the document has other layers".to_string())
-        }
-        _ => None,
+    if !matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) {
+        let kind = layer.content.kind_name().to_lowercase();
+        return Some(format!("Content-Aware Fill is unavailable with {} {kind} layer active", layer.content.article()));
     }
+    (st.doc.is_background(layer.id) && st.doc.layer_count() > 1)
+        .then(|| "Content-Aware Fill is unavailable with the Background active while the document has other layers".to_string())
+}
+
+/// The active document has no Background layer: Fill's first entry reads Transparent also with Delete Cropped Pixels
+/// on (#17688).
+pub(crate) fn no_background(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.background().is_none())
 }
 
 /// The options the tool works with: the stored ones, with Delete Cropped Pixels on where the document forces it. The
@@ -313,6 +314,11 @@ pub(crate) fn grown_fill(app: &PhotocraftApp, doc: &photocraft_doc::Document) ->
     let crop = settings(app);
     let fills = crop.delete_pixels && crop.fill == CropFill::Background && doc.background().is_some_and(|layer| layer.visible);
     fills.then_some(app.session.tools.background)
+}
+
+/// The active layer can't take Fill: Content-Aware Fill ([`content_aware_unavailable`] has a reason).
+pub(crate) fn content_aware_fill_greyed(app: &PhotocraftApp) -> bool {
+    content_aware_unavailable(app).is_some()
 }
 
 /// Show Cropped Area is off with the Crop tool showing a frame: nothing outside it shows.

@@ -26,7 +26,8 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .selection_chosen(entry)
         .can_reset(modified)
         .delete_forced(super::delete_forced(app))
-        .content_aware(super::content_aware_unavailable(app).is_none())
+        .content_aware(!super::content_aware_fill_greyed(app))
+        .no_background(super::no_background(app))
         .help(words.fill_help.clone())
         .show(ui);
     if out.settings_changed || out.ratio.is_some() || out.selection {
@@ -112,7 +113,7 @@ pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<(bool, bool, bool, bool, bo
         tool.shows_selection_entry(&app.ui.tool_options.crop),
         commits_shown(app),
         super::delete_forced(app),
-        super::content_aware_unavailable(app).is_none(),
+        !super::content_aware_fill_greyed(app),
     ))
 }
 

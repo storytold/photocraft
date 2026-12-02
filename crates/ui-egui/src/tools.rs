@@ -67,6 +67,10 @@ mod count_show_extras_tests;
 #[cfg(test)]
 mod crop_fill_enabled_tests;
 #[cfg(test)]
+mod crop_fill_label_tests;
+#[cfg(test)]
+mod crop_fill_layer_switch_tests;
+#[cfg(test)]
 mod crop_layers_panel_commit_tests;
 #[cfg(test)]
 mod crop_mode_tests;

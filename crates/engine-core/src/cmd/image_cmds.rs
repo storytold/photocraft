@@ -895,6 +895,8 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
     s.edit("Crop", |doc, active| {
         let original = doc.size;
         let board = if tool_frame { canvas_artboard(doc) } else { None };
+        // Another layer's content hidden in the added area makes it a plain crop (#17689).
+        let content_aware = content_aware && !crate::crop_fill::hidden_content_in_added_area(doc, *active, r, delete);
         if unlock {
             unlock_background_for_crop(doc);
         }
