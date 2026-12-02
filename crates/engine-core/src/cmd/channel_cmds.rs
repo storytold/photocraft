@@ -309,8 +309,7 @@ fn has_layer_mask(s: &Session) -> std::result::Result<(), String> {
 
 fn slot_ok<const N: usize>(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    let colors = color_count(&d.doc);
-    let shown = if colors > 1 { colors } else { 0 };
+    let shown = targeting::shortcut_color_count(&d.doc);
     if N - 3 < shown + d.doc.channels.len() { Ok(()) } else { Err(format!("no channel for {SLOT_KEY}{N}")) }
 }
 

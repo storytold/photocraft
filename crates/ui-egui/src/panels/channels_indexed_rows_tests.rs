@@ -28,6 +28,7 @@ fn inspect(app: &mut PhotocraftApp) -> Value {
 fn indexed_quick_mask_adds_one_row_and_round_trips_the_selection() {
     let mut app = indexed_app();
     assert_eq!(row_names(&app), ["Index"]);
+    assert!(!app.session.is_enabled("channel.target.slot3"));
     app.run("select.rect", json!({"x": 50, "y": 25, "width": 100, "height": 50})).unwrap();
     let before = inspect(&mut app)["selectionBounds"].clone();
     assert_eq!(before, json!([50, 25, 100, 50]));
@@ -48,10 +49,13 @@ fn indexed_quick_mask_adds_one_row_and_round_trips_the_selection() {
 #[test]
 fn indexed_saved_alpha_and_existing_channel_references_still_work() {
     let mut app = indexed_app();
-    app.run("channel.new", json!({"name": "Saved Selection"})).unwrap();
-    assert_eq!(row_names(&app), ["Index", "Saved Selection"]);
+    let inspected_name = inspect(&mut app)["channels"]["composite"].clone();
+    app.run("channel.target", json!({"channel": inspected_name})).unwrap();
+    assert!(rows(&app)[0].targeted);
 
-    assert!(rows(&app)[1].targeted);
+    app.run("channel.new", json!({"name": "Index"})).unwrap();
+    let keys: Vec<_> = rows(&app).into_iter().map(|row| row.key).collect();
+    assert_eq!(keys, [Row::Composite, Row::Alpha(0)]);
     app.run("channel.target", json!({"channel": "RGB"})).unwrap();
     assert!(rows(&app)[0].targeted);
     assert!(rows(&app)[0].visible);
@@ -60,6 +64,14 @@ fn indexed_saved_alpha_and_existing_channel_references_still_work() {
     let channel_view = inspect(&mut app)["channels"].clone();
     assert_eq!(channel_view["colors"], json!([{"name": "Index", "visible": false}]));
     assert!(!rows(&app)[0].visible);
+
+    app.run("channel.target.slot3", json!({})).unwrap();
+    assert!(rows(&app)[1].targeted);
+    assert!(!app.session.is_enabled("channel.target.slot4"));
+    app.run("channel.target", json!({"channel": {"color": "Index"}})).unwrap();
+    assert!(rows(&app)[0].targeted);
+    app.run("channel.target", json!({"channel": "Index"})).unwrap();
+    assert!(rows(&app)[1].targeted, "an existing alpha name still resolves to that alpha");
 }
 
 #[test]
