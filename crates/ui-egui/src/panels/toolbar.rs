@@ -478,3 +478,7 @@ fn chip_command(app: &mut PhotocraftApp, id: &str) {
         crate::type_tool::foreground_changed(app);
     }
 }
+
+#[cfg(test)]
+#[path = "../screen_mode_button_shift_click_tests.rs"]
+mod screen_mode_button_shift_click_tests;
