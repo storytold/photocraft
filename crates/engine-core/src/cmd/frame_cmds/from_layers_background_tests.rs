@@ -1,0 +1,68 @@
+use photocraft_doc::{Layer, LayerContent, LayerId, SmartSource};
+use serde_json::{Value, json};
+
+use crate::{EngineError, Result, Session};
+
+fn smart_child<'a>(s: &'a Session, result: &Value) -> Result<&'a Layer> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let id = LayerId(result["layer"].as_u64().ok_or_else(|| EngineError::Other("missing frame id".into()))?);
+    let frame = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    assert_eq!(st.selected_layers(), &[id]);
+    let bounds = frame.frame.as_ref().ok_or_else(|| EngineError::Other("missing frame geometry".into()))?.bounds();
+    assert_eq!(json!([bounds.x0, bounds.y0, bounds.width(), bounds.height()]), result["frame"]);
+    assert_eq!(frame.name, "Frame 1");
+    assert!(frame.vector_mask.is_some());
+    let [child] = frame.children().ok_or_else(|| EngineError::Other("missing frame children".into()))? else {
+        return Err(EngineError::Other("the frame should contain a single image".into()));
+    };
+    assert!(matches!(child.content, LayerContent::Smart(_)));
+    Ok(child)
+}
+
+#[test]
+fn background_frames_as_layer_zero_and_one_undo_restores_the_background() -> Result<()> {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 600, "height": 400, "background": "white"}))?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let original = st.doc.background().ok_or_else(|| EngineError::Other("missing Background".into()))?.id;
+    let before = st.history.entries();
+
+    let result = s.execute("layer.new.frameFromLayers", json!({"layer": original.0}))?;
+    assert_eq!(result["frame"], json!([0, 0, 600, 400]));
+    let child = smart_child(&s, &result)?;
+    assert_eq!(child.name, "Layer 0");
+    let cache = child.surface().ok_or_else(|| EngineError::Other("missing frame image".into()))?;
+    assert_eq!(cache.rgba(300, 200), [1.0; 4]);
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    assert!(st.doc.background().is_none());
+    assert_eq!(st.history.entries()[before.len()..], ["Add Frame to Layers"]);
+    assert!(s.undo());
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    assert_eq!(st.doc.background().map(|layer| layer.id), Some(original));
+    assert_eq!(st.history.entries(), before);
+    Ok(())
+}
+
+#[test]
+fn empty_pixel_layer_frames_at_the_default_size_with_an_editable_empty_image() -> Result<()> {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 600, "height": 400, "background": "white"}))?;
+    let empty = s.execute("layer.new.layer", json!({"name": "Empty"}))?;
+    let empty_id = empty["layer"].as_u64().ok_or_else(|| EngineError::Other("missing empty layer id".into()))?;
+    assert!(matches!(s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": empty_id})),
+        Err(EngineError::Other(message)) if message.contains("the layer is empty")),
+        "ordinary conversion still refuses an empty layer");
+
+    let result = s.execute("layer.new.frameFromLayers", json!({"layer": empty_id}))?;
+    assert_eq!(result["frame"], json!([0, 0, 1920, 1080]));
+    let child = smart_child(&s, &result)?;
+    assert_eq!(child.name, "Empty");
+    let LayerContent::Smart(smart) = &child.content else { return Err(EngineError::Other("expected a Smart Object".into())) };
+    assert!(smart.cache.as_ref().is_some_and(|surface| surface.content_bounds().is_empty()));
+    let SmartSource::Embedded { file_name, bytes } = &smart.source else { return Err(EngineError::Other("expected an embedded source".into())) };
+    let source = crate::smart_cmds::decode_source(file_name, bytes)?;
+    assert_eq!(source.layers.len(), 1);
+    assert_eq!(source.layers[0].name, "Empty");
+    assert!(source.layers[0].surface().is_some_and(|surface| surface.content_bounds().is_empty()));
+    Ok(())
+}
