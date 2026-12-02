@@ -1210,8 +1210,10 @@ fn write_export(app: &mut PhotocraftApp, doc: &Document, f: &Map<String, Value>,
     let (bytes, warnings) = export(&out, path, &settings(f))?;
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
     write(path, &bytes)?;
+    // The size the way Image Size and Canvas Size write one: the locale's decimal mark and unit names (#19302).
+    let size = craft::ui::runtime::env::Env::of_root(app.ctx()).units().file_size(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
     let template = "Exported {path} ({size})";
-    app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path), ("size", &crate::sizing::human_bytes(bytes.len() as f64))]);
+    app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path), ("size", &size)]);
     app.ui.status_error = false;
     let template = "Exported {path}";
     let what = crate::i18n::fmt(tl!(template), &[("path", &crate::file_open::display_name(path))]);
@@ -1380,6 +1382,8 @@ fn quick_export(app: &mut PhotocraftApp, p: Value) -> Result<Value, String> {
 mod preserve_details_tests;
 #[cfg(test)]
 mod srgb_default_tests;
+#[cfg(test)]
+mod status_size_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
