@@ -415,9 +415,12 @@ pub fn export(
                     a.name
                 ));
             };
-            for mut item in items {
+            // A Layer Style step's Blending Options Set comes before its effects: only the effects
+            // item opens the dialog, so playback stops once for the one step.
+            let last = items.len().saturating_sub(1);
+            for (n, mut item) in items.into_iter().enumerate() {
                 item.enabled = a.step_enabled(i);
-                item.with_dialog = a.dialogs.contains(&i);
+                item.with_dialog = a.dialogs.contains(&i) && (id != super::steps_layer_style::REPLACE || n == last);
                 item.dialog_options = if item.with_dialog { 2 } else { 0 };
                 out.items.push(item);
             }

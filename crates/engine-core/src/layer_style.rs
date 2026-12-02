@@ -1012,7 +1012,7 @@ fn same_kind(a: &Effect, b: &Effect) -> bool {
 }
 /// Upper bound on the effects one `layer.layerStyle.replace` call accepts, so an
 /// automation mistake can't ask for an unbounded document change.
-const MAX_EFFECTS: usize = 256;
+pub(crate) const MAX_EFFECTS: usize = 256;
 
 /// The most strokes `add` puts on one layer: the Layer Style dialog's limit (#15140).
 pub(crate) const MAX_STROKES: usize = 10;

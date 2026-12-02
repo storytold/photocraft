@@ -169,6 +169,11 @@ fn replace_descriptor(p: &Value) -> Option<Descriptor> {
     let entries = p.get("effects")?.as_array()?;
     let effects = entries.iter().map(|e| crate::layer_style::entry_effect(e).ok()).collect::<Option<Vec<_>>>()?;
     let mut fx = photocraft_io::effects_map::effects_descriptor(true, &effects);
+    // Two of a kind with no list key (Outer Glow, Inner Glow, Bevel, Satin, Pattern Overlay)
+    // would save as one: refuse rather than play back fewer effects.
+    if photocraft_io::effects_map::effects_from_descriptor(&fx).1.len() != effects.len() {
+        return None;
+    }
     fx.class_id = Id::new("Lefx");
     Some(desc("null").with("null", effects_ref(p)?).with("T   ", D::Descriptor(fx)))
 }
@@ -224,6 +229,10 @@ pub(super) fn replace_blending(p: &Value) -> Option<Option<Descriptor>> {
 pub(super) fn replace_from(d: &Descriptor) -> Mapped {
     let unsupported = Mapped::Unsupported { harmless: false };
     let Some([ReferenceItem::Property { class: property, key }, layer @ ..]) = get_ref(d, "null") else { return unsupported };
+    // One reference to a layer: `Trgt` of a channel is not the active layer.
+    if layer.len() != 1 || ref_class(layer).as_deref() != Some("Lyr") {
+        return unsupported;
+    }
     let Some(mut p) = layer_target(layer).filter(|_| property.class_id.is("Prpr") && key.is("Lefx")) else { return unsupported };
     let Some(D::Descriptor(fx)) = d.get("T   ") else { return unsupported };
     if !keys(d, &["null", "T   "]) || fx.items.iter().any(|(k, _)| !photocraft_io::effects_map::is_known_effects_key(k.as_bytes())) {
@@ -235,7 +244,23 @@ pub(super) fn replace_from(d: &Descriptor) -> Mapped {
     if scaled || matches!(fx.get("masterFXSwitch"), Some(v) if *v != D::Boolean(true)) {
         return unsupported;
     }
+    // Every effect key must read back as its effects, or the step would play fewer (a malformed
+    // one would clear the layer's style), and no more than the step may play.
+    let mut expected = 0usize;
+    for (k, v) in &fx.items {
+        if matches!(k.as_bytes(), b"masterFXSwitch" | b"Scl " | b"numModifyingFX") {
+            continue;
+        }
+        expected = expected.saturating_add(match v {
+            D::Descriptor(_) => 1,
+            D::List(list) if list.iter().all(|e| matches!(e, D::Descriptor(_))) => list.len(),
+            _ => return unsupported,
+        });
+    }
     let (_, effects) = photocraft_io::effects_map::effects_from_descriptor(fx);
+    if effects.len() != expected || effects.len() > crate::layer_style::MAX_EFFECTS {
+        return unsupported;
+    }
     let mut entries = Vec::with_capacity(effects.len());
     for e in &effects {
         let Ok(snapshot) = serde_json::to_value(e) else { return unsupported };
