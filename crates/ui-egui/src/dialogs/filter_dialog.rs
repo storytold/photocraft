@@ -1117,8 +1117,12 @@ fn finish(
             return Err(error);
         }
     };
+    let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if let Ok(r) = &outcome {
+        if let Some(previous) = previous_brush {
+            crate::paint_mouse::select_defined_brush(app, previous);
+        }
         report_file_errors(app, command, r);
     }
     // A filter that runs as a background job keeps its preview on screen until the job
