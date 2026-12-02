@@ -1506,7 +1506,7 @@ fn autosave_runs_for_dirty_documents() {
     let saved: Saved = Arc::default();
     let s2 = saved.clone();
     let services = crate::Services {
-        autosave: Some(Box::new(move |doc: &Arc<photocraft_doc::Document>, rev: u64, _path: Option<&str>| {
+        autosave: Some(Box::new(move |doc: &Arc<photocraft_doc::Document>, rev: u64, _path: Option<&str>, _| {
             s2.lock().unwrap().push((doc.id.0, rev));
             Ok(())
         })),
@@ -1556,13 +1556,15 @@ fn recovered_documents_adopt_their_entries_until_saved_or_closed() {
     use photocraft_doc::{Color, ColorMode, Document, SampleType, Size};
     let doc = || Document::with_background("R", Size::new(4, 4), ColorMode::Rgb, SampleType::U8, Color::WHITE);
     let services = crate::Services {
-        autosave: Some(Box::new(move |d: &Arc<Document>, _: u64, _: Option<&str>| {
+        autosave: Some(Box::new(move |d: &Arc<Document>, _: u64, _: Option<&str>, _| {
             l1.lock().unwrap().push(format!("save {}", d.id.0));
             Ok(())
         })),
         discard_autosave: Some(Box::new(move |id: u64| l2.lock().unwrap().push(format!("discard {id}")))),
         recover: Some(Box::new(move || {
-            ["a", "b"].map(|key| crate::Recoverable { key: key.into(), name: "R".into(), path: None, load: Box::new(move || Ok(doc())) }).into()
+            ["a", "b"]
+                .map(|key| crate::Recoverable { key: key.into(), name: "R".into(), path: None, update_file: None, load: Box::new(move || Ok(doc())) })
+                .into()
         })),
         adopt_autosave: Some(Box::new(move |id: u64, key: &str| l3.lock().unwrap().push(format!("adopt {id} {key}")))),
         ..Default::default()

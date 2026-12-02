@@ -248,12 +248,18 @@ fn autosave(app: &mut PhotocraftApp, now: Instant) {
         .save
         .iter()
         .filter_map(|id| app.session.documents().iter().find(|d| d.doc.id.0 == *id))
-        .map(|d| (d.doc.clone(), d.revision, d.path.clone()))
+        .map(|d| {
+            #[cfg(windows)]
+            let update_file = app.autosave_update_file(d.path.as_deref());
+            #[cfg(not(windows))]
+            let update_file = None;
+            (d.doc.clone(), d.revision, d.path.clone(), update_file)
+        })
         .collect();
     let reports_later = app.services.autosave_results.is_some();
-    for (doc, revision, path) in jobs {
+    for (doc, revision, path, update_file) in jobs {
         let Some(save) = app.services.autosave.as_mut() else { return };
-        let queued = save(&doc, revision, path.as_deref());
+        let queued = save(&doc, revision, path.as_deref(), update_file);
         // Synchronous or mocked services report completion on return; a failure to queue is the
         // write's failure either way.
         if (queued.is_err() || !reports_later)

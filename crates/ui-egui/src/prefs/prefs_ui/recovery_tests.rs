@@ -11,7 +11,7 @@ fn document(name: &str) -> Document {
 }
 
 fn entry(key: &str, doc: Document) -> Recoverable {
-    Recoverable { key: key.into(), name: doc.name.clone(), path: Some("original.psb".into()), load: Box::new(move || Ok(doc)) }
+    Recoverable { key: key.into(), name: doc.name.clone(), path: Some("original.psb".into()), update_file: None, load: Box::new(move || Ok(doc)) }
 }
 
 type RecoveryLog = Arc<Mutex<Vec<String>>>;
@@ -181,6 +181,7 @@ fn cancelling_recovery_skips_the_queue_and_never_adopts_a_late_result() {
         key: "second".into(),
         name: "Second".into(),
         path: None,
+        update_file: None,
         load: Box::new(move || {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(document("Second"))
@@ -208,7 +209,7 @@ fn cancelling_recovery_skips_the_queue_and_never_adopts_a_late_result() {
 
 #[test]
 fn failed_recovery_reports_the_error_and_continues_to_the_next_entry() {
-    let broken = Recoverable { key: "broken".into(), name: "Broken".into(), path: None, load: Box::new(|| Err("corrupt tile".into())) };
+    let broken = Recoverable { key: "broken".into(), name: "Broken".into(), path: None, update_file: None, load: Box::new(|| Err("corrupt tile".into())) };
     let (services, log) = services(vec![broken, entry("good", document("Good"))]);
     let mut app = PhotocraftApp::new(Session::new(), services);
     let ctx = app.ctx().clone();

@@ -23,6 +23,7 @@ struct Registry {
     held: HashMap<String, Weak<File>>,
     updated_editor: Option<UpdateDocumentReservation>,
     receiver_name: Option<String>,
+    receiver_grant: Option<String>,
     recovery_revision: Option<String>,
 }
 
@@ -112,7 +113,7 @@ impl UpdateDocumentClaim {
 
     /// Keep the receiving registry on this canonical name, including after its own Save
     /// replaces the original file ID. Verify both keys before enabling the editor.
-    pub(crate) fn restrict_receiver(&self, expected: &UpdateDocumentReservation) -> io::Result<()> {
+    pub(crate) fn restrict_receiver(&self, expected: &UpdateDocumentReservation, grant_digest: String) -> io::Result<()> {
         if self.handoff_reservation() != expected {
             return Err(invalid("the offered document does not match its file reservation"));
         }
@@ -121,6 +122,7 @@ impl UpdateDocumentClaim {
             return Err(invalid("the update file registry already has an editor scope"));
         }
         registry.receiver_name = Some(expected.name.clone());
+        registry.receiver_grant = Some(grant_digest);
         Ok(())
     }
 }
@@ -130,10 +132,17 @@ impl UpdateFileOwnership {
     pub fn new(private_directory: &Path) -> io::Result<Self> {
         check_directory(private_directory)?;
         let root = fs::canonicalize(private_directory)?;
-        Ok(Self(Arc::new(Mutex::new(Registry { root, held: HashMap::new(), updated_editor: None, receiver_name: None, recovery_revision: None }))))
+        Ok(Self(Arc::new(Mutex::new(Registry {
+            root,
+            held: HashMap::new(),
+            updated_editor: None,
+            receiver_name: None,
+            receiver_grant: None,
+            recovery_revision: None,
+        }))))
     }
 
-    pub(crate) fn restore_receiver(&self, reservation: UpdateDocumentReservation, revision: String) -> io::Result<()> {
+    pub(crate) fn restore_receiver(&self, reservation: UpdateDocumentReservation, revision: String, grant_digest: String) -> io::Result<()> {
         if !reservation.is_valid() {
             return Err(invalid("the recovered file reservation is invalid"));
         }
@@ -142,14 +151,27 @@ impl UpdateFileOwnership {
             return Err(invalid("the update file registry already has an editor scope"));
         }
         registry.receiver_name = Some(reservation.name);
+        registry.receiver_grant = Some(grant_digest);
         registry.recovery_revision = Some(revision);
         Ok(())
     }
 
-    pub(crate) fn claim_recovery_document(&self, path: &str) -> io::Result<UpdateDocumentClaim> {
+    pub(crate) fn claim_recovery_document(
+        &self,
+        path: &str,
+        update_file: Option<&photocraft_format::autosave::UpdateRecoveryFile>,
+    ) -> io::Result<UpdateDocumentClaim> {
+        use photocraft_format::autosave::UpdateRecoveryFile;
         let claim = self.claim_document(path)?;
         let registry = self.0.lock().map_err(|_| io::Error::other("the update file registry stopped"))?;
-        if registry.recovery_revision.as_ref().is_some_and(|revision| claim.handoff_revision() != *revision) {
+        let matches_file = match update_file {
+            Some(UpdateRecoveryFile::Detached) => false,
+            Some(UpdateRecoveryFile::Claimed { grant_digest, file_revision }) => {
+                registry.receiver_grant.as_ref() == Some(grant_digest) && claim.handoff_revision() == *file_revision
+            }
+            None => registry.recovery_revision.as_ref().is_none_or(|revision| claim.handoff_revision() == *revision),
+        };
+        if !matches_file {
             return Err(invalid("the saved document differs from the revision protected by the update"));
         }
         Ok(claim)
@@ -534,6 +556,20 @@ impl crate::PhotocraftApp {
         owner.reserve_destination(path, previous).map(Some).map_err(|error| error.to_string())
     }
 
+    pub(crate) fn autosave_update_file(&self, path: Option<&str>) -> Option<photocraft_format::autosave::UpdateRecoveryFile> {
+        use photocraft_format::autosave::UpdateRecoveryFile;
+        let owner = self.update_file_ownership.as_ref()?;
+        let registry = owner.0.lock().ok()?;
+        let grant_digest = registry.receiver_grant.as_ref()?;
+        let claim = path.and_then(|path| self.update_document_claims.get(path));
+        Some(match claim {
+            Some(claim) if owner.same_scope(claim.owner()) && registry.receiver_name.as_ref() == Some(&claim.reservation.name) => {
+                UpdateRecoveryFile::Claimed { grant_digest: grant_digest.clone(), file_revision: claim.handoff_revision() }
+            }
+            _ => UpdateRecoveryFile::Detached,
+        })
+    }
+
     pub(crate) fn remember_published_update_file(&mut self, claim: Option<UpdateDocumentClaim>) {
         if let Some(claim) = claim {
             self.update_document_claims.insert(claim.path().to_owned(), claim);
@@ -668,6 +704,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recovery_matches_a_later_saved_file_only_for_its_own_grant_and_claim() -> Result<(), Box<dyn std::error::Error>> {
+        use photocraft_format::autosave::UpdateRecoveryFile;
+        let directory = tempfile::tempdir()?;
+        let original = directory.path().join("original.pcraft");
+        let path = original.to_str().unwrap();
+        fs::write(&original, b"original document")?;
+        let receiver = UpdateFileOwnership::new(directory.path())?;
+        let claim = receiver.claim_document(path)?;
+        let reservation = claim.handoff_reservation().clone();
+        let before = claim.handoff_revision();
+        let grant_digest = "12".repeat(32);
+        claim.restrict_receiver(&reservation, grant_digest.clone())?;
+        let destination = receiver.reserve_destination(path, Some(&claim))?;
+        destination.write_bytes(b"document saved by the updated editor", &|_| {})?;
+        let published = destination.published()?;
+        let after = published.handoff_revision();
+        assert_ne!(before, after);
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let _ = app.enable_update_file_protection(receiver);
+        app.remember_published_update_file(Some(published));
+        let current = app.autosave_update_file(Some(path)).unwrap();
+        let wrong_grant = UpdateRecoveryFile::Claimed { grant_digest: "34".repeat(32), file_revision: after };
+        drop(destination);
+        drop(claim);
+        drop(app);
+
+        let reopened = UpdateFileOwnership::new(directory.path())?;
+        reopened.restore_receiver(reservation, before, grant_digest)?;
+        assert!(reopened.claim_recovery_document(path, None).is_err());
+        assert!(reopened.claim_recovery_document(path, Some(&wrong_grant)).is_err());
+        assert!(reopened.claim_recovery_document(path, Some(&current)).is_ok());
+        fs::write(&original, b"changed later outside the update")?;
+        assert!(reopened.claim_recovery_document(path, Some(&current)).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn a_recovered_copy_writes_only_a_fresh_name_and_keeps_its_own_claim() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let original = directory.path().join("original.pcraft");
@@ -679,7 +752,7 @@ mod tests {
         fs::write(&existing, b"other file")?;
         let receiver = UpdateFileOwnership::new(directory.path())?;
         let claim = receiver.claim_document(&path(&original))?;
-        receiver.restore_receiver(claim.handoff_reservation().clone(), claim.handoff_revision())?;
+        receiver.restore_receiver(claim.handoff_reservation().clone(), claim.handoff_revision(), "12".repeat(32))?;
         drop(claim);
 
         assert!(receiver.reserve_recovery_copy(&path(&original)).is_err());

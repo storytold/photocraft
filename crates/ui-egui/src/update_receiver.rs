@@ -30,6 +30,8 @@ pub struct ExplicitUpdateOffer {
 pub struct GrantedDocument {
     /// The original file revision read by the source before publishing its grant.
     pub revision: String,
+    /// The digest of the original durable grant, unchanged on a verified reopen.
+    pub grant_digest: String,
     /// The canonical name and physical ID covered by the grant.
     pub reservation: UpdateDocumentReservation,
 }
@@ -98,7 +100,7 @@ impl PhotocraftApp {
     /// The desktop host holds the original transaction's target writer lease.
     pub fn restore_updated_profile(&mut self, owner: UpdateFileOwnership, authorization: GrantedDocument) -> Result<(), String> {
         self.require_empty_receiver()?;
-        owner.restore_receiver(authorization.reservation, authorization.revision).map_err(|error| error.to_string())?;
+        owner.restore_receiver(authorization.reservation, authorization.revision, authorization.grant_digest).map_err(|error| error.to_string())?;
         let _ = self.enable_update_file_protection(owner);
         Ok(())
     }
@@ -155,7 +157,7 @@ impl PhotocraftApp {
                 if claim.handoff_revision() != authorization.revision {
                     return Err(tl!("The offered document changed before the updated editor could open it.").into());
                 }
-                claim.restrict_receiver(&authorization.reservation).map_err(|error| error.to_string())?;
+                claim.restrict_receiver(&authorization.reservation, authorization.grant_digest).map_err(|error| error.to_string())?;
                 self.open_claimed_native_document(claim)
             })
         } else {
@@ -186,7 +188,7 @@ mod tests {
 
     fn authorization(owner: &UpdateFileOwnership, path: &str) -> GrantedDocument {
         let claim = owner.claim_document(path).unwrap();
-        GrantedDocument { revision: claim.handoff_revision(), reservation: claim.handoff_reservation().clone() }
+        GrantedDocument { revision: claim.handoff_revision(), grant_digest: "12".repeat(32), reservation: claim.handoff_reservation().clone() }
     }
 
     #[test]
@@ -278,9 +280,9 @@ mod tests {
         let grant = authorization(&owner, path);
         let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
         editor.restore_updated_profile(owner.clone(), grant).unwrap();
-        assert!(owner.claim_recovery_document(path).is_ok());
+        assert!(owner.claim_recovery_document(path, None).is_ok());
         std::fs::write(&selected, b"saved in a different revision of the document").unwrap();
-        assert!(owner.claim_recovery_document(path).is_err());
+        assert!(owner.claim_recovery_document(path, None).is_err());
     }
 
     #[test]

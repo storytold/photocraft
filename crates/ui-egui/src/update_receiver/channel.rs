@@ -189,6 +189,7 @@ mod tests {
                     assert_eq!(path, ORDINARY);
                     Ok(GrantedDocument {
                         revision: "43".repeat(32),
+                        grant_digest: "54".repeat(32),
                         reservation: serde_json::from_value(serde_json::json!({"name": "12".repeat(16), "file": "34".repeat(16)})).unwrap(),
                     })
                 })

@@ -225,12 +225,17 @@ fn with_store<R>(store: &SharedRecovery, f: impl FnOnce(&mut RecoveryStore) -> R
 /// directory, so autosaves fail and nothing is recovered). Recovered documents keep their entries
 /// until a newer autosave replaces them or they're saved or closed (see [`RecoveryStore`]).
 fn recovery_services(dir: Option<PathBuf>) -> Services {
+    #[cfg(windows)]
+    let updated_profile = photocraft_ui_egui::os_window::identity() == photocraft_ui_egui::os_window::LaunchIdentity::UpdateReceiver;
+    #[cfg(not(windows))]
+    let updated_profile = false;
     let recover_dir = dir.clone();
-    let store: SharedRecovery = Rc::new(RefCell::new(dir.map(RecoveryStore::new)));
+    let store: SharedRecovery =
+        Rc::new(RefCell::new(dir.map(|path| if updated_profile { RecoveryStore::for_updated_profile(path) } else { RecoveryStore::new(path) })));
     let (s1, s2, s4, s5) = (store.clone(), store.clone(), store.clone(), store.clone());
     Services {
-        autosave: Some(Box::new(move |doc: &Arc<Document>, revision: u64, path: Option<&str>| {
-            with_store(&s1, |s| s.autosave_checked(doc, revision, path.map(str::to_string)))?
+        autosave: Some(Box::new(move |doc: &Arc<Document>, revision: u64, path: Option<&str>, update_file| {
+            with_store(&s1, |s| s.autosave_with_update_file(doc, revision, path.map(str::to_string), update_file))?
         })),
         autosave_results: Some(Box::new(move || with_store(&s4, |s| s.take_completed()).unwrap_or_default())),
         flush_autosaves: Some(Box::new(move || with_store(&s5, RecoveryStore::flush).unwrap_or_default())),
@@ -239,12 +244,14 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
         })),
         recover: Some(Box::new(move || {
             let Some(dir) = recover_dir.as_ref() else { return Vec::new() };
-            photocraft_format::list_recovery(dir)
+            let entries = if updated_profile { photocraft_format::autosave::list_updated_recovery(dir) } else { photocraft_format::list_recovery(dir) };
+            entries
                 .into_iter()
                 .map(|e| Recoverable {
                     key: e.info.key.clone(),
                     name: e.info.document_name.clone(),
                     path: e.info.original_path.clone(),
+                    update_file: e.info.update_file.clone(),
                     load: Box::new(move || photocraft_format::recover(&e).map_err(|e| e.to_string())),
                 })
                 .collect()

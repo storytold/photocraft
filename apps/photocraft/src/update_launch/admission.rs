@@ -205,7 +205,7 @@ pub(super) fn authorize_recovery(directory: &Path, launch: &Launch) -> Result<Gr
     let root = directory.parent().ok_or("the update has no private transaction directory")?;
     let grant = read_grant(root)?;
     verify_recovery_grant(directory, &grant, launch)?;
-    Ok(GrantedDocument { revision: grant.file_revision, reservation: grant.reserved })
+    Ok(GrantedDocument { grant_digest: close_receipt(&grant)?.grant_digest, revision: grant.file_revision, reservation: grant.reserved })
 }
 
 /// Called by the original or recovered target after a guarded, drained native window close. The process
@@ -390,7 +390,7 @@ pub(super) fn authorize_offer(directory: &Path, expected: &Ready, path: &str) ->
     if &grant.receiver != expected || grant.launch_directory != directory_name(directory)? || grant.path_digest != path_digest(path) {
         return Err("the persisted update writer grant does not match this document offer".into());
     }
-    Ok(GrantedDocument { revision: grant.file_revision, reservation: grant.reserved })
+    Ok(GrantedDocument { grant_digest: close_receipt(&grant)?.grant_digest, revision: grant.file_revision, reservation: grant.reserved })
 }
 
 fn read_grant(root: &Path) -> Result<Grant, String> {
@@ -483,7 +483,11 @@ mod tests {
         assert!(matches!(publish(root.path(), &grant), Ok(Publication::Published)));
         assert_eq!(
             authorize_offer(&directory, &ready, path).unwrap(),
-            GrantedDocument { revision: grant.file_revision.clone(), reservation: grant.reserved.clone() }
+            GrantedDocument {
+                grant_digest: close_receipt(&grant).unwrap().grant_digest,
+                revision: grant.file_revision.clone(),
+                reservation: grant.reserved.clone(),
+            }
         );
         assert!(matches!(publish(root.path(), &grant), Ok(Publication::Indeterminate(_))));
         assert!(authorize_offer(&directory, &ready, r"C:\fixtures\separate.pcraft").is_err());
