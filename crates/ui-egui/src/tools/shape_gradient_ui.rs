@@ -65,14 +65,23 @@ fn same_stops(a: &Fill, b: &Fill) -> bool {
     }
 }
 
+/// What the Gradient tab reports for one pass.
+#[derive(Default)]
+pub(crate) struct EditorOutput {
+    /// The edited gradient, `None` while nothing changed this pass.
+    pub fill: Option<Fill>,
+    /// A click on the selected colour stop's Color well: that stop, by its place from the start. The host opens the
+    /// Color Picker on it ([`crate::shape_fill_ui::open_stop`]).
+    pub stop_requested: Option<usize>,
+}
+
 /// The Gradient tab for `fill`: presets (recent first), stops, style, angle, scale, reverse, dither
-/// and align. Returns the edited gradient, `None` while nothing changed this pass.
-pub(crate) fn editor(ui: &mut egui::Ui, fill: &Fill, gradients: &mut ShapeGradients, state: Bind<PresetState<GradientRef>>) -> Option<Fill> {
-    let Fill::Gradient { .. } = fill else { return None };
+/// and align.
+pub(crate) fn editor(ui: &mut egui::Ui, fill: &Fill, gradients: &mut ShapeGradients, state: Bind<PresetState<GradientRef>>) -> EditorOutput {
+    let Fill::Gradient { .. } = fill else { return EditorOutput::default() };
     let before = stops::fill_value(fill);
     let mut value = stops::fill_value(fill);
     let recent: Vec<_> = gradients.recent.iter().map(|f| stops::fill_value(f).stops).collect();
-    // PLAN: the editor's `color_requested` and `screen_pick` are not routed: the stop colour opens in the editor's own popover.
-    let _ = GradientFillEditor::new(tl!("Gradient"), Bind::bound(&mut value), &gradients.groups, state).recent(&recent).show(ui);
-    (value != before).then(|| stops::apply_value(fill, &value))
+    let out = GradientFillEditor::new(tl!("Gradient"), Bind::bound(&mut value), &gradients.groups, state).recent(&recent).show(ui);
+    EditorOutput { fill: (value != before).then(|| stops::apply_value(fill, &value)), stop_requested: out.color_requested.map(|stop| stop.index) }
 }

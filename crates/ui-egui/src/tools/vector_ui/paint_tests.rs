@@ -829,3 +829,32 @@ fn properties_fill_eyedropper_applies_the_sampled_colour() {
     let [r, g, b, _] = shape(h.state()).fill.as_ref().and_then(color_of).expect("a solid fill");
     assert!((r - 1.0).abs() < 0.01 && (g - 136.0 / 255.0).abs() < 0.01 && b < 0.01, "the sampled orange is the fill, got {r} {g} {b}");
 }
+
+/// A click on the selected colour stop's Color well in a chip's Gradient tab opens the Color Picker on that stop (where a
+/// click on the canvas samples a colour); OK sets that stop alone, as one edit.
+#[test]
+fn gradient_tab_stop_color_well_opens_the_color_picker_on_that_stop() {
+    let mut app = app("rgb", 8);
+    let fill = json!({"gradient": {"stops": [[0.0, "#2244aa"], [1.0, "#ffffff"]]}});
+    app.run("shape.create", json!({"rect": [20,20,80,60], "fill": fill, "stroke": null})).unwrap();
+    let before = (history(&app), gradient_stops(shape(&app).fill.as_ref().unwrap()).0);
+    let mut h = harness(app, true);
+    chip(&h, "Fill").click();
+    h.run_steps(3);
+    h.get_by_label("Color stop 1 of 2").click();
+    h.run_steps(2);
+    h.get_by_label("Color").click();
+    h.run_steps(3);
+    assert!(h.state().dialog_open(), "the stop's Color well opens the Color Picker");
+    let id = h.state().framework.dialogs.stack().top().expect("the Color Picker dialog");
+    crate::color_picker_ui::testing::set_color(h.state_mut(), id, "ff8800");
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(2);
+    let stops = gradient_stops(shape(h.state()).fill.as_ref().expect("a fill")).0;
+    let [r, g, b] = stops[0].1.to_rgb();
+    assert!((r - 1.0).abs() < 0.01 && (g - 136.0 / 255.0).abs() < 0.01 && b < 0.01, "the first stop takes the colour, got {stops:?}");
+    assert_eq!(stops[1], before.1[1], "the other stop is kept");
+    assert_eq!(history(h.state()), before.0 + 1, "one edit");
+}
