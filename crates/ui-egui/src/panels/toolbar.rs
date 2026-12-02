@@ -1,9 +1,11 @@
 use super::{PhotocraftApp, Tool, json};
+use craft::behavior::IconId;
 use craft::behavior::overlay::Side;
 use craft::color_ui::ui::{PairWell, SwatchPair, Well};
 use craft::ui::contract::{Bind, Gap, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
+use craft::ui::primitives::IconSpec;
 use craft::ui::rails::{
     DrawerGroup, FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolbarDrawer, ToolbarEdit, apply_toolbar_edit, visible_slots,
 };
@@ -11,6 +13,7 @@ use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
 use photocraft_color::ColorMode;
+use photocraft_doc::ColorIndicates;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::ToolbarCustomization;
 
@@ -22,6 +25,12 @@ mod toolbar_docking_tests;
 #[cfg(test)]
 #[path = "toolbar_flyout_mark_tests.rs"]
 mod toolbar_flyout_mark_tests;
+#[cfg(test)]
+#[path = "toolbar_quick_mask_icon_tests.rs"]
+mod toolbar_quick_mask_icon_tests;
+#[cfg(test)]
+#[path = "toolbar_rotate_view_reset_tests.rs"]
+mod toolbar_rotate_view_reset_tests;
 #[cfg(test)]
 #[path = "toolbar_tab_reveal_tests.rs"]
 mod toolbar_tab_reveal_tests;
@@ -159,12 +168,51 @@ pub(crate) fn cells(app: &PhotocraftApp) -> usize {
 /// The Edit in Quick Mask Mode command, which the rail's footer shows as a rail button.
 pub(crate) const QUICK_MASK: &str = "select.editInQuickMaskMode";
 
-/// Quick Mask as a rail button, the size of the tool buttons: a click runs Edit in Quick Mask Mode, and the button shows
-/// on while the active document is in Quick Mask.
+/// The Quick Mask "Don't show again" for [`run_quick_mask`]'s warning.
+pub(crate) const QUICK_MASK_NO_PIXELS_PREF: &str = "quickMask.noPixelsSelected";
+
+/// Edit in Quick Mask Mode as the button, Q and the menu run it: leaving with a mask that selects nothing, after
+/// entering with a selection, warns "No pixels are selected." with OK and "Don't show again", as the reference
+/// application does (#17492). The command channel's `engine.execute` doesn't come here and stays non-modal.
+pub(crate) fn run_quick_mask(app: &mut PhotocraftApp, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    let reply = app.run(QUICK_MASK, params)?;
+    if reply.get("noPixels").and_then(serde_json::Value::as_bool) == Some(true) {
+        let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), QUICK_MASK_NO_PIXELS_PREF);
+    }
+    Ok(reply)
+}
+
+/// The Quick Mask glyph and selected state shown for the active document.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum QuickMaskState {
+    Off,
+    MaskedAreas,
+    SelectedAreas,
+}
+
+impl QuickMaskState {
+    pub(super) fn of(app: &PhotocraftApp) -> Self {
+        match app.session.active().and_then(|st| st.doc.quick_mask.as_ref()).map(|mask| mask.indicates) {
+            None => Self::Off,
+            Some(ColorIndicates::MaskedAreas) => Self::MaskedAreas,
+            Some(ColorIndicates::SelectedAreas) => Self::SelectedAreas,
+        }
+    }
+
+    fn icon(self) -> IconSpec<'static> {
+        IconSpec::svg(match self {
+            Self::Off => IconId::new("quick-mask-off"),
+            Self::MaskedAreas => IconId::new("quick-mask-masked-areas"),
+            Self::SelectedAreas => IconId::new("quick-mask-selected-areas"),
+        })
+    }
+}
+
+/// A rail button that runs Edit in Quick Mask Mode and shows which areas the active mask marks.
 fn quick_mask_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
-    let on = app.session.active().is_some_and(|s| s.doc.quick_mask.is_some());
-    let tools = [RailTool::new(0_u8, CommandRef::new(QUICK_MASK))];
-    let _ = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(on).show(ui);
+    let state = QuickMaskState::of(app);
+    let tools = [RailTool::new(0_u8, CommandRef::new(QUICK_MASK)).icon(state.icon())];
+    let _ = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off).show(ui);
 }
 
 /// The side of the toolbar its tool flyouts, "…" flyout and Edit Toolbar drawer open on: the end (the right in a
@@ -306,7 +354,7 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(tool) = out.select {
         crate::tool_memory::select(app, tool);
     }
-    // A double click on Hand fits the image on screen, on Zoom shows it at 100% (Photoshop); with no document open there
+    // A double click on Hand fits the image on screen, Rotate View resets its angle, and Zoom shows it at 100%; with no document open there
     // is nothing to do. The framework reports no double click after a modified click.
     match out.double_clicked {
         Some(Tool::Hand) => {
@@ -314,6 +362,9 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         Some(Tool::Zoom) => {
             let _ = crate::menus::invoke(app, &ctx, "view.actualPixels", json!({}));
+        }
+        Some(Tool::RotateView) => {
+            let _ = crate::menus::invoke(app, &ctx, "view.resetView", json!({}));
         }
         _ => {}
     }
@@ -396,9 +447,17 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
 /// The foreground and background as the chips draw them. In a Bitmap document each is drawn as
 /// its grey equivalent in the Gray working space (red 255,0,0 as 130,130,130), as in Photoshop;
 /// the stored colours keep their RGB values. Other modes draw the colours as they are (#17605).
+/// In Quick Mask every mode draws them in grey (#17490).
 pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     let tools = &app.session.tools;
     let colors = [tools.foreground, tools.background];
+    // In Quick Mask the chips show the Quick Mask pair in grey, the tone it paints the mask with (#17490).
+    if tools.quick_mask_on {
+        return colors.map(|c| {
+            let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0);
+            [g, g, g, c[3]]
+        });
+    }
     if app.session.active().is_none_or(|st| st.doc.mode != ColorMode::Bitmap) {
         return colors;
     }

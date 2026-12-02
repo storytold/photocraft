@@ -215,6 +215,10 @@ pub fn options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 #[cfg(test)]
+#[path = "perspective_crop_session_keys_tests.rs"]
+mod perspective_crop_session_keys_tests;
+
+#[cfg(test)]
 #[path = "perspective_crop_fields_tests.rs"]
 mod perspective_crop_fields_tests;
 

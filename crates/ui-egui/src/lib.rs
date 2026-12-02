@@ -38,6 +38,10 @@ pub mod file_open;
 pub mod frame_stages;
 pub mod gpu_memo;
 pub mod gpu_status;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod gpu_tests {
+    mod full_res_preview;
+}
 mod history_keys;
 pub mod home_recent_ui;
 pub mod i18n;
@@ -413,6 +417,9 @@ pub struct PhotocraftApp {
     control: Option<craft::automation::ControlChannel>,
     /// Live (uncommitted) adjustment edit shown on canvas while a slider is dragged.
     pub live_adjust: Option<(photocraft_doc::LayerId, Value)>,
+    /// Lets GPU tests use small fixtures while exercising large-document preview decisions.
+    #[cfg(test)]
+    preview_test_area_multiplier: u64,
     /// Frames rendered (for tests and the status bar).
     pub frame: u64,
     /// What the notice stack keeps between frames: the pointer rest that gives a fresh auto-hide
@@ -874,6 +881,8 @@ mod pen_variants_tests;
 #[cfg(test)]
 mod color_replacement_digit_keys_tests;
 #[cfg(test)]
+mod color_replacement_size_pressure_default_tests;
+#[cfg(test)]
 mod color_replacement_tests;
 #[cfg(test)]
 mod eyedropper_shift_sampler_tests;
@@ -886,7 +895,11 @@ mod live_retouch_tests;
 #[cfg(test)]
 mod lock_layers_shortcut_tests;
 #[cfg(test)]
+mod pencil_field_range_alerts_tests;
+#[cfg(test)]
 mod pencil_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod quick_mask_exit_target_tests;
 #[cfg(test)]
 mod smart_objects_menu_tests;
 #[cfg(test)]
@@ -913,6 +926,8 @@ mod transform_drag_start_tests;
 
 #[cfg(test)]
 mod artboard_from_group_label_tests;
+#[cfg(test)]
+mod free_transform_smart_object_unchanged_commit_tests;
 #[cfg(test)]
 mod layer_props_ui_tests;
 #[cfg(test)]
@@ -965,6 +980,8 @@ mod move_history_names_tests;
 #[cfg(test)]
 mod move_shift_diagonal_tests;
 
+#[cfg(test)]
+mod layer_reveal_automation_tests;
 #[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
@@ -1028,10 +1045,16 @@ mod hidden_layer_tests;
 mod warp_text_dialog_tests;
 
 #[cfg(test)]
+mod options_bar_brush_size_tests;
+
+#[cfg(test)]
 mod options_bar_lead_centred_tests;
 
 #[cfg(test)]
 mod options_bar_mode_wheel_tests;
+
+#[cfg(test)]
+mod gradient_behind_mode_bar_tests;
 
 #[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;
@@ -1096,6 +1119,8 @@ mod artboards_to_pdf_reverse_tests;
 #[cfg(test)]
 mod browse_field_tests;
 #[cfg(test)]
+mod export_data_sets_missing_image_tests;
+#[cfg(test)]
 mod export_quality_tests;
 #[cfg(test)]
 mod select_and_mask_button_tests;
@@ -1108,6 +1133,8 @@ mod saved_path_edit_tests;
 #[cfg(test)]
 mod pen_path_ownership_tests;
 
+#[cfg(test)]
+mod artboard_from_layers_tool_tests;
 #[cfg(test)]
 mod artboard_options_bar_tests;
 #[cfg(test)]
@@ -1125,11 +1152,15 @@ mod vertical_type_icon_tests;
 mod view_guides_submenu_tests;
 
 #[cfg(test)]
+mod home_screen_way_back_tests;
+#[cfg(test)]
 mod lasso_click_tests;
 #[cfg(test)]
 mod reset_tip_tests;
 #[cfg(test)]
 mod rotate_steps_tests;
+#[cfg(test)]
+mod window_options_toggle_tests;
 #[cfg(test)]
 mod zoom_mode_tests;
 
@@ -1140,7 +1171,13 @@ mod red_eye_context_menu_tests;
 mod clone_stamp_indexed_bar_tests;
 
 #[cfg(test)]
+mod edit_presets_submenu_tests;
+
+#[cfg(test)]
 mod place_visible_centre_tests;
 
 #[cfg(test)]
 mod file_info_categories_tests;
+
+#[cfg(test)]
+mod quick_mask_exit_alert_tests;
