@@ -413,8 +413,12 @@ pub fn restore(app: &mut PhotocraftApp) {
     app.prefs_rt.selected_tool = Some(app.ui.tool);
     app.prefs_rt.group_tools = Some(app.ui.group_tools.clone());
     let mut saved = app.session.prefs().tool_options.clone();
+    if saved.is_null() {
+        return;
+    }
     upgrade(&mut saved);
     if let Some(saved) = saved.as_object()
+        && !saved.is_empty()
         && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
     {
         for (k, v) in saved {
