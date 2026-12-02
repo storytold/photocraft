@@ -389,3 +389,25 @@ fn tab_reaches_the_canvas_before_the_toolbar() {
         "Tab visits the options bar, then the canvas, then the toolbar: {order:?}"
     );
 }
+
+/// A press held and dragged on the canvas (a marquee drag) replays the docked tree: the press lies in the rect the tree left
+/// to the document area, so it is the document area's alone. Before, every pass of a stroke ran the tree.
+#[test]
+fn a_stroke_on_the_canvas_replays_the_docked_tree() {
+    let mut h = harness();
+    // The marquee previews its box until the release: the drag changes nothing a panel shows.
+    h.state_mut().ui.tool = crate::state::Tool::RectMarquee;
+    h.run_steps(2);
+    let at = h.state().last_canvas_rect.center();
+    h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for step in 1..=3 {
+        h.event(Event::PointerMoved(at + vec2(6.0 * step as f32, 2.0)));
+        h.run_steps(1);
+        let tree = (views_ran(&h, "area::TreeView<"), views(&h, "area::TreeView<", MemoRun::Replayed));
+        assert_eq!(tree, (0, tree.1), "stroke step {step}: the docked tree does not run");
+        assert!(tree.1 >= 1, "stroke step {step}: the docked tree replays: {tree:?}");
+    }
+    h.event(Event::PointerButton { pos: at + vec2(18.0, 2.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+}
