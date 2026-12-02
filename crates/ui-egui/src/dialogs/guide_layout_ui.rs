@@ -53,10 +53,11 @@ pub(crate) fn preference_rgba(app: &PhotocraftApp) -> Rgba {
 /// The document's guides as the framework's, keyed by the canvas's guide key rule.
 pub(crate) fn document_guides(guides: &Guides) -> Vec<Guide> {
     let mut out = Vec::new();
+    let stored_color = guides.color_lookup();
     for (vertical, list) in [(false, &guides.horizontal), (true, &guides.vertical)] {
         for (index, &position) in list.iter().enumerate() {
             let mut guide = Guide::new(crate::guide_select::key(vertical, index), if vertical { Axis::Y } else { Axis::X }, position);
-            guide.color = guides.color(vertical, position).map(|[r, g, b]| Rgba::rgb(r, g, b));
+            guide.color = stored_color(vertical, position).map(|[r, g, b]| Rgba::rgb(r, g, b));
             out.push(guide);
         }
     }
@@ -291,7 +292,7 @@ pub fn preview(app: &PhotocraftApp, doc: &Document) -> Option<(Guides, Color32)>
         let vertical = line.along == Axis::Y;
         if vertical { &mut guides.vertical } else { &mut guides.horizontal }.push(line.position);
         if let Some(Rgba([r, g, b, _])) = line.color {
-            guides.set_color(vertical, line.position, Some([r, g, b]));
+            guides.colors.push(photocraft_doc::GuideColor { vertical, position: line.position, rgb: [r, g, b] });
         }
     }
     let [r, g, b, _] = dialog.values().color.rgba().0;
