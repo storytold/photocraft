@@ -23,6 +23,7 @@ struct Registry {
     held: HashMap<String, Weak<File>>,
     updated_editor: Option<UpdateDocumentReservation>,
     receiver_name: Option<String>,
+    recovery_revision: Option<String>,
 }
 
 /// Stable name and physical-file lease keys for the document delegated to the updated
@@ -127,7 +128,29 @@ impl UpdateFileOwnership {
     pub fn new(private_directory: &Path) -> io::Result<Self> {
         check_directory(private_directory)?;
         let root = fs::canonicalize(private_directory)?;
-        Ok(Self(Arc::new(Mutex::new(Registry { root, held: HashMap::new(), updated_editor: None, receiver_name: None }))))
+        Ok(Self(Arc::new(Mutex::new(Registry { root, held: HashMap::new(), updated_editor: None, receiver_name: None, recovery_revision: None }))))
+    }
+
+    pub(crate) fn restore_receiver(&self, reservation: UpdateDocumentReservation, revision: String) -> io::Result<()> {
+        if !reservation.is_valid() {
+            return Err(invalid("the recovered file reservation is invalid"));
+        }
+        let mut registry = self.0.lock().map_err(|_| io::Error::other("the update file registry stopped"))?;
+        if registry.updated_editor.is_some() || registry.receiver_name.is_some() {
+            return Err(invalid("the update file registry already has an editor scope"));
+        }
+        registry.receiver_name = Some(reservation.name);
+        registry.recovery_revision = Some(revision);
+        Ok(())
+    }
+
+    pub(crate) fn claim_recovery_document(&self, path: &str) -> io::Result<UpdateDocumentClaim> {
+        let claim = self.claim_document(path)?;
+        let registry = self.0.lock().map_err(|_| io::Error::other("the update file registry stopped"))?;
+        if registry.recovery_revision.as_ref().is_some_and(|revision| claim.handoff_revision() != *revision) {
+            return Err(invalid("the saved document differs from the revision protected by the update"));
+        }
+        Ok(claim)
     }
 
     /// Refuse the granted name and file aliases even if the updated editor's process

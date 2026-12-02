@@ -11,8 +11,8 @@ use photocraft_ui_egui::update_receiver::{GrantedDocument, OfferOutcome};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{
-    ExplicitUpdateChannel, PhotocraftApp, Ready, ReadySource, UpdateFileOwnership, bootstrap_frame, confirm_target_writer, lower_hex, pinned_regular_file,
-    problem,
+    ExplicitUpdateChannel, Launch, PhotocraftApp, Ready, ReadySource, UpdateFileOwnership, bootstrap_frame, confirm_target_writer, lower_hex,
+    pinned_regular_file, problem,
 };
 
 pub(super) const GRANT_NAME: &str = "explicit-open-grant.json";
@@ -125,7 +125,32 @@ fn close_receipt(grant: &Grant) -> Result<CloseReceipt, String> {
     Ok(CloseReceipt { schema: SCHEMA, grant_digest: blake3::hash(&bootstrap_frame(grant)?).to_hex().to_string() })
 }
 
-/// Called by the original target after a guarded, drained native window close. The process
+fn verify_recovery_grant(directory: &Path, grant: &Grant, launch: &Launch) -> Result<(), String> {
+    let original = &grant.receiver.launch;
+    if launch.recovery_grant.as_deref() != Some(close_receipt(grant)?.grant_digest.as_str())
+        || launch.nonce == original.nonce
+        || launch.source_sha256 != original.source_sha256
+        || launch.target_sha256 != original.target_sha256
+        || launch.package_sha256 != original.package_sha256
+        || launch.version != original.version
+        || grant.launch_directory != directory_name(directory)?
+        || path_exists(&directory.join(CLOSE_NAME))?
+    {
+        return Err("the recovery launch does not match the active update and private profile".into());
+    }
+    Ok(())
+}
+
+/// Read the original decision after the recovered receiver takes the target writer lease.
+/// Recovery uses its preserved autosaves and receives no document offer from the source.
+pub(super) fn authorize_recovery(directory: &Path, launch: &Launch) -> Result<GrantedDocument, String> {
+    let root = directory.parent().ok_or("the update has no private transaction directory")?;
+    let grant = read_grant(root)?;
+    verify_recovery_grant(directory, &grant, launch)?;
+    Ok(GrantedDocument { revision: grant.file_revision, reservation: grant.reserved })
+}
+
+/// Called by the original or recovered target after a guarded, drained native window close. The process
 /// still holds the profile writer lease, which prevents the source from acting on the receipt.
 pub(super) fn record_native_close(directory: &Path, expected: &Ready) -> Result<(), String> {
     let root = directory.parent().ok_or("the update has no private transaction directory")?;
@@ -133,7 +158,9 @@ pub(super) fn record_native_close(directory: &Path, expected: &Ready) -> Result<
         return Ok(());
     }
     let grant = read_grant(root)?;
-    if &grant.receiver != expected || grant.launch_directory != directory_name(directory)? {
+    if expected.launch.recovery_grant.is_some() {
+        verify_recovery_grant(directory, &grant, &expected.launch)?;
+    } else if &grant.receiver != expected || grant.launch_directory != directory_name(directory)? {
         return Err("the closing editor does not match the durable writer grant".into());
     }
     let destination = directory.join(CLOSE_NAME);
@@ -312,6 +339,7 @@ fn read_grant(root: &Path) -> Result<Grant, String> {
     let grant: Grant = read_record(&root.join(GRANT_NAME))?;
     let launch = &grant.receiver.launch;
     if grant.schema != SCHEMA
+        || launch.recovery_grant.is_some()
         || ![&launch.nonce, &launch.source_sha256, &launch.target_sha256, &launch.package_sha256, &grant.file_revision, &grant.path_digest]
             .into_iter()
             .all(|value| lower_hex(value))
@@ -357,7 +385,6 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::update_launch::Launch;
 
     #[test]
     fn published_grants_only_authorize_the_matching_receiver_and_document() {
@@ -381,6 +408,7 @@ mod tests {
                 package_sha256: "34".repeat(32),
                 target_sha256: "45".repeat(32),
                 version: "1.2.3".into(),
+                recovery_grant: None,
             },
             target_pid: 200,
             target_created: 20,
@@ -408,9 +436,20 @@ mod tests {
         let restored = SourceRecovery::restore_files(root.path(), &read_grant(root.path()).unwrap(), &ready.launch.source_sha256).unwrap();
         assert!(matches!(restored.claim_document(selected.to_str().unwrap()), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
 
+        let mut recovery = grant.receiver.launch.clone();
+        recovery.recovery_grant = Some(close_receipt(&grant).unwrap().grant_digest);
+        assert!(authorize_recovery(&directory, &recovery).is_err(), "a restart requires a fresh readiness nonce");
+        recovery.nonce = "ab".repeat(32);
+        assert!(authorize_recovery(&directory, &recovery).is_ok());
+        recovery.target_sha256 = "cd".repeat(32);
+        assert!(authorize_recovery(&directory, &recovery).is_err());
+        recovery.target_sha256 = grant.receiver.launch.target_sha256.clone();
+
         assert!(matches!(retire_if_drained(root.path(), &grant), Ok(ReleaseCheck::Waiting)));
         assert!(record_native_close(&directory, &ready).is_err());
-        record_native_close(&directory, &grant.receiver).unwrap();
+        let recovered = Ready { launch: recovery, target_pid: 300, target_created: 30 };
+        record_native_close(&directory, &recovered).unwrap();
+        assert!(authorize_recovery(&directory, &recovered.launch).is_err(), "a closed receiver cannot restart its profile");
         assert!(matches!(retire_if_drained(root.path(), &grant), Ok(ReleaseCheck::Waiting)), "the live target still holds its lease");
         drop(writer);
         let close_path = directory.join(CLOSE_NAME);

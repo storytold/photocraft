@@ -24,7 +24,7 @@ use craft_update::{
 };
 use photocraft_automation::security::{LineRead, generate_token, read_bounded_line};
 use photocraft_ui_egui::update_file_ownership::UpdateFileOwnership;
-use photocraft_ui_egui::update_receiver::{ExplicitUpdateChannel, ExplicitUpdateOffer};
+use photocraft_ui_egui::update_receiver::{ExplicitUpdateChannel, ExplicitUpdateOffer, GrantedDocument};
 use photocraft_ui_egui::{PhotocraftApp, os_window};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use winsafe::{HPROCESS, HPROCESSLIST, HVERSIONINFO, LANGID, co};
@@ -57,6 +57,8 @@ struct Launch {
     package_sha256: String,
     target_sha256: String,
     version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery_grant: Option<String>,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
@@ -71,11 +73,12 @@ pub(crate) struct Bootstrap {
     launch: Launch,
     owner: UpdateFileOwnership,
     directory: PathBuf,
+    recovery: Option<GrantedDocument>,
 }
 
 pub(crate) struct WaitingEditor {
     ready: Ready,
-    send: SyncSender<ExplicitUpdateOffer>,
+    send: Option<SyncSender<ExplicitUpdateOffer>>,
     directory: PathBuf,
 }
 
@@ -127,6 +130,7 @@ pub(crate) fn start_source(stage: &StagedWindowsPortable, root: &Path, stop: &St
         package_sha256: stage.package_sha256().into(),
         target_sha256: stage.executable_sha256().into(),
         version: stage.version().to_string(),
+        recovery_grant: None,
     };
     let mut child = stage.spawn_isolated(root, &launch.nonce, OsStr::new(SWITCH), stop, verify_capability)?;
     let (output, input) = child.take_pipes().ok_or("the update process has no startup pipes")?;
@@ -246,7 +250,7 @@ impl Bootstrap {
         }
         let directory = target.parent().ok_or("missing update launch directory")?;
         let prefix = format!(".standby-{}-", &launch.nonce[..32]);
-        if !directory.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(&prefix))
+        if (launch.recovery_grant.is_none() && !directory.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(&prefix)))
             || std::env::current_dir().and_then(|current| current.canonicalize()).map_err(problem)? != directory.canonicalize().map_err(problem)?
         {
             return Err("this editor did not start in its private update directory".into());
@@ -258,19 +262,33 @@ impl Bootstrap {
             verify_private_directory(dir, &user)?;
         }
         let profile = directory.join("profile");
-        owner_only::create_private_dir(&profile, &user).map_err(problem)?;
-        let writer = acquire_target_writer(parent)?;
+        let (writer, recovery) = if launch.recovery_grant.is_some() {
+            verify_private_directory(&profile, &user)?;
+            let writer = writer_handle(parent, false)?;
+            writer.try_lock().map_err(|error| error.to_string())?;
+            let recovery = admission::authorize_recovery(directory, &launch)?;
+            (writer, Some(recovery))
+        } else {
+            owner_only::create_private_dir(&profile, &user).map_err(problem)?;
+            (acquire_target_writer(parent)?, None)
+        };
         crate::app_dirs::install_update_profile(profile)?;
         os_window::select_identity(os_window::LaunchIdentity::UpdateReceiver)?;
         let owner = UpdateFileOwnership::new(&ownership).map_err(problem)?;
         TARGET_WRITER.set(writer).map_err(|_| "the updated profile already has a writer")?;
-        Ok(Self { launch, owner, directory: directory.to_owned() })
+        Ok(Self { launch, owner, directory: directory.to_owned(), recovery })
     }
 
     pub(crate) fn attach(self, app: &mut PhotocraftApp) -> Result<(WaitingEditor, CloseWitness), String> {
-        let (send, offers) = mpsc::sync_channel(1);
         let ready = Ready { launch: self.launch, target_pid: std::process::id(), target_created: creation_time(&HPROCESS::GetCurrentProcess())? };
-        app.wait_for_explicit_update(self.owner, offers)?;
+        let send = if let Some(recovery) = self.recovery {
+            app.restore_updated_profile(self.owner, recovery)?;
+            None
+        } else {
+            let (send, offers) = mpsc::sync_channel(1);
+            app.wait_for_explicit_update(self.owner, offers)?;
+            Some(send)
+        };
         let completed = Arc::new(AtomicBool::new(false));
         app.track_update_receiver_close(Arc::clone(&completed));
         let close = CloseWitness { completed, ready: ready.clone(), directory: self.directory.clone() };
@@ -280,7 +298,7 @@ impl Bootstrap {
 
 impl WaitingEditor {
     pub(crate) fn announce(self, app: &PhotocraftApp) -> Result<(), String> {
-        if !app.update_receiver_is_waiting() {
+        if self.send.is_some() && !app.update_receiver_is_waiting() {
             return Err("the receiving editor did not keep its startup input fence".into());
         }
         let context = app.ctx().clone();
@@ -293,7 +311,11 @@ impl WaitingEditor {
                 let result = (|| -> Result<(), String> {
                     let frame = bootstrap_frame(&ready)?;
                     output.write_all(&frame).and_then(|()| output.flush()).map_err(problem)?;
-                    channel.receive(&mut io::stdin().lock(), &mut output, self.send, &context, |path| admission::authorize_offer(&self.directory, &ready, path))
+                    if let Some(send) = self.send {
+                        channel
+                            .receive(&mut io::stdin().lock(), &mut output, send, &context, |path| admission::authorize_offer(&self.directory, &ready, path))?;
+                    }
+                    Ok(())
                 })();
                 if let Err(error) = result {
                     log::warn!("PhotoCraft update receiver: {error}");
@@ -437,6 +459,7 @@ mod tests {
             package_sha256: "43".repeat(32),
             target_sha256: "54".repeat(32),
             version: "1.2.3".into(),
+            recovery_grant: None,
         };
         let frame = bootstrap_frame(&Ready { launch: launch.clone(), target_pid: 200, target_created: 22 }).unwrap();
         let ready: Ready = read_bootstrap(&mut frame.as_slice()).unwrap();

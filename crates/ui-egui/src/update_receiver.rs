@@ -89,6 +89,21 @@ impl PhotocraftApp {
     /// Fence a fresh isolated editor while it waits for an offer on its private host channel.
     /// The host installs this before starting the window's normal frame or incoming services.
     pub fn wait_for_explicit_update(&mut self, owner: UpdateFileOwnership, offers: Receiver<ExplicitUpdateOffer>) -> Result<(), String> {
+        self.require_empty_receiver()?;
+        self.update_receiver = Some(ReceiverState::Waiting { owner, offers });
+        Ok(())
+    }
+
+    /// Restore the profile of an already delegated document before ordinary recovery starts.
+    /// The desktop host holds the original transaction's target writer lease.
+    pub fn restore_updated_profile(&mut self, owner: UpdateFileOwnership, authorization: GrantedDocument) -> Result<(), String> {
+        self.require_empty_receiver()?;
+        owner.restore_receiver(authorization.reservation, authorization.revision).map_err(|error| error.to_string())?;
+        let _ = self.enable_update_file_protection(owner);
+        Ok(())
+    }
+
+    fn require_empty_receiver(&self) -> Result<(), String> {
         if self.update_receiver_is_parked()
             || self.update_file_ownership.is_some()
             || !self.session.documents().is_empty()
@@ -98,7 +113,6 @@ impl PhotocraftApp {
         {
             return Err(tl!("An update handoff requires an empty receiving editor.").into());
         }
-        self.update_receiver = Some(ReceiverState::Waiting { owner, offers });
         Ok(())
     }
 
@@ -251,6 +265,22 @@ mod tests {
         assert!(editor.update_receiver_is_parked());
         assert!(editor.allow_close);
         assert!(editor.session.documents().is_empty());
+    }
+
+    #[test]
+    fn a_recovered_profile_cannot_attach_an_autosave_to_a_changed_save_path() {
+        let ordinary = tempfile::tempdir().unwrap();
+        let coordination = tempfile::tempdir().unwrap();
+        let selected = ordinary.path().join("selected.pcraft");
+        std::fs::write(&selected, b"before update").unwrap();
+        let path = selected.to_str().unwrap();
+        let owner = UpdateFileOwnership::new(coordination.path()).unwrap();
+        let grant = authorization(&owner, path);
+        let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+        editor.restore_updated_profile(owner.clone(), grant).unwrap();
+        assert!(owner.claim_recovery_document(path).is_ok());
+        std::fs::write(&selected, b"saved in a different revision of the document").unwrap();
+        assert!(owner.claim_recovery_document(path).is_err());
     }
 
     #[test]

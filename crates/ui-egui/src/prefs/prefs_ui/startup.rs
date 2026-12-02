@@ -131,7 +131,7 @@ fn start_next_recovery(app: &mut PhotocraftApp) {
         let path = r.path;
         #[cfg(windows)]
         let (path, claim, detached) = {
-            let claim = app.update_file_ownership.as_ref().zip(path.as_deref()).map(|(owner, path)| owner.claim_document(path)).transpose();
+            let claim = app.update_file_ownership.as_ref().zip(path.as_deref()).map(|(owner, path)| owner.claim_recovery_document(path)).transpose();
             match claim {
                 Ok(claim) => (path, claim, None),
                 Err(error) => (None, None, Some(error.to_string())),
