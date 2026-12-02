@@ -1902,7 +1902,11 @@ impl Session {
     /// missing-glyph protection.
     pub fn apply_prefs(&mut self) {
         self.scratch_runtime.get_or_insert_with(crate::scratch::Runtime::default);
-        crate::scratch::configure(self.prefs());
+        let scratch = crate::scratch::Settings::of(self.prefs());
+        if self.scratch_applied.as_ref() != Some(&scratch) {
+            crate::scratch::configure(&scratch);
+            self.scratch_applied = Some(scratch);
+        }
         self.scratch_epoch = photocraft_raster::spill::epoch();
         let n = self.prefs().performance.history_states.max(1) as usize;
         let bytes = self.prefs().performance.history_cap_bytes();
