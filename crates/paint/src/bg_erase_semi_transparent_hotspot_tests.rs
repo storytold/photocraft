@@ -115,3 +115,18 @@ fn a_transparent_hotspot_still_erases_nothing() {
     let s = click(PixelFormat::RGBA8, rgba(RED, 64), rgba(RED, 0), &bs);
     assert_eq!(levels(&s, AROUND)[3], 64);
 }
+
+#[test]
+fn protect_foreground_and_32_bit_keep_the_colour_only_match() {
+    let around = rgba(RED, 255);
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    let cases = [
+        (PixelFormat::RGBA8, BgEraseSettings { protect_foreground: true, foreground: blue, ..settings(50.0, Sampling::Continuous, Limits::Discontiguous) }),
+        (PixelFormat::RGBA32F, settings(50.0, Sampling::Continuous, Limits::Discontiguous)),
+    ];
+    for (fmt, bs) in cases {
+        let semi = click(fmt, around, rgba(RED, 26), &bs);
+        let opaque = click(fmt, around, rgba(RED, 255), &bs);
+        assert_eq!(levels(&semi, AROUND), levels(&opaque, AROUND), "{fmt:?}, protect {}", bs.protect_foreground);
+    }
+}

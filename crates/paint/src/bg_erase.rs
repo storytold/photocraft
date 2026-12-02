@@ -197,6 +197,9 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
             Sampling::BackgroundSwatch => Some((swatch.clone(), 1.0)),
         };
         let Some((sampled, sampled_alpha)) = sampled else { return };
+        // The issue measured 8/16-bit without Protect Foreground Color only (#18092); elsewhere the
+        // sample counts as opaque, which leaves the colour distance alone as before.
+        let sampled_alpha = if protect_foreground || float { 1.0 } else { sampled_alpha };
         // Protect Foreground Color narrows the Tolerance to the foreground colour (#11903), by the
         // same distance as the sample match: the reference application measures a foreground that
         // is off in two channels that way too.
