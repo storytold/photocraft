@@ -114,6 +114,12 @@ fn reset_all(app: &mut PhotocraftApp) {
     *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
     app.ui.artboard_tool = Default::default();
     app.ui.selection_mode = 0;
+    // Toolbar slots show each group's default tool again (#18193).
+    app.ui.group_tools.clear();
+    app.prefs_rt.group_tools = Some(Vec::new());
+    if app.session.prefs().group_tools.as_array().is_some_and(|a| !a.is_empty()) {
+        app.session.prefs.remember(|p| p.group_tools = json!([]));
+    }
     reset_session_brush(app);
     // Every other painting tool gets its own starting brush. Left without one, it would take the
     // live brush when picked (`sync_tool_brush`), and the tools' starting tips differ (#11810).
@@ -499,3 +505,7 @@ mod bg_eraser_reset_pressure_tests;
 #[cfg(test)]
 #[path = "zoom_reset_all_keeps_mode_tests.rs"]
 mod zoom_reset_all_keeps_mode_tests;
+
+#[cfg(test)]
+#[path = "reset_all_tools_toolbar_slots_tests.rs"]
+mod reset_all_tools_toolbar_slots_tests;
