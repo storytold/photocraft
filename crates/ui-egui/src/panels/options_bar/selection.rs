@@ -51,16 +51,15 @@ fn selection_mode_of(operation: SelectionOperation) -> u8 {
     SelectionOperation::ALL.iter().position(|o| *o == operation).map_or(0, |at| at as u8)
 }
 
-/// The New, Add, Subtract and Intersect segments over `app.ui.selection_mode`: the one binding of the
-/// mode for every tool that shows the operations. `enabled` is false while Content-Aware Move's
-/// transform box is up.
+/// The active tool's New, Add, Subtract and Intersect segments. Content-Aware Move disables these
+/// while its transform box is up.
 pub(crate) fn operation_segments(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
     let words = Env::of(ui).words::<SelectionOpWords>();
     let entries = selection_operations(&words);
-    let current = operation_of(app.ui.selection_mode);
+    let current = operation_of(app.ui.selection_mode());
     let picked = Segmented::new(label("Selection mode"), Bind::given(current), &entries).enabled(enabled).show(ui).value().copied();
     if let Some(operation) = picked {
-        app.ui.selection_mode = selection_mode_of(operation);
+        app.ui.set_selection_mode(selection_mode_of(operation));
     }
 }
 

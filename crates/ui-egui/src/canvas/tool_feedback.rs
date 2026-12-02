@@ -83,7 +83,7 @@ pub fn patch_badge(app: &PhotocraftApp, at: [f64; 2], press: Option<([f64; 2], M
     if crate::retouch_ui::patch_drags_selection(app, at, mods) {
         return (tool == Tool::Patch).then_some(CursorBadge::Arrow);
     }
-    selection_op(Tool::Lasso, app.ui.selection_mode, mods, has_selection(app)).badge()
+    selection_op(Tool::Lasso, app.ui.selection_mode(), mods, has_selection(app)).badge()
 }
 
 #[cfg(test)]
