@@ -339,6 +339,8 @@ mod opacity_alert_tests;
 #[cfg(test)]
 mod opacity_fraction_tests;
 #[cfg(test)]
+mod opacity_separator_tests;
+#[cfg(test)]
 mod preserve_transparency_state_tests;
 #[cfg(test)]
 mod scripted_color_tests;
