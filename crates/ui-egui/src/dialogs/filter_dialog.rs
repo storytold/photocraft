@@ -296,6 +296,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         .into_iter()
         // Optional parameters the generic dialog can't express keep their defaults.
         .filter(|p| {
+            if command == "edit.convertToProfile" && p.key == "adjustmentLayers" {
+                // This answer belongs to the confirmation, never a remembered form setting.
+                return false;
+            }
             !(matches!(
                 command,
                 "edit.fade" | "edit.findAndReplaceText" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers"
@@ -1062,6 +1066,25 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
         abandon(app, token);
         return Err(error);
     }
+    if command == "edit.convertToProfile" {
+        let asks = photocraft_engine::color_cmds::convert_profile_needs_adjustment_warning(&app.session, &params).map_err(|error| error.to_string());
+        match asks {
+            Ok(true) => {
+                let outcome = super::convert_profile_adjustment_alert::open(app, result, params, captured, token);
+                if outcome.is_err() {
+                    app.filter_preview = None;
+                    abandon(app, token);
+                }
+                return outcome;
+            }
+            Err(error) => {
+                app.filter_preview = None;
+                abandon(app, token);
+                return Err(error);
+            }
+            Ok(false) => {}
+        }
+    }
     if needs_displace_map(command, &params) {
         app.filter_preview = None;
         let outcome = ask_displace_map(app, command.to_owned(), result);
@@ -1092,7 +1115,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
 }
 
 /// Lets the playing action drop the step of a dialog that did not run.
-fn abandon(app: &mut PhotocraftApp, token: Option<u64>) {
+pub(super) fn abandon(app: &mut PhotocraftApp, token: Option<u64>) {
     if let Some(token) = token {
         crate::actions::abandoned(app, token);
     }
@@ -1100,7 +1123,7 @@ fn abandon(app: &mut PhotocraftApp, token: Option<u64>) {
 
 /// The tail of [`run_command`], shared with the Displace map answer: the smart-filter edit, the
 /// command, its preview and the action's next step.
-fn finish(
+pub(super) fn finish(
     app: &mut PhotocraftApp,
     ctx: &egui::Context,
     command: &str,
