@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+
+use photocraft_doc::Locks;
+
 use super::selection::{reselect, selected, top_level};
 use super::{Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, Result, Session, Value, bad, json};
 
@@ -111,20 +115,21 @@ pub(crate) fn check_group_depth(doc: &Document, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Group from Layers is greyed while the Background is among the selected layers, as in the
-/// menus (#14709).
+/// Group from Layers is greyed while the Background or an artboard is among the selected layers,
+/// as in the menus (#14709, #18190).
 pub(super) fn can_group_from_layers(s: &Session) -> std::result::Result<(), String> {
     super::has_layer(s)?;
     let d = s.active().ok_or("no document open")?;
     if d.selected_layers().iter().any(|id| d.doc.is_background(*id)) {
         return Err("the Background layer can't go into a group".into());
     }
+    if d.selected_layers().iter().any(|id| d.doc.layer(*id).is_some_and(|l| l.artboard().is_some())) {
+        return Err("artboards can't go into a group".into());
+    }
     Ok(())
 }
 
-/// Group from Layers: [`group_layers`], refused with the Background among the layers it would
-/// move, also when the `layer` param names it (#14709). Group Layers (⌘G) is not measured and
-/// keeps grouping it.
+/// Group from Layers opens a group made from one target and refuses to group the Background (#14709).
 pub(super) fn group_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = match crate::commands::explicit_layer(s, p)? {
         Some(id) => vec![id],
@@ -134,28 +139,33 @@ pub(super) fn group_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.iter().any(|id| doc.is_background(*id)) {
         return Err(EngineError::Other("the Background layer can't go into a group".into()));
     }
-    group_layers(s, p)
+    group_layers_with(s, p, &ids, true)
 }
 
-/// Group Layers (⌘G) / Group from Layers: the explicit layer, or every selected layer, moves
-/// into a new, collapsed group placed where the top-most of them was. Bottom-to-top order is
-/// preserved. The New Group dialog's colour, mode and opacity are set in the same history step.
+/// Group Layers (⌘G) moves the explicit layer or the selection into a new, collapsed group.
 pub fn group_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = match crate::commands::explicit_layer(s, p)? {
         Some(id) => vec![id],
         None => selected(s),
     };
+    group_layers_with(s, p, &ids, false)
+}
+
+/// Creates the group at the topmost target, preserving layer order and applying the dialog's
+/// options in the same history step.
+fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: bool) -> Result<Value> {
     if ids.is_empty() {
         return Err(EngineError::Other("no layer selected".into()));
     }
     let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
+    let expanded = from_layers && ids.len() == 1;
     let gid = s.edit("Group Layers", |doc, active| {
         // A base takes the layers clipped to it into the group, still clipped, whether they were
         // selected or not; a clipped layer that goes in without its base is released, as in the
         // reference application (#14713).
-        let mut ids = top_level(doc, &ids);
-        let bases: Vec<LayerId> = ids.clone();
-        for id in bases {
+        let selected_roots = top_level(doc, ids);
+        let mut ids = selected_roots.clone();
+        for &id in &selected_roots {
             ids.extend(crate::clip_group::clipped_to(doc, id));
         }
         let ids = top_level(doc, &ids);
@@ -169,23 +179,44 @@ pub fn group_layers(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::Other("artboards can't go into a group".into()));
         }
         let top = *ids.last().ok_or(EngineError::NoLayer(LayerId(0)))?;
+        let mut carried_locks = HashMap::new();
+        if from_layers {
+            // Only ancestors the selected layer leaves become own locks. Shared ancestors still
+            // supply their inherited locks, including when the new group is nested below them.
+            let insertion_path = doc.insertion_path(top).ok_or(EngineError::NoLayer(top))?;
+            let (_, destination) = insertion_path.split_last().ok_or(EngineError::NoLayer(top))?;
+            for id in selected_roots {
+                let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
+                let (_, parents) = path.split_last().ok_or(EngineError::NoLayer(id))?;
+                let shared = parents.iter().zip(destination).take_while(|(old, new)| old == new).count();
+                let locks = (shared + 1..=parents.len())
+                    .filter_map(|depth| doc.layer_at(&parents[..depth]))
+                    .fold(Locks::default(), |locks, layer| locks.union(layer.locks));
+                if locks.any() {
+                    carried_locks.insert(id, locks);
+                }
+            }
+        }
         let name = opts.name.clone().unwrap_or_else(|| doc.next_layer_name("Group"));
-        // Photoshop creates the group collapsed, so the panel shows one row in place of the layers.
         let mut group = Layer::group(name, vec![]);
         if let LayerContent::Group(g) = &mut group.content {
-            g.expanded = false;
+            g.expanded = expanded;
         }
         let gid = doc.insert_above(Some(top), group);
         let mut children = Vec::with_capacity(ids.len());
         for id in &ids {
-            children.push(doc.remove(*id).ok_or(EngineError::NoLayer(*id))?);
+            let mut child = doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
+            if let Some(&locks) = carried_locks.get(id) {
+                child.locks = child.locks.union(locks);
+            }
+            children.push(child);
         }
         for child in children.iter_mut().filter(|l| release.contains(&l.id)) {
             child.clipped = false;
         }
         let group = doc.layer_mut(gid).ok_or(EngineError::NoLayer(gid))?;
         *group.children_mut().ok_or(EngineError::NoLayer(gid))? = children;
-        opts.apply(group);
+        opts.apply(group, !from_layers);
         check_group_depth(doc, "Group Layers")?;
         *active = Some(gid);
         Ok(gid)
@@ -197,7 +228,13 @@ pub fn group_layers(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
     let sel = selected(s);
     if sel.len() < 2 {
-        // ⌘E on a lone group is Photoshop's Merge Group (#3832); on a layer, Merge Down.
+        // ⌘E on a lone clip base is Merge Clipping Mask (#18481); on a lone group, Photoshop's Merge Group (#3832); on a
+        // layer, Merge Down.
+        if let Some(&id) = sel.first()
+            && s.active().is_some_and(|d| merges_clipping_mask(&d.doc, id))
+        {
+            return merge_clipping_mask(s, id);
+        }
         if let Some(&id) = sel.first()
             && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Group(_)))
         {
@@ -265,6 +302,66 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
     })?;
     reselect(s, vec![mid], Some(mid));
     Ok(json!({ "layer": mid.0 }))
+}
+
+/// `⌘E` on `id` alone is Merge Clipping Mask: a visible pixel-bearing top-level layer with layers clipped to it. A base
+/// inside a group, with a layer or vector mask or effects, a group or an adjustment layer as the base, and a hidden base
+/// were not measured (#18481) and keep Merge Down or Merge Group. So does a base whose Fill, Blend If, Advanced Blending
+/// or excluded channels the merged layer could not carry without changing the composite (review of #18858).
+pub fn merges_clipping_mask(doc: &Document, id: LayerId) -> bool {
+    let Some(l) = doc.layer(id) else { return false };
+    doc.path_of(id).is_some_and(|p| p.len() == 1)
+        && l.visible
+        && l.mask.is_none()
+        && l.vector_mask.is_none()
+        && l.effects.items.is_empty()
+        && l.fill_opacity >= 1.0
+        && l.blend_if.is_default()
+        && l.advanced.is_default()
+        && l.excluded_channels == 0
+        && !matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_))
+        && !crate::clip_group::clipped_to(doc, id).is_empty()
+}
+
+/// Merge Clipping Mask: the base and the layers clipped to it become one layer with the base's id, name, place, blend mode,
+/// opacity, locks, colour label and link. Clipped pixels are blended inside the base's pixels and dropped outside it, so
+/// the composite does not change; hidden clipped layers are discarded, as Merge Layers does.
+fn merge_clipping_mask(s: &mut Session, base_id: LayerId) -> Result<Value> {
+    s.edit("Merge Clipping Mask", |doc, active| {
+        let clipped = crate::clip_group::clipped_to(doc, base_id);
+        let base = doc.layer(base_id).ok_or(EngineError::NoLayer(base_id))?.clone();
+        let format = doc.pixel_format();
+        // The group alone, the base drawn plainly: its blend mode and opacity stay on the result.
+        let mut plain = base.clone();
+        plain.blend = photocraft_doc::BlendMode::Normal;
+        plain.opacity = 1.0;
+        let mut solo = Document::new("merge", doc.size, format.mode, format.sample);
+        solo.icc_profile = doc.icc_profile.clone();
+        let mut stack = vec![plain];
+        stack.extend(clipped.iter().filter_map(|id| doc.layer(*id)).filter(|l| l.visible).cloned());
+        solo.layers = stack.into();
+        // A Background stays canvas-sized and opaque; any other layer keeps its pixels outside the canvas.
+        let pixels = if doc.is_background(base_id) {
+            crate::pixels::composite_layers(&solo, format, None)
+        } else {
+            crate::pixels::composite_layers_uncropped(&solo, PixelFormat::new(format.mode, format.sample, true))
+        };
+        let mut merged = Layer::new(base.name.clone(), LayerContent::Raster(pixels));
+        merged.id = base_id;
+        merged.blend = base.blend;
+        merged.opacity = base.opacity;
+        merged.locks = base.locks;
+        merged.label = base.label;
+        merged.link_group = base.link_group;
+        for id in &clipped {
+            doc.remove(*id);
+        }
+        *doc.layer_mut(base_id).ok_or(EngineError::NoLayer(base_id))? = merged;
+        *active = Some(base_id);
+        Ok(())
+    })?;
+    reselect(s, vec![base_id], Some(base_id));
+    Ok(json!({ "layer": base_id.0 }))
 }
 
 /// Next visible layer row below the deleted target, then rows above in reverse order.
@@ -421,3 +518,15 @@ pub fn set_visible_selected(s: &mut Session, visible: bool) -> Result<Value> {
     })?;
     Ok(Value::Null)
 }
+
+#[cfg(test)]
+#[path = "group_from_layers_keeps_layer_tags_tests.rs"]
+mod group_from_layers_keeps_layer_tags_tests;
+
+#[cfg(test)]
+#[path = "group_from_layers_lock_carry_tests.rs"]
+mod group_from_layers_lock_carry_tests;
+
+#[cfg(test)]
+#[path = "group_from_layers_artboard_tests.rs"]
+mod group_from_layers_artboard_tests;

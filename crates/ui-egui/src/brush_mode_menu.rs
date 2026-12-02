@@ -141,8 +141,26 @@ pub(crate) fn labels(tool: Tool) -> Vec<&'static str> {
     items(tool).into_iter().filter_map(Item::label).collect()
 }
 
-/// Is a row available? Behind and Clear need transparency: greyed on the Background layer.
+/// Whether this Brush target uses the single-channel layer-mask mode list.
+pub(crate) fn limits_layer_mask_modes(app: &PhotocraftApp, tool: Tool) -> bool {
+    tool == Tool::Brush && app.layer_mask_targeted()
+}
+
+/// The modes a layer mask cannot take because they require transparency or colour.
+pub(crate) fn allowed_on_layer_mask(item: Item) -> bool {
+    !matches!(
+        item,
+        Item::Behind
+            | Item::Clear
+            | Item::Blend(BlendMode::DarkerColor | BlendMode::LighterColor | BlendMode::Hue | BlendMode::Saturation | BlendMode::Color | BlendMode::Luminosity)
+    )
+}
+
+/// Is a row available for the current target? Behind and Clear also need a non-Background layer.
 pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
+    if !allowed_on_layer_mask(item) && limits_layer_mask_modes(app, app.ui.tool) {
+        return false;
+    }
     match item {
         Item::Separator => false,
         Item::Behind | Item::Clear => !app
@@ -179,6 +197,8 @@ pub(crate) fn current(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
                 Item::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
             }
         }
+        // This menu has no Behind row for the Gradient, so no row is checked rather than Normal (#12011).
+        Tool::Gradient if o.gradient_behind => Item::Behind,
         Tool::Gradient => Item::Blend(o.gradient_blend_mode),
         Tool::PaintBucket if o.bucket_clear => Item::Clear,
         // This menu has no Behind row for the bucket yet, so no row is checked rather than Normal.
@@ -274,7 +294,7 @@ pub(crate) fn choose(app: &mut PhotocraftApp, item: Item) {
                 crate::brush_picker::open(app, at);
             }
         }
-        Item::Eraser(m) => app.ui.tool_options.eraser_mode = m.into(),
+        Item::Eraser(m) => crate::canvas::strokes::set_eraser_mode(app, m),
         Item::Range(r) => app.ui.tool_options.tone_range = r.into(),
         Item::Sponge(m) => app.ui.tool_options.sponge_mode = m.into(),
         // Replace is a tool option: it runs no command and adds no History step (#12101).

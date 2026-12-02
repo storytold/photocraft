@@ -596,8 +596,8 @@ fn builder(
         }
         if key == "image.mode.colorTable" {
             dialog = dialog.extra_buttons(vec![
-                ("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other)),
-                ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other)),
+                ("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true)),
+                ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other).stays_open(true)),
             ]);
         }
         dialog
@@ -1138,6 +1138,10 @@ fn finish(
         crate::tool_memory::select(app, crate::state::Tool::Artboard);
     }
     if outcome.is_ok() {
+        if cmd == "edit.defineBrushPreset" && token.is_none() && app.ui.tool == crate::state::Tool::Eraser && app.ui.tool_options.eraser_mode == "block" {
+            // Block ignores the sampled tip. Brush mode uses it and starts a fresh stroke sequence.
+            crate::canvas::strokes::set_eraser_mode(app, "brush");
+        }
         result.remember(ctx);
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {

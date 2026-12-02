@@ -121,7 +121,20 @@ pub fn background_eraser_stroke(stroke: &Stroke) -> Stroke {
     let mut stroke = stroke.clone();
     stroke.brush.opacity = 1.0;
     stroke.brush.erase = false;
+    // The reference leaves the layer untouched at the lightest pen pressure (#18060): when every
+    // point's tip is narrower than half a pixel the stroke paints nothing. The floor that keeps a
+    // painted dab half a pixel wide would otherwise erase a 1 px line. A stroke whose pressure
+    // rises above the threshold keeps today's behaviour throughout, as the item leaves it.
+    if stroke.points.iter().all(|p| tip_narrower_than_half_a_pixel(&stroke.brush, p)) {
+        stroke.points.clear();
+    }
     stroke
+}
+
+/// Whether `p`'s tip diameter is below the half pixel a dab's radius is floored at.
+fn tip_narrower_than_half_a_pixel(brush: &crate::BrushSettings, p: &crate::StrokePoint) -> bool {
+    let step = crate::dynamics::StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step: 0 };
+    crate::dynamics::base_diameter(brush, &step) < 0.5
 }
 
 /// One Background Eraser dab's edit of a working copy of `pre` (the target before the stroke):
@@ -305,6 +318,10 @@ mod find_edges_tests;
 #[cfg(test)]
 #[path = "bg_erase_decontamination_tests.rs"]
 mod decontamination_tests;
+
+#[cfg(test)]
+#[path = "bg_erase_lowest_pressure_tests.rs"]
+mod lowest_pressure_tests;
 
 #[cfg(test)]
 mod tests {
