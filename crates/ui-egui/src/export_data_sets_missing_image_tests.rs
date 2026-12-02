@@ -302,3 +302,24 @@ fn a_missing_last_set_after_a_yes_still_lists_the_set_left_out() {
     assert!(status.contains("Data Set 2"), "the set an earlier Yes left out stays listed: {status}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_recorded_step_keeps_the_forms_question_parameters_out() {
+    let dir = scratch("journal");
+    let out = dir.join("out");
+    let (mut app, ctx) = app(&dir, &[true, false, false, true]);
+    let from = app.session.journal.len();
+    export_from_form(&mut app, &ctx, &out);
+    let (id, _) = question(&app).unwrap();
+    answer(&mut app, &ctx, id, true);
+    let (id, _) = question(&app).unwrap();
+    answer(&mut app, &ctx, id, true);
+    assert_eq!(files(&out), ["Data_Set_1.png", "Data_Set_4.png"]);
+
+    let steps: Vec<&Value> = app.session.journal[from..].iter().filter(|(id, _)| id == EXPORT).map(|(_, p)| p).collect();
+    assert_eq!(steps.len(), 1, "the resumed runs are not recorded as steps: {steps:?}");
+    for key in ["missingImage", "start"] {
+        assert!(steps[0].get(key).is_none(), "{key} stays out of the recorded step: {:?}", steps[0]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

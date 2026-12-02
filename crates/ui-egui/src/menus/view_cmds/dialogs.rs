@@ -1085,9 +1085,41 @@ pub(crate) fn data_sets_run(app: &mut PhotocraftApp, ctx: &egui::Context, mut re
     result.fields.set("missingImage", FieldValue::Text("stop".into()));
     let doc = app.session.active().map(|st| st.doc.id);
     let params = crate::dialogs::filter_dialog::command_params(DATA_SETS, &result.fields);
-    match crate::dialogs::filter_dialog::run_command(app, ctx, DATA_SETS, result) {
+    let journal = app.session.journal.len();
+    let outcome = crate::dialogs::filter_dialog::run_command(app, ctx, DATA_SETS, result);
+    keep_prompt_params_out_of_the_journal(app, journal, false);
+    match outcome {
         Ok(reply) => data_sets_went_on(app, doc, params, Vec::new(), &reply),
         Err(error) => crate::notices::error(app, error),
+    }
+}
+
+/// `missingImage` and `start` belong to the question this form asks, not to the export: a recorded step
+/// that kept them would, on playback, stop at a missing image without an error and skip the sets after it,
+/// or write from a position chosen for another document. The step the form ran loses `missingImage`
+/// (a playback is the plain export, and a missing image is an error again); the resumed run after Yes
+/// (`resumed`) is part of the same export, so its step is not recorded at all.
+fn keep_prompt_params_out_of_the_journal(app: &mut PhotocraftApp, from: usize, resumed: bool) {
+    let journal = &mut app.session.journal;
+    if journal.len() <= from {
+        return;
+    }
+    if resumed {
+        let mut index = 0;
+        journal.retain(|(id, _)| {
+            let keep = index < from || id != DATA_SETS;
+            index += 1;
+            keep
+        });
+        return;
+    }
+    for (id, params) in journal.iter_mut().skip(from) {
+        if id == DATA_SETS
+            && let Some(map) = params.as_object_mut()
+        {
+            map.remove("missingImage");
+            map.remove("start");
+        }
     }
 }
 
@@ -1194,10 +1226,12 @@ pub(crate) fn data_sets_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, an
         map.insert("missingImage".into(), json!("stop"));
     }
     let run = |app: &mut PhotocraftApp| app.run(DATA_SETS, params.clone());
+    let journal = app.session.journal.len();
     let outcome = match pending.doc {
         Some(doc) => app.with_document(doc, run),
         None => run(app),
     };
+    keep_prompt_params_out_of_the_journal(app, journal, true);
     match outcome {
         Ok(reply) => data_sets_went_on(app, pending.doc, pending.params, pending.skipped, &reply),
         Err(error) => crate::notices::error(app, error),
