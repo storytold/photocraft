@@ -207,6 +207,35 @@ pub fn pending(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::Crop && app.canvas_tools.crop.tool.session().pending()
 }
 
+/// A pending crop in default mode: the document shows the Crop Preview layer in place of its layers, as Photoshop
+/// does. Classic Mode keeps the real layers.
+pub(crate) fn previews_layer(app: &PhotocraftApp) -> bool {
+    pending(app) && app.ui.tool_options.crop.image_mode()
+}
+
+/// A press in the panel `ui` shows (the Layers panel) while a crop is pending commits the crop first, so the panel then
+/// acts on the cropped document, as in Photoshop. A right press that commits opens no row menu: `true` until its
+/// release, for the panel to hold its menu back. Classic Mode keeps the panel as it was (not measured there).
+pub(crate) fn commit_on_panel_press(app: &mut PhotocraftApp, ui: &egui::Ui) -> bool {
+    let hold = egui::Id::unique("crop-commit-holds-menu");
+    let (pressed, secondary_held) = ui.input(|i| {
+        let pressed = (i.pointer.primary_pressed() || i.pointer.secondary_pressed()).then(|| i.pointer.press_origin()).flatten();
+        (pressed.map(|at| (at, i.pointer.secondary_pressed())), i.pointer.secondary_down() || i.pointer.secondary_released())
+    });
+    let mut holds = secondary_held && ui.ctx().data(|d| d.get_temp::<bool>(hold)).unwrap_or(false);
+    let on_panel = |at: egui::Pos2| ui.clip_rect().intersect(ui.max_rect()).contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id());
+    if let Some((at, secondary)) = pressed
+        && on_panel(at)
+        && pending(app)
+        && app.ui.tool_options.crop.image_mode()
+        && apply(app)
+    {
+        holds = secondary;
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(hold, holds));
+    holds
+}
+
 #[cfg(test)]
 /// The frame is the untouched default one, not a drawn, moved, resized or turned box.
 pub(crate) fn is_default_frame(app: &PhotocraftApp) -> bool {

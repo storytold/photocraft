@@ -2,7 +2,7 @@ use super::PhotocraftApp;
 use super::tools::selection::floating_outline;
 use crate::state::Tool;
 use craft::behavior::EditEvent;
-use craft::behavior::geometry::quad::{BoxRules, BoxState, TransformMode};
+use craft::behavior::geometry::quad::{BoxPart, BoxRules, BoxState, TransformMode};
 use craft::behavior::kurbo::{self, BezPath};
 use craft::draw::ui::transform::{RotateZone, TransformBox, TransformEdit};
 use craft::ui::contract::{Bind, Props as _, Show as _};
@@ -137,7 +137,8 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
 const CONTROLS_LABEL: &str = "Transform controls";
 
 /// Move › Show Transform Controls over the canvas body `rect`: a `TransformBox` on [`frame`] whose inside and outside
-/// (past the corner rotate bands) and arrow keys stay the Move tool's. Its first `Begin` runs [`begin_controls`]; once
+/// (past the corner rotate bands) and arrow keys stay the Move tool's. Its centre is the reference point: a drag there
+/// moves the point in a Free Transform session, not the layer (measured, #18161). Its first `Begin` runs [`begin_controls`]; once
 /// a session starts, this pass's box events go to the session, and from the next pass the session's
 /// `TransformOverlay`, salted with the same [`BOX_ID_SALT`](crate::transform_tool::BOX_ID_SALT), carries the drag on.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, session_box_shown: bool) {
@@ -152,7 +153,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
     let out = TransformBox::new(CONTROLS_LABEL, Bind::given(BoxState::from_rect(start)), start, 0.0)
         .rules(rules)
         .rotate_zone(RotateZone::Band)
-        .reference_point(false)
+        .reference_point(true)
         .inside_moves(false)
         .session_arrows(false)
         .id_salt(crate::transform_tool::BOX_ID_SALT)
@@ -165,6 +166,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
     }
     let now = ui.input(|i| i.time);
     if let Some(t) = app.ui.transform.as_mut() {
+        // The session's box hides its reference point unless the setting shows it, and a hidden point takes no part
+        // of the press: show it, so the session's box carries a drag that began on the centre (#18161).
+        if out.held == Some(BoxPart::Pivot) {
+            t.session.apply(TransformEdit::ReferencePoint(true), now);
+        }
         for event in out.edit.events.iter().cloned() {
             t.session.apply(TransformEdit::Box(event), now);
         }

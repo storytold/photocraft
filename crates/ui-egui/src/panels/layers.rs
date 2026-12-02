@@ -25,6 +25,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // A Move-way pick of a layer opens its groups only when the Move option says so (#11381).
     let reveal = app.pending_reveal;
     let ctx = ui.ctx().clone();
+    // A press here commits a pending crop before the rows are built, so it acts on the cropped document (#17660).
+    let holds_menu = crate::crop_ui::commit_on_panel_press(app, ui);
     // Thumbnail Contents is the clip preference alone, so the panel reads it each pass.
     app.ui.layers_settings.options.thumbnail_contents = crate::layers_panel_ui::thumbnail_contents(app);
     let Some(st) = app.session.active_tracked() else {
@@ -48,12 +50,10 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(tree) = &*model else { return };
     let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
     let source = PhotoThumbs::new(app, &st.doc);
-    let mut panel = LayersPanel::new(tree)
-        .settings(settings)
-        .thumbnails(&thumbs, &source)
-        .filter(Bind::bound(&mut filter))
-        .row_menu(|target| layers_tree::row_menu(app, tree, target).into_iter().map(MenuRow::from).collect())
-        .document(st.doc.id);
+    let mut panel = LayersPanel::new(tree).settings(settings).thumbnails(&thumbs, &source).filter(Bind::bound(&mut filter)).document(st.doc.id);
+    if !holds_menu {
+        panel = panel.row_menu(|target| layers_tree::row_menu(app, tree, target).into_iter().map(MenuRow::from).collect());
+    }
     if let Some((id, groups)) = reveal {
         panel = panel.reveal(id, groups);
     }
