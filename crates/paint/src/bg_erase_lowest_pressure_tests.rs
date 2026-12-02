@@ -57,3 +57,58 @@ fn pressure_005_and_above_still_erase() {
         }
     }
 }
+
+#[test]
+fn aliased_pencil_eligible_tips_still_leave_sub_half_pixel_strokes_untouched() {
+    for preset in [false, true] {
+        for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+            let mut stroke = stroke(0.01);
+            stroke.brush.aliased = true;
+            if preset {
+                stroke.brush.pressure_size = false;
+                stroke.brush.shape_dynamics.enabled = true;
+                stroke.brush.shape_dynamics.size = crate::Dynamic { control: crate::Control::PenPressure, ..Default::default() };
+            }
+            let mut surface = Surface::new(format);
+            surface.fill_rect(Rect::new(0, 0, 60, 40), &from_rgba(&format, GREEN));
+            let before = surface.clone();
+            let delta = apply_background_eraser(&mut surface, &stroke, &settings(), None).unwrap();
+            assert!(delta.is_empty(), "preset={preset}, {format:?}");
+            assert_eq!(surface, before, "preset={preset}, {format:?}");
+        }
+    }
+}
+
+#[test]
+fn aliased_background_eraser_keeps_the_threshold_and_mixed_strokes_intact() {
+    for preset in [false, true] {
+        let mut input = stroke(0.0125);
+        input.brush.size = 40.0; // Exact unrounded diameter 0.5: the gate is strictly below.
+        input.brush.aliased = true;
+        input.brush.opacity = 0.25;
+        input.brush.erase = true;
+        if preset {
+            input.brush.pressure_size = false;
+            input.brush.shape_dynamics.enabled = true;
+            input.brush.shape_dynamics.size = crate::Dynamic { control: crate::Control::PenPressure, ..Default::default() };
+        }
+        for pressure in [0.0125, 0.02, 0.5, 1.0] {
+            for point in &mut input.points {
+                point.pressure = pressure;
+            }
+            let mut expected = input.clone();
+            expected.brush.opacity = 1.0;
+            expected.brush.erase = false;
+            assert_eq!(crate::bg_erase::background_eraser_stroke(&input), expected);
+        }
+        // A single accepted point retains the entire stroke, including its lighter samples.
+        for point in &mut input.points {
+            point.pressure = 0.01;
+        }
+        input.points.last_mut().unwrap().pressure = 0.0125;
+        let mut expected = input.clone();
+        expected.brush.opacity = 1.0;
+        expected.brush.erase = false;
+        assert_eq!(crate::bg_erase::background_eraser_stroke(&input), expected);
+    }
+}

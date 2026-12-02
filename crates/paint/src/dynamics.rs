@@ -605,15 +605,8 @@ pub fn dynamic_color(b: &BrushSettings, s: &StepInput, seed: u64, index: u64) ->
 
 /// Base (pre-jitter) diameter at a step: size × size control (pressure etc.). Drives spacing.
 pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
+    let diameter = unfloored_base_diameter(b, s);
     let sd = &b.shape_dynamics;
-    let mut f = 1.0;
-    if sd.enabled && sd.size.control != Control::Off {
-        let min = sd.size.minimum.clamp(0.0, 1.0);
-        f = min + (1.0 - min) * dynamic_value(&sd.size, s);
-    } else if b.pressure_size {
-        f = s.point.pressure.clamp(0.0, 1.0);
-    }
-    let diameter = b.size * f;
     let pressure_controlled = if sd.enabled && sd.size.control != Control::Off { sd.size.control == Control::PenPressure } else { b.pressure_size };
     if pressure_controlled && b.aliased && !b.square && b.hardness >= 1.0 && matches!(&*b.tip, crate::brush::TipShape::Round) {
         // Light Pencil pressure keeps an opaque footprint instead of collapsing to one pixel.
@@ -622,6 +615,20 @@ pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     } else {
         diameter
     }
+}
+
+/// Size control before the Pencil footprint floor. Background Eraser uses this for its
+/// sub-half-pixel no-op gate, which must not inherit a painted Pencil footprint.
+pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
+    let sd = &b.shape_dynamics;
+    let mut f = 1.0;
+    if sd.enabled && sd.size.control != Control::Off {
+        let min = sd.size.minimum.clamp(0.0, 1.0);
+        f = min + (1.0 - min) * dynamic_value(&sd.size, s);
+    } else if b.pressure_size {
+        f = s.point.pressure.clamp(0.0, 1.0);
+    }
+    b.size * f
 }
 
 /// Distance after this dab: checked spacing uses its current pre-jitter short axis.
