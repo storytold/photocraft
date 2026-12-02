@@ -119,6 +119,7 @@ pub(crate) use textures::{damage_since, effect_reach, retain_gpu_documents, show
 use textures::{ensure_gpu, redraw_focus};
 #[cfg(test)]
 pub(crate) use tools::selection::floating_outline;
+pub(crate) use transform_controls::frame as transform_controls_frame;
 #[cfg(test)]
 pub(crate) use transform_controls::layer_edges;
 

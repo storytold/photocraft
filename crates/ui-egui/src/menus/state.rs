@@ -169,6 +169,12 @@ fn panel_of(id: &str) -> Option<&str> {
     (!PANEL_VERBS.contains(&panel)).then_some(panel)
 }
 
+/// The last transform menu mode for this document, kept only for this UI session.
+pub(super) fn last_transform_mode(app: &PhotocraftApp) -> Option<String> {
+    let remembered = app.ctx().data(|data| data.get_temp::<(photocraft_doc::DocId, String)>(egui::Id::new("last-transform-menu-mode")));
+    remembered.filter(|(document, _)| app.session.active().is_some_and(|active| active.doc.id == *document)).map(|(_, command)| command)
+}
+
 /// Is a UI-level toggle currently on (for checkmarks)?
 pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_doc::{ColorMode, SampleType};
@@ -185,6 +191,21 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     // menu can't change an item's kind in place, so a change would rebuild the whole menu.
     if id == "select.isolateLayers" {
         return Some(app.session.active().is_some_and(|d| !d.isolated_layers.is_empty()));
+    }
+    if matches!(
+        id,
+        "edit.freeTransform"
+            | "edit.transform.scale"
+            | "edit.transform.rotate"
+            | "edit.transform.skew"
+            | "edit.transform.distort"
+            | "edit.transform.perspective"
+    ) {
+        // Keep the selected menu mode after Done or Cancel, independently of enablement.
+        // Scale and Free Transform share the session's Free mode, so retain the menu id.
+        let last = last_transform_mode(app);
+        let free_controls = last.is_none() && crate::canvas::transform_controls_frame(app).is_some();
+        return Some(last.is_some_and(|command| command == id) || (free_controls && id == "edit.freeTransform"));
     }
     // Edit › Transform › Warp carries a check while the active layer is warped (a smart object
     // with a stored warp, or a Warp box open), as the reference's does: picking it then edits
@@ -289,3 +310,7 @@ pub(super) fn translated_fade_label(lang: crate::i18n::Lang, label: &str) -> Str
 pub fn fade_label(app: &crate::PhotocraftApp) -> String {
     translated_fade_label(crate::i18n::current(), &photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session))
 }
+
+#[cfg(test)]
+#[path = "transform_mode_check_tests.rs"]
+mod transform_mode_check_tests;

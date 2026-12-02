@@ -765,6 +765,9 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             if let Some(transform) = app.ui.transform.as_mut() {
                 let _ = transform.session.apply(craft::draw::ui::transform::TransformEdit::Mode(crate::transform_tool::mode_for_command(id)), now);
             }
+            if let Some(document) = app.session.active() {
+                ctx.data_mut(|data| data.insert_temp(egui::Id::new("last-transform-menu-mode"), (document.doc.id, id.to_string())));
+            }
             Ok(transform_reply(app))
         })()),
         "edit.freeTransformCopy" => Some(crate::transform_tool::begin_copy(app, ctx).map(|_| transform_reply(app))),
