@@ -28,14 +28,14 @@ enum Impostor {
 /// closes or goes quiet), answering as `kind`.
 async fn impostor(listener: TcpListener, kind: Impostor) -> Vec<String> {
     let mut lines = Vec::new();
-    let Ok(Ok((socket, _))) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await else {
+    let Ok(Ok((socket, _))) = tokio::time::timeout(Duration::from_millis(500), listener.accept()).await else {
         return lines;
     };
     let (read, mut write) = socket.into_split();
     let mut reader = BufReader::new(read);
     loop {
         let mut line = String::new();
-        match tokio::time::timeout(Duration::from_secs(3), reader.read_line(&mut line)).await {
+        match tokio::time::timeout(Duration::from_millis(250), reader.read_line(&mut line)).await {
             Ok(Ok(n)) if n > 0 => {}
             _ => return lines,
         }
@@ -55,7 +55,7 @@ async fn impostor(listener: TcpListener, kind: Impostor) -> Vec<String> {
 /// Call through a bridge to `addr` while `listener` plays `kind`; the lines it got, and the
 /// call's error.
 async fn call_impostor(addr: &str, listener: TcpListener, kind: Impostor) -> (Vec<String>, String) {
-    let bridge = BridgeClient::new(addr, CONTROL_TOKEN).unwrap().with_timeout(Duration::from_secs(2));
+    let bridge = BridgeClient::new(addr, CONTROL_TOKEN).unwrap().with_timeout(Duration::from_millis(150));
     let call = tokio::spawn(async move { bridge.call("methods", json!({})).await });
     let lines = impostor(listener, kind).await;
     let error = match tokio::time::timeout(Duration::from_secs(10), call).await {
