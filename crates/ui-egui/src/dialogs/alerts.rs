@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
-/// The tag of an alert opened by [`alert_once`]: the dialog preference its "Don't show again" box sets.
+/// The tag of an alert opened by [`alert_once`] or [`info_once`]: the dialog preference its "Don't show again" box sets.
 pub(crate) struct AlertOnce {
     pref: &'static str,
 }
@@ -100,6 +100,21 @@ pub(crate) fn feed_restored_warning(app: &mut PhotocraftApp, ctx: &egui::Context
     if restored && prompt.set_json_field(ctx, "skip", json!(true)).is_ok() {
         app.session.edit_prefs(|prefs| prefs.dialogs.remove(pref));
     }
+}
+
+/// [`alert_once`] with the catalog's info icon beside the message, as the reference shows for the
+/// Content-Aware Fill workspace's Custom sampling alert (#16693). The other alerts keep their look.
+pub fn info_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str) -> Option<DialogId> {
+    if dismissed(app, pref) {
+        return None;
+    }
+    let prompt = StandardPrompt::custom(message.into())
+        .title(TITLE)
+        .icon(IconId::new("info"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .dont_show_again()
+        .tag(AlertOnce { pref });
+    open_prompt(app, prompt).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 
 /// Keeps "Don't show again" for the question remembered as `pref`, with the other dialog preferences.
