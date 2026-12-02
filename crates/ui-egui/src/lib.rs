@@ -1153,6 +1153,9 @@ mod view_guides_submenu_tests;
 
 #[cfg(test)]
 mod home_screen_way_back_tests;
+
+#[cfg(test)]
+mod home_screen_escape_no_document_tests;
 #[cfg(test)]
 mod lasso_click_tests;
 #[cfg(test)]
