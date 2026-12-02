@@ -71,11 +71,7 @@ impl PaintStroke {
 
     /// Where the Background Eraser was pressed, including when a ⇧-click line has an earlier point.
     fn constraint_start(&self) -> [f64; 2] {
-        if self.tool == Tool::BackgroundEraser && self.line {
-            self.points.get(1).map_or(self.start, |p| [p[0], p[1]])
-        } else {
-            self.start
-        }
+        if self.tool == Tool::BackgroundEraser && self.line { self.points.get(1).map_or(self.start, |p| [p[0], p[1]]) } else { self.start }
     }
 
     /// Records the modifiers of a pointer of the gesture.
