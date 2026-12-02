@@ -5,6 +5,7 @@ use craft::layers::ui::panel::{LayerSelect, LayersEvent};
 use craft::layers::ui::tree::{LayerPart, LayerRowKey};
 use egui::Modifiers;
 use photocraft_doc::{Fill, LayerContent, LayerId};
+use photocraft_engine::mask_view_cmds;
 use serde_json::{Value, json};
 
 use super::apply_layers_events;
@@ -60,6 +61,13 @@ fn a_solid_color_row_targets_its_fill_for_the_live_gradient_drag() {
     assert_eq!(crate::canvas::paint_target(&app), json!("mask"));
     click(&mut app, solid, None);
     assert_eq!(crate::canvas::paint_target(&app), json!("pixels"), "the selected row name returns to the fill");
+    for mode in ["gray", "overlay"] {
+        app.run(mask_view_cmds::ID, json!({"layer": solid.0, "mode": mode})).unwrap();
+        assert_eq!(crate::canvas::paint_target(&app), json!("mask"), "{mode} view targets the mask");
+        click(&mut app, solid, None);
+        assert!(mask_view_cmds::current(app.session.active().unwrap()).is_none(), "{mode} view closes on a row name click");
+        assert_eq!(crate::canvas::paint_target(&app), json!("pixels"), "{mode} view returns to fill painting");
+    }
 
     let before = app.session.active().unwrap().doc.layers.len();
     drag_gradient(&mut app);
