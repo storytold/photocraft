@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use super::fields::{PrefPages, choice_label};
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, SettingsDraft};
+use photocraft_engine::prefs::{RawSharpen, RawSharpenAmount};
 
 const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 const MEMORY_MB: &str = "performance.memoryUsageMb";
@@ -39,6 +40,8 @@ const DARK_THEME: &str = "interface.darkTheme";
 const FAVORITE_THEMES: &str = "interface.favoriteThemes";
 const DENSITY: &str = "interface.density";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
+const RAW_SHARPEN_FOR: &str = "rawDefaults.sharpenFor";
+const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
@@ -98,6 +101,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             "tools.tabletInput" => tablet_input_row(ui, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
+            RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
+            RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
             _ => {}
         }
         false
@@ -183,6 +188,45 @@ fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
         let message = env.words::<TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
         ui.data_mut(|data| data.insert_temp(range_alert_id(), message));
+    }
+}
+
+/// None is the saved off state. Show Screen as the disabled choice and start there when turned on.
+fn raw_sharpen_for_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let stored: RawSharpen = draft.get(RAW_SHARPEN_FOR).unwrap_or_default();
+    let was_on = stored != RawSharpen::None;
+    let mut on = was_on;
+    let mut medium = if was_on { stored } else { RawSharpen::Screen };
+    let options = [
+        Entry::new(RawSharpen::Screen, tl!("Screen").to_string()),
+        Entry::new(RawSharpen::Glossy, tl!("Glossy Paper").to_string()),
+        Entry::new(RawSharpen::Matte, tl!("Matte Paper").to_string()),
+    ];
+    Row::new().show(ui, |ui, _| {
+        Checkbox::new(Bind::bound(&mut on)).label(tl!("Sharpen For")).show(ui);
+        Select::new(tl!("Output Medium").to_string(), Bind::bound(&mut medium), &options).enabled(on).show(ui);
+    });
+    let next = if on { medium } else { RawSharpen::None };
+    if next != stored {
+        draft.set(RAW_SHARPEN_FOR, &next);
+    }
+}
+
+fn raw_sharpen_amount_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let on = draft.get::<RawSharpen>(RAW_SHARPEN_FOR).unwrap_or_default() != RawSharpen::None;
+    let stored: RawSharpenAmount = draft.get(RAW_SHARPEN_AMOUNT).unwrap_or_default();
+    let mut amount = stored;
+    let options = [
+        Entry::new(RawSharpenAmount::Low, tl!("Low").to_string()),
+        Entry::new(RawSharpenAmount::Standard, tl!("Standard").to_string()),
+        Entry::new(RawSharpenAmount::High, tl!("High").to_string()),
+    ];
+    let label = tl!("Amount");
+    Field::new(label.to_string()).show(ui, |ui, _| {
+        Select::new(label.to_string(), Bind::bound(&mut amount), &options).enabled(on).show(ui);
+    });
+    if amount != stored {
+        draft.set(RAW_SHARPEN_AMOUNT, &amount);
     }
 }
 

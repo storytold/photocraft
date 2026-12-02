@@ -112,12 +112,7 @@ pub(super) fn prepare(s: &Session, name: &str, shown: &str, path: Option<&str>, 
             settings.tint = 0.0;
         }
     }
-    if let Some((amount, radius)) = defaults.sharpen_for.preset()
-        && settings.sharpen_amount == 0.0
-    {
-        settings.sharpen_amount = amount;
-        settings.sharpen_radius = radius;
-    }
+    defaults.apply_output_sharpening(&mut settings);
     Ok(Some((imported, settings)))
 }
 
@@ -148,3 +143,7 @@ pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "raw_defaults_sharpen_tests.rs"]
+mod raw_defaults_sharpen_tests;
