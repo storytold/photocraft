@@ -148,8 +148,10 @@ fn logical_bounds_alert_and_changed_value_rounds_only_at_ui_finish() {
 
 #[test]
 fn units_typing_and_paste_keep_the_first_64_characters() {
-    for text in ["x".repeat(90), "界".repeat(90)] {
+    for text in ["x".repeat(90), "é".repeat(90)] {
         let mut h = open(400, 300, None);
+        // Keep scalar-vs-byte coverage independent of optional system/CJK fonts.
+        assert!(h.ctx.fonts_mut(|fonts| fonts.has_glyphs(&egui::FontId::proportional(14.0), &text)));
         type_and_tab(&mut h, Role::TextInput, "Logical Units", &text);
         assert_eq!(fields(&h).text("units"), Some(text.chars().take(64).collect::<String>().as_str()));
         input(&h, Role::TextInput, "Logical Units").click();
