@@ -752,6 +752,83 @@ mod tests {
         assert!(stored(&s).get("_lcpProfile").is_none());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn lcp_smart_filter_replace_path_is_authorized_and_replays_without_the_file() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static AUTHORIZED_PATHS: AtomicUsize = AtomicUsize::new(0);
+        const DENIED: &str = "test profile path denied before read";
+        fn deny_profile_paths(cmd: &str, params: &Value) -> Result<()> {
+            if cmd == LENS && params.get("profilePath").is_some() {
+                return Err(EngineError::Other(DENIED.into()));
+            }
+            Ok(())
+        }
+        fn authorize_profile_paths(cmd: &str, params: &Value) -> Result<()> {
+            if cmd == LENS && params.get("profilePath").is_some() {
+                AUTHORIZED_PATHS.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(())
+        }
+        fn stored(s: &Session) -> Value {
+            let st = s.active().unwrap();
+            let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("smart") };
+            assert_eq!(sm.smart_filters.len(), 1);
+            sm.smart_filters[0].params.clone()
+        }
+        fn pixels(s: &Session) -> Vec<f32> {
+            let st = s.active().unwrap();
+            st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds())
+        }
+
+        let profile = |k| format!(r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" RadialDistortParam1="{k}"/></CameraProfiles>"#);
+        let mut s = session(8);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s.execute(LENS, json!({"profileXml": profile(0.2)})).unwrap();
+        let previous = stored(&s);
+        let previous_pixels = pixels(&s);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replacement.lcp");
+        let request = json!({"replace": true, "params": {"profilePath": path}});
+
+        // The file does not exist yet: denial must win over a filesystem error, with no edit.
+        s.authorize = Some(deny_profile_paths);
+        assert!(s.execute("layer.smartFilter.setParams", request.clone()).unwrap_err().to_string().contains(DENIED));
+        assert_eq!(stored(&s), previous);
+        assert_eq!(pixels(&s), previous_pixels);
+
+        std::fs::write(&path, profile(-0.3)).unwrap();
+        AUTHORIZED_PATHS.store(0, Ordering::Relaxed);
+        s.authorize = Some(authorize_profile_paths);
+        s.execute("layer.smartFilter.setParams", request).unwrap();
+        assert!(AUTHORIZED_PATHS.load(Ordering::Relaxed) > 0, "the replacement authorizes its profile path");
+        let resolved = stored(&s);
+        assert!(resolved["_lcpProfile"].is_object());
+        assert_eq!(resolved["_lcpProfile"]["distortion"]["radial"][0], json!(-0.3));
+        assert!(resolved.get("profilePath").is_none());
+        assert!(resolved.get("profileXml").is_none());
+        let expected = pixels(&s);
+        assert_ne!(expected, previous_pixels, "the replacement calibration takes effect");
+
+        // Remove only this test's own profile; all later operations refuse ambient path reads.
+        std::fs::remove_file(&path).unwrap();
+        assert!(!path.exists());
+        s.authorize = Some(deny_profile_paths);
+        s.execute("layer.smartFilter.setVisible", json!({"visible": false})).unwrap();
+        s.execute("layer.smartFilter.setVisible", json!({"visible": true})).unwrap();
+        assert_eq!(stored(&s), resolved);
+        assert_eq!(pixels(&s), expected, "re-render uses the retained calibration after file deletion");
+
+        let mut replay = session(8);
+        replay.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        replay.authorize = Some(deny_profile_paths);
+        replay.execute(LENS, resolved.clone()).unwrap();
+        assert_eq!(stored(&replay), resolved);
+        assert_eq!(pixels(&replay), expected, "a fresh Smart Filter replays the same portable calibration");
+        assert!(!path.exists());
+    }
+
     #[test]
     fn lcp_batch_reuses_only_actual_calibrations_and_keeps_generic_auto_metadata_local() {
         let frame = Rect::new(0, 0, 120, 80);
