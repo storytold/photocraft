@@ -1132,7 +1132,14 @@ pub fn specs() -> Vec<CommandSpec> {
             global_light
         ),
         spec!("layer.layerStyle.createLayer", "Create Layer", ["Layer", "Layer Style"], r##"{"layer":id?}"##, has_effects, create_layer),
-        spec!("layer.layerStyle.scaleEffects", "Scale Effects…", ["Layer", "Layer Style"], r##"{"scale":1..1000=100}"##, scale_effects_enabled, scale_effects),
+        spec!(
+            "layer.layerStyle.scaleEffects",
+            "Scale Effects…",
+            ["Layer", "Layer Style"],
+            r##"{"scale":1..1000=100,"layer":id?}"##,
+            scale_effects_enabled,
+            scale_effects
+        ),
         spec!(
             "layer.layerStyle.transferEffects",
             "Move Layer Effects",
