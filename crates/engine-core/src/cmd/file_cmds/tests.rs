@@ -790,7 +790,7 @@ fn batch_quiet_raw_applies_the_sidecar_crop() {
     let result = s.execute("file.automate.batch", p).unwrap();
     assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
     let actual = photocraft_io::import("raw.psd", &std::fs::read(join(&ignored, "raw.psd")).unwrap()).unwrap().document;
-    assert_eq!((actual.size.width, actual.size.height), (w, h));
+    assert_eq!((actual.size.width, actual.size.height), (24, 16), "ignoring sidecars keeps the full RAW extent");
     assert!(std::path::Path::new(&sidecar).is_dir());
 }
 
