@@ -26,7 +26,7 @@ fn icon_texture(shape: &Shape, button: Rect) -> Option<TextureId> {
 fn glyph(h: &Harness<'_, Box<PhotocraftApp>>, pressed: Toggled, description: Option<&str>) -> TextureId {
     let button = h.get_by_role_and_label(Role::Button, LABEL);
     assert_eq!(button.accesskit_node().toggled(), Some(pressed));
-    assert_eq!(button.accesskit_node().description(), description);
+    assert_eq!(button.accesskit_node().description().as_deref(), description);
     h.output().shapes.iter().find_map(|shape| icon_texture(&shape.shape, button.rect())).expect("Quick Mask button paints a glyph")
 }
 
