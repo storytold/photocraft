@@ -543,6 +543,21 @@ fn label(id: &str) -> String {
         .to_string()
 }
 
+/// In the main window, unfocused View shortcuts use the active floating canvas when there
+/// is no docked document area. The runtime still prefers the actual focused component.
+pub(crate) fn update_view_shortcut_target(app: &PhotocraftApp, ctx: &egui::Context) {
+    use crate::canvas::document_display::CanvasHost;
+
+    let target = app
+        .session
+        .active_index()
+        .filter(|_| app.ui.document_windows.docked.is_empty())
+        .map(|index| CanvasHost::primary(app, index))
+        .filter(|host| host.window.is_some())
+        .map_or(egui::Id::NULL, CanvasHost::canvas_id);
+    craft::ui::runtime::commands::note_page_root(ctx, egui::ViewportId::ROOT, target);
+}
+
 /// The runtime's command for the row `id` of [`RUNTIME_COMMANDS`], fired as its chord fires it: `None` for any
 /// other id, else whether the runtime took it (a canvas will run a view command).
 pub(crate) fn fire_bridged(ctx: &egui::Context, id: &str) -> Option<bool> {

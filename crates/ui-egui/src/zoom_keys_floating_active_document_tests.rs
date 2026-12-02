@@ -53,7 +53,12 @@ fn zoom_shortcuts_follow_the_active_document_when_all_documents_float() {
     invoke(&mut h, "window.document.1");
     assert_shortcuts_match_menu(&mut h, 1);
 
+    h.state_mut().run("file.new", json!({"name": "D", "width": 1400, "height": 925})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().ui.document_windows.floating.len(), 3);
+    assert_shortcuts_match_menu(&mut h, 3);
+
     invoke(&mut h, "window.arrange.consolidateAllToTabs");
     assert!(h.state().ui.document_windows.floating.is_empty());
-    assert_shortcuts_match_menu(&mut h, 1);
+    assert_shortcuts_match_menu(&mut h, 3);
 }
