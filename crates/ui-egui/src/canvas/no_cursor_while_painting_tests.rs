@@ -89,7 +89,7 @@ fn hides_during_a_real_stroke_and_restores_the_tip_on_release() {
 }
 
 #[test]
-fn caps_lock_keeps_the_precise_crosshair_and_the_block_square_during_strokes() {
+fn caps_lock_keeps_the_brush_crosshair_and_the_block_eraser_icon_during_strokes() {
     let crosshair = Cursor::Painted(PaintedCursor::Crosshair);
     let hidden = Cursor::Painted(PaintedCursor::Hidden);
     for tool in [Tool::Brush, Tool::Eraser] {
@@ -98,23 +98,31 @@ fn caps_lock_keeps_the_precise_crosshair_and_the_block_square_during_strokes() {
         h.state_mut().run("layer.new.layer", json!({})).unwrap();
         h.state_mut().run("edit.fill", json!({"contents": "color", "color": "#ff8000"})).unwrap();
         h.state_mut().ui.tool_options.eraser_mode = "block".into();
-        h.state_mut().session.tools.brush.size = 40.0;
+        // In Normal Brush Tip mode a wide aliased cell returns the hidden SDK pointer;
+        // Standard supplies a visible icon so we can observe the preference taking effect.
+        h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": "standard"})).unwrap();
         paint_prefs(&mut h, true, false);
-        WindowHost::of(&h.ctx).set_caps_lock(Some(true));
-        hover(&mut h, 100.0, 150.0, Modifiers::NONE);
-        let expected = canvas_cursor(&h);
-        if tool == Tool::Brush {
-            assert_eq!(expected, crosshair);
-        } else {
-            assert!(matches!(expected, Cursor::Painted(_)));
-            assert_ne!(expected, crosshair);
-            assert_ne!(expected, hidden);
-        }
 
-        primary(&mut h, 100.0, true, Modifiers::NONE);
-        assert!(stroking(h.state()).is_some());
-        assert_eq!(canvas_cursor(&h), expected);
-        primary(&mut h, 100.0, false, Modifiers::NONE);
+        for caps in [false, true] {
+            WindowHost::of(&h.ctx).set_caps_lock(Some(caps));
+            hover(&mut h, 100.0, 150.0, Modifiers::NONE);
+            let idle = canvas_cursor(&h);
+            if caps && tool == Tool::Brush {
+                assert_eq!(idle, crosshair);
+            } else {
+                assert!(
+                    matches!(&idle, Cursor::Painted(PaintedCursor::Tool { icon, .. }) if *icon == crate::icons::tool_icon(tool)),
+                    "expected the {tool:?} icon, got {idle:?}"
+                );
+            }
+
+            primary(&mut h, 100.0, true, Modifiers::NONE);
+            assert!(stroking(h.state()).is_some());
+            assert_eq!(&canvas_cursor(&h), if caps { &idle } else { &hidden });
+            primary(&mut h, 100.0, false, Modifiers::NONE);
+            assert!(stroking(h.state()).is_none());
+            assert_eq!(canvas_cursor(&h), idle);
+        }
     }
 }
 
