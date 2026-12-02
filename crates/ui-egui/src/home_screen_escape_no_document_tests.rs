@@ -44,7 +44,10 @@ fn assert_empty_workspace(h: &mut H) {
     assert!(h.state().session.documents().is_empty());
     assert!(h.query_all_by_label_contains("Auto-Select").next().is_some(), "the options bar returns");
     assert!(h.query_all_by_label_contains("Move Tool").next().is_some(), "the toolbar returns");
-    assert!(h.query_all_by_label_contains("Create a new layer").next().is_some(), "the panels return");
+    // With no document, Layers deliberately shows its empty notice rather than document actions.
+    // Check the rendered panel itself: a hidden dock would not expose this tab panel or notice.
+    let layers = h.query_by_role_and_label(egui::accesskit::Role::TabPanel, "Layers").expect("the Layers panel returns");
+    assert!(layers.query_by_label("No document").is_some(), "the empty Layers panel is rendered");
     assert!(h.query_all_by_label_contains("Drop an image or PSD anywhere").next().is_none(), "the Home content is gone");
 }
 
@@ -121,21 +124,24 @@ fn a_dialog_or_menu_escape_does_not_also_leave_home() {
 
 #[test]
 fn a_focused_text_editor_keeps_its_escape_instead_of_leaving_home() {
-    let app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    let mut text = String::from("Home field draft");
-    let mut h = Harness::builder().with_context(app.ctx().clone()).build_ui_state(
-        move |ui, app: &mut Box<PhotocraftApp>| {
-            let ctx = ui.ctx().clone();
-            let blocked = crate::canvas::start_screen::home_escape_blocked(app, &ctx);
-            ui.add(egui::TextEdit::singleline(&mut text));
-            crate::canvas::start_screen::escape_home(app, &ctx, blocked);
-        },
-        app,
-    );
+    let mut h = app(None);
+    let ctx = h.ctx.clone();
+    // Use the real Home-reachable editor and frame routing. A raw egui TextEdit's default
+    // filter relinquishes focus on Escape before ui_body, unlike the framework's editor.
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.search", json!({})).unwrap();
     h.run_steps(4);
-    h.get_by_role(egui::accesskit::Role::TextInput).click();
-    h.run_steps(2);
-    assert!(h.ctx.text_edit_focused(), "the editor owns focus before Escape");
+    assert!(h.state().ui.palette.open);
+    assert!(h.get_by_label("Search commands").is_focused(), "the named editor owns focus");
+    assert!(h.ctx.text_edit_focused(), "text focus is present before the Escape pass");
+    assert!(crate::canvas::start_screen::home_escape_blocked(h.state(), &ctx), "the before-UI guard sees the editor");
     escape(&mut h);
-    assert!(home(&mut h), "the field's Escape does not also dismiss Home");
+    assert!(home(&mut h), "the editor's Escape does not also dismiss Home");
+    // Closing the palette is its own command, so this test does not prescribe its Escape stages.
+    if h.state().ui.palette.open {
+        crate::menus::invoke(h.state_mut(), &ctx, "edit.search", json!({})).unwrap();
+        h.run_steps(4);
+    }
+    assert!(!h.state().ui.palette.open);
+    escape(&mut h);
+    assert_empty_workspace(&mut h);
 }
