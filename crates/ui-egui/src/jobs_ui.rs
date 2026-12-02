@@ -36,6 +36,7 @@ use photocraft_engine::jobs::{CancelRefused, JobCtx, JobEvent, JobId, JobInfo, J
 use serde_json::{Value, json};
 
 use crate::{ExportSettings, PhotocraftApp, SaveFileFn, notices};
+use crate::{app::SavedFile, services::SaveKind};
 
 /// Delay before the blocking progress overlay appears (quick jobs finish without it).
 pub const DIALOG_DELAY_MS: f64 = 250.0;
@@ -97,6 +98,8 @@ pub const SAVE_JOB: &str = "file.save";
 #[derive(Debug, Default)]
 pub struct SaveState {
     finished: AtomicBool,
+    #[cfg(windows)]
+    published_update_file: std::sync::Mutex<Option<crate::update_file_ownership::UpdateDocumentClaim>>,
 }
 
 impl SaveState {
@@ -120,6 +123,10 @@ impl Drop for WorkerDone {
 /// be cancelled.
 pub struct SaveCtl {
     pub job: JobCtx,
+    #[cfg(windows)]
+    destination: Option<crate::update_file_ownership::UpdateDestinationClaim>,
+    #[cfg(windows)]
+    published: std::sync::Mutex<Option<crate::update_file_ownership::UpdateDocumentClaim>>,
 }
 
 impl SaveCtl {
@@ -138,6 +145,21 @@ impl SaveCtl {
     /// written.
     pub fn commit(&self) -> Result<(), String> {
         self.job.commit().map_err(|_| SAVE_CANCELLED.into())
+    }
+
+    /// If an update is managing this save, publish through its reservation and retain the new
+    /// file identity until the editor can install the save's result.
+    #[cfg(windows)]
+    pub fn write_guarded(&self, encoded: &photocraft_io::Encoded, progress: &dyn Fn(f32)) -> Option<Result<(), String>> {
+        self.destination.as_ref().map(|destination| {
+            let mut published = self.published.lock().map_err(|_| "the update save state stopped".to_owned())?;
+            if published.is_some() {
+                return Err("this update save has already published its file".into());
+            }
+            destination.write_encoded(encoded, progress).map_err(|error| error.to_string())?;
+            *published = Some(destination.published()?);
+            Ok(())
+        })
     }
 }
 
@@ -299,13 +321,61 @@ pub fn start_open(
     let source_name = name;
     let name = &app.open_name(source_name);
     let error_source = (path.is_none() && name.as_str() != source_name).then(|| source_name.to_string());
-    match app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())? {
+    let started = app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())?;
+    finish_started_open(app, name, path, error_source, slot, order, started)
+}
+
+#[cfg(windows)]
+pub(crate) fn start_open_for_user_with_claim(
+    app: &mut PhotocraftApp,
+    path: &str,
+    claim: photocraft_io::FileIdentity,
+    slot: Option<usize>,
+    order: Option<OpenOrder>,
+) -> Result<(), String> {
+    let name = app.open_name(&crate::file_open::display_name(path));
+    let started = app.session.start_open_for_user_with_claim(&name, path.to_owned(), claim, app.background_jobs).map_err(|error| error.to_string())?;
+    finish_started_open(app, &name, Some(path.to_owned()), None, slot, order, started)
+}
+
+fn finish_started_open(
+    app: &mut PhotocraftApp,
+    name: &str,
+    path: Option<String>,
+    error_source: Option<String>,
+    slot: Option<usize>,
+    order: Option<OpenOrder>,
+    started: Started,
+) -> Result<(), String> {
+    match started {
         // Inline (wasm, or background jobs off): finish now, like a background open that ended at
         // once. A preflight keeps the slot and set order in its memory prompt.
         Started::Done(v) => finish_open(app, name, path.as_deref(), error_source.as_deref(), &v, slot, order),
         Started::Job(job) => {
             track_open(app, OpenTab { job, name: name.to_string(), path, error_source, slot, order });
             Ok(())
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn start_claimed_native_open(
+    app: &mut PhotocraftApp,
+    path: &str,
+    claim: photocraft_io::FileIdentity,
+    order: Option<OpenOrder>,
+) -> Result<crate::file_open::ClaimedOpenStatus, String> {
+    use crate::file_open::ClaimedOpenStatus;
+    let name = crate::file_open::display_name(path);
+    match app.session.start_claimed_native_open(&name, path.to_owned(), claim, app.background_jobs).map_err(|error| error.to_string())? {
+        Started::Done(result) => {
+            finish_open(app, &name, Some(path), None, &result, None, order)?;
+            let opened = app.session.documents().iter().any(|state| state.path.as_deref() == Some(path));
+            Ok(if opened { ClaimedOpenStatus::Open } else { ClaimedOpenStatus::Pending })
+        }
+        Started::Job(job) => {
+            track_open(app, OpenTab { job, name, path: Some(path.to_owned()), error_source: None, slot: None, order });
+            Ok(ClaimedOpenStatus::Pending)
         }
     }
 }
@@ -367,6 +437,11 @@ pub(crate) fn end_batch(app: &mut PhotocraftApp) {
         app.held_memory_prompts.iter().filter_map(|m| m.order.map(|o| o.batch)).chain(app.held_opens.iter().filter_map(|h| h.order.map(|o| o.batch))).collect();
     let JobsUi { opens, batches, .. } = &mut app.jobs;
     batches.retain(|b| opens.iter().any(|o| o.order.is_some_and(|x| x.batch == b.id)) || waiting.contains(&b.id));
+    #[cfg(windows)]
+    if app.update_open_completion.as_ref().is_some_and(|completion| !batches.iter().any(|batch| batch.id == completion.order.batch)) {
+        // An unconfirmed disappearance of the attempt leaves the sender uncertain.
+        app.update_open_completion = None;
+    }
 }
 
 /// The tab position for a member of a set that just opened: after the members before it that
@@ -417,6 +492,8 @@ pub fn start_save(
     if app.jobs.saves.iter().any(|s| s.path == path) {
         return Err(crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]));
     }
+    #[cfg(windows)]
+    let destination = app.reserve_update_save(&path, automation)?;
     let (snapshot, doc, revision) = (Arc::clone(&st.doc), st.doc.id, st.revision);
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
@@ -429,21 +506,45 @@ pub fn start_save(
         &label,
         true,
         move |ctx| {
+            #[cfg(windows)]
+            let _done = WorkerDone(Arc::clone(&worker));
+            #[cfg(not(windows))]
             let _done = WorkerDone(worker);
-            let ctl = SaveCtl { job: ctx.clone() };
-            save(&snapshot, &target, &settings, &ctl)
-                .map_err(|e| if ctl.check().is_err() { photocraft_engine::EngineError::Cancelled } else { photocraft_engine::EngineError::Other(e) })
+            let ctl = SaveCtl {
+                job: ctx.clone(),
+                #[cfg(windows)]
+                destination,
+                #[cfg(windows)]
+                published: Default::default(),
+            };
+            let warnings = save(&snapshot, &target, &settings, &ctl)
+                .map_err(|e| if ctl.check().is_err() { photocraft_engine::EngineError::Cancelled } else { photocraft_engine::EngineError::Other(e) })?;
+            #[cfg(windows)]
+            if ctl.destination.is_some() {
+                let claim = ctl
+                    .published
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                    .ok_or_else(|| photocraft_engine::EngineError::Other("the save did not publish through its update file reservation".into()))?;
+                if !copy {
+                    *worker.published_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(claim);
+                }
+            }
+            Ok(warnings)
         },
         move |_, warnings: Vec<String>| Ok(json!({"path": result_path, "warnings": warnings})),
     );
     match started.map_err(|e| e.to_string())? {
         Started::Done(v) => {
             let warnings = warnings_of(&v);
-            if automation {
-                app.saved_automation(doc, revision, &path, &warnings, copy);
-            } else {
-                app.saved(doc, revision, &path, &warnings, copy);
-            }
+            let file = SavedFile {
+                path: &path,
+                #[cfg(windows)]
+                published: state.published_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(),
+            };
+            let kind = if automation { SaveKind::Automation } else { SaveKind::User };
+            app.record_save(doc, revision, file, &warnings, copy, kind);
             Ok(Some((path, warnings)))
         }
         Started::Job(job) => {
@@ -469,11 +570,13 @@ fn warnings_of(v: &Value) -> Vec<String> {
 fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, label: &str, outcome: JobOutcome) {
     match outcome {
         JobOutcome::Done(v) => {
-            if save.automation {
-                app.saved_automation(save.doc, save.revision, &save.path, &warnings_of(&v), save.copy);
-            } else {
-                app.saved(save.doc, save.revision, &save.path, &warnings_of(&v), save.copy);
-            }
+            let file = SavedFile {
+                path: &save.path,
+                #[cfg(windows)]
+                published: save.state.published_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(),
+            };
+            let kind = if save.automation { SaveKind::Automation } else { SaveKind::User };
+            app.record_save(save.doc, save.revision, file, &warnings_of(&v), save.copy, kind);
             if !save.copy {
                 crate::discard_ui::saved_document(app, ctx, save.doc);
             }
@@ -496,6 +599,11 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
 /// no save worker is left.
 fn close_after_saves(app: &mut PhotocraftApp, ctx: &egui::Context) {
     app.jobs.saves.retain(|s| !(s.ended && s.state.finished()));
+    #[cfg(windows)]
+    if app.jobs.close_after_saves && app.update_close_waits_for_work() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        return;
+    }
     if !app.saving() && !app.printing() && std::mem::take(&mut app.jobs.close_after_saves) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
@@ -664,10 +772,14 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
                 let reason =
                     if tab.name != crate::file_open::display_name(source) { err.strip_prefix(&format!("{}: ", tab.name)).unwrap_or(&err) } else { &err };
                 app.open_failed(source, reason);
+                #[cfg(windows)]
+                app.refuse_update_open(tab.order, reason.to_owned());
             }
             JobOutcome::Cancelled => {
                 app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &tab.name)]);
                 app.ui.status_error = false;
+                #[cfg(windows)]
+                app.refuse_update_open(tab.order, tl!("Opening the document was canceled.").into());
             }
         }
         end_batch(app);
@@ -757,9 +869,10 @@ fn finish_open(
     }
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
-    let held = |doc, read_only, question, policy_applied| crate::open_prompt::Held {
+    let held = |doc, read_only, opened_file, question, policy_applied| crate::open_prompt::Held {
         doc,
         read_only,
+        opened_file,
         damage_pending: v.get("damaged").and_then(Value::as_bool).unwrap_or(false),
         name: name.to_string(),
         path: path.map(str::to_string),
@@ -773,8 +886,8 @@ fn finish_open(
     };
     // Held back for the profile prompt (Ask When Opening).
     if let Some(id) = v.get("held").and_then(Value::as_u64) {
-        let (doc, read_only) = app.session.take_held_open(id).ok_or("the open job's document is gone")?;
-        crate::open_prompt::arrive(app, held(doc, read_only, v.get("color").filter(|q| !q.is_null()).cloned(), false));
+        let open = app.session.take_held_open_with_source(id).ok_or("the open job's document is gone")?;
+        crate::open_prompt::arrive(app, held(open.document, open.read_only, open.opened_file, v.get("color").filter(|q| !q.is_null()).cloned(), false));
         return Ok(());
     }
     // poll_jobs applies all ready jobs before the shell handles their events. An earlier
@@ -783,17 +896,21 @@ fn finish_open(
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the open job's document is missing")?;
     // An earlier file is waiting on its prompt: this document waits after it, in order.
     if crate::open_prompt::waiting(app)
-        && let Some(st) = app.session.close(index)
+        && let Some(mut st) = app.session.close(index)
     {
         let read_only = st.source_read_only;
+        let opened_file = st.opened_file.take();
         let doc = Arc::try_unwrap(st.into_document()).unwrap_or_else(|d| (*d).clone());
-        crate::open_prompt::arrive(app, held(doc, read_only, None, true));
+        crate::open_prompt::arrive(app, held(doc, read_only, opened_file, None, true));
         return Ok(());
     }
     if let Some(slot) = tab_slot(app, slot, order) {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
-    after_open(app, document, name, path, &warnings, None)
+    after_open(app, document, name, path, &warnings, None)?;
+    #[cfg(windows)]
+    app.confirm_update_open(order, document);
+    Ok(())
 }
 
 /// What every open does for its admitted document: remember where it came from, say

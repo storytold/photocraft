@@ -227,16 +227,30 @@ pub struct FileIdentity {
     /// Nanosecond part of [`Self::ctime_secs`] (Unix).
     #[cfg(unix)]
     pub ctime_nanos: i64,
+    /// Volume serial number and file index, when available on the Windows handle.
+    #[cfg(windows)]
+    pub windows_file_id: Option<(u64, u64)>,
 }
 
 impl FileIdentity {
     /// Identity of an open file handle.
     ///
     /// Reads the handle's own metadata, never the path, so replacing the path cannot change what
-    /// this describes. A metadata field that cannot be read is an error: callers must fail closed
-    /// rather than decode under an approval they cannot verify.
+    /// this describes. Required metadata fields must be readable. On Windows the optional file ID
+    /// also lets a caller require a physical identity before admitting the file.
     pub fn of_handle(file: &std::fs::File) -> std::io::Result<Self> {
-        Self::of_metadata(&file.metadata()?)
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+        }
+        #[cfg(windows)]
+        {
+            let windows_file_id =
+                winapi_util::file::information(file).ok().filter(|info| info.file_index() != 0).map(|info| (info.volume_serial_number(), info.file_index()));
+            Ok(Self { len: metadata.len(), modified: metadata.modified()?, windows_file_id })
+        }
+        #[cfg(not(windows))]
+        Self::of_metadata(&metadata)
     }
 
     /// Identity of the file currently at `path`.
@@ -245,13 +259,17 @@ impl FileIdentity {
     /// open the file and compare the identity of that handle, since the path can change between
     /// this call and the open.
     pub fn of_path(path: &std::path::Path) -> std::io::Result<Self> {
+        #[cfg(windows)]
+        return Self::of_handle(&std::fs::File::open(path)?);
+        #[cfg(not(windows))]
         Self::of_metadata(&std::fs::metadata(path)?)
     }
 
     /// Builds an identity from metadata already read from an open handle or path.
     ///
     /// Unix adds the device, inode and inode-change time so a same-size rewrite with a restored
-    /// modification time is still detected; other platforms compare length and modification time.
+    /// modification time is still detected. Windows uses the open handle for file IDs.
+    #[cfg(not(windows))]
     fn of_metadata(metadata: &std::fs::Metadata) -> std::io::Result<Self> {
         let len = metadata.len();
         let modified = metadata.modified()?;
@@ -851,6 +869,8 @@ pub fn import_file_for_open_with(
 /// stops for a high-memory approval, the identity is read again from a duplicate of the same
 /// handle: a file rewritten in place while its estimate was checked is refused, so the approval
 /// always refers to the bytes that will be decoded.
+/// A successful ordinary decode only supplies an identity if the same handle still
+/// reports it after decoding.
 ///
 /// A missing or unreadable metadata field fails the open instead of decoding under an identity
 /// that cannot be verified.
@@ -863,14 +883,39 @@ pub fn import_file_for_open_verified(
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
 ) -> Result<(ImportResult, bool), IoError> {
+    import_verified_file(name, path, expected, false, opts, ctl, identity_out)
+}
+
+/// Opens the claimed file with the native document decoder. The claim must include the Windows
+/// file ID, and the identity is checked on the same handle before and after reading.
+#[cfg(windows)]
+pub fn import_claimed_native_document(
+    name: &str,
+    path: &std::path::Path,
+    claim: &FileIdentity,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<(ImportResult, bool), IoError> {
+    if claim.windows_file_id.is_none() {
+        return Err(IoError::SourceChanged);
+    }
+    import_verified_file(name, path, Some(claim), true, opts, ctl, &mut None)
+}
+
+#[cfg(any(unix, windows))]
+fn import_verified_file(
+    name: &str,
+    path: &std::path::Path,
+    expected: Option<&FileIdentity>,
+    native_document_only: bool,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+    identity_out: &mut Option<FileIdentity>,
+) -> Result<(ImportResult, bool), IoError> {
     let read_failed = |e: std::io::Error| IoError::Read(format!("{}: {e}", path.display()));
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let source = craft_psd::FileSource::open(path).map_err(read_failed)?;
-    let metadata = source.file().metadata().map_err(read_failed)?;
-    if !metadata.is_file() {
-        return Err(IoError::Read(format!("{}: not a regular file", path.display())));
-    }
-    let identity = FileIdentity::of_metadata(&metadata).map_err(read_failed)?;
+    let identity = FileIdentity::of_handle(source.file()).map_err(read_failed)?;
     *identity_out = Some(identity.clone());
     if expected.is_some_and(|expected| expected != &identity) {
         return Err(IoError::SourceChanged);
@@ -879,8 +924,14 @@ pub fn import_file_for_open_verified(
     // the identity from it after parsing, and never from a path that may point elsewhere now.
     let watch = source.file().try_clone().map_err(read_failed)?;
     let mut magic = [0u8; 4];
-    let psd = !has_extension(name, photocraft_format::EXTENSION) && craft_psd::ReadAt::read_at(&source, 0, &mut magic).is_ok() && is_psd(&magic);
-    let result = if psd {
+    let psd = !native_document_only
+        && !has_extension(name, photocraft_format::EXTENSION)
+        && craft_psd::ReadAt::read_at(&source, 0, &mut magic).is_ok()
+        && is_psd(&magic);
+    let result = if native_document_only {
+        let bytes = photocraft_format::read::read_all(&mut source.file(), craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
+        import_for_open_with_as(name, &bytes, Some(photocraft_format::EXTENSION), opts, ctl)
+    } else if psd {
         import_source_with_options(name, craft_psd::Source::new(source), ctl, opts)
     } else {
         // Read from the handle that was just identified, not by opening the path again.
@@ -923,6 +974,8 @@ pub fn import_file_for_open_verified(
             return Err(IoError::SourceChanged);
         }
         *identity_out = Some(after);
+    } else if result.is_ok() {
+        *identity_out = FileIdentity::of_handle(&watch).ok().filter(|after| after == &identity);
     }
     result
 }
@@ -1608,7 +1661,7 @@ mod tests {
         let path = dir.join("verified.png");
         let image = photocraft_codecs::Image::from_u8(2, 3, photocraft_codecs::ChannelLayout::Rgb, vec![64; 18]).unwrap();
         let bytes = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
-        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
         let mut identity = None;
         let (opened, damaged) =
             super::import_file_for_open_verified("verified.png", &path, None, &ImportOptions::default(), &photocraft_raster::Interrupt::NONE, &mut identity)
@@ -1616,6 +1669,14 @@ mod tests {
         assert_eq!((opened.document.size.width, opened.document.size.height), (2, 3));
         assert!(!damaged);
         assert_eq!(identity, Some(super::FileIdentity::of_path(&path).unwrap()));
+        #[cfg(windows)]
+        {
+            let second = dir.join("second.png");
+            std::fs::write(&second, &bytes).unwrap();
+            let decoded = identity.unwrap().windows_file_id.expect("the decoded file has a Windows ID");
+            let separate = super::FileIdentity::of_path(&second).unwrap().windows_file_id.expect("the separate file has a Windows ID");
+            assert_ne!(decoded, separate, "separate files with equal content have separate IDs");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

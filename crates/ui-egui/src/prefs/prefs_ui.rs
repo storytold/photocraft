@@ -22,7 +22,7 @@ pub struct Runtime {
     loaded: bool,
     recovery_started: bool,
     recovery_queue: VecDeque<crate::Recoverable>,
-    recovery_pending: Option<(JobId, String)>,
+    recovery_pending: Option<(JobId, startup::RecoveryAdmission)>,
     log_len: usize,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
@@ -43,6 +43,13 @@ pub struct Runtime {
     pub(crate) group_tools: Option<Vec<crate::state::Tool>>,
     /// The tool owning the session brush and the other tools' brushes, as last remembered.
     pub(crate) tool_brushes: Option<crate::tool_memory::ToolBrushes>,
+}
+
+#[cfg(windows)]
+impl Runtime {
+    pub(crate) fn update_recovery_idle(&self, can_recover: bool) -> bool {
+        (!can_recover || self.recovery_started) && self.recovery_queue.is_empty() && self.recovery_pending.is_none()
+    }
 }
 
 // ------------------------------------------------------------------ shortcuts

@@ -1,4 +1,4 @@
-use crate::{EngineError, Result};
+use crate::{EngineError, Result, jobs::HeldOpen};
 
 use super::history::fix_selection;
 use super::{DocState, Document, LayerId, Session, channel_cmds};
@@ -252,22 +252,31 @@ impl Session {
 
     /// Holds a decoded document back from opening (see `held_opens`); returns its id.
     pub(crate) fn hold_open(&mut self, doc: Document, source_read_only: bool) -> u64 {
+        self.hold_open_with_source(HeldOpen { document: doc, read_only: source_read_only, opened_file: None })
+    }
+
+    pub(crate) fn hold_open_with_source(&mut self, open: HeldOpen) -> u64 {
         self.next_held_open = self.next_held_open.wrapping_add(1);
-        self.held_opens.push((self.next_held_open, doc, source_read_only));
+        self.held_opens.push((self.next_held_open, open));
         self.next_held_open
     }
 
     /// Whether a document held back for its prompt already has `name`.
     pub(crate) fn held_open_named(&self, name: &str) -> bool {
-        self.held_opens.iter().any(|(_, d, _)| d.name == name)
+        self.held_opens.iter().any(|(_, held)| held.document.name == name)
     }
 
     /// Takes a document a background open held back for the profile prompt: the document and
     /// whether its source is read-only. `None` when there is no such document (already taken).
     pub fn take_held_open(&mut self, id: u64) -> Option<(Document, bool)> {
-        let i = self.held_opens.iter().position(|(h, _, _)| *h == id)?;
-        let (_, doc, read_only) = self.held_opens.remove(i);
-        Some((doc, read_only))
+        let held = self.take_held_open_with_source(id)?;
+        Some((held.document, held.read_only))
+    }
+
+    /// Takes a held document together with the identity of its opened source, when available.
+    pub fn take_held_open_with_source(&mut self, id: u64) -> Option<HeldOpen> {
+        let i = self.held_opens.iter().position(|(h, _)| *h == id)?;
+        Some(self.held_opens.remove(i).1)
     }
 
     pub fn close(&mut self, index: usize) -> Option<DocState> {
