@@ -236,12 +236,19 @@ impl History {
     /// draws dimmed, and [`History::can_redo`] never offers it as a state to step forward to.
     fn discard_later_states(&mut self) {
         let kept = self.brush_source.filter(|id| self.redo.iter().any(|state| state.id == *id));
-        if let Some(tiles) = &mut self.tiles {
-            for state in self.redo.iter().filter(|state| Some(state.id) != kept) {
+        // The kept state now follows the current one directly, so it covers the visibility changes
+        // of the states that go between them, as removing a state merges them into its successor.
+        let mut spanned: Vec<LayerId> = Vec::new();
+        for state in self.redo.iter().filter(|state| Some(state.id) != kept) {
+            if let Some(tiles) = &mut self.tiles {
                 tiles.remove(&state.doc);
             }
+            merge_ids(&mut spanned, &state.visibility);
         }
         self.redo.retain(|state| Some(state.id) == kept);
+        if let Some(state) = self.redo.first_mut() {
+            merge_ids(&mut state.visibility, &spanned);
+        }
         self.kept_source = kept;
     }
 
@@ -345,7 +352,13 @@ impl History {
         if let (Some(dst), Some(src)) = (&mut self.cleared, &later.cleared) {
             dst.brush_source = map(src.brush_source);
             dst.brush_source_snapshot = src.brush_source_snapshot;
-            dst.kept_source = map(src.kept_source);
+            // The same rule for a pending Clear: a group that lets its kept row go takes that row
+            // out of the cleared list, so Undo Clear does not hand it back as a later state.
+            let kept = map(src.kept_source);
+            if dst.kept_source.is_some_and(|old| Some(old) != kept) {
+                Self::drop_cleared_kept_source(dst, &mut self.tiles);
+            }
+            dst.kept_source = kept;
         }
         source
     }
@@ -373,14 +386,7 @@ impl History {
             // Same rule while the Clear is pending: the state kept as a source goes with it, and
             // with it its tiles - while the Clear can be undone the counter counts the cleared
             // states (#12844).
-            if let Some(kept) = cleared.kept_source.take() {
-                if let Some(tiles) = &mut self.tiles
-                    && let Some(state) = cleared.redo.iter().find(|state| state.id == kept)
-                {
-                    tiles.remove(&state.doc);
-                }
-                cleared.redo.retain(|state| state.id != kept);
-            }
+            Self::drop_cleared_kept_source(cleared, &mut self.tiles);
         }
     }
 
@@ -711,6 +717,19 @@ impl History {
             tiles.remove(&state.doc);
         }
         self.redo.retain(|state| state.id != kept);
+    }
+
+    /// The same release as [`Self::drop_kept_source`], for a pending Clear: while the Clear can be
+    /// undone its own states are what history holds, so its kept row and its tiles go together
+    /// (#12844).
+    fn drop_cleared_kept_source(cleared: &mut Cleared, tiles: &mut Option<tiles::Tiles>) {
+        let Some(kept) = cleared.kept_source.take() else { return };
+        if let Some(tiles) = tiles
+            && let Some(state) = cleared.redo.iter().find(|state| state.id == kept)
+        {
+            tiles.remove(&state.doc);
+        }
+        cleared.redo.retain(|state| state.id != kept);
     }
 
     /// Forget every past and redo state (Edit › Purge › Histories). The History Brush's source
