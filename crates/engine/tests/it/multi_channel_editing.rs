@@ -241,6 +241,18 @@ fn unsupported_geometric_edits_and_camera_raw_fail_before_modification() {
 }
 
 #[test]
+fn global_perspective_warp_is_refused_before_it_can_rewrite_unselected_channels() {
+    // The command replaces the whole layer, so a Red+Blue target would also overwrite Green.
+    let mut s = setup("rgb", 8);
+    subset(&mut s);
+    let before = surface(&s);
+    let params = json!({"guides":[{"id":1,"corners":[[4,3],[27,6],[25,21],[6,19]]}]});
+    assert!(!s.is_enabled("edit.perspectiveWarpGlobal"));
+    assert!(s.execute("edit.perspectiveWarpGlobal", params.clone()).is_err());
+    assert_eq!(surface(&s), before);
+}
+
+#[test]
 fn native_float_payloads_survive_unselected_component_restoration() {
     // Exercise the low-level helper directly with raw HDR, signed zero and NaN payloads.
     let fmt = photocraft_color::PixelFormat::RGBA32F;
