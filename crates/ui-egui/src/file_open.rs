@@ -341,19 +341,32 @@ impl PhotocraftApp {
         self.open_path_placed(path, None, None)
     }
 
-    /// Accept one native file from the update host. The host retains the file's ownership
-    /// claim through the open and the resulting document's editing lifetime.
+    /// Accept one native file from the update host and retain its claim while the open or tab lives.
     #[cfg(windows)]
-    pub fn open_claimed_native_document(&mut self, path: &str, claim: photocraft_io::FileIdentity) -> Result<ClaimedOpenStatus, String> {
-        let native = std::path::Path::new(path);
+    pub fn open_claimed_native_document(&mut self, claim: crate::update_file_ownership::UpdateDocumentClaim) -> Result<ClaimedOpenStatus, String> {
+        let path = claim.path().to_owned();
+        let native = std::path::Path::new(&path);
         let extension = native.extension().and_then(std::ffi::OsStr::to_str);
         if !native.is_absolute() || !extension.is_some_and(|ext| ext.eq_ignore_ascii_case(photocraft_format::EXTENSION)) {
             return Err(tl!("Choose a PhotoCraft document (.pcraft) to open in the updated editor.").into());
         }
-        if self.show_if_open(path) {
+        if self.show_if_open(&path) {
             return Err(tl!("That document is already open or opening in the updated editor.").into());
         }
-        crate::jobs_ui::start_claimed_native_open(self, path, claim)
+        let status = crate::jobs_ui::start_claimed_native_open(self, &path, claim.identity())?;
+        self.update_document_claims.insert(path, claim);
+        Ok(status)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn trim_update_file_claims(&mut self) {
+        // The job can hand the open to a prompt before it becomes a live document.
+        self.update_document_claims.retain(|path, _| {
+            self.session.documents().iter().any(|doc| doc.path.as_ref() == Some(path))
+                || self.jobs.opens.iter().any(|open| open.path.as_ref() == Some(path))
+                || self.held_opens.iter().any(|open| open.path.as_ref() == Some(path))
+                || self.held_memory_prompts.iter().any(|open| open.path.as_ref() == Some(path))
+        });
     }
 
     /// [`Self::open_path`] for a file dropped on a tab slot or opened as one of a set: the slot

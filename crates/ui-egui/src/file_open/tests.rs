@@ -18,13 +18,19 @@ fn claimed_update_open_reports_pending_until_its_document_is_installed() {
     let path = dir.path().join("incoming.pcraft");
     let source = Document::with_background("Incoming", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, photocraft_color::Color::WHITE);
     std::fs::write(&path, photocraft_format::save_to_bytes(&source, &Default::default()).unwrap()).unwrap();
-    let claim = photocraft_io::FileIdentity::of_path(&path).unwrap();
+    let separate = dir.path().join("separate.pcraft");
+    std::fs::copy(&path, &separate).unwrap();
     let path = path.to_str().unwrap();
+    let coordination = tempfile::tempdir().unwrap();
+    let owning = crate::update_file_ownership::UpdateFileOwnership::new(coordination.path()).unwrap();
+    let other = crate::update_file_ownership::UpdateFileOwnership::new(coordination.path()).unwrap();
     let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     editor.background_jobs = true;
-    assert_eq!(editor.open_claimed_native_document(path, claim.clone()), Ok(ClaimedOpenStatus::Pending));
+    assert_eq!(editor.open_claimed_native_document(owning.claim_document(path).unwrap()), Ok(ClaimedOpenStatus::Pending));
     assert!(editor.session.documents().is_empty());
-    assert!(editor.open_claimed_native_document(path, claim).is_err());
+    assert!(matches!(other.claim_document(path), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+    assert!(other.claim_document(separate.to_str().unwrap()).is_ok());
+    assert!(editor.open_claimed_native_document(owning.claim_document(path).unwrap()).is_err());
 
     let ctx = editor.ctx().clone();
     let start = std::time::Instant::now();
@@ -37,6 +43,11 @@ fn claimed_update_open_reports_pending_until_its_document_is_installed() {
     assert_eq!(opened.doc.size, source.size);
     assert_eq!(opened.path.as_deref(), Some(path));
     assert_eq!(editor.session.documents().len(), 1);
+    editor.trim_update_file_claims();
+    assert!(matches!(other.claim_document(path), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+    editor.session.close(0).unwrap();
+    editor.trim_update_file_claims();
+    assert!(other.claim_document(path).is_ok());
 }
 
 /// Writes recorded by the fake writer: (path, bytes).

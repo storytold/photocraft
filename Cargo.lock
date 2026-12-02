@@ -7103,6 +7103,7 @@ name = "photocraft-ui-egui"
 version = "0.23.1"
 dependencies = [
  "base64 0.23.1",
+ "blake3",
  "chrono",
  "craft",
  "craft-file-formats",

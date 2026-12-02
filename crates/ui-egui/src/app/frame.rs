@@ -132,6 +132,8 @@ impl PhotocraftApp {
         // while files hover.
         crate::file_open::log_drag_over(ctx, ctx.input(|i| i.raw.hovered_files.len()));
         self.place_next_dropped(ctx);
+        #[cfg(windows)]
+        self.trim_update_file_claims();
         #[cfg(not(target_arch = "wasm32"))]
         let capture_unissued = self.poll_captures(ctx);
         #[cfg(target_arch = "wasm32")]
