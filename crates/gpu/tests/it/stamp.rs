@@ -719,4 +719,50 @@ fn a_live_external_mask_keeps_the_composite_below_it_cached() {
     let (third, stats) = render(&mut g);
     assert!(stats.prefix_hits > 0, "{stats:?}");
     assert_eq!(third, first);
+    // A new stamp in an area nothing was stamped in shows at once, though the prefix is reused:
+    // the render matches one drawn with an empty cache.
+    stamp(&mut g, layer, &[dab_at(200.0, 200.0, 12.0)]);
+    let (updated, stats) = render(&mut g);
+    assert!(stats.prefix_hits > 0, "{stats:?}");
+    assert_ne!(updated, first, "the new stamp is visible");
+    g.comp.reset_cache();
+    let (rebuilt, _) = render(&mut g);
+    assert_eq!(updated, rebuilt, "the reused prefix did not hide or double the new stamp");
+}
+
+/// The pages a finished render left behind are not in use: stamping into a full budget drops them
+/// to make room, and only a render's own cell keeps its pages.
+#[test]
+fn stamping_reclaims_the_pages_of_a_finished_render() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    let precision = g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    // In the canvas's corner cell, so that growing it past the edge adds a little.
+    stamp(&mut g, layer, &[dab_at(630.0, 470.0, 5.0)]);
+    photocraft_gpu::render_to_vec(&mut g.comp, &g.device, &g.queue, &doc, doc.bounds()).expect("renders");
+    let bytes_per_pixel = if precision == MaskPrecision::Full { 4 } else { 2 };
+    let mask: u64 = g.comp.external_mask_cells(layer).iter().map(|(r, _)| u64::from(r.width()) * u64::from(r.height()) * bytes_per_pixel).sum();
+    assert!(g.comp.resident_bytes() > mask, "the render left an ordinary page behind");
+    // No room beyond what is resident: a dab past the canvas grows the cell only if that page goes.
+    let budget = g.comp.resident_bytes();
+    g.comp.set_resident_budget(budget);
+    let grown = try_stamp(&mut g, layer, &[dab_at(f64::from(W) + 5.0, 470.0, 5.0)]);
+    assert!(grown.is_ok(), "{grown:?}");
+    assert!(g.comp.resident_bytes() <= budget);
+}
+
+/// Tile keys at the ends of the coordinate range have no cell: they read as zeros, with no
+/// overflow in working out where they would be.
+#[test]
+fn a_tile_at_the_edge_of_the_coordinate_range_reads_as_absent() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    stamp(&mut g, layer, &[dab_at(100.0, 100.0, 10.0)]);
+    let readback = MaskReadback::new();
+    let tiles = read_back(&g, &readback, layer, &[(i32::MAX, i32::MAX), (i32::MIN, 0)], 1);
+    assert_eq!(tiles.len(), 2);
+    assert!(tiles.iter().all(|(_, values, _)| values.iter().all(|v| *v == 0.0)));
 }

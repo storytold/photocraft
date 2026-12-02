@@ -97,6 +97,50 @@ fn a_gpu_stroke_cannot_commit_before_its_last_dabs() {
     assert!(gpu.into_commit().is_ok());
 }
 
+/// A GPU stroke that has made its last dabs takes no more points: the end-of-stroke step would not
+/// run again for them.
+#[test]
+fn a_gpu_stroke_takes_no_points_after_its_last_dabs() {
+    let s = scene(8, &|_| ());
+    let mut p = brush(json!({}));
+    p["points"] = json!([PTS[0]]);
+    let (mut gpu, _) = LiveStroke::begin_gpu(&s, "paint.stroke", &p).unwrap();
+    gpu.finish_dabs();
+    let (points_before, touched_before) = (gpu.points.len(), gpu.touched_keys());
+    assert!(gpu.push_dabs(&points(&PTS[1..])).is_err());
+    assert_eq!(gpu.points.len(), points_before);
+    assert_eq!(gpu.touched_keys(), touched_before);
+}
+
+/// A rotation outside the f32 range reads as infinity: refused with the batch left out, rather than
+/// a dab dropped from the geometry the caller stamps.
+#[test]
+fn a_pen_rotation_that_is_not_finite_is_refused() {
+    let s = scene(8, &|_| ());
+    let mut p = brush(json!({}));
+    p["points"] = json!([PTS[0]]);
+    let (mut gpu, _) = LiveStroke::begin_gpu(&s, "paint.stroke", &p).unwrap();
+    let (points_before, touched_before) = (gpu.points.len(), gpu.touched_keys());
+    let mut batch = points(&PTS[1..3]);
+    batch[1].rotation = f32::INFINITY;
+    assert!(gpu.push_dabs(&batch).is_err());
+    assert_eq!(gpu.points.len(), points_before);
+    assert_eq!(gpu.touched_keys(), touched_before);
+    assert!(gpu.push_dabs(&points(&PTS[1..3])).is_ok(), "the stroke goes on with finite points");
+}
+
+/// Only a GPU stroke ends its dabs here: a CPU overlay stroke's pending tail stays with its commit.
+#[test]
+fn finish_dabs_on_a_stroke_the_gpu_does_not_draw_makes_none() {
+    let s = scene(8, &|_| ());
+    let mut p = brush(json!({"smoothing": 0.6}));
+    p["points"] = json!([PTS[0]]);
+    let mut cpu = LiveStroke::begin_overlay(&s, "paint.stroke", &p).unwrap();
+    cpu.push(&points(&PTS[1..])).unwrap();
+    assert!(cpu.finish_dabs().is_empty());
+    assert!(!cpu.gpu_finished);
+}
+
 #[test]
 fn push_is_refused_on_a_gpu_stroke() {
     let s = scene(8, &|_| ());

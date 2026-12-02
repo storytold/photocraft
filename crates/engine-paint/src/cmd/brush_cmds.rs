@@ -1038,7 +1038,15 @@ impl LiveStroke {
         if !self.gpu {
             return Err(EngineError::Other("the stroke's coverage is not the GPU's".into()));
         }
+        if self.gpu_finished {
+            return Err(EngineError::Other("the GPU stroke has ended (finish_dabs): no more points".into()));
+        }
         check_coords(pts, &self.cmd)?;
+        // A rotation outside the f32 range reads as infinity, which a projected dab cannot take:
+        // refused here, not dropped from the dabs the caller stamps.
+        if pts.iter().any(|q| !q.rotation.is_finite()) {
+            return Err(bad(&self.cmd, "pen rotations must be finite"));
+        }
         self.points.extend_from_slice(pts);
         let dabs = self.renderer.push_dabs(pts);
         Ok(self.geometry(&dabs))
@@ -1047,6 +1055,10 @@ impl LiveStroke {
     /// The dabs that ending the stroke makes (a lone first dab), to stamp before the last
     /// read-back.
     pub fn finish_dabs(&mut self) -> Vec<photocraft_paint::TipGeometry> {
+        // Another stroke's generator makes its tail in `push`/`into_commit`: not taken here.
+        if !self.gpu {
+            return Vec::new();
+        }
         let dabs = self.renderer.finish_dabs();
         self.gpu_finished = true;
         self.geometry(&dabs)

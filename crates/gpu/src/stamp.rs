@@ -356,6 +356,8 @@ impl Compositor {
         let incoming =
             plans.iter().map(|p| mask_bytes(p.desired, ext.kind).saturating_sub(p.old.map_or(0, |o| mask_bytes(o, ext.kind)))).fold(0u64, u64::saturating_add);
         if incoming > 0 {
+            // Stamping happens between renders: the pages the last one drew with are not in use.
+            self.stamp += 1;
             self.evict_residents(self.resident_budget, incoming, None);
             if self.resident_bytes().saturating_add(incoming) > self.resident_budget {
                 return Err(over_budget());
