@@ -112,7 +112,15 @@ pub(crate) fn document_to_psd(
         }
         s => s,
     };
-    if !doc.layers.is_empty() {
+    // Image > Mode > Multichannel keeps an empty Background row for the Layers panel.
+    // Its pixels live in the ink channels, so writing the planes discards no layer pixels.
+    let empty_background = match doc.layers.as_slice() {
+        [layer] if doc.is_background(layer.id) && layer.name == "Background" => layer.surface().is_some_and(|surface| {
+            surface.format() == doc.pixel_format() && surface.tile_count() == 0 && surface.default_pixel().iter().all(|&value| value == 0.0)
+        }),
+        _ => false,
+    };
+    if !doc.layers.is_empty() && !empty_background {
         warnings.push("Multichannel documents have no layers: the layers were not written".into());
     }
     let canvas = doc.bounds();
@@ -252,3 +260,7 @@ mod import_allocation_tests {
         assert!(decode(&[], usize::MAX, SampleType::F32).is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "multichannel_background_tests.rs"]
+mod background_tests;
