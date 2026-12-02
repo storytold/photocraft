@@ -33,6 +33,11 @@ pub(crate) struct RecoveredClose {
     grant: Grant,
 }
 
+pub(crate) struct ReopenedChild {
+    pub(crate) child: StagedWindowsChild,
+    pub(crate) confirmation: Result<(), String>,
+}
+
 impl RecoveredClose {
     pub(crate) fn try_release(&self, app: &mut PhotocraftApp) -> Result<ReleaseCheck, String> {
         if !app.retained_update_can_release() {
@@ -47,7 +52,7 @@ impl RecoveredClose {
 
     /// Reopen the original profile without offering a document. The child independently
     /// authenticates this launch and acquires its writer lease before acknowledging readiness.
-    pub(crate) fn reopen(&self, stop: &Stop) -> Result<StagedWindowsChild, String> {
+    pub(crate) fn reopen(&self, stop: &Stop) -> Result<ReopenedChild, String> {
         stop.check()?;
         let directory = self.root.join(&self.grant.launch_directory);
         let user = owner_only::current_user_sid().map_err(problem)?;
@@ -81,16 +86,19 @@ impl RecoveredClose {
         drop(probe);
         let mut child =
             StagedWindowsChild::restart_isolated(&self.root, &image, &launch.target_sha256, OsStr::new(super::SWITCH), stop, super::verify_capability)?;
-        // The prior durable grant already exists. If readiness is lost after this child
-        // starts restoring the profile, do not terminate its potentially active writer.
+        // A delayed child can still take the writer lease after the readiness timeout.
+        // Give the source its process handle even if it cannot confirm the startup.
         child.retain_for_recovery();
-        let (output, input) = child.take_pipes().ok_or("the reopened editor has no startup pipes")?;
-        let _ = super::await_ready(&mut child, &launch, BufReader::new(input), output, stop)?;
-        confirm_target_writer(&self.root)?;
-        if child.try_wait().map_err(problem)?.is_some() {
-            return Err("the reopened editor exited before it could restore its work".into());
-        }
-        Ok(child)
+        let confirmation = (|| {
+            let (output, input) = child.take_pipes().ok_or("the reopened editor has no startup pipes")?;
+            let _ = super::await_ready(&mut child, &launch, BufReader::new(input), output, stop)?;
+            confirm_target_writer(&self.root)?;
+            if child.try_wait().map_err(problem)?.is_some() {
+                return Err("the reopened editor exited before it could restore its work".into());
+            }
+            Ok(())
+        })();
+        Ok(ReopenedChild { child, confirmation })
     }
 }
 

@@ -17,7 +17,7 @@ use photocraft_ui_egui::{PhotocraftApp, UPDATE_APP, file_open::is_native_update_
 
 use super::{
     ReadySource,
-    admission::{AdmittedSource, RecoveredClose, ReleaseCheck},
+    admission::{AdmittedSource, RecoveredClose, ReleaseCheck, ReopenedChild},
     problem,
     source_instance::{SourceActivity, SourceLease},
     start_source,
@@ -52,7 +52,7 @@ enum RecoveryState {
 
 struct RestartAttempt {
     stop: Arc<Stop>,
-    result: Receiver<Result<StagedWindowsChild, String>>,
+    result: Receiver<Result<ReopenedChild, String>>,
 }
 
 impl Drop for RestartAttempt {
@@ -95,16 +95,17 @@ impl RecoverySession {
             }
             RecoveryState::Available if app.take_update_reopen_request() => match self.begin_reopen(app.ctx()) {
                 Ok(attempt) => RecoveryState::Starting(attempt),
-                Err(error) => reopen_failed(app, error),
+                Err(error) => reopen_failed(app, error, None),
             },
             RecoveryState::Starting(attempt) => match attempt.result.try_recv() {
-                Ok(Ok(child)) => {
+                Ok(Ok(ReopenedChild { child, confirmation: Ok(()) })) => {
                     app.report_update_reopened();
                     watch_recovered_child(app, Some(child))
                 }
-                Ok(Err(error)) => reopen_failed(app, error),
+                Ok(Ok(ReopenedChild { child, confirmation: Err(error) })) => reopen_failed(app, error, Some(child)),
+                Ok(Err(error)) => reopen_failed(app, error, None),
                 Err(TryRecvError::Empty) => RecoveryState::Starting(attempt),
-                Err(TryRecvError::Disconnected) => reopen_failed(app, "The updated editor ended before confirming recovery.".into()),
+                Err(TryRecvError::Disconnected) => reopen_failed(app, "The updated editor ended before confirming recovery.".into(), None),
             },
             state => state,
         };
@@ -133,10 +134,10 @@ fn watch_recovered_child(app: &PhotocraftApp, child: Option<StagedWindowsChild>)
     RecoveryState::Watching { child, check_at: Instant::now() + CLOSE_POLL }
 }
 
-fn reopen_failed(app: &mut PhotocraftApp, error: String) -> RecoveryState {
+fn reopen_failed(app: &mut PhotocraftApp, error: String, child: Option<StagedWindowsChild>) -> RecoveryState {
     app.report_explicit_update(OfferOutcome::Indeterminate(error));
     app.offer_update_reopen(false);
-    watch_recovered_child(app, None)
+    watch_recovered_child(app, child)
 }
 
 pub(crate) fn register_source_open(app: &mut PhotocraftApp, activity: Rc<SourceActivity>) {
