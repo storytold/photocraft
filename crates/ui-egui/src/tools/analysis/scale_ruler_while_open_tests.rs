@@ -86,8 +86,11 @@ fn an_exposed_drag_updates_only_pixel_length_and_ok_restores_the_tool() {
     let primary = CanvasHost::primary(h.state(), 0);
     assert!(scale_ruler_on(h.state(), primary));
     assert!(!scale_ruler_on(h.state(), CanvasHost { idx: 0, window: Some(99) }));
+    // Let the canvas settle past the lifetime of any registration made when the form opened.
+    h.run_steps(4);
     let span = points(&h);
     drag(&mut h, span);
+    assert!(crate::canvas::tools::in_gesture(h.state()), "the visible canvas claims the modal ruler drag");
     let f = fields(&h);
     assert_eq!((f.number("pixelLength"), f.number("logicalLength"), f.text("units")), (Some(200.0), Some(3.5), Some("cm")));
     assert!(length_has_focus(&h), "the admitted canvas press leaves keyboard focus in the form");
@@ -114,6 +117,7 @@ fn a_nested_prompt_blocks_measurement_and_escape_discards_the_scale_draft() {
     let alert = crate::dialogs::alerts::alert(h.state_mut(), "Test prompt over Measurement Scale");
     h.run_steps(4);
     drag(&mut h, span);
+    assert!(!crate::canvas::tools::in_gesture(h.state()), "the nested prompt owns the pointer");
     button(&mut h, span[1], false);
     assert_eq!(fields(&h).number("pixelLength"), Some(42.0));
     let ctx = h.ctx.clone();
@@ -123,7 +127,15 @@ fn a_nested_prompt_blocks_measurement_and_escape_discards_the_scale_draft() {
     assert_eq!(fields(&h).number("pixelLength"), Some(200.0));
     h.key_press(Key::Escape);
     h.run_steps(4);
+    assert_eq!(fields(&h).number("pixelLength"), Some(42.0), "Escape cancels the held canvas drag before dismissing the form");
     button(&mut h, span[1], false);
+
+    let span = points(&h);
+    drag(&mut h, span);
+    button(&mut h, span[1], false);
+    assert_eq!(fields(&h).number("pixelLength"), Some(200.0));
+    h.key_press(Key::Escape);
+    h.run_steps(4);
     assert!(!h.state().dialog_open());
     assert_eq!(h.state().ui.tool, Tool::Brush);
     assert!(h.state().canvas_tools.analysis.scale.line.is_none());

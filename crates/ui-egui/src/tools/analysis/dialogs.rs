@@ -3,7 +3,7 @@
 
 use craft::behavior::IconId;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CanvasGesture, Props as _, Sampler as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, dialog_id};
 use craft::ui::display::{Divider, Elide, Icon, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -15,6 +15,7 @@ use photocraft_engine::analysis_cmds;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::canvas::document_display::CanvasHost;
 use crate::dialogs::params;
 use crate::state::Tool;
 
@@ -97,7 +98,8 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind) -> Result<DialogId, Stri
             fields.set("color", "black");
         }
     }
-    Ok(params::open_param(app, kind.command(), fields, captured, move |f: &mut DialogFields| form(kind, f)))
+    let scale_canvas = app.session.active_index().filter(|_| kind == Kind::Scale).map(|index| CanvasHost::primary(app, index).canvas_id());
+    Ok(params::open_param(app, kind.command(), fields, captured, move |f: &mut DialogFields| form(kind, f, scale_canvas)))
 }
 
 fn scale_id() -> DialogId {
@@ -208,8 +210,12 @@ pub(crate) fn scale_readout(f: &DialogFields, decimal: char) -> String {
     format!("{} pixel(s) = {} {units}", mark(pixels.to_string()), mark(format!("{length:.4}")))
 }
 
-fn scale_ruler_note(ui: &mut egui::Ui) {
-    Row::new().show(ui, |ui, _| {
+fn scale_ruler_note(ui: &mut egui::Ui, canvas: Option<egui::Id>) {
+    Row::new().show(ui, |ui, cx| {
+        // The dialog runs every pass, even when the canvas replays its cached draw.
+        if let Some(canvas) = canvas {
+            cx.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
+        }
         Icon::new(IconSpec::svg(IconId::new("info"))).show(ui);
         let note = tl!("The Ruler tool has been activated while this dialog is open. You may use it to measure the pixel length for use in your scale.");
         let sample: String = note.chars().take(READOUT_CHARS).collect();
@@ -222,7 +228,7 @@ fn options(pairs: &[(&str, &str)]) -> Vec<(String, Label)> {
 }
 
 /// The dialog of `kind` over `fields`.
-fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
+fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -> ParamDialog<'_> {
     let key = kind.command();
     let dialog = match kind {
         Kind::Scale => {
@@ -233,7 +239,7 @@ fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
                 Param::new("logicalLength", tl!("Logical Length:"), ParamKind::number(Some(0.0001), Some(1e7), 1.0, 1.0, 4)).not_remembered(),
                 Param::new("units", tl!("Logical Units:"), ParamKind::text("pixels")).not_remembered(),
             ];
-            ParamDialog::command(key, tl!("Measurement Scale"), rows).below(|ui, f| {
+            ParamDialog::command(key, tl!("Measurement Scale"), rows).below(move |ui, f| {
                 // One line: units too long for it are cut with "…", so the dialog keeps its width (#17414). The decimal
                 // mark is the one the fields above write: the system's (any mark, not only `.` or `,`) or the host's.
                 let text = scale_readout(f, Env::of(ui).format().separators().0);
@@ -241,7 +247,7 @@ fn form(kind: Kind, fields: &mut DialogFields) -> ParamDialog<'_> {
                 // and long units are cut with "…" instead of widening the dialog.
                 let sample: String = text.chars().take(READOUT_CHARS).collect();
                 Text::new(Label::from(text)).elide(Elide::End).sample(Label::from(sample)).show(ui);
-                scale_ruler_note(ui);
+                scale_ruler_note(ui, scale_canvas);
             })
         }
         Kind::DataPoints => {

@@ -9,11 +9,10 @@ use craft::behavior::{CancelReason, CountMark, Cursor, CursorBadge, CursorIcon, 
 use craft::color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerEvent};
 use craft::draw::ui::{RulerLine, RulerTool};
 use craft::ui::canvas::{CanvasTool, NoTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer, canvas_space};
-use craft::ui::contract::{Access, CanvasGesture, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Show as _};
+use craft::ui::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Show as _};
 use craft::ui::fonts::FontRef;
 use craft::ui::primitives::{DocRun, DocText, Draw, PaintShape, StrokeWidth};
 use craft::ui::runtime::env::Label;
-use craft::ui::runtime::sampler;
 use craft::ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, vec2};
 use serde_json::json;
@@ -141,11 +140,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, h
     let tool = scope.with_app(|app| app.ui.tool);
     let AnalysisTools { ruler, scale, sampler, samplers, count, note } = state;
     match tool {
-        Tool::Ruler if scope.with_app(|app| scale_ruler_on(app, host)) => {
-            // The modal's ParamDialog keeps this canvas open for navigation. Pass the ruler's primary drag too.
-            sampler::pass_tool_gesture(scope.ctx(), host.canvas_id(), CanvasGesture::PRIMARY);
-            Box::new(scale.tool.pass(scale.line))
-        }
+        Tool::Ruler if scope.with_app(|app| scale_ruler_on(app, host)) => Box::new(scale.tool.pass(scale.line)),
         Tool::Ruler => {
             let line = scope.with_app(|app| ruler_line(app));
             Box::new(ruler.pass(line))
