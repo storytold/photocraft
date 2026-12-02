@@ -478,13 +478,14 @@ pub fn block_size(zoom: f64) -> f32 {
 
 /// The Eraser's Block mode (`"block": true`): a hard, aliased square of
 /// [`BLOCK_SCREEN_PX`] screen pixels at the stroke's `"zoom"`, i.e. `16 / zoom` document
-/// pixels rounded to whole pixels. Size, opacity, flow, hardness and the brush's dynamics don't
-/// apply (Photoshop); colour, erase, smoothing and the seed are the resolved brush's.
-fn block_brush(b: BrushSettings, p: &Value) -> Result<BrushSettings> {
+/// pixels rounded to whole pixels. Size, opacity, flow, hardness, dynamics and smoothing don't
+/// apply (Photoshop); colour, erase and the seed are the resolved brush's.
+fn block_brush(mut b: BrushSettings, p: &Value) -> Result<BrushSettings> {
     let zoom = match p.get("zoom") {
         None => 1.0,
         Some(v) => v.as_f64().filter(|z| z.is_finite() && *z > 0.0).ok_or_else(|| bad("paint.pencil", "`zoom` must be a positive number"))?,
     };
+    b.smoothing.enabled = false;
     Ok(BrushSettings {
         size: block_size(zoom),
         aliased: true,
@@ -1697,6 +1698,10 @@ mod tests;
 #[cfg(test)]
 #[path = "../pencil_color_channel_grey_tests.rs"]
 mod pencil_color_channel_grey_tests;
+
+#[cfg(test)]
+#[path = "../eraser_block_smoothing_tests.rs"]
+mod eraser_block_smoothing_tests;
 
 #[cfg(test)]
 #[path = "color_replacement_modes_tests.rs"]
