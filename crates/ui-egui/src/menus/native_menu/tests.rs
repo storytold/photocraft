@@ -234,6 +234,48 @@ fn a_component_selection_and_the_path_clipboard_rebuild_the_menus() {
     assert_ne!(crate::menus::facts::key(&app), selected, "the path clipboard moves the menu facts (the native Paste row enables)");
 }
 
+/// The native menu bar's Edit › Paste row enables after a pixel copy, so a physical ⌘V reaches
+/// the app: macOS swallows the key equivalent of a *disabled* menu item, so a stale greyed-out
+/// Paste row is a ⌘V that never dispatches.
+#[test]
+fn the_native_paste_row_enables_after_a_pixel_copy() {
+    let (mut h, synced, events) = harness(true);
+    h.state_mut().run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    h.run_steps(2);
+    let enabled = |id: &str| synced.borrow().last().and_then(|b| b.find(&CommandRef::new(id)).map(|it| it.enabled));
+    assert_eq!(enabled("edit.paste"), Some(false), "no clipboard yet, so Paste is greyed out");
+    click(&mut h, &events, "edit.copy");
+    assert!(h.state().session.clipboard.is_some(), "the copy is on the pixel clipboard");
+    assert_eq!(enabled("edit.paste"), Some(true), "the native Paste row enables after the copy");
+}
+
+/// The same for the path component clipboard: a component copy replaces the pixel clip, and the
+/// native Paste row has to follow it — the row is greyed out while the facts are stale, and a
+/// greyed-out row eats the physical ⌘V.
+#[test]
+fn the_native_paste_row_enables_after_a_component_copy() {
+    let (mut h, synced, events) = harness(true);
+    let k = |x: f64, y: f64| json!({"anchor": [x, y]});
+    let layer = h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [4, 4, 24, 24], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    h.state_mut()
+        .run(
+            "shape.edit",
+            json!({"layer": layer, "path": {"subpaths": [
+                {"closed": true, "knots": [k(4.0, 4.0), k(28.0, 4.0), k(28.0, 28.0), k(4.0, 28.0)]},
+                {"closed": true, "knots": [k(36.0, 4.0), k(60.0, 4.0), k(60.0, 28.0), k(36.0, 28.0)]},
+            ]}}),
+        )
+        .unwrap();
+    h.state_mut().ui.tool = crate::state::Tool::PathSelection;
+    crate::path_components::press(h.state_mut(), [48.0, 16.0], false);
+    h.run_steps(2);
+    let enabled = |id: &str| synced.borrow().last().and_then(|b| b.find(&CommandRef::new(id)).map(|it| it.enabled));
+    assert_eq!(enabled("edit.paste"), Some(false), "no clipboard yet, so Paste is greyed out");
+    click(&mut h, &events, "edit.copy");
+    assert!(h.state().session.path_clipboard.is_some(), "the component is on the path clipboard");
+    assert_eq!(enabled("edit.paste"), Some(true), "the native Paste row enables after the copy");
+}
+
 #[test]
 fn opening_or_closing_a_workspace_without_input_rebuilds_the_menus() {
     let mut app = app(true);
