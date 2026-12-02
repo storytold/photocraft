@@ -854,14 +854,16 @@ fn overlay_pattern(fx: &mut Effect, p: &Value) {
 fn overlay_satin(s: &mut Satin, p: &Value) {
     overlay_common(&mut s.common, p);
     overlay_color(p, "color", &mut s.color);
-    if let Some(x) = f_of(p, "angle") {
-        s.angle = x;
+    // Layer Style sends the values it displayed alongside an existing effect snapshot.
+    // Preserve untouched values from that snapshot, including values loaded from a PSD.
+    if let Some(x) = f_of(p, "angle").filter(|x| *x != s.angle) {
+        s.angle = x.clamp(-360.0, 360.0);
     }
-    if let Some(x) = f_of(p, "distance") {
-        s.distance = x;
+    if let Some(x) = f_of(p, "distance").filter(|x| *x != s.distance) {
+        s.distance = x.clamp(1.0, 250.0);
     }
-    if let Some(x) = f_of(p, "size") {
-        s.size = x;
+    if let Some(x) = f_of(p, "size").filter(|x| *x != s.size) {
+        s.size = x.clamp(0.0, 250.0);
     }
     if let Some(x) = b_of(p, "invert") {
         s.invert = x;
@@ -1337,6 +1339,8 @@ fn delete_effect(s: &mut Session, p: &Value, effect: &Value) -> Result<Value> {
 mod gradient_overlay_defaults_tests;
 #[cfg(test)]
 mod satin_defaults_tests;
+#[cfg(test)]
+mod satin_ranges_tests;
 
 #[cfg(test)]
 mod outer_glow_defaults_tests;
