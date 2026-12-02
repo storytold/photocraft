@@ -20,7 +20,7 @@
 //! notes, slices and guides follow the affine map closest to the homography (exact when the quad
 //! is a parallelogram).
 
-use photocraft_algo::transform::{Homography, Interp, convex_quad_any_winding, quad_free_size, quad_size, quad_to_rect, warp_surface_clipped};
+use photocraft_algo::transform::{Homography, Interp, convex_quad_any_winding, quad_free_size, quad_size, quad_to_rect, warp_surface_clipped_for_crop};
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerId, LiveShape, Size};
 use photocraft_geom::{Affine, Rect};
@@ -221,7 +221,7 @@ fn warp_gray(s: &Surface, h: &Homography, interp: Interp, clip: Rect) -> Result<
     }
     let mut tmp = Surface::new(PixelFormat::new(fmt.mode, fmt.sample, true));
     tmp.try_write_region(src, &lifted)?;
-    let warped = warp_surface_clipped(&tmp, src, h, interp, clip)?;
+    let warped = warp_surface_clipped_for_crop(&tmp, src, h, interp, clip)?;
     let b = warped.content_bounds().intersect(&clip);
     if !b.is_empty() {
         let px = crate::allocation::read_region(&warped, b, WHAT)?;
@@ -241,7 +241,7 @@ fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Interp, clip: Rect,
         match &mut l.content {
             LayerContent::Group(g) => warp_layers(&mut g.children, h, interp, clip, bg, None)?,
             LayerContent::Raster(surf) => {
-                let warped = warp_surface_clipped(surf, surf.content_bounds(), h, interp, clip)?;
+                let warped = warp_surface_clipped_for_crop(surf, surf.content_bounds(), h, interp, clip)?;
                 *surf = if background {
                     // The Background stays opaque: the mapped pixels over the background colour.
                     let mut base = Surface::new(surf.format());
