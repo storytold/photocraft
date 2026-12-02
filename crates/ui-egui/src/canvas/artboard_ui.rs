@@ -10,6 +10,7 @@ use craft::behavior::kurbo::{Rect as DocRect, Size};
 use craft::draw::ui::artboard::{ArtboardBackground as BoardBackground, ArtboardItem, ArtboardPreset, ArtboardProperties};
 use craft::theme::Srgba;
 use craft::ui::canvas::PageFrame;
+use photocraft_color::BlendMode;
 use photocraft_doc::{ArtboardBackground, Document, Layer, LayerContent};
 use serde_json::{Value, json};
 
@@ -34,39 +35,118 @@ pub(crate) fn pages(app: &PhotocraftApp, idx: usize) -> Arc<[PageFrame]> {
 }
 
 /// Where visible layers outside the boards draw. Loose work stays over the pasteboard (#5712).
-/// A bounded pixel layer spanning the canvas opens it unless a canvas-wide fill keeps the
-/// pasteboard. A visible Background opens it when no other canvas-wide layer is visible (#17309).
-/// The framework subtracts these rects and the pages from the pasteboard.
+/// Pixels spanning the canvas (a bounded pixel layer or smart object, also inside ordinary groups)
+/// open it unless a canvas-wide fill above them keeps the pasteboard; a fill under opaque
+/// canvas-wide pixels is hidden and doesn't (#19313). A visible Background opens it when no other
+/// canvas-wide layer is visible (#17309). The framework subtracts these rects and the pages from
+/// the pasteboard.
 pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
     let canvas = doc.bounds();
     let background = doc.background();
     let background_id = background.map(|layer| layer.id);
     let mut regions = Vec::new();
-    let mut has_canvas_wide_layer = false;
-    let mut has_canvas_wide_pixels = false;
-    let mut has_canvas_wide_fill = false;
+    let mut wide = CanvasWide { canvas, mode: doc.mode, layer: false, pixels: false, fill: false };
     for layer in doc.layers.iter().filter(|l| l.visible && !is_artboard(l) && Some(l.id) != background_id) {
         let Some(bounds) = photocraft_compose::composite_bounds(layer, canvas) else {
-            has_canvas_wide_layer = true;
-            has_canvas_wide_fill |= matches!(layer.content, LayerContent::Fill(_));
+            wide.layer = true;
+            wide.fill |= matches!(layer.content, LayerContent::Fill(_));
             continue;
         };
         if bounds.is_empty() {
             continue;
         }
         if bounds.contains_rect(&canvas) {
-            has_canvas_wide_layer = true;
-            has_canvas_wide_pixels |= matches!(layer.content, LayerContent::Raster(_));
-            has_canvas_wide_fill |= matches!(layer.content, LayerContent::Fill(_));
+            wide.layer = true;
+            wide.add(layer, true, 0);
         } else {
             regions.push(doc_rect(bounds));
         }
     }
-    let show_background = background.is_some_and(|layer| layer.visible) && !has_canvas_wide_layer;
-    if !canvas.is_empty() && ((has_canvas_wide_pixels && !has_canvas_wide_fill) || show_background) {
+    let show_background = background.is_some_and(|layer| layer.visible) && !wide.layer;
+    if !canvas.is_empty() && ((wide.pixels && !wide.fill) || show_background) {
         regions.push(doc_rect(canvas));
     }
     regions
+}
+
+/// The visible canvas-wide layers outside the boards, added bottom to top.
+struct CanvasWide {
+    canvas: photocraft_geom::Rect,
+    mode: photocraft_color::ColorMode,
+    /// Some canvas-wide layer is visible: it hides the Background.
+    layer: bool,
+    /// Pixels (a pixel layer or a smart object) span the canvas.
+    pixels: bool,
+    /// A canvas-wide fill that no opaque canvas-wide pixels above it hide.
+    fill: bool,
+}
+
+impl CanvasWide {
+    /// Adds `layer`, which spans the canvas, and inside an ordinary group its canvas-wide
+    /// descendants, bottom to top. `passes` says whether the groups around it show an opaque
+    /// layer as it is, so that it hides what lies below.
+    fn add(&mut self, layer: &Layer, passes: bool, depth: usize) {
+        match &layer.content {
+            LayerContent::Raster(_) | LayerContent::Smart(_) => {
+                self.pixels = true;
+                // Only checked over a fill: reading the alpha is a full-canvas scan.
+                if self.fill && passes && plain(layer, self.mode) && layer.surface().is_some_and(|s| opaque_over(s, self.canvas)) {
+                    self.fill = false;
+                }
+            }
+            LayerContent::Fill(_) => self.fill = true,
+            LayerContent::Group(g) if g.artboard.is_none() && depth < photocraft_doc::MAX_GROUP_DEPTH => {
+                let passes = passes && matches!(layer.blend, BlendMode::Normal | BlendMode::PassThrough) && plain(layer, self.mode);
+                for child in g.children.iter().filter(|c| c.visible && !is_artboard(c)) {
+                    if photocraft_compose::composite_bounds(child, self.canvas).is_some_and(|b| !b.is_empty() && b.contains_rect(&self.canvas)) {
+                        self.add(child, passes, depth + 1);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether `layer` composites its pixels as they are: unclipped, at full opacity and fill, with no
+/// masks, effects, channel restrictions, Blend If or advanced blending (`Normal` mode is checked
+/// by the caller for groups, which may also pass through).
+fn plain(layer: &Layer, mode: photocraft_color::ColorMode) -> bool {
+    (layer.is_group() || layer.blend == BlendMode::Normal)
+        && !layer.clipped
+        && layer.opacity >= 1.0
+        && layer.fill_opacity >= 1.0
+        && !layer.mask.as_ref().is_some_and(|m| m.enabled)
+        && !layer.vector_mask.as_ref().is_some_and(|m| m.enabled)
+        && !photocraft_compose::effects::has_effects(layer)
+        && layer.excluded_channels == 0
+        && !photocraft_compose::blend_if_active(layer, mode)
+        && layer.advanced.is_default()
+}
+
+/// Whether every pixel of `surface` inside `canvas` is fully opaque. Rows run in parallel on
+/// native targets and stop at the first transparent one.
+fn opaque_over(surface: &photocraft_raster::Surface, canvas: photocraft_geom::Rect) -> bool {
+    let format = surface.format();
+    if !format.alpha {
+        return true;
+    }
+    let Some(alpha) = format.channels().checked_sub(1) else { return false };
+    let width = canvas.width() as usize;
+    let row_opaque = |row: &mut Vec<f32>, y: i32| {
+        surface.sample_row_strided(y, canvas.x0, 1, alpha, row);
+        row.iter().all(|a| *a >= 1.0)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        (canvas.y0..canvas.y1).into_par_iter().map_init(|| vec![0.0; width], row_opaque).all(|opaque| opaque)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut row = vec![0.0; width];
+        (canvas.y0..canvas.y1).all(|y| row_opaque(&mut row, y))
+    }
 }
 
 fn is_artboard(l: &Layer) -> bool {
@@ -225,3 +305,7 @@ mod top_level_background_tests;
 #[cfg(test)]
 #[path = "artboard_outside_layers_tests.rs"]
 mod artboard_outside_layers_tests;
+
+#[cfg(test)]
+#[path = "artboard_canvas_wide_tests.rs"]
+mod artboard_canvas_wide_tests;

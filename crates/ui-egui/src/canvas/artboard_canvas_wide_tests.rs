@@ -1,0 +1,159 @@
+//! Canvas-wide pixels around artboards wherever they sit in the stack (#19313): inside an
+//! ordinary group, as a smart object, and above or below a canvas-wide fill.
+
+use craft::behavior::CanvasView;
+use craft::behavior::kurbo::Point;
+use craft::ui::canvas::Pasteboard;
+use egui::{Rect, pos2};
+use photocraft_color::Color;
+use photocraft_doc::Fill;
+use photocraft_engine::Session;
+
+use super::*;
+
+const AROUND: Point = Point::new(100.0, 100.0);
+const ON_BOARD: Point = Point::new(250.0, 150.0);
+const OUTSIDE: Point = Point::new(420.0, 320.0);
+
+fn in_pasteboard(doc: &Document, point: Point) -> bool {
+    let screen = Rect::from_min_max(pos2(-40.0, -40.0), pos2(440.0, 340.0));
+    let view = CanvasView::new(screen, Point::new(200.0, 150.0), 1.0);
+    let pages: Vec<_> = doc.artboards().into_iter().map(|(_, _, board)| PageFrame::new(doc_rect(board.rect))).collect();
+    let point = view.to_screen(point);
+    Pasteboard::quads(&view, &pages, &uncovered(doc)).iter().any(|quad| Rect::from_points(quad).contains(point))
+}
+
+/// A 400×300 transparent document with one 100×100 board at (200, 100).
+fn board_doc() -> Document {
+    board_doc_at(8)
+}
+
+fn board_doc_at(depth: u32) -> Document {
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent", "depth": depth})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 100, 100]})).unwrap();
+    let mut doc = (*session.active().unwrap().doc).clone();
+    // The transparent document's own empty layer plays no part here.
+    doc.layers.retain(is_artboard);
+    doc
+}
+
+fn pixels(doc: &Document, rgba: [f32; 4]) -> Layer {
+    let mut layer = Layer::raster("Pixels", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(doc.bounds(), &rgba);
+    layer
+}
+
+fn fill() -> Layer {
+    Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::rgb(0.0, 1.0, 0.0))))
+}
+
+#[test]
+fn canvas_wide_pixels_in_an_ordinary_group_open_the_pasteboard() {
+    let mut doc = board_doc();
+    assert!(in_pasteboard(&doc, AROUND), "nothing outside the board yet");
+    let red = pixels(&doc, [1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(Layer::group("Group", vec![Layer::group("Inner", vec![red])]));
+    assert!(!in_pasteboard(&doc, AROUND), "grouped pixels show like a top-level pixel layer");
+    assert!(!in_pasteboard(&doc, ON_BOARD));
+    assert!(in_pasteboard(&doc, OUTSIDE), "the pasteboard past the canvas stays");
+
+    doc.layers.last_mut().unwrap().visible = false;
+    assert!(in_pasteboard(&doc, AROUND), "a hidden group leaves the pasteboard");
+}
+
+#[test]
+fn a_canvas_wide_smart_object_opens_the_pasteboard() {
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
+    session.execute("select.all", json!({})).unwrap();
+    session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    session.execute("select.deselect", json!({})).unwrap();
+    session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 100, 100]})).unwrap();
+    let doc = &session.active().unwrap().doc;
+    assert!(doc.layers.iter().any(|l| matches!(l.content, LayerContent::Smart(_))));
+    assert!(!in_pasteboard(doc, AROUND), "the smart object's pixels show around the board");
+    assert!(!in_pasteboard(doc, ON_BOARD));
+    assert!(in_pasteboard(doc, OUTSIDE));
+}
+
+#[test]
+fn opaque_canvas_wide_pixels_above_a_fill_open_the_pasteboard() {
+    let mut doc = board_doc();
+    doc.layers.insert(0, fill());
+    doc.layers.push(pixels(&doc, [1.0, 0.0, 0.0, 1.0]));
+    assert!(!in_pasteboard(&doc, AROUND), "the opaque pixels hide the fill below them");
+    assert!(!in_pasteboard(&doc, ON_BOARD));
+
+    // The same pixels in a pass-through group hide it too.
+    let mut grouped = board_doc();
+    grouped.layers.insert(0, fill());
+    let red = pixels(&grouped, [1.0, 0.0, 0.0, 1.0]);
+    grouped.layers.push(Layer::group("Group", vec![red]));
+    assert!(!in_pasteboard(&grouped, AROUND));
+
+    // A fill above the pixels still keeps the pasteboard, also when both are grouped.
+    let mut above = board_doc();
+    let red = pixels(&above, [1.0, 0.0, 0.0, 1.0]);
+    above.layers.push(red);
+    above.layers.push(fill());
+    assert!(in_pasteboard(&above, AROUND));
+    let mut both = board_doc();
+    let red = pixels(&both, [1.0, 0.0, 0.0, 1.0]);
+    both.layers.push(Layer::group("Group", vec![red, fill()]));
+    assert!(in_pasteboard(&both, AROUND), "the grouped fill covers the grouped pixels");
+}
+
+#[test]
+fn pixels_that_let_a_fill_below_show_keep_the_pasteboard() {
+    let base = || {
+        let mut doc = board_doc();
+        doc.layers.insert(0, fill());
+        doc
+    };
+
+    let mut translucent = base();
+    let mut red = pixels(&translucent, [1.0, 0.0, 0.0, 1.0]);
+    red.opacity = 0.5;
+    translucent.layers.push(red);
+    assert!(in_pasteboard(&translucent, AROUND), "layer opacity lets the fill show");
+
+    let mut thin = base();
+    thin.layers.push(pixels(&thin, [1.0, 0.0, 0.0, 0.5]));
+    assert!(in_pasteboard(&thin, AROUND), "partly transparent pixels let the fill show");
+
+    let mut holed = base();
+    let mut red = pixels(&holed, [1.0, 0.0, 0.0, 1.0]);
+    red.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(10, 10, 20, 20), &[0.0; 4]);
+    holed.layers.push(red);
+    assert!(in_pasteboard(&holed, AROUND), "a hole in the pixels lets the fill show");
+
+    let mut multiplied = base();
+    let mut red = pixels(&multiplied, [1.0, 0.0, 0.0, 1.0]);
+    red.blend = photocraft_color::BlendMode::Multiply;
+    multiplied.layers.push(red);
+    assert!(in_pasteboard(&multiplied, AROUND), "a Multiply layer shows the fill through its colour");
+
+    let mut faded_group = base();
+    let red = pixels(&faded_group, [1.0, 0.0, 0.0, 1.0]);
+    let mut group = Layer::group("Group", vec![red]);
+    group.opacity = 0.5;
+    faded_group.layers.push(group);
+    assert!(in_pasteboard(&faded_group, AROUND), "the group's opacity lets the fill show");
+}
+
+#[test]
+fn opaque_pixels_hide_a_fill_below_at_every_depth() {
+    for depth in [8, 16, 32] {
+        let mut doc = board_doc_at(depth);
+        doc.layers.insert(0, fill());
+        doc.layers.push(pixels(&doc, [1.0, 0.0, 0.0, 1.0]));
+        assert!(!in_pasteboard(&doc, AROUND), "{depth}-bit opaque pixels hide the fill");
+
+        let mut thin = board_doc_at(depth);
+        thin.layers.insert(0, fill());
+        thin.layers.push(pixels(&thin, [1.0, 0.0, 0.0, 0.99]));
+        assert!(in_pasteboard(&thin, AROUND), "{depth}-bit pixels at 99% alpha let the fill show");
+    }
+}
