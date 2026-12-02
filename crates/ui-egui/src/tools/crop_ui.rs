@@ -298,6 +298,19 @@ pub(crate) fn grown_fill(app: &PhotocraftApp, doc: &photocraft_doc::Document) ->
     fills.then_some(app.session.tools.background)
 }
 
+/// The active layer can't take Fill: Content-Aware Fill: it is not a plain pixel layer, or it is the Background while
+/// other layers exist (#17686). `false` without a document, without an active layer and with several layers selected,
+/// which keep the entry as it is.
+pub(crate) fn content_aware_fill_greyed(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return false };
+    if st.selected_layers().len() > 1 {
+        return false;
+    }
+    let background = st.doc.background().is_some_and(|bg| bg.id == layer.id);
+    !matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) || (background && st.doc.layer_count() > 1)
+}
+
 /// Show Cropped Area is off with the Crop tool showing a frame: nothing outside it shows.
 pub(crate) fn hides_canvas_edge(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::Crop && frame(app).is_some() && !app.ui.tool_options.crop.shield.shows_cropped_area()
