@@ -1,4 +1,4 @@
-//! #18302: Copy CSS in the Layers panel's ordinary layer row menu.
+//! #18302 and #19220: Copy CSS in the Layers panel's row menus.
 
 use craft::behavior::SelectionChange;
 use craft::layers::ui::panel::{LayerSelect, LayersEvent, MenuTarget};
@@ -11,6 +11,8 @@ use serde_json::json;
 use super::{PhotoLayers, RENAME, row_menu};
 use crate::PhotocraftApp;
 use crate::panels::layers_events::apply_layers_events;
+
+const UPDATE_ALL: &str = "layer.smartObjects.updateAllModifiedContent";
 
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -34,6 +36,67 @@ fn menu(app: &PhotocraftApp, target: &MenuTarget<LayerId>) -> Vec<Entry<String>>
 
 fn copy_css(rows: &[Entry<String>]) -> Option<&Entry<String>> {
     rows.iter().find(|e| e.value().is_some_and(|id| id == COPY_CSS))
+}
+
+#[test]
+fn copy_css_follows_the_clicked_layer_kind() {
+    let mut app = app();
+    app.run("layer.new.layer", json!({"name": "Pixels"})).unwrap();
+    let pixel = active(&app);
+    app.run("type.create", json!({"text": "Hi", "size": 12, "x": 8, "y": 20})).unwrap();
+    let text = active(&app);
+    app.run("layer.new.layer", json!({"name": "To Embed"})).unwrap();
+    app.run("paint.stroke", json!({"points": [[12, 12]], "size": 8})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let smart = active(&app);
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let adjustment = active(&app);
+
+    for id in [pixel, text] {
+        assert!(copy_css(&menu(&app, &target(id))).is_some());
+    }
+    for id in [smart, adjustment] {
+        assert!(copy_css(&menu(&app, &target(id))).is_none());
+    }
+}
+
+#[test]
+fn visible_nonempty_group_offers_and_runs_copy_css_after_update_all() {
+    let mut app = app();
+    let background = app.session.active().unwrap().doc.background().unwrap().id;
+    app.run("layer.new.group", json!({"name": "Group"})).unwrap();
+    let group = active(&app);
+    assert!(copy_css(&menu(&app, &target(group))).is_none());
+    app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 15, 12], "fill": "#00ff00"})).unwrap();
+    let child = active(&app);
+    assert!(app.session.active().unwrap().doc.layer(group).unwrap().children().unwrap().iter().any(|layer| layer.id == child));
+    app.run("layer.select", json!({"layer": group.0, "mode": "replace"})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+
+    let rows = menu(&app, &target(group));
+    let copies = rows.iter().position(|entry| entry.value().is_some_and(|id| id == COPY_CSS)).expect("visible group offers Copy CSS");
+    assert!(rows[copies].is_enabled());
+    assert!(rows[copies - 1].is_separator());
+    assert!(rows[copies + 1].is_separator());
+    assert_eq!(rows[copies - 2].value().map(String::as_str), Some(UPDATE_ALL));
+    for before_css in ["layer.layerMask.enabled", "layer.layerStyle.clear"] {
+        assert!(rows[..copies - 2].iter().any(|entry| entry.value().is_some_and(|id| id == before_css)));
+    }
+
+    let expected = app.session.execute(COPY_CSS, json!({"layer": group.0})).unwrap()["css"].as_str().unwrap().to_owned();
+    app.run("layer.select", json!({"layer": background.0, "mode": "replace"})).unwrap();
+    let revision = app.session.active().unwrap().revision;
+    let row = LayerRowKey::Layer(group);
+    let output = app.ctx().clone().run_ui(egui::RawInput::default(), |ui| {
+        let select = LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![group]), None).on_row(&row));
+        apply_layers_events(&mut app, ui.ctx(), vec![select, LayersEvent::menu(target(group), COPY_CSS)]);
+    });
+    assert_eq!(output.platform_output.commands, [egui::OutputCommand::CopyText(expected)]);
+    assert_eq!(active(&app), group);
+    assert_eq!(app.session.active().unwrap().revision, revision);
+
+    app.run("layer.setProps", json!({"layer": group.0, "visible": false})).unwrap();
+    assert!(copy_css(&menu(&app, &target(group))).is_none());
 }
 
 #[test]
