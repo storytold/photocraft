@@ -778,6 +778,12 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
             let mut out = commands(crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base), target.on_selection);
             out.push(Entry::separator());
             out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
+            if target.part.is_none() && !target.on_selection && !background && !l.is_group() {
+                let command = photocraft_engine::layer_css_cmds::ID;
+                out.push(Entry::separator());
+                out.push(Entry::new(command.to_string(), tl!("Copy CSS").to_string()).enabled(crate::menus::is_enabled(app, command)));
+                out.push(Entry::separator());
+            }
             out
         }
         MenuKind::None => Vec::new(),
@@ -932,3 +938,7 @@ mod layers_thumbnail_menu_tests;
 #[cfg(test)]
 #[path = "layers_group_mask_menu_tests.rs"]
 mod layers_group_mask_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_copy_css_svg_tests.rs"]
+mod layers_row_menu_copy_css_svg_tests;
