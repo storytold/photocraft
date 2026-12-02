@@ -111,3 +111,89 @@ fn menu_cache_follows_a_cancelled_mode_and_move_controls() {
     app.ui.tool_options.move_show_transform = !app.ui.tool_options.move_show_transform;
     assert_ne!(crate::menus::facts::key(&app), before);
 }
+
+fn add_painted_document(app: &mut PhotocraftApp, name: &str) {
+    app.run("file.new", json!({"name":name,"width":64,"height":64,"background":"white"})).unwrap();
+    app.run("layer.new.layer", json!({"name":"Paint"})).unwrap();
+    app.run("select.rect", json!({"x":8,"y":8,"width":24,"height":24})).unwrap();
+    app.run("edit.fill", json!({"contents":"color","color":"#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+}
+
+fn remembered_count(app: &PhotocraftApp) -> usize {
+    app.ctx().data(|data| data.get_temp::<super::TransformModeMemory>(super::transform_modes_id()).map_or(0, |modes| modes.len()))
+}
+
+#[test]
+fn skew_and_rotate_are_remembered_independently_across_cancel_and_document_switches() {
+    let mut app = app();
+    let a = app.session.active().unwrap().doc.id;
+    let a_before = app.session.active().unwrap().doc.clone();
+    let a_history = app.session.active().unwrap().history.past_len();
+    choose(&mut app, "edit.transform.skew");
+    crate::transform_tool::cancel(&mut app);
+    add_painted_document(&mut app, "B");
+    let b = app.session.active().unwrap().doc.id;
+    let b_before = app.session.active().unwrap().doc.clone();
+    let b_history = app.session.active().unwrap().history.past_len();
+    assert_checked(&mut app, None);
+    choose(&mut app, "edit.transform.rotate");
+    crate::transform_tool::cancel(&mut app);
+    for (index, id, mode, before, history) in [
+        (0, a, "edit.transform.skew", &a_before, a_history),
+        (1, b, "edit.transform.rotate", &b_before, b_history),
+        (0, a, "edit.transform.skew", &a_before, a_history),
+    ] {
+        app.session.set_active(index);
+        app.sync_views();
+        assert_eq!(app.session.active().unwrap().doc.id, id);
+        assert_checked(&mut app, Some(mode));
+        assert_eq!(*app.session.active().unwrap().doc, **before);
+        assert_eq!(app.session.active().unwrap().history.past_len(), history, "mode selection/cancel adds no history");
+    }
+    assert_eq!(remembered_count(&app), 2);
+    app.session.close(0).unwrap();
+    app.sync_views();
+    assert_eq!(app.session.active().unwrap().doc.id, b);
+    assert_checked(&mut app, Some("edit.transform.rotate"));
+    assert_eq!(remembered_count(&app), 1, "closed A is removed without erasing B");
+}
+
+#[test]
+fn a_reopened_document_with_the_same_saved_id_starts_without_the_old_mode() {
+    let mut app = app();
+    choose(&mut app, "edit.transform.skew");
+    crate::transform_tool::cancel(&mut app);
+    let id = app.session.active().unwrap().doc.id;
+    let source = app.session.tracked(id).unwrap().source();
+    let closed = app.session.close(0).unwrap();
+    // Reopen before sync_views, as a command can do: the file preserves its DocId, not its lifetime.
+    app.session.add_document((*closed.doc).clone(), None);
+    assert_eq!(app.session.active().unwrap().doc.id, id);
+    assert_ne!(app.session.tracked(id).unwrap().source(), source);
+    assert_checked(&mut app, None);
+    app.sync_views();
+    assert_checked(&mut app, None);
+    assert_eq!(remembered_count(&app), 0, "the old lifetime entry is reclaimed");
+    choose(&mut app, "edit.transform.rotate");
+    crate::transform_tool::cancel(&mut app);
+    assert_checked(&mut app, Some("edit.transform.rotate"));
+}
+
+#[test]
+fn ordinary_edits_keep_document_mode_memory_and_closing_every_document_drops_it() {
+    let mut app = app();
+    choose(&mut app, "edit.transform.skew");
+    crate::transform_tool::cancel(&mut app);
+    let id = app.session.active().unwrap().doc.id;
+    let source = app.session.tracked(id).unwrap().source();
+    app.run("layer.renameLayer", json!({"name":"Renamed paint"})).unwrap();
+    assert_eq!(app.session.tracked(id).unwrap().source(), source);
+    assert_checked(&mut app, Some("edit.transform.skew"));
+    app.session.close(0).unwrap();
+    app.sync_views();
+    assert_eq!(remembered_count(&app), 0);
+    assert_checked(&mut app, None);
+    add_painted_document(&mut app, "Fresh");
+    assert_checked(&mut app, None);
+}

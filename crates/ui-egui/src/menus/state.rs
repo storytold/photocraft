@@ -169,10 +169,36 @@ fn panel_of(id: &str) -> Option<&str> {
     (!PANEL_VERBS.contains(&panel)).then_some(panel)
 }
 
+/// The tracked source distinguishes a reopened document even when its saved DocId is reused.
+type TransformModeMemory = std::collections::HashMap<(photocraft_doc::DocId, u64), String>;
+
+fn transform_modes_id() -> egui::Id {
+    egui::Id::unique("last-transform-menu-modes")
+}
+
+fn transform_document(app: &PhotocraftApp) -> Option<(photocraft_doc::DocId, u64)> {
+    let document = app.session.active()?.doc.id;
+    Some((document, app.session.tracked(document)?.source()))
+}
+
+pub(super) fn remember_transform_mode(app: &PhotocraftApp, ctx: &egui::Context, command: &str) {
+    if let Some(document) = transform_document(app) {
+        ctx.data_mut(|data| data.get_temp_mut_or_default::<TransformModeMemory>(transform_modes_id()).insert(document, command.to_owned()));
+    }
+}
+
+/// Drop only closed or replaced document lifetimes; switching tabs and ordinary edits keep theirs.
+pub(crate) fn retain_transform_modes(app: &PhotocraftApp) {
+    app.ctx().data_mut(|data| {
+        data.get_temp_mut_or_default::<TransformModeMemory>(transform_modes_id())
+            .retain(|(document, source), _| app.session.tracked(*document).is_some_and(|live| live.source() == *source));
+    });
+}
+
 /// The last transform menu mode for this document, kept only for this UI session.
 pub(super) fn last_transform_mode(app: &PhotocraftApp) -> Option<String> {
-    let remembered = app.ctx().data(|data| data.get_temp::<(photocraft_doc::DocId, String)>(egui::Id::unique("last-transform-menu-mode")));
-    remembered.filter(|(document, _)| app.session.active().is_some_and(|active| active.doc.id == *document)).map(|(_, command)| command)
+    let document = transform_document(app)?;
+    app.ctx().data_mut(|data| data.get_temp_mut_or_default::<TransformModeMemory>(transform_modes_id()).get(&document).cloned())
 }
 
 /// Is a UI-level toggle currently on (for checkmarks)?
