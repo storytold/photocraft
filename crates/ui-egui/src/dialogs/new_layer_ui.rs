@@ -8,7 +8,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::value_drag::SliderScale;
-use photocraft_doc::{BlendMode, LabelColor};
+use photocraft_doc::{BlendMode, Document, LabelColor};
 use photocraft_engine::new_layer::neutral_color;
 use serde_json::{Value, json};
 
@@ -40,9 +40,17 @@ fn layer_opacity_param() -> Param {
     Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).decimals(0).unit(UnitKind::Percent).popup_slider()
 }
 
+fn layer_mode_param(doc: &Document) -> Param {
+    super::blend_options::blend_param("mode", tl!("Mode:"), false, BlendMode::Normal)
+        .disabled_options(photocraft_engine::new_layer::greyed_modes(doc).iter().map(|mode| mode.key()))
+        .beside_next()
+}
+
 /// Open the dialog for the active document, with the name the layer would get.
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    let name = app.session.active().ok_or("no document open")?.doc.next_layer_suggestion();
+    let doc = &app.session.active().ok_or("no document open")?.doc;
+    let name = doc.next_layer_suggestion();
+    let mode_row = layer_mode_param(doc);
     Ok(params::open_param(app, COMMAND, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
         let neutral_modes: Vec<String> =
             BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()).map(|mode| mode.key().to_string()).collect();
@@ -51,7 +59,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
             Param::new("clipToPrevious", tl!("Use Previous Layer to Create Clipping Mask"), ParamKind::bool(false)),
             color_param(),
             // Opacity shares the Mode row, as in the reference application.
-            crate::dialogs::blend_options::blend_param("mode", tl!("Mode:"), false, BlendMode::Normal).beside_next(),
+            mode_row.clone(),
             layer_opacity_param(),
             Param::new("fillNeutral", neutral_label(mode(fields)), ParamKind::bool(false)).enabled_when_in("mode", neutral_modes),
         ];
@@ -133,6 +141,10 @@ pub(crate) mod testing {
 #[cfg(test)]
 #[path = "new_layer_name_trim_tests.rs"]
 mod new_layer_name_trim_tests;
+
+#[cfg(test)]
+#[path = "new_layer_greyed_modes_tests.rs"]
+mod new_layer_greyed_modes_tests;
 
 #[cfg(test)]
 mod tests {
