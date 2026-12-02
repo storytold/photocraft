@@ -202,3 +202,33 @@ fn webp_boards_count_in_the_byte_total() {
     assert_eq!(r["bytes"], json!(on_disk));
     s.execute("prefs.reset", json!({"path": "export"})).unwrap();
 }
+
+/// A board name too long for a file name fails the export before any board is written, as
+/// Layers to Files does.
+#[test]
+fn an_over_long_board_name_fails_before_any_file_is_written() {
+    let mut s = two_boards();
+    s.edit("rename", |doc, _| {
+        let id = doc.artboards()[0].0;
+        doc.layer_mut(id).unwrap().name = "a".repeat(300);
+        Ok(())
+    })
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let e = s.execute("file.export.quickExport", json!({"dir": tmp.path().to_str().unwrap()})).unwrap_err().to_string();
+    assert!(e.contains("304 bytes") && e.contains("255"), "{e}");
+    assert!(names(tmp.path()).is_empty(), "nothing written");
+}
+
+/// When a later board can't be written, the error names the files already written.
+#[test]
+fn a_failed_board_reports_the_files_already_written() {
+    let mut s = two_boards();
+    let tmp = tempfile::tempdir().unwrap();
+    // A folder where the lower board's file goes: the top board is written, the lower one fails.
+    std::fs::create_dir(tmp.path().join("Red Board.png")).unwrap();
+    let e = s.execute("file.export.quickExport", json!({"dir": tmp.path().to_str().unwrap()})).unwrap_err().to_string();
+    assert!(e.contains("Red Board.png"), "{e}");
+    assert!(e.contains("already written") && e.contains("/Blue Board.png"), "{e}");
+    assert!(tmp.path().join("Blue Board.png").is_file());
+}

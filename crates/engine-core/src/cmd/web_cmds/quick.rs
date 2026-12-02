@@ -176,6 +176,13 @@ fn quick_export_artboards(s: &mut Session, path: Option<String>, dir: Option<Str
     let doc = d.doc.clone();
     let own = d.path.clone();
     let names = board_file_names(&doc, &fmt);
+    // Every name is checked before anything is written, as Layers to Files does.
+    if let Some(name) = names.iter().find(|name| name.len() > MAX_FILE_NAME_BYTES) {
+        return Err(bad(
+            cmd,
+            format!("the file name \"{name}\" is {} bytes, more than the {MAX_FILE_NAME_BYTES} a file name can hold; rename the artboard", name.len()),
+        ));
+    }
     let guard = crate::artboard_cmds::ScratchGuard::new(&doc)?;
     let mut boards = Vec::new();
     for (id, name) in quick_boards(&doc).into_iter().zip(names) {
@@ -193,8 +200,12 @@ fn quick_export_artboards(s: &mut Session, path: Option<String>, dir: Option<Str
     let mut bytes = 0u64;
     let mut warnings = Vec::new();
     for (one, path) in &boards {
-        remove_link(path)?;
-        let r = write_quick(s, one, &fmt, path)?;
+        // A board that can't be written ends the export; the error names the files already
+        // written, so a partial export is never reported as nothing.
+        let r = remove_link(path).and_then(|()| write_quick(s, one, &fmt, path)).map_err(|e| {
+            let written = if files.is_empty() { "none".to_string() } else { files.join(", ") };
+            other(format!("{e}; already written: {written}"))
+        })?;
         bytes = bytes.saturating_add(r["bytes"].as_u64().unwrap_or(0));
         let file = crate::file_cmds::file_name(path);
         warnings.extend(r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|w| format!("{file}: {w}")));
@@ -203,6 +214,9 @@ fn quick_export_artboards(s: &mut Session, path: Option<String>, dir: Option<Str
     crate::automate_cmds::fire_event(s, "export");
     Ok(json!({"path": files.first(), "dir": dir, "files": files, "format": fmt, "bytes": bytes, "warnings": warnings}))
 }
+
+/// The longest file name, in bytes, that common file systems (ext4, APFS, NTFS) take.
+const MAX_FILE_NAME_BYTES: usize = 255;
 
 /// A link where a board's file goes is removed first, so the write lands in the chosen folder
 /// and is never redirected through it (the writer follows links), as Layer › Export As does.
