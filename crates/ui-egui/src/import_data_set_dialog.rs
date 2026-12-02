@@ -82,7 +82,7 @@ fn rows() -> Vec<Param> {
                     if clicked(&Button::new(tl!("Select File…")).show(ui)) {
                         cx.request_action(SELECT);
                     }
-                    Text::new(label.as_str()).elide(Elide::Middle).sizing(Sizing::FillWidth).show(ui);
+                    Text::new(label.clone()).elide(Elide::Middle).sizing(Sizing::FillWidth).show(ui);
                 })
                 .output
         })
