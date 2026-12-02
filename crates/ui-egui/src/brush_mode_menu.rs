@@ -179,8 +179,12 @@ pub(crate) fn current(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
                 Item::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
             }
         }
+        // This menu has no Behind row for the Gradient, so no row is checked rather than Normal (#12011).
+        Tool::Gradient if o.gradient_behind => Item::Behind,
         Tool::Gradient => Item::Blend(o.gradient_blend_mode),
         Tool::PaintBucket if o.bucket_clear => Item::Clear,
+        // This menu has no Behind row for the bucket yet, so no row is checked rather than Normal.
+        Tool::PaintBucket if o.bucket_behind => Item::Behind,
         Tool::PaintBucket => Item::Blend(o.bucket_blend_mode),
         _ => return items(tool).into_iter().find(|i| ui_value(app, *i).is_some_and(|v| v)),
     };
@@ -272,7 +276,7 @@ pub(crate) fn choose(app: &mut PhotocraftApp, item: Item) {
                 crate::brush_picker::open(app, at);
             }
         }
-        Item::Eraser(m) => app.ui.tool_options.eraser_mode = m.into(),
+        Item::Eraser(m) => crate::canvas::strokes::set_eraser_mode(app, m),
         Item::Range(r) => app.ui.tool_options.tone_range = r.into(),
         Item::Sponge(m) => app.ui.tool_options.sponge_mode = m.into(),
         // Replace is a tool option: it runs no command and adds no History step (#12101).
@@ -280,9 +284,13 @@ pub(crate) fn choose(app: &mut PhotocraftApp, item: Item) {
         Item::Blend(m) if tool == Tool::Gradient => crate::blend_keys::set_gradient_mode(app, m),
         Item::Blend(m) if tool == Tool::PaintBucket => {
             app.ui.tool_options.bucket_clear = false;
+            app.ui.tool_options.bucket_behind = false;
             app.ui.tool_options.bucket_blend_mode = m;
         }
-        Item::Clear if tool == Tool::PaintBucket => app.ui.tool_options.bucket_clear = true,
+        Item::Clear if tool == Tool::PaintBucket => {
+            app.ui.tool_options.bucket_clear = true;
+            app.ui.tool_options.bucket_behind = false;
+        }
         _ => {}
     }
 }

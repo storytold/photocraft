@@ -259,6 +259,11 @@ pub fn ink_names(doc: &Document) -> Vec<String> {
     doc.channels.iter().filter(|c| c.spot.is_some()).map(|c| c.name.clone()).collect()
 }
 
+/// The ink (spot) channels of a Multichannel image, in order, to write into.
+pub fn inks_mut(doc: &mut Document) -> impl Iterator<Item = &mut Surface> {
+    doc.channels.iter_mut().filter(|c| c.spot.is_some()).map(|c| &mut c.surface)
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: "image.mode.multichannel",

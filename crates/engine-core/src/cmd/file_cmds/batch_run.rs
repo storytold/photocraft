@@ -283,7 +283,7 @@ fn process_outputs<'a>(
     f: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Value {
     // The scratch sessions have default preferences; a raw opens at the user's Raw Defaults.
-    let raw_ppi = s.prefs().raw_defaults.resolution;
+    let raw_ppi = f64::from(s.prefs().raw_defaults.resolution);
     let action_prefs = s.prefs().actions.clone();
     let authorize = s.authorize;
     let mut files = Vec::new();
@@ -359,7 +359,7 @@ pub(super) fn process_document_copies(
         let input = InputPolicy { prepare: &prepare, notices: &notices };
         let run = |scratch: &mut Session, out: &str| f(scratch, out).map_err(FileFailure::from);
         let options = ProcessOptions { format: Some(&ext), written: Some(&written), ctx: None, input: Some(&input), unique: false };
-        match process_one(s.prefs().raw_defaults.resolution, &path, &out, save, options, &run) {
+        match process_one(f64::from(s.prefs().raw_defaults.resolution), &path, &out, save, options, &run) {
             Ok(_) => {
                 written.record(&out, &path);
                 files.push(out);

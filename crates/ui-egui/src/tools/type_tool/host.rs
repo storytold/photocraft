@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use craft::behavior::kurbo::Point;
-use craft::text::ui::editor::{CaretLine, EditKind, HostLine, HostRun, StyleKey, TextEditorHost, TextSelection};
+use craft::text::ui::editor::{CaretAffinity, CaretLine, EditKind, HostLine, HostRun, StyleKey, TextEditorHost, TextReplacement, TextSelection};
 use photocraft_doc::LayerId;
 use photocraft_text::warp::{Placement, Warp};
 
@@ -51,6 +51,12 @@ fn chars_before(text: &str, byte: usize) -> usize {
     text.char_indices().take_while(|(i, _)| *i < byte).count()
 }
 
+/// The line that ends at byte `byte` where a soft wrap continues the text on the next line: the line an upstream caret
+/// at `byte` belongs to. `None` away from a soft wrap, where both sides of the caret are one line.
+fn wrap_line(l: &TextLayout, byte: usize) -> Option<usize> {
+    l.lines.windows(2).position(|pair| pair[0].range.end == byte && pair[1].range.start == byte)
+}
+
 /// A line's text without its break, and its chars in `text`.
 fn line_chars<'t>(text: &'t str, bytes: &Range<usize>) -> (&'t str, Range<usize>) {
     let line = text.get(bytes.clone()).unwrap_or("").trim_end_matches(['\n', '\r']);
@@ -63,24 +69,26 @@ impl TextEditorHost for LayerHost<'_> {
         self.app.session.active().and_then(|st| text_layer(&st.doc, self.layer)).map_or("", |t| t.text.as_str())
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
         // A free transform in progress commits before the text changes under it.
         crate::type_transform::finish(self.app);
-        // The engine inserts the whole text, its line breaks as `\n`.
-        insertion_style::replace(self.app, range.start, range.end, text, kind).then(|| insertion_style::stored_chars(text))
+        // The engine inserts the whole text, its line breaks as `\n`; the caret goes after it.
+        let end = range.start + insertion_style::stored_chars(text);
+        insertion_style::replace(self.app, range.start, range.end, text, kind).then(|| TextReplacement::new(range.start..end, TextSelection::caret_at(end)))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
         hit_at(self.app, self.layer, at.x, at.y)
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
         let g = self.laid_out()?;
         let byte = byte_of(&g.text, offset);
+        let upstream = (affinity == CaretAffinity::Upstream).then(|| wrap_line(&g.l, byte)).flatten();
         let (x, top, bot) = if g.l.lines.is_empty() {
             (0.0, -(12.0 * g.l.px_per_pt.max(1.0)), 3.0)
-        } else if let Some(ln) = line.and_then(|i| g.l.lines.get(i)).filter(|ln| byte == ln.range.end) {
-            // At a soft wrap the offset ends this line and starts the next: the caller named this one.
+        } else if let Some(ln) = upstream.and_then(|i| g.l.lines.get(i)) {
+            // At a soft wrap the offset ends this line and starts the next: an upstream caret is at this one's end.
             (ln.x1, ln.baseline - ln.ascent, ln.baseline + ln.descent)
         } else {
             g.l.caret(byte)
@@ -191,16 +199,30 @@ impl TextEditorHost for LayerHost<'_> {
         g.l.lines.get(line).map_or(0..0, |ln| line_chars(&g.text, &ln.range).1)
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
-        let Some((l, _, text)) = layout(self.app, self.layer) else { return offset };
-        // The position along the line stays that of the start offset over every step.
-        let x = l.caret(byte_of(&text, offset)).0;
-        (0..lines.unsigned_abs()).fold(offset, |at, _| photocraft_text::line_step(&l, &text, at, x, lines.signum()))
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
+        let Some((l, _, text)) = layout(self.app, self.layer) else { return (offset, affinity) };
+        let byte = byte_of(&text, offset);
+        // The position along the line stays that of the start caret over every step. An upstream caret at a soft wrap
+        // sits at the end of the line before the wrap, and its steps start from that line.
+        let (x, from) = match (affinity == CaretAffinity::Upstream).then(|| wrap_line(&l, byte)).flatten().and_then(|i| l.lines.get(i)) {
+            Some(ln) => (ln.x1, chars_before(&text, ln.range.start)),
+            None => (l.caret(byte).0, offset),
+        };
+        let at = (0..lines.unsigned_abs()).fold(from, |at, _| photocraft_text::line_step(&l, &text, at, x, lines.signum()));
+        (at, CaretAffinity::Downstream)
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
-        let Some((l, _, text)) = layout(self.app, self.layer) else { return offset };
-        photocraft_text::line_edge(&l, &text, offset, end)
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
+        let Some((l, _, text)) = layout(self.app, self.layer) else { return (offset, affinity) };
+        // An upstream caret at a soft wrap belongs to the line ending there.
+        let from = match (affinity == CaretAffinity::Upstream).then(|| wrap_line(&l, byte_of(&text, offset))).flatten().and_then(|i| l.lines.get(i)) {
+            Some(ln) => chars_before(&text, ln.range.start),
+            None => offset,
+        };
+        let at = photocraft_text::line_edge(&l, &text, from, end);
+        // The end of a soft-wrapped line is also the next line's start: the caret stays on the line it went to the end of.
+        let side = if end && wrap_line(&l, byte_of(&text, at)).is_some() { CaretAffinity::Upstream } else { CaretAffinity::Downstream };
+        (at, side)
     }
 
     fn vertical(&self) -> bool {
