@@ -30,13 +30,14 @@ fn harness() -> H {
     h
 }
 
-fn type_over(h: &mut H, caption: &str, text: &str) {
-    let at = h
-        .query_all_by_role(Role::SpinButton)
+fn field<'a>(h: &'a H, caption: &str) -> egui_kittest::Node<'a> {
+    h.query_all_by_role(Role::SpinButton)
         .find(|node| node.accesskit_node().label().is_some_and(|label| label.trim_end_matches(':') == caption))
         .expect("the Layers percent field")
-        .rect()
-        .center();
+}
+
+fn type_over(h: &mut H, caption: &str, text: &str) {
+    let at = field(h, caption).rect().center();
     h.hover_at(at);
     h.run_steps(1);
     for pressed in [true, false] {
@@ -96,6 +97,7 @@ fn fractions_raise_the_alert_without_a_document_or_history_change() {
         let before = steps(&h);
         type_over(&mut h, caption, &format!("33{symbol}6"));
         assert_eq!(amount(&h, caption), 0.5);
+        assert_eq!(field(&h, caption).accesskit_node().numeric_value(), Some(50.0), "the control keeps the old percentage too");
         assert_eq!(steps(&h), before);
         assert!(alert(&h).is_some(), "{caption} reports the refused fraction");
     }

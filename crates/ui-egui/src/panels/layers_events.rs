@@ -466,11 +466,6 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
             _ => {}
         },
         LayerPropertyEdit::Opacity(e) | LayerPropertyEdit::Fill(e) => {
-            // Typed fractions are refused before dispatch, so they add no History state.
-            if matches!(&e, EditEvent::Set { after, .. } if after.fract() != 0.0) {
-                crate::dialogs::alerts::alert(app, tl!("An integer between 0% and 100% is required. Closest value inserted."));
-                return;
-            }
             let key = if is_opacity { "opacity" } else { "fill" };
             // A scrub or slider drag is one undo step: its gesture coalesces its steps.
             let coalesce = crate::history_keys::coalesce(&format!("layer-{key}-slider"), &e);
