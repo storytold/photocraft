@@ -109,9 +109,9 @@ pub(crate) fn brush_before_define(app: &PhotocraftApp) -> Option<(BrushSettings,
         return None;
     }
     let selected = app.ui.presets_ui.selected.get(crate::panels::preset_browser::TOOL_PRESETS.id);
-    if selected.is_some_and(|name| {
-        app.session.presets().tool_presets.iter().any(|preset| &preset.name == name && Tool::from_name(&preset.tool) == Some(app.ui.tool))
-    }) {
+    if selected
+        .is_some_and(|name| app.session.presets().tool_presets.iter().any(|preset| &preset.name == name && Tool::from_name(&preset.tool) == Some(app.ui.tool)))
+    {
         return None;
     }
     Some(((*app.session.tools.brush).clone(), app.session.tools.current_preset.clone()))
