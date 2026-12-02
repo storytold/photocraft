@@ -49,3 +49,24 @@ fn shape_plus_pixel_greys_combine_shapes_whichever_is_active() {
     select(&mut app, &[a, pixel], pixel);
     assert!(disabled(&app, "layer.combineShapes.unite"), "pixel active");
 }
+
+#[test]
+fn two_shapes_and_a_pixel_layer_disable_and_refuse_combine_shapes() {
+    let (mut app, a, b) = app_with_two_shapes();
+    let pixel = app.run("layer.new.layer", json!({"name": "Pixel"})).unwrap()["layer"].as_u64().unwrap();
+    for active in [a, pixel] {
+        select(&mut app, &[a, b, pixel], active);
+        let state = app.session.active().unwrap();
+        let before = state.doc.clone();
+        let steps = state.history.past_len();
+        for op in ["unite", "subtractFrontShape", "intersectShapeAreas", "excludeOverlappingShapes"] {
+            let id = format!("layer.combineShapes.{op}");
+            assert!(disabled(&app, &id), "{id}, active {active}");
+            let error = app.session.execute(&id, json!({})).unwrap_err();
+            assert!(error.to_string().contains("shape layers"), "{error}");
+            let state = app.session.active().unwrap();
+            assert!(state.doc == before, "{id} changed the document");
+            assert_eq!(state.history.past_len(), steps);
+        }
+    }
+}
