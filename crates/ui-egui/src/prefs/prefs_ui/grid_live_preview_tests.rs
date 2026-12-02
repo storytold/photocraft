@@ -27,7 +27,7 @@ fn draft(app: &mut PhotocraftApp, key: &str, value: PrefValue) {
     assert!(set_draft(app, &format!("{PAGE}.{key}"), value));
 }
 
-fn shapes(h: &Harness<'static, Box<PhotocraftApp>>) -> impl Iterator<Item = &Shape> {
+fn shapes<'a>(h: &'a Harness<'static, Box<PhotocraftApp>>) -> impl Iterator<Item = &'a Shape> {
     fn collect<'a>(shape: &'a Shape, out: &mut Vec<&'a Shape>) {
         match shape {
             Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
