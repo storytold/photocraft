@@ -60,6 +60,7 @@ fn keeps_box_drag(id: &str) -> bool {
         "view.zoomOut",
         "view.fitOnScreen",
         "view.actualPixels",
+        "view.actualSize",
         "view.rotateView",
         "view.resetView",
         "view.darkenInterface",
