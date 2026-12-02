@@ -55,7 +55,10 @@ pub mod shortcut_sets;
 mod slots;
 pub mod snap;
 mod state;
-pub use variables_cmds::{DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, data_set_preview, export_data_sets_with, import_data_sets_text};
+pub use variables_cmds::{
+    DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, DataSetsExportReport, StoppedDataSet, data_set_preview, export_data_sets_report_with, export_data_sets_with,
+    import_data_sets_text,
+};
 pub use video_cmds::render_video_with;
 
 use std::sync::Arc;
@@ -309,6 +312,9 @@ pub struct Session {
     next_pending_preflight: u64,
     /// Shared native memory supervision, owned and stopped by the last session using it.
     scratch_runtime: Option<scratch::Runtime>,
+    /// The scratch disk and memory settings [`Session::apply_prefs`] last configured: an edit of
+    /// other preferences configures nothing again.
+    scratch_applied: Option<scratch::Settings>,
     /// [`photocraft_raster::spill::epoch`] when History's byte limits were last applied: a
     /// scratch disk that pauses or resumes changes the limit ([`Session::sync_scratch_state`]).
     scratch_epoch: u64,

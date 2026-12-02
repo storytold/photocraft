@@ -70,12 +70,8 @@ fn indexed_clear_still_clears() {
     s.execute("layer.new.layerFromBackground", json!({})).unwrap();
     let before = rgba(&s, 20, 10);
     assert!(before[2] > 0.9, "setup is blue: {before:?}");
-    s.execute(
-        "paint.stroke",
-        json!({"points": [[4, 10], [36, 10]], "size": 8, "mode": "clear", "brush": {"hardness": 1.0, "smoothing": {"amount": 0.0}}}),
-    )
-    .unwrap();
+    s.execute("paint.stroke", json!({"points": [[4, 10], [36, 10]], "size": 8, "mode": "clear", "brush": {"hardness": 1.0, "smoothing": {"amount": 0.0}}}))
+        .unwrap();
     let after = rgba(&s, 20, 10);
     assert!(after[3] < 0.1, "Clear clears to transparent: {after:?}");
 }
-

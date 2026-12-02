@@ -723,11 +723,7 @@ impl LiveStroke {
             "paint.pencil" => true,
             other => return Err(bad(other, "live strokes are `paint.stroke` or `paint.pencil`")),
         };
-        let brush = if pencil {
-            pencil_brush(s, p)?
-        } else {
-            mask_gray_in_doc(s, p, with_blend_mode(resolve_brush(s, p, cmd)?, p, doc_color_mode(s)))
-        };
+        let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_blend_mode(resolve_brush(s, p, cmd)?, p, doc_color_mode(s))) };
         let (seed, fg) = (brush.seed, brush.color);
         let (layer, mut brush, zoom) = stroke_target(s, p, brush)?;
         let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -1187,6 +1183,9 @@ fn presets_set_current(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn has_selection_and_pixels(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document")?;
+    if crate::pattern_cmds::layer_mask_targeted(s) {
+        return Err("a layer mask is the target".into());
+    }
     // The area the command reads (selection, else canvas) is limited, not just the painted
     // extent, like Photoshop (#14275).
     let area = d.doc.selection.as_ref().map_or_else(|| d.doc.bounds(), |sel| sel.content_bounds().intersect(&d.doc.bounds()));
@@ -1731,3 +1730,6 @@ mod define_brush_size_limit_tests;
 #[cfg(test)]
 #[path = "brush_indexed_command_modes_tests.rs"]
 mod brush_indexed_command_modes_tests;
+
+#[cfg(test)]
+mod define_brush_mask_target_tests;
