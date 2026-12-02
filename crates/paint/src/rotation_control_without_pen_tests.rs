@@ -128,6 +128,12 @@ fn dab_angle_and_non_transfer_rotation_scalars_keep_their_rules() {
     assert_eq!(control_value(Control::Rotation, 25, &step), 0.25);
     let mut b = brush(Control::Off);
     b.transfer.opacity = Dynamic::controlled(Control::Rotation);
+    let opacity = dabs(&stroke(b.clone(), point));
+    assert!(!opacity.is_empty());
+    assert!(opacity.iter().all(|d| d.opacity == 0.0 && d.alpha == 1.0), "Opacity retains its own Rotation behavior (#17757)");
+    b.transfer.opacity = Dynamic::default();
     b.transfer.flow = Dynamic::controlled(Control::Rotation);
-    assert!(dabs(&stroke(b, point)).iter().all(|d| d.opacity == 0.0 && d.flow == 0.0), "Opacity/Flow retain their own Rotation behavior (#17757)");
+    let flow = dabs(&stroke(b, point));
+    assert!(!flow.is_empty());
+    assert!(flow.iter().all(|d| d.opacity == 1.0 && d.alpha == 0.0), "Flow is carried by Dab::alpha and retains its Rotation behavior (#17757)");
 }
