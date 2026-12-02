@@ -54,6 +54,30 @@ pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f32>, h: Option<f32>,
     Some(json!({"layer": layer, "rect": b, "quad": quad}))
 }
 
+/// `p` (from [`transform_params`]) with the same scale written on the box Free Transform opens on
+/// `id`, when a selection makes that box differ from the content box `p` measured. The edit
+/// stays the same; a saved action scales about the box's centre, so it must be the step's frame
+/// (#17071).
+fn on_transform_box(doc: &photocraft_doc::Document, id: LayerId, mut p: Value) -> Value {
+    let Some(layer) = doc.layer(id).filter(|_| doc.selection.is_some()) else { return p };
+    let f = photocraft_engine::transform_cmds::transform_frame(doc, layer);
+    let frame = [f64::from(f.x0), f64::from(f.y0), f64::from(f.x1), f64::from(f.y1)];
+    let num = |v: &Value| v.as_f64();
+    let b: Option<Vec<f64>> = p["rect"].as_array().map(|r| r.iter().filter_map(num).collect());
+    let q: Option<Vec<f64>> = p["quad"].as_array().map(|q| q.iter().filter_map(Value::as_array).flatten().filter_map(num).collect());
+    let (Some(b), Some(q)) = (b, q) else { return p };
+    let ([x0, y0, x1, y1], [qx, qy, rx, _, _, _, _, by]) = (b.as_slice(), q.as_slice()) else { return p };
+    let (bw, bh) = (x1 - x0, y1 - y0);
+    if f.is_empty() || frame == [*x0, *y0, *x1, *y1] || bw <= 0.0 || bh <= 0.0 {
+        return p;
+    }
+    let (sx, sy) = ((rx - qx) / bw, (by - qy) / bh);
+    let at = |x: f64, y: f64| [qx + (x - x0) * sx, qy + (y - y0) * sy];
+    p["rect"] = json!(frame);
+    p["quad"] = json!([at(frame[0], frame[1]), at(frame[2], frame[1]), at(frame[2], frame[3]), at(frame[0], frame[3])]);
+    p
+}
+
 /// The smallest W/H change, in px, that counts as an edit. A pixel frame is whole pixels: under
 /// half a pixel is noise. A shape's path is fractional and is scaled to exactly the typed size,
 /// so anything past the field's own rounding (half its last shown decimal) is an edit: 400.25 px
@@ -136,6 +160,10 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
             if let Some(bb) = current_frame(app, layer.id)
                 && let Some(params) = transform_params(layer.id.0, bb, w, h, linked, tolerance)
             {
+                let params = match app.session.active() {
+                    Some(st) => on_transform_box(&st.doc, layer.id, params),
+                    None => params,
+                };
                 run(app, "edit.transform", params);
             }
         }
@@ -338,6 +366,43 @@ mod tests {
         s.execute("edit.transform", p).unwrap();
         let b = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().content_bounds();
         assert_eq!((b.x0, b.y0, b.width(), b.height()), (10, 20, 50, 25));
+    }
+
+    /// A W edit of a layer under a selection wider than its pixels, recorded, saved with Save
+    /// Actions, loaded and played on a fresh document, lands where the live edit did (#17071).
+    #[test]
+    fn a_width_edit_over_a_padded_selection_saves_and_plays_back_the_same() {
+        let fixture = || {
+            let mut s = photocraft_engine::Session::new();
+            s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+            s.execute("layer.new.layer", json!({"name": "Shape"})).unwrap();
+            s.execute("select.rect", json!({"x": 100, "y": 80, "width": 200, "height": 120})).unwrap();
+            s.execute("edit.fill", json!({"color": "#cc3322"})).unwrap();
+            s.execute("select.deselect", json!({})).unwrap();
+            s
+        };
+        let mut live = fixture();
+        let id = live.active().unwrap().active_layer.unwrap();
+        live.execute("actions.record", json!({"name": "A"})).unwrap();
+        live.execute("select.rect", json!({"x": 0, "y": 0, "width": 300, "height": 220})).unwrap();
+        let p = transform_params(id.0, [100.0, 80.0, 300.0, 200.0], Some(300.0), None, true, 0.5).unwrap();
+        let p = on_transform_box(&live.active().unwrap().doc, id, p);
+        live.execute("edit.transform", p).unwrap();
+        live.execute("actions.stop", json!({})).unwrap();
+        let saved = live.execute("actions.save", json!({"action": "A"})).unwrap();
+        assert_eq!(saved["skipped"], json!([]), "{saved}");
+
+        let mut loaded = fixture();
+        loaded.execute("actions.load", json!({"data": saved["data"]})).unwrap();
+        loaded.execute("actions.play", json!({"action": "A"})).unwrap();
+        let layer = |s: &photocraft_engine::Session| s.active().unwrap().doc.layers.last().unwrap().surface().unwrap().clone();
+        let (a, b) = (layer(&live), layer(&loaded));
+        // The live edit is unchanged: 300 px wide from the content's top left.
+        let r = a.content_bounds();
+        assert_eq!((r.x0, r.y0, r.x1, r.y1), (100, 80, 400, 260));
+        assert_eq!(a.content_bounds(), b.content_bounds());
+        let worst = a.read_region(a.content_bounds()).iter().zip(b.read_region(a.content_bounds())).map(|(p, q)| (p - q).abs()).fold(0.0f32, f32::max);
+        assert!(worst <= 2.0 / 255.0, "{worst}");
     }
 
     /// Linked W/H edits must generate a truly uniform affine scale, not one
