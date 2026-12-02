@@ -306,6 +306,9 @@ fn merging() -> Vec<CommandSpec> {
                 let mut bg = Layer::raster("Background", fmt);
                 bg.locks.transparency = true;
                 bg.locks.position = true;
+                if let Some(background) = doc.background().filter(|layer| layer.visible) {
+                    bg.id = background.id;
+                }
                 *crate::pixels_mut(&mut bg)? = photocraft_compose::flatten_to_surface(doc, fmt, Some([1.0, 1.0, 1.0]));
                 *active = Some(bg.id);
                 doc.layers = vec![bg].into();
