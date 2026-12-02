@@ -514,6 +514,7 @@ fn with_rig<R>(
 ) -> R {
     let tool = app.ui.tool;
     let fam = family(tool);
+    let scale_ruler = crate::analysis::canvas::scale_ruler_on(app, host);
     let in_gesture = ToolHost::in_gesture(ctx, host.canvas_id());
     // Tools that own state the app lends nobody are built before the scope takes the app. The Crop tool edits the active
     // document's frame, so only that document's canvas runs it (#18368); a gesture keeps it to its cancel.
@@ -528,7 +529,7 @@ fn with_rig<R>(
     // gesture another pick began leaves it in the app, where that tool edits it: the Frame tool's press on an image
     // handle opens the session and its drag moves the box.
     let transform_open = app.ui.transform.is_some();
-    let lends_transform = stand_ins && (!in_gesture || tools.gesture_pick == GesturePick::Transform);
+    let lends_transform = stand_ins && !scale_ruler && (!in_gesture || tools.gesture_pick == GesturePick::Transform);
     let free_transform = if lends_transform { app.ui.transform.take() } else { None };
     let BodyShown { crop: crop_shown, transform_snapped, .. } = shown;
     let mut transform = free_transform.as_ref().map(|session| crate::transform_tool::canvas_tool(session, transform_snapped));
@@ -539,7 +540,7 @@ fn with_rig<R>(
         (Some(tool), Some(run)) => Some(crop::pass(tool, run, ctx, crop_shown)),
         _ => None,
     };
-    let command_wanted = stand_ins && !transform_open && takes_command_stand_in(tool);
+    let command_wanted = stand_ins && !scale_ruler && !transform_open && takes_command_stand_in(tool);
     let alt_wanted = stand_ins && !transform_open && super::cursor_policy::alt_eyedropper(tool);
     let source_wanted = stand_ins && matches!(tool, Tool::CloneStamp | Tool::Healing);
 
@@ -653,7 +654,7 @@ fn with_rig<R>(
             alt_t = Some(retouch::source_tool(&scope, state, host));
         }
         let alt_stand_in = alt_t.is_some();
-        let mut pre = Preflight { scope: &scope, inner: selected, tool, dialog: dialog_picked, outline_open, alt_stand_in };
+        let mut pre = Preflight { scope: &scope, inner: selected, tool, dialog: dialog_picked || scale_ruler, outline_open, alt_stand_in };
         let mut tool_host = ToolHost::new().momentary(momentary);
         if let Some(mover) = command_t.as_mut() {
             tool_host = tool_host.stand_in(StandInKey::Command, dynamic(mover));
@@ -804,6 +805,15 @@ pub(crate) fn tool_changed(app: &mut PhotocraftApp, ctx: &egui::Context, host: C
         let _ = tool_host.cancel(ctx, id, selected, CancelReason::HostChanged);
     });
     app.canvas_tools = tools;
+}
+
+/// Cancels the gesture that belongs to `doc`, using its original canvas even if the document has closed.
+pub(crate) fn cancel_document_gesture(app: &mut PhotocraftApp, ctx: &egui::Context, doc: photocraft_doc::DocId) {
+    let Some((_, host)) = app.canvas_tools.gesture_on.filter(|(owner, _)| *owner == doc.0) else { return };
+    app.canvas_tools.gesture_on = None;
+    if ToolHost::in_gesture(ctx, host.canvas_id()) {
+        tool_changed(app, ctx, host);
+    }
 }
 
 /// Whether the active document's own canvas has a gesture running, for the readers with no `Context` at hand.

@@ -170,6 +170,36 @@ pub fn combine(old: Option<&Surface>, new: &[f32], area: Rect, mode: SelectionMo
     (s.tile_count() > 0).then_some(s)
 }
 
+/// [`combine`] for a channel loaded as a selection, with Photoshop's channel arithmetic: where
+/// coverage is partial, Add screens (`a + b − a·b`), Subtract keeps what `new` leaves
+/// (`a·(1 − b)`) and Intersect multiplies (`a·b`). Intersecting a luminosity selection with the
+/// luminosity again so narrows it to brighter tones at every step (a 50% grey goes 50%, 25%,
+/// 12.5%, … while white stays selected), and Select All minus the lights minus the darks leaves
+/// the midtones; [`combine`]'s min and max would leave the first unchanged and the second empty.
+/// Fully selected and unselected pixels combine as in [`combine`]. Source: Greg Benz, "Photoshop
+/// channel math: add, subtract, intersect" (gregbenzphotography.com, luminosity-masking).
+pub fn combine_scaled(old: Option<&Surface>, new: &[f32], area: Rect, mode: SelectionMode) -> Option<Surface> {
+    if area.is_empty() {
+        return None;
+    }
+    if mode == SelectionMode::Replace || (old.is_none() && mode == SelectionMode::Add) {
+        return combine(old, new, area, mode);
+    }
+    let old = old?;
+    if old.format() == PixelFormat::GRAY8 {
+        return combine_mask::gray8_with(Some(old), new, area, mode, false, combine_mask::Arithmetic::Scaled);
+    }
+    // Quantized to the 8-bit grid first, as in `combine`, so the float path agrees with the GRAY8 one.
+    let q = |v: f32| f32::from(coverage8(v)) / 255.0;
+    let prev = mask_from_surface(Some(old), area);
+    let s = match mode {
+        SelectionMode::Add => surface_from_masks(area, new, Some(&prev), |p, v| p + q(v) - p * q(v)),
+        SelectionMode::Subtract => surface_from_masks(area, new, Some(&prev), |p, v| p * (1.0 - q(v))),
+        _ => surface_from_masks(area, new, Some(&prev), |p, v| p * q(v)),
+    };
+    (s.tile_count() > 0).then_some(s)
+}
+
 fn close(a: [f32; 4], b: [f32; 4], tol: f32) -> bool {
     (a[3] == 0.0 && b[3] == 0.0) || (0..4).all(|c| (a[c] - b[c]).abs() * 255.0 <= tol + 1e-3)
 }
