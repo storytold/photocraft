@@ -845,3 +845,6 @@ fn space_after_an_alt_tap_or_f10_pans_and_opens_no_menu() {
         assert_eq!(h.state().ui.tool, Tool::Brush, "f10 {f10}, clicked {clicked}: the tool comes back");
     }
 }
+
+#[path = "../../rotate_view_ctrl_move_tests.rs"]
+mod rotate_view_ctrl_move_tests;
