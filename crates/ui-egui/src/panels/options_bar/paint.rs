@@ -252,6 +252,8 @@ struct PaintProps<'a> {
     values: PaintValues<PaintMode>,
     /// The Eraser's mode; `None` for the other tools.
     eraser: Option<EraserMode>,
+    /// The stored flag stays in `values`; an unavailable checkbox only changes presentation.
+    erase_to_history_enabled: bool,
     /// The symmetry menu, for the Brush, Pencil and Eraser.
     symmetry: Option<crate::symmetry_ui::MenuInput>,
     out: Outbox<'a, PaintEvent>,
@@ -292,6 +294,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
         tool: paint,
         values: paint_values(app, tool, &app.session.tools.brush),
         eraser: (tool == Tool::Eraser).then(|| eraser_mode_of(&app.ui.tool_options.eraser_mode)),
+        erase_to_history_enabled: tool != Tool::Eraser || crate::eraser_ui::history_available(app),
         symmetry: matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser).then(|| crate::symmetry_ui::menu_input(app, ui)),
         out: Outbox::new(&mut sent),
     };
@@ -330,7 +333,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
 fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
     let before = props.values.clone();
     let modes = if matches!(props.tool, PaintTool::Brush | PaintTool::Pencil) { mode_entries() } else { Vec::new() };
-    let mut bar = PaintBar::new(props.tool, &mut props.values).modes(&modes);
+    let mut bar = PaintBar::new(props.tool, &mut props.values).modes(&modes).erase_to_history_enabled(props.erase_to_history_enabled);
     if let Some(eraser) = props.eraser.as_mut() {
         bar = bar.eraser_mode(eraser);
     }
@@ -358,6 +361,10 @@ fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
         props.out.send(PaintEvent::Symmetry(command));
     }
 }
+
+#[cfg(test)]
+#[path = "../../eraser_history_canvas_size_tests.rs"]
+mod eraser_history_canvas_size_tests;
 
 /// Puts a command's error on the status line.
 fn report(app: &mut PhotocraftApp, result: Result<serde_json::Value, String>) {
