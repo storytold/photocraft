@@ -46,7 +46,7 @@ pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
         .layers
         .iter()
         .filter(|l| l.visible && !is_artboard(l) && Some(l.id) != background_id)
-        .filter_map(|l| photocraft_compose::composite_bounds(l, canvas))
+        .map(|l| photocraft_compose::composite_bounds(l, canvas).unwrap_or(canvas))
         .filter(|b| !b.is_empty());
     for bounds in layer_bounds {
         if bounds.contains_rect(&canvas) {
@@ -172,6 +172,30 @@ mod tests {
         doc.background_mut().unwrap().locks.position = false;
         assert!(doc.background().is_none());
         assert!(uncovered(&doc).is_empty(), "the same rule applies without a Background");
+    }
+
+    #[test]
+    fn layers_with_an_opaque_default_keep_the_pasteboard() {
+        let (mut app, _) = app();
+        app.run("layer.new.artboard", json!({"rect": [0, 0, 40, 50]})).unwrap();
+        let mut doc = (*app.session.active().unwrap().doc).clone();
+        let canvas = doc.bounds();
+        assert!(doc.background().unwrap().visible);
+
+        // An empty ordinary layer has bounded, empty content. It does not hide the Background.
+        let fmt = doc.pixel_format();
+        doc.layers.push(Layer::raster("Empty", fmt));
+        assert_eq!(uncovered(&doc), vec![doc_rect(canvas)]);
+
+        // An opaque default can paint anywhere even without allocated raster tiles.
+        let mut wash = Layer::raster("Opaque wash", fmt);
+        *wash.surface_mut().unwrap() = photocraft_raster::Surface::with_default(fmt, &[0.0, 0.0, 1.0, 1.0]);
+        for layer in [wash.clone(), Layer::group("Wash group", vec![wash])] {
+            assert!(photocraft_compose::composite_bounds(&layer, canvas).is_none());
+            let mut shown = doc.clone();
+            shown.layers.push(layer);
+            assert!(uncovered(&shown).is_empty());
+        }
     }
 
     #[test]
