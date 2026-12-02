@@ -417,3 +417,58 @@ fn a_remembered_snapshot_that_does_not_read_is_dropped() {
         assert_eq!(overlay_opacity(&layer_effects(&app)[0]), 60.0, "{fx}");
     }
 }
+
+/// A new overlay started from the last OK carries that OK's snapshot (`fx`) of the loaded overlay
+/// it came from. Set back to the snapshot's values and confirmed, it is still an overlay added in
+/// the dialog, so its OK is remembered (#16354 review).
+#[test]
+fn a_recalled_overlay_set_back_to_its_snapshot_is_remembered() {
+    use photocraft_color::Color;
+    use photocraft_engine::layer_style::MAX_STOPS;
+
+    let n = MAX_STOPS + 1;
+    let at = |i: usize| i as f32 / (n - 1) as f32;
+    let mut app = app_with_layer(20);
+    app.run("layer.layerStyle.gradientOverlay", json!({"opacity": 100})).unwrap();
+    let stops: Vec<(f32, Color)> = (0..n).map(|i| (at(i), Color::rgb(at(i), 0.0, 0.0))).collect();
+    load_stops(&mut app, stops.clone(), vec![]);
+    // With an interpolation record, so the snapshot carries the Smoothness a new overlay starts with.
+    let state = app.session.active_mut().unwrap();
+    let active_layer = state.active_layer.unwrap();
+    let loaded = &mut std::sync::Arc::make_mut(state.doc_mut()).layer_mut(active_layer).unwrap().effects.items[0];
+    let photocraft_doc::Effect::GradientOverlay { interpolation, .. } = loaded else { panic!("expected overlay") };
+    *interpolation = Some(photocraft_doc::effects::GradientInterpolation::new("classic", 100.0, stops));
+    // Opacity 60 on the loaded overlay: the last OK keeps the loaded snapshot, at Opacity 100.
+    ok_then_new_overlay_applies(&mut app);
+
+    // A new overlay recalled at 60, set back to the snapshot's 100.
+    new_document(&mut app);
+    let id = open_gradient(&mut app);
+    let fx = first_of(&app, id, GRADIENT);
+    assert!(draft(&app, id).style.effect(fx).unwrap().params.get("fx").is_some(), "the recalled overlay carries the snapshot");
+    edit(&mut app, id, |d| d.set_param(fx, "opacity", StyleValue::Number(100.0)));
+    ok(&mut app, id);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(overlay_opacity(&layer_effects(&app)[0]), 100.0);
+
+    new_document(&mut app);
+    let next = open_gradient(&mut app);
+    assert_eq!(page(&app, next)["opacity"], json!(100.0), "the last OK, not the one before it");
+}
+
+/// An overlay loaded with the layer and confirmed on its own page as it was still does not count
+/// (#14899).
+#[test]
+fn an_unchanged_loaded_overlay_is_still_not_remembered() {
+    let mut app = app_with_layer(20);
+    let expected = commit_overlay(&mut app);
+
+    new_document(&mut app);
+    app.run("layer.layerStyle.gradientOverlay", json!({"opacity": 66, "method": "smooth"})).unwrap();
+    let id = open_gradient(&mut app);
+    ok(&mut app, id);
+
+    new_document(&mut app);
+    let next = open_gradient(&mut app);
+    assert_eq!(page(&app, next), expected);
+}

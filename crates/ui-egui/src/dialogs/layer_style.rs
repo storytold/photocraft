@@ -515,6 +515,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         spec.defaults = style_params(spec.kind, &values, None).over(&spec.defaults);
     }
     let mut draft = LayerStyleDraft::new(draft_of(&layer, light, mode));
+    let loaded = loaded_instances(&draft.style);
     match select {
         None => {
             if let Some(first) = draft.style.effects.first() {
@@ -549,6 +550,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         .canvas(crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(hosted);
     app.layer_style_target = Some((id, doc, layer_id));
+    app.layer_style_loaded = loaded;
     Some(id)
 }
 
@@ -598,19 +600,38 @@ fn start_from_last_committed(app: &PhotocraftApp, specs: &mut [EffectSpec], ligh
     }
 }
 
-/// Whether instance `e` was added or changed in the dialog: it has no snapshot of a loaded effect (`fx`), or its values
-/// or on state differ from that snapshot's. A loaded effect confirmed as it was (made by a script, a preset or a file)
-/// is not a value the user set on the page (#14899).
-fn edited_in_dialog(e: &EffectInstance, light: f32) -> bool {
+/// The draft's instances that are loaded effects (the layer's, when the dialog opens, or a style preset's), each with
+/// the snapshot (`fx`) it was loaded with. A new instance started from the last OK carries that OK's snapshot too, so
+/// the snapshot alone does not tell a loaded instance from an added one (#16354 review).
+fn loaded_instances(style: &LayerStyle) -> Vec<(EffectId, String)> {
+    style
+        .effects
+        .iter()
+        .filter_map(|e| match e.params.get("fx") {
+            Some(StyleValue::Other(fx)) => Some((e.id, fx.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether instance `e` was added or changed in the dialog: it is not one of the `loaded` instances (with the snapshot
+/// it was loaded with), or its values or on state differ from that snapshot's. A loaded effect confirmed as it was
+/// (made by a script, a preset or a file) is not a value the user set on the page (#14899).
+fn edited_in_dialog(e: &EffectInstance, light: f32, loaded: &[(EffectId, String)]) -> bool {
+    let is_loaded = matches!(e.params.get("fx"), Some(StyleValue::Other(fx)) if loaded.iter().any(|(id, at_load)| *id == e.id && at_load == fx));
+    if !is_loaded {
+        return true;
+    }
     let Some(loaded) = fx_of(&e.params).and_then(|fx| serde_json::from_value::<Effect>(fx).ok()) else { return true };
     loaded.enabled() != e.on || style_params_json(&effect_params(e.kind, &loaded, light)) != style_params_json(&e.params)
 }
 
 /// After an OK: keeps the values of the committed style's last enabled instance of each [`STARTS_FROM_LAST`] kind that
-/// was added or changed in the dialog; a kind with no such instance keeps what it had.
-fn keep_last_committed(app: &PhotocraftApp, style: &LayerStyle) {
+/// was added or changed in the dialog (`loaded`: see [`loaded_instances`]); a kind with no such instance keeps what it
+/// had.
+fn keep_last_committed(app: &PhotocraftApp, style: &LayerStyle, loaded: &[(EffectId, String)]) {
     for kind in STARTS_FROM_LAST {
-        let Some(e) = style.effects.iter().rev().find(|e| e.kind == *kind && e.on && edited_in_dialog(e, style.global_light)) else { continue };
+        let Some(e) = style.effects.iter().rev().find(|e| e.kind == *kind && e.on && edited_in_dialog(e, style.global_light, loaded)) else { continue };
         let mut values = style_params_json(&e.params);
         if let Some(o) = values.as_object_mut() {
             // A loaded gradient can hold more stops than a command takes, or a single colour stop (a file has no
@@ -1030,8 +1051,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.layer_style_target = None;
         app.style_preview = None;
         discard_child(app, id);
+        let loaded = std::mem::take(&mut app.layer_style_loaded);
         if let DialogResult::Ok(style) = result {
-            finish(app, doc, layer, &style);
+            finish(app, doc, layer, &style, &loaded);
         }
         return;
     }
@@ -1080,14 +1102,14 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// OK: replaces the layer's effects with the style's, as one history step.
-fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, style: &LayerStyle) {
+fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, style: &LayerStyle, loaded: &[(EffectId, String)]) {
     let Some(light) = app.session.active().filter(|s| s.doc.id == doc).map(|s| f64::from(s.doc.global_light.angle)) else {
         return fail(app, "Layer Style target document changed".into());
     };
     if let Err(error) = apply(style, layer, Some(light), |id, p| app.run(id, p)) {
         return fail(app, error);
     }
-    keep_last_committed(app, style);
+    keep_last_committed(app, style, loaded);
     keep_outer_glow(app, layer, style);
 }
 
@@ -1100,6 +1122,7 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
     let effects =
         style.effects.iter().filter_map(|e| EffectKind::from_key(kind_of(e)).map(|kind| (kind, e.enabled(), effect_params(kind, e, light)))).collect();
     dialog.draft_mut().apply_preset(effects);
+    let loaded = loaded_instances(&dialog.draft().style);
     let b = &mut dialog.draft_mut().style.blending;
     if let Some(blend) = style.blend {
         b.blend = blend.label().to_string();
@@ -1110,6 +1133,7 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
     if let Some(o) = style.opacity {
         b.opacity = (o * 100.0).round();
     }
+    app.layer_style_loaded = loaded;
 }
 
 /// Saves the draft's enabled instances and blending page as a style preset.
