@@ -98,9 +98,12 @@ fn the_background_among_other_layers_greys_it() {
     expect(&mut h, false, "Background with other layers");
 }
 
+/// A named layer kind and how to make it the active layer.
+type Case = (&'static str, fn(&mut H));
+
 #[test]
 fn non_pixel_layers_grey_it() {
-    let kinds: [(&str, fn(&mut H)); 5] = [
+    let kinds: [Case; 5] = [
         ("smart object", |h| {
             run(h, "layer.new.layerViaCopy", json!({}));
             run(h, "layer.smartObjects.convertToSmartObject", json!({}));
