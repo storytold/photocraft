@@ -433,6 +433,28 @@ pub(crate) fn target(ctx: &egui::Context) -> Target {
     Target::of_shell(&craft::ui::runtime::windows::shell_of(ctx, egui::ViewportId::ROOT))
 }
 
+/// Both menu bars read the explicit availability of the scale submenu. AppKit cannot infer
+/// it from the disabled children, so follow the same state as the two rows.
+fn set_scale_submenu_availability(bar: &mut MenuBar) {
+    use crate::analysis::{DEFAULT_SCALE, SET_SCALE};
+
+    let Some(image) = bar.menus.iter_mut().find(|menu| menu.title == "Image") else { return };
+    let Some(analysis) = image.children.iter_mut().find_map(|node| match node {
+        Node::Submenu { label, children, .. } if label == "Analysis" => Some(children),
+        _ => None,
+    }) else {
+        return;
+    };
+    for node in analysis {
+        if let Node::Submenu { children, enabled, .. } = node
+            && children.iter().any(|child| matches!(child, Node::Item(item) if matches!(item.command.id.as_str(), DEFAULT_SCALE | SET_SCALE)))
+        {
+            *enabled = children.iter().any(|child| matches!(child, Node::Item(item) if item.enabled));
+            break;
+        }
+    }
+}
+
 fn build(app: &PhotocraftApp) -> Built {
     let lang = crate::i18n::current();
     let mut rows = menu_rows(app);
@@ -440,7 +462,12 @@ fn build(app: &PhotocraftApp) -> Built {
         if row.label == "---" {
             continue;
         }
-        let shown = translated_menu_label(lang, &row.command.id, &row.label);
+        // The existing command's localized name describes the whole submenu, not its Custom row.
+        let shown = if row.command.id == crate::analysis::SET_SCALE {
+            crate::i18n::tr(lang, &row.label).to_string()
+        } else {
+            translated_menu_label(lang, &row.command.id, &row.label)
+        };
         if shown != row.label {
             row.english = Some(std::mem::replace(&mut row.label, shown));
         }
@@ -449,6 +476,7 @@ fn build(app: &PhotocraftApp) -> Built {
         }
     }
     let mut bar = from_items(&TOP_MENUS, &rows);
+    set_scale_submenu_availability(&mut bar);
     bar.tag_item(&CommandRef::new("help.about"), ItemRole::About);
     bar.tag_item(&CommandRef::new("file.exit"), ItemRole::Quit);
     for (title, role) in [("File", MenuRole::File), ("Edit", MenuRole::Edit), ("View", MenuRole::View), ("Window", MenuRole::Window), ("Help", MenuRole::Help)]
