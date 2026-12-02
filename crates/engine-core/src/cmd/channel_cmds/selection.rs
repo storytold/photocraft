@@ -164,7 +164,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let opts = s.quick_mask_options;
     if want {
-        s.edit("Edit in Quick Mask", |doc, _| {
+        s.edit("Enter Quick Mask", |doc, _| {
             doc.quick_mask = Some(quick_mask_from(doc, &opts));
             doc.quick_mask_unselected = doc.selection.is_none();
             doc.selection = None;
@@ -186,5 +186,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(json!({ "quickMask": false, "noPixels": true }));
         }
     }
+    // Quick Mask has its own swatch pair (#17490).
+    s.sync_tools_quick_mask();
     Ok(json!({ "quickMask": want }))
 }

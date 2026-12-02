@@ -19,7 +19,7 @@ mod selection;
 mod structure;
 
 pub use crate::damage::{layer_bounds, same_pixels, selection_only_change, step_damage};
-use align::{align, distribute};
+use align::{align, distribute, position_locked};
 use moves::link_groups;
 pub use moves::shift_surface;
 #[cfg(test)]
@@ -52,8 +52,9 @@ fn can_align(s: &Session) -> std::result::Result<(), String> {
     match d.selected_layers().len() {
         0 => Err("no layer selected".into()),
         // Photoshop aligns to an active selection however many layers are selected; without one,
-        // a single layer aligns to the canvas and 2+ align to each other.
-        _ => Ok(()),
+        // a single layer aligns to the canvas and 2+ align to each other. A selected layer with
+        // Lock Position greys the entries (#18443).
+        _ => position_locked(&d.doc, d.selected_layers(), false).map_or(Ok(()), Err),
     }
 }
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
