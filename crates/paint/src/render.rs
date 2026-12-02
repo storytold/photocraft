@@ -130,12 +130,17 @@ pub fn grid_square(x: f64, y: f64, diameter: f32) -> [f64; 4] {
     [f64::from(cx) - h, f64::from(cy) - h, f64::from(cx) + h, f64::from(cy) + h]
 }
 
+/// The tip sizes (diameters) the reference's 32-bit aliased round tip was measured at (#17560).
+const FLOAT_ALIASED_MEASURED: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 9.0, 13.0, 21.0, 50.0];
+
 /// The radius of the aliased (Pencil) round tip of `radius` in a 32-bit RGB or Grayscale
 /// document: two and a half pixels less, never below 0. A pixel is painted when its centre lies
 /// within it of the dab's [`grid_center`], so sizes 2 and 4 paint nothing, 1 and 3 one pixel,
-/// 9 a 5 px disc and 50 a 44 px one, as the reference measures (#17560).
-pub fn float_aliased_radius(radius: f32) -> f32 {
-    if radius.is_finite() { (radius - 2.5).max(0.0) } else { 0.0 }
+/// 9 a 5 px disc and 50 a 44 px one, as the reference measures (#17560). Only the measured sizes
+/// get it: any other size returns `None` and keeps the 8 and 16-bit radius.
+pub fn float_aliased_radius(radius: f32) -> Option<f32> {
+    let measured = radius.is_finite() && FLOAT_ALIASED_MEASURED.iter().any(|s| (2.0 * radius - s).abs() < 1e-3);
+    measured.then(|| (radius - 2.5).max(0.0))
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -374,7 +379,7 @@ impl BrushContext {
         let r = d.radius;
         let ro = d.roundness.max(0.5 / r).min(1.0);
         let float_round = aliased && self.float_target && mips.is_none() && !b.square && ro >= 1.0 && d.angle == 0.0;
-        let rm = if float_round { float_aliased_radius(r) } else { (r * ro).max(0.5) };
+        let rm = float_round.then(|| float_aliased_radius(r)).flatten().unwrap_or_else(|| (r * ro).max(0.5));
         let profile = TipProfile::new(rm.max(0.5), hardness);
         let reach = if aliased || mips.is_some() { rm } else { profile.reach().max(rm) };
         let reach2 = (reach + 0.5) * (reach + 0.5);

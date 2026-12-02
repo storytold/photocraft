@@ -1,7 +1,8 @@
 //! #17560: the Pencil's hard round tip in 32-bit RGB and Grayscale documents. The reference paints
 //! a smaller disc there: its radius is two and a half pixels less than the tip's, so sizes 2 and 4
 //! paint nothing, 1 and 3 one pixel, and 9, 13, 21 and 50 discs 5, 9, 17 and 44 px across, with a
-//! one-pixel spike at the top and bottom. 8 and 16 bit are unchanged.
+//! one-pixel spike at the top and bottom. 8 and 16 bit, and the sizes the reference wasn't
+//! measured at, are unchanged.
 //!
 //! The click lands in pixel (499, 299), left of its centre: where the reference's click at
 //! (500, 300) puts odd tips (centred on that pixel) and even ones (on its top-left corner).
@@ -174,4 +175,17 @@ fn other_tips_keep_their_size_in_32_bit() {
     }
     // The round pencil tip itself does change.
     assert_ne!(dab(&pencil(9.0), &at, Some(RGB32)), dab(&pencil(9.0), &at, None));
+}
+
+/// Not measured, so unchanged in 32 bit: sizes other than 1, 2, 3, 4, 9, 13, 21 and 50 paint the
+/// same footprint as in 8 bit (size 6 kept its 6 px block instead of painting nothing).
+#[test]
+fn unmeasured_sizes_keep_their_size_in_32_bit() {
+    for size in [5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 20.0, 30.0, 49.0, 51.0, 64.0] {
+        let want = bounds(&click(PixelFormat::RGBA8, size));
+        assert!(want.is_some(), "size {size} paints in 8 bit");
+        for fmt in [RGB32, GRAY32] {
+            assert_eq!(bounds(&click(fmt, size)), want, "{fmt:?} size {size}");
+        }
+    }
 }
