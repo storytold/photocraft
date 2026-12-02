@@ -250,11 +250,20 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
         // Vertical type: columns run along the box height.
         let (x, width) = if l.vertical { (y, height) } else { (x, width) };
         let baseline = l.lines.first().map_or(0.0, |ln| ln.baseline);
+        // Lines the box hides are dropped (#18341); automation and OK follow this path.
+        let dropped = if l.overflows(&t.text) {
+            let end = l.lines.last().map_or(0, |ln| ln.range.end);
+            let gone = t.text[end..].chars().count();
+            replace_text(t, end, t.text.len(), "");
+            gone
+        } else {
+            0
+        };
+        let l = layout_at(dpi, t);
         // A hard return at every soft wrap: when the wrap falls on a space, replace that space so
         // the text length is unchanged (#18340); otherwise insert a return (not measured for
         // mid-word / after-hyphen wraps keeps today's insert).
         let mut breaks: Vec<usize> = l.lines.windows(2).filter(|w| w[0].paragraph == w[1].paragraph).map(|w| w[1].range.start).collect();
-        // Lines a box overflows are dropped from the layout; keep their text after a break.
         breaks.sort_unstable();
         breaks.dedup();
         for at in breaks.iter().rev() {
@@ -273,9 +282,9 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
         // `baseline` is in line space (it already includes the box edge).
         let (tx, ty) = l.to_text(ax, baseline);
         t.transform = then_translate(&t.transform, f64::from(tx), f64::from(ty));
-        Ok(breaks.len())
+        Ok((breaks.len(), dropped))
     })?;
-    Ok(json!({"inserted": r}))
+    Ok(json!({"inserted": r.0, "dropped": r.1}))
 }
 
 // ---------- outlines → paths ----------
@@ -1287,6 +1296,10 @@ mod type_convert_paragraph_box_tests;
 #[cfg(test)]
 #[path = "type_convert_point_wrap_tests.rs"]
 mod type_convert_point_wrap_tests;
+
+#[cfg(test)]
+#[path = "type_convert_point_overflow_tests.rs"]
+mod type_convert_point_overflow_tests;
 
 #[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]
