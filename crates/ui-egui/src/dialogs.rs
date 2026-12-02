@@ -903,6 +903,8 @@ mod tests;
 pub mod tiff_options_ui;
 pub mod vp_ui;
 pub mod wide_angle_ui;
+#[cfg(test)]
+mod workspace_undo_keys_tests;
 
 /// Confirm and cancel a dialog from a test, on the app's own context.
 #[cfg(test)]

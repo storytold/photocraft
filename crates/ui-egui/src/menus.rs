@@ -58,10 +58,12 @@ pub(crate) fn command_gate(app: &PhotocraftApp) -> CommandGate {
     let (gate, rules) = menu_gate(app);
     // The refusals follow the rows' rules, so they are derived from the facts the menu model is built from.
     let refused = craft::ui::runtime::derived::derived(app.ctx(), egui::Id::unique("photocraft-refused-commands"), &facts::MenuFacts::of(app), || refused(app));
-    let fill_history = crate::caf_ui::owns_history_shortcuts(app) && !crate::prefs_ui::recording(app);
-    CommandGate::new(GateProps { gate, rules, refused, fill_history }, |props, command| {
-        // The workspace declares these same IDs. Let the runtime route them to its history while the app menu stays blocked.
-        (props.fill_history && matches!(command.id.as_str(), "edit.undo" | "edit.redo")) || gated(&props.gate, &props.rules, &props.refused, command)
+    // Under a dialog, Undo and Redo are the framework's edit commands that a dialog or workspace with a history of its
+    // own declares (`take_step`); the runtime's declared rule delivers them to it, or refuses them when none declares
+    // them, so they never reach the document's history (#18553). Edit › Undo in the menus still reads `allows`.
+    let dialog_steps = app.dialog_open() && !crate::prefs_ui::recording(app);
+    CommandGate::new(GateProps { gate, rules, refused, dialog_steps }, |props, command| {
+        (props.dialog_steps && is_dialog_step(command)) || gated(&props.gate, &props.rules, &props.refused, command)
     })
 }
 
@@ -71,7 +73,13 @@ struct GateProps {
     gate: Gate,
     rules: ModalRules,
     refused: Arc<Vec<CommandRef>>,
-    fill_history: bool,
+    dialog_steps: bool,
+}
+
+/// Whether `command` is the framework's Undo or Redo, which a dialog's own history takes.
+fn is_dialog_step(command: &CommandRef) -> bool {
+    use craft::ui::runtime::commands::{CommandSet, EditCommands};
+    command.params.is_null() && [EditCommands::Undo, EditCommands::Redo].iter().any(|step| command.id == step.id())
 }
 
 /// [`command_gate`]'s test for one command, for callers that hold no gate.
