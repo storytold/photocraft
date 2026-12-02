@@ -153,7 +153,7 @@ fn grayscale_duotone_and_multichannel_keep_their_previous_defaults_and_enabled_s
 #[test]
 fn masking_is_limited_to_the_disabled_convert_form_and_command_defaults_are_unchanged() {
     let spec = photocraft_engine::commands::find(CONVERT_PROFILE).unwrap();
-    assert!(Param::parse_list(spec.params).iter().any(|p| p.key == "dither" && matches!(p.kind, ParamKind::Bool { default: false })));
+    assert!(Param::parse_list(spec.params).iter().any(|p| p.key == "dither" && matches!(p.kind, ParamKind::Bool { default: false, .. })));
     let mut fields = DialogFields::new();
     fields.set("flatten", true);
     assert_eq!(command_params(CONVERT_PROFILE, &fields)["flatten"], true, "no form state means no override");

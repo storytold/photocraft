@@ -391,7 +391,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
         for param in &mut list {
             if param.key == "dither" {
-                if let ParamKind::Bool { default } = &mut param.kind {
+                if let ParamKind::Bool { default, .. } = &mut param.kind {
                     *default = true;
                 }
                 *param = param.clone().enabled_when(CONVERT_DITHER_ENABLED, true);
