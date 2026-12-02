@@ -243,6 +243,12 @@ pub struct SaveParams {
     /// Preferences › File Handling decides).
     #[serde(default, rename = "maximizeCompatibility")]
     pub maximize_compatibility: Option<bool>,
+    /// The document metadata a flat export embeds: "all" (the default) keeps the document's XMP
+    /// packet and free-form text where the format holds them; "none" leaves them out. Nothing
+    /// else changes: the ICC profile, EXIF and resolution are still written. PSD, PSB and
+    /// .pcraft always keep the XMP. Headless mode only.
+    #[serde(default)]
+    pub metadata: Option<String>,
     #[serde(default)]
     pub index: Option<usize>,
 }
@@ -1314,6 +1320,11 @@ impl PhotocraftMcp {
             Some((_, Some(c))) => Some(c),
             Some((c, None)) => return Ok(fail(format!("`ddsCompression` must be none, bc1, bc2 or bc3, got {c:?}"))),
         };
+        let xmp = match p.metadata.as_deref() {
+            None | Some("all") => photocraft_io::XmpEmbed::All,
+            Some("none") => photocraft_io::XmpEmbed::None,
+            Some(m) => return Ok(fail(format!("`metadata` must be none or all, got {m:?}"))),
+        };
         if let Some(b) = self.bridge_client() {
             // The bridge forwards to the running app's `app.save`, which takes only an optional
             // path (without one it writes back to the document's own layered file, as headless
@@ -1328,6 +1339,7 @@ impl PhotocraftMcp {
                 p.pcraft_full_composite.is_some().then_some("pcraftFullComposite"),
                 dpx_bits.is_some().then_some("dpxBits"),
                 p.pdf_spot_plates.is_some().then_some("pdfSpotPlates"),
+                p.metadata.is_some().then_some("metadata"),
                 p.index.is_some().then_some("index"),
             ]
             .into_iter()
@@ -1372,6 +1384,7 @@ impl PhotocraftMcp {
                     tga_bits,
                     pdf_spot_plates: p.pdf_spot_plates.unwrap_or(true),
                     pcraft_full_composite: p.pcraft_full_composite.unwrap_or(false),
+                    xmp,
                     ..Default::default()
                 };
                 opts.encode.dpx_bits = dpx_bits;
