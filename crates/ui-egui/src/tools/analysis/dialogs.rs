@@ -212,7 +212,12 @@ fn pixel_length_limit(width: u32, height: u32) -> f64 {
 }
 
 fn committed_logical_length(length: f64, previous: Option<f64>) -> f64 {
-    if previous == Some(length) || !(0.0001..=10000.0).contains(&length) { length } else { (length * 10000.0).round() / 10000.0 }
+    if previous == Some(length) || !(0.0001..=10000.0).contains(&length) {
+        length
+    } else {
+        // Commit the same four-place spelling as the readout, including half-even ties (0.03125 → 0.0312).
+        format!("{length:.4}").parse().unwrap_or(length)
+    }
 }
 
 /// The Measurement Scale readout: `<px> pixel(s) = <length, 4 decimals> <units>`, with `decimal` as the decimal mark,

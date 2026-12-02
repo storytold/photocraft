@@ -71,3 +71,41 @@ fn logical_alert_pads_both_bounds_without_changing_direct_engine_precision() {
     let scale = &h.state().session.active().unwrap().doc.measurement.scale;
     assert_eq!((scale.pixel_length, scale.logical_length), (10001.0, 2.123456));
 }
+
+#[test]
+fn logical_length_commit_uses_the_readouts_half_even_ties_and_keeps_untouched_values() {
+    for (length, expected) in [(0.03125, 0.0312), (0.09375, 0.0938), (0.15625, 0.1562), (0.21875, 0.2188)] {
+        let mut values = craft::ui::patterns::form_dialogs::DialogFields::new();
+        values.set("pixelLength", 1.0);
+        values.set("logicalLength", length);
+        values.set("units", "cm");
+        let committed = super::committed_logical_length(length, Some(1.0));
+        assert_eq!(committed, expected);
+        assert_eq!(super::scale_readout(&values, '.'), format!("1 pixel(s) = {committed:.4} cm"));
+        let comma = format!("{committed:.4}").replace('.', ",");
+        assert_eq!(super::scale_readout(&values, ','), format!("1 pixel(s) = {comma} cm"));
+        assert_eq!(super::committed_logical_length(length, Some(length)), length, "an untouched scripted tie is not rounded");
+    }
+    for length in [0.0, -0.03125, 10001.123456] {
+        assert_eq!(super::committed_logical_length(length, Some(1.0)), length, "legacy out-of-range values stay unchanged");
+    }
+}
+
+#[test]
+fn logical_half_even_value_commits_from_the_actual_field_without_an_alert() {
+    for edited in [false, true] {
+        let initial = (!edited).then(|| json!({"pixelLength":1000.0,"logicalLength":0.03125,"units":"cm"}));
+        let mut h = open(400, 300, initial);
+        if edited {
+            type_and_tab(&mut h, Role::SpinButton, "Logical Length", &localized("0.03125"));
+        }
+        assert_eq!(alert(&h), None);
+        assert_eq!(fields(&h).number("logicalLength"), Some(0.03125));
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert_eq!(h.state().session.active().unwrap().doc.measurement.scale.logical_length, if edited { 0.0312 } else { 0.03125 });
+        if !edited {
+            assert_eq!(h.state().session.active().unwrap().doc.measurement.scale.pixel_length, 1000.0);
+        }
+    }
+}
