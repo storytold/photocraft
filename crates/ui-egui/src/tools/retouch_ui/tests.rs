@@ -911,17 +911,16 @@ fn patch_offset_with_no_room_or_an_empty_selection_does_not_panic() {
 /// The clamp follows the tool the drag started with, not the toolbar's current one.
 #[test]
 fn patch_offset_follows_the_drags_own_tool() {
-    let mut app = app();
-    app.run("select.rect", json!({"x": 40, "y": 20, "width": 20, "height": 20})).unwrap();
-    app.ui.tool = Tool::ContentAwareMove;
-    app.drag = Some(crate::canvas::Drag::new(Tool::Patch, [50.0, 30.0], vec![[50.0, 30.0, 1.0]], egui::Modifiers::NONE, false));
-    // Strict: the whole outline stays on the canvas.
-    assert_eq!(patch_offset(&mut app, [50.0, 30.0], [-500.0, 30.0]), [-40, 0]);
-    // And the other way round: a Content-Aware Move drag keeps the loose clamp.
-    app.ui.tool = Tool::Patch;
-    app.drag = Some(crate::canvas::Drag::new(Tool::ContentAwareMove, [50.0, 30.0], vec![[50.0, 30.0, 1.0]], egui::Modifiers::NONE, false));
-    assert_eq!(patch_offset(&mut app, [50.0, 30.0], [-500.0, 30.0]), [-59, 0]);
-    app.drag = None;
+    // The Patch drag keeps the whole outline on the canvas. Content-Aware Move keeps one pixel there.
+    for (pressed, toolbar, expected) in [(Tool::Patch, Tool::ContentAwareMove, [-40, 0]), (Tool::ContentAwareMove, Tool::Patch, [-59, 0])] {
+        let mut app = app();
+        app.run("select.rect", json!({"x": 40, "y": 20, "width": 20, "height": 20})).unwrap();
+        app.ui.tool = pressed;
+        tool_event(&mut app, ToolEvent::Down { x: 50.0, y: 30.0, pressure: 1.0 }, egui::Modifiers::NONE);
+        assert_eq!(app.canvas_tools.retouch.press().map(|press| press.tool), Some(pressed));
+        app.ui.tool = toolbar;
+        assert_eq!(patch_offset(&mut app, [50.0, 30.0], [-500.0, 30.0]), expected);
+    }
 }
 
 /// #12453: an inverted selection (Select All minus a hole near the edge) is planned by the engine over
@@ -932,7 +931,7 @@ fn content_aware_move_drag_clamp_uses_the_canvas_for_an_inverted_selection() {
     app.ui.tool = Tool::ContentAwareMove;
     let mut sel = photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
     sel.write_interleaved(photocraft_geom::Rect::new(90, 20, 98, 40), &[0u8; 8 * 20]);
-    std::sync::Arc::make_mut(&mut app.session.active_mut().unwrap().doc).selection = Some(sel);
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).selection = Some(sel);
     // Clamped to the hole's bounds this would stop at 9 (100 - 90 - 1); on the canvas a one pixel
     // overlap allows up to 99.
     assert_eq!(patch_offset(&mut app, [50.0, 30.0], [70.0, 30.0]), [20, 0]);
@@ -948,15 +947,15 @@ fn transform_on_drop_box_uses_the_canvas_for_an_inverted_selection() {
     app.ui.tool = Tool::ContentAwareMove;
     let mut sel = photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
     sel.write_interleaved(photocraft_geom::Rect::new(90, 20, 98, 40), &[0u8; 8 * 20]);
-    std::sync::Arc::make_mut(&mut app.session.active_mut().unwrap().doc).selection = Some(sel);
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).selection = Some(sel);
     assert!(crate::cam_transform::begin(&mut app, [5, 0]));
-    assert_eq!(app.ui.cam_transform.as_ref().unwrap().frame.rect, [5.0, 0.0, 105.0, 60.0]);
+    assert_eq!(app.ui.cam_transform.as_ref().unwrap().session.rect(), craft::behavior::kurbo::Rect::new(5.0, 0.0, 105.0, 60.0));
     // A plain Select All has no tiles at all; the box still comes up.
     app.ui.cam_transform = None;
-    std::sync::Arc::make_mut(&mut app.session.active_mut().unwrap().doc).selection =
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).selection =
         Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
     assert!(crate::cam_transform::begin(&mut app, [5, 0]));
-    assert_eq!(app.ui.cam_transform.as_ref().unwrap().frame.rect, [5.0, 0.0, 105.0, 60.0]);
+    assert_eq!(app.ui.cam_transform.as_ref().unwrap().session.rect(), craft::behavior::kurbo::Rect::new(5.0, 0.0, 105.0, 60.0));
 }
 
 /// An empty Clone Source slot refuses to paint, as with no source at all: the ⌥-click point left
