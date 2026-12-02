@@ -495,13 +495,22 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
     // `select: false`: the targeted layer stays targeted, as when a Photoshop action's `set`
     // names the Background while another layer is selected.
     let select = p.get("select").and_then(Value::as_bool).unwrap_or(true);
-    let id = s.edit("Layer From Background", |doc, active| {
+    // `show: false`: an action's `set` step on the Background replays the conversion and keeps
+    // its visibility, like the implicit conversions.
+    let show = p.get("show").and_then(Value::as_bool).unwrap_or(true);
+    // The reference names the state "Make Layer" however the command runs (#16760).
+    let id = s.edit("Make Layer", |doc, active| {
         let bg = doc.background().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         let (id, name) = (bg.id, lowest_free_layer_name(doc, bg.id));
         // The name is read before the layer is unlocked, from the other layers' names.
         let l = doc.background_mut().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         unlock_background(l);
         l.name = name;
+        // Only this explicit conversion shows a hidden Background, as in the reference
+        // application; implicit ones through `background_to_layer` keep its visibility.
+        if show {
+            l.visible = true;
+        }
         if select || active.is_none() {
             *active = Some(id);
         }
@@ -549,7 +558,16 @@ pub fn background_to_layer(doc: &mut photocraft_doc::Document, id: photocraft_do
 
 fn toggle_mask(s: &mut Session, p: &Value, key: &str) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let label = if key == "enabled" { "Enable/Disable Layer Mask" } else { "Link/Unlink Layer Mask" };
+    // A call that says the direction (the Layers panel's ⇧-click and chain) is named by it, as in Photoshop
+    // (#16786); a plain toggle (Layer › Layer Mask) keeps its two-way name.
+    let label = match (key, p.get(key).and_then(Value::as_bool)) {
+        ("enabled", Some(true)) => "Enable Layer Mask",
+        ("enabled", Some(false)) => "Disable Layer Mask",
+        ("enabled", None) => "Enable/Disable Layer Mask",
+        (_, Some(true)) => "Link Mask",
+        (_, Some(false)) => "Unlink Mask",
+        (_, None) => "Link/Unlink Layer Mask",
+    };
     let v = s.edit(label, |doc, _| {
         let m = doc.layer_mut(id).and_then(|l| l.mask.as_mut()).ok_or(EngineError::Other("the layer has no layer mask".into()))?;
         let slot = if key == "enabled" { &mut m.enabled } else { &mut m.linked };
@@ -618,13 +636,13 @@ fn is_empty_layer(l: &Layer) -> bool {
     }
 }
 
-/// Layer › Ungroup Layers: replace the selected group with its children in place, the topmost
-/// child becoming active. Ungrouping an empty group next to other layers simply removes it;
-/// when it is the only root layer the edit is refused, as `layer.delete` refuses to drop the
-/// last layer (#11118).
+/// Layer › Ungroup Layers: replace the selected group with its children in place, selecting
+/// every former direct child with the topmost one active (#17362). Ungrouping an empty group
+/// next to other layers simply removes it; when it is the only root layer the edit is refused,
+/// as `layer.delete` refuses to drop the last layer (#11118).
 fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    s.edit("Ungroup Layers", |doc, active| {
+    let former = s.edit("Ungroup Layers", |doc, active| {
         let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
         let g = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let LayerContent::Group(group) = &g.content else {
@@ -641,12 +659,19 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
         let sib = if parent.is_empty() { &mut doc.layers } else { doc.layer_at_mut(parent).and_then(Layer::children_mut).ok_or(EngineError::NoLayer(id))? };
         sib.remove(idx);
         let top = children.last().map(|l| l.id);
+        let ids: Vec<LayerId> = children.iter().map(|l| l.id).collect();
         for (k, l) in children.into_iter().enumerate() {
             sib.insert(idx + k, l);
         }
         *active = top.or_else(|| doc.top_layer());
-        Ok(())
+        Ok(ids)
     })?;
+    // The measured reference row: every former direct child is selected and the first (topmost)
+    // one is active; any other selection is replaced. An empty group leaves today's target
+    // (not measured).
+    if let Some(top) = former.last().copied() {
+        crate::layer_multi_cmds::reselect(s, former, Some(top));
+    }
     Ok(Value::Null)
 }
 
@@ -655,7 +680,7 @@ fn set_visible(s: &mut Session, p: &Value, visible: bool) -> Result<Value> {
         return crate::layer_multi_cmds::set_visible_selected(s, visible);
     }
     let id = layer_param(s, p)?;
-    s.edit_visibility(if visible { "Show Layer" } else { "Hide Layer" }, |doc, _| {
+    s.edit_visibility(if visible { "Show Layer" } else { "Layer Visibility" }, |doc, _| {
         doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.visible = visible;
         Ok(())
     })?;
@@ -1023,7 +1048,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Layer From Background…",
             &["Layer", "New"],
             None,
-            r##"{"ifPresent":bool=false (true: a document without a Background is left as it is, as a Photoshop action's step needs on an image that opened as a normal layer),"select":bool=true (false: the targeted layer stays targeted)}"##,
+            r##"{"ifPresent":bool=false (true: a document without a Background is left as it is, as a Photoshop action's step needs on an image that opened as a normal layer),"select":bool=true (false: the targeted layer stays targeted),"show":bool=true (true: a hidden Background becomes a visible layer, as the menu command does; false: it keeps its visibility, as an action's step does)}"##,
             has_background,
             layer_from_background
         ),
@@ -1220,4 +1245,11 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "layer_from_background_visible_tests.rs"]
+mod layer_from_background_visible_tests;
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "layer_from_background_history_tests.rs"]
+mod layer_from_background_history_tests;

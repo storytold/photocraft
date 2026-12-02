@@ -654,3 +654,21 @@ fn photomerge_open_documents_ignores_the_folder() {
         let _ = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "reposition", "paths": paths}));
     }
 }
+
+/// Vignette Removal brightens a Lab colour as brighter light would, in the linear toe of L* too: its linear red, green
+/// and blue grow by one ratio, so the colour keeps its hue and saturation (#14197).
+#[test]
+fn a_brightened_lab_shadow_keeps_its_colour() {
+    use photocraft_color::convert::{lab_to_srgb, srgb_to_linear};
+    let linear = |q: &[f32]| lab_to_srgb([q[0] * 100.0, q[1] * 255.0 - 128.0, q[2] * 255.0 - 128.0]).map(srgb_to_linear);
+    let fmt = PixelFormat::new(ColorMode::Lab, SampleType::F32, true);
+    for lab in [[4.0f32, 3.0, -2.0], [40.0, 20.0, -15.0]] {
+        let mut q = [lab[0] / 100.0, (lab[1] + 128.0) / 255.0, (lab[2] + 128.0) / 255.0, 1.0];
+        let before = linear(&q);
+        brighten_lab(&mut q, 1.3, fmt);
+        let after = linear(&q);
+        let grow = after.iter().zip(&before).map(|(a, b)| a / b).collect::<Vec<_>>();
+        assert!(grow[0] > 1.0, "{lab:?} brightens: {grow:?}");
+        assert!(grow.iter().all(|g| (g / grow[0] - 1.0).abs() < 0.01), "{lab:?}: every channel grows alike: {before:?} → {after:?}");
+    }
+}

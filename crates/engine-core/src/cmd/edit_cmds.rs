@@ -158,6 +158,16 @@ fn has_pixels(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
+/// Layer Via Cut is greyed while a group around the active layer has Lock All (#18277). A Lock All on the layer
+/// itself and the other lock kinds were not measured: the entry stays enabled and running it is refused.
+fn can_layer_via_cut(s: &Session) -> std::result::Result<(), String> {
+    has_pixels(s)?;
+    let d = s.active().ok_or("no document open")?;
+    let path = d.active_layer.and_then(|id| d.doc.path_of(id)).unwrap_or_default();
+    let groups = path.split_last().map_or(&[][..], |(_, groups)| groups);
+    if d.doc.locks_at(groups).all { Err("the layer is in a locked group".into()) } else { Ok(()) }
+}
+
 /// Copy only reads: any layer that shows pixels will do, so a smart object, type or shape layer
 /// copies what it shows (Photoshop).
 fn has_layer_pixels(s: &Session) -> std::result::Result<(), String> {
@@ -685,6 +695,7 @@ fn new_from_clipboard(s: &mut Session) -> Result<Value> {
     let mut l = Layer::raster(doc.next_layer_name("Layer"), target);
     *crate::pixels_mut(&mut l)? = if moved.format() == target { moved } else { moved.convert(target) };
     doc.layers.push(l);
+    doc.metadata.xmp = Some(crate::file_cmds::starting_xmp(&doc).into());
     let i = s.add_document(doc, None);
     // Clipboard content has never been saved; closing this tab must ask before discarding it.
     if let Some(st) = s.active_mut() {
@@ -887,7 +898,8 @@ fn toggle_last_state(s: &mut Session) -> Result<Value> {
 /// Edit › Transform › Again: replay the last `edit.transform` on the selected layers (#6501).
 fn transform_again(s: &mut Session) -> Result<Value> {
     let ids = s.active().map(crate::transform_cmds::selection_targets).unwrap_or_default();
-    let p = transform_again_params(s, &ids)?;
+    let mut p = transform_again_params(s, &ids)?;
+    p["stepName"] = json!(crate::transform_cmds::TRANSFORM_AGAIN);
     s.execute("edit.transform", p)
 }
 
@@ -919,11 +931,24 @@ fn transform_again_copy(s: &mut Session) -> Result<Value> {
     }
 }
 
+fn last_transform(s: &Session) -> Result<&Value> {
+    s.journal
+        .iter()
+        .rev()
+        .find(|(id, _)| id == "edit.transform")
+        .map(|(_, params)| params)
+        .ok_or_else(|| EngineError::Other("there is no transform to repeat".into()))
+}
+
+fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    last_transform(s).map(|_| ()).map_err(|error| error.to_string())
+}
+
 /// The `edit.transform` params that repeat the last transform on the layers `ids` (their frame
 /// together is the box it starts from).
 fn transform_again_params(s: &Session, ids: &[LayerId]) -> Result<Value> {
-    let (_, last) =
-        s.journal.iter().rev().find(|(id, _)| id == "edit.transform").cloned().ok_or(EngineError::Other("there is no transform to repeat".into()))?;
+    let last = last_transform(s)?;
     let (rect, quad) = (last.get("rect").cloned(), last.get("quad").cloned());
     let mut p = json!({"interpolation": last.get("interpolation").cloned().unwrap_or(json!("bicubic"))});
     match (rect, quad, last.get("matrix").cloned()) {
@@ -1251,13 +1276,13 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| paste(s, p, true)
         ),
         spec!("layer.new.layerViaCopy", "Layer Via Copy", &["Layer", "New"], Some("Cmd+J"), "{}", has_doc, |s, _| layer_via(s, false)),
-        spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", has_pixels, |s, _| layer_via(s, true)),
+        spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", can_layer_via_cut, |s, _| layer_via(s, true)),
         spec!("layer.mergeVisible", "Merge Visible", &["Layer"], Some("Cmd+Shift+E"), "{}", has_doc, |s, _| merge_visible(s)),
         spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_pixels, |s, _| auto_adjust(s, "tone")),
         spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", has_pixels, |s, _| auto_adjust(s, "contrast")),
         spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", has_pixels, |s, _| auto_adjust(s, "color")),
         spec!("edit.toggleLastState", "Toggle Last State", &["Edit"], Some("Cmd+Alt+Z"), "{}", has_doc, |s, _| toggle_last_state(s)),
-        spec!("edit.transform.again", "Again", &["Edit", "Transform"], Some("Cmd+Shift+T"), "{}", has_doc, |s, _| transform_again(s)),
+        spec!("edit.transform.again", "Again", &["Edit", "Transform"], Some("Cmd+Shift+T"), "{}", can_transform_again, |s, _| transform_again(s)),
         spec!(
             "edit.transform.againCopy",
             "Transform Again on a Copy",
@@ -1313,3 +1338,11 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "layer_via_cut_locked_group_tests.rs"]
+mod layer_via_cut_locked_group_tests;
+
+#[cfg(test)]
+#[path = "transform_again_needs_prior_tests.rs"]
+mod transform_again_needs_prior_tests;

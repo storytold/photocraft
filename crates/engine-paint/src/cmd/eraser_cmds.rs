@@ -113,7 +113,7 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (x, y) = (coord("x")?.floor() as i32, coord("y")?.floor() as i32);
     let tolerance = number(p, CMD, "tolerance", 32.0, 0.0..=255.0)? as f32;
-    let opacity = number(p, CMD, "opacity", 100.0, 1.0..=100.0)? as f32 / 100.0;
+    let percent = number(p, CMD, "opacity", 100.0, 1.0..=100.0)? as f32;
     let (anti_alias, contiguous, sample_all) = (flag(p, "antiAlias", true), flag(p, "contiguous", true), flag(p, "sampleAllLayers", false));
     // #12032: an Indexed Color or a Bitmap document gets the reference's alert before anything is
     // sampled or edited, so the click changes nothing: no pixels, no selection, no History step,
@@ -133,12 +133,30 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(damage(s, Rect::EMPTY, false));
         }
     }
+    /// The bounding rectangle of a selection whose pixels are all fully selected or not selected, on the canvas.
+    /// `None` for one with partly selected pixels (feathered, anti-aliased), and for an empty one.
+    fn hard_bounds(selection: &photocraft_raster::Surface, canvas: Rect) -> Option<Rect> {
+        let bounds = selection.content_bounds();
+        if bounds.is_empty() || selection.default_pixel().first().is_some_and(|v| *v > 0.0) {
+            return None;
+        }
+        let channels = selection.channels().max(1);
+        let hard = (bounds.y0..bounds.y1).step_by(64).all(|y| {
+            let rows = Rect::new(bounds.x0, y, bounds.x1, y.saturating_add(64).min(bounds.y1));
+            selection.read_region(rows).chunks_exact(channels).all(|px| px[0] <= 0.0 || px[0] >= 1.0)
+        });
+        hard.then(|| bounds.intersect(&canvas))
+    }
     let (area, img) = if sample_all {
         crate::selection_cmds::sample_rgba8(s, true)?
     } else {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
-        (d.doc.bounds(), sel::rgba8_image(surf, d.doc.bounds()))
+        // #18068: with a selection, a contiguous fill runs inside the selection's bounding rectangle, over selected
+        // and unselected pixels alike, and a seed outside that rectangle finds nothing. A selection with partly
+        // selected pixels and Sample All Layers were not measured and keep the whole canvas.
+        let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
+        (area, sel::rgba8_image(surf, area))
     };
     // The reference's colour distance is measured for 8-bit RGB only (#11995).
     let rgb8 = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8);
@@ -161,6 +179,11 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
         let fmt = surf.format();
         // Locked transparency: paint the background colour instead (Photoshop).
         let lock_color = lock.then(|| photocraft_raster::from_rgba(&fmt, [bg[0], bg[1], bg[2], 1.0]));
+        // #18069: the percent becomes the strength the layer's mode and depth give it (255 steps in 8-bit RGB).
+        // Painting toward the background colour with Sample All Layers, or from a fully transparent seed, is not
+        // measured and keeps Opacity / 100.
+        let unmeasured = lock && (sample_all || surf.rgba(x, y)[3] <= 0.0);
+        let opacity = if unmeasured { percent / 100.0 } else { photocraft_algo::erase::opacity_strength(percent, fmt.mode, fmt.sample) };
         Ok(photocraft_algo::erase::magic_erase(surf, &region, opacity, selection.as_ref(), lock_color.as_deref()))
     })?;
     Ok(damage(s, dmg, true))
@@ -199,8 +222,9 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
         return Err(e);
     }
     let colors = crate::color_channels::target(s, p)?;
-    // Measured: one colour channel of an RGB document. Other partial sets keep erasing those channels.
-    if d.doc.mode == ColorMode::Rgb && colors.is_some_and(|c| c.len() == 1) {
+    // Measured: any colour-channel set of an RGB document short of all three, one channel as much
+    // as two (#12488, #18096). CMYK inks and Lab components were not measured and keep erasing.
+    if d.doc.mode == ColorMode::Rgb && colors.is_some_and(|c| c.len() < d.doc.mode.color_channels()) {
         return Err(EngineError::Other(CHANNEL_TARGET_REFUSED.into()));
     }
     Ok((Stroke { brush, points: pts }, bs, id, colors))
@@ -332,6 +356,8 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod magic_eraser_contiguous_selection_bounds_tests;
+#[cfg(test)]
 mod magic_eraser_mode_refusal_tests;
 #[cfg(test)]
 mod magic_eraser_tolerance_tests;
@@ -344,3 +370,7 @@ mod transparency_lock_tests;
 #[cfg(test)]
 #[path = "background_eraser_channel_target_tests.rs"]
 mod channel_target_tests;
+
+#[cfg(test)]
+#[path = "background_eraser_two_channel_target_tests.rs"]
+mod two_channel_target_tests;
