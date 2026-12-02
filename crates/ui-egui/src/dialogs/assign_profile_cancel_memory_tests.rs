@@ -106,7 +106,7 @@ fn cancel_keeps_the_pick_but_restores_document_profile_and_appearance() {
     new_document(&mut app, "rgb");
     app.background_jobs = false;
     let before = app.session.active().unwrap().doc.clone();
-    let pixels = photocraft_compose::flatten(&before).px;
+    let pixels = photocraft_compose::flatten(&before).px.clone();
     let history = app.session.active().unwrap().history.past_len();
     let id = open(&mut app);
     set(&mut app, id, "profile", json!("adobe-rgb-compat"));
