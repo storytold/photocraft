@@ -25,6 +25,9 @@ pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    if crate::perspective_crop_ui::blocks_menu(app, id) {
+        return false;
+    }
     // Shortcut-only: the tool host owns presses during a gesture.
     if id == "layer.selectUnderCursor" {
         return app.session.active().is_some() && !app.brush_resize.active();

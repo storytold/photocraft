@@ -84,6 +84,8 @@ fn a_complete_quad_gates_file_and_window_actions_until_cleared() {
         assert_eq!(drawing[id], idle[id], "{id} keeps its ordinary availability");
     }
     assert!(control(&mut app, "ui.menu.invoke", json!({"id": "window.document.1"})).is_err());
+    let ctx = app.ctx().clone();
+    assert!(crate::menus::invoke(&mut app, &ctx, "window.document.1", json!({})).is_err());
     assert_eq!(app.session.active_index(), Some(0));
     assert!(perspective_crop_ui::quad(&app).is_some());
 

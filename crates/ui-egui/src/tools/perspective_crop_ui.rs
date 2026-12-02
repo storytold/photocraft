@@ -48,6 +48,29 @@ pub(crate) fn quad(app: &PhotocraftApp) -> Option<[[f64; 2]; 4]> {
     quad.map(|q| q.map(|p| [p.x, p.y]))
 }
 
+/// The document whose completed quad limits the File and Window menus. The first three corner clicks leave them alone.
+pub(crate) fn menu_document(app: &PhotocraftApp) -> Option<usize> {
+    if app.ui.tool == Tool::PerspectiveCrop && app.canvas_tools.perspective.tool.quad().is_some() { app.session.active_index() } else { None }
+}
+
+/// Whether a menu command remains available while the given document has a complete Perspective Crop quad.
+pub(crate) fn menu_available(id: &str, active: usize) -> bool {
+    if id.starts_with("file.") {
+        return matches!(id, "file.close" | "file.save" | "file.saveAs" | "file.saveACopy" | "file.exit");
+    }
+    if let Some(index) = id.strip_prefix(crate::menus::DOCUMENT_ITEM) {
+        return index.parse::<usize>() == Ok(active);
+    }
+    !id.starts_with("window.arrange.")
+        && !id.starts_with("window.workspace.")
+        && !matches!(id, "window.newWindowForDocument" | "window.panel.adjustments" | "window.panel.contextualTaskBar" | "window.toggle.contextualTaskBar")
+}
+
+/// A direct shell invocation must obey the same rule as the visible menus.
+pub(crate) fn blocks_menu(app: &PhotocraftApp, id: &str) -> bool {
+    menu_document(app).is_some_and(|active| !menu_available(id, active))
+}
+
 /// Drops the quad and the clicked corners.
 pub fn cancel(app: &mut PhotocraftApp) {
     app.canvas_tools.perspective.tool.clear();
