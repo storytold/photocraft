@@ -761,6 +761,9 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if command == super::rotate_canvas_ui::COMMAND {
         super::rotate_canvas_ui::command_params(&mut map);
     }
+    if command == crate::dialogs::fit_image_ui::COMMAND {
+        crate::dialogs::fit_image_ui::command_values(fields, &mut map);
+    }
     if command == super::auto_align_ui::COMMAND {
         super::auto_align_ui::command_params(&mut map, fields);
     }
