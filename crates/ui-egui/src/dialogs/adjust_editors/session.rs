@@ -122,6 +122,10 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
             }
             Err(_) => committed,
         }
+    } else if matches!(adj, Adjustment::ColorLookup { .. }) {
+        // A new layer's state, as the reference application's reset: no LUT, Dither on, tetrahedral (#18364). The
+        // kind's params hold no LUT, so its defaults alone would keep the one loaded.
+        json!({"lut": "none", "interpolation": "tetrahedral", "dither": true})
     } else {
         adjust_params::default_for(kind, mode).map_or_else(|_| json!({}), |defaults| adjust_params::to_params(&defaults))
     };

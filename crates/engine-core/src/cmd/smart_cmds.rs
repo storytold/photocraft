@@ -95,6 +95,21 @@ fn active_smart(s: &Session) -> std::result::Result<&SmartObject, String> {
 fn has_smart(s: &Session) -> std::result::Result<(), String> {
     active_smart(s).map(|_| ())
 }
+/// Layer ▸ Smart Objects ▸ Reset Transform: one smart object on its own, not fully locked. Measured
+/// in the reference application (#18287): greyed with Lock All on the object and with two or more
+/// layers selected, whatever their kinds. Lock Position or Lock Image Pixels alone, and a smart
+/// object inside a locked group, were not measured: they keep the transform's own refusal.
+fn can_reset_transform(s: &Session) -> std::result::Result<(), String> {
+    active_smart(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() > 1 {
+        return Err("several layers are selected; Reset Transform works on one smart object".into());
+    }
+    if d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| l.locks.all) {
+        return Err("the smart object is locked (Lock All)".into());
+    }
+    Ok(())
+}
 fn has_linked(s: &Session) -> std::result::Result<(), String> {
     match active_smart(s)?.source {
         SmartSource::Linked { .. } => Ok(()),
@@ -146,6 +161,13 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
+fn can_update_all_contents(s: &Session) -> std::result::Result<(), String> {
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed) && !doc.walk().iter().any(|(_, _, layer)| matches!(&layer.content, LayerContent::Smart(_))) {
+        return Err("the document has no smart object".into());
+    }
+    Ok(())
+}
 fn has_smart_filters(s: &Session) -> std::result::Result<(), String> {
     if active_smart(s)?.smart_filters.is_empty() { Err("the smart object has no smart filters".into()) } else { Ok(()) }
 }
@@ -157,12 +179,16 @@ fn has_filter_mask(s: &Session) -> std::result::Result<(), String> {
     active_smart(s)?.filter_mask.as_ref().map(|_| ()).ok_or_else(|| "the smart object has no filter mask".into())
 }
 fn convertible(s: &Session) -> std::result::Result<(), String> {
-    let d = s.active().ok_or("no document open")?;
-    let id = d.active_layer.ok_or("no active layer")?;
-    d.doc.layer(id).map(|_| ()).ok_or_else(|| "no active layer".into())
+    let mode = s.active().ok_or("no document open")?.doc.mode;
+    match mode {
+        ColorMode::Bitmap => return Err("Convert to Smart Object is unavailable in Bitmap mode".into()),
+        ColorMode::Indexed => return Err("Convert to Smart Object is unavailable in Indexed Color mode".into()),
+        _ => {}
+    }
+    super::enabled::has_layer(s)
 }
 fn not_smart(s: &Session) -> std::result::Result<(), String> {
-    convertible(s)?;
+    super::enabled::has_layer(s)?;
     if active_smart(s).is_ok() { Err("the layer is already a smart object".into()) } else { Ok(()) }
 }
 
@@ -246,7 +272,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reset Transform",
             SO,
             r##"{"layer":id?} (the placement returns to 100 % of the current contents' own size with rotation, skew, Distort, Perspective and the Warp cleared, centred on the average of the placement's four corners; the smart filters stay; refused with nothing changed when the object can't be re-rendered (a visible filter PhotoCraft doesn't have, or contents that can't be read); one undo step)"##,
-            has_smart,
+            can_reset_transform,
             reset_transform
         ),
         spec!("layer.smartObjects.saveContents", "Save Contents", &[], "{} (in an Edit Contents document)", is_smart_child, |s, _| {
@@ -279,14 +305,7 @@ pub fn specs() -> Vec<CommandSpec> {
             |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             crate::link_watch::update_changed
         ),
-        spec!(
-            "layer.smartObjects.updateAllModifiedContent",
-            "Update All Modified Content",
-            SO,
-            "{}",
-            |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
-            |s, _| update_all(s)
-        ),
+        spec!("layer.smartObjects.updateAllModifiedContent", "Update All Modified Content", SO, "{}", can_update_all_contents, |s, _| update_all(s)),
         spec!(
             "layer.smartObjects.convertToLayers",
             "Convert to Layers",
@@ -419,5 +438,9 @@ pub fn specs() -> Vec<CommandSpec> {
 mod stack_cache;
 mod unpack;
 
+#[cfg(test)]
+mod indexed_bitmap_tests;
+#[cfg(test)]
+mod reset_transform_enabled_tests;
 #[cfg(test)]
 mod tests;

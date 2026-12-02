@@ -77,7 +77,7 @@ fn a_gradient_overlay_command_without_colours_makes_the_factory_effect() {
     let Effect::GradientOverlay { common, gradient, dither, interpolation } = only_effect(&s) else { panic!("not a gradient overlay") };
     assert_eq!((common.blend, common.opacity), (BlendMode::Normal, 1.0));
     assert!(!dither, "dither");
-    let Some(GradientInterpolation { method, smoothness, stops }) = interpolation else { panic!("no recorded method") };
+    let Some(GradientInterpolation { method, smoothness, stops, .. }) = interpolation else { panic!("no recorded method") };
     assert_eq!((method.as_str(), smoothness), ("smooth", 100.0));
     assert_eq!(stops.len(), 2, "source stops {stops:?}");
     assert!(stops[0].0 == 0.0 && close(&stops[0].1, [GREY_215; 3]), "first stop {:?}", stops[0]);

@@ -51,7 +51,12 @@ pub(crate) fn options_bar(app: &PhotocraftApp) -> u64 {
     let gesture = crate::canvas::tools::in_gesture(app);
     let hidden = app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id)));
     let paths = (app.ui.pen.as_ref().map(|p| p.draft.knots.len()), hidden);
-    version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths))
+    // The bar's right end: the Search button shows whether the search is open (Escape closes it without a command), and
+    // the workspace switcher's menu the workspaces and the current one (the New and Delete dialogs change them without
+    // a command).
+    let set = &app.workspaces.set;
+    let right_end = (app.ui.palette.open, &set.current, set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>());
+    version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end))
 }
 
 /// The version of the status bar: the readout's item and the zoom of the active canvas, the status message, the
@@ -85,11 +90,14 @@ pub(crate) fn toolbar(app: &PhotocraftApp) -> u64 {
 /// its menu titles are in, whether the menus are in the bar (not in the macOS menu bar) and whether the bar takes the
 /// menu keys (F10, Alt, Alt+letter), which a dialog or the shortcut recorder holds back: a dialog closed with Escape
 /// runs no command, and the bar registers for the keys again only when it runs. An open menu is an overlay, so the
-/// view runs while one is shown.
+/// view runs while one is shown. View › Zoom Out changes state at the document's minimum.
 pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
     let (gate, _) = crate::menus::menu_gate(app);
     let keys = (gate.modal, gate.recording_shortcut);
-    version(app, (super::title_bar::title_text(app), crate::i18n::current().code(), app.services.native_menu.is_none(), keys))
+    version(
+        app,
+        (super::title_bar::title_text(app), crate::i18n::current().code(), app.services.native_menu.is_none(), keys, crate::menus::zoom_out_at_minimum(app)),
+    )
 }
 
 /// The version of panel `id`'s body. The Navigator shows the active view and the adjustment preview its picture

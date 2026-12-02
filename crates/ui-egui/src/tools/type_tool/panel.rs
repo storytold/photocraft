@@ -4,7 +4,8 @@ use craft::text::ui::character::{CharacterControls, ParagraphControls};
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation, TypeOptionWords};
 use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::sections::Section;
@@ -63,14 +64,15 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
     }
     let unit = values::doc_unit(app);
     if character {
-        Section::new(tl!("Character")).show(ui, |ui, _| character_controls(app, ui, unit));
+        // Only the Character panel has the anti-aliasing select; Properties has it in Type Options.
+        Section::new(tl!("Character")).show(ui, |ui, _| character_controls(app, ui, unit, show_defaults));
     }
     if paragraph {
         Section::new(tl!("Paragraph")).show(ui, |ui, _| paragraph_controls(app, ui, unit));
     }
 }
 
-fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit) {
+fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, anti_alias: bool) {
     let shown = values::character_values(app);
     let families = fonts::families();
     let styles = values::style_names(app, &shown);
@@ -88,6 +90,33 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit)
     if let Some(request) = out.requests.take_color() {
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
     }
+    if anti_alias {
+        anti_alias_select(app, ui);
+    }
+}
+
+/// The Character panel's anti-aliasing select under an "aa" mark: the Type Options methods, the Windows ones after a
+/// separator. A pick goes the Type Options way: `type.antiAlias.*` on the selected type layers, else the Type tool's
+/// option alone.
+fn anti_alias_select(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let words = Env::of(ui).words::<TypeOptionWords>();
+    let windows = |m: TextAntiAlias| matches!(m, TextAntiAlias::WindowsLcd | TextAntiAlias::Windows);
+    let mut entries: Vec<Entry<TextAntiAlias>> = Vec::new();
+    let mut previous = None;
+    for m in values::anti_alias_methods() {
+        if windows(m) && previous.is_some_and(|p| !windows(p)) {
+            entries.push(Entry::separator());
+        }
+        entries.push(Entry::new(m, m.label(&words).clone()));
+        previous = Some(m);
+    }
+    let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text("aa")));
+    let shown = Field::new(words.anti_alias.clone()).side(side).show(ui, |ui, _| {
+        let method = Bind::given(values::shown(values::anti_alias(app)));
+        Select::new(words.anti_alias.clone(), method, &entries).placeholder("—").sizing(Sizing::FillWidth).show(ui).events
+    });
+    let edits: Vec<EditEvent<TypeBarChange>> = shown.inner.unwrap_or_default().map(TypeBarChange::AntiAlias).into_iter().collect();
+    values::apply_bar_events(app, &edits);
 }
 
 fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit) {
@@ -117,3 +146,7 @@ fn type_options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         values::apply_bar_events(app, &edits);
     });
 }
+
+#[cfg(test)]
+#[path = "character_panel_anti_alias_tests.rs"]
+mod character_panel_anti_alias_tests;

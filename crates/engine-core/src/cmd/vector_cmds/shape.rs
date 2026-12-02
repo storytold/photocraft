@@ -903,6 +903,10 @@ fn merge_shape_layers(s: &mut Session, ids: &[LayerId], op: Option<PathOp>, labe
         vector::flatten::validate_shape(&merged.path, merged.stroke.as_ref()).map_err(|e| bad(label, e))?;
         refresh_shape(&snapshot, &mut merged);
         *sh = merged;
+        // The four Combine Shapes operations show their result even if the top layer was hidden.
+        if op.is_some() {
+            l.visible = true;
+        }
         for id in ids.iter().filter(|id| **id != keep) {
             doc.remove(*id);
         }

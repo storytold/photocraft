@@ -10,14 +10,19 @@
 //!
 //! A document holding a type layer or a smart object anywhere, and a Bitmap mode document, are
 //! refused with the tool's alerts ([`UNSUPPORTED_LAYERS_ERROR`] and [`BITMAP_MODE_ERROR`], #11799)
-//! before anything is rasterized or warped, so the document stays exactly as it was. Shape and fill
-//! layers are rasterized first: a projective map has no editable equivalent for them (keeping them
-//! live is #11800). Vector masks, paths, notes, slices and guides follow the affine map closest to
-//! the homography (exact when the quad is a parallelogram).
+//! before anything is rasterized or warped, so the document stays exactly as it was. When the quad
+//! is a rectangle at any angle, whose map is affine, rectangle shape layers and Color Fill layers
+//! stay shape and fill layers (#11800); a kept shape's stroke width scales with the mean of the
+//! two axis scales, as in Image Size. Other shape and fill layers (other shapes, Gradient and
+//! Pattern Fill) are rasterized then, their vector masks included. Any other quad holding a shape
+//! or fill layer rasterizes every layer's vector data first, vector masks included, as Rasterize
+//! All Layers does. Vector masks that are left (all of them when nothing is rasterized), paths,
+//! notes, slices and guides follow the affine map closest to the homography (exact when the quad
+//! is a parallelogram).
 
 use photocraft_algo::transform::{Homography, Interp, convex_quad_any_winding, quad_free_size, quad_size, quad_to_rect, warp_surface_clipped};
 use photocraft_color::{ColorMode, PixelFormat};
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, Size};
+use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerId, LiveShape, Size};
 use photocraft_geom::{Affine, Rect};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -141,6 +146,46 @@ fn interpolation(p: &Value) -> Result<Interp> {
     }
 }
 
+/// Whether the quad (TL, TR, BR, BL) is a rectangle, at any angle: its map is then affine, so
+/// shape and fill layers can follow it as they are. The right-angle test allows for the rounding
+/// of the corners to f64, which far from the origin is larger than the angle of a short side.
+fn is_rectangle(q: &[[f64; 2]; 4]) -> bool {
+    let [tl, tr, br, bl] = *q;
+    let (u, v) = ([tr[0] - tl[0], tr[1] - tl[1]], [bl[0] - tl[0], bl[1] - tl[1]]);
+    let (lu, lv) = (u[0].hypot(u[1]).max(1e-9), v[0].hypot(v[1]).max(1e-9));
+    // Each corner is off by up to half an ulp of the largest coordinate.
+    let ulp = q.iter().flatten().fold(1.0_f64, |m, c| m.max(c.abs())) * f64::EPSILON;
+    // The corners must close up relative to the short side: the output stretches that side most,
+    // so an absolute slack would move the far corner by many output pixels on a thin quad.
+    let closure = (tl[0] + br[0] - tr[0] - bl[0]).hypot(tl[1] + br[1] - tr[1] - bl[1]);
+    let parallelogram = closure <= 1e-9 * lu.min(lv) + 16.0 * ulp;
+    let tolerance = 1e-9 + 4.0 * ulp * (1.0 / lu + 1.0 / lv);
+    parallelogram && ((u[0] * v[0] + u[1] * v[1]) / (lu * lv)).abs() < tolerance
+}
+
+/// The mean of a rectangle crop's two axis scales: what a kept shape's stroke width is multiplied
+/// by, as Image Size does with its mean scale (#8341).
+fn stroke_scale(q: &[[f64; 2]; 4], w: f64, h: f64) -> f64 {
+    let [tl, tr, _, bl] = *q;
+    let (lu, lv) = ((tr[0] - tl[0]).hypot(tr[1] - tl[1]), (bl[0] - tl[0]).hypot(bl[1] - tl[1]));
+    if lu > 0.0 && lv > 0.0 { (w / lu + h / lv) / 2.0 } else { 1.0 }
+}
+
+/// Multiplies the stroke width of every shape layer (in groups too) by `k`.
+fn scale_strokes(layers: &mut [Layer], k: f64) {
+    for l in layers {
+        match &mut l.content {
+            LayerContent::Group(g) => scale_strokes(&mut g.children, k),
+            LayerContent::Shape(sh) => {
+                if let Some(st) = &mut sh.stroke {
+                    st.width = (f64::from(st.width) * k).clamp(0.0, f64::from(f32::MAX)) as f32;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The affine map closest to the crop for geometry that can't take a homography (vector masks,
 /// paths, notes, guides): the quad's centroid goes to the output's centre and its mean horizontal
 /// and vertical edges to the output's sides. Exact when the quad is a parallelogram.
@@ -231,6 +276,8 @@ fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32)
     }
     doc.selection = None;
     crate::canvas_geom::transform_geometry(doc, &nearest_affine(q, f64::from(w), f64::from(ht)));
+    // Only a rectangle crop keeps shape layers (#11800); every other quad rasterized them.
+    scale_strokes(&mut doc.layers, stroke_scale(q, f64::from(w), f64::from(ht)));
     doc.size = Size::new(w, ht);
     crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
     Ok(())
@@ -261,9 +308,22 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other(msg.into()));
     }
     crate::image_cmds::check_resample_budget(CMD, &d.doc, w, h, "")?;
-    // A type layer or a smart object can't get here (they are refused above), so only shape and
-    // fill layers are ever rasterized (#11800 is about keeping those live).
-    let rasterize = d.doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Shape(_) | LayerContent::Fill(_)));
+    // #11800: a rectangle's map is affine, so rectangle shapes and Color Fills follow it as they
+    // are, and only the other shape and fill layers are rasterized. Any other quad keeps Rasterize
+    // All Layers, which also turns the vector masks into pixel masks, so they follow the homography
+    // too. (Type layers and smart objects can't get here: they are refused above.)
+    let keeps_vectors = is_rectangle(&q);
+    let rasterize: Vec<LayerId> = d
+        .doc
+        .walk()
+        .iter()
+        .filter(|(_, _, l)| match &l.content {
+            LayerContent::Shape(sh) => !keeps_vectors || !matches!(sh.live, Some(LiveShape::Rect { .. })),
+            LayerContent::Fill(f) => !keeps_vectors || !matches!(f, Fill::Solid(_)),
+            _ => false,
+        })
+        .map(|(_, _, l)| l.id)
+        .collect();
     let map = quad_to_rect(&q, f64::from(w), f64::from(h)).ok_or_else(|| bad("the corners don't define a perspective"))?;
     let bg = s.tools.background;
     // The Color Sampler points follow their pixels through the homography, which the edit's
@@ -271,8 +331,14 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
     let samplers = s.active().map(|d| d.color_samplers.clone()).unwrap_or_default();
     let removed = s.samplers_removed;
     crate::analysis_cmds::compound(s, "Perspective Crop", |s| {
-        if rasterize {
+        if !rasterize.is_empty() && !keeps_vectors {
             crate::extra_cmds::rasterize_all(s)?;
+        } else if !rasterize.is_empty() {
+            // One history entry for every layer, as Rasterize All Layers makes.
+            let key = crate::extra_cmds::step_key(s, "rasterizeAll");
+            for id in rasterize {
+                crate::extra_cmds::rasterize_one(s, id, None, &key)?;
+            }
         }
         s.edit("Perspective Crop", |doc, _| {
             apply(doc, &q, &map, (w, h), interp, bg)?;
@@ -297,7 +363,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Perspective Crop",
         menu: &[],
         shortcut: None,
-        params: r##"{"corners":[[x,y],[x,y],[x,y],[x,y]] (top-left, top-right, bottom-right, bottom-left; a convex quad, document px),"width":px,"height":px,"resolution":ppi,"interpolation":"bicubic|bilinear|nearest"="bicubic"} → {width,height,resolution,corners} (the quad is mapped onto an upright width x height canvas, all layers, one undo step; no width/height: the rectangle the quad shows in perspective, one alone keeps its proportions; shape and fill layers are rasterized; refused with the tool's alert, and nothing changes: a document holding a type layer or a smart object anywhere, hidden or inside a group included, answers "Could not use the perspective crop tool because the image contains unsupported layers types.", a Bitmap mode document "Could not use the perspective crop tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).")"##,
+        params: r##"{"corners":[[x,y],[x,y],[x,y],[x,y]] (top-left, top-right, bottom-right, bottom-left; a convex quad, document px),"width":px,"height":px,"resolution":ppi,"interpolation":"bicubic|bilinear|nearest"="bicubic"} → {width,height,resolution,corners} (the quad is mapped onto an upright width x height canvas, all layers, one undo step; no width/height: the rectangle the quad shows in perspective, one alone keeps its proportions; when the quad is a rectangle at any angle, rectangle shape layers and Color Fill layers are kept, their stroke widths scaled by the mean axis scale, and other shape and fill layers are rasterized; any other quad holding a shape or fill layer rasterizes every layer's vector data, vector masks included, and without one vector masks follow the closest affine map; refused with the tool's alert, and nothing changes: a document holding a type layer or a smart object anywhere, hidden or inside a group included, answers "Could not use the perspective crop tool because the image contains unsupported layers types.", a Bitmap mode document "Could not use the perspective crop tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).")"##,
         enabled: has_doc,
         run: perspective_crop,
         journal: true,

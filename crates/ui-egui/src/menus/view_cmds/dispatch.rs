@@ -8,7 +8,7 @@ use super::screen_mode_names;
 use super::{LANGUAGE, PIXEL_ASPECTS, PhotocraftApp, SCREEN_MODES, Show, SnapTo, Value, json};
 
 /// The ids `panel_docking::command` runs for Window › panels and the Type menu's Character and Paragraph.
-const PANEL_IDS: [&str; 17] = [
+const PANEL_IDS: [&str; 27] = [
     "window.panel.layerComps",
     "window.panel.layers",
     "window.panel.history",
@@ -24,6 +24,16 @@ const PANEL_IDS: [&str; 17] = [
     "window.panel.histogram",
     "window.panel.swatches",
     "window.panel.adjustments",
+    "window.panel.gradients",
+    "window.panel.patterns",
+    "window.panel.styles",
+    "window.panel.shapes",
+    "window.panel.toolPresets",
+    "window.panel.cloneSource",
+    "window.panel.glyphs",
+    "window.panel.characterStyles",
+    "window.panel.paragraphStyles",
+    "window.panel.timeline",
     "type.panels.character",
     "type.panels.paragraph",
 ];
@@ -433,3 +443,7 @@ fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
     }
     Ok(wrap_deg(r))
 }
+
+#[cfg(test)]
+#[path = "../window_menu_preset_panels_tests.rs"]
+mod window_menu_preset_panels_tests;

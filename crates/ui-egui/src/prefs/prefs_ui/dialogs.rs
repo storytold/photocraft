@@ -99,8 +99,9 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
 /// The edits Apply or OK made, as the `values` of `prefs.set` and the paths `prefs.reset` takes.
 type Edits = (Value, Vec<String>);
 
-/// What OK answers with: the edits the window made that no pass has handed on yet.
-pub(crate) struct PrefsAnswer(Vec<Edits>);
+/// What OK answers with: the edits the window made that no pass has handed on yet, and the range alert of a value
+/// clamped in the pass that closed it (Enter in a field is also the window's OK).
+pub(crate) struct PrefsAnswer(Vec<Edits>, Option<String>);
 
 /// The open Preferences window, a dialog on the framework's host under the key `preferences`.
 pub(crate) struct PrefsDialog {
@@ -119,6 +120,8 @@ pub(crate) struct PrefsDialog {
     custom: PrefsCustom,
     /// The colour row whose swatch was pressed, until `take` opens the picker for it.
     pick: Option<ColorRequest>,
+    /// The message of a typed value a custom row clamped to its range, until `take` opens the alert for it.
+    range_alert: Option<String>,
     /// The edits Apply or OK made, until `take` writes them.
     edits: Vec<Edits>,
 }
@@ -197,16 +200,19 @@ impl StackDialog for PrefsDialog {
         if let Some(request) = out.pick_color {
             self.pick = Some(request);
         }
+        if let Some(message) = ui.data_mut(|data| data.remove_temp::<String>(super::custom_rows::range_alert_id())) {
+            self.range_alert = Some(message);
+        }
         self.file_edits();
         out.closed.map(|closed| match closed {
-            Closed::Ok => DialogResult::Ok(PrefsAnswer(std::mem::take(&mut self.edits))),
+            Closed::Ok => DialogResult::Ok(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take())),
             _ => DialogResult::Cancel,
         })
     }
 
     fn confirm(&mut self, _ctx: &egui::Context) -> Option<PrefsAnswer> {
         self.apply().ok()?;
-        Some(PrefsAnswer(std::mem::take(&mut self.edits)))
+        Some(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take()))
     }
 
     fn json_fields(&self) -> Option<Value> {
@@ -258,7 +264,8 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     let custom = PrefsCustom::new(app, false);
     let saved_rev = app.session.prefs.rev();
     let words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), host.lang()));
-    app.framework.dialogs.open(PrefsDialog { doc: Some(doc), state, saved_rev, labels: host.lang(), words, custom, pick: None, edits: Vec::new() });
+    let dialog = PrefsDialog { doc: Some(doc), state, saved_rev, labels: host.lang(), words, custom, pick: None, range_alert: None, edits: Vec::new() };
+    app.framework.dialogs.open(dialog);
 }
 
 /// The language the draft's `interface.language` names, as the code stored in the draft.
@@ -315,19 +322,23 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
 /// Carries the window's requests out after a host pass: the answer it ended with, the edits Apply filed, the colour
 /// picker its swatch asked for and the picker's answer. A window that is gone takes its picker with it.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let mut batches = match app.framework.dialogs.take::<PrefsDialog>() {
-        Some(DialogResult::Ok(PrefsAnswer(edits))) => edits,
-        _ => Vec::new(),
+    let (mut batches, mut range_alert) = match app.framework.dialogs.take::<PrefsDialog>() {
+        Some(DialogResult::Ok(PrefsAnswer(edits, range_alert))) => (edits, range_alert),
+        _ => (Vec::new(), None),
     };
     let mut picked = None;
     if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
         batches.append(&mut dialog.edits);
         picked = dialog.pick.take();
+        range_alert = dialog.range_alert.take().or(range_alert);
     } else {
         crate::color_picker_ui::cancel_window_picker(app, ctx, PickWindow::Preferences);
     }
     if let Some(request) = picked {
         crate::color_picker_ui::open_for_window(app, PickWindow::Preferences, request);
+    }
+    if let Some(message) = range_alert {
+        let _ = crate::dialogs::alerts::alert(app, message);
     }
     if let Some((key, color)) = crate::color_picker_ui::answer_for_window(app, PickWindow::Preferences)
         && let Some(doc) = app.framework.dialogs.get_mut::<PrefsDialog>().and_then(|d| d.doc.as_mut())

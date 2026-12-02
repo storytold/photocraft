@@ -12,7 +12,10 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
-const CMD: &str = "layer.new.backgroundFromLayer";
+pub(crate) const CMD: &str = "layer.new.backgroundFromLayer";
+
+/// Why Background from Layer is greyed with two or more layers selected (#17306).
+const SEVERAL_SELECTED: &str = "several layers selected; select one layer to make it the Background";
 
 /// The document's Background layer, if it has one (always the bottom layer).
 pub(crate) fn background_id(doc: &Document) -> Option<LayerId> {
@@ -41,7 +44,19 @@ fn convertible(l: &Layer) -> std::result::Result<(), String> {
     }
 }
 
+/// The menu's precondition: greyed, as in the reference, with two or more layers selected
+/// (#17306); otherwise [`can_convert_active`].
 fn can_convert(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() > 1 {
+        return Err(SEVERAL_SELECTED.into());
+    }
+    can_convert_active(s)
+}
+
+/// Can the active layer become the Background? A call that names its `"layer"` (scripts,
+/// actions) is checked with this alone: it converts that layer whatever else is selected.
+pub(crate) fn can_convert_active(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     if background_id(&d.doc).is_some() {
         return Err("the document already has a Background layer".into());
@@ -52,11 +67,20 @@ fn can_convert(s: &Session) -> std::result::Result<(), String> {
 
 fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let id = match p.get("layer") {
-        None | Some(Value::Null) => crate::commands::layer_param(s, p)?,
+        None | Some(Value::Null) => {
+            // Without a named layer the selection is the target, and it must be one layer.
+            if s.active().is_some_and(|d| d.selected_layers().len() > 1) {
+                return Err(EngineError::Disabled(CMD.into(), SEVERAL_SELECTED.into()));
+            }
+            crate::commands::layer_param(s, p)?
+        }
         Some(v) => LayerId(v.as_u64().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "`layer` must be a layer id".into() })?),
     };
-    let bg = s.tools.background;
-    s.edit("Background From Layer", |doc, active| {
+    // The background colour in the document's mode, as Edit › Fill uses it: a Grayscale
+    // document converts it to its grey rather than taking the composite's luma (#17308).
+    let bg = crate::color_cmds::swatch_in_doc(s, s.tools.background);
+    // The reference names the state "Convert to Background" however the command runs (#17305).
+    s.edit("Convert to Background", |doc, active| {
         if background_id(doc).is_some() {
             return Err(EngineError::Other("the document already has a Background layer".into()));
         }
@@ -91,7 +115,7 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: CMD,
-        label: "Background From Layer",
+        label: "Background from Layer",
         menu: &["Layer", "New"],
         shortcut: None,
         params: r##"{"layer":id?} (the active layer by default; transparent pixels take the background colour and the layer drops to the bottom as the locked Background)"##,
