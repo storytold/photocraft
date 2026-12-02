@@ -366,14 +366,9 @@ fn refine_buffer_with(img: Option<&RgbImage>, m: &[f32], w: usize, h: usize, p: 
         }
     }
     a = gaussian_blur(&a, w, h, p.feather_sigma());
-    if p.contrast >= 100.0 {
-        // Keep the existing maximum's nearly hard threshold.
-        let gain = 1.0 / (1.0 - 0.99);
-        for v in &mut a {
-            *v = ((*v - 0.5) * gain + 0.5).clamp(0.0, 1.0);
-        }
-    } else if p.contrast > 0.0 {
-        // The measured 50% curve raises the coverage odds to the fifth power (#16716).
+    let contrast_only = p.radius == 0.0 && !p.smart_radius && p.smooth == 0.0 && p.feather == 0.0 && p.shift_edge == 0.0;
+    if contrast_only && p.contrast > 0.0 && p.contrast < 100.0 {
+        // The measured 50% curve with all other refinements off raises the coverage odds to the fifth power (#16716).
         // Between the endpoints, increase that power monotonically, with the same peak
         // slope as the maximum. An overflow in the inverse odds maps to zero coverage.
         let strength = p.contrast / 100.0;
@@ -381,6 +376,12 @@ fn refine_buffer_with(img: Option<&RgbImage>, m: &[f32], w: usize, h: usize, p: 
         for v in &mut a {
             let coverage = v.clamp(0.0, 1.0);
             *v = if coverage > 0.0 && coverage < 1.0 { 1.0 / (1.0 + ((1.0 - coverage) / coverage).powf(power)) } else { coverage };
+        }
+    } else if p.contrast > 0.0 {
+        // Keep the existing response when combined with other refinements and at the maximum.
+        let gain = 1.0 / (1.0 - 0.99 * p.contrast.clamp(0.0, 100.0) / 100.0);
+        for v in &mut a {
+            *v = ((*v - 0.5) * gain + 0.5).clamp(0.0, 1.0);
         }
     }
     let k = p.shift_odds();
