@@ -598,12 +598,17 @@ pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bo
     doc.size = Size::new(r.width(), r.height());
     // A Background cannot hold transparent pixels: like an opaque Canvas Size extension, the area
     // an extending Crop adds is filled with the extension (background) colour.
+    let bitmap = doc.mode == ColorMode::Bitmap;
     if extends
         && let Some(bg) = doc.background_mut()
         && let LayerContent::Raster(surf) = &mut bg.content
     {
         let old = old_canvas.translate(dx, dy);
-        let px = photocraft_raster::from_rgba(&surf.format(), [extension[0], extension[1], extension[2], 1.0]);
+        let mut px = photocraft_raster::from_rgba(&surf.format(), [extension[0], extension[1], extension[2], 1.0]);
+        // A Bitmap image holds only black and white: the colour's grey is thresholded at 50 % (#17679).
+        if bitmap && let Some(grey) = px.first_mut() {
+            *grey = if *grey < 0.5 { 0.0 } else { 1.0 };
+        }
         fill_background_extension(surf, Rect::from_xywh(0, 0, r.width(), r.height()), old, &px);
     }
     if extends {
@@ -1516,3 +1521,7 @@ mod canvas_size_gray_tests;
 #[cfg(test)]
 #[path = "crop_delete_forced_modes_tests.rs"]
 mod crop_delete_forced_modes_tests;
+
+#[cfg(test)]
+#[path = "crop_bitmap_fill_tests.rs"]
+mod crop_bitmap_fill_tests;
