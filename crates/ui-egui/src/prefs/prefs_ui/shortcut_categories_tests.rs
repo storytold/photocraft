@@ -1,0 +1,160 @@
+//! Edit › Keyboard Shortcuts: the Shortcuts For category dropdown. The dropdown names the
+//! category whose shortcuts the dialog lists, opens on Application Menus, keeps the choice when the
+//! dialog is closed with Cancel and opened again, and re-scopes the rows as the category changes.
+//! The dialog itself, its search and its key recording are craft-menu's; these tests drive the
+//! session the app wraps around it.
+
+use craft::keymap::{Binding, CommandRef, Policy};
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable as _, by};
+
+use super::shortcut_capture_tests::harness;
+use super::shortcuts::{MENU_AREA, PANEL_AREA, TASKSPACES_AREA, TOOL_AREA, rebind, search, set_area};
+use crate::PhotocraftApp;
+
+fn label(n: &egui_kittest::Node<'_>) -> String {
+    n.accesskit_node().label().map(|l| l.to_string()).unwrap_or_default()
+}
+
+/// Opens the dialog and lets it settle.
+fn open(h: &mut Harness<'_, Box<PhotocraftApp>>) {
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    h.run_steps(5);
+}
+
+/// The category the open dialog lists.
+fn area(app: &PhotocraftApp) -> String {
+    let session = app.prefs_rt.shortcuts.as_ref().expect("the dialog is open");
+    session.state.snapshot(&session.keymap).expect("a snapshot").area
+}
+
+/// The command names the table shows, top to bottom.
+fn rows(h: &mut Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
+    h.run_steps(2);
+    h.query_all(by().role(Role::Row)).map(|n| label(&n)).collect()
+}
+
+/// Picks the category `key` in the open dialog, as the dropdown does.
+fn choose(h: &mut Harness<'_, Box<PhotocraftApp>>, key: &str) {
+    let ctx = h.ctx.clone();
+    set_area(h.state_mut(), &ctx, key).unwrap_or_else(|e| panic!("{key}: {e}"));
+    h.run_steps(3);
+}
+
+/// The Shortcuts For dropdown's entries, in the order it lists them.
+fn dropdown(h: &mut Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
+    if let Some(node) = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Show")) {
+        node.click();
+    } else {
+        panic!("the dialog shows the Shortcuts For dropdown");
+    }
+    h.run_steps(3);
+    h.query_all(by().role(Role::ListBoxOption)).map(|n| label(&n)).collect()
+}
+
+/// The four categories, in the order the dialog lists them.
+#[test]
+fn the_shortcuts_for_dropdown_lists_the_four_categories_in_order() {
+    let mut h = harness();
+    open(&mut h);
+    assert_eq!(dropdown(&mut h), ["Application Menus", "Panel Menus", "Tools", "Taskspaces"]);
+}
+
+/// The dialog opens on Application Menus: the menu commands are listed, the tool rows are not.
+#[test]
+fn the_dialog_opens_on_application_menus() {
+    let mut h = harness();
+    open(&mut h);
+    assert_eq!(area(h.state()), MENU_AREA);
+    let shown = rows(&mut h);
+    assert!(shown.iter().any(|row| row == "Close"), "the menu commands are listed: {shown:?}");
+    assert!(!shown.iter().any(|row| row.starts_with("Move Tool")), "the tool rows wait for their own category: {shown:?}");
+    assert!(!shown.iter().any(|row| row.starts_with("Next ")), "a group's next tool is a tool key, not a menu command: {shown:?}");
+}
+
+/// Switching the category re-scopes the rows: Tools lists the tool rows and leaves the menu
+/// commands out, Panel Menus and Taskspaces list what PhotoCraft has for them.
+#[test]
+fn switching_the_category_lists_only_that_category() {
+    let mut h = harness();
+    open(&mut h);
+    choose(&mut h, TOOL_AREA);
+    assert_eq!(area(h.state()), TOOL_AREA);
+    let tools = rows(&mut h);
+    assert!(tools.iter().any(|row| row.starts_with("Move Tool")), "the tool rows are listed: {tools:?}");
+    assert!(!tools.iter().any(|row| row.starts_with("Copy")), "the menu commands are out: {tools:?}");
+
+    choose(&mut h, PANEL_AREA);
+    let panels = rows(&mut h);
+    assert!(panels.iter().any(|row| row == "Actions"), "the panel commands are listed: {panels:?}");
+    assert!(!panels.iter().any(|row| row.starts_with("Move Tool")), "the tool rows are out: {panels:?}");
+
+    choose(&mut h, TASKSPACES_AREA);
+    let taskspaces = rows(&mut h);
+    assert!(taskspaces.iter().any(|row| row.starts_with("Select and Mask")), "the workspaces are listed: {taskspaces:?}");
+    assert!(!taskspaces.iter().any(|row| row.starts_with("Copy")), "the menu commands are out: {taskspaces:?}");
+
+    choose(&mut h, MENU_AREA);
+    assert_eq!(area(h.state()), MENU_AREA);
+}
+
+/// A tool group's "next tool" key is a tool key: it waits in the Tools category and is out of
+/// Application Menus. The search reaches the row, which sits past the table's first screen.
+#[test]
+fn a_groups_next_tool_key_sits_in_the_tools_category() {
+    let mut h = harness();
+    open(&mut h);
+    choose(&mut h, MENU_AREA);
+    let ctx = h.ctx.clone();
+    search(h.state_mut(), &ctx, "next move").unwrap_or_else(|e| panic!("the search field: {e}"));
+    let menus = rows(&mut h);
+    assert!(!menus.iter().any(|row| row.starts_with("Next Move Tool")), "no tool key in Application Menus: {menus:?}");
+    choose(&mut h, TOOL_AREA);
+    let tools = rows(&mut h);
+    assert!(tools.iter().any(|row| row.starts_with("Next Move Tool")), "the tool category holds it: {tools:?}");
+}
+
+/// The category the dialog last showed is the one it opens on, including after Cancel.
+#[test]
+fn the_chosen_category_is_kept_across_openings_including_after_cancel() {
+    let mut h = harness();
+    open(&mut h);
+    choose(&mut h, TOOL_AREA);
+    assert!(super::shortcuts::cancel(h.state_mut()), "Cancel closes the dialog");
+    h.run_steps(2);
+    open(&mut h);
+    assert_eq!(area(h.state()), TOOL_AREA, "Cancel drops the key edits, not the category");
+    let shown = rows(&mut h);
+    assert!(shown.iter().any(|row| row.starts_with("Move Tool")), "the reopened dialog lists the tools: {shown:?}");
+}
+
+/// Neighbour guard: the search field still filters, inside the category in use.
+#[test]
+fn the_search_field_still_filters_within_the_chosen_category() {
+    let mut h = harness();
+    open(&mut h);
+    choose(&mut h, TOOL_AREA);
+    let ctx = h.ctx.clone();
+    search(h.state_mut(), &ctx, "lasso").unwrap_or_else(|e| panic!("the search field: {e}"));
+    let shown = rows(&mut h);
+    assert!(!shown.is_empty(), "lasso matches the lasso tools");
+    assert!(shown.iter().all(|row| row.contains("Lasso")), "the search keeps the category's rows only: {shown:?}");
+    assert!(!shown.iter().any(|row| row.starts_with("Move Tool")), "the search cut the other tools: {shown:?}");
+}
+
+/// Neighbour guard: a key recorded while a category is shown still lands on that command, and the
+/// category in use is the one the next opening comes back to.
+#[test]
+fn a_key_assigned_in_the_tools_category_lands_on_that_command() {
+    let mut h = harness();
+    open(&mut h);
+    choose(&mut h, TOOL_AREA);
+    rebind(h.state_mut(), &CommandRef::new("tools.select.pencil"), Binding::parse("F8").unwrap(), Policy::Steal).unwrap();
+    let ctx = h.ctx.clone();
+    super::shortcuts::press_ok(h.state_mut(), &ctx);
+    h.run_steps(2);
+    assert_eq!(h.state().session.prefs().shortcuts.get("tools.select.pencil").map(String::as_str), Some("F8"), "the key reached the tool");
+    open(&mut h);
+    assert_eq!(area(h.state()), TOOL_AREA, "the category stays after OK");
+}

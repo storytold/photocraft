@@ -34,6 +34,49 @@ use crate::PhotocraftApp;
 /// The id of the `.kys` format in the dialog's import and export lists.
 const KYS_FORMAT: &str = "kys";
 
+/// The Shortcuts For category of the commands in the application's own menus.
+pub(crate) const MENU_AREA: &str = "shortcutsFor.applicationMenus";
+/// The Shortcuts For category of the commands that show and hide the panels.
+pub(crate) const PANEL_AREA: &str = "shortcutsFor.panelMenus";
+/// The Shortcuts For category of the toolbar tools.
+pub(crate) const TOOL_AREA: &str = "shortcutsFor.tools";
+/// The Shortcuts For category of the full-window workspaces.
+pub(crate) const TASKSPACES_AREA: &str = "shortcutsFor.taskspaces";
+
+/// Whether the command selects a tool.
+fn is_tool(b: &craft::keymap::CommandDef) -> bool {
+    matches!(b.kind, craft::keymap::CommandKind::Tool { .. })
+}
+
+/// Whether the command shows or hides a panel.
+fn is_panel(b: &craft::keymap::CommandDef) -> bool {
+    b.command.id.starts_with("window.panel.") || b.command.id.starts_with("type.panels.")
+}
+
+/// Whether the command opens one of the full-window workspaces PhotoCraft has.
+fn is_taskspace(b: &craft::keymap::CommandDef) -> bool {
+    crate::dialogs::distort_ui::WORKSPACES.contains(&b.command.id.as_str())
+}
+
+/// Whether the command belongs to the tool rail: a tool, or one of its keys (the group's next tool,
+/// a held tool, a smoothing digit).
+fn on_the_tool_rail(b: &craft::keymap::CommandDef) -> bool {
+    is_tool(b) || b.paths.iter().any(|path| path.first().is_some_and(|top| *top == "Tools"))
+}
+
+/// The Shortcuts For categories, in the order the dialog lists them: the commands of the application's
+/// menus, the panel commands, the tools, and the full-window workspaces.
+fn shortcuts_for() -> Vec<Area> {
+    vec![
+        Area::new(MENU_AREA, "Application Menus", |b| {
+            !on_the_tool_rail(b) && !is_panel(b) && !is_taskspace(b) && b.paths.first().and_then(|p| p.first()).is_some()
+        }),
+        Area::new(PANEL_AREA, "Panel Menus", is_panel),
+        Area::new(TOOL_AREA, "Tools", on_the_tool_rail),
+        Area::new(TASKSPACES_AREA, "Taskspaces", is_taskspace),
+    ]
+}
+
 /// The colours Edit › Menus gives an item; `none` is no colour.
 const COLORS: [&str; 8] = ["none", "red", "orange", "yellow", "green", "blue", "violet", "gray"];
 
@@ -53,6 +96,8 @@ pub(crate) struct ShortcutsSession {
     pub(crate) pending_import: Option<String>,
     /// The user's answers to earlier import questions, for the next import of this session.
     pub(crate) remembered: ImportAnswers,
+    /// The Shortcuts For category the last dialog showed, applied on this session's first pass.
+    pub(crate) pending_area: Option<String>,
 }
 
 /// The user's answers to an import's questions: the command of each foreign entry and the chord text of each key or
@@ -132,6 +177,8 @@ pub fn open(app: &mut PhotocraftApp, tab: u64) {
         menus: MenusDraft::of(&prefs.menus),
         pending_import: None,
         remembered: ImportAnswers::default(),
+        // The category the last opening showed, Cancel or OK alike.
+        pending_area: app.prefs_rt.shortcuts_area.clone(),
     };
     app.prefs_rt.shortcuts = Some(session);
 }
@@ -182,7 +229,10 @@ fn options() -> Options {
     let kys = Format::new(KYS_FORMAT, "Photoshop Keyboard Shortcuts (.kys)", &["kys", "psp"]);
     Options::default().with(|o| {
         o.title = Some(tl!("Keyboard Shortcuts and Menus").to_string());
-        o.areas = Area::photoshop();
+        o.areas = shortcuts_for();
+        // The Shortcuts For dropdown offers PhotoCraft's four categories and nothing else, and opens
+        // on the first of them.
+        o.own_areas = true;
         o.conflicts = ConflictMode::Ask;
         o.import_formats = vec![kys];
         o.export_formats = vec![kys];
@@ -208,7 +258,10 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let rows = crate::menus::base_rows(app);
     let options = options();
     let builtins = builtins();
-    let ShortcutsSession { state, profiles, keymap, menus, pending_import, remembered } = &mut session;
+    let ShortcutsSession { state, profiles, keymap, menus, pending_import, remembered, pending_area } = &mut session;
+    if let Some(key) = pending_area.take() {
+        let _ = dialog(keymap, profiles, &builtins, &options).set_json_field(ui, state, "area", &json!(key));
+    }
     if let Some(text) = pending_import.take() {
         review(ui, state, dialog(keymap, profiles, &builtins, &options), &text, remembered);
     }
@@ -236,6 +289,10 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
             remembered.codes.extend(codes);
         }
         _ => {}
+    }
+    if let Some(snapshot) = state.snapshot(keymap) {
+        // The category the dialog shows is the one the next opening starts on, Cancel and OK alike.
+        app.prefs_rt.shortcuts_area = Some(snapshot.area);
     }
     if state.is_open() {
         app.prefs_rt.shortcuts = Some(session);
@@ -400,6 +457,34 @@ pub(crate) fn rebind(
 ) -> Result<craft::keymap::Assigned, craft::keymap::AssignError> {
     let session = app.prefs_rt.shortcuts.as_mut().ok_or(craft::keymap::AssignError::UnknownCommand)?;
     session.keymap.set_bindings(command, vec![binding], policy)
+}
+
+/// Test hook: sets a dialog field, as the user editing it would: `area` picks the Shortcuts For
+/// category, `search` types in the search field.
+#[cfg(test)]
+pub(crate) fn set_field(app: &mut PhotocraftApp, ctx: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
+    let Some(mut session) = app.prefs_rt.shortcuts.take() else { return Err("the dialog is closed".to_owned()) };
+    let options = options();
+    let builtins = builtins();
+    let mut out = Err("the dialog drew no pass".to_owned());
+    crate::testing::run_ui(ctx, Default::default(), |ui| {
+        let ShortcutsSession { state, profiles, keymap, .. } = &mut session;
+        out = dialog(keymap, profiles, &builtins, &options).set_json_field(ui, state, field, &value);
+    });
+    app.prefs_rt.shortcuts = Some(session);
+    out
+}
+
+/// Test hook: picks the Shortcuts For category `key`, as the dropdown does.
+#[cfg(test)]
+pub(crate) fn set_area(app: &mut PhotocraftApp, ctx: &egui::Context, key: &str) -> Result<(), String> {
+    set_field(app, ctx, "area", json!(key))
+}
+
+/// Test hook: types `text` in the dialog's search field.
+#[cfg(test)]
+pub(crate) fn search(app: &mut PhotocraftApp, ctx: &egui::Context, text: &str) -> Result<(), String> {
+    set_field(app, ctx, "search", json!(text))
 }
 
 /// Test hook: presses OK in the open dialog and handles the outcome, in one pass on `ctx`.
