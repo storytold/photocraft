@@ -88,11 +88,12 @@ fn plain_group(l: &Layer) -> bool {
 }
 
 /// Whether `select.object` with `"point"` answers the whole-canvas area for this target
-/// (#12863): a plain group active with Sample All Layers off. The Object Finder hover runs on
-/// the same predicate, so its highlight never names an object the click will not commit
-/// (#15472 review).
-pub fn plain_group_active(doc: &Document, layer: Option<LayerId>, all_layers: bool) -> bool {
-    !all_layers && layer.and_then(|id| doc.layer(id)).is_some_and(plain_group)
+/// (#12863): a plain group active with Sample All Layers off and its pixels as the edit target.
+/// A targeted layer mask or single channel is not measured and keeps the composite object
+/// (#19340 review). The Object Finder hover runs on the same predicate, so its highlight never
+/// names an object the click will not commit (#15472 review).
+pub fn plain_group_active(s: &Session, all_layers: bool) -> bool {
+    !all_layers && pixels_targeted(s) && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(plain_group))
 }
 
 /// A Quick Selection stroke on `doc`: `points` in document pixels, brush diameter `size`. A 32-bit
@@ -303,10 +304,17 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
     // Only for the layer's pixels as the target: a targeted layer mask or a single channel (not
     // measured) keeps today's result.
     let active = s.active().and_then(|d| d.active_layer).filter(|_| pixels_targeted(s));
+    let mut kept = bounds;
     let selected = s.edit("Quick Selection", |doc, _| {
         let empty = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
         let old = doc.selection.as_ref().unwrap_or(&empty);
         let area = old.content_bounds().union(&bounds).intersect(&doc.bounds());
+        let layer = active.filter(|_| !all_layers).and_then(|id| doc.layer(id));
+        // The stroke's own part that survives the layer's transparency (#12918): a click on a
+        // transparent pixel keeps nothing, so the result reports no bounds for it.
+        if let Some(layer) = layer {
+            kept = drop_transparent(layer, region.clone()).content_bounds();
+        }
         let out = match m {
             SelectionMode::Replace => region.clone(),
             SelectionMode::Add => photocraft_algo::selection::combine_sparse(old, &region, area, f32::max),
@@ -315,14 +323,15 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
         };
         // Sample All Layers off on a pixel or type layer: the stroke also drops the layer's fully
         // transparent pixels from the selection it leaves, in every mode (#12919).
-        let out = match active.filter(|_| !all_layers).and_then(|id| doc.layer(id)) {
+        let out = match layer {
             Some(layer) => drop_transparent(layer, out),
             None => out,
         };
         doc.selection = (!out.content_bounds().is_empty()).then_some(out);
         Ok(doc.selection.is_some())
     })?;
-    Ok(json!({"selected": selected, "changed": true, "bounds": [bounds.x0, bounds.y0, bounds.width(), bounds.height()]}))
+    let bounds = (!kept.is_empty()).then(|| json!([kept.x0, kept.y0, kept.width(), kept.height()]));
+    Ok(json!({"selected": selected, "changed": true, "bounds": bounds}))
 }
 
 /// `sel` without the pixels that are fully transparent on `layer`, for a pixel or type layer
@@ -650,40 +659,82 @@ fn area_region(canvas: Rect, cut: Option<&photocraft_raster::Surface>) -> Option
     Some(if cut.is_some() { trimmed(Region { bbox: canvas, mask }, cw) } else { Region { bbox: canvas, mask } })
 }
 
-/// Opaque 8-connected areas in the `w` x `h` scan, counting up to `stop + 1` and stopping.
-/// Every index below is a fresh `0..opaque.len()` counter or checked against `opaque.len()`
-/// before use, and `seen` is built to `opaque.len()`.
-fn opaque_areas(opaque: &[bool], w: usize, h: usize, stop: usize) -> usize {
-    let mut seen = vec![false; opaque.len()];
-    let mut areas = 0;
-    for start in 0..opaque.len() {
-        if !opaque[start] || seen[start] {
-            continue;
+/// The most opaque runs [`single_opaque_area`] tracks; a layer broken into more is not one
+/// simple object, and the click keeps the plain nothing-found.
+const MAX_OPAQUE_RUNS: usize = 1 << 20;
+
+/// Union-find root of run `i` (path halving). Every index in `parent` is a run id below its length.
+fn run_root(parent: &mut [u32], mut i: u32) -> u32 {
+    while let Some(&p) = parent.get(i as usize) {
+        if p == i {
+            break;
         }
-        areas += 1;
-        if areas > stop {
-            return areas;
+        let gp = parent.get(p as usize).copied().unwrap_or(p);
+        if let Some(slot) = parent.get_mut(i as usize) {
+            *slot = gp;
         }
-        let mut stack = vec![start];
-        seen[start] = true;
-        while let Some(j) = stack.pop() {
-            let (jx, jy) = ((j % w) as i64, (j / w) as i64);
-            for dy in -1..=1i64 {
-                for dx in -1..=1i64 {
-                    let (nx, ny) = (jx + dx, jy + dy);
-                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
-                        continue;
-                    }
-                    let k = (ny * w as i64 + nx) as usize;
-                    if k < opaque.len() && opaque[k] && !seen[k] {
-                        seen[k] = true;
-                        stack.push(k);
+        i = gp;
+    }
+    i
+}
+
+/// Whether the at-least-half-opaque pixels of `surf` inside `area` form exactly one 8-connected
+/// area. Counted at full resolution, row band by row band, on the opaque runs of each row: a
+/// reduced scan averages pixels on both sides of a one-pixel gap into one cell and joins two
+/// objects into one (#19340 review). More than [`MAX_OPAQUE_RUNS`] runs, or a run list that does
+/// not fit in memory, answers `false`.
+fn single_opaque_area(surf: &photocraft_raster::Surface, area: Rect) -> bool {
+    const BAND: i32 = 64;
+    let smp = SurfaceSampler(surf);
+    let bw = area.width() as usize;
+    let mut parent: Vec<u32> = Vec::new();
+    // Runs as (first x, one past the last x, run id) in area columns.
+    type Run = (usize, usize, u32);
+    let (mut prev, mut cur): (Vec<Run>, Vec<Run>) = (Vec::new(), Vec::new());
+    for y0 in (area.y0..area.y1).step_by(BAND as usize) {
+        let band = Rect::new(area.x0, y0, area.x1, (y0 + BAND).min(area.y1));
+        let px = smp.rgba(band);
+        for row in px.chunks_exact(bw.max(1)) {
+            cur.clear();
+            let mut x = 0;
+            while x < row.len() {
+                if row[x][3] < 0.5 {
+                    x += 1;
+                    continue;
+                }
+                let start = x;
+                while x < row.len() && row[x][3] >= 0.5 {
+                    x += 1;
+                }
+                if parent.len() >= MAX_OPAQUE_RUNS || parent.try_reserve(1).is_err() {
+                    return false;
+                }
+                let id = parent.len() as u32;
+                parent.push(id);
+                // 8-connected: a run above touches this one when their spans overlap or meet at a corner.
+                for &(_, _, other) in prev.iter().filter(|(a, b, _)| *a <= x && start <= *b) {
+                    let (ra, rb) = (run_root(&mut parent, id), run_root(&mut parent, other));
+                    if ra != rb
+                        && let Some(slot) = parent.get_mut(ra as usize)
+                    {
+                        *slot = rb;
                     }
                 }
+                cur.push((start, x, id));
+            }
+            std::mem::swap(&mut prev, &mut cur);
+        }
+    }
+    let mut roots = 0usize;
+    for i in 0..parent.len() as u32 {
+        if run_root(&mut parent, i) == i {
+            roots += 1;
+            if roots > 1 {
+                return false;
             }
         }
     }
-    areas
+    roots == 1
 }
 
 /// Whether every raw pixel of `area` on `surf` is at least half opaque and identical: one flat
@@ -723,9 +774,8 @@ fn surface_is_flat(surf: &photocraft_raster::Surface, area: Rect) -> bool {
 /// keep their answer from before #12863, as do a targeted layer mask and channel, which the
 /// caller skips ([`pixels_targeted`], #15472 review). Uniformity is probed on the raw pixels
 /// over the canvas ([`surface_is_flat`]): a solid area floating on transparency is one object to
-/// cut out, not a uniform layer; the object areas are scanned at the
-/// Object Finder's working resolution, where a coarse step can merge areas that sit within one
-/// step of each other, which only ever answers "several" for detail finer than the scan.
+/// cut out, not a uniform layer; the object areas are counted at full resolution
+/// ([`single_opaque_area`]), so a one-pixel gap keeps two objects apart.
 /// `target` is [`sampled_target`]'s sampled layer.
 fn flat_area_answer(doc: &Document, target: Option<LayerId>, group: bool, x: f32, y: f32) -> Option<Region> {
     let canvas = doc.bounds();
@@ -744,14 +794,6 @@ fn flat_area_answer(doc: &Document, target: Option<LayerId>, group: bool, x: f32
     if surface_is_flat(surf, canvas) {
         return area_region(canvas, None);
     }
-    let step = photocraft_algo::segment::scale_for(content, grabcut::OBJECT_AT_WORK_PX);
-    let rgba = SurfaceSampler(surf).rgba_scaled(content, step);
-    let (w, h) = ((content.width() as usize).div_ceil(step), (content.height() as usize).div_ceil(step));
-    if w == 0 || h == 0 || rgba.len() < w * h {
-        return None;
-    }
-    let rgba = &rgba[..w * h];
-    let opaque: Vec<bool> = rgba.iter().map(|p| p[3] >= 0.5).collect();
     // The opaque-part gate reads the clicked pixel itself, not the averaged working cell: a small
     // transparent spot inside an opaque area averages to opaque there, and the click would answer
     // nothing-found where the documented answer is the canvas with the object cut out. Object
@@ -760,7 +802,7 @@ fn flat_area_answer(doc: &Document, target: Option<LayerId>, group: bool, x: f32
     if SurfaceSampler(surf).rgba(Rect::from_xywh(px, py, 1, 1)).first().is_some_and(|p| p[3] >= 0.5) {
         return None;
     }
-    if opaque_areas(&opaque, w, h, 1) != 1 {
+    if !single_opaque_area(surf, content) {
         return None;
     }
     area_region(canvas, Some(surf))
@@ -800,7 +842,7 @@ fn object_at_point(s: &mut Session, p: &Value, (x, y): (f32, f32)) -> Result<Val
     if point_reports_sampled_pixels_error(&d.doc, d.active_layer, all_layers, here) {
         check_sampled_pixels(&d.doc, d.active_layer, all_layers, here)?;
     }
-    let group = plain_group_active(&d.doc, d.active_layer, all_layers);
+    let group = plain_group_active(s, all_layers);
     let doc = std::sync::Arc::clone(&d.doc);
     let active = d.active_layer;
     let found = if group {
@@ -1182,6 +1224,8 @@ mod object_mode_refusal_tests;
 mod quick_composite_cut_tests;
 #[cfg(test)]
 mod quick_mode_refusal_tests;
+#[cfg(test)]
+mod quick_transparent_tests;
 
 #[cfg(test)]
 mod quick_edge_ring_depth_tests;

@@ -526,3 +526,45 @@ fn a_type_target_takes_no_area_answer_and_keeps_its_no_pixels_error() {
     assert!(e.contains("no pixels in that area") && e.contains("sampleAllLayers"), "{e}");
     assert!(s.active().unwrap().doc.selection.is_none(), "and selects nothing");
 }
+
+/// #19340 review (smartselect_cmds.rs:747): the object count read a reduced scan, where a cell
+/// across a one-pixel gap averages to half opaque and joins two objects. Two cards 1 px apart
+/// are two objects, so a click on the layer's transparency finds nothing (the Shapes rule), not
+/// the canvas with both cards cut out.
+#[test]
+fn two_cards_one_pixel_apart_are_two_objects() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": W, "height": H, "depth": 8})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Cards"})).unwrap();
+    paint_new_layer(&mut s, |x, y| {
+        if ((100..300).contains(&x) || (301..500).contains(&x)) && (100..400).contains(&y) {
+            return [220.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0];
+        }
+        [0.0, 0.0, 0.0, 0.0]
+    });
+    let before = steps(&s);
+    let r = s.execute("select.object", json!({"point": [650, 420]})).unwrap();
+    assert_eq!(r["changed"], false, "two objects: an empty spot finds nothing");
+    assert!(s.active().unwrap().doc.selection.is_none());
+    assert_eq!(steps(&s), before);
+}
+
+/// #19340 review (smartselect_cmds.rs:799): a plain group with a layer mask or a single channel
+/// as the edit target is not measured, so its click keeps the composite object it selected before
+/// #12863 instead of skipping the lookup and finding nothing.
+#[test]
+fn a_group_with_a_targeted_mask_or_channel_keeps_the_composite_object() {
+    for channel in ["mask", "red"] {
+        let mut s = issue_document();
+        group_shapes(&mut s);
+        if channel == "mask" {
+            s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        }
+        s.execute("channel.target", json!({"channel": channel})).unwrap();
+        assert!(!plain_group_active(&s, false), "{channel}: the group answer is off");
+        let r = s.execute("select.object", json!({"point": [200, 150]})).unwrap();
+        assert_eq!(r["changed"], true, "{channel}: the composite object under the click");
+        assert!(cov8(&s, 200, 150) >= 128, "{channel}: the red rectangle");
+        assert!(cov8(&s, 650, 420) < 128 && cov8(&s, 500, 175) < 128, "{channel}: one object, not the canvas");
+    }
+}
