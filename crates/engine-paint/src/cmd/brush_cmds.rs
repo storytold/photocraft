@@ -1179,7 +1179,32 @@ fn has_selection_and_pixels(s: &Session) -> std::result::Result<(), String> {
 }
 
 fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
-    define_from_selection_with_renderer(s, p, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink))
+    use crate::color_cmds::ColorExt;
+    use photocraft_color::ColorMode;
+    let native_gray = s
+        .active()
+        .filter(|d| matches!(d.doc.mode, ColorMode::Cmyk | ColorMode::Lab))
+        .map(|d| {
+            craft_cms::Transform::new(
+                &s.color().document_profile(&d.doc),
+                &s.color().working(ColorMode::Grayscale),
+                s.color().settings.intent(),
+                s.color().settings.bpc,
+            )
+            .map_err(|e| bad("brush.defineFromSelection", format!("cannot convert brush source to gray: {e}")))
+        })
+        .transpose()?;
+    define_from_selection_with_renderer(s, p, |doc, area, sink| {
+        if let Some(transform) = &native_gray {
+            photocraft_compose::gray_bands::render(doc, area, 0, transform, sink).map_err(|e| match e {
+                photocraft_compose::gray_bands::Error::Allocation(e) => photocraft_compose::RenderBandsError::Allocation(e),
+                photocraft_compose::gray_bands::Error::Sink(e) => photocraft_compose::RenderBandsError::Sink(e),
+                photocraft_compose::gray_bands::Error::Source(e) => photocraft_compose::RenderBandsError::Sink(bad("brush.defineFromSelection", e)),
+            })
+        } else {
+            photocraft_compose::try_render_bands(doc, area, 0, sink)
+        }
+    })
 }
 
 fn define_from_selection_with_renderer(
@@ -1214,7 +1239,10 @@ fn define_from_selection_with_renderer(
     // actual maximum band before allocating any sampling buffers.
     let mask_bytes = sel.map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
     let band_rows = area.height().min(photocraft_compose::band_rows_for(area.width(), 0) as u32);
-    let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(16);
+    // Native conversion holds the source channels beside RGBA, bounded by the same band.
+    let native_gray = matches!(d.doc.mode, ColorMode::Cmyk | ColorMode::Lab);
+    let band_pixel_bytes = if native_gray { 36 } else { 16 };
+    let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(band_pixel_bytes);
     let dense_bytes = (len as u64).saturating_mul(4u64.saturating_add(mask_bytes)).saturating_add(band_bytes);
     if dense_bytes > crate::allocation::MAX_DENSE_BYTES {
         return Err(EngineError::Other(format!(
@@ -1230,22 +1258,28 @@ fn define_from_selection_with_renderer(
     // A selection mask, when present, is a second buffer of the same size; it must fail gracefully too
     // (review of #5469), so read it through the fallible allocator.
     let sv = sel.map(|sel| crate::allocation::read_region(sel, area, "defining a brush from the selection")).transpose()?;
-    // The compositor keeps RGB document encoding; other document models produce
-    // the existing RGB numeric view (including the document-profile CMYK conversion).
-    let source = if d.doc.mode == ColorMode::Rgb {
-        crate::color_cmds::document_profile(&d.doc)
+    // Native captures already arrive as numeric working Gray. Keep RGB's inherited profile
+    // conversion and native Gray's channel behavior unchanged.
+    let gray = if native_gray || d.doc.mode == ColorMode::Grayscale {
+        None
     } else {
-        crate::color_cmds::working_profile(photocraft_color::ColorMode::Rgb)
+        // The compositor keeps RGB document encoding; other document models produce
+        // the existing RGB numeric view (including the document-profile CMYK conversion).
+        let source = if d.doc.mode == ColorMode::Rgb {
+            crate::color_cmds::document_profile(&d.doc)
+        } else {
+            crate::color_cmds::working_profile(photocraft_color::ColorMode::Rgb)
+        };
+        // RGB captures use Image > Mode > Grayscale's working space and conversion settings.
+        // Other colour models still arrive in the compositor's existing RGB view.
+        let (destination, intent, bpc) = if d.doc.mode == ColorMode::Rgb {
+            (s.color().working(ColorMode::Grayscale), s.color().settings.intent(), s.color().settings.bpc)
+        } else {
+            (std::sync::Arc::new(craft_cms::Builtin::SGray.profile().clone()), craft_cms::Intent::RelativeColorimetric, true)
+        };
+        let options = craft_cms::TransformOptions { intent, bpc, ..Default::default() };
+        Some(craft_cms::cached(&source, &destination, options).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?)
     };
-    // RGB captures use Image > Mode > Grayscale's working space and conversion settings.
-    // Other colour models still arrive in the compositor's existing RGB view.
-    let (destination, intent, bpc) = if d.doc.mode == ColorMode::Rgb {
-        (s.color().working(ColorMode::Grayscale), s.color().settings.intent(), s.color().settings.bpc)
-    } else {
-        (std::sync::Arc::new(craft_cms::Builtin::SGray.profile().clone()), craft_cms::Intent::RelativeColorimetric, true)
-    };
-    let options = craft_cms::TransformOptions { intent, bpc, ..Default::default() };
-    let gray = craft_cms::cached(&source, &destination, options).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
     let mut converted = [0.0f32; 16];
     // Keep the allocation boundary fallible before entering compositor-owned scratch storage.
     crate::allocation::checkpoint("defining a brush from the selection")?;
@@ -1269,12 +1303,12 @@ fn define_from_selection_with_renderer(
                 // Composite over white before the nonlinear gray conversion. The
                 // selection scales the resulting density once; alpha is already in it.
                 let over_white = [c[0], c[1], c[2]].map(|channel| channel * c[3] + (1.0 - c[3]));
-                let value = if d.doc.mode == ColorMode::Grayscale {
-                    // The native gray channel already defines density, regardless of its ICC curve.
-                    over_white[0]
-                } else {
+                let value = if let Some(gray) = &gray {
                     gray.eval(&over_white, &mut converted).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
                     converted[0]
+                } else {
+                    // Gray is numeric here: native CMYK/Lab layers were converted before blending.
+                    over_white[0]
                 };
                 if !value.is_finite() {
                     return Err(bad(cmd, "brush source converted to a non-finite gray value"));
@@ -1730,3 +1764,6 @@ mod define_brush_size_limit_tests;
 
 #[cfg(test)]
 mod define_brush_mask_target_tests;
+
+#[cfg(test)]
+mod define_brush_native_gray_tests;

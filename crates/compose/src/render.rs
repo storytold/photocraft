@@ -51,10 +51,10 @@ fn render_tiled_with_alloc<A: BufferAlloc + Sync>(doc: &Document, rect: Rect, ti
     let tile = tile.max(1);
     // Lab documents mix Normal blending in CIELAB, as Photoshop does (psblend::LAB_MIX); 32-bit
     // documents don't clip Add / Divide or Hue / Saturation / Color / Luminosity at 1 (psblend::HDR).
-    let lab = doc.mode == photocraft_color::ColorMode::Lab;
+    let lab = cx.mode == photocraft_color::ColorMode::Lab;
     let hdr = doc.depth == photocraft_color::SampleType::F32;
     // CMYK layers are read through the document's own CMYK profile (thread-local scope).
-    let cmyk = cmyk_space(doc);
+    let cmyk = if cx.mode == doc.mode { cmyk_space(doc) } else { None };
     let cmyk = cmyk.as_ref();
     if rect.is_empty() {
         return alloc.filled(rect, [0.0; 4]);
@@ -64,11 +64,15 @@ fn render_tiled_with_alloc<A: BufferAlloc + Sync>(doc: &Document, rect: Rect, ti
         return alloc.filled(Rect::EMPTY, [0.0; 4]);
     }
     // A CMYK stack with adjustment layers the inks carry exactly composites on the inks.
-    if let Some(buf) = native::render_cmyk_with(doc, rect, tile, alloc)? {
+    if cx.mode == doc.mode
+        && let Some(buf) = native::render_cmyk_with(doc, rect, tile, alloc)?
+    {
         return Ok(buf);
     }
     // A Lab stack with adjustment layers that work on L, a and b composites on its stored values.
-    if let Some(buf) = native_lab::render_lab_with(doc, rect, tile, alloc)? {
+    if cx.mode == doc.mode
+        && let Some(buf) = native_lab::render_lab_with(doc, rect, tile, alloc)?
+    {
         return Ok(buf);
     }
     cx.set_fx_clip(rect);
@@ -184,7 +188,7 @@ pub enum RenderBandsError<E> {
     Sink(E),
 }
 
-enum RenderBandsCoreError<E, A> {
+pub(crate) enum RenderBandsCoreError<E, A> {
     Allocation(A),
     Sink(E),
 }
@@ -210,7 +214,7 @@ pub fn try_render_bands<E>(doc: &Document, rect: Rect, band_rows: i32, mut sink:
     }
 }
 
-fn render_bands_with_alloc<A: BufferAlloc + Sync, E>(
+pub(crate) fn render_bands_with_alloc<A: BufferAlloc + Sync, E>(
     doc: &Document,
     rect: Rect,
     band_rows: i32,
@@ -222,7 +226,11 @@ fn render_bands_with_alloc<A: BufferAlloc + Sync, E>(
     }
     // Keep prepared pixels and compiled vector masks across bands without retaining any rendered band.
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
-    let cx = Ctx::for_doc(doc, &patterns);
+    let mut cx = Ctx::for_doc(doc, &patterns);
+    if let Some(mode) = alloc.render_mode() {
+        cx.mode = mode;
+        cx.transfer = adjust::Transfer::for_document(mode, doc.depth);
+    }
     let rows = band_rows_for(rect.width(), band_rows);
     let mut y = rect.y0;
     while y < rect.y1 {

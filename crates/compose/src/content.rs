@@ -109,6 +109,9 @@ pub fn surface_to_buffer(s: &Surface, rect: Rect) -> Buffer {
 }
 
 pub(crate) fn surface_to_buffer_with<A: BufferAlloc>(s: &Surface, rect: Rect, alloc: &A) -> Result<Buffer, A::Error> {
+    if let Some(buffer) = alloc.surface(s, rect)? {
+        return Ok(buffer);
+    }
     let mut buf = alloc.filled(rect, [0.0; 4])?;
     s.read_rgba_into(rect, &mut buf.px);
     Ok(buf)
@@ -150,6 +153,9 @@ fn surface_to_scratch(s: &Surface, rect: Rect) -> Buffer {
 }
 
 fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, alloc: &A) -> Result<Buffer, A::Error> {
+    if let Some(buffer) = alloc.surface(s, rect)? {
+        return Ok(buffer);
+    }
     let mut buf = alloc.filled(rect, [0.0; 4])?;
     s.read_rgba_into(rect, &mut buf.px);
     Ok(buf)
