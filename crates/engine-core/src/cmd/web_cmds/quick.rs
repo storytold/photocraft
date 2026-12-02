@@ -126,7 +126,14 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let path = match (path, dir) {
         (Some(v), _) => v,
-        (None, Some(dir)) => join(&dir, &format!("{}.{fmt}", stem(&d.doc.name))),
+        (None, Some(dir)) => {
+            let target = join(&dir, &format!("{}.{fmt}", stem(&d.doc.name)));
+            // A name the user didn't type never replaces the document's own file (#6599).
+            if d.path.as_deref().is_some_and(|own| crate::file_cmds::same_file(&target, own)) {
+                return Err(bad(cmd, format!("the export would replace the document's own file {target}; give a `path`")));
+            }
+            target
+        }
         (None, None) => {
             let Some(target) = quick_export_target(s) else {
                 return Err(bad(cmd, "missing `path` (Export Preferences › Location is \"ask\", or the document was never saved)"));
@@ -149,20 +156,20 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
 /// the first file is written.
 fn quick_export_artboards(s: &mut Session, path: Option<String>, dir: Option<String>, fmt: String) -> Result<Value> {
     let cmd = "file.export.quickExport";
-    let (dir, fmt, named) = match (dir, path) {
+    let (dir, fmt) = match (dir, path) {
         (Some(dir), path) => {
             let fmt = match path {
                 Some(path) => format_of(&path, fmt, cmd)?,
                 None => fmt,
             };
-            (dir, fmt, true)
+            (dir, fmt)
         }
-        (None, Some(path)) => (parent_dir(&path), format_of(&path, fmt, cmd)?, true),
+        (None, Some(path)) => (parent_dir(&path), format_of(&path, fmt, cmd)?),
         (None, None) => {
             let Some(target) = quick_export_target(s) else {
                 return Err(bad(cmd, "missing `dir` (Export Preferences › Location is \"ask\", or the document was never saved)"));
             };
-            (parent_dir(&target), fmt, false)
+            (parent_dir(&target), fmt)
         }
     };
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -174,8 +181,9 @@ fn quick_export_artboards(s: &mut Session, path: Option<String>, dir: Option<Str
     for (id, name) in quick_boards(&doc).into_iter().zip(names) {
         let Some(one) = crate::artboard_cmds::artboard_document(&doc, id)? else { continue };
         let path = join(&dir, &name);
-        // A board's file never replaces the document's own file unasked (#6599).
-        if !named && own.as_deref().is_some_and(|own| crate::file_cmds::same_file(&path, own)) {
+        // The board names are not names the user typed: a board's file never replaces the
+        // document's own file (#6599).
+        if own.as_deref().is_some_and(|own| crate::file_cmds::same_file(&path, own)) {
             return Err(bad(cmd, format!("the export would replace the document's own file {path}; give a `dir`")));
         }
         boards.push((one, path));
@@ -185,6 +193,7 @@ fn quick_export_artboards(s: &mut Session, path: Option<String>, dir: Option<Str
     let mut bytes = 0u64;
     let mut warnings = Vec::new();
     for (one, path) in &boards {
+        remove_link(path)?;
         let r = write_quick(s, one, &fmt, path)?;
         bytes = bytes.saturating_add(r["bytes"].as_u64().unwrap_or(0));
         let file = crate::file_cmds::file_name(path);
@@ -193,6 +202,18 @@ fn quick_export_artboards(s: &mut Session, path: Option<String>, dir: Option<Str
     }
     crate::automate_cmds::fire_event(s, "export");
     Ok(json!({"path": files.first(), "dir": dir, "files": files, "format": fmt, "bytes": bytes, "warnings": warnings}))
+}
+
+/// A link where a board's file goes is removed first, so the write lands in the chosen folder
+/// and is never redirected through it (the writer follows links), as Layer › Export As does.
+fn remove_link(path: &str) -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if std::path::Path::new(path).symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        std::fs::remove_file(path).map_err(|e| other(format!("{path}: {e}")))?;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = path;
+    Ok(())
 }
 
 /// Writes `doc` to `path` as Quick Export's `fmt` with Export Preferences' settings.
@@ -249,7 +270,8 @@ fn write_quick(s: &Session, doc: &photocraft_doc::Document, fmt: &str, path: &st
             wdoc.metadata.exif = web_exif(doc, st.metadata).map(|e| std::sync::Arc::new(e.to_vec()));
             let quality = if prefs.webp_lossless { None } else { Some((f64::from(prefs.webp_quality.clamp(1, 100)) - 1.0) * 12.0 / 99.0) };
             let warnings = crate::file_cmds::save_doc(&wdoc, path, quality)?;
-            return Ok(json!({"path": path, "format": fmt, "warnings": warnings}));
+            let bytes = std::fs::metadata(path).map(|m| m.len()).ok();
+            return Ok(json!({"path": path, "format": fmt, "bytes": bytes, "warnings": warnings}));
         }
         _ => {
             o.insert("format".into(), json!("png24"));

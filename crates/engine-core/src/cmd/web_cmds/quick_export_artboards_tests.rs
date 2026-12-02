@@ -149,3 +149,56 @@ fn bad_params_are_errors() {
     }
     assert!(names(tmp.path()).is_empty());
 }
+
+/// A board's file never replaces the document's own file, in a chosen folder too: the board
+/// names are not names the user typed (#6599). Without artboards, `dir` alone likewise.
+#[test]
+fn a_chosen_folder_never_gets_the_documents_own_file_replaced() {
+    let mut s = two_boards();
+    let tmp = tempfile::tempdir().unwrap();
+    let own = tmp.path().join("Blue Board.png");
+    std::fs::write(&own, b"original").unwrap();
+    s.active_mut().unwrap().path = Some(own.to_string_lossy().into_owned());
+    assert!(s.execute("file.export.quickExport", json!({"dir": tmp.path().to_str().unwrap()})).is_err());
+    assert_eq!(std::fs::read(&own).unwrap(), b"original");
+    assert_eq!(names(tmp.path()), ["Blue Board.png"], "nothing written");
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "name": "photo"})).unwrap();
+    let own = tmp.path().join("photo.png");
+    std::fs::write(&own, b"original").unwrap();
+    s.active_mut().unwrap().path = Some(own.to_string_lossy().into_owned());
+    let e = s.execute("file.export.quickExport", json!({"dir": tmp.path().to_str().unwrap()})).unwrap_err().to_string();
+    assert!(e.contains("own file"), "{e}");
+    assert_eq!(std::fs::read(&own).unwrap(), b"original");
+}
+
+/// A link planted where a board's file goes is replaced, never written through.
+#[cfg(unix)]
+#[test]
+fn a_planted_link_is_replaced_not_followed() {
+    let mut s = two_boards();
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim.png");
+    std::fs::write(&victim, b"victim").unwrap();
+    let link = tmp.path().join("Red Board.png");
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+    s.execute("file.export.quickExport", json!({"dir": tmp.path().to_str().unwrap()})).unwrap();
+    assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
+    assert!(!link.symlink_metadata().unwrap().file_type().is_symlink());
+    assert_eq!(image(link.to_str().unwrap()).0, 40);
+}
+
+/// The byte total counts every file, WebP included.
+#[test]
+fn webp_boards_count_in_the_byte_total() {
+    let mut s = two_boards();
+    let tmp = tempfile::tempdir().unwrap();
+    s.execute("file.export.exportPreferences", json!({"quickExportFormat": "webp"})).unwrap();
+    let r = s.execute("file.export.quickExport", json!({"dir": tmp.path().to_str().unwrap()})).unwrap();
+    let on_disk: u64 = files(&r).iter().map(|f| std::fs::metadata(f).unwrap().len()).sum();
+    assert!(on_disk > 0);
+    assert_eq!(r["bytes"], json!(on_disk));
+    s.execute("prefs.reset", json!({"path": "export"})).unwrap();
+}
