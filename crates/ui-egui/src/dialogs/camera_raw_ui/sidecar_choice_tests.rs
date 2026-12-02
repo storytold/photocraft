@@ -2,6 +2,35 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn the_raw_preferences_offer_only_the_two_supported_sidecar_choices() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use photocraft_engine::prefs::SavedPrefsExt;
+
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut session = photocraft_engine::Session::new();
+        session.load_prefs_json(r#"{"interface":{"language":"en"},"rawDefaults":{"writeXmpSidecars":false}}"#).unwrap();
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default());
+        crate::prefs::prefs_ui::open_preferences(&mut app, "rawDefaults");
+        app
+    });
+    h.run_steps(4);
+    let sidecars = h.get_by_role_and_label(Role::ComboBox, "Sidecars");
+    assert_eq!(sidecars.accesskit_node().value().as_deref(), Some("Ignore sidecar XMP files"), "old settings that disable writing select Ignore");
+    sidecars.click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Ignore sidecar XMP files").is_some());
+    assert!(h.query_by_label("Use sidecars, write only on Done").is_none());
+    assert!(h.query_by_label("Embed XMP in DNG").is_none());
+    h.get_by_label("Always use sidecar XMP files").click();
+    h.run_steps(4);
+    crate::prefs::prefs_ui::apply_window(h.state_mut()).unwrap();
+    let saved = &h.state().session.prefs().raw_defaults;
+    assert!(saved.write_xmp_sidecars && !saved.ignore_xmp_sidecars, "picking Always switches both saved flags");
+}
+
+#[test]
 fn old_raw_defaults_keep_the_sidecar_read_only_state() {
     let old: photocraft_engine::prefs::RawDefaults = serde_json::from_value(json!({"writeXmpSidecars": false})).unwrap();
     assert!(!old.write_xmp_sidecars);
