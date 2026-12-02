@@ -24,6 +24,7 @@ pub(crate) struct NumberCell<'a> {
     unit: Option<Label>,
     whole: bool,
     alert_fractions: bool,
+    leading_plus_absolute: bool,
     popup_slider: bool,
     tooltip: Option<Label>,
     enabled: bool,
@@ -39,6 +40,7 @@ pub(crate) fn number<'a>(caption: impl Into<Label>, value: Bind<'a, f32>, range:
         unit: None,
         whole: false,
         alert_fractions: false,
+        leading_plus_absolute: false,
         popup_slider: false,
         tooltip: None,
         enabled: true,
@@ -47,6 +49,12 @@ pub(crate) fn number<'a>(caption: impl Into<Label>, value: Bind<'a, f32>, range:
 }
 
 impl<'a> NumberCell<'a> {
+    /// Reads a leading plus as an absolute sign for a measured options field.
+    pub(crate) fn leading_plus_absolute(mut self) -> Self {
+        self.leading_plus_absolute = true;
+        self
+    }
+
     /// A unit shown after the number.
     #[must_use]
     pub(crate) fn unit(mut self, unit: impl Into<Label>) -> Self {
@@ -101,14 +109,15 @@ impl<'a> NumberCell<'a> {
     /// Shows the cell. Returns the pass's edit events, which a caller keys its history step by
     /// (`history_keys::coalesce`), and the alert of a typed value that was clamped to the range.
     pub(crate) fn show(self, ui: &mut egui::Ui) -> NumberCellOutput {
-        let Self { caption, mut value, range, unit, whole, alert_fractions, popup_slider, tooltip, enabled, icon } = self;
+        let Self { caption, mut value, range, unit, whole, alert_fractions, leading_plus_absolute, popup_slider, tooltip, enabled, icon } = self;
         let mut side = SideLabel::new().scrub(true);
         if let Some(icon) = icon {
             side = side.icon(icon).layout(FieldLayout::Inside);
         }
         let mut out = NumberCellOutput { events: EditEvents::default(), out_of_range: None, rounded: false };
         Field::new(caption.clone()).enabled(enabled).side(side).sizing(Sizing::Content).show(ui, |ui, _| {
-            let mut field = NumberField::named(caption.clone(), value.reborrowed()).range(range.clone()).scrub_by_label();
+            let mut field =
+                NumberField::named(caption.clone(), value.reborrowed()).range(range.clone()).leading_plus_absolute(leading_plus_absolute).scrub_by_label();
             if whole {
                 let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
                 field = field.step(1.0).codec(codec);

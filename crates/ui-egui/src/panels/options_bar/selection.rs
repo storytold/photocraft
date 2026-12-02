@@ -77,7 +77,11 @@ fn number(
 ) -> Option<f64> {
     let mut edited = None;
     Field::new(caption.clone()).side(SideLabel::new().scrub(true)).id_salt(key).sizing(Sizing::Content).show(ui, |ui, _| {
-        let mut field = NumberField::new(caption.clone(), Bind::given(Some(value))).range(range.clone()).commit_decimals(0).scrub_by_label();
+        let mut field = NumberField::new(caption.clone(), Bind::given(Some(value)))
+            .range(range.clone())
+            .leading_plus_absolute(key == "feather")
+            .commit_decimals(0)
+            .scrub_by_label();
         if let Some(kind) = unit {
             field = field.unit_kind(kind);
         }
