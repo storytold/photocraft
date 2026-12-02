@@ -985,6 +985,7 @@ fn individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop() {
         offset: (0.0, 0.0),
         dither: false,
         align: true,
+        interpolation: None,
     };
     let mut base = Layer::new("gradient base", LayerContent::Fill(gradient.clone()));
     base.advanced.blend_clipped = false;
