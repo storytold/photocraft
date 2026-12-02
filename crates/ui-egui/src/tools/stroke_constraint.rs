@@ -3,10 +3,10 @@
 //! - ⇧ while dragging a painting stroke keeps it on a straight line at 0°, 45° or 90° from where
 //!   the constraint began (the stroke's start, or the point where ⇧ went down mid-stroke). The
 //!   direction locks once the pointer has moved a few screen points.
-//! - ⇧ while dragging with the **Brush** only ever goes horizontal or vertical (#11889): the axis
-//!   that dominates the movement is chosen, and a drag that stays exactly on the 45° diagonal
-//!   paints nothing but its start dab. The other painting tools and the Freeform Pen keep the
-//!   45° snap above.
+//! - ⇧ while dragging with the **Brush** (#11889) or the **Eraser** in any mode (#17668) only ever
+//!   goes horizontal or vertical: the axis that dominates the movement is chosen, and a drag that
+//!   stays exactly on the 45° diagonal paints nothing but its start dab. The other painting tools
+//!   keep the 45° snap above.
 //! - ⇧-click after a stroke paints a straight line from the end of the previous stroke to the
 //!   click. The line is part of the new stroke, so it is one `paint.stroke` and one undo step.
 //!   The endpoint remembers pen pressure so size and opacity interpolate between the strokes.
@@ -37,10 +37,10 @@ pub struct Axis {
     pub dir: Option<[f64; 2]>,
 }
 
-/// Tools whose drag ⇧ constrains: every painting tool, the Gradient tool, and the Freeform Pen
-/// (Photoshop's freehand path segment with ⇧, #7171).
+/// Tools whose drag ⇧ constrains: every painting tool and the Gradient tool. The Freeform Pen draws freehand with ⇧
+/// too (#12832).
 pub fn applies(tool: Tool) -> bool {
-    tool.is_brushlike() || tool == Tool::Gradient || tool == Tool::FreeformPen
+    tool.is_brushlike() || tool == Tool::Gradient
 }
 
 /// Tools that ⇧-click connects to the previous stroke with a straight line.
@@ -59,11 +59,12 @@ pub enum Snap {
     Axis,
 }
 
-/// The ⇧ drag lock `tool` uses. The Brush takes the reference application's horizontal/vertical
-/// lock (#11889). The Freeform Pen keeps its 45° snap (#7304); the other painting tools keep
-/// #178's behaviour, which has not been measured against the reference.
+/// The ⇧ drag lock `tool` uses. The Brush (#11889) and the Eraser in all its modes (#17668) take
+/// the reference application's horizontal/vertical lock. The Freeform Pen keeps its 45° snap
+/// (#7304); the other painting tools keep #178's behaviour, which has not been measured against
+/// the reference.
 pub fn snap_mode(tool: Tool) -> Snap {
-    if tool == Tool::Brush { Snap::Axis } else { Snap::Degrees45 }
+    if matches!(tool, Tool::Brush | Tool::Eraser) { Snap::Axis } else { Snap::Degrees45 }
 }
 
 /// The unit direction from `origin` towards `p`, snapped to the nearest multiple of `step`
@@ -118,8 +119,8 @@ pub fn snap45(origin: [f64; 2], p: [f64; 2]) -> [f64; 2] {
 /// Constrain the pointer at `p` for a drag of `tool` that started at `start` and has reached
 /// `last`. `axis` carries the stroke's lock between events; `zoom` converts the lock distance
 /// to document pixels. The lock follows the tool's [`snap_mode`]: horizontal/vertical for the
-/// Brush, a multiple of 45° for the other ⇧-constrained drags. Without ⇧ the point passes
-/// through and the lock is dropped.
+/// Brush and the Eraser, a multiple of 45° for the other ⇧-constrained drags. Without ⇧ the
+/// point passes through and the lock is dropped.
 pub fn constrain(tool: Tool, axis: &mut Option<Axis>, start: [f64; 2], last: [f64; 2], p: [f64; 2], shift: bool, zoom: f32) -> [f64; 2] {
     if !shift || !applies(tool) {
         *axis = None;
@@ -208,8 +209,8 @@ mod tests {
         // The Brush never locks to a diagonal: this slightly-more-vertical movement goes vertical.
         let mut axis = None;
         assert!(close(p([40.0, 43.0], &mut axis), [10.0, 43.0]), "the Brush's near-diagonal goes vertical");
-        // Every other ⇧-constrained drag keeps the 45° lock (#178, and #7304 for the Freeform Pen).
-        for tool in [Tool::Pencil, Tool::Eraser, Tool::FreeformPen] {
+        // Every other ⇧-constrained drag keeps the 45° lock (#178).
+        for tool in [Tool::Pencil, Tool::BackgroundEraser] {
             let mut axis = None;
             let q = constrain(tool, &mut axis, o, o, [40.0, 43.0], true, 1.0);
             assert!((q[0] - 10.0 - (q[1] - 10.0)).abs() < 1e-9, "{tool:?} should lock to 45°: {q:?}");
@@ -219,8 +220,9 @@ mod tests {
         let mut axis = None;
         assert!(close(p([100.0, 100.0], &mut axis), o), "exact tie stays on the start point");
         assert!(close(p([160.0, 140.0], &mut axis), [160.0, 10.0]), "a later point breaks the tie");
-        // Other tools pass through.
+        // Other tools pass through, the Freeform Pen too (#12832).
         assert!(close(constrain(Tool::Move, &mut None, o, o, [30.0, 12.0], true, 1.0), [30.0, 12.0]));
+        assert!(close(constrain(Tool::FreeformPen, &mut None, o, o, [40.0, 43.0], true, 1.0), [40.0, 43.0]));
     }
 
     #[test]
@@ -461,3 +463,7 @@ mod tests {
         assert_eq!(line_preview_start(&app, Tool::Brush, true), None);
     }
 }
+
+#[cfg(test)]
+#[path = "eraser_shift_drag_axis_tests.rs"]
+mod eraser_shift_drag_axis_tests;

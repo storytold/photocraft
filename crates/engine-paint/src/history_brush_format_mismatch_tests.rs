@@ -78,8 +78,8 @@ fn a_source_of_another_bit_depth_is_refused() {
 }
 
 /// Not measured, so these keep today's behaviour: RGB to CMYK or Lab, and a change of both the
-/// colour mode and the bit depth, convert the source; Indexed Color flattens the document, so the
-/// source lacks the new layer, as before.
+/// colour mode and the bit depth, convert the source. (Indexed Color is refused with the colour
+/// mode text since #17841.)
 #[test]
 fn unmeasured_mode_pairs_keep_converting() {
     for mode in ["image.mode.cmyk", "image.mode.lab"] {
@@ -87,9 +87,6 @@ fn unmeasured_mode_pairs_keep_converting() {
         s.execute(mode, json!({})).unwrap();
         paints(&mut s, json!({}), mode);
     }
-    let mut s = session("rgb", 8);
-    s.execute("image.mode.indexedColor", json!({})).unwrap();
-    assert!(refused(&mut s, json!({}), "indexed").starts_with("the target did not exist"));
     let mut s = session("rgb", 8);
     s.execute("image.mode.bits16", json!({})).unwrap();
     s.execute("image.mode.grayscale", json!({})).unwrap();
@@ -137,8 +134,8 @@ fn the_live_preview_is_refused_too() {
     }
 }
 
-/// Only the History Brush refuses: the Eraser's Erase to History and Fill › History were not
-/// measured and keep converting the source.
+/// Only the History Brush refuses with these texts: the Eraser's Erase to History was not measured
+/// and keeps converting the source (Fill › History has its own rule, #17463).
 #[test]
 fn other_history_painting_keeps_todays_behaviour() {
     for change in ["image.mode.grayscale", "image.mode.bits16"] {
@@ -146,8 +143,7 @@ fn other_history_painting_keeps_todays_behaviour() {
         s.execute(change, json!({})).unwrap();
         let n = steps(&s);
         s.execute("paint.historyBrush", params(json!({"eraseToHistory": true}))).unwrap();
-        s.execute("edit.fill", json!({"contents": "history", "state": 1})).unwrap();
-        assert_eq!(steps(&s), n + 2, "{change}");
+        assert_eq!(steps(&s), n + 1, "{change}");
         // Only the absence of this tool's texts: the Art History Brush gets its own colour mode
         // refusal in #12826.
         if let Err(e) = s.execute("paint.artHistoryBrush", params(json!({}))) {

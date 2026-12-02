@@ -13,7 +13,7 @@ use crate::PhotocraftApp;
 use crate::dialogs::params;
 use crate::menus::view_cmds::dialogs::label_of;
 
-const CONTACT_SHEET: &str = "file.automate.contactSheetII";
+const CONTACT_SHEET: &str = crate::dialogs::contact_sheet_ui::COMMAND;
 const CREATE_DROPLET: &str = "file.automate.createDroplet";
 const SCRIPT_EVENTS: &str = "file.scripts.scriptEventsManager";
 const PACKAGE: &str = "file.package";
@@ -62,37 +62,20 @@ fn names(names: &[String]) -> Vec<(String, Label)> {
 
 fn open_form(app: &mut PhotocraftApp, key: &'static str, title: &str, rows: Vec<Param>) -> DialogId {
     let title = Label::from(title.to_string());
+    // Contact Sheet II's Load…, Save… and Reset… (#13698).
+    let extra = if key == CONTACT_SHEET { crate::dialogs::contact_sheet_ui::footer_buttons() } else { Vec::new() };
     params::open_param(app, key, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
-        ParamDialog::command(key, title.clone(), rows.clone()).values(Bind::bound(fields))
+        if key == CONTACT_SHEET {
+            crate::dialogs::contact_sheet_ui::follow_units(fields);
+        }
+        ParamDialog::command(key, title.clone(), rows.clone()).values(Bind::bound(fields)).extra_buttons(extra.clone())
     })
 }
 
 /// File › Automate › Contact Sheet II.
 pub(crate) fn open_contact_sheet(app: &mut PhotocraftApp) -> DialogId {
-    let rows = vec![
-        Param::new("input", tl!("Input"), ParamKind::text(default_dir(app))).browse(PathKind::Folder),
-        // Source Images: the folder, then Include Subfolders (on) and, right below it, Group Images by
-        // Folder (off, greyed while Include Subfolders is off).
-        Param::new("includeSubfolders", tl!("Include Subfolders"), ParamKind::bool(true)),
-        Param::new("groupByFolder", tl!("Group Images by Folder"), ParamKind::bool(false))
-            .enabled_when("includeSubfolders", true)
-            .tooltip(tl!("Images in subfolders will start on a new Contact Sheet")),
-        Param::new("units", tl!("Units"), ParamKind::choice(ids(&["inches", "cm", "pixels"]), Some("inches".into()))),
-        Param::new("width", tl!("Width"), ParamKind::number(Some(0.0), None, 8.0, 0.5, 2)),
-        Param::new("height", tl!("Height"), ParamKind::number(Some(0.0), None, 10.0, 0.5, 2)),
-        Param::new("resolution", tl!("Resolution"), ParamKind::number(Some(1.0), None, 300.0, 1.0, 0)),
-        Param::new("mode", tl!("Mode"), ParamKind::choice(ids(&["rgb", "gray", "cmyk", "lab"]), Some("rgb".into()))),
-        Param::new("depth", tl!("Depth"), ParamKind::int(Some(1), None, 8)),
-        Param::new("columns", tl!("Columns"), ParamKind::int(Some(1), None, 5)),
-        Param::new("rows", tl!("Rows"), ParamKind::int(Some(1), None, 6)),
-        Param::new("placeAcrossFirst", tl!("Place across first"), ParamKind::bool(true)),
-        Param::new("autoSpacing", tl!("Auto spacing"), ParamKind::bool(true)),
-        Param::new("rotateForBestFit", tl!("Rotate for best fit"), ParamKind::bool(false)),
-        Param::new("caption", tl!("Caption"), ParamKind::bool(true)),
-        Param::new("font", tl!("Font"), ParamKind::text(photocraft_text::fonts::DEFAULT_FAMILY)),
-        Param::new("fontSize", tl!("Font size"), ParamKind::number(Some(1.0), None, 12.0, 1.0, 1)),
-        Param::new("flatten", tl!("Flatten"), ParamKind::bool(false)),
-    ];
+    crate::dialogs::contact_sheet_ui::opened(app.ctx());
+    let rows = crate::dialogs::contact_sheet_ui::rows(app);
     open_form(app, CONTACT_SHEET, tl!("Contact Sheet II"), rows)
 }
 
@@ -121,7 +104,28 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
         Param::new("suppressOpenOptions", tl!("Suppress File Open Options Dialogs"), ParamKind::bool(false)),
         Param::new("suppressWarnings", tl!("Suppress Color Profile Warnings"), ParamKind::bool(false)),
     ]);
-    rows.push(Param::new("output", tl!("Output"), ParamKind::text(format!("{dir}/droplet-output"))).browse(PathKind::Folder));
+    // Destination (#13711), worded as the reference application words its three choices, opening on
+    // None; the values stay the command's own words (`none`, `saveAndClose`, `folder`). Only a
+    // folder run names a folder and its Override "Save As" tick, so both rows take input only with
+    // Folder; the box rides into the droplet either way (the run not acting on it is what #13711
+    // measures). The reference measured greyed with None and live with Folder; the unmeasured middle
+    // choice keeps both rows off, so no unmeasured state gains an input.
+    rows.push(Param::new(
+        "destination",
+        tl!("Destination"),
+        ParamKind::choice(
+            vec![
+                ("none".to_owned(), Label::from(tl!("None").to_string())),
+                ("saveAndClose".to_owned(), Label::from(tl!("Save and Close").to_string())),
+                ("folder".to_owned(), Label::from(tl!("Folder").to_string())),
+            ],
+            Some("none".to_owned()),
+        ),
+    ));
+    rows.push(Param::new("overrideSaveAs", tl!("Override Action \"Save As\" Commands"), ParamKind::bool(false)).enabled_when("destination", "folder"));
+    rows.push(
+        Param::new("output", tl!("Output"), ParamKind::text(format!("{dir}/droplet-output"))).browse(PathKind::Folder).enabled_when("destination", "folder"),
+    );
     rows.push(Param::new("format", tl!("Format"), ParamKind::choice(ids(&["same", "png", "jpg", "psd", "tiff"]), Some("same".into()))));
     Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows))
 }

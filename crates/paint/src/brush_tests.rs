@@ -284,6 +284,43 @@ fn pencil_1px_freehand_line_never_breaks_where_it_turns() {
         assert_eq!(reached.len(), painted.len(), "the line breaks along {path:?}");
     }
 }
+
+#[test]
+fn pencil_1px_curve_has_no_holes() {
+    // #9003: a curve drawn with the 1 px Pencil broke where it bent. Each segment steps from its
+    // own column, so a pixel could be skipped between the end of one segment and the next.
+    let b = BrushSettings { aliased: true, hardness: 1.0, size: 1.0, ..brush() };
+    let curves: [Vec<StrokePoint>; 3] = [
+        (0..70).map(|i| StrokePoint::new(6.0 + 0.75 * f64::from(i), 24.0 + 13.0 * (f64::from(i) / 7.0).sin(), 1.0)).collect(),
+        (0..60).map(|i| StrokePoint::new(30.0 + 20.0 * (f64::from(i) / 9.5).cos(), 24.0 + 14.0 * (f64::from(i) / 9.5).sin(), 1.0)).collect(),
+        vec![
+            StrokePoint::new(4.3, 30.6, 1.0),
+            StrokePoint::new(9.8, 8.2, 1.0),
+            StrokePoint::new(15.1, 30.9, 1.0),
+            StrokePoint::new(27.6, 12.4, 1.0),
+            StrokePoint::new(33.2, 31.7, 1.0),
+        ],
+    ];
+    for (k, pts) in curves.iter().enumerate() {
+        let s = paint(&b, pts, 64, 48);
+        let painted: std::collections::BTreeSet<(i32, i32)> =
+            (0..48).flat_map(|y| (0..64).map(move |x| (x, y))).filter(|&(x, y)| s.rgba(x, y)[3] > 0.0).collect();
+        let Some(&start) = painted.iter().next() else { panic!("curve {k}: nothing painted") };
+        let mut seen = std::collections::BTreeSet::from([start]);
+        let mut todo = vec![start];
+        while let Some((x, y)) = todo.pop() {
+            for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                let q = (x + dx, y + dy);
+                if painted.contains(&q) && seen.insert(q) {
+                    todo.push(q);
+                }
+            }
+        }
+        let holes: Vec<_> = painted.difference(&seen).collect();
+        assert!(holes.is_empty(), "curve {k}: the stroke breaks before {holes:?}");
+    }
+}
+
 // ---------- spacing ----------
 
 #[test]
@@ -855,20 +892,23 @@ fn wet_edges_and_noise() {
     let hb = BrushSettings { hardness: 1.0, ..b };
     let d = paint(&hb, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
     assert!(d.rgba(50 + 18, 50)[3] > d.rgba(50, 50)[3] + 0.2);
-    // Noise: soft tip coverage becomes grainy (more pixels near 0/1).
+    // Noise: soft coverage gets a light grain, not the old near-binary dither.
     let soft = BrushSettings { size: 40.0, hardness: 0.0, ..brush() };
     let a = paint(&soft, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
     let n = paint(&BrushSettings { noise: true, ..soft }, &[StrokePoint::new(50.0, 50.0, 1.0)], 100, 100);
-    let extreme = |s: &Surface| {
-        (30..70)
-            .flat_map(|y| (30..70).map(move |x| (x, y)))
-            .filter(|&(x, y)| {
-                let v = s.rgba(x, y)[3];
-                !(0.15..=0.85).contains(&v)
-            })
-            .count()
-    };
-    assert!(extreme(&n) > extreme(&a) + 100, "{} vs {}", extreme(&n), extreme(&a));
+    let (mut sum, mut squares, mut count) = (0.0, 0.0, 0usize);
+    for y in 30..70 {
+        for x in 30..70 {
+            let delta = 255.0 * f64::from(a.rgba(x, y)[3] - n.rgba(x, y)[3]);
+            sum += delta;
+            squares += delta * delta;
+            count += 1;
+        }
+    }
+    let mean = sum / count as f64;
+    let deviation = (squares / count as f64 - mean * mean).max(0.0).sqrt();
+    assert!(mean.abs() <= 2.0, "Noise mean {mean}");
+    assert!((10.0..=20.0).contains(&deviation), "Noise std {deviation}");
 }
 
 #[test]
@@ -1084,7 +1124,7 @@ fn catch_up_on_stroke_end_finishes_the_pose_of_a_still_pen() {
 
 #[test]
 fn pose_axes_override_only_the_selected_stylus_components() {
-    let input = StrokePoint { x: 20.0, y: 30.0, pressure: 0.71, tilt_x: 13.0, tilt_y: -27.0, rotation: 67.0, wheel: 0.24, time: 73.0 };
+    let input = StrokePoint { x: 20.0, y: 30.0, pressure: 0.71, pressure_present: true, tilt_x: 13.0, tilt_y: -27.0, rotation: 67.0, wheel: 0.24, time: 73.0 };
     for enabled in [false, true] {
         for (x, y) in [(false, false), (true, false), (false, true), (true, true)] {
             let b: BrushSettings = serde_json::from_value(serde_json::json!({"pose": {
