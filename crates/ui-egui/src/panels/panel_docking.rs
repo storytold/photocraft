@@ -244,8 +244,9 @@ impl DockPanels<String> for Panels<'_> {
     }
 
     /// The document area shows apart from the docked tree: what it shows follows the pointer, so a move over it runs
-    /// only the document area while the tree and every panel in it replay.
-    fn group_view_apart(&self, panels: &[String]) -> bool {
+    /// only the document area while the tree and every panel in it replay. Its group view (`group_view`) is shown
+    /// for every tab of the canvas group.
+    fn group_view_apart(&self, panels: &[String], _active: usize) -> bool {
         panels.iter().any(|panel| panel == CANVAS)
     }
 
