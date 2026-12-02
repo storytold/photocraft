@@ -517,8 +517,6 @@ pub struct Tools {
     pub show_highlight_on_rollover: bool,
     pub overscroll: bool,
     pub double_click_layer_mask_launches_select_and_mask: bool,
-    /// Whether the first-use question for the pixel mask thumbnail was answered.
-    pub double_click_layer_mask_answered: bool,
     /// What the right mouse button does on the canvas with the Brush and other painting tools.
     pub right_click_with_painting_tools: RightClickPaint,
     /// Pen tablets: pressure, tilt and rotation reach the brush (off: a pen paints like a mouse).
@@ -551,7 +549,6 @@ impl Default for Tools {
             show_highlight_on_rollover: true,
             overscroll: true,
             double_click_layer_mask_launches_select_and_mask: true,
-            double_click_layer_mask_answered: false,
             right_click_with_painting_tools: RightClickPaint::BrushPicker,
             use_tablet_pressure: true,
             tablet_input: TabletInput::WindowsInk,
