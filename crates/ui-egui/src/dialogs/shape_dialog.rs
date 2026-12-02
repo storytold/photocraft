@@ -121,7 +121,7 @@ mod create_ellipse_prefill_tests;
 mod create_ellipse_range_alert_tests;
 
 fn star_size_key() -> egui::Id {
-    egui::Id::new("photocraft.create-star.session-radii")
+    egui::Id::unique("photocraft.create-star.session-radii")
 }
 
 /// The last successfully drawn Star's radii belong to the session, across documents and tool reset.

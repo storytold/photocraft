@@ -157,11 +157,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
         match event {
             ShapeDragEvent::Draw(EditEvent::Commit { after, .. }) => {
                 let mods = craft::ui::runtime::pointer::mods(app.ctx());
-                let before = app.session.active().map(|st| st.history.past_len());
                 super::shapes::finish_drag(app, state.shapes.kind(), &after, mods);
-                if state.shapes.kind() == ShapeKind::Star && app.session.active().map(|st| st.history.past_len()) != before {
-                    remember_star_drag(app, &after);
-                }
             }
             ShapeDragEvent::Click { at, kind, moved, .. } => {
                 super::shapes::click(app, kind, [at.x, at.y]);
@@ -509,16 +505,6 @@ fn resume(app: &mut PhotocraftApp, key: u64, knot: KnotRef) {
 #[cfg(test)]
 #[path = "star_alt_eyedropper_tests.rs"]
 mod star_alt_eyedropper_tests;
-
-/// Only a successful Star drag changes the session prefill. Creation geometry itself is untouched.
-fn remember_star_drag(app: &PhotocraftApp, geometry: &ShapeGeometry) {
-    let (outer, ratio) = match geometry {
-        ShapeGeometry::Polygon { rect, star_ratio, .. } => (rect.width().abs().max(rect.height().abs()) / 2.0, *star_ratio),
-        ShapeGeometry::RadialPolygon { radius, star_ratio, .. } => (*radius, *star_ratio),
-        _ => return,
-    };
-    crate::dialogs::shape_dialog::remember_star_radii(app, (outer, outer * ratio));
-}
 
 /// Create Star uses the existing exact path command, with the same paint and Align Edges options as a shape drag.
 pub(crate) fn create_dialog_star(app: &mut PhotocraftApp, shape: &craft::draw::ui::shape_drag::CreatedShape) -> Result<(), String> {

@@ -133,6 +133,64 @@ fn a_successful_star_drag_prefills_the_next_dialog_without_changing_drag_geometr
     click(&mut app, [500.0, 300.0]);
     assert_eq!(fields(&app), json!({"outerRadius":100.0,"innerRadius":50.0,"points":5}));
 }
+
+#[test]
+fn successful_star_drags_remember_radii_when_shape_and_path_history_are_full() {
+    for mode in [craft::draw::ui::VectorMode::Shape, craft::draw::ui::VectorMode::Path] {
+        let mut app = app();
+        app.run("prefs.set", json!({"values": {"performance.historyStates": 1}})).unwrap();
+        app.ui.tool_options.shape_mode = mode;
+        for end in [[260.0, 260.0], [400.0, 400.0]] {
+            testing::press(&mut app, [200.0, 200.0], egui::Modifiers::NONE);
+            testing::move_to(&mut app, end, egui::Modifiers::NONE);
+            testing::release(&mut app, end, egui::Modifiers::NONE);
+            assert_eq!(app.session.active().unwrap().history.past_len(), 1, "{mode:?}: a full list evicts its oldest state");
+        }
+        crate::dialogs::shape_dialog::open(&mut app, craft::draw::ui::shape_drag::ShapeKind::Star, craft::behavior::kurbo::Point::new(500.0, 300.0)).unwrap();
+        assert_eq!(fields(&app), json!({"outerRadius":100.0,"innerRadius":50.0,"points":5}), "{mode:?}");
+    }
+}
+
+#[test]
+fn aborted_and_degenerate_star_drags_keep_previous_radii() {
+    use craft::behavior::kurbo::Rect;
+    use craft::draw::geometry::shape::ShapeGeometry;
+    use craft::draw::ui::shape_drag::ShapeKind;
+    use craft::keymap::Mods;
+
+    let mut app = app();
+    crate::dialogs::shape_dialog::remember_star_radii(&app, (27.0, 9.0));
+    let before = app.session.active().unwrap().doc.clone();
+    let steps = app.session.active().unwrap().history.past_len();
+    testing::press(&mut app, [200.0, 200.0], egui::Modifiers::NONE);
+    testing::move_to(&mut app, [400.0, 400.0], egui::Modifiers::NONE);
+    testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    testing::release(&mut app, [400.0, 400.0], egui::Modifiers::NONE);
+    let degenerate = ShapeGeometry::Polygon { rect: Rect::new(200.0, 200.0, 200.0, 400.0), sides: 5, star_ratio: 0.5 };
+    super::super::shapes::finish_drag(&mut app, ShapeKind::Star, &degenerate, Mods::NONE);
+    assert_eq!(app.session.active().unwrap().doc, before);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+    click(&mut app, [500.0, 300.0]);
+    assert_eq!(fields(&app), json!({"outerRadius":27.0,"innerRadius":9.0,"points":5}));
+}
+
+#[test]
+fn a_rejected_star_command_does_not_remember_the_drag_radii() {
+    use craft::behavior::kurbo::{Point, Rect};
+    use craft::draw::geometry::shape::ShapeGeometry;
+    use craft::draw::ui::shape_drag::ShapeKind;
+    use craft::keymap::Mods;
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.ui.tool = Tool::Star;
+    crate::dialogs::shape_dialog::remember_star_radii(&app, (27.0, 9.0));
+    let geometry = ShapeGeometry::Polygon { rect: Rect::new(200.0, 200.0, 400.0, 400.0), sides: 5, star_ratio: 0.5 };
+    super::super::shapes::finish_drag(&mut app, ShapeKind::Star, &geometry, Mods::NONE);
+    assert!(app.ui.status_error, "no active document rejects the command");
+    assert!(app.session.active().is_none());
+    crate::dialogs::shape_dialog::open(&mut app, ShapeKind::Star, Point::new(500.0, 300.0)).unwrap();
+    assert_eq!(fields(&app), json!({"outerRadius":27.0,"innerRadius":9.0,"points":5}));
+}
 #[test]
 fn polygon_keeps_its_width_height_sides_ratio_and_center_fields() {
     let mut app = app();
