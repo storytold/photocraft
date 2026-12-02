@@ -11,12 +11,7 @@ fn elliptical_feather_keeps_the_measured_bounds_row_and_area() {
     let exact_area = 23561.9;
     let expected_row = [1_i32, 3, 6, 10, 16, 24, 34, 46, 60, 77, 94, 113, 133];
 
-    for (radius, expected) in [
-        (2.0, [95_i32, 95, 305, 255]),
-        (5.0, [88, 88, 312, 262]),
-        (10.0, [76, 75, 324, 275]),
-        (20.0, [52, 51, 348, 299]),
-    ] {
+    for (radius, expected) in [(2.0, [95_i32, 95, 305, 255]), (5.0, [88, 88, 312, 262]), (10.0, [76, 75, 324, 275]), (20.0, [52, 51, 348, 299])] {
         let feathered = feather(&full_mask, canvas.width() as usize, canvas.height() as usize, radius);
         let selection = combine(None, &feathered, canvas, SelectionMode::Replace);
         let Some(selection) = selection else { panic!("radius {radius} lost the selection") };
