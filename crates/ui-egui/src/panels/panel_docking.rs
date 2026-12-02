@@ -243,6 +243,12 @@ impl DockPanels<String> for Panels<'_> {
         }
     }
 
+    /// The document area shows apart from the docked tree: what it shows follows the pointer, so a move over it runs
+    /// only the document area while the tree and every panel in it replay.
+    fn group_view_apart(&self, panels: &[String]) -> bool {
+        panels.iter().any(|panel| panel == CANVAS)
+    }
+
     /// The canvas group is the document area: it draws its own tabs and documents in the group's rect. The toolbar's
     /// group is its rail, which takes the group's full rect and measures its height at a width.
     fn group_view(&mut self, panels: &[String], _: usize, ui: &mut egui::Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
