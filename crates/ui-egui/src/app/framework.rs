@@ -30,12 +30,13 @@ use craft::ui::runtime::install::WheelModifiers;
 use craft::ui::runtime::{InstallError, InstallSpec};
 use craft::ui::shell::embed;
 use craft::window::policy::Decision;
-// Tests run headless: the desktop pointer Windows tells is the mouse of the machine running them, not the test's
-// pointer, so tests see no desktop services on any platform, as on Linux.
+// Tests run headless: the desktop pointer and mouse buttons Windows tells are those of the machine running them, not
+// the test's, so tests see no desktop services on any platform, as on Linux.
 #[cfg(test)]
 use craft::window::system::NoWindows as Desktop;
 #[cfg(not(test))]
 use craft::window::system::SystemWindows as Desktop;
+use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
 use photocraft_engine::prefs::{AppearanceMode, Preferences, UiDensity};
 use serde_json::Value;
@@ -69,7 +70,11 @@ pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<De
     // PhotoCraft's input always has.
     let wheel = WheelModifiers::new(egui::Modifiers::NONE, egui::Modifiers::SHIFT | egui::Modifiers::COMMAND);
     let wake = ctx.clone();
-    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), Arc::new(Desktop))
+    // Only a window the platform decided a frame for has a desktop behind it. A headless context (integration tests,
+    // benches, the web) gets none: otherwise the held buttons Windows reports (no real button is down) end every
+    // scripted press as a lost release.
+    let desktop: Arc<dyn WindowSystem> = if frame.is_some() { Arc::new(Desktop) } else { Arc::new(NoWindows) };
+    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop)
         .wheel(wheel)
         .app_id(crate::os_window::app_id())
         .system(SystemReader::start(move || wake.request_repaint()));
@@ -826,8 +831,11 @@ impl PrefSections {
                 .filter_map(|key| Some((key.clone(), serde_json::to_value(t.tables.get(key)?).ok()?)))
                 .filter(|(key, value)| session.prefs().sections.get(key) != Some(value))
                 .collect();
+            // Remembered, not a settings edit: no view reads the sections back from the preferences (the components
+            // read them here), so the panels keep their versions and the engine applies nothing. A dialog that
+            // remembers its place writes on every frame of a drag.
             if !changed.is_empty() {
-                session.edit_prefs(|p| p.sections.extend(changed));
+                session.prefs.remember(|p| p.sections.extend(changed));
             }
             for key in written {
                 let rev = session.section_rev(&key);
@@ -979,6 +987,19 @@ mod tests {
         });
         store.sync(&mut session);
         assert_eq!(store.read("one"), None);
+    }
+
+    /// A component's section write is saved, but is no settings edit: the panels' versions hold the settings revision,
+    /// so an edit would rebuild every panel on each frame a dialog that remembers its place is dragged.
+    #[test]
+    fn a_section_write_is_saved_without_a_settings_edit() {
+        let store = PrefSections::default();
+        let mut session = Session::new();
+        let (saved, settings) = (session.prefs.rev(), session.prefs.settings_rev());
+        store.write("one", table(1));
+        store.sync(&mut session);
+        assert_ne!(session.prefs.rev(), saved, "the write reaches the saved preferences");
+        assert_eq!(session.prefs.settings_rev(), settings, "the panels keep their versions");
     }
 
     /// Every theme PhotoCraft has a palette for names a framework built-in.

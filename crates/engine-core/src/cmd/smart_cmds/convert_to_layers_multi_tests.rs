@@ -60,7 +60,7 @@ fn converts_several_selected_smart_objects_in_one_history_step() {
 
     assert_eq!(smart_count(&s), 0, "both selected smart objects are converted");
     assert_eq!(history_len(&s), before + 1, "one history step");
-    assert_eq!(s.active().unwrap().history.undo_label(), Some("Convert to Layers"));
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Convert Smart Object to Layers"));
 
     let layers = s.active().unwrap().doc.layers.as_slice();
     let single = layers.iter().find(|l| l.name == "SingleSO").expect("one-layer smart object unpacked");

@@ -276,7 +276,7 @@ pub(crate) fn choose(app: &mut PhotocraftApp, item: Item) {
                 crate::brush_picker::open(app, at);
             }
         }
-        Item::Eraser(m) => app.ui.tool_options.eraser_mode = m.into(),
+        Item::Eraser(m) => crate::canvas::strokes::set_eraser_mode(app, m),
         Item::Range(r) => app.ui.tool_options.tone_range = r.into(),
         Item::Sponge(m) => app.ui.tool_options.sponge_mode = m.into(),
         // Replace is a tool option: it runs no command and adds no History step (#12101).
