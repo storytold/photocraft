@@ -877,6 +877,7 @@ fn registry_filesystem_path_params_are_classified() {
         "path": "/outside/photocraft-probe",
         "file": "/outside/photocraft-probe.icc",
         "mapPath": "/outside/photocraft-probe.png",
+        "profilePath": "/outside/photocraft-probe.lcp",
         "profile": "/outside/photocraft-probe.icc",
         "workingRgb": "/outside/photocraft-probe.icc",
         "workingCmyk": "/outside/photocraft-probe.icc",
