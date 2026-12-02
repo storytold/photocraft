@@ -150,7 +150,8 @@ fn clearing_guides_drops_their_colours() {
     assert!(doc(&s).guides.colors.is_empty());
     s.execute("view.newGuide", json!({"orientation": "vertical", "position": 10})).unwrap();
     s.execute("view.newGuide", json!({"orientation": "vertical", "position": 70})).unwrap();
-    assert_eq!((colour(&s, 10.0), colour(&s, 70.0)), (None, None));
+    let cyan = Some([0x4a, 0xff, 0xff]);
+    assert_eq!((colour(&s, 10.0), colour(&s, 70.0)), (cyan, cyan));
     // New Guide Layout's Clear Existing Guides likewise; a guide it keeps keeps its colour.
     s.execute("view.clearGuides", json!({})).unwrap();
     coloured(&mut s, 0.0);
@@ -158,7 +159,7 @@ fn clearing_guides_drops_their_colours() {
     assert_eq!(colour(&s, 0.0), Some([0xff, 0x00, 0xff]));
     s.execute("view.newGuideLayout", json!({"columns": 1, "clearExisting": true})).unwrap();
     assert!(doc(&s).guides.vertical.contains(&0.0));
-    assert_eq!(colour(&s, 0.0), None);
+    assert_eq!(colour(&s, 0.0), cyan);
 }
 
 #[test]
