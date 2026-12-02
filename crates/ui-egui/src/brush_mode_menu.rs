@@ -141,9 +141,28 @@ pub(crate) fn labels(tool: Tool) -> Vec<&'static str> {
     items(tool).into_iter().filter_map(Item::label).collect()
 }
 
-/// Is a row available? Behind and Clear need transparency: greyed on the Background layer. The
-/// Brush's and Pencil's modes also follow the document ([`painting_enabled`]).
+/// Whether this Brush target uses the single-channel layer-mask mode list.
+pub(crate) fn limits_layer_mask_modes(app: &PhotocraftApp, tool: Tool) -> bool {
+    tool == Tool::Brush && app.layer_mask_targeted()
+}
+
+/// The modes a layer mask cannot take because they require transparency or colour.
+pub(crate) fn allowed_on_layer_mask(item: Item) -> bool {
+    !matches!(
+        item,
+        Item::Behind
+            | Item::Clear
+            | Item::Blend(BlendMode::DarkerColor | BlendMode::LighterColor | BlendMode::Hue | BlendMode::Saturation | BlendMode::Color | BlendMode::Luminosity)
+    )
+}
+
+/// Is a row available? A Brush on a layer mask loses the modes that need colour or transparency. Behind and Clear
+/// need transparency: greyed on the Background layer. The Brush's and Pencil's modes also follow the document
+/// ([`painting_enabled`]).
 pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
+    if !allowed_on_layer_mask(item) && limits_layer_mask_modes(app, app.ui.tool) {
+        return false;
+    }
     let painting = matches!(app.ui.tool, Tool::Brush | Tool::Pencil);
     match item {
         Item::Separator => false,

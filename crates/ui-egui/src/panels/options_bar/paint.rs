@@ -75,7 +75,7 @@ fn eraser_mode_name(mode: EraserMode) -> &'static str {
 }
 
 /// The Mode list of the Brush and Pencil: the blend modes with Behind and Clear after Dissolve. The `disabled`
-/// modes, what the active layer and document can't paint with, are greyed, and `threshold` names Normal Threshold
+/// modes, what the active layer, document and target can't paint with ([`disabled_modes`]), are greyed, and `threshold` names Normal Threshold
 /// (#11815, [`brush_mode_menu::PaintModes`]).
 fn mode_entries(disabled: &[PaintMode], threshold: bool) -> Vec<Entry<PaintMode>> {
     static CACHE: crate::i18n::LangCache<(Vec<PaintMode>, bool), Vec<Entry<PaintMode>>> = crate::i18n::LangCache::new();
@@ -99,16 +99,29 @@ fn mode_entries(disabled: &[PaintMode], threshold: bool) -> Vec<Entry<PaintMode>
 }
 
 /// The choices [`brush_mode_menu::PaintModes`] greys, as the Mode list's keys.
-fn disabled_modes(modes: &brush_mode_menu::PaintModes) -> Vec<PaintMode> {
-    modes
-        .disabled
-        .iter()
-        .map(|choice| match *choice {
-            (Some(m), _) => PaintMode::Blend(m),
-            (None, true) => PaintMode::Behind,
-            (None, false) => PaintMode::Clear,
-        })
-        .collect()
+/// The rows the Brush or Pencil can't paint with here: what the document and layer exclude, and on a Brush targeting
+/// a layer mask the modes that need colour or transparency (even on the Background, where the list keeps Behind and Clear).
+fn disabled_modes(modes: &brush_mode_menu::PaintModes, layer_mask: bool) -> Vec<PaintMode> {
+    let as_mode = |choice: (Option<BlendMode>, bool)| match choice {
+        (Some(m), _) => PaintMode::Blend(m),
+        (None, true) => PaintMode::Behind,
+        (None, false) => PaintMode::Clear,
+    };
+    let mut disabled: Vec<PaintMode> = modes.disabled.iter().map(|choice| as_mode(*choice)).collect();
+    if layer_mask {
+        for (choice, _) in brush_mode_menu::choices() {
+            let item = match choice {
+                (Some(m), _) => brush_mode_menu::Item::Blend(m),
+                (None, true) => brush_mode_menu::Item::Behind,
+                (None, false) => brush_mode_menu::Item::Clear,
+            };
+            let mode = as_mode(choice);
+            if !brush_mode_menu::allowed_on_layer_mask(item) && !disabled.contains(&mode) {
+                disabled.push(mode);
+            }
+        }
+    }
+    disabled
 }
 
 /// The bar's values for `tool` from its brush `b` and the tool options. Opacity, Flow and Hardness
@@ -273,7 +286,7 @@ struct PaintProps<'a> {
     eraser: Option<EraserMode>,
     /// The symmetry menu, for the Brush, Pencil and Eraser.
     symmetry: Option<crate::symmetry_ui::MenuInput>,
-    /// The Brush's and Pencil's Mode entries the active layer and document can't paint with (#11815).
+    /// The Brush's and Pencil's Mode entries the active layer, document and target can't paint with (#11815, #17638).
     disabled_modes: Vec<PaintMode>,
     /// Whether the Brush's and Pencil's Normal reads Threshold (an Indexed or Bitmap document).
     threshold: bool,
@@ -317,7 +330,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
         values: paint_values(app, tool, &app.session.tools.brush),
         eraser: (tool == Tool::Eraser).then(|| eraser_mode_of(&app.ui.tool_options.eraser_mode)),
         symmetry: matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser).then(|| crate::symmetry_ui::menu_input(app, ui)),
-        disabled_modes: disabled_modes(&modes),
+        disabled_modes: disabled_modes(&modes, brush_mode_menu::limits_layer_mask_modes(app, tool)),
         threshold: modes.threshold,
         out: Outbox::new(&mut sent),
     };
@@ -392,6 +405,10 @@ fn report(app: &mut PhotocraftApp, result: Result<serde_json::Value, String>) {
         app.ui.status_error = true;
     }
 }
+
+#[cfg(test)]
+#[path = "../../brush_mode_mask_target_tests.rs"]
+mod brush_mode_mask_target_tests;
 
 #[cfg(test)]
 #[path = "../../mixer_blend_combination_tests.rs"]
