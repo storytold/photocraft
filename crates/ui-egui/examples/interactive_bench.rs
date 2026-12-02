@@ -563,7 +563,7 @@ fn main() {
         let p = photocraft_ui_egui::filter_dialog::preview_document(&st.doc, st.active_layer, "filter.blur.gaussianBlur", &json!({"radius": 40.0}), 1)
             .expect("preview");
         let flat = photocraft_compose::flatten(&p);
-        let display = s.color.canvas_display_for(&p, None).ok();
+        let display = s.color().canvas_display_for(&p, None).ok();
         b.time("filter preview publish, k 1 (display + texels)", |_| {
             let t = Instant::now();
             let texture = match &display {
