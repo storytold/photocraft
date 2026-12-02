@@ -126,3 +126,38 @@ fn releasing_either_key_of_the_ctrl_alt_chord_ends_it() {
         assert!(!painted_since(&a, journal), "{name}: no stroke");
     }
 }
+
+/// Letting go of Alt and pressing it again with the pointer still ends the resize. A modifier change is an input of its
+/// own (`Event::ModifiersChanged`): the canvas host hands the tool a drag with the new modifiers on it, so the resize
+/// ends on the pass Alt comes up, before any movement.
+#[test]
+fn letting_go_of_alt_without_moving_ends_the_resize() {
+    let reached = first_leg(PointerButton::Secondary, ALT);
+    let mut a = app();
+    let (steps, journal) = (history(&a), a.session.journal.len());
+    testing::shown(&mut a);
+    let host = WindowHost::of(&testing::ctx(&a));
+    let points: Vec<_> = (0..=8).map(|k| testing::to_screen(&a, [200.0, 100.0 + 25.0 * f64::from(k)])).collect();
+    host.inject_click(egui::ViewportId::ROOT, points[0], PointerButton::Secondary, 1, mods_of(ALT), true);
+    settle(&mut a, &host);
+    for p in &points[1..=4] {
+        host.inject_move(egui::ViewportId::ROOT, *p, mods_of(ALT), 0.0);
+        settle(&mut a, &host);
+    }
+    // Alt up and down again, with the pointer resting where it is.
+    host.inject_move(egui::ViewportId::ROOT, points[4], mods_of(NONE), 0.0);
+    settle(&mut a, &host);
+    assert!(!a.brush_resize.active(), "the resize ends as Alt comes up");
+    host.inject_move(egui::ViewportId::ROOT, points[4], mods_of(ALT), 0.0);
+    settle(&mut a, &host);
+    for p in &points[5..=8] {
+        host.inject_move(egui::ViewportId::ROOT, *p, mods_of(ALT), 0.0);
+        settle(&mut a, &host);
+    }
+    host.inject_release(egui::ViewportId::ROOT, Some(points[8]), Released::Button(PointerButton::Secondary));
+    settle(&mut a, &host);
+    assert!((hardness(&a) - reached).abs() < 1e-6, "the moves after Alt came back change nothing: {} vs {reached}", hardness(&a));
+    assert_eq!(history(&a), steps, "no History state");
+    assert!(!painted_since(&a, journal), "no stroke");
+    assert!(!a.brush_resize.active(), "the resize ended");
+}
