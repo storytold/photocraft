@@ -509,6 +509,24 @@ fn main() -> eframe::Result {
     #[cfg(not(windows))]
     let isolated_update = false;
     let Some(arguments) = (if isolated_update { Some(Vec::new()) } else { prepare_launch() }) else { return Ok(()) };
+    #[cfg(windows)]
+    let retained_update = if !isolated_update && os_window::identity() == os_window::LaunchIdentity::Stable {
+        craft_update::Paths::for_app(&photocraft_ui_egui::UPDATE_APP)
+            .ok()
+            .map(|paths| update_launch::SourceRecovery::load(&paths.data.join("explicit-update")))
+            .transpose()
+            .unwrap_or_else(|error| {
+                report_launch_profile_error(&error);
+                std::process::exit(2)
+            })
+            .flatten()
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let recovered_update = retained_update.is_some();
+    #[cfg(not(windows))]
+    let recovered_update = false;
 
     // Before anything starts a thread: may re-execute this process with glibc tuned to return
     // the memory of closed documents (#8743).
@@ -520,6 +538,7 @@ fn main() -> eframe::Result {
     crash_guard::install_hook();
     #[cfg(not(target_arch = "wasm32"))]
     if !isolated_update
+        && !recovered_update
         && !launch_profile::current().is_nightly()
         && let Some(done) = craft_update::self_update::finish(&photocraft_ui_egui::UPDATE_APP, &std::env::args_os().skip(1).collect::<Vec<_>>())
     {
@@ -711,6 +730,11 @@ fn main() -> eframe::Result {
         let shown = unclean_notice_shown.clone();
         move || nightly_session::finish_once(&shared, shown.load(std::sync::atomic::Ordering::Relaxed))
     };
+    // Keep the recovered installer hold through native teardown, including the final settings write.
+    #[cfg(windows)]
+    let recovery_hold = std::sync::Arc::new(std::sync::OnceLock::new());
+    #[cfg(windows)]
+    let hold_in_callback = recovery_hold.clone();
     let result = eframe::run_native(
         os_window::name_for(os_window::identity()),
         options,
@@ -746,6 +770,11 @@ fn main() -> eframe::Result {
             // the first (R71); the app then runs on that context.
             PhotocraftApp::setup_window(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref());
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
+            #[cfg(windows)]
+            if let Some(recovery) = retained_update {
+                let hold = recovery.attach(&mut app).map_err(std::io::Error::other)?;
+                hold_in_callback.set(hold).map_err(|_| std::io::Error::other("the recovered update installer already has a hold"))?;
+            }
             app.open_suite(&cc.egui_ctx);
             app.min_frame_ms = uncapped.then_some(1000.0 / 240.0);
             // Only the title bar's free gap drags the window, never the menus (mac_window.rs).

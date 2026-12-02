@@ -3,6 +3,7 @@
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 
+use craft::platform::owner_only;
 use craft_update::{self_update::StagedWindowsChild, updater::InstallHold};
 use photocraft_ui_egui::file_open::is_native_update_document_path;
 use photocraft_ui_egui::update_file_ownership::UpdateDocumentReservation;
@@ -17,14 +18,64 @@ use super::{
 pub(super) const GRANT_NAME: &str = "explicit-open-grant.json";
 const SCHEMA: u32 = 1;
 
+/// Prepared on the original editor's startup before opening or recovering documents.
+pub(crate) struct SourceRecovery {
+    owner: UpdateFileOwnership,
+}
+
+impl SourceRecovery {
+    /// Recover A's exclusion even when B is no longer alive, so its unsaved recovery can be
+    /// handled before an ordinary open or save takes that file. Missing state has no effect.
+    pub(crate) fn load(root: &Path) -> Result<Option<Self>, String> {
+        if !path_exists(root)? {
+            return Ok(None);
+        }
+        let user = owner_only::current_user_sid().map_err(problem)?;
+        super::verify_private_directory(root, &user)?;
+        if !path_exists(&root.join(GRANT_NAME))? {
+            return Ok(None);
+        }
+        let grant = read_grant(root)?;
+        let image = std::env::current_exe().map_err(problem)?;
+        let _image_pin = pinned_regular_file(&image)?;
+        let source_sha256 = craft_update::http::sha256_file(&image)?;
+        let ownership = root.join("ownership");
+        super::verify_private_directory(&ownership, &user)?;
+        Self::restore_files(&ownership, grant, &source_sha256).map(Some)
+    }
+
+    /// Install the protected scope and keep the old updater suspended before ordinary startup work.
+    pub(crate) fn attach(self, app: &mut PhotocraftApp) -> Result<InstallHold, String> {
+        let hold = app.hold_update_installer()?;
+        app.restore_retained_update_scope(self.owner)?;
+        Ok(hold)
+    }
+
+    fn restore_files(ownership: &Path, grant: Grant, source_sha256: &str) -> Result<Self, String> {
+        if grant.receiver.launch.source_sha256 != source_sha256 {
+            return Err("The saved update belongs to a different source executable.".into());
+        }
+        let owner = UpdateFileOwnership::new(ownership).map_err(problem)?;
+        owner.reserve_for_updated_editor(grant.reserved).map_err(problem)?;
+        Ok(Self { owner })
+    }
+}
+
+fn path_exists(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(problem(error)),
+        Ok(_) => Ok(true),
+    }
+}
+
 /// Once a grant path exists, only recovery may take the writer lease, including when
 /// the record is malformed. This check runs while the fresh receiver holds that lease.
 pub(super) fn require_uncommitted(root: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(root.join(GRANT_NAME)) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(problem(error)),
-        Ok(_) => Err("The prior update must be recovered before starting another editor.".into()),
+    if path_exists(&root.join(GRANT_NAME))? {
+        return Err("The prior update must be recovered before starting another editor.".into());
     }
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -227,5 +278,9 @@ mod tests {
         assert!(authorize_offer(&directory, &ready, r"C:\fixtures\separate.pcraft").is_err());
         ready.target_created += 1;
         assert!(authorize_offer(&directory, &ready, path).is_err());
+        drop(claim);
+        assert!(SourceRecovery::restore_files(root.path(), read_grant(root.path()).unwrap(), &"ff".repeat(32)).is_err());
+        let restored = SourceRecovery::restore_files(root.path(), read_grant(root.path()).unwrap(), &ready.launch.source_sha256).unwrap();
+        assert!(matches!(restored.owner.claim_document(selected.to_str().unwrap()), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
     }
 }

@@ -31,6 +31,8 @@ use winsafe::{HPROCESS, HPROCESSLIST, HVERSIONINFO, LANGID, co};
 mod admission;
 mod source;
 
+pub(crate) use admission::SourceRecovery;
+
 const SWITCH: &str = "--internal-explicit-update-v1";
 const MAX_BOOTSTRAP_BYTES: usize = 4096;
 const STARTUP_LIMIT: Duration = Duration::from_secs(45);

@@ -289,6 +289,15 @@ impl UpdateDestinationClaim {
 }
 
 impl crate::PhotocraftApp {
+    /// Restore the retained editor's durable exclusion before its first document or file job.
+    pub fn restore_retained_update_scope(&mut self, owner: UpdateFileOwnership) -> Result<(), String> {
+        if self.update_file_ownership.is_some() || !self.session.documents().is_empty() || !self.session.update_file_workers_idle() {
+            return Err(tl!("PhotoCraft must restore update ownership before opening documents.").into());
+        }
+        let _ = self.enable_update_file_protection(owner);
+        Ok(())
+    }
+
     /// Claim the live source's named documents before offering work to the updated process.
     /// `enqueue` may return an error only when it is certain that it did not send the offer.
     /// The receiver's eventual reply is a separate result and never causes local rollback here.
