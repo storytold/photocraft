@@ -1577,3 +1577,7 @@ mod multi_channel_dialog_tests {
         assert_eq!(preview.layer(layer).unwrap().surface(), app.session.active().unwrap().doc.layer(layer).unwrap().surface());
     }
 }
+
+#[cfg(test)]
+#[path = "../define_brush_empty_area_before_name_tests.rs"]
+mod define_brush_empty_area_before_name_tests;
