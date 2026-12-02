@@ -39,7 +39,7 @@ fn assert_menu(app: &PhotocraftApp, label: &str) {
     let inherited = Words::english();
     let words = box_menu_words(t, &pv.doc).map_or_else(|| inherited.clone(), |rows| inherited.overlay(&rows));
     let actual = t.session.menu(&words.set::<TransformMenuWords>());
-    let before = t.session.menu(&TransformMenuWords::english());
+    let before = t.session.menu(&inherited.set::<TransformMenuWords>());
     assert_eq!(actual.len(), before.len());
     for (index, (actual, before)) in actual.iter().zip(&before).enumerate() {
         assert_eq!(actual.label().as_str(), if index == 0 { label } else { before.label().as_str() });
