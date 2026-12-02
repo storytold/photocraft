@@ -100,14 +100,10 @@ fn docking_a_document_before_standard_keeps_the_floating_window_geometry() -> Re
 #[test]
 fn work_area_is_selected_in_physical_pixels_and_converted_at_the_window_scale() {
     let primary = Monitor::new(MonitorKey::new("primary", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
-    let hidpi = Monitor::new(MonitorKey::new("right", [2560, 1600]), [1920, -400], [2560, 1600], 2.0)
-        .with_work_px([1920, -360], [2560, 1500]);
+    let hidpi = Monitor::new(MonitorKey::new("right", [2560, 1600]), [1920, -400], [2560, 1600], 2.0).with_work_px([1920, -360], [2560, 1500]);
     // The same logical x=1000 appears on the primary at 1x; this window is actually at physical x=2000.
     let outer = Rect::from_min_size(pos2(1000.0, -100.0), vec2(532.0, 391.0));
-    assert_eq!(
-        return_work_area(&[primary.clone(), hidpi], outer, 2.0),
-        Some(Rect::from_min_max(pos2(960.0, -180.0), pos2(2240.0, 570.0)))
-    );
+    assert_eq!(return_work_area(&[primary.clone(), hidpi], outer, 2.0), Some(Rect::from_min_max(pos2(960.0, -180.0), pos2(2240.0, 570.0))));
     let outer = Rect::from_min_size(pos2(30.0, 21.0), vec2(532.0, 391.0));
     assert_eq!(
         return_work_area(&[primary], outer, 1.0),

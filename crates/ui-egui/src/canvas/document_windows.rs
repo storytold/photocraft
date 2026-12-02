@@ -4,8 +4,8 @@
 
 use craft::behavior::Monitor;
 use craft::behavior::canvas::zoom::wrapped_canvas;
-use craft::behavior::placement::{capped, monitor_of};
 use craft::behavior::kurbo::Size;
+use craft::behavior::placement::{capped, monitor_of};
 use craft::host::target::WindowState;
 use craft::ui::canvas::ToolHost;
 use craft::ui::contract::{ShowContainer as _, SizeLimits};
@@ -167,7 +167,12 @@ fn fresh_return_placement(before: Rect, requested: Rect, reported: Rect) -> bool
 
 /// Retain the sent size until the OS reports a new placement. A dispatch receipt is not a geometry report.
 fn resize_returned_window(
-    app: &mut PhotocraftApp, host: &WindowHost, request: &mut ReturningWindow, container: egui::Id, rect: Rect, sizes: Option<(Vec2, Vec2)>,
+    app: &mut PhotocraftApp,
+    host: &WindowHost,
+    request: &mut ReturningWindow,
+    container: egui::Id,
+    rect: Rect,
+    sizes: Option<(Vec2, Vec2)>,
 ) -> bool {
     if !host.viewports_available() {
         return true;
