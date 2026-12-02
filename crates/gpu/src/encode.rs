@@ -155,7 +155,7 @@ impl Compositor {
         let plan = plan::plan_with(doc, ops.iter().map(|o| o.layer).collect())?;
         self.frame_ops = ops.clone();
         self.check_fx(doc, &plan)?;
-        self.pattern_mode = doc.pixel_format().mode;
+        self.pattern_space = photocraft_compose::pattern::PatternSpace::of(doc);
         self.pattern_doc = doc.id;
         let mut stats = Stats { passes: plan.passes.len(), slots: plan.slots, ..Default::default() };
         if region.is_empty() {

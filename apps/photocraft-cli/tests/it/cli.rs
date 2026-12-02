@@ -715,6 +715,22 @@ fn batch_with(d: &Path, input: &Path, name: &str, actions: &str, extra: &[&str])
     bin().args(["batch", "--actions"]).arg(&file).arg("--in").arg(input).arg("--out").arg(d.join(name)).args(extra).output().unwrap()
 }
 
+#[test]
+fn batch_error_log_cannot_replace_its_actions_file() {
+    let d = tmp("batch-log-actions-collision");
+    let input = d.join("in");
+    std::fs::create_dir_all(&input).unwrap();
+    let actions = r#"[{"command":"image.adjustments.invert"}]"#;
+    let log = input.join("../actions.json");
+
+    let result = batch_with(&d, &input, "actions", actions, &["--error-log", &log.to_string_lossy()]);
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{error}");
+    assert!(error.contains("--error-log") && error.contains("--actions"), "{error}");
+    assert_eq!(std::fs::read(d.join("actions.json")).unwrap(), actions.as_bytes());
+    assert!(!d.join("actions").exists(), "the output folder must not be created");
+}
+
 /// #489: `batch --actions` takes `[id, params]` steps and a droplet's steps, with the same results
 /// as the object form; a malformed step fails before anything is written.
 #[test]
@@ -1411,6 +1427,7 @@ fn a_non_unicode_path_is_taken_and_non_unicode_text_is_a_usage_error() {
 #[test]
 fn batch_plays_a_photoshop_actions_file() {
     use photocraft_engine::actions_cmds::{Action, ActionStep};
+    photocraft_engine::install().unwrap();
     let d = tmp("atn");
     let input = d.join("in");
     std::fs::create_dir_all(&input).unwrap();
@@ -2095,7 +2112,7 @@ fn mcp_session(args: &[&str], env: &[(&str, &std::ffi::OsStr)], calls: &[(&str, 
 }
 
 /// Plain `mcp` without the person's consent works headless, as it always did: commands run, UI
-/// tools say they need the open app. `--headless` too, and it doesn't read a PHOTOCRAFT_CONTROL_PORT
+/// tools are not offered. `--headless` too, and it doesn't read a PHOTOCRAFT_CONTROL_PORT
 /// exported for another tool (here not even a port).
 #[test]
 fn mcp_without_consent_works_headless() {
@@ -2107,8 +2124,8 @@ fn mcp_without_consent_works_headless() {
     let calls = [("command_list", json!({})), ("ui_inspect", json!({}))];
     let r = mcp_session(&["mcp", "--when-closed", "error"], &env, &calls);
     assert_ne!(r[0]["isError"], true, "headless commands run: {}", r[0]);
-    assert_eq!(r[1]["isError"], true, "{}", r[1]);
-    assert!(r[1]["content"][0]["text"].as_str().unwrap().contains("bridge"), "{}", r[1]);
+    // An unknown tool is a protocol error, so the reply has no `result`.
+    assert!(r[1].is_null(), "headless mcp offers no ui_* tools: {}", r[1]);
     let mut env = env.to_vec();
     env.push(("PHOTOCRAFT_CONTROL_PORT", std::ffi::OsStr::new("not-a-port")));
     let r = mcp_session(&["mcp", "--headless"], &env, &calls[..1]);

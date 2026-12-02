@@ -35,12 +35,9 @@ pub(crate) const KINDS: &[(&str, Opener)] = &[
     }),
     ("newSnapshot", |app, _, _| crate::snapshot_dialog::open(app).ok_or_else(|| "no document is open".to_string())),
     ("newBrushPreset", |app, _, _| Ok(crate::brush_preset_dialog::open(app, None))),
-    ("channelOptions", |app, _, p| {
-        let opened = match p.get("channel") {
-            Some(channel) => crate::channel_options_ui::open(app, channel),
-            None => crate::channel_options_ui::open_new_channel(app),
-        };
-        opened.ok_or_else(|| "no channel to show options for".to_string())
+    ("channelOptions", |app, _, p| match p.get("channel") {
+        Some(channel) => crate::channel_options_ui::open(app, channel).ok_or_else(|| "no channel to show options for".to_string()),
+        None => crate::channel_options_ui::open_new_channel(app),
     }),
     ("mergeChannels", |app, _, _| crate::dialogs::merge_channels_ui::open(app).ok_or_else(|| "Merge Channels needs open documents".to_string())),
     ("formatOptions", |app, ctx, p| {
@@ -252,6 +249,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::rasterize_prompt::Rasterize, &[("rasterize", "proceed"), ("smartObject", "alternate"), CANCEL]),
     prompt!(crate::dialogs::preset_group_prompt::PresetClash, &[("new", "proceed"), ("replace", "alternate"), CANCEL]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
+    prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::MemoryTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
