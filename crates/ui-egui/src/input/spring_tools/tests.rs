@@ -187,3 +187,6 @@ fn a_tool_picked_while_a_letter_is_held_stands() {
     assert_eq!(h.state().ui.tool, Tool::Lasso);
     assert_eq!(h.state().ui.spring, None);
 }
+
+#[path = "../spring_timing_pref_tests.rs"]
+mod spring_timing_pref_tests;
