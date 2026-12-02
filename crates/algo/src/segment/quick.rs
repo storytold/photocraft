@@ -391,9 +391,9 @@ pub fn stroke_mask(pts: &[(f32, f32)], radius: f32, w: usize, h: usize) -> Vec<b
     m
 }
 
-/// Upsampling of a working-resolution selection to 8-bit coverage, as Photoshop scales its
-/// half-resolution result: bilinear (pixel centres aligned, edges clamped) inside the selected
-/// working pixels, and nothing in the unselected ones. So the soft rim of an edge lies inside
+/// Upsampling of a working-resolution selection to 8-bit coverage, as the reference application
+/// scales its half-resolution result: bilinear (pixel centres aligned, edges clamped) inside the
+/// selected working pixels, and nothing in the unselected ones. So the soft rim of an edge lies inside
 /// the shape (75 % on its edge pixels, 56 % at a corner) and no ring of 25 % lies outside it
 /// (#12920, measured on hard-edged rectangles in RGB, Lab, CMYK and Grayscale documents).
 /// Without `rim_inside` (32-bit documents, not measured) it is bilinear everywhere, so the
@@ -423,8 +423,8 @@ pub fn upsample(low: &[bool], lw: usize, lh: usize, step: usize, w: usize, h: us
 }
 
 #[cfg(test)]
-#[path = "quick_ramp_tests.rs"]
-mod quick_ramp_tests;
-#[cfg(test)]
 #[path = "quick_edge_ring_tests.rs"]
 mod edge_ring_tests;
+#[cfg(test)]
+#[path = "quick_ramp_tests.rs"]
+mod quick_ramp_tests;
