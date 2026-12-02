@@ -8,7 +8,7 @@ use super::screen_mode_names;
 use super::{LANGUAGE, PIXEL_ASPECTS, PhotocraftApp, SCREEN_MODES, Show, SnapTo, Value, json};
 
 /// The ids `panel_docking::command` runs for Window › panels and the Type menu's Character and Paragraph.
-const PANEL_IDS: [&str; 17] = [
+const PANEL_IDS: [&str; 27] = [
     "window.panel.layerComps",
     "window.panel.layers",
     "window.panel.history",
@@ -24,6 +24,16 @@ const PANEL_IDS: [&str; 17] = [
     "window.panel.histogram",
     "window.panel.swatches",
     "window.panel.adjustments",
+    "window.panel.gradients",
+    "window.panel.patterns",
+    "window.panel.styles",
+    "window.panel.shapes",
+    "window.panel.toolPresets",
+    "window.panel.cloneSource",
+    "window.panel.glyphs",
+    "window.panel.characterStyles",
+    "window.panel.paragraphStyles",
+    "window.panel.timeline",
     "type.panels.character",
     "type.panels.paragraph",
 ];
@@ -32,6 +42,12 @@ const PANEL_IDS: [&str; 17] = [
 /// dock panel.
 fn is_context_task_bar(id: &str) -> bool {
     matches!(id, "window.panel.contextualTaskBar" | "window.toggle.contextualTaskBar")
+}
+
+/// The Window item and its shell command for the options bar, which is a bar of the window, not a dock panel
+/// (#16795).
+fn is_options_bar(id: &str) -> bool {
+    matches!(id, "window.panel.options" | "window.toggle.options")
 }
 
 /// Ids handled here (live menu items).
@@ -59,9 +75,16 @@ pub fn handles(id: &str) -> bool {
     }
     PANEL_IDS.contains(&id)
         || is_context_task_bar(id)
+        || is_options_bar(id)
         || matches!(
             id,
-            "view.extras" | "view.flipHorizontal" | "view.pixelAspectRatioCorrection" | "view.patternPreview" | "view.pixelArtPreview" | "view.rotateView"
+            "view.extras"
+                | "view.flipHorizontal"
+                | "view.pixelAspectRatioCorrection"
+                | "view.patternPreview"
+                | "view.pixelArtPreview"
+                | "view.rotateView"
+                | "view.actualSize"
         )
 }
 
@@ -81,7 +104,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         // Standard again before the next pass (`leave_full_screen_without_document`).
         "view.screenMode.cycle" | "view.screenMode.cycleBack" => app.ui.text_edit.is_none() && doc,
         "view.screenMode.fullScreen" | "view.screenMode.fullScreenWithMenuBar" => doc,
-        "view.rotateView" => doc,
+        "view.rotateView" | "view.actualSize" => doc,
         i if i.starts_with("window.arrange.") => arrange_command(&i["window.arrange.".len()..]).is_some_and(|command| {
             let windows = &app.ui.document_windows;
             command.arrangement().enabled(app.session.documents().len(), windows.docked.len(), windows.floating.len())
@@ -141,6 +164,9 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
     if is_context_task_bar(id) {
         return Some(app.ui.panels.context_task_bar);
+    }
+    if is_options_bar(id) {
+        return Some(app.ui.panels.options_bar);
     }
     if PANEL_IDS.contains(&id) {
         return Some(crate::panel_docking::toggle_panel(id).is_some_and(|panel| crate::panel_docking::is_checked(app, panel)));
@@ -254,6 +280,9 @@ pub(super) fn no_params(p: &Value) -> bool {
 /// Run a View/Window/Type shell command, or front an engine command with its dialog. `None` when
 /// `id` isn't ours.
 pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if id == "view.actualSize" {
+        return Some(super::actual_size::invoke(app, ctx, params));
+    }
     if let Some(result) = crate::panel_docking::command(app, id, params) {
         return Some(result);
     }
@@ -299,6 +328,14 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         let bar = &mut app.ui.panels.context_task_bar;
         *bar = flag_param(p, *bar);
         return Ok(json!(*bar));
+    }
+    if is_options_bar(id) {
+        let show = match p.get("show").or_else(|| p.get("on")) {
+            None | Some(Value::Null) => !app.ui.panels.options_bar,
+            Some(value) => value.as_bool().ok_or("show must be a boolean")?,
+        };
+        app.ui.panels.options_bar = show;
+        return Ok(json!(show));
     }
     let o = &mut app.ui.view;
     if let Some(k) = id.strip_prefix("view.show.") {
@@ -433,3 +470,7 @@ fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
     }
     Ok(wrap_deg(r))
 }
+
+#[cfg(test)]
+#[path = "../window_menu_preset_panels_tests.rs"]
+mod window_menu_preset_panels_tests;

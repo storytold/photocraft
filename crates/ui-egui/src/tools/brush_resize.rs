@@ -14,20 +14,29 @@ use craft::ui::canvas::{ToolContext, ToolPointer};
 use craft::ui::canvas_controls::CanvasControlWords;
 use craft::ui::canvas_controls::brush::{BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, ResizeStep, TipFalloff};
 use craft::ui::contract::Show as _;
+use craft::ui::runtime::env::UnitKind;
 use craft::ui::style::DataColor;
 use photocraft_engine::paint::MAX_BRUSH_SIZE;
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// Screen points of vertical drag that take the hardness from 0 % to 100 %: Photoshop's rate,
-/// where 50 points down from 0 % give 13 % (#11891).
-const HARDNESS_TRAVEL: f32 = 385.0;
+/// Screen points of vertical drag that take the hardness from 0 % to 100 %: Photoshop's rate of
+/// 0.25 % per screen point (#11891, #17569), where 50 points down from 0 % give 13 % and 150 points
+/// give 38 %.
+const HARDNESS_TRAVEL: f32 = 400.0;
 /// Screen points of vertical drag that take the opacity from 0 % to 100 % when "Vary Round Brush
 /// Hardness on HUD" is off.
 const OPACITY_TRAVEL: f32 = 200.0;
+/// Screen points of vertical drag that take the Color Replacement Tolerance from 0 % to 100 % when "Vary Round Brush
+/// Hardness on HUD" is off: the reference's 0.25 % per screen point, where 50 points down from 30 % give 43 % (#17760).
+const TOLERANCE_TRAVEL: f32 = 400.0;
 /// The overlay alpha of the preview tint.
 const TINT_ALPHA: u8 = 110;
+/// The Background Eraser's third readout row: the reference shows "Opacity : 50 %" there, the
+/// tool's Tolerance after Reset Tool and not an opacity the tool has (#18053). Unmeasured for other
+/// Tolerance values, so the row stays at 50 until they are (#18053).
+const BACKGROUND_ERASER_READOUT_OPACITY: f64 = 50.0;
 
 /// The brush resize drag of the painting tools, kept in `PhotocraftApp::brush_resize`. The painting tool takes it
 /// out of the app for each call, so its methods get the app as an argument.
@@ -36,6 +45,8 @@ pub(crate) struct PaintResize {
     resize: BrushResize,
     /// Numbers the drags: the `coalesce` key of one drag's `tools.setBrush` calls.
     key: u64,
+    /// The Color Replacement Tolerance when the drag began, put back as it was on a cancel (#17760).
+    start_tolerance: Option<f32>,
 }
 
 /// Tools the gesture resizes: every painting tool, and Quick Selection (it has a brush too).
@@ -48,11 +59,19 @@ fn varies_hardness(app: &PhotocraftApp) -> bool {
     app.session.prefs().tools.vary_round_brush_hardness_on_hud
 }
 
+/// Whether the level row is the Color Replacement Tolerance: the tool has no opacity, and the reference's "Opacity"
+/// row shows and, with "Vary Round Brush Hardness on HUD" off, changes its Tolerance (#17760).
+fn levels_tolerance(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::ColorReplacement
+}
+
 /// How a resize behaves for the current preferences.
 fn options(app: &PhotocraftApp) -> BrushResizeOptions {
     let options = BrushResizeOptions::new(f64::from(MAX_BRUSH_SIZE));
     let options = if varies_hardness(app) {
         options.level(BrushLevel::Hardness).travel(HARDNESS_TRAVEL)
+    } else if levels_tolerance(app) {
+        options.level(BrushLevel::Opacity).travel(TOLERANCE_TRAVEL)
     } else {
         options.level(BrushLevel::Opacity).travel(OPACITY_TRAVEL)
     };
@@ -88,13 +107,24 @@ impl PaintResize {
         }
         let Some(space) = cx.space() else { return false };
         let brush = &app.session.tools.brush;
-        let level = if varies_hardness(app) { brush.hardness } else { brush.opacity };
-        let start = BrushDimensions::new(f64::from(brush.size), f64::from(level));
+        let tolerance = app.ui.tool_options.cr_tolerance;
+        let level = if varies_hardness(app) {
+            brush.hardness
+        } else if levels_tolerance(app) {
+            tolerance / 100.0
+        } else {
+            brush.opacity
+        };
+        // The drag starts from the whole percent the readout shows (#17569): the brush keeps the
+        // level as `f32`, where 38 % is a hair below 0.38, which would round a 25.5 % result down.
+        let level = (f64::from(level) * 100.0).round() / 100.0;
+        let start = BrushDimensions::new(f64::from(brush.size), level);
         if self.resize.begin(&space.view, pointer.pos, start, &options(app)).is_none() {
             return false;
         }
         self.key += 1;
-        self.hud(cx);
+        self.start_tolerance = levels_tolerance(app).then_some(tolerance);
+        self.hud(app, cx);
         true
     }
 
@@ -104,7 +134,7 @@ impl PaintResize {
         let Some(space) = cx.space() else { return };
         let step = self.resize.track(&space.view, pointer.pos);
         self.apply(app, step);
-        self.hud(cx);
+        self.hud(app, cx);
     }
 
     /// The button came up: the last values stay.
@@ -122,13 +152,24 @@ impl PaintResize {
 
     /// Asks for the diameter and level readout beside the pointer while a resize runs. `hud`, not `readout`: Show
     /// Transformation Values never hides it. The request lasts one pass, so the tool repeats it every pass.
-    pub(crate) fn hud(&self, cx: &mut ToolContext<'_>) {
+    /// The Background Eraser gets a third row, Opacity (#18053); so does Color Replacement, showing its Tolerance (#17760).
+    pub(crate) fn hud(&self, app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
         if !self.resize.active() {
             return;
         }
 
         let words = cx.words::<CanvasControlWords>();
-        let rows = self.resize.readout_rows(&cx.units(), &words);
+        let mut rows = self.resize.readout_rows(&cx.units(), &words);
+        // The reference's third row is there beside a Hardness row; with "Vary Round Brush Hardness on HUD" off the
+        // level row is already Opacity, and a second one would repeat it.
+        if app.ui.tool == Tool::BackgroundEraser && varies_hardness(app) {
+            let opacity = cx.units().percent(BACKGROUND_ERASER_READOUT_OPACITY);
+            rows.push((words.opacity.clone(), opacity));
+        }
+        if levels_tolerance(app) && varies_hardness(app) {
+            let tolerance = cx.units().text(UnitKind::Percent, f64::from(app.ui.tool_options.cr_tolerance), 0..=0);
+            rows.push((words.opacity.clone(), tolerance));
+        }
         cx.hud(rows);
     }
 
@@ -153,6 +194,7 @@ impl PaintResize {
             return;
         }
         let vary = varies_hardness(app);
+        let tolerance = !vary && self.start_tolerance.is_some();
         let size = step.dimensions.diameter.round() as f32;
         // Whole percent, like the readout and the options bar.
         let level = ((step.dimensions.level * 100.0).round() / 100.0) as f32;
@@ -161,6 +203,10 @@ impl PaintResize {
         after.size = size;
         if vary {
             after.hardness = level;
+        } else if tolerance {
+            // A cancel puts back the exact Tolerance, which the start level rounded to a whole percent.
+            let start = self.start_tolerance.filter(|_| step.phase == GesturePhase::Cancel);
+            app.ui.tool_options.cr_tolerance = start.unwrap_or(level * 100.0);
         } else {
             after.opacity = level;
         }
@@ -170,3 +216,15 @@ impl PaintResize {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "brush_resize_background_eraser_opacity_row_tests.rs"]
+mod background_eraser_opacity_row_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_color_replacement_tolerance_tests.rs"]
+mod color_replacement_tolerance_tests;
+
+#[cfg(test)]
+#[path = "../brush_resize_hardness_rate_tests.rs"]
+mod brush_resize_hardness_rate_tests;
