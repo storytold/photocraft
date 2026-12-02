@@ -60,6 +60,16 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    // Preserve the historical API: a client setting writeXmpSidecars still means that
+    // adjacent sidecars are used, with `false` meaning read-only. The new ignore choice is
+    // expressed by setting only ignoreXmpSidecars; it also disables automatic sidecar writes.
+    let legacy_sidecar_choice = changes.iter().any(|(path, _)| path == "rawDefaults.writeXmpSidecars");
+    let ignore_sidecars = changes.iter().rev().find(|(path, _)| path == "rawDefaults.ignoreXmpSidecars").and_then(|(_, value)| value.as_bool());
+    if ignore_sidecars == Some(true) {
+        s.prefs.edit(|prefs| prefs.raw_defaults.write_xmp_sidecars = false);
+    } else if ignore_sidecars.is_none() && legacy_sidecar_choice {
+        s.prefs.edit(|prefs| prefs.raw_defaults.ignore_xmp_sidecars = false);
+    }
     if color_changed && let Err(e) = crate::color_cmds::validate_settings(&s.color().settings) {
         s.prefs.edit(|p| *p = saved_prefs);
         s.color_mut().settings = saved_color;
@@ -105,6 +115,9 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
         Some(path) => {
             let mut next = s.prefs().clone();
             next.reset(Some(path)).map_err(|e| bad("prefs.reset", e))?;
+            if path == "rawDefaults.writeXmpSidecars" {
+                next.raw_defaults.ignore_xmp_sidecars = false;
+            }
             s.edit_prefs(|p| *p = next);
         }
     }
