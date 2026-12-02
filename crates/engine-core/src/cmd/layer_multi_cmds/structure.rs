@@ -242,7 +242,7 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
         }
         return s.execute("layer.mergeDown", json!({}));
     }
-    if let Some(ids) = all_visible_shapes(s, &sel) {
+    if let Some(ids) = s.active().and_then(|d| shape_merge_ids(&d.doc, &sel)) {
         return crate::vector_cmds::merge_shapes(s, &ids);
     }
     let mid = s.edit("Merge Layers", |doc, active| {
@@ -307,11 +307,16 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
     Ok(json!({ "layer": mid.0 }))
 }
 
+/// Whether `⌘E` on the selected layers `sel` is Merge Shapes, as the Layer menu and the Layers panel's menu then name
+/// it (#15761): two or more layers, every one a visible, unclipped shape layer.
+pub fn merges_shapes(doc: &Document, sel: &[LayerId]) -> bool {
+    shape_merge_ids(doc, sel).is_some()
+}
+
 /// The top-level ids of `sel` when every one is a visible, unclipped shape layer, which `⌘E` merges as shapes. Hidden
 /// layers would be discarded and clipped ones clipped by their base, which one shape layer cannot carry, so those mixes
 /// keep the pixel merge.
-fn all_visible_shapes(s: &Session, sel: &[LayerId]) -> Option<Vec<LayerId>> {
-    let doc = &s.active()?.doc;
+fn shape_merge_ids(doc: &Document, sel: &[LayerId]) -> Option<Vec<LayerId>> {
     let ids = top_level(doc, sel);
     let shapes = ids.len() > 1
         && ids.iter().all(|id| doc.layer(*id).is_some_and(|l| l.visible && !l.clipped && matches!(l.content, LayerContent::Shape(_))));

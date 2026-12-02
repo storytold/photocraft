@@ -775,7 +775,9 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
             let Some(l) = tree.layer(&id) else { return Vec::new() };
             let background = tree.doc().is_background(id);
             let clip_base = photocraft_engine::layer_multi_cmds::merges_clipping_mask(tree.doc(), id);
-            let mut out = commands(crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base), target.on_selection);
+            let shapes = photocraft_engine::layer_multi_cmds::merges_shapes(tree.doc(), &tree.selected);
+            let mut out =
+                commands(crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, shapes), target.on_selection);
             out.push(Entry::separator());
             out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             out

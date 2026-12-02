@@ -33,7 +33,7 @@ pub(crate) use selection::{mask_targets, recorded_step, reselect};
 pub use selection::{select, selected, set_selection};
 pub(crate) use structure::{check_group_depth, relink_copies};
 pub use structure::{delete_selected, duplicate_selected, group_layers, set_visible_selected};
-pub use structure::{deletion_neighbours, merges_clipping_mask};
+pub use structure::{deletion_neighbours, merges_clipping_mask, merges_shapes};
 use structure::{link_layers, lock_layers, merge_layers, rename_layer, reverse};
 
 // ---------- enabled predicates ----------
