@@ -550,6 +550,22 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0}))
 }
 
+/// What `layer_from_background` refuses before it changes anything, for `Session::precheck`: the colour mode
+/// (checked there because `ifPresent` skips the precondition) and the New Layer dialog's values with a greyed
+/// mode (#14819). Nothing to check with `ifPresent` and no Background, or with no document (the precondition
+/// refuses that).
+pub(crate) fn precheck_layer_from_background(s: &Session, p: &Value) -> Result<()> {
+    let Some(d) = s.active() else { return Ok(()) };
+    if d.doc.background().is_none() && p.get("ifPresent").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    background_convertible_in(d.doc.mode).map_err(EngineError::Other)?;
+    if let Some(mode) = background_layer_options(p)?.mode {
+        crate::pixel_fill::check_layer_mode_available("layer.new.layerFromBackground", &d.doc, mode)?;
+    }
+    Ok(())
+}
+
 /// The `mode` of `layer.new.layerFromBackground`'s params `p` that the desktop app asks about with the reduced New
 /// Layer dialog (Mode Normal, the other values kept) instead of converting, as the reference application shows it
 /// for a mode greyed in `doc` (#18167). Measured in Grayscale and Lab documents only; elsewhere (and headless, where
