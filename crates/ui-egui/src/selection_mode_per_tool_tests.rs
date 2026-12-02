@@ -6,7 +6,7 @@ use crate::control::{ControlRequest, Reply, handle};
 fn call(app: &mut PhotocraftApp, method: &str, params: Value) -> Value {
     let ctx = app.ctx().clone();
     let (request, _receiver) = ControlRequest::new(method, params);
-    let Reply::Done(reply) = handle(app, &ctx, &request) else { panic!("{method} did not reply immediately") };
+    let reply = if let Reply::Done(reply) = handle(app, &ctx, &request) { reply } else { Value::Null };
     assert_eq!(reply["ok"], true, "{method}: {reply}");
     reply["result"].clone()
 }
