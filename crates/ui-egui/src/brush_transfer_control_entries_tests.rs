@@ -110,3 +110,56 @@ fn rotation_loaded_by_command_or_preset_keeps_the_same_dabs_after_the_menu_opens
         }
     }
 }
+
+#[test]
+fn a_loaded_rotation_keeps_an_already_open_curve_without_reintroducing_it_in_the_menu() {
+    for id in ["brush-opacity-ctl", "brush-flow-ctl"] {
+        let mut brush = BrushSettings::default();
+        brush.transfer.enabled = true;
+        brush.transfer.opacity.control = Control::Rotation;
+        brush.transfer.flow.control = Control::Rotation;
+        brush.transfer.opacity.curve = paint::ResponseCurve::new(&[[0.0, 0.0], [0.3, 0.6], [1.0, 1.0]]);
+        brush.transfer.flow.curve = paint::ResponseCurve::new(&[[0.0, 0.0], [0.6, 0.3], [1.0, 1.0]]);
+        let mut h = harness(6, brush.clone());
+        h.state_mut().app.ui.brush_curves_open.insert(id);
+        h.run_steps(3);
+        assert!(
+            h.query_all_by_role(Role::Button).any(|node| node.accesskit_node().label().as_deref() == Some("Soft")),
+            "{id}: the saved response-curve editor remains visible"
+        );
+        assert_eq!(entries(&mut h, 0), FIVE);
+        assert_eq!(entries(&mut h, 1), FIVE);
+        assert_eq!(h.state().brush, brush, "showing the editor and chooser changes no loaded values");
+    }
+}
+
+#[test]
+fn loaded_rotation_curve_can_open_edit_and_close_while_its_control_is_not_selectable() {
+    for index in [0, 1] {
+        let mut brush = BrushSettings::default();
+        brush.transfer.enabled = true;
+        brush.transfer.opacity.control = Control::Rotation;
+        brush.transfer.flow.control = Control::Rotation;
+        let mut h = harness(6, brush);
+        let id = if index == 0 { "brush-opacity-ctl" } else { "brush-flow-ctl" };
+        h.query_all_by_role(Role::Button)
+            .filter(|node| node.accesskit_node().label().as_deref() == Some("Response curve"))
+            .nth(index)
+            .expect("a saved Rotation keeps its native curve toggle")
+            .click();
+        h.run_steps(3);
+        assert!(h.state().app.ui.brush_curves_open.contains(id));
+        h.get_by_role_and_label(Role::Button, "Soft").click();
+        h.run_steps(3);
+        let transfer = &h.state().brush.transfer;
+        let (edited, other) = if index == 0 { (&transfer.opacity, &transfer.flow) } else { (&transfer.flow, &transfer.opacity) };
+        assert_eq!(edited.control, Control::Rotation);
+        assert_eq!(edited.curve.points(), vec![[0.0, 0.0], [0.3, 0.6], [1.0, 1.0]]);
+        assert!(other.curve.is_linear(), "only the chosen dynamic's saved response curve changes");
+        assert_eq!(entries(&mut h, index), FIVE);
+        h.query_all_by_role(Role::Button).filter(|node| node.accesskit_node().label().as_deref() == Some("Response curve")).nth(index).unwrap().click();
+        h.run_steps(3);
+        assert!(!h.state().app.ui.brush_curves_open.contains(id));
+        assert!(!h.query_all_by_role(Role::Button).any(|node| node.accesskit_node().label().as_deref() == Some("Soft")));
+    }
+}
