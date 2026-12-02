@@ -34,8 +34,8 @@ const SHOW_ADVANCED: &str = "__advanced";
 /// How long a typed backend or host must stay unchanged before its server is asked.
 const TYPING_PAUSE: f64 = 0.6;
 
-const PREF_BACKEND: &str = "integrations.generativeFillBackend";
-const PREF_HOST: &str = "integrations.generativeFillHost";
+pub(super) const PREF_BACKEND: &str = "integrations.generativeFillBackend";
+pub(super) const PREF_HOST: &str = "integrations.generativeFillHost";
 pub(super) const PREF_MODEL: &str = "integrations.generativeFillModel";
 
 /// A model lookup running on a worker thread; its reply lands here when it ends.

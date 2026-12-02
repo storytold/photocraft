@@ -118,3 +118,22 @@ fn agent_choices_and_paths_validate_through_prefs_set() {
     app.run("prefs.set", json!({"values": {"integrations.writeRoot": "/tmp/out"}})).unwrap();
     assert_eq!(app.session.prefs().integrations.agents.write_root, "/tmp/out");
 }
+
+/// The window builds no rows for the desktop's Agents page, so Generative Fill's server settings are drawn on it:
+/// without them a server can't be set up and Generative Fill stays greyed. Typing a host reaches the saved settings.
+#[test]
+fn the_integrations_page_sets_up_the_generative_fill_server() {
+    use egui_kittest::kittest::Queryable;
+    let (_, store) = super::tests::app_with_store();
+    let mut h = super::tests::prefs_harness(&store, "integrations", egui::vec2(1280.0, 1600.0), |app| {
+        app.run("prefs.set", json!({"values": {"interface.language": "en"}})).unwrap();
+    });
+    assert!(h.query_by_label("Model Server").is_some(), "the backend choice is on the page");
+    h.get_by_label("Server Address").click();
+    h.run_steps(2);
+    h.get_by_label("Server Address").type_text("192.168.1.20:8188");
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.prefs().integrations.generative_fill_host, "192.168.1.20:8188");
+}

@@ -108,6 +108,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
     fn page(&mut self, ui: &mut egui::Ui, page: &str, draft: &mut SettingsDraft) -> bool {
         if page == AGENTS_PAGE {
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
+            // The window builds no rows for a custom page, so the page's Generative Fill settings are drawn here.
+            generative_fill_section(ui, draft);
         }
         false
     }
@@ -135,6 +137,35 @@ fn gpu_memory_lines(app: &PhotocraftApp) -> Vec<String> {
         });
     }
     v
+}
+
+/// Preferences › Integrations › Generative Fill on the desktop's Agents page: the model server's kind, where it
+/// listens, and the model. Until a host is saved, Generative Fill and Remove stay greyed in the selection menu.
+#[cfg(not(target_arch = "wasm32"))]
+fn generative_fill_section(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    use super::generative_fill::{PREF_BACKEND, PREF_HOST, model_pref_row};
+    ui.add_space(12.0);
+    Text::new(tl!("Generative Fill").to_string()).role(TypeRole::BodyStrong).show(ui);
+    help(
+        ui,
+        tl!(
+            "Fills a selection with an image model running on a ComfyUI or AUTOMATIC1111 server: on this machine or on a network you trust (the connection is not encrypted)."
+        ),
+    );
+    let backend: String = draft.get(PREF_BACKEND).unwrap_or_else(|| "comfyui".into());
+    if let Some(next) = choose(ui, tl!("Model Server"), "genfill-backend", backend, &choices_of(PREF_BACKEND)) {
+        draft.set(PREF_BACKEND, &next);
+    }
+    let host: String = draft.get(PREF_HOST).unwrap_or_default();
+    let mut typed = host.clone();
+    Field::new(tl!("Server Address").to_string()).id_salt("genfill-host").show(ui, |ui, _| {
+        TextField::new(tl!("Server Address"), Bind::bound(&mut typed)).id_salt("genfill-host-field").show(ui);
+    });
+    if typed != host {
+        draft.set(PREF_HOST, &typed);
+    }
+    help(ui, tl!("For example 192.168.1.20:8188. Empty: Generative Fill stays greyed in the selection menu."));
+    model_pref_row(ui, draft);
 }
 
 /// A line of help text under a row.
