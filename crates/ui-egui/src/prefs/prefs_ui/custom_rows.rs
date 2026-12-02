@@ -177,7 +177,7 @@ fn choices_of(path: &str) -> Vec<(String, String)> {
 }
 
 /// A modal validation message left by a custom numeric row for the dialog host.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct RangeNotice {
     pub(super) title: &'static str,
     pub(super) message: String,
