@@ -80,7 +80,10 @@ impl PhotocraftApp {
         if !composite || !has_mask {
             return false;
         }
-        if self.ui.mask_target || layer_mask || adjustment_layer_active(st) {
+        // The Mixer Brush with the content targeted does not treat the adjustment as a mask (#17750).
+        let adjustment_mask = adjustment_layer_active(st)
+            && !(self.ui.tool == crate::state::Tool::MixerBrush && !self.ui.mask_target && !layer_mask);
+        if self.ui.mask_target || layer_mask || adjustment_mask {
             return true;
         }
         let colors_off = st.channel_view.visible_colors(photocraft_engine::channel_cmds::color_count(&st.doc)) == 0;

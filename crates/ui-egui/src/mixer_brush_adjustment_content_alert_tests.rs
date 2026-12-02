@@ -1,0 +1,72 @@
+//! #17750: with an adjustment layer's own content targeted (not its mask), a Mixer Brush click
+//! opens the alert "Could not use the Mixer Brush tool because the content of the layer is not
+//! directly editable." with OK; the mask is unchanged and no History state is added. With the mask
+//! targeted the Mixer Brush paints the mask as before. `paint.mixerBrush` with the content targeted
+//! returns an error.
+
+use serde_json::json;
+
+use super::brush_refusal_alert_tests::{alerts, app, refused, steps, stroke};
+use super::*;
+
+const CONTENT_ALERT: &str = "Could not use the Mixer Brush tool because the content of the layer is not directly editable.";
+
+/// The fixture's painted layer, then an Invert adjustment layer above it with its Reveal All mask.
+fn invert() -> Box<PhotocraftApp> {
+    let mut app = app(Tool::MixerBrush);
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.sync_views();
+    let st = app.session.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(matches!(layer.content, photocraft_doc::LayerContent::Adjustment(_)) && layer.mask.is_some());
+    app
+}
+
+fn mask_level(app: &PhotocraftApp, x: i32, y: i32) -> f32 {
+    let st = app.session.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface.pixel(x, y)[0]
+}
+
+#[test]
+fn the_content_targeted_gets_the_alert_and_the_mask_stays() {
+    let mut app = invert();
+    app.run("channel.target.composite", json!({})).unwrap();
+    assert!(!app.ui.mask_target, "the content is targeted");
+    assert_eq!(crate::canvas::paint_target(&app), json!("pixels"), "the stroke is not redirected to the mask");
+    refused(&mut app, CONTENT_ALERT);
+    assert_eq!(mask_level(&app, 32, 32), 1.0, "the mask stays white");
+}
+
+#[test]
+fn the_mask_targeted_is_painted_as_before() {
+    let mut app = invert();
+    assert!(app.ui.mask_target, "a new adjustment layer targets its mask");
+    assert_eq!(crate::canvas::paint_target(&app), json!("mask"));
+    app.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+    let before = steps(&app);
+    stroke(&mut app);
+    assert!(alerts(&app).is_empty(), "no alert: {:?}", alerts(&app));
+    assert_eq!(steps(&app), before + 1, "one Mixer Brush state");
+    assert!(mask_level(&app, 32, 32) < 1.0, "the mask is painted");
+}
+
+#[test]
+fn paint_mixer_brush_with_the_content_targeted_returns_an_error() {
+    let mut app = invert();
+    app.run("channel.target.composite", json!({})).unwrap();
+    let before = steps(&app);
+    let before_mask = mask_level(&app, 32, 32);
+    let target = crate::canvas::paint_target(&app);
+    assert_eq!(target, json!("pixels"));
+    let err = app
+        .session
+        .execute("paint.mixerBrush", json!({"points": [[32.0, 32.0, 1.0]], "target": target}))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("not directly editable") || err.contains("not a pixel layer"),
+        "refusal names the content: {err}"
+    );
+    assert_eq!(mask_level(&app, 32, 32), before_mask);
+    assert_eq!(steps(&app), before);
+}
