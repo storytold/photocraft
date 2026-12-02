@@ -895,6 +895,14 @@ impl Clone for RegionPool {
 }
 
 impl StrokeRenderer {
+    /// History Brush coverage, including its measured very-light hard pressure-size drop-off.
+    /// Keep this opt-in separate from Brush, Eraser, and other retouching tools.
+    pub fn for_history_brush(brush: &BrushSettings) -> Self {
+        let mut renderer = Self::new(brush, None, 1.0);
+        renderer.generator = renderer.generator.for_history_brush();
+        renderer
+    }
+
     /// Composite the union of this stroke and a mirrored pass as one stroke. This keeps
     /// overlapping dabs on a symmetry axis under one opacity ceiling at every bit depth.
     pub fn composite_union(&self, other: &Self, pre: &Surface, target: &mut Surface, selection: Option<&Surface>, lock_transparency: bool) -> Rect {
