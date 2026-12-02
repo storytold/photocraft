@@ -49,7 +49,8 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
     source_settings.exposure = 1.0;
     let crop = photocraft_io::camera_raw_xmp::Crop { top: 0.25, left: 0.125, bottom: 0.75, right: 0.625 };
     let sidecar = photocraft_io::camera_raw_xmp::save_with_crop(&source_settings, Some(crop));
-    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("ignored-choice", Some(&sidecar));
+    let files = Arc::new(ScriptedFiles::answering([]));
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar_and_files("ignored-choice", Some(&sidecar), Some(files.clone()));
     let before = std::fs::read_to_string(sidecar_path(&raw_path)).unwrap();
     let ctx = app.ctx().clone();
 
@@ -94,12 +95,11 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
     assert!(written.lock().unwrap().is_empty(), "Done cannot write in Ignore mode");
 
     // The explicit Load Settings picker remains available even though automatic sidecar reads are ignored.
-    let files = Arc::new(ScriptedFiles::answering([Picked::Contents(vec![("Manual.xmp".into(), {
+    files.queue(Picked::Contents(vec![("Manual.xmp".into(), {
         let mut settings = CameraRaw::default();
         settings.exposure = 0.75;
         photocraft_io::camera_raw_xmp::save(&settings).into_bytes()
-    })])]));
-    app.services.files = Some(files);
+    })]));
     let manual_path = dir.join("IMG_0104.cr2").to_string_lossy().into_owned();
     std::fs::write(&manual_path, &dng).unwrap();
     open_dialog_at(&mut app, &ctx, &dng, &manual_path);
@@ -107,6 +107,7 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
     frame(&mut app);
     app.poll_file_dialog();
     frame(&mut app);
+    assert!(matches!(files.requests().as_slice(), [request] if request.kind == PickKind::Open), "Load Settings asks for one file");
     assert_eq!(shown(&app).exposure, 0.75, "explicit file import remains available");
 
     let _ = std::fs::remove_dir_all(&dir);
