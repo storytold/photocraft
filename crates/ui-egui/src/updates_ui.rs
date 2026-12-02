@@ -37,6 +37,18 @@ impl Default for Runtime {
     }
 }
 
+#[cfg(windows)]
+impl PhotocraftApp {
+    /// Reserve the ordinary installer before the desktop starts a side-by-side receiver.
+    pub fn hold_installer_for_explicit_update(&mut self) -> Result<craft::update::updater::InstallHold, String> {
+        self.updates_rt
+            .updater
+            .as_mut()
+            .and_then(craft::update::updater::Updater::try_hold_installation)
+            .ok_or_else(|| tl!("PhotoCraft cannot start a document handoff while an ordinary update is pending.").into())
+    }
+}
+
 /// Help ▸ Check for Updates: starts a check whose outcome the result window shows.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Value) -> Result<Value, String> {

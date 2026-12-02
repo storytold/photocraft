@@ -1,26 +1,44 @@
 //! The receiving end of the desktop update launch. The private profile and editor fence are
 //! established before the first native frame and before any user-selected file is read.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, IsTerminal as _, Read as _, Write as _};
+use std::io::{self, BufRead, BufReader, IsTerminal as _, Read, Write};
 use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, SyncSender};
+use std::process::{ChildStdin, ChildStdout};
+use std::sync::{
+    OnceLock,
+    mpsc::{self, SyncSender},
+};
+use std::time::{Duration, Instant};
 
 use craft::platform::owner_only;
-use craft_update::{detect::windows::executable_version, http::sha256_file, self_update::AuthenticodePublisher};
-use photocraft_automation::security::{LineRead, read_bounded_line};
+use craft_update::{
+    Stop,
+    detect::windows::executable_version,
+    http::sha256_file,
+    self_update::{AuthenticodePublisher, StagedWindowsChild, StagedWindowsPortable},
+    updater::InstallHold,
+};
+use photocraft_automation::security::{LineRead, generate_token, read_bounded_line};
 use photocraft_ui_egui::update_file_ownership::UpdateFileOwnership;
 use photocraft_ui_egui::update_receiver::{ExplicitUpdateChannel, ExplicitUpdateOffer};
 use photocraft_ui_egui::{PhotocraftApp, os_window};
-use serde::{Deserialize, Serialize};
-use winsafe::{HPROCESS, HPROCESSLIST, co};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use winsafe::{HPROCESS, HPROCESSLIST, HVERSIONINFO, LANGID, co};
 
 const SWITCH: &str = "--internal-explicit-update-v1";
 const MAX_BOOTSTRAP_BYTES: usize = 4096;
+const STARTUP_LIMIT: Duration = Duration::from_secs(45);
+const STARTUP_POLL: Duration = Duration::from_millis(100);
+const TARGET_WRITER_NAME: &str = "target.writer";
 
-#[derive(Deserialize, Serialize)]
+// eframe can finish private-profile writes after the App is dropped. Keep the writer lease
+// until the native process exits, including after the inherited channel closes.
+static TARGET_WRITER: OnceLock<File> = OnceLock::new();
+
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Launch {
     nonce: String,
@@ -48,6 +66,132 @@ pub(crate) struct WaitingEditor {
     send: SyncSender<ExplicitUpdateOffer>,
 }
 
+/// A prepared child whose native window, launch identity and input fence were confirmed.
+/// The desktop retains this while deciding whether to publish the durable writer grant.
+#[must_use = "dropping an uncommitted receiver stops it"]
+pub(crate) struct ReadySource {
+    child: StagedWindowsChild,
+    owner: UpdateFileOwnership,
+    launch: Launch,
+    channel: ExplicitUpdateChannel,
+    input: BufReader<ChildStdout>,
+    output: ChildStdin,
+    install_hold: InstallHold,
+}
+
+/// Start B from the verified stage on the source's worker. The returned owner keeps the normal
+/// installer held until the desktop resolves admission. Startup carries no document path.
+pub(crate) fn start_source(stage: &StagedWindowsPortable, root: &Path, stop: &Stop, install_hold: InstallHold) -> Result<ReadySource, String> {
+    stop.check()?;
+    let user = owner_only::current_user_sid().map_err(problem)?;
+    verify_private_directory(root, &user)?;
+    let ownership = root.join("ownership");
+    owner_only::create_private_dir(&ownership, &user).map_err(problem)?;
+    let owner = UpdateFileOwnership::new(&ownership).map_err(problem)?;
+    let running = std::env::current_exe().map_err(problem)?;
+    let _source_image = pinned_image(&running)?;
+    let launch = Launch {
+        nonce: generate_token().map_err(|error| error.to_string())?,
+        source_pid: std::process::id(),
+        source_sha256: sha256_file(&running)?,
+        package_sha256: stage.package_sha256().into(),
+        target_sha256: stage.executable_sha256().into(),
+        version: stage.version().to_string(),
+    };
+    let mut child = stage.spawn_isolated(root, &launch.nonce, OsStr::new(SWITCH), stop, verify_capability)?;
+    let (output, input) = child.take_pipes().ok_or("the update process has no startup pipes")?;
+    let (input, output) = await_ready(&mut child, &launch, BufReader::new(input), output, stop)?;
+    confirm_target_writer(root)?;
+    if child.try_wait().map_err(problem)?.is_some() {
+        return Err("the verified update editor exited after readiness".into());
+    }
+    let channel = ExplicitUpdateChannel::new(launch.nonce.clone())?;
+    Ok(ReadySource { child, owner, launch, channel, input, output, install_hold })
+}
+
+fn verify_capability(image: &Path) -> Result<(), String> {
+    let path = image.to_str().ok_or("the staged image path is not Unicode")?;
+    let info = HVERSIONINFO::GetFileVersionInfo(path).map_err(|error| error.to_string())?;
+    let listed = info.langs_and_cps().map(<[_]>::to_vec).unwrap_or_default();
+    let english = LANGID::new(co::LANG::ENGLISH, co::SUBLANG::ENGLISH_US);
+    let mut versions = listed
+        .into_iter()
+        .chain([(english, co::CP::UTF16), (english, co::CP::WINDOWS_1252)])
+        .filter_map(|table| info.str_val(table, "PhotoCraftExplicitUpdateProtocol").ok());
+    if versions.next().as_deref() != Some("1") || versions.any(|version| version != "1") {
+        return Err("this release does not support the explicit Windows document handoff".into());
+    }
+    Ok(())
+}
+
+fn await_ready(
+    child: &mut StagedWindowsChild,
+    launch: &Launch,
+    mut input: BufReader<ChildStdout>,
+    mut output: ChildStdin,
+    stop: &Stop,
+) -> Result<(BufReader<ChildStdout>, ChildStdin), String> {
+    let frame = bootstrap_frame(launch)?;
+    let (send, result) = mpsc::sync_channel(1);
+    let deadline = Instant::now() + STARTUP_LIMIT;
+    std::thread::Builder::new()
+        .name("photocraft-update-readiness".into())
+        .spawn(move || {
+            let answer = (|| -> Result<_, String> {
+                output.write_all(&frame).and_then(|()| output.flush()).map_err(problem)?;
+                let ready: Ready = read_bootstrap(&mut input)?;
+                Ok((ready, input, output))
+            })();
+            let _ = send.send(answer);
+        })
+        .map_err(problem)?;
+    loop {
+        stop.check()?;
+        if child.try_wait().map_err(problem)?.is_some() {
+            return Err("the verified update editor exited before readiness".into());
+        }
+        let remaining = deadline.checked_duration_since(Instant::now()).ok_or("the update editor did not become ready in time")?;
+        match result.recv_timeout(remaining.min(STARTUP_POLL)) {
+            Ok(answer) => {
+                let (ready, input, output) = answer?;
+                confirm_ready(launch, child.id(), &ready)?;
+                stop.check()?;
+                if child.try_wait().map_err(problem)?.is_some() {
+                    return Err("the verified update editor exited during readiness".into());
+                }
+                return Ok((input, output));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err("the update startup channel ended before readiness".into()),
+        }
+    }
+}
+
+fn confirm_ready(launch: &Launch, child_pid: u32, ready: &Ready) -> Result<(), String> {
+    if ready.target_pid != child_pid || &ready.launch != launch {
+        return Err("the ready reply does not match the original child and release".into());
+    }
+    Ok(())
+}
+
+fn bootstrap_frame(value: &impl Serialize) -> Result<Vec<u8>, String> {
+    let mut frame = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+    if frame.len() >= MAX_BOOTSTRAP_BYTES {
+        return Err("the update startup frame is too large".into());
+    }
+    frame.push(b'\n');
+    Ok(frame)
+}
+
+fn read_bootstrap<T: DeserializeOwned>(input: &mut impl BufRead) -> Result<T, String> {
+    let mut line = String::new();
+    let mut bounded = Read::take(input, (MAX_BOOTSTRAP_BYTES + 1) as u64);
+    if read_bounded_line(&mut bounded, &mut line).map_err(problem)? != LineRead::Line || line.len() > MAX_BOOTSTRAP_BYTES || !line.ends_with('\n') {
+        return Err("the update startup frame is incomplete or too large".into());
+    }
+    serde_json::from_str(&line).map_err(|error| error.to_string())
+}
+
 pub(crate) fn requested(mut args: impl Iterator<Item = OsString>) -> bool {
     args.next().is_some_and(|arg| arg == SWITCH) && args.next().is_none()
 }
@@ -59,12 +203,7 @@ impl Bootstrap {
         }
         let target = std::env::current_exe().map_err(problem)?;
         let source = signed_source(&target)?;
-        let mut line = String::new();
-        let mut input = io::stdin().lock().take((MAX_BOOTSTRAP_BYTES + 1) as u64);
-        if read_bounded_line(&mut input, &mut line).map_err(problem)? != LineRead::Line || line.len() > MAX_BOOTSTRAP_BYTES || !line.ends_with('\n') {
-            return Err("the update startup frame is incomplete or too large".into());
-        }
-        let launch: Launch = serde_json::from_str(&line).map_err(|error| error.to_string())?;
+        let launch: Launch = read_bootstrap(&mut io::stdin().lock())?;
         if ![&launch.nonce, &launch.source_sha256, &launch.package_sha256, &launch.target_sha256].into_iter().all(|value| lower_hex(value))
             || launch.version != env!("PHOTOCRAFT_BUILT_VERSION")
             || launch.target_sha256 != source.target_sha256
@@ -88,9 +227,11 @@ impl Bootstrap {
         }
         let profile = directory.join("profile");
         owner_only::create_private_dir(&profile, &user).map_err(problem)?;
+        let writer = acquire_target_writer(parent)?;
         crate::app_dirs::install_update_profile(profile)?;
         os_window::select_identity(os_window::LaunchIdentity::UpdateReceiver)?;
         let owner = UpdateFileOwnership::new(&ownership).map_err(problem)?;
+        TARGET_WRITER.set(writer).map_err(|_| "the updated profile already has a writer")?;
         Ok(Self { launch, owner })
     }
 
@@ -114,8 +255,7 @@ impl WaitingEditor {
             .spawn(move || {
                 let mut output = io::stdout().lock();
                 let result = (|| -> Result<(), String> {
-                    let mut frame = serde_json::to_vec(&ready).map_err(|error| error.to_string())?;
-                    frame.push(b'\n');
+                    let frame = bootstrap_frame(&ready)?;
                     output.write_all(&frame).and_then(|()| output.flush()).map_err(problem)?;
                     channel.receive(&mut io::stdin().lock(), &mut output, self.send, &context)
                 })();
@@ -190,6 +330,37 @@ fn pinned_image(path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
+fn writer_handle(root: &Path, create_new: bool) -> Result<File, String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(create_new)
+        .share_mode((co::FILE_SHARE::READ | co::FILE_SHARE::WRITE).raw())
+        .custom_flags(co::FILE_FLAG::OPEN_REPARSE_POINT.raw())
+        .open(root.join(TARGET_WRITER_NAME))
+        .map_err(problem)?;
+    let meta = file.metadata().map_err(problem)?;
+    if !meta.is_file() || meta.len() != 0 || meta.file_attributes() & co::FILE_ATTRIBUTE::REPARSE_POINT.raw() != 0 {
+        return Err("the update writer lease is not an ordinary empty file".into());
+    }
+    Ok(file)
+}
+
+fn acquire_target_writer(root: &Path) -> Result<File, String> {
+    let file = writer_handle(root, true)?;
+    file.try_lock().map_err(|error| error.to_string())?;
+    Ok(file)
+}
+
+fn confirm_target_writer(root: &Path) -> Result<(), String> {
+    let file = writer_handle(root, false)?;
+    match file.try_lock() {
+        Err(fs::TryLockError::WouldBlock) => Ok(()),
+        Ok(()) => Err("the receiving editor does not hold its writer lease".into()),
+        Err(fs::TryLockError::Error(error)) => Err(problem(error)),
+    }
+}
+
 fn lower_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
@@ -208,4 +379,39 @@ fn verify_private_directory(path: &Path, user: &str) -> Result<(), String> {
 
 fn problem(error: io::Error) -> String {
     error.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readiness_requires_the_original_child_and_exact_release_identity() {
+        let launch = Launch {
+            nonce: "21".repeat(32),
+            source_pid: 100,
+            source_sha256: "32".repeat(32),
+            package_sha256: "43".repeat(32),
+            target_sha256: "54".repeat(32),
+            version: "1.2.3".into(),
+        };
+        let frame = bootstrap_frame(&Ready { launch: launch.clone(), target_pid: 200 }).unwrap();
+        let ready: Ready = read_bootstrap(&mut frame.as_slice()).unwrap();
+        assert!(confirm_ready(&launch, 200, &ready).is_ok());
+        assert!(confirm_ready(&launch, 201, &ready).is_err());
+        let mut changed_release = launch.clone();
+        changed_release.package_sha256 = "65".repeat(32);
+        assert!(confirm_ready(&changed_release, 200, &ready).is_err());
+        assert!(read_bootstrap::<Ready>(&mut &frame[..frame.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn an_update_writer_must_hold_its_lease() {
+        let directory = tempfile::tempdir().unwrap();
+        assert!(confirm_target_writer(directory.path()).is_err());
+        let writer = acquire_target_writer(directory.path()).unwrap();
+        assert!(confirm_target_writer(directory.path()).is_ok());
+        drop(writer);
+        assert!(confirm_target_writer(directory.path()).is_err());
+    }
 }
