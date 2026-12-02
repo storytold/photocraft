@@ -2,7 +2,7 @@
 //! that opens the gradient presets, the style, and for the Classic gradient the blend mode and Opacity, then Reverse
 //! and Dither.
 
-use craft::behavior::IconId;
+use craft::behavior::{IconId, NumberCodec};
 use craft::color_ui::ui::gradient::GradientStops;
 use craft::draw::ui::gradient::{GradientFillWords, GradientStyle, GradientSwatch};
 use craft::ui::buttons::IconButton;
@@ -120,8 +120,15 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             labelled(ui, tl!("Opacity"), |ui| {
-                let field =
-                    NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity)))).range(1.0..=100.0).unit("%").scrub_by_label();
+                let reader = Env::of(ui).units().reader(None);
+                let decimal = reader.decimal_separator();
+                // Three decimals, as the field writes without a codec.
+                let codec = NumberCodec::new(reader, 3).parse_with(move |text| opacity_typed(text, decimal));
+                let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
+                    .range(1.0..=100.0)
+                    .unit("%")
+                    .scrub_by_label()
+                    .codec(codec);
                 if let Some(next) = field.show(ui).value().copied().flatten() {
                     app.ui.tool_options.fill_opacity = next as f32;
                 }
@@ -206,3 +213,18 @@ fn preset_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Pos2) {
 #[cfg(test)]
 #[path = "../../gradient_mask_target_greyed_modes_tests.rs"]
 mod gradient_mask_target_greyed_modes_tests;
+
+#[cfg(test)]
+#[path = "../../gradient_opacity_text_filter_tests.rs"]
+mod gradient_opacity_text_filter_tests;
+
+/// The Classic Opacity field's reading of typed text (#18642): every character but the ASCII digits, `-` and the
+/// locale's decimal separator `decimal` is dropped first, so "a7" is 7, "1e2" is 12 and, with a decimal comma, "33.6"
+/// is 336. `None` when no digit is typed or what is left is not one number.
+pub(crate) fn opacity_typed(text: &str, decimal: char) -> Option<f64> {
+    if !text.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let kept: String = text.chars().filter(|&c| c.is_ascii_digit() || c == '-' || c == decimal).map(|c| if c == decimal { '.' } else { c }).collect();
+    kept.parse::<f64>().ok().filter(|v| v.is_finite())
+}
