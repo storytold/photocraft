@@ -138,6 +138,10 @@ fn find<'a>(rows: &'a mut [Row], id: &str) -> Option<&'a mut Row> {
 /// A live row shows the chord the runtime's keymap runs its command for (`commands::chord`: overrides included, a
 /// key another command wins left out); a catalogue row shows its text.
 fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option<Chord> {
+    // Quick Mask has a key binding without a hint in the Select menu.
+    if id == crate::panels::QUICK_MASK {
+        return None;
+    }
     // The legacy channel keys change only what the keys run: 100% still shows ⌘1, as in the reference application.
     if crate::shortcut_dispatch::legacy_channel_keys_on(app) && photocraft_engine::prefs::replaced_by_legacy_channel_keys(id) {
         return crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref()).and_then(|text| Chord::parse(&text).ok());
@@ -239,6 +243,14 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         && let Some(item) = find(&mut rows, "layer.mergeLayers")
     {
         item.label = "Merge Group".into();
+    }
+    // And Merge Clipping Mask with just the base of a clip group selected (#18481).
+    if let Some(st) = app.session.active()
+        && st.selected_layers().len() <= 1
+        && st.active_layer.is_some_and(|id| photocraft_engine::layer_multi_cmds::merges_clipping_mask(&st.doc, id))
+        && let Some(item) = find(&mut rows, "layer.mergeLayers")
+    {
+        item.label = "Merge Clipping Mask".into();
     }
     // Edit › Fade names the step it fades (#13803).
     if let Some(item) = find(&mut rows, "edit.fade") {
@@ -482,3 +494,7 @@ fn build(app: &PhotocraftApp) -> Built {
 #[cfg(test)]
 #[path = "background_entry_swap_tests.rs"]
 mod background_entry_swap_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "quick_mask_shortcut_text_tests.rs"]
+mod quick_mask_shortcut_text_tests;

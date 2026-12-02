@@ -693,6 +693,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View"], "100%", Some("Cmd+1"), "view.actualPixels"),
     (&["View"], "200%", None, "view.twoHundredPercent"),
     (&["View"], "Print Size", None, "view.printSize"),
+    (&["View"], "Actual Size", None, "view.actualSize"),
     (&["View"], "---", None, "---"),
     (&["View"], "Flip Horizontal", None, "view.flipHorizontal"),
     (&["View", "Screen Mode"], "Standard Screen Mode", None, "view.screenMode.standard"),
