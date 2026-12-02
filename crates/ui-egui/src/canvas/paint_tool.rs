@@ -69,6 +69,15 @@ impl PaintStroke {
         Self { tool, history_params: None, start, points, modifiers, live: modifiers, released: Mods::NONE, erase, clear: false, constrain: None, line: false }
     }
 
+    /// Where the Background Eraser was pressed, including when a ⇧-click line has an earlier point.
+    fn constraint_start(&self) -> [f64; 2] {
+        if self.tool == Tool::BackgroundEraser && self.line {
+            self.points.get(1).map_or(self.start, |p| [p[0], p[1]])
+        } else {
+            self.start
+        }
+    }
+
     /// Records the modifiers of a pointer of the gesture.
     pub(crate) fn track(&mut self, mods: Mods) {
         self.live = mods;
@@ -413,10 +422,11 @@ impl CanvasTool for PaintTool<'_> {
             let now_ms = pointer.time * 1000.0;
             app.stylus.record_pointer(now_ms, Some(pointer.sample));
             stroke.track(pointer.mods);
-            // ⇧: straight 0/45/90° strokes (stroke_constraint.rs).
+            // ⇧ constrains the stroke (stroke_constraint.rs).
             let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
             let zoom = app.point_zoom();
-            let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, stroke.start, last, at, pointer.mods.shift, zoom);
+            let start = stroke.constraint_start();
+            let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
             let moved = stroke.points.last().is_none_or(|p| (p[0] - x).abs() + (p[1] - y).abs() > 0.25);
             if moved || hold_due(app, now_ms) {
                 push_point(app, stroke, [x, y]);
@@ -458,7 +468,8 @@ impl CanvasTool for PaintTool<'_> {
             if let Some(at) = at {
                 let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
                 let zoom = app.point_zoom();
-                let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, stroke.start, last, at, pointer.mods.shift, zoom);
+                let start = stroke.constraint_start();
+                let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
                 // The release point snaps like the press did, so a click that never moved adds no
                 // second point: it paints its one dab.
                 let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
