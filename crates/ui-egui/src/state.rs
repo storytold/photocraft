@@ -523,10 +523,14 @@ fn default_docking() -> std::sync::Arc<craft::behavior::dock::Workspace<String>>
     std::sync::Arc::new(crate::panels::registry::default_workspace())
 }
 
-/// The Brushes panel's state at start and for a saved state without one: the list view.
+/// The Brushes panel's state at start and for a saved state without one: the list view, with the
+/// four built-in groups collapsed (#17654). Existing saved settings keep their own toggled set.
 fn brushes_list() -> Tracked<PresetState<BrushKey>> {
     let mut state = PresetState::new();
     state.view = PresetView::List;
+    for group in photocraft_paint::presets::GROUPS {
+        state.toggled.insert(BrushKey::Folder { group: group.to_string(), folder: Vec::new() });
+    }
     Tracked::new(state)
 }
 
