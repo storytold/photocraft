@@ -470,7 +470,7 @@ How each MCP tool maps onto control methods in bridge mode:
 
 Bridge previews capture the app window; passing `index` is an error. Headless `doc_render_preview` supports `index` without changing the active document.
 
-`doc_select` and `doc_close` work only in headless mode. The `ui_*` tools and `control_call` work only in bridge mode; in headless mode they return a tool error that explains how to start bridge mode.
+`doc_select` and `doc_close` work only in headless mode. The `ui_*` tools and `control_call` work only in bridge mode. A headless server (`--headless`, or plain `mcp` without the suite's `AI-MCP` flag) does not list them, and calling one is a protocol error for an unknown tool. Plain `mcp` with the flag lists them; while it runs headless because the app is closed, they return a tool error that explains how to start bridge mode.
 
 **Security note:** TCP control uses a bearer token, not client identity or general per-method
 authorization. A client that possesses the token receives the non-filesystem control surface,
@@ -813,9 +813,12 @@ else}` is Photoshop's Insert Conditional as a step: it tests the document or act
 (`always`, `landscape`, `modeIsRGB`, `hasLayers`, `isBackground`, `hasPixelMask`… see its params)
 and plays the matching action by name, failing the caller when that action fails.
 
-Layer-panel **Quick Export as PNG** exports every selected layer as a separate PNG. A single
-Save dialog chooses the first filename; remaining files are numbered siblings with sanitized
-layer names. Selection is captured before opening the dialog; an unselected layer is excluded.
+Layer-panel **Quick Export as PNG** exports each selected layer or group with exportable pixels
+as a separate PNG. Each PNG uses its source name with unsafe filename characters replaced.
+For several outputs, desktop asks for one folder and the web downloads each file. Duplicate
+names get numbered alternatives, as do occupied filenames on desktop. A single output uses
+a Save dialog that lets you confirm replacing an existing file.
+Multiple selected sources are captured before opening the picker.
 
 ## Shared panel docking
 

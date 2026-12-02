@@ -879,25 +879,30 @@ fn apply_image_layers(doc: &photocraft_doc::Document) -> (Vec<(String, Label)>, 
 
 /// The mask Channel list of a source document and its default (#14489): its composite, read as luminosity and so named
 /// Gray, the colour channels of a colour document, then its alpha channels (and Selection while it has one). A colour
-/// document starts at its first colour channel, a one-channel document at Gray. The reference draws a rule before the
-/// alpha channels; the hosted choice row takes no separators.
-fn apply_image_mask_channels(doc: &photocraft_doc::Document) -> (Vec<(String, Label)>, String) {
+/// document starts at its first colour channel and separates the alpha channels with a rule. A one-channel document
+/// starts at Gray.
+fn apply_image_mask_channel_row(key: &str, doc: &photocraft_doc::Document) -> Param {
     let mode = doc.pixel_format().mode;
+    let colour = mode.color_channels() > 1;
     let composite = photocraft_engine::channel_cmds::composite_name(mode).to_string();
     let mut list = vec![(composite.clone(), Label::from(tl!("Gray")))];
     let mut default = composite;
-    if mode.color_channels() > 1 {
+    if colour {
         let colors = photocraft_engine::channel_cmds::color_names(mode);
         if let Some(first) = colors.first() {
             default = (*first).to_string();
         }
         list.extend(colors.iter().map(|n| (n.to_string(), Label::from(n.to_string()))));
     }
-    list.extend(apply_image_alpha_options(doc));
+    let alpha_start = list.len();
+    let alphas = apply_image_alpha_options(doc);
+    let separate_alpha = colour && !alphas.is_empty();
+    list.extend(alphas);
     if doc.selection.is_some() {
         list.extend(channels(&["selection".to_string()]));
     }
-    (list, default)
+    let row = choice(key, tl!("Channel"), list, &default);
+    if separate_alpha { row.separated_at(alpha_start) } else { row }
 }
 
 /// Apply Image's Mask... checkbox and the group it opens (#14489): Source (the documents of [`apply_image_documents`],
@@ -910,9 +915,8 @@ fn apply_image_mask_rows(app: &PhotocraftApp) -> Vec<Param> {
     let mut rows = vec![Param::new(MASK_ON, tl!("Mask…"), ParamKind::bool(false)), shown(choice(MASK_SOURCE, tl!("Source"), names, &first))];
     for (i, doc) in documents {
         let (layers, layer) = apply_image_layers(doc);
-        let (list, channel) = apply_image_mask_channels(doc);
-        rows.push(choice(&mask_layer_key(i), tl!("Layer"), layers, &layer).visible_when(mask_shown_key(i), true));
-        rows.push(choice(&mask_channel_key(i), tl!("Channel"), list, &channel).visible_when(mask_shown_key(i), true));
+        rows.push(choice(&mask_layer_key(i), tl!("Layer"), layers, &layer).separated_at(1).visible_when(mask_shown_key(i), true));
+        rows.push(apply_image_mask_channel_row(&mask_channel_key(i), doc).visible_when(mask_shown_key(i), true));
     }
     rows.push(shown(Param::new(MASK_INVERT, tl!("Invert"), ParamKind::bool(false))));
     rows
@@ -1029,6 +1033,169 @@ pub(crate) fn batch_check(app: &mut PhotocraftApp, result: &ParamResult) -> Resu
     Err(Label::from(message))
 }
 
+/// File › Export › Data Sets as Files (#13767).
+pub(crate) const DATA_SETS: &str = "file.export.dataSetsAsFiles";
+
+/// The Data Sets as Files form's OK: runs the export with `missingImage: "stop"`, so a data set
+/// whose replacement image is missing asks whether to export the remaining sets.
+pub(crate) fn data_sets_run(app: &mut PhotocraftApp, ctx: &egui::Context, mut result: ParamResult) {
+    result.fields.set("missingImage", FieldValue::Text("stop".into()));
+    let doc = app.session.active().map(|st| st.doc.id);
+    let params = crate::dialogs::filter_dialog::command_params(DATA_SETS, &result.fields);
+    let journal = app.session.journal.len();
+    let outcome = crate::dialogs::filter_dialog::run_command(app, ctx, DATA_SETS, result);
+    keep_prompt_params_out_of_the_journal(app, journal, false);
+    match outcome {
+        Ok(reply) => data_sets_went_on(app, doc, params, Vec::new(), &reply),
+        Err(error) => crate::notices::error(app, error),
+    }
+}
+
+/// `missingImage` and `start` belong to the question this form asks, not to the export: a recorded step
+/// that kept them would, on playback, stop at a missing image without an error and skip the sets after it,
+/// or write from a position chosen for another document. The step the form ran loses `missingImage`
+/// (a playback is the plain export, and a missing image is an error again); the resumed run after Yes
+/// (`resumed`) is part of the same export, so its step is not recorded at all.
+fn keep_prompt_params_out_of_the_journal(app: &mut PhotocraftApp, from: usize, resumed: bool) {
+    let journal = &mut app.session.journal;
+    if journal.len() <= from {
+        return;
+    }
+    if resumed {
+        let mut index = 0;
+        journal.retain(|(id, _)| {
+            let keep = index < from || id != DATA_SETS;
+            index += 1;
+            keep
+        });
+        return;
+    }
+    for (id, params) in journal.iter_mut().skip(from) {
+        if id == DATA_SETS
+            && let Some(map) = params.as_object_mut()
+        {
+            map.remove("missingImage");
+            map.remove("start");
+        }
+    }
+}
+
+/// The question a missing replacement image asks: the document, its edit revision and its variables
+/// and data sets as the export read them, the export's parameters, the set it stopped at and where
+/// the batch resumes, and the sets skipped so far.
+pub(crate) struct DataSetsMissingImage {
+    pub(crate) doc: Option<photocraft_doc::DocId>,
+    pub(crate) revision: u64,
+    pub(crate) defs: Vec<photocraft_doc::VariableDef>,
+    pub(crate) sets: Vec<photocraft_doc::DataSet>,
+    pub(crate) params: Value,
+    pub(crate) name: String,
+    pub(crate) resume: usize,
+    pub(crate) skipped: Vec<String>,
+}
+
+/// After one run of the export: a set it stopped at asks Yes / No, unless it was the last set
+/// (not measured: today's error stands). A finished export lists the sets skipped in the status bar.
+fn data_sets_went_on(app: &mut PhotocraftApp, doc: Option<photocraft_doc::DocId>, params: Value, skipped: Vec<String>, reply: &Value) {
+    let Some(stopped) = reply.get("stopped").filter(|s| s.is_object()) else {
+        if !skipped.is_empty() {
+            app.ui.status = crate::i18n::fmt(tl!("Data sets not exported (replacement file not found): {names}"), &[("names", &skipped.join(", "))]);
+            app.ui.status_error = false;
+        }
+        return;
+    };
+    let name = stopped.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let index = stopped.get("index").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+    let remaining = stopped.get("remaining").and_then(Value::as_u64).unwrap_or(0);
+    let (Some(index), true) = (index, remaining > 0) else {
+        let mut error = stopped.get("error").and_then(Value::as_str).unwrap_or(photocraft_engine::DATA_SET_FILE_MISSING).to_owned();
+        // Sets an earlier Yes left out stay listed next to the last set's error.
+        if !skipped.is_empty() {
+            error.push(' ');
+            error.push_str(&crate::i18n::fmt(tl!("Data sets not exported (replacement file not found): {names}"), &[("names", &skipped.join(", "))]));
+        }
+        crate::notices::error(app, error);
+        return;
+    };
+    let message = crate::i18n::fmt(tl!("“{name}” was not exported: its replacement file was not found. Export the remaining data sets?"), &[("name", &name)]);
+    // The sets of the document the export ran on, as Yes compares them: a resumed run restores the document that was
+    // active, which may be another one by now.
+    let (revision, defs, sets) = app
+        .session
+        .documents()
+        .iter()
+        .find(|st| Some(st.doc.id) == doc)
+        .map(|st| (edit_revision(st), st.doc.variables.defs.clone(), st.doc.variables.data_sets.clone()))
+        .unwrap_or_default();
+    let tag = DataSetsMissingImage { doc, revision, defs, sets, params, name, resume: index.saturating_add(1), skipped };
+    let prompt = craft::ui::dialog::StandardPrompt::custom(message)
+        .title(tl!("Data Sets as Files"))
+        .icon(craft::behavior::IconId::new("info"))
+        .button(craft::ui::dialog::PromptChoice::Proceed, tl!("Yes"))
+        .button(craft::ui::dialog::PromptChoice::Cancel, tl!("No"))
+        .tag(tag);
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        crate::dialogs::alerts::report_error(app, tl!("Data Sets as Files stopped: another question is open"));
+    }
+}
+
+/// A document's revision without its view-only changes (channel eyes, Layers panel isolation),
+/// which leave the exported files as they are.
+fn edit_revision(st: &photocraft_engine::DocState) -> u64 {
+    st.revision.wrapping_sub(st.view_revision)
+}
+
+/// The `PROMPTS` entry of the missing-image question: Yes skips that set and exports the rest
+/// (asking again at the next missing image), No stops with the files written so far.
+pub(crate) fn data_sets_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut craft::ui::dialog::PromptAnswer) -> bool {
+    let Some(mut pending) = answer.take_tag::<DataSetsMissingImage>() else { return false };
+    pending.skipped.push(pending.name.clone());
+    if answer.choice != craft::ui::dialog::PromptChoice::Proceed {
+        // Sets skipped by an earlier Yes stay listed next to the one it stopped at.
+        app.ui.status = if pending.skipped.len() > 1 {
+            crate::i18n::fmt(
+                tl!("Data Sets as Files stopped at “{name}”. Data sets not exported (replacement file not found): {names}"),
+                &[("name", &pending.name), ("names", &pending.skipped.join(", "))],
+            )
+        } else {
+            crate::i18n::fmt(tl!("Data Sets as Files stopped at “{name}”"), &[("name", &pending.name)])
+        };
+        app.ui.status_error = false;
+        return true;
+    }
+    // The batch resumes by position from the document as it is now: data sets edited while the
+    // question was open would resume at another set, variables bound anew would write the rest from
+    // other layers, and an edited or resized document would make the rest differ from the files
+    // already written, so the export ends there instead.
+    let unchanged = app
+        .session
+        .documents()
+        .iter()
+        .find(|st| Some(st.doc.id) == pending.doc)
+        .is_some_and(|st| edit_revision(st) == pending.revision && st.doc.variables.defs == pending.defs && st.doc.variables.data_sets == pending.sets);
+    if pending.doc.is_some() && !unchanged {
+        crate::dialogs::alerts::report_error(app, tl!("Data Sets as Files stopped: the document changed while the question was open"));
+        return true;
+    }
+    let mut params = pending.params.clone();
+    if let Some(map) = params.as_object_mut() {
+        map.insert("start".into(), json!(pending.resume));
+        map.insert("missingImage".into(), json!("stop"));
+    }
+    let run = |app: &mut PhotocraftApp| app.run(DATA_SETS, params.clone());
+    let journal = app.session.journal.len();
+    let outcome = match pending.doc {
+        Some(doc) => app.with_document(doc, run),
+        None => run(app),
+    };
+    keep_prompt_params_out_of_the_journal(app, journal, true);
+    match outcome {
+        Ok(reply) => data_sets_went_on(app, pending.doc, pending.params, pending.skipped, &reply),
+        Err(error) => crate::notices::error(app, error),
+    }
+    true
+}
+
 #[cfg(test)]
 #[path = "batch_ok_validation_tests.rs"]
 mod batch_ok_validation_tests;
@@ -1051,9 +1218,10 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         return Some(r);
     }
     if id == "type.pasteLoremIpsum" && no_params(params) {
-        // While typing, paste at the caret.
+        // While typing, replace the selected characters, or insert at the caret.
         if let Some(te) = app.ui.text_edit.clone() {
-            let r = app.run(id, json!({"layer": te.layer, "at": te.caret, "coalesce": te.session}));
+            let [start, end] = crate::type_tool::selected_range(app).unwrap_or([te.caret; 2]);
+            let r = app.run(id, json!({"layer": te.layer, "at": start, "end": end, "coalesce": te.session}));
             if let (Ok(v), Some(te)) = (&r, app.ui.text_edit.as_mut())
                 && let Some(c) = v.get("caret").and_then(Value::as_u64)
             {

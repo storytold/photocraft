@@ -211,13 +211,18 @@ fn platform_writer_failure_stops_export_and_preserves_saved_settings() {
     assert_eq!(s.file_menu.last_web.as_ref(), Some(&saved));
 }
 
+// Float-depth regression tests still exercise the encoder below the command's availability rule.
+fn save_for_web_at_any_depth(s: &mut Session, params: Value) -> Result<Value> {
+    if s.active().unwrap().doc.depth == SampleType::F32 { save_for_web(s, &params) } else { s.execute("file.export.saveForWebLegacy", params) }
+}
+
 #[test]
 fn estimates_every_format_at_every_depth() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);
         let mut sizes = Vec::new();
         for f in ["gif", "png8", "png24", "jpeg", "wbmp", "webp"] {
-            let r = s.execute("file.export.saveForWebLegacy", json!({"format": f, "colors": 16})).unwrap();
+            let r = save_for_web_at_any_depth(&mut s, json!({"format": f, "colors": 16})).unwrap();
             assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(64), Some(48)), "{f}");
             assert!(r["bytes"].as_u64().unwrap() > 20, "{f}");
             if f == "gif" || f == "png8" {
@@ -1295,6 +1300,8 @@ fn save_for_web_all_writes_the_photos_exif() {
 fn save_for_web_webp_all_keeps_an_exif_only_photos_exif() {
     let dir = tmp("webp_exif");
     let mut s = session(8);
+    // The source photo is EXIF-only, not a new document carrying its starting XMP.
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).metadata.xmp = None;
     s.edit("exif", |doc, _| {
         doc.metadata.exif = Some(std::sync::Arc::new(camera_exif()));
         Ok(())
