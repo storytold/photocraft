@@ -699,7 +699,6 @@ fn filesystem_commands_fail_closed() {
         "layer.smartObjects.replaceContents",
         "layer.smartObjects.relinkToFile",
         "layer.smartObjects.convertToLinked",
-        "measurementLog.export",
         "layer.videoLayers.reloadFrame",
         "edit.colorSettings",
     ] {
@@ -713,6 +712,20 @@ fn filesystem_commands_fail_closed() {
     }
     for id in ["layer.smartObjects.editContents", "layer.smartObjects.convertToLayers"] {
         assert!(authorize_engine_command(id, &serde_json::json!({"path": "/outside/source.psb"})).is_err(), "{id}");
+    }
+}
+
+#[test]
+fn measurement_log_export_authorization_requires_a_path_free_headless_request() {
+    const ID: &str = "measurementLog.export";
+    for params in [serde_json::Value::Null, serde_json::json!({}), serde_json::json!({"rows": []})] {
+        assert!(authorize_engine_command(ID, &params).is_ok(), "{params}");
+        assert!(authorize_desktop_engine_command(ID, &params).is_err(), "{params}");
+    }
+    for path in [serde_json::json!("measurements.csv"), serde_json::Value::Null, serde_json::json!(42)] {
+        let params = serde_json::json!({"path": path});
+        assert!(authorize_engine_command(ID, &params).is_err(), "{params}");
+        assert!(authorize_desktop_engine_command(ID, &params).is_err(), "{params}");
     }
 }
 

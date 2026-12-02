@@ -18,6 +18,48 @@ fn document_activation_reply_survives_engine_rpc() {
 }
 
 #[test]
+fn serve_exports_measurement_log_csv_without_writing_a_file() {
+    let root = std::env::temp_dir().join(format!("pc-rpc-measurement-log-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let workspace = crate::AuthorizedWorkspace::new(None, Some(&root)).unwrap();
+    let h = Mutex::new(Headless::with_workspace(workspace));
+    let input = concat!(
+        r#"{"method":"doc.new","params":{"width":16,"height":16}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"image.analysis.selectDataPoints","params":{"selection":["area"]}}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"select.all"}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"image.analysis.recordMeasurements","params":{"source":"selection"}}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"measurementLog.export"}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"measurementLog.export","params":{"rows":[]}}}"#,
+        "\n",
+    );
+    let mut out = Vec::new();
+    serve_lines(&h, input.as_bytes(), &mut out).unwrap();
+    let replies: Vec<Value> = std::str::from_utf8(&out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(replies.len(), 6);
+    assert!(replies.iter().all(|reply| reply["ok"] == true), "{replies:?}");
+    assert_eq!(replies[4]["result"], json!({"rows": 1, "csv": "Area\n256.0\n"}));
+    assert_eq!(replies[5]["result"], json!({"rows": 0, "csv": "\n"}));
+    let row = replies[3]["result"]["rows"][0]["id"].as_u64().unwrap();
+    let filtered = json!({"method": "engine.execute", "params": {"command": "measurementLog.export", "params": {"rows": [row]}}});
+    assert_eq!(respond(&h, &filtered.to_string())["result"], replies[4]["result"]);
+
+    let path = root.join("measurements.csv");
+    for path_arg in [json!(path), Value::Null, json!(42)] {
+        let input = json!({"method": "engine.execute", "params": {"command": "measurementLog.export", "params": {"path": path_arg}}});
+        let denied = respond(&h, &input.to_string());
+        assert_eq!(denied["ok"], false, "{denied}");
+        assert!(denied["error"].as_str().unwrap().contains("ambient filesystem paths"), "{denied}");
+    }
+    assert!(!path.exists());
+    let _ = std::fs::remove_dir(root);
+}
+
+#[test]
 fn execute_reports_invalid_filter_parameters_without_changing_history() {
     let h = session();
     assert_eq!(respond(&h, r#"{"method":"doc.new","params":{"width":8,"height":8}}"#)["ok"], true);
