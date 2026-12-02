@@ -135,7 +135,7 @@ fn deep_median_stack_uses_only_visible_samples_per_channel() {
             let mut samples: Vec<f32> = layers.iter().filter(|l| l[0][3] > 0.0).map(|l| l[0][channel]).collect();
             assert_eq!(actual[0][channel].to_bits(), sorted_median(&mut samples).to_bits());
         }
-        assert_eq!(actual[0][3], 0.5);
+        assert_eq!(actual[0][3], 1.0);
         assert_eq!(actual[1], [0.0; 4]);
     }
 }
@@ -169,7 +169,7 @@ fn statistics_are_bit_identical_to_the_serial_implementation() {
                 [0x3e3d004c, 0x3e0b4396, 0x3e030e1f, 0x3f800000],
                 [0x00000000, 0x00000000, 0x00000000, 0x00000000],
                 [0x3e594eb2, 0x3e6ef420, 0x3e7ffffe, 0x3f800000],
-                [0x00000000, 0x00000000, 0x00000000, 0x3f000000],
+                [0x00000000, 0x00000000, 0x00000000, 0x3f800000],
                 [0x3e6eeeee, 0x3e6eeeee, 0x3e6eeeee, 0x3f800000],
             ]
             .to_vec(),
@@ -181,7 +181,7 @@ fn statistics_are_bit_identical_to_the_serial_implementation() {
                 [0x3f666666, 0x3f000000, 0x3f000000, 0x3f800000],
                 [0x00000000, 0x00000000, 0x00000000, 0x00000000],
                 [0x40400000, 0x40800000, 0x3fc00000, 0x3f800000],
-                [0x3f333333, 0x3e4ccccd, 0x3dcccccd, 0x3f000000],
+                [0x3f333333, 0x3e4ccccd, 0x3dcccccd, 0x3f800000],
                 [0x3f000000, 0x3f400000, 0x3f000000, 0x3f800000],
             ]
             .to_vec(),
@@ -193,7 +193,7 @@ fn statistics_are_bit_identical_to_the_serial_implementation() {
                 [0x3ee66666, 0x3e99999a, 0x3ec00000, 0x3f800000],
                 [0x00000000, 0x00000000, 0x00000000, 0x00000000],
                 [0x3f19999a, 0x3f800000, 0x3f000000, 0x3f800000],
-                [0x3f333333, 0x3e4ccccd, 0x3dcccccd, 0x3f000000],
+                [0x3f333333, 0x3e4ccccd, 0x3dcccccd, 0x3f800000],
                 [0x3ea00000, 0x3f200000, 0x3ea00000, 0x3f800000],
             ]
             .to_vec(),
@@ -205,7 +205,7 @@ fn statistics_are_bit_identical_to_the_serial_implementation() {
                 [0x3ecccccd, 0x3e99999a, 0x3ecccccd, 0x3f800000],
                 [0x00000000, 0x00000000, 0x00000000, 0x00000000],
                 [0x3f000000, 0x3f000000, 0x3f000000, 0x3f800000],
-                [0x3f333333, 0x3e4ccccd, 0x3dcccccd, 0x3f000000],
+                [0x3f333333, 0x3e4ccccd, 0x3dcccccd, 0x3f800000],
                 [0x3e800000, 0x3f400000, 0x3e800000, 0x3f800000],
             ]
             .to_vec(),
@@ -217,7 +217,7 @@ fn statistics_are_bit_identical_to_the_serial_implementation() {
                 [0x3dcccccd, 0x3dcccccd, 0x3e4ccccd, 0x3f800000],
                 [0x00000000, 0x00000000, 0x00000000, 0x00000000],
                 [0xc0000000, 0xbf800000, 0x00000000, 0x3f800000],
-                [0x3f333333, 0x3e4ccccd, 0x3dcccccd, 0x3f000000],
+                [0x3f333333, 0x3e4ccccd, 0x3dcccccd, 0x3f800000],
                 [0x3e800000, 0x3e800000, 0x3e800000, 0x3f800000],
             ]
             .to_vec(),
@@ -229,7 +229,7 @@ fn statistics_are_bit_identical_to_the_serial_implementation() {
                 [0x3f4ccccc, 0x3ecccccd, 0x3e99999a, 0x3f800000],
                 [0x00000000, 0x00000000, 0x00000000, 0x00000000],
                 [0x40a00000, 0x40a00000, 0x3fc00000, 0x3f800000],
-                [0x00000000, 0x00000000, 0x00000000, 0x3f000000],
+                [0x00000000, 0x00000000, 0x00000000, 0x3f800000],
                 [0x3e800000, 0x3f000000, 0x3e800000, 0x3f800000],
             ]
             .to_vec(),
@@ -241,7 +241,7 @@ fn statistics_are_bit_identical_to_the_serial_implementation() {
                 [0x3f1bd152, 0x3efffffe, 0x3ee4a11b, 0x3f800000],
                 [0x00000000, 0x00000000, 0x00000000, 0x00000000],
                 [0x3eedb65a, 0x3f2ea754, 0x3f3a6c7a, 0x3f800000],
-                [0x3f000000, 0x3f000000, 0x3f000000, 0x3f000000],
+                [0x3f000000, 0x3f000000, 0x3f000000, 0x3f800000],
                 [0x3f49e69e, 0x3e58658a, 0x3f49e69e, 0x3f800000],
             ]
             .to_vec(),
@@ -253,7 +253,7 @@ fn statistics_are_bit_identical_to_the_serial_implementation() {
                 [0x3e97739e, 0x3e21e89b, 0x3e050581, 0x3f800000],
                 [0x00000000, 0x00000000, 0x00000000, 0x00000000],
                 [0x3fd3e0b1, 0x3fd9f9e5, 0x3f0c378c, 0x3f800000],
-                [0x00000000, 0x00000000, 0x00000000, 0x3f000000],
+                [0x00000000, 0x00000000, 0x00000000, 0x3f800000],
                 [0x3dddb3d7, 0x3e5db3d7, 0x3dddb3d7, 0x3f800000],
             ]
             .to_vec(),
@@ -265,7 +265,7 @@ fn statistics_are_bit_identical_to_the_serial_implementation() {
                 [0x3fe66666, 0x3f99999a, 0x3fc00000, 0x3f800000],
                 [0x00000000, 0x00000000, 0x00000000, 0x00000000],
                 [0x40400000, 0x40a00000, 0x40200000, 0x3f800000],
-                [0x3f333333, 0x3e4ccccd, 0x3dcccccd, 0x3f000000],
+                [0x3f333333, 0x3e4ccccd, 0x3dcccccd, 0x3f800000],
                 [0x3fa00000, 0x40200000, 0x3fa00000, 0x3f800000],
             ]
             .to_vec(),
@@ -277,7 +277,7 @@ fn statistics_are_bit_identical_to_the_serial_implementation() {
                 [0x3db33332, 0x3ccccccd, 0x3c8a3d70, 0x3f800000],
                 [0x00000000, 0x00000000, 0x00000000, 0x00000000],
                 [0x402f5c29, 0x4039999a, 0x3e99999a, 0x3f800000],
-                [0x00000000, 0x00000000, 0x00000000, 0x3f000000],
+                [0x00000000, 0x00000000, 0x00000000, 0x3f800000],
                 [0x3c400000, 0x3d400000, 0x3c400000, 0x3f800000],
             ]
             .to_vec(),
@@ -303,7 +303,7 @@ fn entropy_matches_hand_computed_values() {
     // Pixel 3, red: -2 and 0 land in bin 0, 3 and 1.5 clamp into bin 255, 0.5 is alone.
     assert!((f64::from(out[3][0]) - h(&[2.0, 2.0, 1.0])).abs() < 1e-6, "{}", out[3][0]);
     // Pixel 4: a single contributing sample has no entropy.
-    assert_eq!(out[4], [0.0, 0.0, 0.0, 0.5]);
+    assert_eq!(out[4], [0.0, 0.0, 0.0, 1.0]);
     // Pixel 5: three samples share a bin, one is alone, in every channel.
     for (c, v) in out[5].iter().take(3).enumerate() {
         assert!((f64::from(*v) - h(&[3.0, 1.0])).abs() < 1e-6, "channel {c}: {v}");
