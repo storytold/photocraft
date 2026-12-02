@@ -519,7 +519,12 @@ pub(crate) fn settle_pending_stroke(app: &mut PhotocraftApp, wait: bool) {
 fn resolve_pending(app: &mut PhotocraftApp, pending: PendingStroke, outcome: Wait<Settled>) {
     match outcome {
         Wait::Ready(settled) => land_pending_stroke(app, pending, settled),
-        Wait::Pending => app.pending_stroke = Some(pending),
+        Wait::Pending => {
+            // The thread asks for a frame when it is done; this one catches a thread that stopped
+            // without asking (a panic while it finished), which the next frame then reports lost.
+            app.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            app.pending_stroke = Some(pending);
+        }
         // The thread stopped without a result: the commit renders the stroke itself.
         Wait::Lost => {
             let _ = run_on_stroke_document(app, pending.doc, pending.cmd, pending.params);
