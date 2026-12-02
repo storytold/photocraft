@@ -95,7 +95,8 @@ fn a_parameter_dialog_takes_undo_off_its_text_field() {
     let mut app = grey_layer();
     let id = crate::filter_dialog::open(&mut app, "filter.blur.gaussianBlur").unwrap();
     frames(&mut app, 3);
-    let radius = |app: &PhotocraftApp| serde_json::to_value(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open").fields()).unwrap()["radius"].clone();
+    let radius =
+        |app: &PhotocraftApp| serde_json::to_value(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open").fields()).unwrap()["radius"].clone();
     let ctx = app.ctx().clone();
     let before = radius(&app);
     app.framework.dialogs.set_json_field(&ctx, id, "radius", json!(37.0)).unwrap();
