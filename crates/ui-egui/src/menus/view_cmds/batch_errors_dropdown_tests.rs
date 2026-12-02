@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 const BATCH: &str = "file.automate.batch";
+const BATCH_ERRORS_MESSAGE: &str = "Batch completed with errors. See the error log for details.";
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn app(files: Option<Arc<ScriptedFiles>>) -> Box<PhotocraftApp> {
@@ -204,7 +205,10 @@ fn logged_dialog_run_tries_non_images_and_ends_with_a_dismissible_summary() {
     h.run_steps(4);
     assert!(std::path::Path::new(&output).join("a.png").exists());
     assert!(log_text(&log).contains("notes.txt"));
-    assert_eq!(alerts(h.state())[0]["message"], "Batch finished with errors.");
+    assert_eq!(alerts(h.state())[0]["message"], BATCH_ERRORS_MESSAGE);
+    assert_eq!(h.state().ui.status, BATCH_ERRORS_MESSAGE);
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "OK").count(), 1);
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Cancel").count(), 0, "the completion alert has no Cancel answer");
     assert!(h.state().ui.status_error);
     h.get_by_role_and_label(Role::Button, "OK").click();
     h.run_steps(3);
@@ -238,6 +242,12 @@ fn inline_scripts_get_the_summary_but_successful_logs_stay_quiet_and_script_defa
             app.run(BATCH, json!({"input": input, "output": output, "action": "Invert", "errorLog": log.to_string_lossy(), "includeNonImages": true})).unwrap();
         assert_eq!(result["errors"].as_array().unwrap().len(), usize::from(notes));
         assert_eq!(alerts(&app).len(), usize::from(notes));
+        if notes {
+            assert_eq!(alerts(&app)[0]["message"], BATCH_ERRORS_MESSAGE);
+            assert_eq!(app.ui.status, BATCH_ERRORS_MESSAGE);
+        } else {
+            assert_ne!(app.ui.status, BATCH_ERRORS_MESSAGE, "successful scripts stay quiet");
+        }
     }
     let (_temp, input, output) = source(true);
     let mut app = app(None);
@@ -271,7 +281,8 @@ fn a_background_logged_run_reports_the_summary_when_it_finishes() {
         crate::jobs_ui::tick(&mut app, &ctx);
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(alerts(&app)[0]["message"], "Batch finished with errors.");
+    assert_eq!(alerts(&app)[0]["message"], BATCH_ERRORS_MESSAGE);
+    assert_eq!(app.ui.status, BATCH_ERRORS_MESSAGE);
     assert!(app.ui.status_error);
 }
 
