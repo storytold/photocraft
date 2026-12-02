@@ -134,10 +134,7 @@ fn a_hover_over_the_canvas_replays_the_bars_and_the_panel_bodies() {
         for slot in [ShellSlot::Title, ShellSlot::Options, ShellSlot::Status] {
             assert_eq!(slot_views(&h, slot), (0, 1), "hover step {step}: the {slot:?} slot's view replays");
         }
-        assert!(
-            views_ran(&h, "region_versions::PanelBody<") == 0 && columns_replay(&h),
-            "hover step {step}: every panel body replays with its column"
-        );
+        assert!(views_ran(&h, "region_versions::PanelBody<") == 0 && columns_replay(&h), "hover step {step}: every panel body replays with its column");
     }
 }
 
