@@ -63,6 +63,7 @@ pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         // The Paint Bucket's click (#12537).
         Tool::PaintBucket => Some(tl!("paint bucket")),
         Tool::ColorReplacement => Some(tl!("Color Replacement tool")),
+        Tool::MixerBrush => Some(tl!("Mixer Brush tool")),
         Tool::Gradient if app.ui.tool_options.gradient_classic => Some(tl!("gradient tool")),
         _ => None,
     }
@@ -209,6 +210,10 @@ mod magic_eraser_refusal_alerts_tests;
 #[cfg(test)]
 #[path = "../brush_refusal_alert_tests.rs"]
 pub(super) mod brush_refusal_alert_tests;
+
+#[cfg(test)]
+#[path = "../mixer_brush_refusal_alert_tests.rs"]
+mod mixer_brush_refusal_alert_tests;
 
 #[cfg(test)]
 #[path = "../brush_adjustment_content_tests.rs"]
