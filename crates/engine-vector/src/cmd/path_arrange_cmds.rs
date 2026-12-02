@@ -80,6 +80,8 @@ fn arrange(path: &mut Path, sel: &[usize], by: &str) -> Result<()> {
     Ok(())
 }
 
+/// Edit › Arrange: move the addressed components within the addressed path, in one undoable
+/// step. The history label names the direction, as in Photoshop.
 fn path_arrange(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.arrange";
     let (by, label) = by_and_label(p)?;
@@ -89,6 +91,7 @@ fn path_arrange(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// The command's spec: `path.arrange` with its params, and a document as the rule.
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: "path.arrange",
@@ -111,6 +114,7 @@ mod tests {
 
     use crate::Session;
 
+    /// A session with one empty document.
     fn session() -> Session {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
@@ -156,6 +160,7 @@ mod tests {
     }
 
     #[test]
+    /// Bring Forward and Send Backward swap a component with its neighbour.
     fn bring_forward_and_send_backward_swap_single_components() {
         let mut s = session();
         let id = two_rects(&mut s);
@@ -174,6 +179,7 @@ mod tests {
     }
 
     #[test]
+    /// Bring to Front and Send to Back move a component to the ends of the path.
     fn front_and_back_move_to_the_ends() {
         let mut s = session();
         let id = two_rects(&mut s);
@@ -190,6 +196,7 @@ mod tests {
     }
 
     #[test]
+    /// A multi-selection keeps its internal order and swaps as a group.
     fn a_group_keeps_its_order_and_swaps_as_one() {
         let mut s = session();
         let id = two_rects(&mut s);
@@ -216,6 +223,7 @@ mod tests {
     }
 
     #[test]
+    /// The command addresses the work path and a saved path by name, as the path commands do.
     fn arrange_works_on_saved_and_work_paths_by_name() {
         let mut s = session();
         two_rects_saved(&mut s);
@@ -230,6 +238,7 @@ mod tests {
     }
 
     #[test]
+    /// At the boundary, and with bad params, the command fails and leaves the path alone.
     fn boundary_and_bad_params_fail_without_touching_the_path() {
         let mut s = session();
         let id = two_rects(&mut s);
