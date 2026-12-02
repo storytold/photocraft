@@ -166,9 +166,11 @@ fn timing_appears_only_when_the_draft_allows_spring_loaded_shortcuts() {
 fn timing_reports_an_invalid_number_without_rounding_a_fraction_into_the_draft() {
     use egui_kittest::kittest::Queryable;
 
-    let mut h = preferences();
     let fraction = crate::i18n::framework_i18n().format().number_ungrouped(333.7, 1);
-    for (text, key, expected) in [("50", Key::Enter, 200), ("5000", Key::Tab, 2000), (fraction.as_str(), Key::Tab, 2000)] {
+    for (text, key, expected) in [("50", Key::Enter, 200), ("5000", Key::Tab, 2000), (fraction.as_str(), Key::Tab, 1500)] {
+        let mut h = preferences();
+        set(&mut h, TIMING, json!(1500));
+        h.run_steps(4);
         type_timing(&mut h, text, key);
         let alerts = h.state().framework.dialogs.open_dialogs();
         let messages: Vec<_> = alerts.iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str()).collect();
