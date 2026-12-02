@@ -618,10 +618,14 @@ fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
             let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), WAND_NO_PIXELS_PREF);
         }
         Ok(_) => {}
-        Err(e) => {
-            app.ui.status = e;
-            app.ui.status_error = true;
+        Err(e) if e == photocraft_engine::selection_cmds::WAND_GROUP_TARGET_ERROR => {
+            // The reference answers a group target with Sample All Layers off with an alert and an OK
+            // button, not the status line (#11784). The engine ran nothing, so the selection and the
+            // History are already as they were.
+            let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::selection_cmds::WAND_GROUP_TARGET_ERROR));
         }
+        // Every other answer, and every other tool's error, stays on the status line (`run`).
+        Err(e) => crate::dialogs::alerts::report_error(app, e),
     }
 }
 
@@ -970,3 +974,7 @@ mod tests {
         assert!(app.session.active().unwrap().doc.selection.is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "wand_group_dialog_tests.rs"]
+mod wand_group_dialog_tests;
