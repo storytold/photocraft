@@ -307,6 +307,44 @@ pub fn fresh_scale_resource(doc: &Document) -> Option<Vec<u8>> {
     (!doc.measurement.scale.is_default()).then(|| write_scale_resource(&doc.measurement.scale))
 }
 
+/// The TIFF's scale resource, kept opaque when its descriptor cannot be read.
+pub(crate) fn tiff_scale_resource(bytes: Option<&[u8]>) -> Option<ImageResource> {
+    craft_psd::tiff::resources_from_bytes(bytes?).ok()?.0.into_iter().find(|r| r.id == MEASUREMENT_SCALE)
+}
+
+/// Apply the TIFF's scale and retain its original resource for the PSD writer's keep rules.
+pub(crate) fn import_scale_resource(doc: &mut Document, resource: Option<ImageResource>) {
+    let Some(resource) = resource else { return };
+    if let Some(scale) = scale_from_resource(&resource.data) {
+        doc.measurement.scale = scale;
+    }
+    doc.metadata.psd_resources.retain(|(id, _, _)| *id != MEASUREMENT_SCALE);
+    doc.metadata.psd_resources.push((MEASUREMENT_SCALE, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data)));
+}
+
+/// Merge the scale into TIFF metadata without replacing channel or other image resources.
+/// An unchanged default scale adds no resource or resource tag.
+pub(crate) fn write_tiff_scale(doc: &Document, bytes: &mut Option<Vec<u8>>) -> Result<(), crate::IoError> {
+    let scale = fresh_scale_resource(doc).map(|data| ImageResource::new(MEASUREMENT_SCALE, data)).or_else(|| {
+        doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == MEASUREMENT_SCALE).filter(|_| keep_raw_scale(doc)).map(|(id, name, data)| {
+            let mut resource = ImageResource::new(*id, data.to_vec());
+            resource.name = crate::psd_export::legacy_name(name);
+            resource
+        })
+    });
+    let mut resources = match bytes.as_deref().filter(|b| !b.is_empty()) {
+        Some(data) => craft_psd::tiff::resources_from_bytes(data)?.0,
+        None => Vec::new(),
+    };
+    if scale.is_none() && !resources.iter().any(|r| r.id == MEASUREMENT_SCALE) {
+        return Ok(());
+    }
+    resources.retain(|r| r.id != MEASUREMENT_SCALE);
+    resources.extend(scale);
+    *bytes = if resources.is_empty() { None } else { Some(craft_psd::tiff::resources_to_bytes(&resources)?) };
+    Ok(())
+}
+
 /// Decode the measured resource as a whole so unknown or damaged groups stay opaque.
 fn count_groups_from_resource(data: &[u8]) -> Option<Vec<CountGroup>> {
     let d = VersionedDescriptor::from_bytes(data).ok()?.descriptor;
@@ -525,6 +563,42 @@ mod tests {
         assert!(keep_resource(&d, COUNT_INFO));
         d.measurement.count_groups.push(photocraft_doc::CountGroup { points: vec![[1.0, 1.0]], ..Default::default() });
         assert!(!keep_resource(&d, COUNT_INFO));
+    }
+}
+
+#[cfg(test)]
+mod tiff_scale_tests {
+    use super::*;
+
+    #[test]
+    fn merging_tiff_scale_preserves_existing_resources_and_removes_a_stale_scale() {
+        let mut doc = Document::new("Scale", photocraft_doc::Size::new(3, 2), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+        let mut other = ImageResource::new(4000, vec![1, 2, 3]);
+        other.name = b"Unknown".to_vec();
+        let original = craft_psd::tiff::resources_to_bytes(&[other.clone()]).unwrap();
+        let mut bytes = Some(original.clone());
+        write_tiff_scale(&doc, &mut bytes).unwrap();
+        assert_eq!(bytes.as_ref(), Some(&original), "default scale must leave existing bytes alone");
+        doc.measurement.scale = MeasurementScale { pixel_length: 100.0, logical_length: 2.0, units: "cm".into() };
+        write_tiff_scale(&doc, &mut bytes).unwrap();
+        write_tiff_scale(&doc, &mut bytes).unwrap();
+        let resources = craft_psd::tiff::resources_from_bytes(bytes.as_deref().unwrap()).unwrap().0;
+        assert_eq!(resources.iter().filter(|r| r.id == MEASUREMENT_SCALE).count(), 1);
+        let preserved = resources.iter().find(|r| r.id == other.id).unwrap();
+        assert_eq!(preserved.name, other.name);
+        assert_eq!(preserved.data, other.data);
+        doc.measurement.scale = MeasurementScale::default();
+        write_tiff_scale(&doc, &mut bytes).unwrap();
+        assert_eq!(bytes, Some(original));
+    }
+
+    #[test]
+    fn merging_tiff_scale_refuses_a_damaged_resource_bundle_without_replacing_it() {
+        let mut doc = Document::new("Scale", photocraft_doc::Size::new(3, 2), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+        doc.measurement.scale = MeasurementScale { pixel_length: 100.0, logical_length: 2.0, units: "cm".into() };
+        let mut bytes = Some(vec![0xff; 3]);
+        assert!(write_tiff_scale(&doc, &mut bytes).is_err());
+        assert_eq!(bytes, Some(vec![0xff; 3]));
     }
 }
 
