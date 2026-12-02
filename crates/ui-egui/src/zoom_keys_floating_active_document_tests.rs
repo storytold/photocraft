@@ -43,7 +43,7 @@ fn assert_shortcuts_match_menu(h: &mut AppHarness, active: usize) {
 
 fn documents() -> photocraft_engine::Session {
     let mut session = photocraft_engine::Session::new();
-    session.execute("prefs.set", json!({"general.animatedZoom": false})).unwrap();
+    session.execute("prefs.set", json!({"path": "general.animatedZoom", "value": false})).unwrap();
     for (name, width, height) in [("A", 1800, 1200), ("B", 1490, 1030), ("C", 1300, 850)] {
         session.execute("file.new", json!({"name": name, "width": width, "height": height})).unwrap();
     }
