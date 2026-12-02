@@ -131,18 +131,16 @@ fn composite_area(
                 if mode == FillMode::Behind && (lock_transparency || d[3] >= 1.0) {
                     continue;
                 }
+                // 32-bit CMYK is not measured, so it keeps the RGB path; on 8 and 16 bit the
+                // source is blended as stored samples, so Hard Mix ties are exact.
                 if let FillMode::Blend(m) = mode
                     && on_inks
+                    && let Some(l) = levels
                     && blend::blends_inks(m)
                 {
                     let src = color(x, y);
                     from_rgba_into(&fmt, src, &mut enc);
-                    let mut source = [enc[0], enc[1], enc[2], enc[3]];
-                    // The source is blended as stored samples, so ties against the layer's
-                    // whole levels (Hard Mix) are exact.
-                    if let Some(l) = levels {
-                        source = source.map(|v| (v.clamp(0.0, 1.0) * l).round() / l);
-                    }
+                    let source = [enc[0], enc[1], enc[2], enc[3]].map(|v| (v.clamp(0.0, 1.0) * l).round() / l);
                     let (out, alpha) = blend::composite_inks(m, [px[0], px[1], px[2], px[3]], d[3], source, src[3] * k, lock_transparency);
                     px[..4].copy_from_slice(&out);
                     if fmt.alpha {

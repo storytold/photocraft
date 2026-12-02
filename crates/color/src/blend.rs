@@ -734,7 +734,7 @@ pub fn blend_inks(mode: BlendMode, cb: [f32; 4], cs: [f32; 4]) -> [f32; 4] {
             let source = if mode == BlendMode::DarkerColor { s < b } else { s > b };
             if source { cs } else { cb }
         }
-        // Samples are whole levels, so a tie is exact up to f32 rounding.
+        // Callers pass 8- or 16-bit whole levels only, so a tie is exact up to f32 rounding.
         BlendMode::HardMix => std::array::from_fn(|i| if cb[i] + cs[i] > 1.0 + 1e-6 { 1.0 } else { 0.0 }),
         m => std::array::from_fn(|i| blend_channel(m, cb[i], cs[i])),
     };
