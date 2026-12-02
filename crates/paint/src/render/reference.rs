@@ -4,6 +4,12 @@ use crate::tile::GrayTile;
 use crate::{soft_exp, tip_reach, tip_shape};
 use photocraft_geom::Point;
 
+/// Independent scalar form of the corrected hard-ellipse distance.
+fn hard_ellipse_reference_coverage(u: f32, v: f32, ro: f32, rm: f32, distance: f32) -> f32 {
+    let normal = (u * ro * ro).hypot(v);
+    if normal > 0.0 { (0.5 + (rm - distance) * distance / normal).clamp(0.0, 1.0) } else { 1.0 }
+}
+
 impl BrushContext {
     fn rasterize_reference(&self, d: &Dab, dual: bool, rect: Rect, out: &mut Vec<f32>, mut depth: Option<&mut Vec<f32>>) {
         let (w, h) = (rect.width() as usize, rect.height() as usize);
@@ -97,9 +103,7 @@ impl BrushContext {
                         let val = if aliased {
                             if dd <= rm { 1.0 } else { 0.0 }
                         } else if hard_ellipse {
-                            // Independent scalar form of the corrected hard-ellipse distance.
-                            let normal = (u * ro * ro).hypot(v);
-                            if normal > 0.0 { (0.5 + (rm - dd) * dd / normal).clamp(0.0, 1.0) } else { 1.0 }
+                            hard_ellipse_reference_coverage(u, v, ro, rm, dd)
                         } else {
                             dab_coverage(dd, rm, hardness)
                         };
