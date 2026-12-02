@@ -14,18 +14,22 @@ pub(crate) mod move_tool;
 pub(crate) mod retouch;
 pub(crate) mod selection;
 
+#[cfg(test)]
+mod momentary_zoom_scrubby_tests;
+
 use std::cell::RefCell;
 
 use craft::behavior::geometry::SnapLine;
 use craft::behavior::kurbo::Size;
 use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton};
 use craft::draw::ui::{CropShown, CropToolPass};
-use craft::keymap::Mods;
+use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{
-    Autoscroll, CanvasTool, HandTool, Momentary, NavigationOptions, NoTool, RotateViewTool, StandInKey, ToolAccess, ToolAction, ToolClaims, ToolContext,
-    ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool,
+    Autoscroll, CanvasTool, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, StandInKey, ToolAccess, ToolAction,
+    ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool,
 };
 use craft::ui::primitives::Draw;
+use craft::ui::runtime::{keys, pointer};
 
 use super::document_display::{self, CanvasHost};
 use super::scroll_all_windows::{self, Source};
@@ -708,9 +712,21 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     // A pick a dialog arms on the canvas stands in for the selected tool, so the Hand's Cmd and Alt zoom is not in effect.
     let dialog_picks = app.session.active_index() == Some(host.idx) && crate::dialogs::canvas_input::armed(app).is_some();
     tools.momentary.hand_selected(tool == Tool::Hand && app.ui.transform.is_none() && !dialog_picks);
-    tools.momentary.set_options(navigation);
+    let mut momentary_navigation = navigation;
+    if !app.ui.tool_options.zoom_scrubby {
+        let mods = pointer::mods(&ctx);
+        // Use the same held Space and modifiers as ToolHost. ZoomDrag keeps this choice from the pointer press.
+        if (mods.cmd || mods.ctrl)
+            && !mods.alt
+            && tools.momentary.held() != Some(MomentaryCommands::ZoomOut)
+            && keys::held(&ctx).contains(&Key::Space)
+        {
+            momentary_navigation.scrubby_zoom = false;
+        }
+    }
+    tools.momentary.set_options(momentary_navigation);
     tools.hand.options = navigation;
-    // Zoom In or Out and Scrubby Zoom are the selected Zoom tool's own options, never the momentary Zoom's.
+    // The selected Zoom tool has its own direction and uses the option even without a held Space.
     tools.zoom.out = !app.ui.tool_options.zoom_in && !crate::spring_tools::holds(app, Tool::Zoom);
     tools.zoom.options = navigation;
     tools.zoom.options.scrubby_zoom = app.ui.tool_options.zoom_scrubby;
