@@ -9,7 +9,7 @@ use craft::layers::ui::panel::{
 };
 use craft::layers::ui::rows::LayerPropertyEdit;
 use craft::layers::ui::tree::{LayerPart, LayerRowKey, LockKind, SubRowGroup};
-use photocraft_doc::{Layer, LayerContent, LayerId};
+use photocraft_doc::{Fill, Layer, LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use super::layers_tree::{self, PhotoLayers};
@@ -359,7 +359,12 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
             }
             actions.push(("ui.maskTarget".into(), json!(false)));
         }
-        // Selecting an adjustment or fill row targets its mask; another row starts on its pixels.
+        // A Solid Color row targets its fill, even when its mask is already selected. With a
+        // vector mask it is a shape and keeps the existing row behavior.
+        None if matches!(l.content, LayerContent::Fill(Fill::Solid(_))) && l.vector_mask.is_none() => {
+            actions.push(("ui.maskTarget".into(), json!(false)))
+        }
+        // Other fill and adjustment rows keep selecting their mask.
         None if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Fill(_)) && l.mask.is_some() => {
             actions.push(("ui.maskTarget".into(), json!(true)))
         }
@@ -714,3 +719,7 @@ mod layers_vector_mask_click_tests;
 #[cfg(test)]
 #[path = "layers_mask_menu_tests.rs"]
 mod layers_mask_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_fill_row_target_tests.rs"]
+mod layers_fill_row_target_tests;
