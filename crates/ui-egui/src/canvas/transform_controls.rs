@@ -178,7 +178,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
         return;
     }
     let Some(start) = frame(app) else { return };
-    let Some(space) = craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui)) else { return };
+    let Some(space) = craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui).view()) else { return };
     // The rules a new session starts with (`TransformSession::box_rules` in Free mode), so the drag reads the same
     // before and after the hand-off.
     let out = controls_box(app, start, &space.view, ui.ctx().pixels_per_point()).show_at(ui, rect);
