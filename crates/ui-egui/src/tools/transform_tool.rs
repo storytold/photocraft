@@ -42,13 +42,14 @@ pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_e
 pub(crate) use draw::styled_composite;
 pub use draw::{SessionShown, show_in_canvas};
 pub(crate) use draw::{moves_selection, selection_map};
+pub(crate) use options_bar::bar_key;
 pub use options_bar::{options_bar, reset_warp};
 pub(crate) use preview::read_surface;
 pub(crate) use preview::solo_layer;
 use preview::{Above, composite_image, show_only};
 #[cfg(test)]
 use preview::{covering, preview_image};
-pub use warp::{edit_session_warp, split};
+pub use warp::{edit_session_warp, picked_inner_anchor, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
 type FinishPrepared = Box<dyn FnOnce(&mut PhotocraftApp, begin::Prepared) -> Result<(), String>>;
@@ -122,10 +123,14 @@ pub struct OpenPreview {
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.
     split: Option<WarpSplit>,
+    warp_grid: warp::GridSelection,
     /// The tool the session began with: picking another one applies the transform.
     tool: Tool,
     /// Free Transform Path: the path as it was, drawn through the box instead of pixels.
     path: Option<photocraft_doc::vector::Path>,
+    /// Free Transform Points (#13209): the anchors of that path the box moves, `[subpath, knot]`.
+    /// Set, the outline follows the box only there and the rest of the path stays put.
+    path_points: Option<Vec<[usize; 2]>>,
     /// A layer's session keeps `doc` and `opacity` up to date with edits made while the box is
     /// open ([`follow_edits`]); `None` for a lone mask or channel and Transform Selection.
     follow: Option<Follow>,
@@ -154,8 +159,10 @@ impl OpenPreview {
             above: None,
             styled: None,
             split: None,
+            warp_grid: warp::GridSelection::default(),
             tool,
             path: None,
+            path_points: None,
             follow: None,
             committing: None,
             content_aware: None,
@@ -212,10 +219,10 @@ impl Several {
     }
 
     /// Composite the moving layers over their frame and their styles' reach.
-    fn render(&mut self) -> PreviewTextures {
+    fn render(&mut self, serials: &mut craft::ui::primitives::Serials) -> PreviewTextures {
         self.rect = self.frame.inflate(style_reach(&self.moving, &self.ids));
         let (image, uv) = composite_image(&self.moving, self.rect, self.max_side);
-        PreviewTextures::new(self.name.clone(), PreviewPixels::new(image, uv))
+        PreviewTextures::new(serials, self.name.clone(), PreviewPixels::new(image, uv))
     }
 }
 

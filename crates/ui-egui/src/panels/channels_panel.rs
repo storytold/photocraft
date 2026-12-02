@@ -437,8 +437,8 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     channels::panel_rows()
 }
 
-/// The state of each command of the set: the framework's rule over the rows, with Merge Channels… waiting for
-/// enough grayscale documents of one size.
+/// The state of each command of the set: the framework's rule over the rows, with engine
+/// preconditions for New Channel… and Merge Channels….
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     let merge = crate::menus::is_enabled(app, "channel.merge");
     let rows = rows(app);
@@ -451,6 +451,7 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
         .into_iter()
         .map(|(command, state)| {
             let state = match command {
+                ChannelsCommands::NewChannel => CommandState::new().enabled(app.session.is_enabled(crate::channel_options_ui::NEW_CHANNEL)),
                 ChannelsCommands::MergeChannels => CommandState::new().enabled(merge),
                 ChannelsCommands::Duplicate if composite_of_several || several_targeted => CommandState::new().enabled(false),
                 _ => state,
@@ -458,6 +459,19 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
             (CommandRef::from(command), state)
         })
         .collect()
+}
+
+/// What [`command_states`] reads: the rules (the active document and its channel view among them) and the mask target.
+#[derive(craft::ui::contract::MemoProps)]
+struct StatesFacts<'a> {
+    rules: crate::menus::facts::RuleFacts<'a>,
+    mask_target: bool,
+}
+
+/// [`command_states`], derived from [`StatesFacts`].
+pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
+    let facts = StatesFacts { rules: crate::menus::facts::RuleFacts::of(app), mask_target: app.ui.mask_target };
+    crate::app::framework::derived_states(app, name, &facts, || command_states(app))
 }
 
 /// Runs a fired command of the Channels set; false for another set's command.
@@ -471,7 +485,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
         }
         return true;
     }
-    let mods = craft::ui::runtime::pointer::frame(ctx).mods;
+    let mods = craft::ui::runtime::pointer::mods(ctx);
     if let Some(event) = command.event(&rows(app), mods) {
         apply(app, ctx, event);
     }

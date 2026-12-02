@@ -21,6 +21,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["File"], "---", None, "---"),
     (&["File", "Export"], "Quick Export as PNG", None, "file.export.quickExportAsPng"),
     (&["File", "Export"], "Export As…", Some("Cmd+Alt+Shift+W"), "file.export.exportAs"),
+    (&["File", "Export"], "---", None, "---"),
     (&["File", "Export"], "Export Preferences…", None, "file.export.exportPreferences"),
     (&["File", "Export"], "---", None, "---"),
     (&["File", "Export"], "Save for Web (Legacy)…", Some("Cmd+Alt+Shift+S"), "file.export.saveForWebLegacy"),
@@ -79,6 +80,8 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit"], "Undo", None, "edit.undo"),
     (&["Edit"], "Redo", None, "edit.redo"),
     (&["Edit"], "Toggle Last State", Some("Cmd+Alt+Z"), "edit.toggleLastState"),
+    // Fade sits in its own group, between separators (#13803).
+    (&["Edit"], "---", None, "---"),
     (&["Edit"], "Fade…", Some("Cmd+Shift+F"), "edit.fade"),
     (&["Edit"], "---", None, "---"),
     (&["Edit"], "Cut", None, "edit.cut"),
@@ -137,10 +140,10 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit", "Purge"], "---", None, "---"),
     (&["Edit", "Purge"], "All", None, "edit.purge.all"),
     (&["Edit"], "---", None, "---"),
+    // Edit › Presets as in the reference application (#14625): two rows, no separator. Exporting
+    // and importing presets is the engine's `edit.presets.exportImportPresets`, for automation.
     (&["Edit", "Presets"], "Preset Manager…", None, "edit.presets.presetManager"),
-    (&["Edit", "Presets"], "---", None, "---"),
     (&["Edit", "Presets"], "Migrate Presets", None, "edit.presets.migratePresets"),
-    (&["Edit", "Presets"], "Export/Import Presets…", None, "edit.presets.exportImportPresets"),
     (&["Edit"], "---", None, "---"),
     (&["Edit"], "Color Settings…", Some("Cmd+Shift+K"), "edit.colorSettings"),
     (&["Edit"], "Assign Profile…", None, "edit.assignProfile"),
@@ -239,7 +242,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Image"], "Trap…", None, "image.trap"),
     (&["Image"], "---", None, "---"),
     (&["Image", "Analysis"], "Set Measurement Scale…", None, "image.analysis.setMeasurementScale"),
-    (&["Image", "Analysis"], "Select Data Points…", None, "image.analysis.selectDataPoints"),
+    (&["Image", "Analysis", "Select Data Points"], "Custom…", None, "image.analysis.selectDataPoints"),
     (&["Image", "Analysis"], "---", None, "---"),
     (&["Image", "Analysis"], "Record Measurements", None, "image.analysis.recordMeasurements"),
     (&["Image", "Analysis"], "---", None, "---"),
@@ -361,6 +364,8 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "Smart Objects"], "Convert to Linked…", None, "layer.smartObjects.convertToLinked"),
     (&["Layer", "Smart Objects"], "Convert to Layers", None, "layer.smartObjects.convertToLayers"),
     (&["Layer", "Smart Objects"], "---", None, "---"),
+    (&["Layer", "Smart Objects", "Stack Mode"], "None", None, "layer.smartObjects.stackMode.none"),
+    (&["Layer", "Smart Objects", "Stack Mode"], "---", None, "---"),
     (&["Layer", "Smart Objects", "Stack Mode"], "Entropy", None, "layer.smartObjects.stackMode.entropy"),
     (&["Layer", "Smart Objects", "Stack Mode"], "Kurtosis", None, "layer.smartObjects.stackMode.kurtosis"),
     (&["Layer", "Smart Objects", "Stack Mode"], "Maximum", None, "layer.smartObjects.stackMode.maximum"),
@@ -465,6 +470,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Type", "Anti-Alias"], "---", None, "---"),
     (&["Type", "Anti-Alias"], "Windows LCD", None, "type.antiAlias.windowsLcd"),
     (&["Type", "Anti-Alias"], "Windows", None, "type.antiAlias.windows"),
+    (&["Type"], "---", None, "---"),
     (&["Type", "Orientation"], "Horizontal", None, "type.orientation.horizontal"),
     (&["Type", "Orientation"], "Vertical", None, "type.orientation.vertical"),
     (&["Type", "OpenType"], "Standard Ligatures", None, "type.openType.standardLigatures"),
@@ -521,6 +527,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Type", "Font Preview Size"], "Large", None, "type.fontPreviewSize.large"),
     (&["Type", "Font Preview Size"], "Extra Large", None, "type.fontPreviewSize.extraLarge"),
     (&["Type", "Font Preview Size"], "Huge", None, "type.fontPreviewSize.huge"),
+    (&["Type"], "---", None, "---"),
     (&["Type", "Language Options"], "Default Features", None, "type.languageOptions.defaultFeatures"),
     (&["Type", "Language Options"], "East Asian Features", None, "type.languageOptions.eastAsianFeatures"),
     (&["Type", "Language Options"], "Middle Eastern Features", None, "type.languageOptions.middleEasternFeatures"),
@@ -686,6 +693,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View"], "100%", Some("Cmd+1"), "view.actualPixels"),
     (&["View"], "200%", None, "view.twoHundredPercent"),
     (&["View"], "Print Size", None, "view.printSize"),
+    (&["View"], "Actual Size", None, "view.actualSize"),
     (&["View"], "---", None, "---"),
     (&["View"], "Flip Horizontal", None, "view.flipHorizontal"),
     (&["View", "Screen Mode"], "Standard Screen Mode", None, "view.screenMode.standard"),
@@ -740,27 +748,26 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View"], "Pixel Art Preview", None, "view.pixelArtPreview"),
     (&["Window", "Arrange"], "Tile All Vertically", None, "window.arrange.tileAllVertically"),
     (&["Window", "Arrange"], "Tile All Horizontally", None, "window.arrange.tileAllHorizontally"),
-    (&["Window", "Arrange"], "2-up Vertical", None, "window.arrange.twoUpVertical"),
     (&["Window", "Arrange"], "2-up Horizontal", None, "window.arrange.twoUpHorizontal"),
-    (&["Window", "Arrange"], "3-up Vertical", None, "window.arrange.threeUpVertical"),
+    (&["Window", "Arrange"], "2-up Vertical", None, "window.arrange.twoUpVertical"),
     (&["Window", "Arrange"], "3-up Horizontal", None, "window.arrange.threeUpHorizontal"),
+    (&["Window", "Arrange"], "3-up Vertical", None, "window.arrange.threeUpVertical"),
     (&["Window", "Arrange"], "3-up Stacked", None, "window.arrange.threeUpStacked"),
     (&["Window", "Arrange"], "4-up", None, "window.arrange.fourUp"),
     (&["Window", "Arrange"], "6-up", None, "window.arrange.sixUp"),
-    (&["Window", "Arrange"], "---", None, "---"),
     (&["Window", "Arrange"], "Consolidate All to Tabs", None, "window.arrange.consolidateAllToTabs"),
+    (&["Window", "Arrange"], "---", None, "---"),
     (&["Window", "Arrange"], "Cascade", None, "window.arrange.cascade"),
     (&["Window", "Arrange"], "Tile", None, "window.arrange.tile"),
-    (&["Window", "Arrange"], "---", None, "---"),
     (&["Window", "Arrange"], "Float in Window", None, "window.arrange.floatInWindow"),
     (&["Window", "Arrange"], "Float All in Windows", None, "window.arrange.floatAllInWindows"),
-    (&["Window", "Arrange"], "---", None, "---"),
-    (&["Window", "Arrange"], "New Window", None, "window.arrange.newWindowForDocument"),
     (&["Window", "Arrange"], "---", None, "---"),
     (&["Window", "Arrange"], "Match Zoom", None, "window.arrange.matchZoom"),
     (&["Window", "Arrange"], "Match Location", None, "window.arrange.matchLocation"),
     (&["Window", "Arrange"], "Match Rotation", None, "window.arrange.matchRotation"),
     (&["Window", "Arrange"], "Match All", None, "window.arrange.matchAll"),
+    (&["Window", "Arrange"], "---", None, "---"),
+    (&["Window", "Arrange"], "New Window", None, "window.arrange.newWindowForDocument"),
     (&["Window", "Workspace"], "Essentials", None, "window.workspace.essentials"),
     (&["Window", "Workspace"], "Photography", None, "window.workspace.photography"),
     (&["Window", "Workspace"], "Painting", None, "window.workspace.painting"),
@@ -810,3 +817,27 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Window"], "Tools", None, "window.panel.tools"),
     (&["Window"], "Contextual Task Bar", None, "window.panel.contextualTaskBar"),
 ];
+
+/// The layout icons of the first ten Window › Arrange entries, by command id: each draws the panes its entry lays out
+/// (columns, rows, the n-up splits, one tabbed window). Original artwork in `assets/icons/arrange-*.svg`. The other
+/// Arrange entries have none, as in the reference application (#16889).
+pub const ARRANGE_ICONS: &[(&str, &str)] = &[
+    ("window.arrange.tileAllVertically", "arrange-tile-all-vertically"),
+    ("window.arrange.tileAllHorizontally", "arrange-tile-all-horizontally"),
+    ("window.arrange.twoUpHorizontal", "arrange-two-up-horizontal"),
+    ("window.arrange.twoUpVertical", "arrange-two-up-vertical"),
+    ("window.arrange.threeUpHorizontal", "arrange-three-up-horizontal"),
+    ("window.arrange.threeUpVertical", "arrange-three-up-vertical"),
+    ("window.arrange.threeUpStacked", "arrange-three-up-stacked"),
+    ("window.arrange.fourUp", "arrange-four-up"),
+    ("window.arrange.sixUp", "arrange-six-up"),
+    ("window.arrange.consolidateAllToTabs", "arrange-consolidate-all-to-tabs"),
+];
+
+#[cfg(test)]
+#[path = "stack_mode_none_position_tests.rs"]
+mod stack_mode_none_position_tests;
+
+#[cfg(test)]
+#[path = "menus/type_menu_groups_tests.rs"]
+mod type_menu_groups_tests;

@@ -59,7 +59,7 @@ fn next_id() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct LayerId(pub u64);
 
 impl LayerId {
@@ -69,7 +69,7 @@ impl LayerId {
 }
 
 /// Identity of the source contents shared by smart-object instances, independent of their bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct SmartContentsId(pub u64);
 
 impl SmartContentsId {
@@ -84,7 +84,7 @@ pub fn ensure_ids_above(max: u64) {
     NEXT_ID.fetch_max(max.saturating_add(1), Ordering::Relaxed);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct DocId(pub u64);
 
 impl DocId {
@@ -93,7 +93,7 @@ impl DocId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Locks {
     pub transparency: bool,
     pub pixels: bool,
@@ -141,7 +141,7 @@ impl Locks {
 }
 
 /// Photoshop layer colour labels.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum LabelColor {
     #[default]
     None,
@@ -245,7 +245,7 @@ mod label_color_tests {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct LayerMask {
     /// Grayscale surface; untouched pixels read as `default` (0 = hide, 1 = reveal).
     pub surface: Surface,
@@ -295,7 +295,7 @@ impl LayerMask {
 }
 
 /// Layer styles. Parsed PSD effect data is kept raw until the effects engine lands (M9).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct Effects {
     pub enabled: bool,
     pub items: Vec<Effect>,
@@ -327,7 +327,7 @@ pub fn walks() -> u64 {
     WALKS.with(std::cell::Cell::get)
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct Group {
     pub children: Vec<Layer>,
     pub expanded: bool,
@@ -339,7 +339,7 @@ pub struct Group {
     pub frame_stroke: Option<ShapeStroke>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum Fill {
     Solid(Color),
     /// Gradient between stops at `angle` degrees (`style` geometry, optionally reversed), laid
@@ -367,6 +367,12 @@ pub enum Fill {
         /// "Align with layer": lay out in the layer's frame (its masks' bounds), else the canvas.
         #[serde(default = "effects::yes")]
         align: bool,
+        /// Photoshop's own gradient (stops, midpoints, Smoothness, method) when the fill keeps
+        /// one (#13557): `stops` (and `opacity_stops`) are then it baked into dense linear stops
+        /// for rendering, with no `midpoints`. Editors show and edit these stops and a PSD save
+        /// writes them; `None` = `stops` are the gradient as edited.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interpolation: Option<Box<effects::GradientInterpolation>>,
     },
     /// A pattern from [`Document::patterns`] (looked up by `id`, then `name`).
     Pattern {
@@ -390,7 +396,19 @@ impl Fill {
     /// A gradient fill with the classic settings: opaque stops at their alpha, 50 % midpoints,
     /// centred, no dither, aligned with the layer.
     pub fn gradient(stops: Vec<(f32, Color)>, angle: f32, scale: f32, style: GradientStyle, reverse: bool) -> Fill {
-        Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops: Vec::new(), midpoints: Vec::new(), offset: (0.0, 0.0), dither: false, align: true }
+        Fill::Gradient {
+            stops,
+            angle,
+            scale,
+            style,
+            reverse,
+            opacity_stops: Vec::new(),
+            midpoints: Vec::new(),
+            offset: (0.0, 0.0),
+            dither: false,
+            align: true,
+            interpolation: None,
+        }
     }
 
     /// This fill with its colours in `mode`'s model (see [`Color::in_mode`]): a fill layer's
@@ -398,7 +416,12 @@ impl Fill {
     pub fn in_mode(mut self, mode: ColorMode) -> Fill {
         match &mut self {
             Fill::Solid(c) => *c = c.in_mode(mode),
-            Fill::Gradient { stops, .. } => stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode)),
+            Fill::Gradient { stops, interpolation, .. } => {
+                stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode));
+                if let Some(source) = interpolation {
+                    source.stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode));
+                }
+            }
             Fill::Pattern { .. } => {}
         }
         self
@@ -422,7 +445,7 @@ impl std::hash::Hash for Fill {
         std::mem::discriminant(self).hash(h);
         match self {
             Fill::Solid(c) => color(h, c),
-            Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align } => {
+            Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
                 stops.len().hash(h);
                 for (at, c) in stops {
                     bits(*at).hash(h);
@@ -435,6 +458,22 @@ impl std::hash::Hash for Fill {
                 opacity_stops.iter().for_each(|(a, b)| [bits(*a), bits(*b)].hash(h));
                 midpoints.len().hash(h);
                 midpoints.iter().for_each(|m| bits(*m).hash(h));
+                interpolation.is_some().hash(h);
+                if let Some(source) = interpolation {
+                    let effects::GradientInterpolation { method, smoothness, stops, midpoints, opacity_stops, opacity_midpoints } = &**source;
+                    (method, bits(*smoothness)).hash(h);
+                    stops.len().hash(h);
+                    for (at, c) in stops {
+                        bits(*at).hash(h);
+                        color(h, c);
+                    }
+                    opacity_stops.len().hash(h);
+                    opacity_stops.iter().for_each(|(a, b)| [bits(*a), bits(*b)].hash(h));
+                    for list in [midpoints, opacity_midpoints] {
+                        list.len().hash(h);
+                        list.iter().for_each(|m| bits(*m).hash(h));
+                    }
+                }
             }
             Fill::Pattern { name, scale, id, angle, link, phase } => {
                 (name, id, link).hash(h);
@@ -444,7 +483,7 @@ impl std::hash::Hash for Fill {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct TextLayer {
     pub text: String,
     pub font_family: String,
@@ -559,13 +598,13 @@ fn normalize_runs<S: Clone>(text: &str, runs: Vec<(usize, S)>, base: S) -> Vec<(
 
 /// A bounded display preview for an embedded native vector, bound to its exact source bytes.
 /// The SVG is display data only; saving the object retains the native source format.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct VectorPreview {
     pub source_hash: [u8; 32],
     pub svg: Arc<Vec<u8>>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct SmartObject {
     /// Ordinary layer duplicates share this identity; independent contents receive a fresh one.
     pub contents_id: SmartContentsId,
@@ -624,16 +663,17 @@ impl SmartObject {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub enum SmartSource {
     Embedded { file_name: String, bytes: Arc<Vec<u8>> },
     Linked { path: String },
 }
 
 /// A filter applied non-destructively: a command id plus its parameters (data, not code).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct SmartFilter {
     pub command: String,
+    #[plain_data(assume = "JSON value: plain data")]
     pub params: serde_json::Value,
     pub blend: BlendMode,
     pub opacity: f32,
@@ -645,7 +685,7 @@ pub struct SmartFilter {
 /// Used by the compositor instead of rendering [`Fill`] itself, but only while
 /// `fill` still equals the layer's current fill (editing the fill invalidates
 /// the cache automatically).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct FillCache {
     /// The fill these pixels were rendered for.
     pub fill: Fill,
@@ -653,7 +693,7 @@ pub struct FillCache {
     pub surface: Surface,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub enum LayerContent {
     Raster(Surface),
     Group(Group),
@@ -686,7 +726,7 @@ impl LayerContent {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct Layer {
     pub id: LayerId,
     pub name: String,
@@ -836,7 +876,7 @@ impl Layer {
 /// Ruler guides in document pixels. f64 like the rest of the view geometry: a guide placed in
 /// ruler units (1 cm at 300 ppi is 118.110236… px) or read from a PSD's 1/32 px positions keeps
 /// its exact place.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Guides {
     pub horizontal: Vec<f64>,
     pub vertical: Vec<f64>,
@@ -849,7 +889,7 @@ pub struct Guides {
 /// One guide's own colour. It is keyed by orientation and position, not by index, so code that
 /// drops or reorders guide positions (crop, artboards, guide layouts) can never move a colour onto
 /// another guide: a guide whose entry no longer matches simply uses the preference colour.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct GuideColor {
     pub vertical: bool,
     pub position: f64,
@@ -879,7 +919,7 @@ impl Guides {
 }
 
 /// Which areas an alpha channel's overlay colour marks (Channel Options › Color Indicates).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 pub enum ColorIndicates {
     /// Colour shows over black (unselected) pixels: Photoshop's default.
@@ -892,7 +932,7 @@ pub enum ColorIndicates {
 /// An extra (alpha or spot) channel, also used for the temporary Quick Mask channel.
 ///
 /// The surface is grayscale at the document depth; white = selected (1.0), black = masked.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct AlphaChannel {
     pub name: String,
     pub surface: Surface,
@@ -923,7 +963,7 @@ impl AlphaChannel {
 /// A raw PSD global tagged block: (signature, key, data).
 pub type PsdGlobalBlock = ([u8; 4], [u8; 4], Arc<Vec<u8>>);
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct Metadata {
     /// Historical conversion information; never consulted by native rendering or editing.
     /// Shared so document/history clones do not duplicate report entries, strings or retained payloads.
@@ -942,7 +982,7 @@ pub struct Metadata {
     pub psd_global_blocks: Vec<PsdGlobalBlock>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct Document {
     pub id: DocId,
     pub name: String,
@@ -1014,7 +1054,7 @@ pub struct Document {
 /// The encoder settings a document's file was opened or saved with: what File › Save and the
 /// Save As defaults reuse for that format. Empty for a new document or a file without lossy
 /// options. Qualities are on the codecs' 1–100 scale.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FileEncoding {
     /// JPEG quality (estimated from the file's quantisation tables on open).
@@ -1374,6 +1414,18 @@ impl Document {
         let names: std::collections::HashSet<&str> = self.walk().into_iter().map(|(_, _, l)| l.name.as_str()).collect();
         // At most `names.len() + 1` candidates are needed, so the search always succeeds.
         (1..=names.len() + 1).map(|n| format!("{base} {n}")).find(|n| !names.contains(n.as_str())).unwrap_or_else(|| base.to_string())
+    }
+
+    /// The "Layer N" a new plain layer is suggested: N is one above the highest number among the
+    /// top-level names that are exactly "Layer <number>", or 1 when no top-level layer has such a
+    /// name (#17365). Only Layer > New > Layer and its dialog use this; other callers keep
+    /// [`Self::next_layer_name`]. Top-level names only, compared exactly, the reading the Layer
+    /// from Background rule chose for its search (#14821): whether numbered layers inside groups
+    /// count is not measured in #17366, so nested names stay out of it. A number too large to hold
+    /// is not counted, like a name that is not "Layer <number>".
+    pub fn next_layer_suggestion(&self) -> String {
+        let highest = self.layers.iter().filter_map(|l| l.name.strip_prefix("Layer ")).filter_map(|digits| digits.parse::<u64>().ok()).max();
+        format!("Layer {}", highest.unwrap_or(0).saturating_add(1))
     }
 
     /// Name for a copy of a layer named `name`, unique in the document: "Layer 1 copy", then
