@@ -229,7 +229,8 @@ pub(crate) fn family(tool: Tool) -> Family {
 }
 
 /// Whether holding ⌘ (Ctrl off the Mac) over `tool` makes the Move tool take the press: every tool but the ones ⌘ means
-/// something else to (Hand, Rotate View, Zoom, the crops, Slice, the path and shape tools, the Type tools). The
+/// something else to (Hand, Zoom, the crops, Slice, the path and shape tools, the Type tools). Rotate View hands off
+/// only drags, so it keeps the ordinary press behavior around guides and other controls. The
 /// selection tools read ⌘ per press themselves and hand the press to the stand-in (`Ignored`) where ⌘ moves the layer.
 /// `run` installs the Command stand-in by it and the snap targets of the moving set follow it.
 pub(crate) fn takes_command_stand_in(tool: Tool) -> bool {
@@ -349,6 +350,8 @@ struct Preflight<'a, 'x> {
     outline_open: bool,
     /// The pass has an Alt stand-in, so a press the preflight hands on (`Ignored`) reaches it.
     alt_stand_in: bool,
+    /// Rotate View's primary drag can go to Move when the unmodified Command chord is held.
+    rotate_view_stand_in: bool,
 }
 
 impl CanvasTool for Preflight<'_, '_> {
@@ -432,7 +435,13 @@ impl CanvasTool for Preflight<'_, '_> {
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
-        (!self.dialog && self.scope.with_app(|app| super::quick_pick::takes(app, mods))) || self.inner.takes(button, mods)
+        if !self.dialog && self.scope.with_app(|app| super::quick_pick::takes(app, mods)) {
+            return true;
+        }
+        if self.rotate_view_stand_in && button == PointerButton::Primary && mods == Mods::CMD {
+            return false;
+        }
+        self.inner.takes(button, mods)
     }
 
     fn autoscrolls(&self) -> bool {
@@ -540,7 +549,8 @@ fn with_rig<R>(
         (Some(tool), Some(run)) => Some(crop::pass(tool, run, ctx, crop_shown)),
         _ => None,
     };
-    let command_wanted = stand_ins && !scale_ruler && !transform_open && takes_command_stand_in(tool);
+    let rotate_view = fam == Family::RotateView;
+    let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || takes_command_stand_in(tool));
     let alt_wanted = stand_ins && !transform_open && super::cursor_policy::alt_eyedropper(tool);
     let source_wanted = stand_ins && matches!(tool, Tool::CloneStamp | Tool::Healing);
 
@@ -614,7 +624,7 @@ fn with_rig<R>(
                 },
                 Family::Selection => dynamic(boxed.insert(selection::tool(&scope, selection, host))),
                 Family::Move => match mover.take() {
-                    Some(state) => dynamic(boxed.insert(move_tool::tool(&scope, state, host))),
+                    Some(state) => dynamic(boxed.insert(move_tool::tool(&scope, state, false))),
                     None => dynamic(boxed.insert(Box::new(NoTool))),
                 },
                 Family::Paint => dynamic(boxed.insert(super::paint_tool::tool(&scope, paint, host))),
@@ -640,7 +650,7 @@ fn with_rig<R>(
             && !dialog_picked
             && let Some(state) = mover.take()
         {
-            command_t = Some(move_tool::tool(&scope, state, host));
+            command_t = Some(move_tool::tool(&scope, state, rotate_view));
         }
         if alt_wanted
             && !dialog_picked
@@ -654,7 +664,9 @@ fn with_rig<R>(
             alt_t = Some(retouch::source_tool(&scope, state, host));
         }
         let alt_stand_in = alt_t.is_some();
-        let mut pre = Preflight { scope: &scope, inner: selected, tool, dialog: dialog_picked || scale_ruler, outline_open, alt_stand_in };
+        let rotate_view_stand_in = rotate_view && command_t.is_some();
+        let mut pre =
+            Preflight { scope: &scope, inner: selected, tool, dialog: dialog_picked || scale_ruler, outline_open, alt_stand_in, rotate_view_stand_in };
         let mut tool_host = ToolHost::new().momentary(momentary);
         if let Some(mover) = command_t.as_mut() {
             tool_host = tool_host.stand_in(StandInKey::Command, dynamic(mover));
