@@ -62,6 +62,17 @@ fn fill_mode(p: &Value, cmd: &str, clear: bool) -> Result<FillMode> {
 /// The reference's alert for a Paint Bucket click in a Bitmap document (#12536).
 pub const BITMAP_REFUSAL: &str = "Could not use the paint bucket because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
 
+/// The colour-table entry a colour fill of `p`'s target writes in an Indexed Color document: the
+/// nearest opaque entry to `c`, at full alpha. `None` outside Indexed Color, and for masks and
+/// channels, which are gray.
+fn indexed_fill_color(doc: &photocraft_doc::Document, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
+    let pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    let table = doc.color_table.as_ref().filter(|_| pixels && doc.mode == photocraft_color::ColorMode::Indexed)?;
+    let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let [r, g, b] = table.rgb(table.nearest_opaque([level(c[0]), level(c[1]), level(c[2])])?);
+    Some([r, g, b, 1.0])
+}
+
 fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     let fg = s.tools.foreground;
     let c = color(p.get("color"), fg);
@@ -74,6 +85,15 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     if s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Bitmap) {
         return Err(EngineError::Other(BITMAP_REFUSAL.into()));
     }
+    // Fill source: foreground colour (default) or a pattern (the Paint Bucket "Fill" dropdown).
+    let source = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground");
+    // An Indexed Color fill writes one colour-table entry over the whole region, so it never adds
+    // a colour outside the table, and Anti-alias has no effect (#17746). Patterns and opacity
+    // below 100 % (#17747) keep today's fill.
+    let (c, aa) = match s.active().filter(|_| source != "pattern" && opacity >= 1.0).and_then(|d| indexed_fill_color(&d.doc, p, c)) {
+        Some(entry) => (entry, false),
+        None => (c, aa),
+    };
     // Other visible layers can define the region, but the fill still writes only to the target.
     let region = if all {
         let (area, img) = crate::selection_cmds::sample_rgba8(s, true)?;
@@ -83,8 +103,6 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         None
     };
-    // Fill source: foreground colour (default) or a pattern (the Paint Bucket "Fill" dropdown).
-    let source = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground");
     let pattern = if source == "pattern" {
         let pat = crate::pattern_cmds::resolve_param(s, "paint.bucket", p)?;
         // Through the grey profile where Edit › Fill and a pattern fill layer paint so (#14975).
