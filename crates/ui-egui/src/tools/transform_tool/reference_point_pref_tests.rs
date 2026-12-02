@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use craft::settings::SettingsFiles;
 use craft::settings::testing::MemoryFiles;
-use egui::Key;
 use egui::accesskit::{Role, Toggled};
+use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::prefs::SavedPrefsExt;
@@ -24,7 +24,8 @@ type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 fn harness(files: &Arc<MemoryFiles>) -> AppHarness {
     let files = Arc::clone(files);
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).build_eframe(move |cc| {
+    // Leave room for the checkbox in the options bar's scrollable row.
+    let mut h = Harness::builder().with_size(egui::vec2(2400.0, 1000.0)).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::testing::services_over(&files));
         app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
@@ -100,8 +101,10 @@ fn preference_and_options_bar_share_the_reference_point_across_restart() {
     change_in_preferences(&mut h, true);
     invoke(&mut h, "edit.freeTransform");
     assert_transform(&mut h, false);
-    h.get_by_role_and_label(Role::CheckBox, BAR_LABEL).click();
-    h.run_steps(4);
+    let checkbox = h.get_by_role_and_label(Role::CheckBox, BAR_LABEL).rect().center();
+    // The framework's sweepable checkbox sees the press and release on separate frames.
+    crate::layers_panel_nodes::click(&mut h, checkbox, Modifiers::NONE);
+    assert_eq!(pref(h.state()), Some(json!(true)), "the options bar writes the preference");
     assert_transform(&mut h, true);
     cancel_transform(&mut h);
 
