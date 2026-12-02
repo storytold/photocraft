@@ -23,6 +23,7 @@ pub static ICONS: &[(&str, &[u8])] = &[
     ("ellipsis", include_bytes!("../../../assets/icons/ellipsis.svg")),
     ("file-plus", include_bytes!("../../../assets/icons/file-plus.svg")),
     ("folder-plus", include_bytes!("../../../assets/icons/folder-plus.svg")),
+    ("gradient-tool", include_bytes!("../../../assets/icons/gradient-tool.svg")),
     ("grid-2x2", include_bytes!("../../../assets/icons/grid-2x2.svg")),
     ("history-brush", include_bytes!("../../../assets/icons/history-brush.svg")),
     ("house", include_bytes!("../../../assets/icons/house.svg")),
