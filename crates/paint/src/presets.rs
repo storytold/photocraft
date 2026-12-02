@@ -5,8 +5,8 @@
 //! can be edited like any user preset.
 
 use crate::brush::{
-    BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MaskMode, Pattern, PatternStyle, Scattering, ShapeDynamics, Smoothing, Texture,
-    TipShape, Transfer,
+    BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MaskMode, Pattern, PatternStyle, PresetCaptures, Scattering, ShapeDynamics,
+    Smoothing, Texture, TipShape, Transfer,
 };
 use crate::procedural::{bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_tip, rake_tip, spatter_tip, sponge_tip, star_tip};
 
@@ -39,11 +39,14 @@ fn paper(seed: u32, depth: f32) -> Texture {
 
 fn general(base: &BrushSettings) -> Vec<BrushPreset> {
     let g = |n: &str, b: BrushSettings| preset("General", n, b);
+    // These plain tips change the brush shape, leaving the options bar's settings with the tool.
+    // Named size, pressure and airbrush variants below still capture their designed settings.
+    let tip = |n: &str, b: BrushSettings| BrushPreset { captures: PresetCaptures { size: false, tool_settings: false, ..Default::default() }, ..g(n, b) };
     // Dense dabs keep large hard-round outlines and pressure-opacity tapers continuous (#8842).
     let hard_round = BrushSettings { spacing: 0.05, ..base.clone() };
     vec![
-        g("Hard Round", BrushSettings { size: 30.0, hardness: 1.0, ..hard_round.clone() }),
-        g("Soft Round", BrushSettings { size: 45.0, hardness: 0.0, ..base.clone() }),
+        tip("Hard Round", BrushSettings { size: 30.0, hardness: 1.0, ..hard_round.clone() }),
+        tip("Soft Round", BrushSettings { size: 45.0, hardness: 0.0, ..base.clone() }),
         g("Hard Round Fine", BrushSettings { size: 5.0, hardness: 1.0, ..hard_round.clone() }),
         g("Soft Round Large", BrushSettings { size: 300.0, hardness: 0.0, spacing: 0.15, ..base.clone() }),
         g("Hard Round Pressure Size", BrushSettings { size: 30.0, hardness: 1.0, shape_dynamics: size_dyn(pressure()), ..hard_round.clone() }),
