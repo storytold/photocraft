@@ -447,15 +447,13 @@ pub(crate) fn has_adjustable(s: &Session) -> std::result::Result<(), String> {
 
 /// Image › Adjustments › Exposure: [`has_adjustable`], refused in the CMYK, Lab, Indexed Color and
 /// Multichannel documents measured in #14630 (`Session::precondition` refuses Bitmap for every
-/// adjustment but Invert). Duotone was not measured and keeps today's behaviour. An alpha channel or
-/// Quick Mask targeted in the Channels panel passes here (`edits_channel`), and one named in the
-/// params is let through those four modes by `Session::precondition` (a gray plane in any mode); a
-/// targeted layer mask never reaches this check (`channel_cmds::mask_target_enabled` answers for it).
+/// adjustment but Invert). The mode check also covers alpha and Quick Mask targets. Duotone keeps
+/// its existing behavior. Targeted layer masks use the separate layer-mask precondition.
 pub(crate) fn exposure_enabled(s: &Session) -> std::result::Result<(), String> {
+    exposure_mode_refusal(s)?;
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
     }
-    exposure_mode_refusal(s)?;
     has_adjustable(s)
 }
 

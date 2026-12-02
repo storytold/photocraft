@@ -92,18 +92,6 @@ fn the_refusal_names_the_documents_mode() {
     assert!(why.contains("CMYK Color"), "{why}");
 }
 
-/// A Quick Mask targeted in the Channels panel is a gray plane in any mode: not measured, so it keeps
-/// working: Exposure still edits it in a CMYK document.
-#[test]
-fn a_quick_mask_in_a_cmyk_document_keeps_todays_behaviour() {
-    let mut s = new_doc("cmyk", 8);
-    s.execute("select.editInQuickMaskMode", json!({"on": true})).expect("test step");
-    assert!(s.is_enabled(EXPOSURE), "the Quick Mask is not refused by this item");
-    let steps = s.active().expect("an active document").history.past_len();
-    s.execute(EXPOSURE, json!({"exposure": -1, "target": "quickMask"})).expect("test step");
-    assert_eq!(s.active().expect("an active document").history.past_len(), steps + 1, "one history state");
-}
-
 fn docs() -> Vec<(&'static str, Session)> {
     let mut indexed = new_doc("rgb", 8);
     indexed.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).expect("indexed color");
@@ -112,38 +100,36 @@ fn docs() -> Vec<(&'static str, Session)> {
     vec![("cmyk", new_doc("cmyk", 8)), ("lab", new_doc("lab", 8)), ("indexed", indexed), ("multichannel", multi)]
 }
 
-/// An explicit alpha channel or Quick Mask target in the params is a gray plane in any mode, so the
-/// document-mode refusal does not apply, whatever the Channels panel shows; a pixel target is still
-/// refused.
 #[test]
-fn an_explicit_alpha_target_is_not_refused_in_other_modes() {
+fn exposure_refuses_alpha_and_quick_mask_in_other_modes() {
     for (mode, mut s) in docs() {
-        s.execute("channel.new", json!({"name": "A", "fill": "white"})).expect("test step");
-        s.execute("channel.target", json!({"channel": "composite"})).expect("test step");
-        let steps = s.active().expect("an active document").history.past_len();
-        let r = s.execute(EXPOSURE, json!({"exposure": -1, "target": {"channel": 0}}));
-        assert!(r.is_ok(), "{mode} alpha: {r:?}");
-        assert_eq!(s.active().expect("an active document").history.past_len(), steps + 1, "{mode}: one history state");
-        let e = s.execute(EXPOSURE, json!({"exposure": -1, "target": "pixels"})).expect_err("pixels stay refused");
-        assert!(e.to_string().contains("needs an RGB or Grayscale document"), "{mode}: the document-mode refusal, got {e}");
+        s.execute("channel.new", json!({"name": "A", "fill": "white"})).expect("create alpha");
+        s.execute("channel.target", json!({"channel": 0})).expect("select alpha");
+        assert!(!s.is_enabled(EXPOSURE), "{mode}: selected alpha");
+        assert_channel_refused(&mut s, mode, json!({"exposure": -1}));
+        s.execute("channel.target", json!({"channel": "composite"})).expect("leave alpha");
+        assert_channel_refused(&mut s, mode, json!({"exposure": -1, "target": {"channel": 0}}));
+
+        s.execute("select.editInQuickMaskMode", json!({"on": true})).expect("enter Quick Mask");
+        assert!(!s.is_enabled(EXPOSURE), "{mode}: selected Quick Mask");
+        assert_channel_refused(&mut s, mode, json!({"exposure": -1}));
+        s.execute("channel.target", json!({"colors": [0]})).expect("show a color channel");
+        assert_channel_refused(&mut s, mode, json!({"exposure": -1, "target": "quickMask"}));
     }
 }
 
-#[test]
-fn an_explicit_quick_mask_target_is_not_refused_in_other_modes() {
-    for (mode, mut s) in docs() {
-        s.execute("select.editInQuickMaskMode", json!({"on": true})).expect("test step");
-        // The panel shows a colour channel (not the Quick Mask), so only the params name the plane.
-        s.execute("channel.target", json!({"colors": [0]})).unwrap_or_else(|e| panic!("{mode}: showing a colour channel failed: {e:?}"));
-        let steps = s.active().expect("an active document").history.past_len();
-        let r = s.execute(EXPOSURE, json!({"exposure": -1, "target": "quickMask"}));
-        assert!(r.is_ok(), "{mode} quick mask: {r:?}");
-        assert_eq!(s.active().expect("an active document").history.past_len(), steps + 1, "{mode}: one history state");
-    }
+fn assert_channel_refused(s: &mut Session, mode: &str, params: serde_json::Value) {
+    let active = s.active().unwrap();
+    let before = active.doc.clone();
+    let steps = active.history.past_len();
+    let error = s.execute(EXPOSURE, params).unwrap_err().to_string();
+    assert!(crate::adjust_cmds::exposure_mode_refusal_parts(&error).is_some(), "{mode}: {error}");
+    let active = s.active().unwrap();
+    assert_eq!(active.history.past_len(), steps, "{mode}: no history state");
+    assert!(std::sync::Arc::ptr_eq(&before, &active.doc), "{mode}: the document and target plane are unchanged");
 }
 
-/// The explicit-target bypass covers only the modes the refusal covers: in RGB an explicit channel
-/// target on a shape layer is still refused by the pixel-layer check.
+/// An explicit channel target on an RGB or Grayscale shape still needs an adjustable layer.
 #[test]
 fn an_explicit_channel_target_on_a_shape_layer_is_still_refused_in_rgb() {
     for mode in ["rgb", "grayscale"] {
@@ -158,8 +144,7 @@ fn an_explicit_channel_target_on_a_shape_layer_is_still_refused_in_rgb() {
     }
 }
 
-/// The bypass needs the named plane to exist: a missing alpha index, a huge one, or a Quick Mask that is
-/// not there get the document-mode refusal, and never panic.
+/// Missing or out-of-range targets also report the document-mode refusal.
 #[test]
 fn a_target_naming_no_plane_keeps_the_mode_refusal() {
     let targets = [json!({"channel": 99}), json!({"channel": usize::MAX}), json!({"channel": u64::MAX}), json!("quickMask")];
@@ -170,37 +155,6 @@ fn a_target_naming_no_plane_keeps_the_mode_refusal() {
             assert!(e.to_string().contains("needs an RGB or Grayscale document"), "{mode} {t}: the document-mode refusal, got {e}");
             assert_eq!(s.active().expect("an active document").history.past_len(), steps, "{mode} {t}: no history state");
         }
-    }
-}
-
-/// With the Channels panel on an existing alpha channel (or the Quick Mask) the panel must not decide for a
-/// call whose params name a pixels target or a plane that does not exist: those get the mode refusal.
-#[test]
-fn a_params_target_beats_the_channels_panel_in_other_modes() {
-    for (mode, mut s) in docs() {
-        s.execute("channel.new", json!({"name": "A", "fill": "white"})).expect("test step");
-        s.execute("channel.target", json!({"channel": 0})).expect("test step");
-        for t in [json!("pixels"), json!({"channel": 99}), json!({"channel": u64::MAX}), json!("quickMask")] {
-            let steps = s.active().expect("an active document").history.past_len();
-            let e = s.execute(EXPOSURE, json!({"exposure": -1, "target": t})).expect_err("refused despite the panel");
-            assert!(e.to_string().contains("needs an RGB or Grayscale document"), "{mode} {t}: the document-mode refusal, got {e}");
-            assert_eq!(s.active().expect("an active document").history.past_len(), steps, "{mode} {t}: no history state");
-        }
-        // The panel still governs a call with no target of its own, and a named existing plane still works.
-        assert!(s.execute(EXPOSURE, json!({"exposure": -1})).is_ok(), "{mode}: the panel's alpha takes a targetless call");
-        assert!(s.execute(EXPOSURE, json!({"exposure": -1, "target": {"channel": 0}})).is_ok(), "{mode}: the named alpha works");
-    }
-}
-
-#[test]
-fn a_params_target_beats_the_quick_mask_panel_in_other_modes() {
-    for (mode, mut s) in docs() {
-        s.execute("select.editInQuickMaskMode", json!({"on": true})).expect("test step");
-        let e = s.execute(EXPOSURE, json!({"exposure": -1, "target": "pixels"})).expect_err("pixels refused");
-        assert!(e.to_string().contains("needs an RGB or Grayscale document"), "{mode}: got {e}");
-        let e = s.execute(EXPOSURE, json!({"exposure": -1, "target": {"channel": 7}})).expect_err("missing alpha refused");
-        assert!(e.to_string().contains("needs an RGB or Grayscale document"), "{mode}: got {e}");
-        assert!(s.execute(EXPOSURE, json!({"exposure": -1})).is_ok(), "{mode}: the Quick Mask takes a targetless call");
     }
 }
 
