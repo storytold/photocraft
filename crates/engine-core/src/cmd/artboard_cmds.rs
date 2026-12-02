@@ -1,5 +1,5 @@
 //! Artboards: Layer › New › Artboard (from scratch, a group or the selected layers), artboard
-//! properties (board rect, background, preset), View › Clear Selected Artboard Guides, and
+//! properties (board rect, background, preset), artboard names and guides in the View menu, and
 //! File › Export › Artboards to Files / to PDF.
 //!
 //! An artboard is a top-level group with [`photocraft_doc::Artboard`] set; the compositor clips
@@ -37,6 +37,9 @@ pub const PRESETS: &[(&str, u32, u32)] = &[
 /// Gap Photoshop leaves between a new artboard and the rightmost existing one.
 const GAP: i32 = 100;
 
+/// Toggles the labels above artboards on the canvas.
+pub const SHOW_NAMES_COMMAND: &str = "view.show.artboardNames";
+
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
@@ -48,6 +51,15 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 fn has_artboards(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     if d.doc.has_artboards() { Ok(()) } else { Err("the document has no artboards".into()) }
+}
+
+fn show_names(s: &mut Session, p: &Value) -> Result<Value> {
+    let on = match p.get("on") {
+        None | Some(Value::Null) => s.prefs().artboard_names_hidden,
+        Some(value) => value.as_bool().ok_or_else(|| bad(SHOW_NAMES_COMMAND, "on must be a boolean"))?,
+    };
+    s.prefs.edit(|prefs| prefs.artboard_names_hidden = !on);
+    Ok(json!(on))
 }
 
 fn export_artboards(s: &Session) -> std::result::Result<(), String> {
@@ -1448,6 +1460,16 @@ pub fn specs() -> Vec<CommandSpec> {
         };
     }
     vec![
+        CommandSpec {
+            id: SHOW_NAMES_COMMAND,
+            label: "Artboard Names",
+            menu: &["View", "Show"],
+            shortcut: None,
+            params: r##"{"on":bool?} (omitted: toggle)"##,
+            enabled: has_artboards,
+            journal: false,
+            run: show_names,
+        },
         spec!(
             "layer.new.artboard",
             "Artboard…",

@@ -325,7 +325,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         (
             documents,
             views,
-            (windows, ui.tool_options.revision(), tools, picker),
+            (windows, ui.tool_options.revision(), tools, picker, app.session.prefs().artboard_names_hidden),
             sessions,
             editing,
             previews,

@@ -138,6 +138,7 @@ struct UiRuleFacts<'a> {
 struct ShownFacts<'a> {
     extras: crate::state::Extras,
     view: &'a crate::view_cmds::ViewOptions,
+    artboard_names_hidden: bool,
     /// The options, status, menu and contextual task bars.
     bars: (bool, bool, bool, bool),
     palette: bool,
@@ -173,6 +174,7 @@ impl<'a> MenuFacts<'a> {
             shown: ShownFacts {
                 extras: ui.extras,
                 view: &ui.view,
+                artboard_names_hidden: prefs.artboard_names_hidden,
                 bars: (ui.panels.options_bar, ui.panels.status_bar, ui.panels.menu_bar, ui.panels.context_task_bar),
                 palette: ui.palette.open,
                 theme: (ui.theme.id().as_str(), ui.theme.is_dark()),
