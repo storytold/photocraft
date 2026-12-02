@@ -202,10 +202,16 @@ fn resize_returned_window(
     if !placement_changed(observed, placed) {
         return true;
     }
-    if host.set_outer(viewport, wanted) {
-        store_window_rect(app, request.id, placed);
-        request.before = Some(observed);
+    record_return_dispatch(app, request, observed, placed, host.set_outer(viewport, wanted))
+}
+
+/// Release a refused request. Only a sent request can wait for the OS to report its new geometry.
+fn record_return_dispatch(app: &mut PhotocraftApp, request: &mut ReturningWindow, observed: Rect, placed: Rect, sent: bool) -> bool {
+    if !sent {
+        return true;
     }
+    store_window_rect(app, request.id, placed);
+    request.before = Some(observed);
     false
 }
 

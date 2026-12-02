@@ -8,7 +8,10 @@ use serde_json::json;
 
 use crate::{PhotocraftApp, Services};
 
-use super::{ReturningWindow, fresh_return_placement, remember_return, return_resize_enabled, return_to_standard, return_work_area, returned_outer_rect};
+use super::{
+    ReturningWindow, fresh_return_placement, record_return_dispatch, remember_return, return_resize_enabled, return_to_standard, return_work_area,
+    returned_outer_rect,
+};
 
 #[test]
 fn the_captured_window_waits_for_native_geometry_even_when_another_window_gains_focus() {
@@ -53,6 +56,30 @@ fn stale_reported_geometry_cannot_replace_the_requested_size() {
     assert!(fresh_return_placement(before, requested, requested));
     let capped = Rect::from_min_size(requested.min, vec2(704.0, 950.0));
     assert!(fresh_return_placement(before, requested, capped), "a new reported size can include OS caps");
+}
+
+#[test]
+fn a_refused_dispatch_releases_the_request_without_storing_the_requested_rect() -> Result<(), String> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 800, "height": 1200}))?;
+    app.sync_views();
+    let doc = app.session.active().ok_or("missing active document")?.doc.id;
+    let before = Rect::from_min_size(pos2(30.0, 21.0), vec2(532.0, 391.0));
+    let wanted = Rect::from_min_size(before.min, vec2(704.0, 955.0));
+    let id = app.ui.document_windows.float(&doc, before).ok_or("could not float the document")?;
+    let ctx = app.ctx().clone();
+    assert_eq!(return_to_standard(&ctx, true, false, None), None);
+    let mut request = return_to_standard(&ctx, false, true, Some((id, doc))).ok_or("missing return request")?;
+    let done = record_return_dispatch(&mut app, &mut request, before, wanted, false);
+    remember_return(&ctx, (!done).then_some(request));
+    assert_eq!(request.before, None);
+    assert_eq!(app.ui.document_windows.floating[0].1, before);
+    assert_eq!(return_to_standard(&ctx, false, true, Some((id, doc))), None);
+
+    assert!(!record_return_dispatch(&mut app, &mut request, before, wanted, true));
+    assert_eq!(request.before, Some(before));
+    assert_eq!(app.ui.document_windows.floating[0].1, wanted);
+    Ok(())
 }
 
 #[test]
