@@ -1,6 +1,6 @@
 //! #17672 (EPIC-CROP #10866): the Golden Spiral has eight orientations, as in the reference
 //! application. `ui.set cropOverlayOrientation` takes 0 to 7, Shift+O on a pending crop steps
-//! through all eight and wraps, saved settings keep them, and the Triangle keeps its two.
+//! through all eight and wraps, saved settings keep them, and the Triangle reads the shared counter modulo its two.
 
 use craft::behavior::geometry::crop::CropGuide;
 use egui::Modifiers;
@@ -47,7 +47,7 @@ fn ui_set_takes_each_golden_spiral_orientation() {
 }
 
 #[test]
-fn shift_o_steps_the_spiral_through_eight_orientations_and_the_triangle_through_two() {
+fn shift_o_steps_the_spiral_through_eight_orientations_and_the_triangle_counts_on() {
     let mut app = crop_app();
     draw_crop(&mut app);
     app.ui.tool_options.crop.guide = CropGuide::GoldenSpiral;
@@ -65,7 +65,8 @@ fn shift_o_steps_the_spiral_through_eight_orientations_and_the_triangle_through_
         key(&mut app, egui::Key::O, Modifiers::SHIFT);
         seen.push(app.ui.tool_options.crop.guide_orientation);
     }
-    assert_eq!(seen, [1, 0], "the Triangle keeps its two orientations");
+    // The Triangle counts the counter it shares with the spiral on (#17673) and draws it modulo its two forms.
+    assert_eq!(seen, [1, 2], "the Triangle counts the shared counter on");
 }
 
 #[test]
@@ -78,6 +79,7 @@ fn saved_settings_keep_a_spiral_orientation_past_three() {
     };
     assert_eq!(restored("goldenSpiral", 6), (CropGuide::GoldenSpiral, 6));
     assert_eq!(restored("goldenSpiral", 7), (CropGuide::GoldenSpiral, 7));
-    // An orientation the guide doesn't have starts over.
-    assert_eq!(restored("triangle", 6), (CropGuide::Triangle, 0));
+    // The Triangle keeps the counter it shares with the spiral (#17673); a value past the spiral's eight starts over.
+    assert_eq!(restored("triangle", 6), (CropGuide::Triangle, 6));
+    assert_eq!(restored("triangle", 8), (CropGuide::Triangle, 0));
 }
