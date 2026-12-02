@@ -240,6 +240,13 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         item.label = "Merge Group".into();
     }
+    // And Merge Shapes with only shape layers selected, which it merges into one shape layer (#15761).
+    if let Some(st) = app.session.active()
+        && photocraft_engine::layer_multi_cmds::merges_shapes(&st.doc, st.selected_layers())
+        && let Some(item) = find(&mut rows, "layer.mergeLayers")
+    {
+        item.label = "Merge Shapes".into();
+    }
     // And Merge Clipping Mask with just the base of a clip group selected (#18481).
     if let Some(st) = app.session.active()
         && st.selected_layers().len() <= 1

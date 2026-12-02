@@ -66,8 +66,9 @@ pub(crate) fn layer_count_label(command: &str, multi: bool) -> Option<&'static s
 /// (`background`, [`photocraft_doc::Document::is_background`]) by Layer from Background… and a
 /// separator, the Layer › New entry (#16764). A multi-selection keeps the plain entries. The base of a clip group
 /// (`clip_base`, [`photocraft_engine::layer_multi_cmds::merges_clipping_mask`]) reads Merge Clipping Mask in place of
-/// Merge Down (#18481).
-pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool, clip_base: bool) -> Vec<Entry> {
+/// Merge Down (#18481); a selection of shape layers only (`shapes`, [`photocraft_engine::layer_multi_cmds::merges_shapes`])
+/// reads Merge Shapes in place of Merge Layers (#15761).
+pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool, clip_base: bool, shapes: bool) -> Vec<Entry> {
     let mut v: Vec<Entry> = Vec::new();
     if background && !multi {
         v.push(Some((tl!("Layer from Background…"), "layer.new.layerFromBackground")));
@@ -79,6 +80,12 @@ pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool
         && let Some(merge) = v.iter_mut().flatten().find(|e| e.1 == "layer.mergeDown")
     {
         *merge = (tl!("Merge Clipping Mask"), "layer.mergeLayers");
+    }
+    if shapes
+        && multi
+        && let Some(merge) = v.iter_mut().flatten().find(|e| e.1 == "layer.mergeLayers")
+    {
+        merge.0 = tl!("Merge Shapes");
     }
     v
 }
