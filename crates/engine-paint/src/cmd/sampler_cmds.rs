@@ -46,6 +46,13 @@ pub fn working_cmyk(s: &Session) -> CmykConverter {
     CmykConverter::new(s.color().working(photocraft_doc::ColorMode::Cmyk)).ok().unwrap_or_else(|| CmykConverter::coated().clone())
 }
 
+/// Only RGB readouts use this converter. Resolving a custom working ICC reads and parses its
+/// file even when its transforms are cached, so native CMYK and the other unchanged modes must
+/// skip the factory entirely. Keep the factory deferred until the document mode is known.
+fn working_for_rgb(s: &Session, converter: impl FnOnce(&Session) -> CmykConverter) -> Option<CmykConverter> {
+    (s.active()?.doc.mode == photocraft_doc::ColorMode::Rgb).then(|| converter(s))
+}
+
 /// CMYK percentages in an explicitly selected working space, with the readout's channel clamps.
 pub fn device_cmyk_in(converter: &CmykConverter, rgb: [f32; 3]) -> [i32; 4] {
     let unit = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
@@ -97,11 +104,11 @@ fn point_json_in(doc: &Document, index: usize, pos: [f64; 2], size: u32, working
     json!({"index": index, "number": index + 1, "position": [pos[0], pos[1]], "rgb": rgb, "cmyk": cmyk})
 }
 
-fn list_json(doc: &Document, points: &[[f64; 2]], size: u32, working: &CmykConverter) -> Value {
+fn list_json(doc: &Document, points: &[[f64; 2]], size: u32, working: Option<&CmykConverter>) -> Value {
     json!({
         "max": MAX_SAMPLERS,
         "size": size,
-        "samplers": points.iter().enumerate().map(|(i, p)| point_json_in(doc, i, *p, size, Some(working))).collect::<Vec<_>>(),
+        "samplers": points.iter().enumerate().map(|(i, p)| point_json_in(doc, i, *p, size, working)).collect::<Vec<_>>(),
     })
 }
 
@@ -146,7 +153,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
     let x = coord(CMD, p, "x")?;
     let y = coord(CMD, p, "y")?;
     let size = crate::sample_cmds::size_param(CMD, p)?;
-    let working = working_cmyk(s);
+    let working = working_for_rgb(s, working_cmyk);
     change(s, |st| {
         let pos = pixel(&st.doc, x, y).ok_or_else(|| EngineError::Other("the sample point is outside the canvas".into()))?;
         if st.color_samplers.len() >= MAX_SAMPLERS {
@@ -154,7 +161,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
         }
         st.color_samplers.push(pos);
         let i = st.color_samplers.len() - 1;
-        Ok(json!({"index": i, "count": st.color_samplers.len(), "point": point_json_in(&st.doc, i, pos, size, Some(&working))}))
+        Ok(json!({"index": i, "count": st.color_samplers.len(), "point": point_json_in(&st.doc, i, pos, size, working.as_ref())}))
     })
 }
 
@@ -164,7 +171,7 @@ fn move_point(s: &mut Session, p: &Value) -> Result<Value> {
     let x = coord(CMD, p, "x")?;
     let y = coord(CMD, p, "y")?;
     let size = crate::sample_cmds::size_param(CMD, p)?;
-    let working = working_cmyk(s);
+    let working = working_for_rgb(s, working_cmyk);
     change(s, |st| {
         let n = st.color_samplers.len();
         if i >= n {
@@ -172,7 +179,7 @@ fn move_point(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let pos = pixel(&st.doc, x, y).ok_or_else(|| EngineError::Other("the sample point is outside the canvas".into()))?;
         st.color_samplers[i] = pos;
-        Ok(json!({"index": i, "point": point_json_in(&st.doc, i, pos, size, Some(&working))}))
+        Ok(json!({"index": i, "point": point_json_in(&st.doc, i, pos, size, working.as_ref())}))
     })
 }
 
@@ -200,7 +207,8 @@ fn clear(s: &mut Session, _p: &Value) -> Result<Value> {
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let size = crate::sample_cmds::size_param("view.colorSamplers.list", p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    Ok(list_json(&st.doc, &st.color_samplers, size, &working_cmyk(s)))
+    let working = working_for_rgb(s, working_cmyk);
+    Ok(list_json(&st.doc, &st.color_samplers, size, working.as_ref()))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -266,3 +274,6 @@ mod pixel_centre_tests;
 
 #[cfg(test)]
 mod sample_size_tests;
+
+#[cfg(test)]
+mod non_rgb_converter_tests;

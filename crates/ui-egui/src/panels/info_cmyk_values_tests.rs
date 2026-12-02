@@ -21,7 +21,7 @@ fn picker(app: &PhotocraftApp, rgb: [u8; 3]) -> [u8; 4] {
 
 #[test]
 fn rgb_pointer_and_sampler_commands_follow_the_pickers_working_profile() {
-    for (color, rgb) in [("#dc1e1e", [220, 30, 30]), ("#0000ff", [0, 0, 255])] {
+    for (color, rgb) in [("#dc1e1e", [220, 30, 30]), ("#0000ff", [0, 0, 255]), ("#1ea01e", [30, 160, 30])] {
         for depth in [8, 16, 32] {
             let mut app = app(color, "rgb", depth);
             let default = picker(&app, rgb);
