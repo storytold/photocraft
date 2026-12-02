@@ -99,6 +99,7 @@ fn the_gradients_panel_renders_square_cells_and_keeps_named_selection() {
     let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "window.panel.gradients", json!({})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.float", json!({"panel": "gradients", "x": 400, "y": 140, "width": 360, "height": 400})).unwrap();
     crate::menus::invoke(h.state_mut(), &ctx, "window.panel.window", json!({"panel": "gradients", "native": false})).unwrap();
     h.run_steps(6);
     let row = h.query_by_label_contains(name).expect("the gradient retains its accessible preset name");
