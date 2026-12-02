@@ -51,6 +51,12 @@ pub fn checked_source(st: &DocState, p: &Value, cmd: &str) -> Result<std::result
     Ok(Ok(doc))
 }
 
+/// Only a canvas-size refusal, for the Eraser's temporary availability rule. A missing source,
+/// invalid source reference, colour-mode difference or missing target keeps its own handling.
+pub fn canvas_size_mismatch(st: &DocState) -> bool {
+    matches!(checked_source(st, &Value::Null, "paint.historyBrush"), Ok(Err(SourceRefusal::CanvasSize { .. })))
+}
+
 /// Whether Fill › History has a source to paint from: the History panel's source, set, of this canvas size and of
 /// the document's colour mode and bit depth. The Fill dialog greys History in Contents when not (#17464); asking the
 /// checks `edit.fill` runs ([`checked_source`], [`same_mode_and_depth`]) keeps the dropdown and the command from
