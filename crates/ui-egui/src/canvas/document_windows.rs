@@ -91,9 +91,11 @@ fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) ->
             && ctx.data(|data| data.get_temp::<ScreenModeReturn>(return_key).is_none_or(|pending| pending.eligible));
         let returning = app.session.active().map(|st| ScreenModeReturn { document: st.doc.id, eligible, requested: false });
         ctx.data_mut(|data| match returning {
-            Some(returning) => data.insert_temp(return_key, returning),
+            Some(returning) => {
+                data.insert_temp(return_key, returning);
+            }
             None => {
-                data.remove_temp::<ScreenModeReturn>(return_key);
+                data.remove::<ScreenModeReturn>(return_key);
             }
         });
         return None;
@@ -102,11 +104,11 @@ fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) ->
         if app.ui.view.screen_mode == ScreenMode::Standard {
             let returning = data.get_temp::<ScreenModeReturn>(return_key).filter(|pending| pending.eligible);
             if returning.is_none() {
-                data.remove_temp::<ScreenModeReturn>(return_key);
+                data.remove::<ScreenModeReturn>(return_key);
             }
             returning
         } else {
-            data.remove_temp::<ScreenModeReturn>(return_key);
+            data.remove::<ScreenModeReturn>(return_key);
             None
         }
     })
@@ -206,7 +208,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if returning.is_some() && clicked {
             // A click is an explicit document choice even if the window system has not acknowledged our focus ask.
             returning = None;
-            ui.ctx().data_mut(|data| data.remove_temp::<ScreenModeReturn>(return_key));
+            ui.ctx().data_mut(|data| data.remove::<ScreenModeReturn>(return_key));
             app.session.set_active(doc);
         }
         if output.focus_gained && returning.is_none() && app.session.active_index() != Some(doc) {
@@ -243,7 +245,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let host = WindowHost::of(ui.ctx());
         let still_floating = app.ui.document_windows.floating.iter().any(|(group, _)| group.documents.contains(&returning.document));
         if !still_floating || !host.viewports_available() || (returning.requested && windows_ready && target_focused && !other_focused) {
-            ui.ctx().data_mut(|data| data.remove_temp::<ScreenModeReturn>(return_key));
+            ui.ctx().data_mut(|data| data.remove::<ScreenModeReturn>(return_key));
         } else if let Some(viewport) = target_viewport {
             // Ask after the loop, so a window opened later cannot take the keyboard after this request.
             returning.requested = host.act(viewport, WindowAction::Focus);
