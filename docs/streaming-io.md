@@ -25,3 +25,20 @@ file's size or modification time changed while it was being read.
 Tests compare the streamed document with the whole-file decoder across Gray/GrayA/RGB/RGBA, HALF
 and FLOAT, and None/RLE/ZIP/ZIPS/PIZ compression, and cover cancellation, truncation, forged
 offsets and lengths, hostile metadata and oversized headers.
+
+## Saving
+
+An OpenEXR save or export of an RGB 32-bit document
+(`photocraft_io` `flat::exr_stream`) reads the composite, or the single layer, one band of rows
+at a time, converts it to linear light as the whole-image export does, and hands it to the
+shared scanline writer (`craft_exr::write`) row by row. No full-size float composite, converted
+copy or per-channel plane is held; the encoded file is. The file is a single-part flat scanline
+EXR, so it reopens through the block decoder above. Other modes and depths, and exports through
+a custom renderer, use the whole-image encoder.
+
+The OpenEXR options (`photocraft_io::ExrOptions`) choose the compression, 64 × 64 tiles instead
+of scanlines (the tiled writer takes the tiles from the same bands), premultiplied instead of
+straight alpha, and 16-bit half instead of 32-bit float samples. The defaults (ZIP scanlines,
+straight alpha, float) write the same bytes as before the options existed. Tiles, premultiplied
+alpha and half samples are written only on this banded path; the whole-image encoder refuses
+them.

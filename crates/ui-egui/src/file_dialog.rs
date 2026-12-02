@@ -25,7 +25,7 @@ use crate::PhotocraftApp;
 use crate::file_open::{display_name, path_text};
 
 mod filters;
-use filters::{SaveCopyFormats, open_filters, save_request};
+use filters::{SaveCopyFormats, offers_exr, open_filters, save_request};
 
 /// What a file or folder dialog asks the user for, on the web build, which keeps its own dialog
 /// path until the framework's web `Files` replaces it (FW-264).
@@ -220,7 +220,17 @@ impl PhotocraftApp {
     /// (#1826, #1866). A caller's explicit directory is kept. The chosen folder is remembered for
     /// the document the dialog was asked for.
     pub(crate) fn pick_save(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, None, then)
+        self.pick_save_in(suggested, false, None, None, then)
+    }
+
+    /// Save As of a document: OpenEXR is listed only for a 32-bit document ([`offers_exr`]).
+    pub(crate) fn pick_save_as(
+        &mut self,
+        suggested: &str,
+        depth: SampleType,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, false, None, Some(depth), then)
     }
 
     /// Save a Copy filters the picker by the copied document's mode and depth.
@@ -231,14 +241,14 @@ impl PhotocraftApp {
         depth: SampleType,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, SaveCopyFormats::for_document(mode, depth), then)
+        self.pick_save_in(suggested, false, SaveCopyFormats::for_document(mode, depth), Some(depth), then)
     }
 
     /// [`Self::pick_save`] for the export flows (Export As, Quick Export, Save for Web, ...): starts in
     /// the folder [`export_start_dir`] picks (#10192), and once `then` has exported, remembers the
     /// chosen file's folder in `export.lastFolder`; a failed or cancelled export leaves it alone.
     pub(crate) fn pick_export(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, true, None, then)
+        self.pick_save_in(suggested, true, None, None, then)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -274,6 +284,7 @@ impl PhotocraftApp {
         suggested: &str,
         export: bool,
         copy: Option<SaveCopyFormats>,
+        depth: Option<SampleType>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         let mut suggested = PathBuf::from(suggested);
@@ -292,11 +303,13 @@ impl PhotocraftApp {
                 suggested = dir.join(suggested);
             }
         }
-        let request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy);
+        let exr = offers_exr(depth);
+        let request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, exr);
         self.ask_file(request, move |app, picked| {
             let Some(path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
             // Some pickers accept a typed extension outside their filter list.
-            if copy.is_some_and(|formats| !formats.allows_path(Path::new(&path))) {
+            let typed_exr = Path::new(&path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exr"));
+            if copy.is_some_and(|formats| !formats.allows_path(Path::new(&path))) || (!exr && typed_exr) {
                 return Err(tl!("Choose a file type that supports this document's colour mode and bit depth.").to_string());
             }
             // The web answers a download name, which has no folder to remember.

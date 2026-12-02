@@ -45,6 +45,10 @@ pub struct SaveOpts {
     /// DDS: the compression and whether to write the mip chain (`"ddsCompression"`,
     /// `"ddsMipmaps"`); unset, uncompressed without mipmaps.
     pub dds: photocraft_io::DdsOptions,
+    /// OpenEXR: compression, tiles, premultiplied alpha and half samples (`"exrCompression"`,
+    /// `"exrTiles"`, `"exrPremultiplied"`, `"exrHalf"`); unset, ZIP scanlines with straight alpha
+    /// in 32-bit float.
+    pub exr: photocraft_io::ExrOptions,
     /// PDF: spot channels as overprinting Separation plates (`"pdfSpotPlates"`); on unless the
     /// params say `false`.
     pub pdf_spot_plates: bool,
@@ -75,6 +79,7 @@ impl Default for SaveOpts {
             preserve_alpha: false,
             tiff_pyramid: false,
             dds: photocraft_io::DdsOptions::default(),
+            exr: photocraft_io::ExrOptions::default(),
             pdf_spot_plates: true,
             image_previews: true,
             psd_maximize_compatibility: true,
@@ -107,6 +112,7 @@ impl SaveOpts {
             preserve_alpha: false,
             tiff_pyramid: tiff_bool_param(p, "tiffPyramid", cmd)?.unwrap_or(false),
             dds: dds_param(p, cmd)?.unwrap_or_default(),
+            exr: exr_param(p, cmd)?.unwrap_or_default(),
             pdf_spot_plates: pdf_spot_plates_param(p, cmd)?,
             image_previews: file_handling.image_previews != crate::prefs::Ask::Never,
             psd_maximize_compatibility: maximize_compatibility_param(p, cmd)?.unwrap_or(file_handling.maximize_psd_compatibility != crate::prefs::Ask::Never),
@@ -256,6 +262,35 @@ pub fn dds_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DdsOption
     Ok(Some(photocraft_io::DdsOptions { compression: compression.unwrap_or_default(), mipmaps: mipmaps.unwrap_or(false) }))
 }
 
+/// The OpenEXR options in `p` (`"exrCompression": "none" | "rle" | "zips" | "zip" | "piz"`,
+/// `"exrTiles"`, `"exrPremultiplied"` and `"exrHalf"` as booleans); `None` when none is given,
+/// and the default for each one left out. Anything else is a bad parameter of command `cmd`.
+pub fn exr_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::ExrOptions>> {
+    let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
+    let compression = match p.get("exrCompression") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(photocraft_io::ExrOptions::compression_from_name)
+                .ok_or_else(|| bad(format!("`exrCompression` must be \"none\", \"rle\", \"zips\", \"zip\" or \"piz\", got {v}")))?,
+        ),
+    };
+    let flag = |key: &str| match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_bool().map(Some).ok_or_else(|| bad(format!("`{key}` must be true or false, got {v}"))),
+    };
+    let (tiles, premultiplied, half) = (flag("exrTiles")?, flag("exrPremultiplied")?, flag("exrHalf")?);
+    if compression.is_none() && tiles.is_none() && premultiplied.is_none() && half.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(photocraft_io::ExrOptions {
+        compression: compression.unwrap_or_default(),
+        tiles: tiles.unwrap_or(false),
+        premultiplied: premultiplied.unwrap_or(false),
+        half: half.unwrap_or(false),
+    }))
+}
+
 /// Encodes `doc` for `path`'s extension.
 pub(crate) fn encode(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> Result<(Vec<u8>, Vec<String>)> {
     crate::allocation::checkpoint("saving document")?;
@@ -270,6 +305,7 @@ pub(crate) fn encode(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> R
         image_previews: save.image_previews,
         psd_maximize_compatibility: save.psd_maximize_compatibility,
         pcraft_full_composite: save.pcraft_full_composite,
+        exr: save.exr,
         // Linked files a PSD embeds are resolved against the document being worked on.
         document_path: crate::doc_path::current(),
         // An untrusted session's stored paths are document data: embed none of them.
@@ -317,6 +353,13 @@ pub(crate) fn save_doc_as(doc: &Document, path: &str, format: &str, save: impl I
     Ok(warnings)
 }
 
+/// Whether saving `doc` to `path` asks for OpenEXR from a document that isn't 32-bit: Save As and
+/// Save a Copy offer OpenEXR only for 32-bit documents, as the reference application does, and
+/// write it as one flat composite.
+pub fn exr_needs_32_bit(doc: &Document, path: &str) -> bool {
+    doc.depth != photocraft_color::SampleType::F32 && super::paths::extension(path).as_deref() == Some("exr")
+}
+
 pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path", "file.saveACopy")?.to_string();
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -327,6 +370,12 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::BadParams {
             cmd: "file.saveACopy".into(),
             msg: "`path` is the document's own file, so the copy would replace it: choose another path, or pass \"overwrite\": true".into(),
+        });
+    }
+    if exr_needs_32_bit(&d.doc, &path) {
+        return Err(EngineError::BadParams {
+            cmd: "file.saveACopy".into(),
+            msg: "OpenEXR needs a 32-bit document: convert it with Image > Mode > 32 Bits/Channel, or choose another format".into(),
         });
     }
     let mut doc = (*d.doc).clone();

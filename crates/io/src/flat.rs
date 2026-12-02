@@ -1885,6 +1885,20 @@ pub fn export_flat_with_renderer(
     if format == Format::Png && streams_png(doc) {
         return export_png_streamed_with_renderer(doc, opts, ctl, 0, renderer);
     }
+    // Save As offers OpenEXR for RGB 32-bit documents; their file is written a band of rows at a
+    // time. A custom renderer keeps the whole-image path below, unless the options ask for tiles,
+    // premultiplied alpha or half samples, which only the banded writer writes.
+    let exr_options = opts.exr != crate::ExrOptions { compression: opts.exr.compression, ..Default::default() };
+    if format == Format::OpenExr && (renderer.is_none() || exr_options) && exr_stream::streams(doc) {
+        let mut r = exr_stream::export(doc, opts, ctl, 0)?;
+        if let Some(renderer) = &mut renderer {
+            renderer.push_diagnostic(
+                "custom renderer unsupported: OpenEXR tiles, premultiplied alpha and half samples use the CPU compositor; falling back to CPU".into(),
+            );
+            r.warnings.extend(renderer.drain_diagnostics());
+        }
+        return Ok(r);
+    }
 
     if let Some(r) = renderer {
         let mut warnings = Vec::new();
@@ -2343,13 +2357,25 @@ fn with_alpha_channel(doc: &Document, img: Image, channel: &AlphaChannel, what: 
 /// every flat export, and of a layered TIFF (whose composite is a flat image to other readers),
 /// so export-wide policies on the image's metadata apply to both.
 pub(crate) fn encode_image(img: &Image, format: Format, opts: &ExportOptions, mut warnings: Vec<String>) -> Result<ExportResult, IoError> {
-    for w in codecs::fidelity_warnings_with(img, format, &opts.encode) {
+    let exr;
+    let encode = if format == Format::OpenExr {
+        // Tiles, premultiplied alpha and half samples are written by the banded OpenEXR save of
+        // RGB 32-bit documents only.
+        if opts.exr != (crate::ExrOptions { compression: opts.exr.compression, ..Default::default() }) {
+            return Err(IoError::Unsupported("OpenEXR tiles, premultiplied alpha and half samples need an RGB 32-bit document".into()));
+        }
+        exr = codecs::EncodeOptions { exr_compression: opts.exr.compression, ..opts.encode.clone() };
+        &exr
+    } else {
+        &opts.encode
+    };
+    for w in codecs::fidelity_warnings_with(img, format, encode) {
         if w.is_fatal() {
             return Err(IoError::Unsupported(w.to_string()));
         }
         warnings.push(w.to_string());
     }
-    let bytes = codecs::encode(img, format, &opts.encode)?;
+    let bytes = codecs::encode(img, format, encode)?;
     Ok(ExportResult { bytes, warnings })
 }
 
@@ -3326,6 +3352,8 @@ mod fused_tile_tests {
         }
     }
 }
+
+mod exr_stream;
 
 #[cfg(test)]
 mod png_stream_tests;
