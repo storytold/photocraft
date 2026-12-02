@@ -42,6 +42,6 @@ tiles high), premultiplied instead of straight alpha, 16-bit half instead of 32-
 samples, the chromaticities of the stored linear sRGB primaries, and layers: each layer with
 pixels of its own, drawn alone as it shows, is written as a channel group named after it under
 its groups' names (`G1.Inner.R`) instead of the composite, and a band then holds that band of
-every layer. The defaults (the composite as ZIP scanlines, straight alpha, float) write the same
-bytes as before the options existed. Everything else is written only on this banded path; the
+every layer. The defaults write the composite as ZIP scanlines with straight alpha in float; the composite
+always has its A channel, also when every pixel is opaque. Everything else is written only on this banded path; the
 whole-image encoder refuses it.

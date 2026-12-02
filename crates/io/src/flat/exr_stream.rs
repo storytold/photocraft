@@ -5,9 +5,8 @@
 //! full-size float composite, converted copy or channel plane is held; the encoded file is.
 //!
 //! With the default [`crate::ExrOptions`] the pixels are the ones [`super::export_flat`] writes
-//! through the whole-image encoder, with one difference: a composite whose bottom layer isn't an
-//! opaque pixel layer keeps its alpha even when every pixel turns out opaque (that is only known
-//! once the last row is written).
+//! through the whole-image encoder, except that the composite always has its A channel, also
+//! when every pixel is opaque, as the reference application writes it.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -20,7 +19,7 @@ use photocraft_doc::{Document, Layer, LayerContent};
 use photocraft_geom::{Rect, TILE_SIZE};
 use photocraft_raster::Interrupt;
 
-use super::{BAND_BYTES, FlatSource, compact_alpha, opaque_bottom, opaque_surface, prepare_flat};
+use super::{BAND_BYTES, FlatSource, prepare_flat};
 use crate::{ExportOptions, ExportResult, IoError};
 
 const NAMES: [&str; 4] = ["R", "G", "B", "A"];
@@ -40,8 +39,8 @@ pub(super) fn streams(doc: &Document) -> bool {
 
 /// What a channel group of the file holds.
 enum Pixels<'a> {
-    /// The composite (or the single layer), with or without its alpha.
-    Composite { alpha: bool },
+    /// The composite (or the single layer), always with its alpha.
+    Composite,
     /// One layer drawn alone, always with alpha.
     Layer(Cow<'a, Layer>),
 }
@@ -52,15 +51,6 @@ struct Source<'a> {
     pixels: Pixels<'a>,
 }
 
-impl Source<'_> {
-    fn channels(&self, src: &FlatSource<'_>) -> usize {
-        match self.pixels {
-            Pixels::Composite { alpha } => src.layout(alpha).channels(),
-            Pixels::Layer(_) => 4,
-        }
-    }
-}
-
 /// `doc` as a single-part OpenEXR, in bands of `rows` rows (0: sized to the document).
 pub(super) fn export(doc: &Document, opts: &ExportOptions, ctl: &Interrupt, rows: i32) -> Result<ExportResult, IoError> {
     let mut warnings = Vec::new();
@@ -69,23 +59,13 @@ pub(super) fn export(doc: &Document, opts: &ExportOptions, ctl: &Interrupt, rows
         let src = FlatSource::new(doc, &mut Vec::new(), false, false)?;
         let layers = layer_sources(doc);
         if !layers.is_empty() {
-            return write(doc, &src, &layers, opts, ctl, rows, &mut warnings)?
-                .ok_or_else(|| IoError::Unsupported("OpenEXR export lost its alpha channel".into()));
+            return write(doc, &src, &layers, opts, ctl, rows, &mut warnings);
         }
     }
     let src = FlatSource::new(doc, &mut warnings, false, false)?;
-    // The single layer keeps its alpha only when it isn't opaque, as the whole-image export
-    // decides. A composite starts without alpha over an opaque bottom layer and is written again
-    // with alpha when a translucent pixel shows up.
-    let alpha = match src.native {
-        Some(s) => !opaque_surface(s, doc.bounds()),
-        None => !opaque_bottom(doc),
-    };
-    let composite = |alpha| [Source { name: String::new(), pixels: Pixels::Composite { alpha } }];
-    if let Some(r) = write(doc, &src, &composite(alpha), opts, ctl, rows, &mut warnings)? {
-        return Ok(r);
-    }
-    write(doc, &src, &composite(true), opts, ctl, rows, &mut warnings)?.ok_or_else(|| IoError::Unsupported("OpenEXR export lost its alpha channel".into()))
+    // The composite, or the single layer, is R, G, B and A, also when it is opaque.
+    let composite = [Source { name: String::new(), pixels: Pixels::Composite }];
+    write(doc, &src, &composite, opts, ctl, rows, &mut warnings)
 }
 
 /// The layers with pixels of their own, each named after itself under its groups' names
@@ -123,7 +103,7 @@ fn layer_sources(doc: &Document) -> Vec<Source<'_>> {
     sources
 }
 
-/// One pass of [`export`]; `None` when a translucent composite pixel showed up without alpha.
+/// `sources` as the channel groups of one part.
 fn write(
     doc: &Document,
     src: &FlatSource<'_>,
@@ -132,16 +112,17 @@ fn write(
     ctl: &Interrupt,
     rows: i32,
     warnings: &mut Vec<String>,
-) -> Result<Option<ExportResult>, IoError> {
+) -> Result<ExportResult, IoError> {
     let (w, h) = (doc.size.width, doc.size.height);
     let sample = if opts.exr.half { ExrSample::F16 } else { ExrSample::F32 };
     // Every channel of the file: its name, and the source, component and source channel count
     // it comes from.
     let mut names = Vec::new();
     let mut map = Vec::new();
+    // Every group is R, G, B and A.
+    let n = NAMES.len();
     for (i, source) in sources.iter().enumerate() {
-        let n = source.channels(src);
-        for (c, name) in NAMES.iter().take(n).enumerate() {
+        for (c, name) in NAMES.iter().enumerate() {
             names.push(if source.name.is_empty() { (*name).to_owned() } else { format!("{}.{name}", source.name) });
             map.push((i, c, n));
         }
@@ -157,7 +138,7 @@ fn write(
     let unit = (TILE_SIZE as usize).max(edge);
     let row_bytes = w as usize * 16 * sources.len();
     let band_rows = if rows > 0 { (rows as usize).next_multiple_of(edge) } else { (BAND_BYTES / row_bytes.max(1) / unit).max(1) * unit };
-    let mut bands = Bands { doc, src, sources, opts, ctl, band_rows, band: Band { y0: 0, y1: 0, samples: Vec::new() }, fidelity: Vec::new(), restart: false };
+    let mut bands = Bands { doc, src, sources, opts, ctl, band_rows, band: Band { y0: 0, y1: 0, samples: Vec::new() }, fidelity: Vec::new() };
     let mut failure = None;
     let mut fail = |e: IoError| {
         failure = Some(e);
@@ -198,16 +179,12 @@ fn write(
             Ok(put(out, values.iter().skip(c).step_by(n).copied()))
         })
     };
-    if bands.restart {
-        // A translucent pixel without alpha: start again with it.
-        return Ok(None);
-    }
     if let Some(e) = failure {
         return Err(e);
     }
     written.map_err(|e| IoError::Unsupported(e.to_string()))?;
     warnings.extend(bands.fidelity);
-    Ok(Some(ExportResult { bytes: out.into_inner(), warnings: std::mem::take(warnings) }))
+    Ok(ExportResult { bytes: out.into_inner(), warnings: std::mem::take(warnings) })
 }
 
 /// Writes `values` into the writer's buffer in its stored type; the number written.
@@ -229,8 +206,6 @@ struct Bands<'a, 'b, 'c> {
     band_rows: usize,
     band: Band,
     fidelity: Vec<String>,
-    /// A translucent pixel showed up without alpha.
-    restart: bool,
 }
 
 impl Bands<'_, '_, '_> {
@@ -243,11 +218,7 @@ impl Bands<'_, '_, '_> {
             let y1 = (y0 + self.band_rows).min(h);
             let mut samples = Vec::with_capacity(self.sources.len());
             for source in self.sources {
-                let Some(next) = render(self.doc, self.src, &source.pixels, y0, y1, &mut self.fidelity, self.opts)? else {
-                    self.restart = true;
-                    return Err(IoError::Cancelled);
-                };
-                samples.push(next);
+                samples.push(render(self.doc, self.src, &source.pixels, y0, y1, &mut self.fidelity, self.opts)?);
             }
             self.band = Band { y0, y1, samples };
             self.ctl.progress(0.99 * self.band.y1 as f32 / h.max(1) as f32);
@@ -263,8 +234,7 @@ struct Band {
     samples: Vec<Vec<f32>>,
 }
 
-/// Rows `y0..y1` of `pixels`, converted for OpenEXR. `None` when a composite pixel isn't opaque
-/// but its alpha is off.
+/// Rows `y0..y1` of `pixels` as interleaved R, G, B and A, converted for OpenEXR.
 fn render(
     doc: &Document,
     src: &FlatSource<'_>,
@@ -273,7 +243,7 @@ fn render(
     y1: usize,
     fidelity: &mut Vec<String>,
     opts: &ExportOptions,
-) -> Result<Option<Vec<f32>>, IoError> {
+) -> Result<Vec<f32>, IoError> {
     let w = doc.size.width;
     let rect = Rect::new(0, y0 as i32, w as i32, y1 as i32);
     let (layout, data) = match pixels {
@@ -289,22 +259,16 @@ fn render(
             }
             (ChannelLayout::Rgba, data)
         }
-        Pixels::Composite { alpha } => {
-            let alpha = *alpha;
-            let layout = src.layout(alpha);
+        Pixels::Composite => {
+            let layout = src.layout(true);
             let mut data = Vec::new();
             if let Some(s) = src.native {
-                // The layer's own RGBA float samples; the alpha is dropped when the layer is opaque.
+                // The layer's own RGBA float samples.
                 data = s.to_interleaved(rect);
-                if !alpha {
-                    compact_alpha(&mut data, 12, 4);
-                }
             } else {
-                let mut translucent = false;
                 let channels = layout.channels();
                 photocraft_compose::render_bands(doc, rect, rect.height() as i32, |band| -> Result<(), IoError> {
                     let px = band.into_px();
-                    translucent |= px.iter().any(|p| p[3] < 1.0 || p[3].is_nan());
                     let parts = crate::pixels::par_map(crate::pixels::bands(px.len()), |range| {
                         let mut out = Vec::with_capacity(range.len() * channels * 4);
                         for p in px.get(range).unwrap_or_default() {
@@ -321,9 +285,6 @@ fn render(
                     }
                     Ok(())
                 })?;
-                if translucent && !alpha {
-                    return Ok(None);
-                }
             }
             (layout, data)
         }
@@ -350,7 +311,7 @@ fn render(
             }
         }
     }
-    Ok(Some(samples))
+    Ok(samples)
 }
 
 #[cfg(test)]
@@ -390,14 +351,15 @@ mod tests {
             let streamed = export(&doc, &ExportOptions::default(), &Interrupt::NONE, 256).unwrap();
             let decoded = codecs::decode(&streamed.bytes).unwrap();
             let whole = whole_image(&doc);
-            assert_eq!(decoded.layout(), whole.layout(), "{count} layer(s)");
-            assert_eq!(decoded.to_f32_samples(), whole.to_f32_samples(), "{count} layer(s)");
+            // Always with A, also the opaque composite the whole-image encoder writes as RGB.
+            assert_eq!(decoded.layout(), ChannelLayout::Rgba, "{count} layer(s)");
+            assert_eq!(decoded.to_f32_samples(), whole.convert(ChannelLayout::Rgba, CSample::F32).to_f32_samples(), "{count} layer(s)");
             // The default options keep the whole-image encoder's file layout: scanlines, its
             // compression and float samples.
             let whole_file = codecs::encode(&whole, Format::OpenExr, &codecs::EncodeOptions::default()).unwrap();
             let header = |bytes: &[u8]| {
                 let part = craft_exr::decode::parts(bytes, &Default::default()).unwrap().remove(0);
-                (part.tiled, part.compression, part.channels.iter().map(|c| c.sample).collect::<Vec<_>>())
+                (part.tiled, part.compression, part.channels.iter().all(|c| c.sample == ExrSample::F32))
             };
             assert_eq!(header(&streamed.bytes), header(&whole_file), "{count} layer(s)");
 
