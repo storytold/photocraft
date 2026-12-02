@@ -207,6 +207,12 @@ pub(crate) fn previews(command: &str) -> bool {
     command.starts_with("filter.") || PREVIEWED.contains(&command)
 }
 
+/// Whether the open Convert to Profile dialog currently asks to preview the active document.
+/// Read the live checkbox, since a worker result may arrive late or remain while OK commits.
+pub(crate) fn convert_profile_previewing(app: &PhotocraftApp) -> bool {
+    app.framework.dialogs.get::<HostedParamDialog>().is_some_and(|dialog| dialog.key() == Some("edit.convertToProfile") && dialog.is_previewing())
+}
+
 /// Whether `command` opens a schema dialog.
 pub fn has_dialog(command: &str) -> bool {
     // The Filter Gallery has its own full-window dialog (gallery_ui).
