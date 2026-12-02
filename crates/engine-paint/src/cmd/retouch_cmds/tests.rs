@@ -3600,7 +3600,7 @@ fn content_aware_move_keeps_an_inverted_selection() {
     let st = s.active_mut().unwrap();
     let mut inv = photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
     inv.write_interleaved(photocraft_geom::Rect::new(118, 22, 126, 42), &[0u8; 8 * 20]);
-    std::sync::Arc::make_mut(&mut st.doc).selection = Some(inv);
+    std::sync::Arc::make_mut(st.doc_mut()).selection = Some(inv);
     assert!(selected(&s, 10, 10) && !selected(&s, 120, 30), "everything but the hole is selected");
     // The hole goes past the right edge; the rest of the selection is still the canvas.
     let r = s.execute("paint.contentAwareMove", json!({"offset": [20, 0]}));
@@ -3624,7 +3624,7 @@ fn content_aware_move_of_an_inverted_selection_follows_a_rotated_landing_shape()
     paint_layer(&mut s, with_object(100, 26));
     // The whole canvas selected through the default pixel alone, rotated about its centre without moving.
     let st = s.active_mut().unwrap();
-    std::sync::Arc::make_mut(&mut st.doc).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
+    std::sync::Arc::make_mut(st.doc_mut()).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
     let r = s.execute("paint.contentAwareMove", json!({"offset": [0, 0], "rotate": 30}));
     assert!(r.is_ok(), "{r:?}");
     // The canvas corners are outside the rotated rectangle: no content landed there, so they are not selected.
@@ -3642,7 +3642,7 @@ fn selected_after_move(first: i32, params: serde_json::Value) -> Vec<bool> {
     // `select.rect` would clip), as a transformed selection can.
     let mut sel = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
     sel.write_interleaved(photocraft_geom::Rect::new(first, 22, 40, 42), &vec![255u8; (40 - first) as usize * 20]);
-    std::sync::Arc::make_mut(&mut s.active_mut().unwrap().doc).selection = Some(sel);
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(sel);
     let r = s.execute("paint.contentAwareMove", params);
     assert!(r.is_ok(), "{r:?}");
     (0..64).flat_map(|y| (0..128).map(move |x| (x, y))).map(|(x, y)| selected(&s, x, y)).collect()
@@ -3672,7 +3672,7 @@ fn content_aware_move_keeps_an_inverted_selection_uniform_past_the_canvas_edge()
     let mut s = session(128, 64, 8, "rgb");
     paint_layer(&mut s, with_object(100, 26));
     let st = s.active_mut().unwrap();
-    std::sync::Arc::make_mut(&mut st.doc).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
+    std::sync::Arc::make_mut(st.doc_mut()).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
     for _ in 0..2 {
         let r = s.execute("paint.contentAwareMove", json!({"offset": [20, 0]}));
         assert!(r.is_ok(), "{r:?}");
@@ -3737,7 +3737,7 @@ fn content_aware_move_of_an_inverted_selection_fills_the_strip_it_vacates_at_the
     paint_layer(&mut s, with_object(100, 26));
     // The whole canvas selected through the default pixel alone (an inverted empty selection).
     let st = s.active_mut().unwrap();
-    std::sync::Arc::make_mut(&mut st.doc).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
+    std::sync::Arc::make_mut(st.doc_mut()).selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
     let strip: Vec<(i32, i32)> = (0..20).flat_map(|x| (0..64).map(move |y| (x, y))).collect();
     let before: Vec<_> = strip.iter().map(|&(x, y)| rgba(&s, x, y)).collect();
     // The canvas moves 20 px right: its left 20 px are vacated (the old content past the left
