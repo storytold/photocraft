@@ -11,6 +11,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
+use serde::{Deserialize, Serialize};
 use winsafe::{HFILE, co, guard::CloseHandleGuard};
 
 /// The file-claim namespace of one admitted update.
@@ -20,6 +21,24 @@ pub struct UpdateFileOwnership(Arc<Mutex<Registry>>);
 struct Registry {
     root: PathBuf,
     held: HashMap<String, Weak<File>>,
+    updated_editor: Option<UpdateDocumentReservation>,
+}
+
+/// Stable name and physical-file lease keys for the document delegated to the updated
+/// editor. The retained editor refuses these keys while the durable grant needs recovery.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateDocumentReservation {
+    name: String,
+    file: String,
+}
+
+impl UpdateDocumentReservation {
+    /// Check the on-disk representation before applying the reservation after a restart.
+    pub fn is_valid(&self) -> bool {
+        let is_key = |key: &str| key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+        self.name != self.file && is_key(&self.name) && is_key(&self.file)
+    }
 }
 
 /// A native document whose name and physical file remain reserved until this value is dropped.
@@ -28,6 +47,7 @@ pub struct UpdateDocumentClaim {
     path: String,
     resolved: PathBuf,
     identity: photocraft_io::FileIdentity,
+    reservation: UpdateDocumentReservation,
     _name_lease: Arc<File>,
     _file_lease: Arc<File>,
     _file: File,
@@ -80,6 +100,11 @@ impl UpdateDocumentClaim {
     pub(crate) fn owner(&self) -> &UpdateFileOwnership {
         &self.owner
     }
+
+    /// The two lease identities already held by this document claim.
+    pub fn handoff_reservation(&self) -> &UpdateDocumentReservation {
+        &self.reservation
+    }
 }
 
 impl UpdateFileOwnership {
@@ -87,7 +112,21 @@ impl UpdateFileOwnership {
     pub fn new(private_directory: &Path) -> io::Result<Self> {
         check_directory(private_directory)?;
         let root = fs::canonicalize(private_directory)?;
-        Ok(Self(Arc::new(Mutex::new(Registry { root, held: HashMap::new() }))))
+        Ok(Self(Arc::new(Mutex::new(Registry { root, held: HashMap::new(), updated_editor: None }))))
+    }
+
+    /// Refuse the granted name and file aliases even if the updated editor's process
+    /// crashed and the OS has released its in-memory locks.
+    pub fn reserve_for_updated_editor(&self, reservation: UpdateDocumentReservation) -> io::Result<()> {
+        if !reservation.is_valid() {
+            return Err(invalid("the update document reservation is invalid"));
+        }
+        let mut registry = self.0.lock().map_err(|_| io::Error::other("the update file registry stopped"))?;
+        if registry.updated_editor.is_some() {
+            return Err(invalid("the update file registry already has a reserved document"));
+        }
+        registry.updated_editor = Some(reservation);
+        Ok(())
     }
 
     /// Reserves an existing regular file. Its original spelling is kept for the document's path,
@@ -137,20 +176,26 @@ impl UpdateFileOwnership {
     ) -> io::Result<UpdateDocumentClaim> {
         let file_id = identity.windows_file_id.filter(|(volume, _)| *volume == parent.0).ok_or_else(|| invalid("the document has no usable file ID"))?;
         let file_lease = self.lease(file_id, "file", "")?;
+        let reservation =
+            UpdateDocumentReservation { name: lease_key(parent, "name", &ordinary_name(resolved)?.to_uppercase()), file: lease_key(file_id, "file", "") };
         Ok(UpdateDocumentClaim {
             owner: self.clone(),
             path: path.to_owned(),
             resolved: resolved.to_owned(),
             identity,
+            reservation,
             _name_lease: name,
             _file_lease: file_lease,
             _file: file,
         })
     }
 
-    fn lease(&self, (volume, index): (u64, u64), kind: &str, name: &str) -> io::Result<Arc<File>> {
-        let key = blake3::hash(format!("{kind}:{volume}:{index}:{name}").as_bytes()).to_hex()[..32].to_owned();
+    fn lease(&self, identity: (u64, u64), kind: &str, name: &str) -> io::Result<Arc<File>> {
+        let key = lease_key(identity, kind, name);
         let mut registry = self.0.lock().map_err(|_| io::Error::other("the update file registry stopped"))?;
+        if registry.updated_editor.as_ref().is_some_and(|reserved| reserved.name == key || reserved.file == key) {
+            return Err(io::Error::new(ErrorKind::WouldBlock, "the document is reserved by the updated editor"));
+        }
         // A save can reacquire its document's name and file ID. The directory gate still
         // serializes overlapping operations between threads in that same editor.
         if kind != "directory"
@@ -186,6 +231,10 @@ impl UpdateFileOwnership {
         }
         Ok(file)
     }
+}
+
+fn lease_key((volume, index): (u64, u64), kind: &str, name: &str) -> String {
+    blake3::hash(format!("{kind}:{volume}:{index}:{name}").as_bytes()).to_hex()[..32].to_owned()
 }
 
 impl UpdateDestinationClaim {
@@ -444,4 +493,39 @@ fn os_error(error: co::ERROR) -> io::Error {
 
 fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, reason)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_retained_reservation_refuses_the_name_and_original_file_without_a_live_target() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let original = directory.path().join("selected.pcraft");
+        let renamed = directory.path().join("original-file.pcraft");
+        let separate = directory.path().join("separate.pcraft");
+        fs::write(&original, b"original document")?;
+        fs::write(&separate, b"separate document")?;
+        let path = |path: &Path| path.to_string_lossy().into_owned();
+
+        let updated = UpdateFileOwnership::new(directory.path())?;
+        let claim = updated.claim_document(&path(&original))?;
+        let retained = UpdateFileOwnership::new(directory.path())?;
+        retained.reserve_for_updated_editor(claim.handoff_reservation().clone())?;
+        drop(claim);
+        drop(updated);
+
+        fs::rename(&original, &renamed)?;
+        fs::write(&original, b"replacement document")?;
+        for file in [&original, &renamed] {
+            assert!(matches!(retained.claim_document(&path(file)), Err(error) if error.kind() == ErrorKind::WouldBlock));
+            assert!(matches!(retained.reserve_destination(&path(file), None), Err(error) if error.kind() == ErrorKind::WouldBlock));
+        }
+        assert!(retained.claim_document(&path(&separate)).is_ok());
+        assert!(retained.reserve_destination(&path(&separate), None).is_ok());
+        let recovery_writer = UpdateFileOwnership::new(directory.path())?;
+        assert!(recovery_writer.claim_document(&path(&original)).is_ok());
+        Ok(())
+    }
 }

@@ -5,6 +5,7 @@ use std::path::Path;
 
 use craft_update::{self_update::StagedWindowsChild, updater::InstallHold};
 use photocraft_ui_egui::file_open::is_native_update_document_path;
+use photocraft_ui_egui::update_file_ownership::UpdateDocumentReservation;
 use photocraft_ui_egui::update_receiver::OfferOutcome;
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +35,7 @@ struct Grant {
     launch_directory: String,
     path_digest: String,
     file_revision: String,
+    reserved: UpdateDocumentReservation,
 }
 
 #[derive(Debug)]
@@ -102,7 +104,9 @@ impl ReadySource {
                 launch_directory: launch_directory.into(),
                 path_digest: path_digest(&path),
                 file_revision: candidate.handoff_revision(),
+                reserved: candidate.handoff_reservation().clone(),
             };
+            self.owner.reserve_for_updated_editor(grant.reserved.clone()).map_err(problem)?;
             publish(root, &grant)
         })?;
         self.child.retain_for_recovery();
@@ -133,20 +137,40 @@ fn publish(root: &Path, grant: &Grant) -> Result<Publication, String> {
 
 pub(super) fn authorize_offer(directory: &Path, expected: &Ready, path: &str) -> Result<String, String> {
     let root = directory.parent().ok_or("the update has no private transaction directory")?;
-    let file = pinned_regular_file(&root.join(GRANT_NAME))?;
-    let mut input = std::io::BufReader::new(file.take((super::MAX_BOOTSTRAP_BYTES + 1) as u64));
-    let grant: Grant = super::read_bootstrap(&mut input)?;
-    let mut trailing = [0];
-    if input.read(&mut trailing).map_err(problem)? != 0
-        || grant.schema != SCHEMA
-        || &grant.receiver != expected
-        || grant.launch_directory != directory_name(directory)?
-        || !lower_hex(&grant.file_revision)
-        || grant.path_digest != path_digest(path)
-    {
+    let grant = read_grant(root)?;
+    if &grant.receiver != expected || grant.launch_directory != directory_name(directory)? || grant.path_digest != path_digest(path) {
         return Err("the persisted update writer grant does not match this document offer".into());
     }
     Ok(grant.file_revision)
+}
+
+fn read_grant(root: &Path) -> Result<Grant, String> {
+    let file = pinned_regular_file(&root.join(GRANT_NAME))?;
+    let mut input = std::io::BufReader::new(file.take((super::MAX_BOOTSTRAP_BYTES + 1) as u64));
+    let grant: Grant = super::read_bootstrap(&mut input)?;
+    let launch = &grant.receiver.launch;
+    let mut trailing = [0];
+    if input.read(&mut trailing).map_err(problem)? != 0
+        || grant.schema != SCHEMA
+        || ![&launch.nonce, &launch.source_sha256, &launch.target_sha256, &launch.package_sha256, &grant.file_revision, &grant.path_digest]
+            .into_iter()
+            .all(|value| lower_hex(value))
+        || craft_update::parse_version(&launch.version).is_none_or(|version| !version.pre.is_empty())
+        || launch.source_pid == 0
+        || launch.source_pid == grant.receiver.target_pid
+        || grant.receiver.target_pid == 0
+        || launch.source_created == 0
+        || grant.receiver.target_created < launch.source_created
+        || !grant.reserved.is_valid()
+    {
+        return Err("the persisted update writer grant is invalid or unsupported".into());
+    }
+    let prefix = format!(".standby-{}-", &launch.nonce[..32]);
+    let suffix = grant.launch_directory.strip_prefix(&prefix).ok_or("the update grant names the wrong private launch directory")?;
+    if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err("the update grant does not name an ordinary launch directory".into());
+    }
+    Ok(grant)
 }
 
 fn directory_name(directory: &Path) -> Result<&str, String> {
@@ -167,9 +191,14 @@ mod tests {
     #[test]
     fn published_grants_only_authorize_the_matching_receiver_and_document() {
         let root = tempfile::tempdir().unwrap();
-        let directory = root.path().join("receiver");
+        let launch_directory = format!(".standby-{}-receiver", "12".repeat(16));
+        let directory = root.path().join(&launch_directory);
         fs::create_dir(&directory).unwrap();
         let path = r"C:\fixtures\ordinary.pcraft";
+        let selected = root.path().join("ordinary.pcraft");
+        fs::write(&selected, b"selected document").unwrap();
+        let owner = UpdateFileOwnership::new(root.path()).unwrap();
+        let claim = owner.claim_document(selected.to_str().unwrap()).unwrap();
         let mut ready = Ready {
             launch: Launch {
                 nonce: "12".repeat(32),
@@ -186,9 +215,10 @@ mod tests {
         let grant = Grant {
             schema: SCHEMA,
             receiver: ready.clone(),
-            launch_directory: "receiver".into(),
+            launch_directory,
             path_digest: path_digest(path),
             file_revision: "56".repeat(32),
+            reserved: claim.handoff_reservation().clone(),
         };
         assert!(authorize_offer(&directory, &ready, path).is_err());
         assert!(matches!(publish(root.path(), &grant), Ok(Publication::Published)));
