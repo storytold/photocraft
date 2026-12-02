@@ -108,7 +108,8 @@ fn pull(brush: &StrokePoint, p: &StrokePoint, f: f64) -> StrokePoint {
         tilt_x: brush.tilt_x + (p.tilt_x - brush.tilt_x) * ff,
         tilt_y: brush.tilt_y + (p.tilt_y - brush.tilt_y) * ff,
         rotation: (brush.rotation + dr * ff).rem_euclid(360.0),
-        rotation_present: brush.rotation_present || p.rotation_present,
+        // Availability belongs to this pointer, not the smoother's retained brush state.
+        rotation_present: p.rotation_present,
         wheel: brush.wheel + (p.wheel - brush.wheel) * ff,
         time: p.time,
     }

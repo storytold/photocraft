@@ -137,3 +137,38 @@ fn dab_angle_and_non_transfer_rotation_scalars_keep_their_rules() {
     assert!(!flow.is_empty());
     assert!(flow.iter().all(|d| d.opacity == 1.0 && d.alpha == 0.0), "Flow is carried by Dab::alpha and retains its Rotation behavior (#17757)");
 }
+
+#[test]
+fn smoothing_restores_mixer_fallback_when_a_measured_zero_reading_goes_absent() {
+    use crate::dynamics::{DabBuilder, Smoother};
+    for pulled_string in [false, true] {
+        let b = brush(Control::Rotation);
+        let cfg = Smoothing { enabled: true, amount: 0.5, pulled_string, ..Default::default() };
+        let mut smoother = Smoother::new(&cfg, 1.0);
+        let zero = StrokePoint { rotation_present: true, ..StrokePoint::new(20.0, 32.0, 0.6) };
+        let absent = StrokePoint { x: 400.0, time: 32.0, rotation_present: false, ..zero };
+        let mut points = Vec::new();
+        smoother.push(zero, &mut points);
+        assert!(points[0].rotation_present);
+        points.clear();
+        smoother.push(absent, &mut points);
+        assert!(!points.is_empty());
+        assert!(points.iter().all(|p| !p.rotation_present && p.rotation == 0.0 && p.pressure_present));
+        let mut builder = DabBuilder::new(&b);
+        let mut dabs = Vec::new();
+        for point in points {
+            builder.build(&StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0 }, &mut dabs);
+        }
+        assert!(!dabs.is_empty());
+        assert!(dabs.iter().all(|dab| dab.wet == 1.0 && dab.mix == 1.0), "absent input restores configured Wetness/Mix");
+        let mut points = Vec::new();
+        smoother.push(StrokePoint { x: 800.0, time: 64.0, ..zero }, &mut points);
+        assert!(!points.is_empty());
+        assert!(points.iter().all(|p| p.rotation_present && p.rotation == 0.0));
+        dabs.clear();
+        for point in points {
+            builder.build(&StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0 }, &mut dabs);
+        }
+        assert!(dabs.iter().all(|dab| dab.wet == 0.0 && dab.mix == 0.0), "a new measured zero stays present");
+    }
+}
