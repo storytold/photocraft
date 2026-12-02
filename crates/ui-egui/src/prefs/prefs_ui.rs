@@ -45,6 +45,13 @@ pub struct Runtime {
     pub(crate) tool_brushes: Option<crate::tool_memory::ToolBrushes>,
 }
 
+#[cfg(windows)]
+impl Runtime {
+    pub(crate) fn update_recovery_idle(&self, can_recover: bool) -> bool {
+        (!can_recover || self.recovery_started) && self.recovery_queue.is_empty() && self.recovery_pending.is_none()
+    }
+}
+
 // ------------------------------------------------------------------ shortcuts
 
 pub use crate::shortcuts::{default_shortcut, effective_shortcut};

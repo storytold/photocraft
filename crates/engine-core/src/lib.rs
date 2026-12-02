@@ -243,6 +243,8 @@ pub struct Session {
     pub path_stroke_clipboard: Option<(photocraft_doc::ShapeStroke, bool)>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
+    #[cfg(windows)]
+    shared_update_files: bool,
     /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
     pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,
     /// Quick Mask Options (colour, opacity, colour indicates) used when entering Quick Mask.

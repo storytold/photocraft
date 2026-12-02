@@ -1141,7 +1141,14 @@ type Disk = Rc<RefCell<std::collections::HashMap<String, u64>>>;
 fn on_disk(app: &mut PhotocraftApp) -> Disk {
     let disk = Disk::default();
     let (read, wrote) = (disk.clone(), disk.clone());
-    app.services.file_stamp = Some(Box::new(move |path| read.borrow().get(path).map(|&n| crate::FileStamp { len: n, modified: None })));
+    app.services.file_stamp = Some(Box::new(move |path| {
+        read.borrow().get(path).map(|&n| crate::FileStamp {
+            len: n,
+            modified: None,
+            #[cfg(windows)]
+            windows_file_id: None,
+        })
+    }));
     let mut write = app.services.write.take().unwrap();
     app.services.write = Some(Box::new(move |path, bytes| {
         write(path, bytes)?;

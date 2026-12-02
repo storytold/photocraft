@@ -1240,6 +1240,13 @@ impl Session {
         self.start_open_inner(name, OpenSource::Path(path), false, false, None, OpenVerification::ClaimedNative(claim), background)
     }
 
+    /// Ordinary interactive File Open through a path already claimed by the update editor.
+    #[cfg(windows)]
+    pub fn start_open_for_user_with_claim(&mut self, name: &str, path: String, claim: photocraft_io::FileIdentity, background: bool) -> Result<Started> {
+        let expected = SourceFingerprint::path(path.clone(), claim);
+        self.start_open_inner(name, OpenSource::Path(path), true, false, None, OpenVerification::Ordinary(Some(expected)), background)
+    }
+
     /// Place a file's bytes in the background, like `file.placeEmbedded` (`linked`: `file.placeLinked`
     /// to that path) for bytes that have no path to read: decode, flatten and fit on a worker, then
     /// insert the layer as one undo step when [`Session::poll_jobs`] applies it. `name` names the
@@ -1249,6 +1256,10 @@ impl Session {
     /// in a [cooperative](Session::set_cooperative_jobs) session) it is not a worker's job but
     /// one [`Session::poll_jobs`] runs a slice of per call.
     pub fn start_place_bytes(&mut self, name: &str, bytes: Vec<u8>, linked: Option<String>, params: Value) -> Result<Started> {
+        #[cfg(windows)]
+        if linked.is_some() {
+            self.check_update_file_effects("file.placeLinked", &Value::Null)?;
+        }
         let input = crate::file_cmds::PlaceInput::new(self, name, bytes, linked, &params)?;
         let (command, label) = (input.command(), input.job_label());
         if let Some(conflict) = self.job_conflict(command, true) {
@@ -1280,6 +1291,8 @@ impl Session {
         opts.keep_raw = confirm_damage && self.prefs().raw_defaults.open_in_camera_raw;
         opts.psd_high_memory_approved = approve_high_memory;
         opts.psd_approved_estimate = approved_estimate;
+        #[cfg(windows)]
+        let refuse_linked = self.shared_update_files || matches!(&verification, OpenVerification::ClaimedNative(_));
         let test_memory_scope = photocraft_io::memory::TestMemoryScope::capture();
         enum WorkResult {
             Decoded(Box<(photocraft_io::ImportResult, bool)>),
@@ -1345,15 +1358,7 @@ impl Session {
                             }
                         });
                         match res {
-                            Ok(imported) => {
-                                #[cfg(windows)]
-                                if matches!(&verification, OpenVerification::ClaimedNative(_))
-                                    && !crate::link_watch::linked_files(&imported.0.document).is_empty()
-                                {
-                                    return Err(EngineError::Other("The updated editor cannot open a document with linked smart objects.".into()));
-                                }
-                                WorkResult::Decoded(Box::new(imported))
-                            }
+                            Ok(imported) => WorkResult::Decoded(Box::new(imported)),
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // This identity is the one read from the handle that was
                                 // estimated, and the verified import refused a handle that is
@@ -1374,6 +1379,10 @@ impl Session {
                 match &outcome {
                     WorkResult::PreflightNeeded { .. } => Ok(outcome),
                     WorkResult::Decoded(imported) => {
+                        #[cfg(windows)]
+                        if refuse_linked && !crate::link_watch::linked_files(&imported.0.document).is_empty() {
+                            return Err(EngineError::Other("The update editor cannot open a document with linked smart objects.".into()));
+                        }
                         ctx.progress(0.95, "Preparing layers");
                         warm_layer_bounds(&imported.0.document, || ctx.check())?;
                         if crate::type_extra_cmds::has_type_layers(&imported.0.document) {
@@ -1686,6 +1695,17 @@ impl Session {
         !self.jobs.running.is_empty()
     }
 
+    /// No worker or queued completion can still apply a document or file effect.
+    #[cfg(windows)]
+    pub fn update_file_workers_idle(&self) -> bool {
+        !self.jobs.spawn
+            && self.jobs.pending.is_none()
+            && self.jobs.running.is_empty()
+            && self.jobs.events.is_empty()
+            && self.jobs.inline.is_none()
+            && self.jobs.draining.is_empty()
+    }
+
     /// Running job `id`.
     pub fn job(&self, id: JobId) -> Option<JobInfo> {
         self.jobs.running.iter().find(|r| r.id == id).map(Running::info)
@@ -1786,6 +1806,8 @@ impl Session {
             return Err(EngineError::BadParams { cmd: id.to_string(), msg: "params must be a JSON object".into() });
         }
         let params = hooks.request_params.iter().find_map(|f| f(self, id, &params)).unwrap_or(params);
+        #[cfg(windows)]
+        self.check_update_file_effects(id, &params)?;
         // Untrusted sessions gate every command, including the ones a command runs on its own
         // behalf (`file.automate.conditionalModeChange` runs `image.mode.*`), before any side
         // effect.

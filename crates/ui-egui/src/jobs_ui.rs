@@ -320,7 +320,33 @@ pub fn start_open(
     let source_name = name;
     let name = &app.open_name(source_name);
     let error_source = (path.is_none() && name.as_str() != source_name).then(|| source_name.to_string());
-    match app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())? {
+    let started = app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())?;
+    finish_started_open(app, name, path, error_source, slot, order, started)
+}
+
+#[cfg(windows)]
+pub(crate) fn start_open_for_user_with_claim(
+    app: &mut PhotocraftApp,
+    path: &str,
+    claim: photocraft_io::FileIdentity,
+    slot: Option<usize>,
+    order: Option<OpenOrder>,
+) -> Result<(), String> {
+    let name = app.open_name(&crate::file_open::display_name(path));
+    let started = app.session.start_open_for_user_with_claim(&name, path.to_owned(), claim, app.background_jobs).map_err(|error| error.to_string())?;
+    finish_started_open(app, &name, Some(path.to_owned()), None, slot, order, started)
+}
+
+fn finish_started_open(
+    app: &mut PhotocraftApp,
+    name: &str,
+    path: Option<String>,
+    error_source: Option<String>,
+    slot: Option<usize>,
+    order: Option<OpenOrder>,
+    started: Started,
+) -> Result<(), String> {
+    match started {
         // Inline (wasm, or background jobs off): finish now, like a background open that ended at
         // once. A preflight keeps the slot and set order in its memory prompt.
         Started::Done(v) => finish_open(app, name, path.as_deref(), error_source.as_deref(), &v, slot, order),

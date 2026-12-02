@@ -81,6 +81,55 @@ fn saving_an_admitted_document_keeps_its_current_file_claim() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn retained_source_claims_its_live_tab_and_keeps_ordinary_open_local() {
+    let ordinary = tempfile::tempdir().unwrap();
+    let coordination = tempfile::tempdir().unwrap();
+    let original = ordinary.path().join("original.pcraft");
+    let separate = ordinary.path().join("separate.pcraft");
+    let document = Document::with_background("Document", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, photocraft_color::Color::WHITE);
+    std::fs::write(&original, photocraft_format::save_to_bytes(&document, &Default::default()).unwrap()).unwrap();
+    std::fs::copy(&original, &separate).unwrap();
+    let (original, separate) = (original.to_str().unwrap(), separate.to_str().unwrap());
+    let owner = crate::update_file_ownership::UpdateFileOwnership::new(coordination.path()).unwrap();
+    let peer = crate::update_file_ownership::UpdateFileOwnership::new(coordination.path()).unwrap();
+    let services = Services {
+        file_stamp: Some(Box::new(|path| {
+            let identity = photocraft_io::FileIdentity::of_path(std::path::Path::new(path)).ok()?;
+            Some(crate::FileStamp { len: identity.len, modified: Some(identity.modified), windows_file_id: identity.windows_file_id })
+        })),
+        ..Default::default()
+    };
+    let mut source = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    source.background_jobs = true;
+    let ctx = source.ctx().clone();
+    let drain = |source: &mut PhotocraftApp| {
+        let start = std::time::Instant::now();
+        while !source.jobs.opens.is_empty() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(30));
+            crate::jobs_ui::tick(source, &ctx);
+            std::thread::yield_now();
+        }
+    };
+    source.open_path(original).unwrap();
+    drain(&mut source);
+    assert_eq!(source.session.active().unwrap().path.as_deref(), Some(original));
+
+    let definite_refusal: Result<(), _> = source.admit_update_file_ownership(owner.clone(), || Err("offer was not sent".into()));
+    assert!(definite_refusal.is_err());
+    assert!(source.update_file_ownership.is_none());
+    assert!(peer.claim_document(original).is_ok());
+
+    source.admit_update_file_ownership(owner, || Ok(())).unwrap();
+    assert!(matches!(peer.claim_document(original), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+    source.open_path(separate).unwrap();
+    drain(&mut source);
+    assert_eq!(source.session.active().unwrap().path.as_deref(), Some(separate));
+    assert_eq!(source.session.documents().len(), 2);
+    assert!(matches!(peer.claim_document(separate), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+}
+
 /// Writes recorded by the fake writer: (path, bytes).
 type Written = Rc<RefCell<Vec<(String, Vec<u8>)>>>;
 

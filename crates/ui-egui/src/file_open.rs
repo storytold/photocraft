@@ -291,6 +291,10 @@ impl PhotocraftApp {
         slot: Option<usize>,
         order: Option<crate::jobs_ui::OpenOrder>,
     ) -> Result<Vec<String>, String> {
+        #[cfg(windows)]
+        if self.update_file_ownership.is_some() {
+            return Err(tl!("Use File > Open while an application update is managing files.").into());
+        }
         // Brushes/gradients go to the preset libraries (no document, no Open Recent entry).
         if let Some(r) = crate::preset_files_ui::open(self, path, bytes) {
             return r.map(|()| Vec::new());
@@ -348,6 +352,9 @@ impl PhotocraftApp {
         if self.update_file_ownership.as_ref().is_some_and(|owner| !owner.same_scope(claim.owner())) {
             return Err(tl!("The document belongs to a different update session.").into());
         }
+        if self.update_file_ownership.is_none() && !self.session.documents().is_empty() {
+            return Err(tl!("The updated editor must establish file ownership before opening documents.").into());
+        }
         let native = std::path::Path::new(&path);
         let extension = native.extension().and_then(std::ffi::OsStr::to_str);
         if !native.is_absolute() || !extension.is_some_and(|ext| ext.eq_ignore_ascii_case(photocraft_format::EXTENSION)) {
@@ -357,7 +364,9 @@ impl PhotocraftApp {
             return Err(tl!("That document is already open or opening in the updated editor.").into());
         }
         let status = crate::jobs_ui::start_claimed_native_open(self, &path, claim.identity())?;
-        self.update_file_ownership.get_or_insert_with(|| claim.owner().clone());
+        if self.update_file_ownership.is_none() {
+            self.enable_update_file_protection(claim.owner().clone());
+        }
         self.update_document_claims.insert(path, claim);
         Ok(status)
     }
@@ -383,6 +392,16 @@ impl PhotocraftApp {
         // Documents opening in the background are read on the worker too (a 2 GB PSB read
         // would block the window). Preset files (brushes, gradients) go the usual way.
         let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        #[cfg(windows)]
+        if let Some(owner) = &self.update_file_ownership {
+            if crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
+                return Err(tl!("Preset imports are unavailable while two application versions share file ownership.").into());
+            }
+            let claim = owner.claim_document(path).map_err(|error| error.to_string())?;
+            crate::jobs_ui::start_open_for_user_with_claim(self, path, claim.identity(), slot, order)?;
+            self.update_document_claims.insert(path.to_owned(), claim);
+            return Ok(Vec::new());
+        }
         if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
             crate::jobs_ui::start_open(
                 self,

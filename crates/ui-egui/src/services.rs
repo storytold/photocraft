@@ -291,6 +291,8 @@ pub type WriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
 pub struct FileStamp {
     pub len: u64,
     pub modified: Option<std::time::SystemTime>,
+    #[cfg(windows)]
+    pub windows_file_id: Option<(u64, u64)>,
 }
 
 /// The [`FileStamp`] of the file at a path, `None` when it can't be read.

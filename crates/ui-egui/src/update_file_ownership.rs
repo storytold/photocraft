@@ -221,6 +221,68 @@ impl UpdateDestinationClaim {
 }
 
 impl crate::PhotocraftApp {
+    /// Claim the live source's named documents before offering work to the updated process.
+    /// `enqueue` may return an error only when it is certain that it did not send the offer.
+    /// The receiver's eventual reply is a separate result and never causes local rollback here.
+    pub fn admit_update_file_ownership<T>(&mut self, owner: UpdateFileOwnership, enqueue: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        if self.update_file_ownership.is_some()
+            || !self.session.update_file_workers_idle()
+            || !self.prefs_rt.update_recovery_idle(self.services.recover.is_some())
+            || self.saving()
+            || self.printing()
+            || self.dialog_open()
+            || self.file_dialog_open()
+            || !self.held_opens.is_empty()
+            || !self.held_memory_prompts.is_empty()
+        {
+            return Err(tl!("Finish the current operation before opening the updated editor.").into());
+        }
+        if self.session.has_external_edit_family() {
+            return Err(tl!("Close documents with linked smart objects or open smart object contents before opening the updated editor.").into());
+        }
+        let mut claims = HashMap::new();
+        for state in self.session.documents() {
+            let Some(path) = state.path.as_deref() else { continue };
+            let claim = owner.claim_document(path).map_err(|error| error.to_string())?;
+            let identity = &claim.identity;
+            let stamp_matches = self.disk_stamps.get(&state.doc.id).is_some_and(|(recorded, stamp)| {
+                recorded == path && stamp.len == identity.len && stamp.modified == Some(identity.modified) && stamp.windows_file_id == identity.windows_file_id
+            });
+            if !stamp_matches {
+                return Err(crate::i18n::fmt(tl!("PhotoCraft could not verify the open document's file: {path}"), &[("path", path)]));
+            }
+            claims.insert(path.to_owned(), claim);
+        }
+
+        let previous = self.enable_update_file_protection(owner);
+        self.update_document_claims = claims;
+        let result = enqueue();
+        if result.is_err() {
+            self.update_document_claims.clear();
+            self.update_file_ownership = None;
+            self.session.set_update_file_restriction(previous.engine_restricted);
+            self.services.write = previous.write;
+            self.services.write_new = previous.write_new;
+            self.services.automation_write = previous.automation_write;
+        }
+        result
+    }
+
+    pub(crate) fn enable_update_file_protection(&mut self, owner: UpdateFileOwnership) -> OriginalWriters {
+        self.update_file_ownership = Some(owner);
+        let previous = OriginalWriters {
+            engine_restricted: self.session.set_update_file_restriction(true),
+            write: self.services.write.take(),
+            write_new: self.services.write_new.take(),
+            automation_write: self.services.automation_write.take(),
+        };
+        if previous.write.is_some() {
+            // Ordinary Save has its own verified destination; the byte sink has no file claim.
+            self.services.write = Some(Box::new(|_, _| Err(tl!("Use File > Save while an application update is managing files.").into())));
+        }
+        previous
+    }
+
     pub(crate) fn reserve_update_save(&self, path: &str, automation: bool) -> Result<Option<UpdateDestinationClaim>, String> {
         let Some(owner) = &self.update_file_ownership else { return Ok(None) };
         if automation {
@@ -238,6 +300,13 @@ impl crate::PhotocraftApp {
             self.update_document_claims.insert(claim.path().to_owned(), claim);
         }
     }
+}
+
+pub(crate) struct OriginalWriters {
+    engine_restricted: bool,
+    write: Option<crate::services::WriteFn>,
+    write_new: Option<crate::services::WriteFn>,
+    automation_write: Option<crate::services::AutomationWriteFn>,
 }
 
 fn resolve(path: &str) -> io::Result<(PathBuf, (u64, u64))> {

@@ -611,8 +611,16 @@ pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>, wa
         write_new: Some(Box::new(|path, bytes| photocraft_format::write_noreplace(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
         file_stamp: Some(Box::new(|path: &str| {
             // Follows a symlink, as Save writes through it to the file it points at.
-            let meta = std::fs::metadata(path).ok()?;
-            Some(photocraft_ui_egui::FileStamp { len: meta.len(), modified: meta.modified().ok() })
+            #[cfg(windows)]
+            {
+                let identity = photocraft_io::FileIdentity::of_path(Path::new(path)).ok()?;
+                Some(photocraft_ui_egui::FileStamp { len: identity.len, modified: Some(identity.modified), windows_file_id: identity.windows_file_id })
+            }
+            #[cfg(not(windows))]
+            {
+                let meta = std::fs::metadata(path).ok()?;
+                Some(photocraft_ui_egui::FileStamp { len: meta.len(), modified: meta.modified().ok() })
+            }
         })),
         same_file: Some(Box::new(|a: &str, b: &str| same_entry(Path::new(a), Path::new(b), same_file))),
         automation_read: automation.read,

@@ -3,6 +3,48 @@ use super::{Arc, Document, EngineError, LayerId, Result, Session, Value, channel
 use crate::color_channels;
 
 impl Session {
+    #[cfg(windows)]
+    pub fn has_external_edit_family(&self) -> bool {
+        !self.smart_links.is_empty() || self.documents().iter().any(|state| !crate::link_watch::linked_files(&state.doc).is_empty())
+    }
+
+    #[cfg(windows)]
+    pub fn set_update_file_restriction(&mut self, restricted: bool) -> bool {
+        std::mem::replace(&mut self.shared_update_files, restricted)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn check_update_file_effects(&self, id: &str, params: &Value) -> Result<()> {
+        if !self.shared_update_files {
+            return Ok(());
+        }
+        // Interactive opens and saves have editor-side claims. Engine file commands dispatched
+        // by an action, script or automation cannot publish through those claims.
+        let in_memory_file_command = matches!(
+            id,
+            "file.new"
+                | "file.newFromClipboard"
+                | "file.close"
+                | "file.closeAll"
+                | "file.closeOthers"
+                | "file.fileInfo"
+                | "file.automate.fitImage"
+                | "file.automate.conditionalModeChange"
+                | "file.automate.cropAndStraightenPhotos"
+                | "file.scripts.flattenAllLayerEffects"
+                | "file.scripts.flattenAllMasks"
+                | "file.scripts.deleteAllEmptyLayers"
+        );
+        if (id.starts_with("file.") && !in_memory_file_command)
+            || id.starts_with("layer.smartObjects.")
+            || matches!(id, "layer.quickExportAsPng" | "layer.exportAs" | "image.applyDataSet" | "pattern.export" | "measurementLog.export")
+            || (params.get("path").is_some() && matches!(id, "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save"))
+        {
+            return Err(EngineError::Disabled(id.into(), "This file effect is unavailable while two application versions share file ownership.".into()));
+        }
+        Ok(())
+    }
+
     /// Run a command by id with JSON params. Returns a JSON result.
     ///
     /// Any command accepts an optional `"coalesce": "<key>"` param: consecutive edits with the same

@@ -84,6 +84,10 @@ impl PhotocraftApp {
         slot: Option<usize>,
         order: Option<crate::jobs_ui::OpenOrder>,
     ) -> Result<Vec<String>, String> {
+        #[cfg(windows)]
+        if self.update_file_ownership.is_some() {
+            return Err(tl!("Use File > Open while an application update is managing files.").into());
+        }
         if let Some(r) = preset_files_ui::open(self, name, bytes) {
             return r.map(|()| Vec::new());
         }
