@@ -813,3 +813,7 @@ mod pen_gesture_owner_tests;
 #[cfg(test)]
 #[path = "path_selection_cursor_tests.rs"]
 mod path_selection_cursor_tests;
+
+#[cfg(test)]
+#[path = "canvas/delete_anchor_cursor_tests.rs"]
+mod delete_anchor_cursor_tests;
