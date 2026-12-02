@@ -223,3 +223,7 @@ mod file_info_title_labels_tests;
 #[cfg(test)]
 #[path = "view_cmds/actual_size_tests.rs"]
 mod actual_size_tests;
+
+#[cfg(test)]
+#[path = "view_show_artboard_names_tests.rs"]
+mod view_show_artboard_names_tests;

@@ -63,6 +63,7 @@ fn keeps_box_drag(id: &str) -> bool {
         "view.actualSize",
         "view.rotateView",
         "view.resetView",
+        photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND,
         "view.darkenInterface",
         "view.lightenInterface",
     ];
