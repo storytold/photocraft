@@ -570,8 +570,9 @@ stdio, and a value that is not a port is a usage error naming the variable. Impl
 | `methods` | the list above |
 
 `doc.place`, `file.placeEmbedded`, `file.placeLinked`, and `type.create` return `boundsLTRB` as
-`[left, top, right, bottom]` in document pixels, or `null` when a new text layer has no bounds.
-Their legacy `bounds` field holds the same value. The layer entries in `doc.inspect` and
+`[left, top, right, bottom]` in document pixels. For `type.create`, a text layer with a cached
+surface and no rendered pixels returns `[0, 0, 0, 0]`. If the text layer has no surface,
+the value is `null`. Their legacy `bounds` field holds the same value. The layer entries in `doc.inspect` and
 `document.inspect` keep `bounds` as `[x, y, width, height]` or `null`.
 
 An `index` targets that one call: `doc.place`, `doc.exportLayers`, `doc.exportDataSets`,
