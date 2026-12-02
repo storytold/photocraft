@@ -36,7 +36,8 @@ pub(super) fn thumbnail(app: &PhotocraftApp) -> Result<ColorImage, String> {
     let edge = w.max(h) as usize;
     let mut square = ColorImage::filled([edge, edge], Color32::WHITE);
     let (left, top) = ((edge - w as usize) / 2, (edge - h as usize) / 2);
-    for (i, rgba) in image.pixels.chunks_exact(4).enumerate() {
+    let (pixels, _) = image.pixels.as_chunks::<4>();
+    for (i, rgba) in pixels.iter().enumerate() {
         let alpha = u32::from(rgba[3]);
         let over_white = |channel: u8| ((u32::from(channel) * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
         // The dimensions above bound both sides and the byte count before indexing the destination.
