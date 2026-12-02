@@ -580,7 +580,7 @@ mod shortcuts;
 mod store;
 mod validate;
 
-pub use cmds::specs;
+pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, specs};
 pub use customize::MENU_COLORS;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
