@@ -18,9 +18,11 @@ fn panel_mesh_runs_from_top_left_to_bottom_right_with_equal_color_on_cross_diago
     assert_eq!(first.color, Color32::BLACK);
     assert_eq!(last.pos, bounds.right_bottom());
     assert_eq!(last.color, Color32::WHITE);
-    for pair in mesh.vertices.chunks_exact(2) {
-        assert_eq!(pair[0].color, pair[1].color, "both ends of a diagonal contour share the same color");
-        for vertex in pair {
+    let (pairs, remainder) = mesh.vertices.as_chunks::<2>();
+    assert!(remainder.is_empty(), "every contour has two vertices");
+    for [a, b] in pairs {
+        assert_eq!(a.color, b.color, "both ends of a diagonal contour share the same color");
+        for vertex in [a, b] {
             let at = ((vertex.pos.x - bounds.left()) / bounds.width() + (vertex.pos.y - bounds.top()) / bounds.height()) * 0.5;
             assert!((f32::from(vertex.color.r()) - at * 255.0).abs() <= 1.0);
         }
@@ -33,10 +35,11 @@ fn panel_mesh_runs_from_top_left_to_bottom_right_with_equal_color_on_cross_diago
 }
 
 fn mesh_area(mesh: &Mesh) -> f32 {
-    mesh.indices
-        .chunks_exact(3)
-        .map(|triangle| {
-            let [a, b, c] = triangle else { unreachable!() };
+    let (triangles, remainder) = mesh.indices.as_chunks::<3>();
+    assert!(remainder.is_empty(), "the mesh contains complete triangles");
+    triangles
+        .iter()
+        .map(|[a, b, c]| {
             let (a, b, c) = (mesh.vertices[*a as usize].pos, mesh.vertices[*b as usize].pos, mesh.vertices[*c as usize].pos);
             let (ab, ac) = (b - a, c - a);
             (ab.x * ac.y - ab.y * ac.x).abs() * 0.5
@@ -86,7 +89,7 @@ fn empty_or_invalid_thumbnail_geometry_produces_no_mesh() {
 
 #[test]
 fn the_gradients_panel_renders_square_cells_and_keeps_named_selection() {
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     let name = "Diagonal panel test";
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
