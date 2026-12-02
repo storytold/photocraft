@@ -93,12 +93,15 @@ fn relinking_a_missing_layer_lists_it_locally_at_once() {
 
 #[test]
 fn the_linked_button_and_ui_set_list_the_same_found_links() {
-    let mut f = fixture();
-    let session = std::mem::take(&mut f.app.session);
-    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default())
-    });
+    let f = fixture();
+    let app = f.app;
+    // Draw the actual Layers panel in its own room, independent of workspace dock sizes and tab visibility.
+    PhotocraftApp::setup_context(app.ctx(), Default::default());
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(600.0, 800.0))
+        .with_max_steps(64)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::layers::layers(app, ui), app);
     h.state_mut().ui.layer_filter = filter(FilterBy::SmartObject, |_| {});
     h.run_steps(8);
     h.get_by_label("Filter for smart objects linked locally").click();
