@@ -154,7 +154,16 @@ pub fn stroke_coverage(stroke: &Stroke) -> (Rect, Vec<f32>) {
 /// real extent rather than an estimate from the input points. Only then is the `width × height`
 /// buffer allocated, which is what callers need bounded.
 pub fn stroke_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
-    let mut r = crate::StrokeRenderer::new(&stroke.brush, None, 1.0);
+    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::new(&stroke.brush, None, 1.0))
+}
+
+/// History Brush's coverage with the same extent admission as [`stroke_coverage_within`].
+/// Live strokes use [`crate::StrokeRenderer::for_history_brush`] for the identical dab policy.
+pub fn history_brush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
+    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::for_history_brush(&stroke.brush))
+}
+
+fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRenderer) -> Option<(Rect, Vec<f32>)> {
     r.push(&stroke.points);
     r.finish();
     let b = r.bounds();
@@ -163,6 +172,10 @@ pub fn stroke_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect,
     }
     Some(r.dense_coverage())
 }
+
+#[cfg(test)]
+#[path = "history_brush_light_pressure_tests.rs"]
+mod history_brush_light_pressure_tests;
 
 /// Index of the alpha channel, if the format has one.
 #[inline]
