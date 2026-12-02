@@ -169,6 +169,7 @@ pub(crate) mod params {
         },
         ParamFamily {
             check: Some(crate::view_cmds::dialogs::batch_check),
+            footer: Some(crate::view_cmds::dialogs::batch_error_action),
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == "file.automate.batch", filter_dialog::run)
         },
@@ -381,7 +382,7 @@ pub(crate) mod params {
     }
 
     /// Starts the picker a path row asked for, in the folder the row's current path names.
-    fn start_pick(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, request: PathRequest) {
+    pub(crate) fn start_pick(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, request: PathRequest) {
         const PURPOSE: &str = "dialog";
         let current = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|dialog| match dialog.fields().get(&request.key) {
             Some(FieldValue::Text(text)) if !text.is_empty() => Some(PathBuf::from(text)),

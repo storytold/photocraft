@@ -556,13 +556,13 @@ fn batch_form(app: &PhotocraftApp, dir: &str) -> Option<(Vec<Param>, DialogField
 }
 
 const BATCH_ERRORS: &str = "__batchErrors";
+const BATCH_LOG_PICK: &str = "batch.errorLog";
 
 fn batch_errors_row() -> Param {
     use craft::ui::buttons::Button;
     use craft::ui::contract::{Entry, clicked};
     use craft::ui::display::{Elide, Text};
     use craft::ui::pickers::Select;
-    use craft::ui::runtime::requests::{PathFilter, PathRequest};
     Param::custom(BATCH_ERRORS, tl!("Errors"), |ui, fields, requests| {
         let entries = [Entry::new("stop", tl!("Stop for Errors")), Entry::new("log", tl!("Log Errors to File"))];
         ui.vertical(|ui| {
@@ -574,7 +574,7 @@ fn batch_errors_row() -> Param {
                 }
                 let logging = fields.text(BATCH_ERRORS) == Some("log");
                 if clicked(&Button::new(tl!("Save As…")).enabled(logging).show(ui)) {
-                    requests.request_path(PathRequest::save("errorLog", "Untitled.txt", [PathFilter::new(tl!("Log (*.TXT)"), &["txt"])]));
+                    requests.request_action(BATCH_LOG_PICK);
                 }
                 picked.response().clone()
             });
@@ -595,6 +595,21 @@ fn batch_errors_row() -> Param {
         fields.set(key, FieldValue::Text(value.into()));
         Ok(())
     })
+}
+
+/// A custom row asks for an action; the hosted form's existing path handler owns the picker and answer.
+pub(crate) fn batch_error_action(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, action: &str) {
+    use craft::ui::dialog::StackDialog as _;
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    use craft::ui::runtime::requests::{PathFilter, PathRequest};
+    let logging = app
+        .framework
+        .dialogs
+        .get_by_id::<HostedParamDialog>(id)
+        .is_some_and(|dialog| dialog.key() == Some("file.automate.batch") && dialog.fields().text(BATCH_ERRORS) == Some("log"));
+    if action == BATCH_LOG_PICK && logging {
+        crate::dialogs::params::start_pick(app, ctx, id, PathRequest::save("errorLog", "Untitled.txt", [PathFilter::new(tl!("Log (*.TXT)"), &["txt"])]));
+    }
 }
 
 /// Only the Batch form translates the Errors choice. Script defaults and recorded ATN policy stay engine-owned.

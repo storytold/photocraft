@@ -140,6 +140,22 @@ fn malformed_automation_values_are_refused_without_replacing_valid_policy_or_pat
 }
 
 #[test]
+fn picker_actions_recheck_the_live_logging_choice_and_ignore_closed_dialogs() {
+    let files = Arc::new(ScriptedFiles::new());
+    let mut h = harness(Some(files.clone()));
+    let id = open(&mut h);
+    let ctx = h.ctx.clone();
+    super::batch_error_action(h.state_mut(), &ctx, id, super::BATCH_LOG_PICK);
+    assert!(files.requests().is_empty(), "a queued action cannot bypass Stop's disabled button");
+    set(&mut h, id, super::BATCH_ERRORS, json!("log"));
+    super::batch_error_action(h.state_mut(), &ctx, id, "unrelated");
+    assert!(files.requests().is_empty());
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    super::batch_error_action(h.state_mut(), &ctx, id, super::BATCH_LOG_PICK);
+    assert!(files.requests().is_empty(), "closing the form retires its picker action");
+}
+
+#[test]
 fn form_translation_overrides_stale_engine_flags_without_changing_script_params() {
     for (choice, stop, include) in [("stop", true, false), ("log", false, true)] {
         let mut fields = craft::ui::patterns::form_dialogs::DialogFields::new();
