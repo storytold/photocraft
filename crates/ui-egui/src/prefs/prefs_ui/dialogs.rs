@@ -272,17 +272,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     let custom = PrefsCustom::new(app, false);
     let saved_rev = app.session.prefs.rev();
     let words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), host.lang()));
-    let dialog = PrefsDialog {
-        doc: Some(doc),
-        state,
-        saved_rev,
-        labels: host.lang(),
-        words,
-        custom,
-        pick: None,
-        range_alert: None,
-        edits: Vec::new(),
-    };
+    let dialog = PrefsDialog { doc: Some(doc), state, saved_rev, labels: host.lang(), words, custom, pick: None, range_alert: None, edits: Vec::new() };
     app.framework.dialogs.open(dialog);
 }
 
