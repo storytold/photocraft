@@ -6,7 +6,7 @@ use craft::ui::runtime::windows::WindowHost;
 use egui::accesskit::{Role, Toggled};
 use egui::{Key, Modifiers, PointerButton};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use photocraft_engine::prefs::Cursors;
 use serde_json::json;
 
