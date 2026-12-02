@@ -88,7 +88,7 @@ pub fn params(f: &DialogFields) -> Value {
     });
     // An empty name gets the next "Layer N", as the Layers panel button does.
     if let Some(name) = f.text("name").filter(|n| !n.trim().is_empty()) {
-        p["name"] = json!(name);
+        p["name"] = json!(name.trim_matches(' '));
     }
     p
 }
@@ -129,6 +129,10 @@ pub(crate) mod testing {
         app.framework.dialogs.set_json_field(&ctx, id, field, value)
     }
 }
+
+#[cfg(test)]
+#[path = "new_layer_name_trim_tests.rs"]
+mod new_layer_name_trim_tests;
 
 #[cfg(test)]
 mod tests {

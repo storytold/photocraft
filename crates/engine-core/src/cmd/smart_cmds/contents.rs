@@ -159,7 +159,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
     let prev = s.active;
     s.active = Some(parent);
     s.note_active_change();
-    let r = s.edit("Edit Contents", |doc, _| {
+    let r = s.edit("Update Smart Objects", |doc, _| {
         let ids = instances(doc, link.contents_id);
         if ids.is_empty() {
             return Err(other("the smart object's instances were removed"));
