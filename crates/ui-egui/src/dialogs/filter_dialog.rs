@@ -346,6 +346,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     options.retain(|(id, _)| allowed.contains(id));
                 }
             }
+            // This dialog mirrors the native Name field's UTF-16 budget; scripted commands remain unlimited (#18231).
+            if command == "edit.defineBrushPreset" && p.key == "name" {
+                p = p.max_utf16_units(240);
+            }
             // Never retain document ids, free-form paths or raw JSON in the remembered values.
             if matches!(p.kind, ParamKind::Text { .. }) {
                 p = p.not_remembered();
@@ -1456,6 +1460,9 @@ pub struct FilterPreviewKey {
 
 #[cfg(test)]
 mod artboard_from_layers_size_range_tests;
+#[cfg(test)]
+#[path = "define_brush_name_length_tests.rs"]
+mod define_brush_name_length_tests;
 #[cfg(test)]
 mod global_light_angle_range_tests;
 #[cfg(test)]
