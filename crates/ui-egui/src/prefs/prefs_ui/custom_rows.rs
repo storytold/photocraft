@@ -179,7 +179,7 @@ fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let units =
         [Entry::new(prefs::RawResolutionUnit::PixelsPerInch, tl!("pixels/inch")), Entry::new(prefs::RawResolutionUnit::PixelsPerCentimeter, tl!("pixels/cm"))];
     Row::new().show(ui, |ui, _| {
-        let shown = NumberField::new(tl!("Resolution"), Bind::given(Some(start))).range(lo..=hi).step(1.0).codec(codec).show(ui);
+        let shown = NumberField::new(tl!("Resolution"), Bind::given(Some(start))).range(lo..=hi).step(1.0).codec(codec.clone()).show(ui);
         if let Some(next) = shown.edit.events.landed().cloned().flatten() {
             draft.set(RAW_RESOLUTION, &(next.round().clamp(lo, hi) as u32));
         }

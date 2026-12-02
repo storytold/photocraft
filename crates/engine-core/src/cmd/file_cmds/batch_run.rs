@@ -1169,6 +1169,9 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 scratch.recording.script_steps = script_steps.get();
                 scratch.prefs.edit(|prefs| {
                     prefs.actions = action_prefs.clone();
+                    // Recorded commands can open another RAW with the caller's resolution.
+                    prefs.raw_defaults.resolution = raw_settings.resolution;
+                    prefs.raw_defaults.resolution_unit = raw_settings.resolution_unit;
                     // Only this entry: the scratch session keeps every other remembered dialog value at its default.
                     if let Some(workspace) = &caf_workspace {
                         prefs.dialogs.insert(crate::atn_cmds::CAF_WORKSPACE_PREFS.into(), workspace.clone());

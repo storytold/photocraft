@@ -74,10 +74,18 @@ fn batch_and_image_processor_keep_the_converted_resolution() {
     };
     let output = |dir_name| dir.path().join(dir_name);
 
-    let ordinary = json!({"input":[path],"output":output("ordinary"),"format":"psd","suppressWarnings":true,"steps":[]});
-    let result = session.execute("file.automate.batch", ordinary).unwrap();
+    let quiet = json!({"input":[path],"output":output("quiet"),"format":"psd","suppressWarnings":true,"steps":[]});
+    let result = session.execute("file.automate.batch", quiet).unwrap();
     assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
-    assert_output("ordinary");
+    assert_output("quiet");
+
+    let ordinary_nested = json!({"input":[path],"output":output("ordinary-outer"),"format":"psd",
+        "steps":[["file.automate.batch",{"input":[path],"output":output("ordinary-nested"),"format":"psd","steps":[]}]]});
+    let result = session.execute("file.automate.batch", ordinary_nested).unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    assert_output("ordinary-outer");
+    assert_output("ordinary-nested");
+    assert!(session.documents().is_empty(), "Batch inputs stay in their scratch sessions");
 
     let nested = json!({"input":[path],"output":output("outer"),"format":"psd","overrideOpen":true,
         "steps":[["file.openAs",{"path":"/recorded.dng"}],
