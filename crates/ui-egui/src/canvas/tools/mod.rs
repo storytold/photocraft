@@ -25,8 +25,8 @@ use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton};
 use craft::draw::ui::{CropShown, CropToolPass};
 use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{
-    Autoscroll, CanvasTool, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, StandInKey, ToolAccess, ToolAction,
-    ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool,
+    Autoscroll, CanvasTool, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, StandInKey, ToolAccess, ToolAction, ToolClaims,
+    ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool,
 };
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::{keys, pointer};
@@ -716,11 +716,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     if !app.ui.tool_options.zoom_scrubby {
         let mods = pointer::mods(&ctx);
         // Use the same held Space and modifiers as ToolHost. ZoomDrag keeps this choice from the pointer press.
-        if (mods.cmd || mods.ctrl)
-            && !mods.alt
-            && tools.momentary.held() != Some(MomentaryCommands::ZoomOut)
-            && keys::held(&ctx).contains(&Key::Space)
-        {
+        if (mods.cmd || mods.ctrl) && !mods.alt && tools.momentary.held() != Some(MomentaryCommands::ZoomOut) && keys::held(&ctx).contains(&Key::Space) {
             momentary_navigation.scrubby_zoom = false;
         }
     }
