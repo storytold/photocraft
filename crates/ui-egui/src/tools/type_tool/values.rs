@@ -118,9 +118,18 @@ pub(crate) fn digit_entries() -> Vec<(String, String)> {
 /// (a 12 pt layer scaled 200 % reads 24 pt).
 pub(crate) fn character_values(app: &PhotocraftApp) -> CharacterValues {
     let (chars, _) = target_styles(app);
+    // #17900: all-auto leading stays Auto across sizes (do not fold laid-out Auto×size values into Mixed).
+    let all_auto_leading = chars.iter().all(|c| c.leading_pt.is_none());
     let mut values = chars.iter().map(style_character_values);
     let first = values.next().unwrap_or_default();
     let mut v = values.fold(first, |a, b| a.mixed_with(&b));
+    if all_auto_leading && !chars.is_empty() {
+        v.leading = Some(Leading::Auto);
+    }
+    // Photoshop blanks the family when several type layers mix styles, even if the family string matches.
+    if chars.len() > 1 && v.style.is_none() {
+        v.family = None;
+    }
     let k = shown_scale(app);
     v.size = v.size.map(|s| s * k);
     v.leading = v.leading.map(|l| match l {
@@ -507,3 +516,7 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, rgb: Option<[f32; 3]>) {
     let f = app.session.tools.foreground;
     let _ = open_color_picker(app, rgb.unwrap_or([f[0], f[1], f[2]]));
 }
+
+#[cfg(test)]
+#[path = "character_mixed_fields_tests.rs"]
+mod character_mixed_fields_tests;
