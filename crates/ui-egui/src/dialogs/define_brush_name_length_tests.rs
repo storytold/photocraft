@@ -36,10 +36,9 @@ fn typing_and_paste_keep_the_first_240_utf16_units_and_ok_stores_exactly_them() 
                 h.input_mut().events.push(egui::Event::Paste(input));
                 h.run_steps(2);
             } else {
-                for c in input.chars() {
-                    h.input_mut().events.push(egui::Event::Text(c.to_string()));
-                    h.run_steps(1);
-                }
+                // Each typed character is a separate input event; one frame keeps the regression quick.
+                h.input_mut().events.extend(input.chars().map(|c| egui::Event::Text(c.to_string())));
+                h.run_steps(2);
             }
             h.run_steps(2);
             let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields();
