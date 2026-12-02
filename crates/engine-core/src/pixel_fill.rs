@@ -9,11 +9,77 @@ use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use crate::{EngineError, Result};
 
 /// The blend modes the reference application greys in its Fill, Stroke and Fade Mode lists for a document of `mode`
-/// at `depth` (#13806, #14647, #17477); Duotone and Multichannel 8-bit grey the same as Grayscale 8-bit. Combinations
-/// it wasn't measured in (Grayscale 16/32, Lab 16, CMYK 16, Duotone and Multichannel 16…) grey none.
+/// at `depth` (#13806, #14647, #17477); Duotone and Multichannel 8-bit grey the same as Grayscale 8-bit. Indexed keeps
+/// only Normal (listed as Threshold there) and Dissolve, Bitmap also Darken and Lighten (#17476); the Paint.NET modes,
+/// which those lists never show, are refused there too. Combinations it wasn't measured in (Grayscale 16/32, Lab 16,
+/// CMYK 16, Duotone and Multichannel 16…) grey none.
 pub fn greyed_modes(mode: ColorMode, depth: SampleType) -> &'static [BlendMode] {
     use BlendMode::*;
     match (mode, depth) {
+        (ColorMode::Indexed, _) => &[
+            Darken,
+            Multiply,
+            ColorBurn,
+            LinearBurn,
+            DarkerColor,
+            Lighten,
+            Screen,
+            ColorDodge,
+            LinearDodge,
+            LighterColor,
+            Overlay,
+            SoftLight,
+            HardLight,
+            VividLight,
+            LinearLight,
+            PinLight,
+            HardMix,
+            Difference,
+            Exclusion,
+            Subtract,
+            Divide,
+            Hue,
+            Saturation,
+            Color,
+            Luminosity,
+            Reflect,
+            Glow,
+            Negation,
+            Xor,
+            PaintNetColorBurn,
+            PaintNetColorDodge,
+        ],
+        (ColorMode::Bitmap, _) => &[
+            Multiply,
+            ColorBurn,
+            LinearBurn,
+            DarkerColor,
+            Screen,
+            ColorDodge,
+            LinearDodge,
+            LighterColor,
+            Overlay,
+            SoftLight,
+            HardLight,
+            VividLight,
+            LinearLight,
+            PinLight,
+            HardMix,
+            Difference,
+            Exclusion,
+            Subtract,
+            Divide,
+            Hue,
+            Saturation,
+            Color,
+            Luminosity,
+            Reflect,
+            Glow,
+            Negation,
+            Xor,
+            PaintNetColorBurn,
+            PaintNetColorDodge,
+        ],
         (ColorMode::Grayscale | ColorMode::Duotone | ColorMode::Multichannel, SampleType::U8) => {
             &[DarkerColor, LighterColor, Hue, Saturation, Color, Luminosity]
         }
@@ -33,6 +99,11 @@ pub fn check_mode_available(cmd: &str, doc: &Document, blend: BlendMode) -> Resu
     let model = match doc.mode {
         ColorMode::Rgb => "RGB".to_string(),
         ColorMode::Cmyk => "CMYK".to_string(),
+        // Their greyed modes hold at every depth, so the depth is not named.
+        ColorMode::Indexed => {
+            return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available in Indexed Color documents", blend.label()) });
+        }
+        ColorMode::Bitmap => return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available in Bitmap documents", blend.label()) }),
         other => format!("{other:?}"),
     };
     Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available in {model} {}-bit documents", blend.label(), doc.depth.bits()) })
@@ -99,13 +170,13 @@ pub fn read_rgba(src: &Surface, area: Rect, purpose: &str) -> Result<Vec<[f32; 4
 /// a paste into a layer mask or channel, which keeps the pasted pixels' luminosity (#1035).
 pub fn composite_over(surf: &mut Surface, src: &Surface, area: Rect, limit: Option<&Surface>) -> Result<()> {
     let source = Source::Pixels(area, read_rgba(src, area, "pasting pixels")?);
-    blend_into(surf, area, &source, limit, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false })
+    blend_into(surf, area, &source, limit, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false })
 }
 
 /// `area` of `surf` filled with an opaque `color` (Normal, 100 %), weighted by `sel` when given:
 /// Clear on a targeted alpha channel or the Quick Mask (#2734).
 pub fn fill_color(surf: &mut Surface, area: Rect, color: [f32; 4], sel: Option<&Surface>) -> Result<()> {
-    blend_into(surf, area, &Source::Color(color), sel, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false })
+    blend_into(surf, area, &Source::Color(color), sel, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false })
 }
 
 /// Reuse Edit › Fill's compositing for Edit › Stroke. The stroke's rasterized band
@@ -126,7 +197,7 @@ pub fn blend_color_mask(
         Some(cmyk) if color[3] >= 1.0 => Source::Cmyk { rgba: color, cmyk },
         _ => Source::Color(color),
     };
-    blend_into(surf, area, &source, Some(coverage), Blend { mode, opacity, keep_alpha: preserve_transparency, restore: false })
+    blend_into(surf, area, &source, Some(coverage), Blend { mode, opacity, keep_alpha: preserve_transparency, restore: false, threshold: false })
 }
 
 /// How the source goes onto the target.
@@ -138,6 +209,9 @@ pub struct Blend {
     pub keep_alpha: bool,
     /// Normal mode replaces the pixels, transparency included (History: back to that state).
     pub restore: bool,
+    /// Each pixel is either fully painted or left as it is, at a coverage of one half (an Indexed
+    /// Color document's fill, which never blends towards a colour outside the table).
+    pub threshold: bool,
 }
 
 /// `d` moved towards `c` by `k`, in premultiplied space (straight RGBA in and out).
@@ -198,6 +272,59 @@ pub fn blend_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&
     let done = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     surf.put_tiles(done);
     Ok(())
+}
+
+/// Map the pixels of `r` that differ from `pre` to their nearest entry of `table`, with no dither,
+/// so a fill in an Indexed Color document never leaves the colour table. One tile at a time. With
+/// `keep_alpha` (Preserve Transparency, locked transparency) each pixel keeps its alpha and only its
+/// colour snaps, as if opaque; otherwise the table's transparent entry may take a mostly clear pixel.
+pub fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: &mut Surface, r: Rect, keep_alpha: bool) {
+    use photocraft_algo::quantize::{Dither, quantize};
+    if table.colors.is_empty() {
+        return;
+    }
+    let fmt = surf.format();
+    let n = fmt.channels();
+    let mut enc = [0.0f32; 8];
+    for tc in r.tiles() {
+        let t = tc.rect().intersect(&r);
+        if t.is_empty() || !surf.has_tiles_in(t) {
+            continue;
+        }
+        let (before, mut data) = (pre.read_region(t), surf.read_region(t));
+        let (mut changed, mut px) = (Vec::new(), Vec::new());
+        for (i, (q, b)) in data.chunks_exact(n).zip(before.chunks_exact(n)).enumerate() {
+            if q != b {
+                changed.push(i);
+                px.push(to_rgba(&fmt, q));
+            }
+        }
+        if px.is_empty() {
+            continue;
+        }
+        let w = px.len();
+        let alphas: Vec<f32> = if keep_alpha { px.iter_mut().map(|c| std::mem::replace(&mut c[3], 1.0)).collect() } else { Vec::new() };
+        quantize(&mut px, w, &table.colors, Dither::None, 0.0, table.transparent.map(usize::from));
+        if keep_alpha {
+            px.iter_mut().zip(&alphas).for_each(|(c, a)| c[3] = *a);
+        }
+        let mut mapped = changed.into_iter().zip(px).peekable();
+        let mut moved = false;
+        for (i, q) in data.chunks_exact_mut(n).enumerate() {
+            if let Some((_, c)) = mapped.next_if(|(j, _)| *j == i) {
+                let m = from_rgba_into(&fmt, c, &mut enc);
+                for (d, v) in q.iter_mut().zip(enc.iter().take(m)) {
+                    moved |= (*d - *v).abs() > 1e-6;
+                    *d = *v;
+                }
+            }
+        }
+        // Already table colours (a snapped fill colour's shared solid tiles): writing them back
+        // would copy every shared tile for nothing.
+        if moved {
+            surf.write_region(t, &data);
+        }
+    }
 }
 
 /// Snap every pixel of `area` that `sel` covers (all of them without one) to black below 50 % grey and to white from
@@ -295,7 +422,7 @@ impl<'a> Mask<'a> {
 
 /// Blend into one tile's encoded pixels (`bytes`, the tile at `origin`) over `tr`.
 pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rect, tr: Rect, source: &Source, mask: Option<&Mask>, b: Blend) {
-    let Blend { mode, opacity, keep_alpha, restore } = b;
+    let Blend { mode, opacity, keep_alpha, restore, threshold } = b;
     let n = fmt.channels();
     let bpp = fmt.bytes_per_pixel();
     let blend = if mode == BlendMode::Dissolve { BlendMode::Normal } else { mode };
@@ -317,6 +444,9 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
         let row = (y - origin.y0) as usize * TILE_SIZE as usize;
         for x in tr.x0..tr.x1 {
             let mut k = mask.map_or(1.0, |m| m.at(x, y)) * opacity;
+            if threshold {
+                k = if k >= 0.5 { 1.0 } else { 0.0 };
+            }
             if k <= 0.0 {
                 continue;
             }

@@ -21,8 +21,23 @@ use crate::type_cmds::{
 };
 use crate::{EngineError, Result, Session};
 
-/// Photoshop's Paste Lorem Ipsum filler.
-pub const LOREM_IPSUM: &str = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.";
+/// One paragraph of Paste Lorem Ipsum filler.
+pub const LOREM_IPSUM: &str = concat!(
+    "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. ",
+    "Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. ",
+    "Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. ",
+    "Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum. ",
+    "Neque porro quisquam est qui dolorem ipsum quia dolor sit amet, consectetur, adipisci velit. ",
+    "Dum verba in pagina disponuntur, lector ordinem litterarum et spatium inter lineas considerat. ",
+    "Scriptor idem initium retinet et diversas sententias addit, ut forma paginae sine imagine clarius appareat. ",
+    "Alia verba brevia sunt, alia longiora, et finis cuiusque lineae pro latitudine spatii mutatur. ",
+    "Interdum pagina amplior plures litteras recipit, interdum angusta paucis verbis impletur. ",
+    "Utraque forma exemplum praebet, dum verba suo ordine manent.",
+);
+
+#[cfg(test)]
+#[path = "type_paste_lorem_length_tests.rs"]
+mod paste_lorem_length_tests;
 
 // ---------- predicates ----------
 
@@ -189,17 +204,37 @@ fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
         let [x0, y0, x1, y1] = l.bounds().unwrap_or([0.0, -t.size_pt, t.size_pt, 0.0]);
         // A little slack so no line re-wraps; the box keeps the text where it was.
         let width = (x1 - x0).max(1.0) + indents + (size_px * 0.5).max(4.0);
-        let height = (y1 - y0).max(1.0) + size_px * 0.5;
+        let text_height = (y1 - y0).max(1.0);
+        let probe_height = text_height + size_px * 0.5;
         let x = match ps.align {
             TextAlign::Center | TextAlign::JustifyCenter => -width / 2.0,
             TextAlign::Right | TextAlign::JustifyRight => -width,
             _ => 0.0,
         };
         let mut probe = t.clone();
-        probe.shape = TextShape::Box { x, y: y0, width, height };
+        probe.shape = TextShape::Box { x, y: y0, width, height: probe_height };
         // Box text puts the first baseline at the box top plus the ascender height: measure it and
         // shift the box so that baseline stays at the point-text anchor (y = 0).
-        let b0 = layout_at(dpi, &probe).lines.first().map_or(0.0, |ln| ln.baseline);
+        let boxed = layout_at(dpi, &probe);
+        let b0 = boxed.lines.first().map_or(0.0, |ln| ln.baseline);
+        let mut height = text_height;
+        if t.text.is_empty() || l.lines.is_empty() {
+            height = probe_height;
+        } else if l.lines.len() == 1 {
+            // A single line still gets its leading. Across multiple lines the bounds already
+            // account for the laid-out baseline spacing.
+            let leading = l
+                .glyphs
+                .iter()
+                .map(|glyph| {
+                    let style = &l.styles[glyph.style as usize];
+                    style.leading_pt.map_or(ps.auto_leading * l.faces[glyph.face as usize].size_px, |points| points * l.px_per_pt)
+                })
+                .fold(0.0, f32::max);
+            height = height.max(leading);
+        }
+        // The box uses ascender placement; keep every baseline that fit the original probe.
+        height = height.max(boxed.lines.last().map_or(0.0, |ln| ln.baseline - y0));
         let y = y0 - b0;
         t.shape = TextShape::Box { x: 0.0, y: 0.0, width, height };
         t.transform = then_translate(&t.transform, f64::from(x), f64::from(y));
@@ -800,10 +835,17 @@ fn paste_lorem(s: &mut Session, p: &Value) -> Result<Value> {
     // else the active layer when it is a type layer.
     let new = p.get("new").and_then(Value::as_bool) == Some(true);
     if !new && (explicit_layer(s, p)?.is_some() || has_text(s).is_ok()) {
-        let caret = with_text(s, p, "Paste Lorem Ipsum", |t, _| {
-            let at = p.get("at").and_then(Value::as_u64).map_or(t.text.len(), |c| byte_index(&t.text, c as usize));
-            replace_text(t, at, at, LOREM_IPSUM);
-            Ok(char_index(&t.text, at + LOREM_IPSUM.len()))
+        let range_end = p.get("end").and_then(Value::as_u64);
+        // The editor sends a range and its typing session's coalesce key. A new layer keeps its
+        // existing creation step; the first edit of an existing layer gets the type-edit label.
+        let label = if range_end.is_some() && p.get("coalesce").and_then(Value::as_str).is_some() { "Edit Type Layer" } else { "Paste Lorem Ipsum" };
+        let caret = with_text(s, p, label, |t, _| {
+            let to_byte = |c| byte_index(&t.text, usize::try_from(c).unwrap_or(usize::MAX));
+            let at = p.get("at").and_then(Value::as_u64).map_or(t.text.len(), to_byte);
+            let end = range_end.map_or(at, to_byte);
+            let start = at.min(end);
+            replace_text(t, start, at.max(end), LOREM_IPSUM);
+            Ok(char_index(&t.text, start + LOREM_IPSUM.len()))
         })?;
         return Ok(json!({"caret": caret}));
     }
@@ -816,19 +858,46 @@ fn paste_lorem(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn update_all(s: &mut Session) -> Result<Value> {
-    let mut n = 0;
-    s.edit("Update All Text Layers", |doc, _| {
-        let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-        let ids: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).map(|(_, _, l)| l.id).collect();
-        for id in ids {
-            if let Some(Layer { content: LayerContent::Text(t), .. }) = doc.layer_mut(id) {
-                refresh_at(dpi, format, t);
-                n += 1;
-            }
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let mut texts = doc
+        .walk()
+        .into_iter()
+        .filter_map(|(_, _, l)| match &l.content {
+            LayerContent::Text(text) => Some((l.id, text)),
+            _ => None,
+        })
+        .peekable();
+    if texts.peek().is_none() {
+        return Ok(json!({"updated": 0}));
+    }
+    let generation = photocraft_raster::spill::read_error_generation();
+    doc.scratch_health().map_err(EngineError::Other)?;
+    let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+    let mut count = 0;
+    let mut changes = Vec::new();
+    for (id, text) in texts {
+        let mut refreshed = text.clone();
+        refresh_at(dpi, format, &mut refreshed);
+        // An identical render keeps its existing PSD block, including imported metadata.
+        // A missing block can still be restored even if its pixels were already current.
+        if text.cache != refreshed.cache || (text.psd_raw.is_none() && refreshed.psd_raw.is_some()) {
+            changes.push((id, refreshed.cache, refreshed.psd_raw));
         }
-        Ok(())
-    })?;
-    Ok(json!({"updated": n}))
+        count += 1;
+    }
+    photocraft_raster::spill::check_since(generation).and_then(|()| doc.scratch_health()).map_err(EngineError::Other)?;
+    if !changes.is_empty() {
+        s.edit("Update All Text Layers", |doc, _| {
+            for (id, cache, psd_raw) in changes {
+                if let Some(Layer { content: LayerContent::Text(text), .. }) = doc.layer_mut(id) {
+                    text.cache = cache;
+                    text.psd_raw = psd_raw;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(json!({"updated": count}))
 }
 
 fn style_font_missing(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> bool {
@@ -925,8 +994,14 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
     if missing.is_empty() {
         return Ok(json!({"missing": [], "replaced": 0}));
     }
+    // A map that names none of the missing families replaces nothing, and that adds no History state (#18324).
+    if !missing.iter().any(|f| pick(f).is_some()) {
+        return Ok(json!({"missing": missing, "replaced": 0}));
+    }
+    // The state is named after what ran: the fonts of a map, or all of them (#18324).
+    let name = if all { "Replace All Missing Fonts" } else { "Replace Fonts" };
     let mut n = 0;
-    s.edit("Replace Missing Fonts", |doc, _| {
+    s.edit(name, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         for id in &ids {
             if let Some(Layer { content: LayerContent::Text(t), .. }) = doc.layer_mut(*id) {
@@ -1098,7 +1173,7 @@ pub fn specs() -> Vec<CommandSpec> {
             set_path_placement
         ),
         spec!("type.detachFromPath", "Release Type from Path", &[], LP, is_path_text, detach_from_path),
-        spec!("type.updateAllTextLayers", "Update All Text Layers", &["Type"], "{}", any_text, |s, _| update_all(s)),
+        spec!("type.updateAllTextLayers", "Update All Text Layers", &["Type"], "{}", has_doc, |s, _| update_all(s)),
         spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &["Type"], "{} (with the default family)", any_text, |s, _| replace_fonts(
             s,
             &serde_json::Map::new(),
@@ -1116,7 +1191,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.pasteLoremIpsum",
             "Paste Lorem Ipsum",
             &["Type"],
-            r##"{"layer":id?,"at":char? (default end),"new":bool=false (new paragraph text layer)}"##,
+            r##"{"layer":id?,"at":char? (default end),"end":char? (replace the range between at and end; omit to insert),"new":bool=false (new paragraph text layer)}"##,
             has_doc,
             paste_lorem
         ),
@@ -1135,9 +1210,25 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "type_convert_paragraph_box_tests.rs"]
+mod type_convert_paragraph_box_tests;
+
+#[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]
 mod tests;
 
 #[cfg(test)]
+#[path = "type_update_all_layers_tests.rs"]
+mod update_all_layers_tests;
+
+#[cfg(test)]
 #[path = "type_anti_alias_history_tests.rs"]
 mod anti_alias_history_tests;
+
+#[cfg(test)]
+#[path = "type_missing_fonts_history_tests.rs"]
+mod missing_fonts_history_tests;
+
+#[cfg(test)]
+#[path = "type_paste_lorem_selection_tests.rs"]
+mod type_paste_lorem_selection_tests;

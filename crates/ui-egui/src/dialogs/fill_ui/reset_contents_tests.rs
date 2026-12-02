@@ -40,6 +40,27 @@ fn layer_px(app: &PhotocraftApp, x: i32, y: i32) -> [f32; 4] {
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)
 }
 
+/// An 8-bit Multichannel document with ink channels and no layer: black on the left, white on the right, a selection
+/// on the left region, and a mid-grey foreground.
+fn inks_only_app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 40, "height": 30, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 30})).unwrap();
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    assert!(app.session.active().unwrap().doc.layers.is_empty(), "the conversion leaves no layer");
+    app.run("tools.setColors", json!({"foreground": "#808080"})).unwrap();
+    app.run("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    app
+}
+
+/// The ink densities at one pixel, in channel order.
+fn inks(app: &PhotocraftApp, x: i32, y: i32) -> Vec<f32> {
+    let st = app.session.active().unwrap();
+    st.doc.channels.iter().filter(|c| c.spot.is_some()).map(|c| c.surface.sample_channel(x, y, 0)).collect()
+}
+
 #[test]
 fn reset_returns_to_content_aware_with_the_measured_options() {
     let f = defaults([1.0, 0.0, 0.0], None, None, None);
@@ -99,6 +120,19 @@ fn on_a_layer_mask_the_default_is_foreground_and_content_aware_greyed() {
     assert_eq!(history(&app), before + 1, "plain OK fills the mask");
     assert!(mask(&app) < 1.0, "the selected mask pixels took the foreground");
     assert_eq!(layer_px(&app, 17, 14), pixels, "the layer's own pixels are untouched");
+}
+
+#[test]
+fn a_layerless_multichannel_selection_opens_on_foreground_and_fills() {
+    let mut app = inks_only_app();
+    let (inside, outside) = (inks(&app, 8, 8), inks(&app, 30, 20));
+    let id = open(&mut app);
+    assert_eq!(contents(&app, id), "foreground", "Content-Aware needs a layer, so Foreground is the supported default");
+    let before = history(&app);
+    confirm(&mut app, id);
+    assert_eq!(history(&app), before + 1, "plain OK fills");
+    assert_ne!(inks(&app, 8, 8), inside, "the selected ink region took the foreground");
+    assert_eq!(inks(&app, 30, 20), outside, "outside the selection keeps its inks");
 }
 
 #[test]

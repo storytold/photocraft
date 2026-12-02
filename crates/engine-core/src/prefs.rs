@@ -114,9 +114,10 @@ choice!(CheckerColors { Light = "light", Medium = "medium", Dark = "dark", Red =
 choice!(LineStyle { Lines = "lines", Dashed = "dashedLines", Dots = "dots" } default Lines);
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
 choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
-choice!(RawColorSpace { Srgb = "srgb", AdobeRgb = "adobeRgb", ProPhoto = "proPhoto", DisplayP3 = "displayP3" } default AdobeRgb);
+choice!(RawColorSpace { Srgb = "srgb", AdobeRgb = "adobeRgb", ProPhoto = "proPhoto", DisplayP3 = "displayP3" } default DisplayP3);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
 choice!(RawSharpen { None = "none", Screen = "screen", Glossy = "glossy", Matte = "matte" } default None);
+choice!(RawSharpenAmount { Low = "low", Standard = "standard", High = "high" } default Standard);
 choice!(
     /// How a raw file's colour filter array is filled in when it is developed: AHD
     /// (Hirakawa–Parks) keeps edges cleanest, Malvar–He–Cutler is sharp and fast, bilinear is the
@@ -576,7 +577,7 @@ mod validate;
 pub use cmds::specs;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
-pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs, parse_prefs_json, reset_value};
+pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs, parse_legacy_slots, parse_prefs_json, reset_value};
 #[cfg(not(target_arch = "wasm32"))]
 pub use saved::{read_saved, store_options};
 pub use shortcuts::{
@@ -1177,6 +1178,7 @@ pub struct RawDefaults {
     #[serde(deserialize_with = "raw_resolution")]
     pub resolution: u32,
     pub sharpen_for: RawSharpen,
+    pub sharpen_amount: RawSharpenAmount,
     pub open_as_smart_object: bool,
     pub apply_auto_tone: bool,
     /// Opening a raw file interactively shows the Camera Raw dialog first (Open / Cancel), as
@@ -1194,6 +1196,23 @@ pub struct RawDefaults {
 impl RawDefaults {
     /// What Resolution takes, as the reference application's field does.
     pub const RESOLUTION: std::ops::RangeInclusive<u32> = 1..=999;
+
+    /// Apply output sharpening if a medium is selected and the raw has no Detail sharpening.
+    pub fn apply_output_sharpening(&self, settings: &mut photocraft_algo::camera_raw::CameraRaw) -> bool {
+        if settings.sharpen_amount != 0.0 {
+            return false;
+        }
+        let Some((amount, radius)) = self.sharpen_for.preset() else { return false };
+        // Vary the strength around the existing Standard preset while keeping the medium's radius.
+        let amount = match self.sharpen_amount {
+            RawSharpenAmount::Low => amount * 0.5,
+            RawSharpenAmount::Standard => amount,
+            RawSharpenAmount::High => amount * 1.5,
+        };
+        settings.sharpen_amount = amount;
+        settings.sharpen_radius = radius;
+        true
+    }
 }
 
 /// A saved Raw Defaults › Resolution as the field takes it: the nearest whole number within
@@ -1247,10 +1266,11 @@ impl RawDemosaic {
 impl Default for RawDefaults {
     fn default() -> Self {
         Self {
-            color_space: RawColorSpace::AdobeRgb,
+            color_space: RawColorSpace::default(),
             bit_depth: RawDepth::Sixteen,
             resolution: 300,
             sharpen_for: RawSharpen::None,
+            sharpen_amount: RawSharpenAmount::Standard,
             open_as_smart_object: false,
             apply_auto_tone: false,
             open_in_camera_raw: true,
@@ -1902,7 +1922,11 @@ impl Session {
     /// missing-glyph protection.
     pub fn apply_prefs(&mut self) {
         self.scratch_runtime.get_or_insert_with(crate::scratch::Runtime::default);
-        crate::scratch::configure(self.prefs());
+        let scratch = crate::scratch::Settings::of(self.prefs());
+        if self.scratch_applied.as_ref() != Some(&scratch) {
+            crate::scratch::configure(&scratch);
+            self.scratch_applied = Some(scratch);
+        }
         self.scratch_epoch = photocraft_raster::spill::epoch();
         let n = self.prefs().performance.history_states.max(1) as usize;
         let bytes = self.prefs().performance.history_cap_bytes();
@@ -1949,6 +1973,10 @@ impl Session {
 #[cfg(test)]
 #[path = "prefs/raw_defaults_resolution_tests.rs"]
 mod raw_defaults_resolution_tests;
+
+#[cfg(test)]
+#[path = "prefs/raw_defaults_space_default_tests.rs"]
+mod raw_defaults_space_default_tests;
 
 #[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]

@@ -20,10 +20,7 @@ fn app(selected: bool) -> Box<PhotocraftApp> {
 
 /// The Contents row of the dialog `app` would open.
 fn contents_row(app: &PhotocraftApp) -> Param {
-    rows(app, [0.0; 3], None, None, surroundings_available(app, &crate::canvas::paint_target(app)))
-        .into_iter()
-        .find(|r| r.key == "contents")
-        .expect("a Contents row")
+    rows(app, None, None, surroundings_available(app, &crate::canvas::paint_target(app))).into_iter().find(|r| r.key == "contents").expect("a Contents row")
 }
 
 /// The keys of a choice row, in order.

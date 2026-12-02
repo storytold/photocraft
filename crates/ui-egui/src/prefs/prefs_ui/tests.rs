@@ -106,7 +106,7 @@ fn app_with_legacy_json(saved: &Value, version: Option<u32>) -> (Box<PhotocraftA
     let path = dir.join("preferences.json");
     std::fs::write(&path, saved.to_string()).unwrap();
     let files = Arc::new(MemoryFiles::new());
-    let legacy = vec![craft::settings::LegacyFile { path, parse: prefs::parse_legacy_prefs }];
+    let legacy = vec![craft::settings::LegacyFile { paths: vec![path], parse: prefs::parse_legacy_slots }];
     let options = OpenOptions::new(Location::Dir(DIR.into())).debounce(Duration::ZERO).files(files.clone()).legacy(legacy);
     let services = crate::Services { settings: Some(SettingsStore::<prefs::SavedPrefs>::open_with(options)), ..Default::default() };
     let app = PhotocraftApp::new(photocraft_engine::Session::new(), services);

@@ -179,6 +179,8 @@ pub(crate) fn current(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
                 Item::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
             }
         }
+        // This menu has no Behind row for the Gradient, so no row is checked rather than Normal (#12011).
+        Tool::Gradient if o.gradient_behind => Item::Behind,
         Tool::Gradient => Item::Blend(o.gradient_blend_mode),
         Tool::PaintBucket if o.bucket_clear => Item::Clear,
         // This menu has no Behind row for the bucket yet, so no row is checked rather than Normal.
@@ -274,7 +276,7 @@ pub(crate) fn choose(app: &mut PhotocraftApp, item: Item) {
                 crate::brush_picker::open(app, at);
             }
         }
-        Item::Eraser(m) => app.ui.tool_options.eraser_mode = m.into(),
+        Item::Eraser(m) => crate::canvas::strokes::set_eraser_mode(app, m),
         Item::Range(r) => app.ui.tool_options.tone_range = r.into(),
         Item::Sponge(m) => app.ui.tool_options.sponge_mode = m.into(),
         // Replace is a tool option: it runs no command and adds no History step (#12101).

@@ -41,7 +41,7 @@ fn creation() -> Vec<CommandSpec> {
                 let id = s.edit("New Group", |doc, active| {
                     let name = opts.name.clone().unwrap_or_else(|| doc.next_layer_name("Group"));
                     let mut group = Layer::group(name, vec![]);
-                    opts.apply(&mut group);
+                    opts.apply(&mut group, false);
                     let bg = crate::background_cmds::background_id(doc);
                     let id = crate::layer_place::insert_new(doc, *active, group, place);
                     crate::background_cmds::keep_background_at_bottom(bg, doc)?;
