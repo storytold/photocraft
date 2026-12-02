@@ -370,7 +370,9 @@ fn diagonal_gradient_mesh(rect: Rect, colors: &[(f32, Srgba)]) -> Option<egui::M
         egui::Shape::Mesh(mesh) => Some(mesh),
         _ => None,
     })?;
-    let mut marks: Vec<_> = strip.vertices.chunks_exact(2).filter_map(|pair| pair.first().map(|v| (v.pos.x, v.color))).collect();
+    // The ramp's vertices are pairs; leave an incomplete final pair out of the contour marks.
+    let (pairs, _) = strip.vertices.as_chunks::<2>();
+    let mut marks: Vec<_> = pairs.iter().map(|[first, _]| (first.pos.x, first.color)).collect();
     let original = marks.clone();
     // Include the contour's turn at 1/2, and enough edge samples for mesh_in's rounded corners.
     // Interpolate premultiplied sRGB vertex values just as the shared ramp does.
