@@ -127,7 +127,6 @@ fn timing_field(h: &PrefsHarness) -> Option<egui_kittest::Node<'_>> {
 }
 
 fn type_timing(h: &mut PrefsHarness, text: &str, key: Key) {
-    use egui_kittest::kittest::NodeT;
     timing_field(h).expect("the Timing Sensitivity number field is named in the accessibility tree").click();
     h.run_steps(1);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -139,7 +138,7 @@ fn type_timing(h: &mut PrefsHarness, text: &str, key: Key) {
 
 #[test]
 fn timing_appears_only_when_the_draft_allows_spring_loaded_shortcuts() {
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     let mut h = preferences();
     assert!(timing_field(&h).is_some());
@@ -159,7 +158,7 @@ fn timing_appears_only_when_the_draft_allows_spring_loaded_shortcuts() {
 
 #[test]
 fn timing_reports_an_invalid_number_without_rounding_a_fraction_into_the_draft() {
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     let mut h = preferences();
     for (text, key, expected) in [("50", Key::Enter, 200), ("5000", Key::Tab, 2000), ("333.7", Key::Tab, 2000)] {
