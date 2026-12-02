@@ -242,6 +242,9 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
         }
         return s.execute("layer.mergeDown", json!({}));
     }
+    if let Some(ids) = all_visible_shapes(s, &sel) {
+        return crate::vector_cmds::merge_shapes(s, &ids);
+    }
     let mid = s.edit("Merge Layers", |doc, active| {
         let ids = top_level(doc, &sel);
         let lowest_id = *ids.first().ok_or_else(|| EngineError::Other("Merge Layers needs two or more layers".into()))?;
@@ -302,6 +305,17 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
     })?;
     reselect(s, vec![mid], Some(mid));
     Ok(json!({ "layer": mid.0 }))
+}
+
+/// The top-level ids of `sel` when every one is a visible, unclipped shape layer, which `⌘E` merges as shapes. Hidden
+/// layers would be discarded and clipped ones clipped by their base, which one shape layer cannot carry, so those mixes
+/// keep the pixel merge.
+fn all_visible_shapes(s: &Session, sel: &[LayerId]) -> Option<Vec<LayerId>> {
+    let doc = &s.active()?.doc;
+    let ids = top_level(doc, sel);
+    let shapes = ids.len() > 1
+        && ids.iter().all(|id| doc.layer(*id).is_some_and(|l| l.visible && !l.clipped && matches!(l.content, LayerContent::Shape(_))));
+    shapes.then_some(ids)
 }
 
 /// `⌘E` on `id` alone is Merge Clipping Mask: a visible pixel-bearing top-level layer with layers clipped to it. A base

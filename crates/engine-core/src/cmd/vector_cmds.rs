@@ -89,7 +89,7 @@ use shape::{
     paste_shape_fill, paste_shape_stroke, path_to_shape, selection_to_shape, shape_create, shape_edit, shape_info, shape_rasterize,
 };
 pub use shape::{line_frame_scale, line_frame_size, preview_shape_stroke, refresh_shape, shape_path, transform_shape, translate_vectors};
-pub(crate) use shape::{map_path, map_shape, shift_shape, translate_vectors_wrapped};
+pub(crate) use shape::{map_path, map_shape, merge_shapes, shift_shape, translate_vectors_wrapped};
 use vector_mask::{toggle_vector_mask, vector_mask_add, vector_mask_delete, vector_mask_edit, vector_mask_info, vector_mask_rasterize, with};
 
 pub fn leak(s: String) -> &'static str {

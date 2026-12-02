@@ -1249,6 +1249,33 @@ fn combine_shapes_merges_the_selected_shape_layers_into_the_top_one() {
 }
 
 #[test]
+fn merge_layers_on_shape_layers_keeps_one_editable_shape() {
+    let (mut s, a, b) = two_selected_rects(8);
+    let before = doc(&s).clone();
+    let r = s.execute("layer.mergeLayers", json!({})).unwrap();
+    assert_eq!(r["layer"], b);
+    let d = doc(&s);
+    assert!(d.layer(LayerId(a)).is_none(), "the lower shape layer is merged away");
+    assert!(matches!(d.layer(LayerId(b)).unwrap().content, LayerContent::Shape(_)), "⌘E on shape layers must not rasterize them");
+    let sh = shape(&s, b);
+    assert!(sh.path.subpaths.len() > 1, "both outlines stay as vector components");
+    // The union covers more than either rectangle alone.
+    assert!(alpha_sum(&sh) > 1600.0);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*doc(&s), before);
+}
+
+#[test]
+fn merge_layers_with_a_hidden_shape_still_merges_pixels() {
+    let (mut s, a, b) = two_selected_rects(8);
+    s.execute("layer.hideLayers", json!({"layer": a})).unwrap();
+    s.execute("layer.select", json!({"layer": a})).unwrap();
+    s.execute("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
+    let m = s.execute("layer.mergeLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
+    assert!(!matches!(doc(&s).layer(LayerId(m)).unwrap().content, LayerContent::Shape(_)));
+}
+
+#[test]
 fn combine_shapes_keeps_the_single_layer_behaviour() {
     let (mut s, a, b) = two_selected_rects(8);
     // An explicit layer narrows it to that layer's components, as before.

@@ -922,6 +922,12 @@ fn merge_shape_layers(s: &mut Session, ids: &[LayerId], op: Option<PathOp>, labe
 /// Layer › Combine Shapes › Unite / Subtract Front Shape / Intersect / Exclude: merges the
 /// selected shape layers with `op` ([`merge_shape_layers`]), or with one layer (or an explicit
 /// `layer`/`subpath`) sets the operation of that layer's components (`shape.edit`'s `op`).
+/// Layer › Merge Layers (`⌘E`) with only visible, unclipped shape layers selected: Photoshop's Merge Shapes unites them
+/// into the top-most shape layer, so they stay editable vectors instead of becoming pixels.
+pub(crate) fn merge_shapes(s: &mut Session, ids: &[LayerId]) -> Result<Value> {
+    merge_shape_layers(s, ids, Some(PathOp::Combine), "Merge Shapes", None)
+}
+
 pub(super) fn combine_shapes(s: &mut Session, p: &Value, op: &str, label: &str) -> Result<Value> {
     if let Some(ids) = combine_targets(s, p, &["layer", "subpath"])? {
         let op = op_from(op).ok_or_else(|| EngineError::Other(format!("unknown op `{op}`")))?;
