@@ -176,6 +176,10 @@ fn pattern_fill_and_bucket_reject_non_finite_angle_and_phase() {
     let n = s.active().unwrap().doc.layers.len();
     for cmd in ["edit.fill", "paint.bucket"] {
         for bad in [json!({"angle": 1e39}), json!({"angle": "x"}), json!({"phase": [1e39, 0]}), json!({"phase": [0, -1e300]})] {
+            // Edit › Fill ignores a phase, any phase (#17468).
+            if cmd == "edit.fill" && bad.get("phase").is_some() {
+                continue;
+            }
             let mut p = json!({"pattern": "Checkerboard", "contents": "pattern", "x": 1, "y": 1});
             p.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
             let e = s.execute(cmd, p).unwrap_err().to_string();

@@ -225,6 +225,10 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     super::alignment::pen_option(app, ui);
     Divider::vertical().show(ui);
     path_operations_menu(app, ui);
+    // Path alignment and Path arrangement right after Path Operations (#12901). The Pen tools show no component
+    // selection, so every entry stays greyed, as measured with no path or a single component.
+    path_alignment_menu(app, ui);
+    path_arrangement_menu(app, ui);
     if tool == Tool::Pen {
         Divider::vertical().show(ui);
         // The gear's popover replaces the Rubber Band item (tools-03 D3).
