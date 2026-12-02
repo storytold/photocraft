@@ -193,3 +193,26 @@ fn the_preview_of_a_new_gradient_goes_inside_the_selected_artboard() {
     let committed = app.session.active().unwrap().active_layer;
     assert_eq!(top(&app.session.active().unwrap().doc), committed, "and so does the committed layer");
 }
+
+#[test]
+fn a_drag_previews_and_commits_above_a_collapsed_canvas_artboard() {
+    let mut app = app_with_gradient("linear");
+    let result = app.run("layer.new.artboard", json!({"rect": [0, 0, 200, 120]})).unwrap();
+    let board = LayerId(result["layer"].as_u64().unwrap());
+    app.run("layer.new.layer", json!({"name": "Inside"})).unwrap();
+    app.run("layer.select", json!({"layer": board.0})).unwrap();
+    app.run("layer.setExpanded", json!({"layer": board.0, "expanded": false})).unwrap();
+    let board_at = app.session.active().unwrap().doc.path_of(board).unwrap()[0];
+    let history = app.session.active().unwrap().history.past_len();
+
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 60.0, pressure: 1.0 }, mods());
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 180.0, y: 60.0, pressure: 1.0 }, mods());
+    let (preview, _) = display_doc(&mut app, 0, None).expect("a preview while drawing");
+    assert_eq!(preview.path_of(PREVIEW_LAYER), Some(vec![board_at + 1]));
+    assert_eq!(app.session.active().unwrap().history.past_len(), history);
+
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 180.0, y: 60.0 }, mods());
+    let state = app.session.active().unwrap();
+    assert_eq!(state.doc.path_of(state.active_layer.unwrap()), Some(vec![board_at + 1]));
+    assert_eq!(state.history.past_len(), history + 1);
+}

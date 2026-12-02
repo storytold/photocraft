@@ -19,8 +19,9 @@ use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, check_pixels_unlocked, layer_param, parse_blend};
+use crate::layer_place::{Place, insert_new};
 use crate::presets::gradients::{GradientPreset, transparency_param};
-use crate::{EngineError, Result, Session};
+use crate::{DocState, EngineError, Result, Session};
 
 mod source;
 pub use source::{fill_in_mode, rebake, source_view};
@@ -339,14 +340,26 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     Ok(l)
 }
 
+/// The shared insertion rule for a newly drawn gradient and its live canvas preview.
+pub fn new_layer_placement(state: &DocState, p: &Value) -> Place {
+    let target = state.active_layer.and_then(|id| state.doc.layer(id));
+    let Some(LayerContent::Group(group)) = target.map(|layer| &layer.content) else { return Place::AutoEditable };
+    let Some(board) = &group.artboard else { return Place::AutoEditable };
+    if group.expanded || board.rect != state.doc.bounds() || state.selected_layers().len() != 1 {
+        return Place::AutoEditable;
+    }
+    let inside = |key| point(CREATE, p, key).ok().flatten().is_some_and(|[x, y]| board.rect.contains(x.floor() as i32, y.floor() as i32));
+    if inside("from") && inside("to") { Place::AboveArtboard } else { Place::AutoEditable }
+}
+
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
-    let layer = {
+    let (layer, place) = {
         let d = s.active().ok_or(EngineError::NoDocument)?;
-        new_layer(s, &d.doc, p)?
+        (new_layer(s, &d.doc, p)?, new_layer_placement(d, p))
     };
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
         doc.selection = None;
-        let id = crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::AutoEditable);
+        let id = insert_new(doc, *active, layer, place);
         *active = Some(id);
         Ok(id)
     })?;
@@ -642,6 +655,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../gradient_live_collapsed_artboard_tests.rs"]
+mod gradient_live_collapsed_artboard_tests;
 
 #[cfg(test)]
 #[path = "gradient_fill_selection_tests.rs"]
