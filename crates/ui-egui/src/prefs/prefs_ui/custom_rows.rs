@@ -168,40 +168,16 @@ fn choose(ui: &mut egui::Ui, label: &str, salt: &'static str, current: String, o
     picked
 }
 
-/// The reference offers embedded DNG XMP, sidecars, or ignoring sidecars. Embedded DNG writing
-/// is not supported here, so the selector exposes the two implemented choices and keeps the
-/// legacy choice to write only when Done is requested.
+/// The two supported XMP sidecar policies.
 fn raw_xmp_sidecars_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let ignore: bool = draft.get(RAW_IGNORE_XMP_SIDECARS).unwrap_or(false);
     let write: bool = draft.get(RAW_XMP_SIDECARS).unwrap_or(true);
-    let current = if ignore {
-        "ignore"
-    } else if write {
-        "sidecars"
-    } else {
-        "readOnly"
-    };
-    let options = [
-        ("sidecars".into(), tl!("Always use sidecar XMP files").to_string()),
-        ("ignore".into(), tl!("Ignore sidecar XMP files").to_string()),
-        ("readOnly".into(), tl!("Use sidecars, write only on Done").to_string()),
-    ];
+    let current = if ignore || !write { "ignore" } else { "sidecars" };
+    let options = [("sidecars".into(), tl!("Always use sidecar XMP files").to_string()), ("ignore".into(), tl!("Ignore sidecar XMP files").to_string())];
     if let Some(selected) = choose(ui, tl!("Sidecars"), "raw-xmp-sidecars", current.to_string(), &options) {
-        match selected.as_str() {
-            "sidecars" => {
-                draft.set(RAW_XMP_SIDECARS, &true);
-                draft.set(RAW_IGNORE_XMP_SIDECARS, &false);
-            }
-            "ignore" => {
-                draft.set(RAW_XMP_SIDECARS, &false);
-                draft.set(RAW_IGNORE_XMP_SIDECARS, &true);
-            }
-            "readOnly" => {
-                draft.set(RAW_XMP_SIDECARS, &false);
-                draft.set(RAW_IGNORE_XMP_SIDECARS, &false);
-            }
-            _ => {}
-        }
+        let ignore = selected == "ignore";
+        draft.set(RAW_XMP_SIDECARS, &!ignore);
+        draft.set(RAW_IGNORE_XMP_SIDECARS, &ignore);
     }
 }
 

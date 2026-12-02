@@ -19,6 +19,9 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
 
+const RAW_WRITE_SIDECARS: &str = "rawDefaults.writeXmpSidecars";
+const RAW_IGNORE_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
+
 // ------------------------------------------------------------------ commands
 
 fn always(_: &Session) -> std::result::Result<(), String> {
@@ -60,15 +63,11 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    // Preserve the historical API: a client setting writeXmpSidecars still means that
-    // adjacent sidecars are used, with `false` meaning read-only. The new ignore choice is
-    // expressed by setting only ignoreXmpSidecars; it also disables automatic sidecar writes.
-    let legacy_sidecar_choice = changes.iter().any(|(path, _)| path == "rawDefaults.writeXmpSidecars");
-    let ignore_sidecars = changes.iter().rev().find(|(path, _)| path == "rawDefaults.ignoreXmpSidecars").and_then(|(_, value)| value.as_bool());
-    if ignore_sidecars == Some(true) {
-        s.prefs.edit(|prefs| prefs.raw_defaults.write_xmp_sidecars = false);
-    } else if ignore_sidecars.is_none() && legacy_sidecar_choice {
-        s.prefs.edit(|prefs| prefs.raw_defaults.ignore_xmp_sidecars = false);
+    let write = raw_sidecar_edit(&changes, RAW_WRITE_SIDECARS, "writeXmpSidecars");
+    let ignore = raw_sidecar_edit(&changes, RAW_IGNORE_SIDECARS, "ignoreXmpSidecars");
+    if write.is_some() || ignore.is_some() {
+        // Neither mixed pair is a third mode. When both fields are supplied, an opt-out wins.
+        s.prefs.edit(|prefs| prefs.raw_defaults.set_ignore_sidecars(ignore == Some(true) || write == Some(false)));
     }
     if color_changed && let Err(e) = crate::color_cmds::validate_settings(&s.color().settings) {
         s.prefs.edit(|p| *p = saved_prefs);
@@ -86,6 +85,19 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     let view = super::saved::prefs_view(s);
     let out: Map<String, Value> = changes.iter().map(|(k, _)| (k.clone(), get_path(&view, k).cloned().unwrap_or(Value::Null))).collect();
     Ok(Value::Object(out))
+}
+
+/// Find the last value for the same RAW preference supplied through any `prefs.set` shape.
+fn raw_sidecar_edit(changes: &[(String, Value)], dotted: &str, leaf: &str) -> Option<bool> {
+    changes.iter().rev().find_map(|(path, value)| {
+        match path.as_str() {
+            path if path == dotted => Some(value),
+            "rawDefaults" => value.get(leaf),
+            "" => value.get(dotted).or_else(|| value.get("rawDefaults")?.get(leaf)),
+            _ => None,
+        }?
+        .as_bool()
+    })
 }
 
 /// Validate policy-changing resets before mutating either preferences or color settings.
@@ -115,8 +127,8 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
         Some(path) => {
             let mut next = s.prefs().clone();
             next.reset(Some(path)).map_err(|e| bad("prefs.reset", e))?;
-            if path == "rawDefaults.writeXmpSidecars" {
-                next.raw_defaults.ignore_xmp_sidecars = false;
+            if matches!(path, RAW_WRITE_SIDECARS | RAW_IGNORE_SIDECARS) {
+                next.raw_defaults.set_ignore_sidecars(false);
             }
             s.edit_prefs(|p| *p = next);
         }

@@ -46,7 +46,7 @@ pub(super) fn read_configured_sidecar(app: &PhotocraftApp, path: &str) -> Option
     if app.session.prefs().raw_defaults.ignore_xmp_sidecars { None } else { read_sidecar(path) }
 }
 
-/// Keep the develop settings beside the raw file (Camera Raw Defaults › Write xmp sidecars):
+/// Keep the develop settings beside the raw file (RAW Defaults › Sidecars):
 /// written when the settings aren't the defaults or PhotoCraft's own sidecar is there, so a
 /// file reopens as it was developed. `loaded` are the settings the open started from: nothing
 /// is written when they didn't change. Not for DNGs, never over a sidecar another application
@@ -75,8 +75,7 @@ pub(super) enum Stored {
     Failed,
 }
 
-/// Writes `params` to `raw`'s sidecar for the explicit Done action, even when automatic writing is
-/// off. Automation and Ignore remain hard stops.
+/// Writes `params` to `raw`'s sidecar for Open or Done when sidecars are in use.
 pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw) -> Stored {
     if app.automation_input || app.session.authorize.is_some() {
         log::info!("{}: sidecar not written for an automation request", raw.name);
