@@ -1,4 +1,4 @@
-//! Tests that run paint commands, moved from the engine-core `hidden_target` tests: 4 test(s).
+//! Tests that run paint commands, moved from the engine-core `hidden_target` tests: 9 test(s).
 
 use serde_json::json;
 
@@ -77,4 +77,163 @@ fn named_destinations_cannot_bypass_hidden_layer_protection() {
         assert_eq!(s.active().unwrap().doc.layer(photocraft_doc::LayerId(hidden)), before.layer(photocraft_doc::LayerId(hidden)));
         assert_eq!(s.active().unwrap().history.past_len(), steps);
     }
+}
+
+/// #10476: filters are refused and greyed out on a hidden layer; Cut and Clear are refused while
+/// there is a selection, Fill with or without one (davidmann4 on #10476, checked in Photoshop),
+/// and Copy goes through: Photoshop copies a hidden layer's pixels.
+#[test]
+fn filters_and_selection_edits_on_a_hidden_layer_are_refused() {
+    let (mut s, id) = session();
+    s.execute("edit.fill", json!({"color": [0.0, 1.0, 0.0]})).unwrap();
+    s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    let steps = s.active().unwrap().history.entries().len();
+    for (cmd, p) in [
+        ("filter.blur.gaussianBlur", json!({"radius": 2})),
+        ("filter.other.minimum", json!({"radius": 1})),
+        ("edit.cut", json!({})),
+        ("edit.clear", json!({})),
+        ("edit.fill", json!({"color": [1.0, 0.0, 0.0]})),
+        ("edit.fillForeground", json!({})),
+    ] {
+        let e = s.execute(cmd, p).unwrap_err().to_string();
+        assert!(e.contains(HIDDEN), "{cmd}: {e}");
+    }
+    assert_eq!(s.active().unwrap().history.entries().len(), steps, "nothing changed");
+    assert!(!s.is_enabled("filter.blur.gaussianBlur"), "the filter is greyed out");
+    assert!(s.is_enabled("filter.convertForSmartFilters"), "converting only wraps the layer");
+    assert!(s.is_enabled("edit.fill"), "Fill stays in the menu and is refused when it runs");
+    // Copy copies the hidden layer's pixels, and Paste makes a visible layer of them.
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(pixel(&mut s), json!([0.0, 1.0, 0.0, 1.0]), "the pasted layer shows the hidden green");
+    s.execute("edit.undo", json!({})).unwrap();
+    // Without a selection Fill is refused too; the hidden layer keeps its green.
+    s.execute("select.deselect", json!({})).unwrap();
+    let e = s.execute("edit.fill", json!({"color": [1.0, 0.0, 0.0]})).unwrap_err().to_string();
+    assert!(e.contains(HIDDEN), "Fill without a selection: {e}");
+    s.execute("layer.setProps", json!({"layer": id, "visible": true})).unwrap();
+    assert_eq!(pixel(&mut s), json!([0.0, 1.0, 0.0, 1.0]));
+    assert!(s.is_enabled("filter.blur.gaussianBlur"), "shown again, it filters");
+}
+
+/// Review on #10495: a channel target lifts the refusal only for the commands that act on it.
+/// A render filter paints the layer whatever the target says, and Cut never reads one — a
+/// target in its params must not wave the refusal through.
+#[test]
+fn a_channel_target_a_command_ignores_does_not_lift_the_refusal() {
+    let (mut s, id) = session();
+    s.execute("edit.fill", json!({"color": [0.0, 1.0, 0.0]})).unwrap();
+    s.execute("channel.new", json!({})).unwrap();
+    s.execute("layer.select", json!({"layer": id})).unwrap();
+    s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    let steps = s.active().unwrap().history.entries().len();
+    for (cmd, p) in [
+        // The render filters take the layer, never the channel.
+        ("filter.render.tree", json!({"target": {"channel": 0}, "baseTreeType": 7})),
+        ("filter.render.flame", json!({"target": {"channel": 0}})),
+        // Cut reads no target at all: it always clears the layer's pixels.
+        ("edit.cut", json!({"target": "quickMask"})),
+    ] {
+        let e = s.execute(cmd, p).unwrap_err().to_string();
+        assert!(e.contains(HIDDEN), "{cmd}: {e}");
+    }
+    assert_eq!(s.active().unwrap().history.entries().len(), steps, "the hidden layer is untouched");
+    // The commands that do act on the channel still go through.
+    s.execute("paint.stroke", json!({"points": [[10, 10], [20, 20]], "target": {"channel": 0}})).unwrap();
+    s.execute("edit.fill", json!({"color": [1.0, 0.0, 0.0], "target": {"channel": 0}})).unwrap();
+}
+
+/// #10476 review: the exemption follows the target and the layer each command really uses.
+/// Liquify and Lens Correction take their layer from the params and never a channel; Cut cuts
+/// the layer's pixels whatever is targeted; and Clear does read a `"layer"` param, so a hidden layer named there is refused
+/// even from a visible active layer.
+#[test]
+fn the_exemption_follows_the_target_and_layer_each_command_really_uses() {
+    let (mut s, hidden) = session();
+    s.execute("channel.new", json!({})).unwrap();
+    s.execute("layer.select", json!({"layer": hidden})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("layer.setProps", json!({"layer": hidden, "visible": false})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    let steps = s.active().unwrap().history.entries().len();
+    for (cmd, p) in [
+        // Liquify and Lens Correction take their layer from the params, never the channel.
+        ("filter.liquify", json!({"target": {"channel": 0}, "strokes": []})),
+        ("filter.lensCorrection", json!({"target": {"channel": 0}, "scale": 100.0})),
+        // Cut copies the channel it is given but clears the layer's own pixels.
+        ("edit.cut", json!({"target": {"channel": 0}})),
+    ] {
+        let e = s.execute(cmd, p.clone()).unwrap_err().to_string();
+        assert!(e.contains(HIDDEN), "{cmd} {p}: {e}");
+    }
+    assert_eq!(s.active().unwrap().history.entries().len(), steps, "the hidden layer is untouched");
+    // The same for the filters that take a layer and never a channel, whose params are too
+    // particular to build here: Adaptive Wide Angle, Camera Raw and Vanishing Point.
+    for cmd in ["filter.adaptiveWideAngle", "filter.cameraRaw", "filter.vanishingPoint"] {
+        assert_eq!(photocraft_engine::hidden_target::refusal(&s, cmd, &json!({"target": {"channel": 0}})), Some(HIDDEN), "{cmd}");
+    }
+    // Clear does act on the targeted channel, so it goes through.
+    s.execute("edit.clear", json!({})).unwrap();
+    // Clear takes a `"layer"` param, so the hidden layer named there is refused even while a
+    // visible layer is active and the composite is targeted.
+    let shown = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("layer.select", json!({"layer": shown})).unwrap();
+    let e = s.execute("edit.clear", json!({"layer": hidden})).unwrap_err().to_string();
+    assert!(e.contains(HIDDEN), "a hidden layer named in the params: {e}");
+    s.execute("edit.clear", json!({"layer": shown})).unwrap();
+}
+
+/// #10476 review: in Quick Mask mode Copy is let through, and what it copies has to be the
+/// Quick Mask — a hidden layer's pixels must not reach the clipboard through it.
+#[test]
+fn copy_in_quick_mask_mode_copies_the_mask_and_not_the_hidden_layer() {
+    let (mut s, id) = session();
+    s.execute("edit.fill", json!({"color": [0.0, 1.0, 0.0]})).unwrap();
+    s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 32, "height": 32})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    let clip = s.clipboard.as_ref().expect("something was copied");
+    assert_eq!(clip.surface.format().mode, photocraft_color::ColorMode::Grayscale, "the Quick Mask copies as grayscale, not the layer's pixels");
+}
+
+/// #10476 review: the refusal is about the one layer, not the document. With a hidden layer
+/// and a visible one side by side and a selection active, every gated command is refused on
+/// the hidden one and goes through on the visible one, in the same session. (Copy is not
+/// gated: it copies a hidden layer too.)
+#[test]
+fn a_visible_layer_still_takes_every_command_the_hidden_one_refuses() {
+    let (mut s, hidden) = session();
+    let shown = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": shown, "mode": "replace"})).unwrap();
+    s.execute("edit.fill", json!({"color": [0.0, 1.0, 0.0]})).unwrap();
+    s.execute("layer.setProps", json!({"layer": hidden, "visible": false})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    let cmds = [
+        ("filter.blur.gaussianBlur", json!({"radius": 2})),
+        ("edit.cut", json!({})),
+        ("edit.clear", json!({})),
+        ("edit.fill", json!({"color": [1.0, 0.0, 0.0]})),
+    ];
+    // On the hidden layer: refused, every one of them.
+    s.execute("layer.select", json!({"layer": hidden, "mode": "replace"})).unwrap();
+    let steps = s.active().unwrap().history.entries().len();
+    for (cmd, p) in &cmds {
+        let e = s.execute(cmd, p.clone()).unwrap_err().to_string();
+        assert!(e.contains(HIDDEN), "hidden {cmd}: {e}");
+    }
+    assert_eq!(s.active().unwrap().history.entries().len(), steps, "the hidden layer is untouched");
+    // On the visible one, in the same document: each goes through. Pixels and selection are
+    // restored before each, since Cut takes both away.
+    s.execute("layer.select", json!({"layer": shown, "mode": "replace"})).unwrap();
+    for (cmd, p) in &cmds {
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("edit.fill", json!({"color": [0.0, 1.0, 0.0]})).unwrap();
+        s.execute(cmd, p.clone()).unwrap_or_else(|e| panic!("visible {cmd}: {e}"));
+    }
+    assert!(s.is_enabled("filter.blur.gaussianBlur"), "and the filter is not greyed out for it");
 }
