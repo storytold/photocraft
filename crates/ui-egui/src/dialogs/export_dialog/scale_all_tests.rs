@@ -122,9 +122,8 @@ fn a_file_created_during_encoding_is_preserved() {
         std::fs::write(path, b"other output").map_err(|error| error.to_string())?;
         Ok((vec![1, 2, 3], Vec::new()))
     }));
-    app.services.write_new = Some(Box::new(|path, bytes| {
-        photocraft_format::write_noreplace(std::path::Path::new(path), bytes).map_err(|error| format!("{path}: {error}"))
-    }));
+    app.services.write_new =
+        Some(Box::new(|path, bytes| photocraft_format::write_noreplace(std::path::Path::new(path), bytes).map_err(|error| format!("{path}: {error}"))));
     let scales = rows(&[(ScaleSize::X1, ""), (ScaleSize::X0_5, "@0.5x")]);
     let error = export_sizes(&mut app, &Map::new(), &scales, &dir.path().to_string_lossy()).unwrap_err();
     assert!(error.contains("harbor.png"), "{error}");
