@@ -73,6 +73,8 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
             image_processor_ui::settings_footer(dialog)
         } else if calculations {
             dialog.previews(true)
+        } else if key == "file.export.artboardsToPdf" {
+            dialog.ok_label(Label::from(tl!("Run")))
         } else {
             dialog
         }
@@ -361,7 +363,8 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         "file.export.artboardsToPdf" => {
             let (_, _, name) = doc?;
             plain(vec![
-                Param::new("path", tl!("File"), ParamKind::text(format!("{dir}/{}.pdf", stem(&name)))),
+                folder("dir", tl!("Destination"), "").not_remembered(),
+                Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))).not_remembered(),
                 export_selected_artboards(selected_artboards(app)),
                 // Include Overlapping Areas / Artboard Content Only, below Export Selected Artboards, with no caption (#13646).
                 Param::new(
@@ -1462,6 +1465,9 @@ fn export_contents(app: &mut PhotocraftApp) -> Result<Value, String> {
     })
 }
 
+#[cfg(test)]
+#[path = "../../artboards_to_pdf_dialog_tests.rs"]
+mod artboards_to_pdf_dialog_tests;
 #[cfg(test)]
 #[path = "artboards_to_pdf_mode_tests.rs"]
 mod artboards_to_pdf_mode_tests;
