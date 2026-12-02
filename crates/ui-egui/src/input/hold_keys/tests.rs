@@ -218,6 +218,7 @@ fn painted_paths(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<Vec<Pos2>> {
         match s {
             egui::Shape::Path(p) if !p.closed => out.push(p.points.clone()),
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::PaintChunk(v) => v.iter().map(|clipped| &clipped.shape).for_each(|s| walk(s, out)),
             _ => {}
         }
     }

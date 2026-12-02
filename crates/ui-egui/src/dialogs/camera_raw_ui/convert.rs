@@ -12,14 +12,7 @@ use serde_json::json;
 /// Camera Raw Defaults › Sharpen For: output sharpening, folded into the Camera Raw step `rest`
 /// as the workflow's Sharpen For is. Returns what it applied.
 pub(super) fn output_sharpening(d: &photocraft_engine::prefs::RawDefaults, rest: &mut CameraRaw) -> Vec<&'static str> {
-    match d.sharpen_for.preset() {
-        Some((amount, radius)) if rest.sharpen_amount == 0.0 => {
-            rest.sharpen_amount = amount;
-            rest.sharpen_radius = radius;
-            vec!["sharpenFor"]
-        }
-        _ => Vec::new(),
-    }
+    if d.apply_output_sharpening(rest) { vec!["sharpenFor"] } else { Vec::new() }
 }
 
 /// The Camera Raw Defaults [`apply_raw_conversions`] applies. Resolution is not among them: the

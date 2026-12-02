@@ -1,15 +1,18 @@
 use super::{PhotocraftApp, Tool, json};
+use craft::behavior::IconId;
 use craft::behavior::overlay::Side;
 use craft::color_ui::ui::{PairWell, SwatchPair, Well};
-use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
+use craft::ui::contract::{Bind, Gap, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
+use craft::ui::primitives::IconSpec;
 use craft::ui::rails::{
     DrawerGroup, FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolbarDrawer, ToolbarEdit, apply_toolbar_edit, visible_slots,
 };
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
+use photocraft_doc::ColorIndicates;
 use photocraft_engine::prefs::ToolbarCustomization;
 
 use super::tool_commands;
@@ -17,6 +20,15 @@ use super::tool_commands;
 #[cfg(test)]
 #[path = "toolbar_docking_tests.rs"]
 mod toolbar_docking_tests;
+#[cfg(test)]
+#[path = "toolbar_flyout_mark_tests.rs"]
+mod toolbar_flyout_mark_tests;
+#[cfg(test)]
+#[path = "toolbar_quick_mask_icon_tests.rs"]
+mod toolbar_quick_mask_icon_tests;
+#[cfg(test)]
+#[path = "toolbar_rotate_view_reset_tests.rs"]
+mod toolbar_rotate_view_reset_tests;
 #[cfg(test)]
 #[path = "toolbar_tab_reveal_tests.rs"]
 mod toolbar_tab_reveal_tests;
@@ -154,12 +166,51 @@ pub(crate) fn cells(app: &PhotocraftApp) -> usize {
 /// The Edit in Quick Mask Mode command, which the rail's footer shows as a rail button.
 pub(crate) const QUICK_MASK: &str = "select.editInQuickMaskMode";
 
-/// Quick Mask as a rail button, the size of the tool buttons: a click runs Edit in Quick Mask Mode, and the button shows
-/// on while the active document is in Quick Mask.
+/// The Quick Mask "Don't show again" for [`run_quick_mask`]'s warning.
+pub(crate) const QUICK_MASK_NO_PIXELS_PREF: &str = "quickMask.noPixelsSelected";
+
+/// Edit in Quick Mask Mode as the button, Q and the menu run it: leaving with a mask that selects nothing, after
+/// entering with a selection, warns "No pixels are selected." with OK and "Don't show again", as the reference
+/// application does (#17492). The command channel's `engine.execute` doesn't come here and stays non-modal.
+pub(crate) fn run_quick_mask(app: &mut PhotocraftApp, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    let reply = app.run(QUICK_MASK, params)?;
+    if reply.get("noPixels").and_then(serde_json::Value::as_bool) == Some(true) {
+        let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), QUICK_MASK_NO_PIXELS_PREF);
+    }
+    Ok(reply)
+}
+
+/// The Quick Mask glyph and selected state shown for the active document.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum QuickMaskState {
+    Off,
+    MaskedAreas,
+    SelectedAreas,
+}
+
+impl QuickMaskState {
+    pub(super) fn of(app: &PhotocraftApp) -> Self {
+        match app.session.active().and_then(|st| st.doc.quick_mask.as_ref()).map(|mask| mask.indicates) {
+            None => Self::Off,
+            Some(ColorIndicates::MaskedAreas) => Self::MaskedAreas,
+            Some(ColorIndicates::SelectedAreas) => Self::SelectedAreas,
+        }
+    }
+
+    fn icon(self) -> IconSpec<'static> {
+        IconSpec::svg(match self {
+            Self::Off => IconId::new("quick-mask-off"),
+            Self::MaskedAreas => IconId::new("quick-mask-masked-areas"),
+            Self::SelectedAreas => IconId::new("quick-mask-selected-areas"),
+        })
+    }
+}
+
+/// A rail button that runs Edit in Quick Mask Mode and shows which areas the active mask marks.
 fn quick_mask_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
-    let on = app.session.active().is_some_and(|s| s.doc.quick_mask.is_some());
-    let tools = [RailTool::new(0_u8, CommandRef::new(QUICK_MASK))];
-    let _ = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(on).show(ui);
+    let state = QuickMaskState::of(app);
+    let tools = [RailTool::new(0_u8, CommandRef::new(QUICK_MASK)).icon(state.icon())];
+    let _ = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off).show(ui);
 }
 
 /// The side of the toolbar its tool flyouts, "…" flyout and Edit Toolbar drawer open on: the end (the right in a
@@ -181,8 +232,29 @@ fn rail<'a>(
     if editing { rail.editing() } else { rail }
 }
 
-/// The rail's footer: the colour chips, then the Quick Mask and Screen Mode buttons.
+/// The footer's view: the app it reads, which its version stands for, and the rail's columns, which lay its buttons
+/// out side by side or stacked.
+#[derive(MemoProps)]
+struct FooterProps<'a> {
+    version: u64,
+    columns: usize,
+    #[memo_props(covered_by = "version", reason = "the footer's version holds everything the footer shows of the app")]
+    app: &'a mut PhotocraftApp,
+}
+
+/// The rail's footer, a memoized view: it replays while [`region_versions::toolbar_footer`](super::region_versions::toolbar_footer)
+/// holds and no input reaches it. The rail replays its tool buttons but calls its footer every pass, and running the
+/// chips and the two buttons was more than half of the toolbar's time in a frame whose pointer only moved over the
+/// canvas (#15493).
 fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail: RailFooter) {
+    let version = super::region_versions::toolbar_footer(app);
+    let props = FooterProps { version, columns: rail.columns, app };
+    let _ =
+        MemoView::new("photocraft.toolbar_footer", props, |props: &mut FooterProps<'_>, ui: &mut egui::Ui| footer_now(props.app, ui, props.columns)).show(ui);
+}
+
+/// The footer's content: the colour chips, then the Quick Mask and Screen Mode buttons.
+fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize) {
     color_chips(app, ui);
     let modes = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
         quick_mask_button(app, ui);
@@ -190,7 +262,7 @@ fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail: RailFooter) {
     };
     // The two buttons sit centred in the rail's columns, side by side in two columns.
     Row::new().fill_width().align(RowAlign::Center).gap(Gap::Tight).show(ui, |ui, _| {
-        if rail.columns > 1 {
+        if columns > 1 {
             modes(ui, app);
         } else {
             Stack::new().gap(Gap::Tight).show(ui, |ui, _| modes(ui, app));
@@ -280,7 +352,7 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(tool) = out.select {
         crate::tool_memory::select(app, tool);
     }
-    // A double click on Hand fits the image on screen, on Zoom shows it at 100% (Photoshop); with no document open there
+    // A double click on Hand fits the image on screen, Rotate View resets its angle, and Zoom shows it at 100%; with no document open there
     // is nothing to do. The framework reports no double click after a modified click.
     match out.double_clicked {
         Some(Tool::Hand) => {
@@ -288,6 +360,9 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         Some(Tool::Zoom) => {
             let _ = crate::menus::invoke(app, &ctx, "view.actualPixels", json!({}));
+        }
+        Some(Tool::RotateView) => {
+            let _ = crate::menus::invoke(app, &ctx, "view.resetView", json!({}));
         }
         _ => {}
     }
@@ -356,9 +431,17 @@ fn show_drawer(
 /// column.
 fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
     let tools = &app.session.tools;
+    // In Quick Mask the chips show the Quick Mask pair in grey, the tone it paints the mask with (#17490).
+    let shown = |c: [f32; 4]| {
+        if !tools.quick_mask_on {
+            return c;
+        }
+        let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0);
+        [g, g, g, c[3]]
+    };
     let wells = [
-        PairWell::new(tl!("Set foreground color"), crate::panels::color::srgba(tools.foreground)),
-        PairWell::new(tl!("Set background color"), crate::panels::color::srgba(tools.background)),
+        PairWell::new(tl!("Set foreground color"), crate::panels::color::srgba(shown(tools.foreground))),
+        PairWell::new(tl!("Set background color"), crate::panels::color::srgba(shown(tools.background))),
     ];
     SwatchPair::new(tl!("Colors"), wells, Bind::bound(active))
         .popover(false)

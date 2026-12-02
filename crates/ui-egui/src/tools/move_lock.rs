@@ -9,6 +9,8 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 pub const MESSAGE: &str = "Could not use the move tool because the layer is locked.";
+/// The alert of a move refused only because a layer linked to the selection is locked (#18139), in our own words.
+pub const LINKED_MESSAGE: &str = "Could not use the move tool because linked layers are locked.";
 
 /// The selected pixels can't float: only a fresh cut can be refused, so a floating piece is never
 /// locked. The selection family's ⌘-drag of pixels asks this.
@@ -43,7 +45,30 @@ pub fn blocked(app: &PhotocraftApp, standing_in: bool) -> bool {
     !floating && st.doc.selection.is_some() && pixels_locked(app) || layers_locked(app)
 }
 
-/// Opens the message as an alert.
-pub fn prompt(app: &mut PhotocraftApp) {
-    crate::dialogs::alerts::alert(app, tl!(MESSAGE));
+/// The move is refused only because of a layer linked to the selection: no layer of the selection is locked in
+/// place, its selected pixels could float, and a linked layer that moves along has Lock all (#18139). A linked layer
+/// with only Lock position is not measured and is not counted.
+fn linked_layers_locked(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let selected = st.selected_layers();
+    // Every selected layer counts, also one the move leaves to its selected group.
+    let own_locked = selected.iter().any(|id| {
+        let locks = st.doc.effective_locks(*id);
+        locks.position || locks.all
+    });
+    let pixels_refused = st.doc.selection.is_some() && pixels_locked(app);
+    let targets = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, selected);
+    let mut linked = targets.into_iter().filter(|id| !selected.contains(id));
+    !own_locked && !pixels_refused && linked.any(|id| st.doc.effective_locks(id).all)
 }
+
+/// Opens the message as an alert: [`LINKED_MESSAGE`] when only a linked layer's lock refuses the move, [`MESSAGE`]
+/// otherwise.
+pub fn prompt(app: &mut PhotocraftApp) {
+    let message = if linked_layers_locked(app) { tl!(LINKED_MESSAGE) } else { tl!(MESSAGE) };
+    crate::dialogs::alerts::alert(app, message);
+}
+
+#[cfg(test)]
+#[path = "move_lock_linked_text_tests.rs"]
+mod move_lock_linked_text_tests;

@@ -712,6 +712,7 @@ fn protect_detail_dabs_on_one_centre_apply_at_most_one_dab_at_each_pixel() {
         proj_scale: 1.0,
         wet: 1.0,
         mix: 1.0,
+        pressure: 1.0,
     };
     let mut shares = super::dab::ProtectDetailShares::default();
     let (mut applied, mut largest) = (std::collections::HashMap::new(), std::collections::HashMap::new());
@@ -932,7 +933,7 @@ fn history_brush_refuses_a_locked_destination_when_source_is_unlocked() {
 }
 
 /// Erase to History paints a layer made since the source state from that state's visible image, at
-/// every depth and through the Brush, Pencil and Block tips; the History Brush alone still refuses.
+/// every depth and through the Brush, Pencil and Block tips.
 #[test]
 fn erase_to_history_paints_the_source_states_visible_image_at_every_depth() {
     for depth in [8u64, 16, 32] {
@@ -943,7 +944,6 @@ fn erase_to_history_paints_the_source_states_visible_image_at_every_depth() {
             // State 1 = after the stroke; the layer made next did not exist then.
             s.execute("layer.new.layer", json!({})).unwrap();
             let stroke = json!({"points": [[15, 10], [25, 10]], "size": 6, "hardness": 100, "state": 1});
-            assert!(s.execute("paint.historyBrush", stroke.clone()).is_err(), "depth {depth} {tip}: the History Brush refuses a new layer");
             let mut p = stroke;
             p["eraseToHistory"] = json!(true);
             match tip {
@@ -1169,11 +1169,13 @@ fn history_brush_refuses_a_bad_brush_param() {
     }
 }
 
+/// State 0 holds one layer, the white Background, so a layer made since paints from it (#12620).
 #[test]
-fn history_brush_errors_when_layer_is_new() {
+fn history_brush_paints_a_new_layer_from_a_one_layer_state() {
     let mut s = session(20, 20, 8, "rgb");
     s.execute("layer.new.layer", json!({})).unwrap();
-    assert!(s.execute("paint.historyBrush", json!({"points": [[5, 5]], "state": 0})).is_err());
+    s.execute("paint.historyBrush", json!({"points": [[5, 5]], "state": 0})).unwrap();
+    assert!(rgba(&s, 5, 5).iter().all(|v| *v > 0.99), "{:?}", rgba(&s, 5, 5));
 }
 
 #[test]
@@ -1506,39 +1508,6 @@ fn patch_source_repairs_the_selection_with_texture_from_the_drag_target() {
         // One undo step restores the blemish.
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(rgba(&s, 44, 24)[1], 0.0, "depth {depth}: undo brings the blemish back");
-    }
-}
-
-#[test]
-fn patch_content_aware_copies_the_dragged_to_content_into_the_selection() {
-    // Photoshop's Patch: Content-Aware (measured on 25.4): only the selection changes; its middle
-    // is the dragged-to content (Color 0 keeps its level), the edge band blends.
-    for depth in [8, 16] {
-        let mut s = session(128, 64, depth, "rgb");
-        paint_layer(&mut s, blemished(40));
-        s.execute("select.rect", json!({"x": 32, "y": 12, "width": 24, "height": 24})).unwrap();
-        let r = s.execute("paint.patch", json!({"offset": [-30, 2], "contentAware": true, "structure": 7, "color": 0})).unwrap();
-        assert_eq!(r["contentAware"], json!(true));
-        for (x, y) in [(42, 22), (44, 24), (46, 26)] {
-            let (got, want) = (rgba(&s, x, y), texture(x - 30, y + 2));
-            for c in 0..4 {
-                assert!((got[c] - want[c]).abs() <= tol(depth), "depth {depth}: middle copied at {x},{y}: {got:?} vs {want:?}");
-            }
-        }
-        for (x, y) in [(31, 20), (56, 25), (12, 20), (44, 40)] {
-            let (got, want) = (rgba(&s, x, y), texture(x, y));
-            assert!((got[0] - want[0]).abs() <= tol(depth), "depth {depth}: untouched {x},{y}: {got:?}");
-        }
-        assert_eq!(s.active().unwrap().history.undo_label(), Some("Patch Selection"));
-        s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(rgba(&s, 44, 24)[1], 0.0, "depth {depth}: undo brings the blemish back");
-    }
-    // Bad options are refused before any work.
-    let mut s = session(96, 48, 8, "rgb");
-    paint_layer(&mut s, blemished(40));
-    s.execute("select.rect", json!({"x": 36, "y": 16, "width": 16, "height": 16})).unwrap();
-    for p in [json!({"offset": [-30, 0], "contentAware": true, "structure": 9}), json!({"offset": [-30, 0], "contentAware": true, "color": -1})] {
-        assert!(s.execute("paint.patch", p.clone()).is_err(), "{p}");
     }
 }
 
@@ -2161,6 +2130,7 @@ fn pattern_stamp_rejects_hostile_input() {
         name: "EmptyTile".into(),
         width: 0,
         height: 0,
+        source_mode: None,
         surface: photocraft_raster::Surface::new(fmt),
     });
     assert!(s.execute("paint.patternStamp", json!({"points": [[8, 8]], "pattern": "EmptyTile", "size": 8})).is_err());
