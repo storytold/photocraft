@@ -21,7 +21,7 @@ fn panel() -> H {
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
         app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
         app.ui.tool = Tool::Crop;
-        app.ui.presets_ui.current_tool_only = true;
+        super::remember_current_tool_only(&mut app, true);
         add_preset(&mut app);
         crate::menus::invoke(&mut app, &cc.egui_ctx, "window.panel.toolPresets", json!({})).unwrap();
         crate::menus::invoke(&mut app, &cc.egui_ctx, "window.panel.window", json!({"panel": "toolPresets", "native": false})).unwrap();
