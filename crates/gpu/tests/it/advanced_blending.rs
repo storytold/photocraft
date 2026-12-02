@@ -107,6 +107,33 @@ fn partial_opacity_knockout_keeps_hdr_pixels_outside_its_shape() {
     }
 }
 
+/// The CPU knocks out wherever the shape's alpha is positive, which clamps a backdrop above 1,
+/// however small the alpha is; a half-float upload rounds an alpha of 2^-25 or less to zero.
+#[test]
+fn knockout_shape_with_a_tiny_positive_alpha_clamps_hdr_like_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    for knockout in KNOCKOUTS {
+        for opacity in [1.0, 0.5] {
+            let mut d = doc(SampleType::F32, false);
+            let mut bottom = Layer::raster("hdr", d.pixel_format());
+            bottom.surface_mut().unwrap().write_region(Rect::from_xywh(0, 0, 48, 40), &[2.0, 1.5, 1.25, 1.0].repeat(48 * 40));
+            d.layers.push(bottom);
+            let rect = Rect::new(6, 5, 42, 35);
+            let mut l = Layer::raster("knockout", d.pixel_format());
+            let px: Vec<f32> = (0..rect.width() * rect.height()).flat_map(|i| [0.3, 0.6, 0.9, if i % 3 == 0 { 2f32.powi(-30) } else { 0.5 }]).collect();
+            l.surface_mut().unwrap().write_region(rect, &px);
+            l.advanced.knockout = knockout;
+            l.opacity = opacity;
+            d.layers.push(l);
+            // The first pixel of the layer has the tiny alpha, over a backdrop of 2.
+            let cpu = photocraft_compose::render(&d, d.bounds());
+            let faint = &cpu.px[5 * 48 + 6];
+            assert!(faint[..3].iter().all(|&v| v <= 1.0 + 1e-3), "the CPU clamps where the shape's alpha is tiny ({knockout:?}, opacity {opacity}): {faint:?}");
+            run(&mut g, &d, &format!("a tiny positive knockout alpha, opacity {opacity}"), knockout);
+        }
+    }
+}
+
 #[test]
 fn knockout_in_every_depth() {
     let Some(mut g) = gpu() else { return };
@@ -1421,7 +1448,20 @@ fn masks_hiding_effects_in_every_depth() {
             l.fill_opacity = 0.7;
             hide_with(&mut l, hides);
             d.layers.push(l);
-            check(&mut g, &d, &format!("{depth:?}, {hides:?} hiding"));
+            let vector = matches!(hides, Hides::VectorMask | Hides::Both);
+            if depth == SampleType::F32 && vector {
+                // The CPU takes an unfeathered vector mask's coverage at full precision, the GPU
+                // from a 16-bit surface: the document stays on the CPU.
+                let e = photocraft_gpu::render_to_vec_stats(&mut g.comp, &g.device, &g.queue, &d, d.bounds())
+                    .expect_err("the GPU must refuse an unfeathered hiding vector mask in a 32-bit document");
+                assert!(e.to_string().contains("Vector Mask Hides Effects"), "{e}");
+                assert!(g.comp.supports(&d).is_err());
+                // Feathered, both sides read the same 16-bit surface.
+                d.layers.last_mut().unwrap().vector_mask.as_mut().unwrap().feather = 2.0;
+                check(&mut g, &d, &format!("{depth:?}, {hides:?} hiding, feathered vector mask"));
+            } else {
+                check(&mut g, &d, &format!("{depth:?}, {hides:?} hiding"));
+            }
         }
     }
 }

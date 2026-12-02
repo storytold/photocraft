@@ -43,6 +43,12 @@ floats. The interpolated gradient ramp can make an opaque stop appear partly tra
 (16 bytes a pixel on the GPU). The coverage pass rounds fractional mask density like the CPU
 before classifying full coverage.
 
+In a 32-bit float document, Layer / Vector Mask Hides Effects with an unfeathered vector mask uses
+the CPU. The CPU takes that mask's coverage in full precision, while the GPU reads it from a 16-bit
+surface, so a coverage within 1/131070 of full or of none would be classified differently and keep
+or clamp HDR values the CPU does not. A feathered vector mask (both sides read the same surface), a
+pixel mask (uploaded at full precision) and 8/16-bit documents stay on the GPU.
+
 ## Invalidation
 
 Retain a COW snapshot of the checkpoint's lower layers and the document's non-layer state.
