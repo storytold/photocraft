@@ -22,7 +22,7 @@ use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
 
-use super::fields::{PrefPages, choice_label};
+use super::fields::{PrefPages, RESET_WARNING_DIALOGS_ROW, choice_label};
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, SettingsDraft};
 use photocraft_engine::prefs::{RawSharpen, RawSharpenAmount};
@@ -91,6 +91,11 @@ impl PrefsCustom {
 impl CustomSettings<PrefPages> for PrefsCustom {
     fn row(&mut self, ui: &mut egui::Ui, key: &str, draft: &mut SettingsDraft) -> bool {
         match key {
+            RESET_WARNING_DIALOGS_ROW => {
+                if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
+                    ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
+                }
+            }
             MEMORY_PERCENT => memory_percent_row(ui, draft),
             MEMORY_MB => self.memory_mb_row(ui, draft),
             RENDERING_MODE => rendering_mode_row(ui, draft),
@@ -119,6 +124,10 @@ impl CustomSettings<PrefPages> for PrefsCustom {
     fn nested_open(&self) -> bool {
         self.picker_open
     }
+}
+
+pub(super) fn reset_warning_dialogs_id() -> egui::Id {
+    egui::Id::unique(RESET_WARNING_DIALOGS_ROW)
 }
 
 /// The GPU memory budget lines of Performance › Graphics.
