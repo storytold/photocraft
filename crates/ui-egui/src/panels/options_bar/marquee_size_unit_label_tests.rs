@@ -59,8 +59,20 @@ fn localized_inch_display_and_rounded_commit_keep_the_exact_stored_pixels() {
     let width = fixture.by_label("Width").unwrap();
     assert_field(&fixture, &width, "1,3889", Some("in"));
     fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("1,3889 in").key(Key::Enter, Modifiers::NONE).settle();
+    {
+        let app = app.borrow();
+        assert_eq!((app.ui.tool_options.marquee_width, app.ui.tool_options.marquee_height), (100.0, 50.0));
+        assert_eq!(app.ui.tool_options.marquee_unit, Unit::Inches.name());
+    }
+
+    // Rejection also leaves 100x50 unchanged. An expression waits for commit, so live typing cannot satisfy this control.
+    let width = fixture.by_label("Width").unwrap();
+    fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("2,5 in * 1").settle();
+    assert_eq!(app.borrow().ui.tool_options.marquee_width, 100.0, "the expression is not applied provisionally");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
     let app = app.borrow();
-    assert_eq!((app.ui.tool_options.marquee_width, app.ui.tool_options.marquee_height), (100.0, 50.0));
+    assert_eq!((app.ui.tool_options.marquee_width, app.ui.tool_options.marquee_height), (180.0, 50.0), "the accepted 2.5 inches at 72 ppi changes Width");
+    assert_eq!(app.ui.tool_options.marquee_unit, Unit::Inches.name(), "committing a value keeps the selected unit");
 }
 
 #[test]
