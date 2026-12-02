@@ -760,7 +760,7 @@ fn batch_quiet_raw_applies_prior_settings_and_workflow_without_touching_inputs()
     assert!(s.batch_open_notices.is_none());
 }
 
-/// #9985: quiet RAW opening crops to the sidecar's crop, as the interactive open does.
+/// Quiet RAW opening applies a saved crop unless RAW Defaults ignores sidecars.
 #[test]
 fn batch_quiet_raw_applies_the_sidecar_crop() {
     use photocraft_raw::testgen::{DngSpec, mosaic, scene};
@@ -771,14 +771,27 @@ fn batch_quiet_raw_applies_the_sidecar_crop() {
     std::fs::write(&path, &bytes).unwrap();
     let crop = photocraft_io::camera_raw_xmp::Crop { top: 0.25, left: 0.125, bottom: 0.75, right: 0.625 };
     let xmp = photocraft_io::camera_raw_xmp::save_with_crop(&photocraft_algo::camera_raw::CameraRaw::default(), Some(crop));
-    std::fs::write(join(&dir, "raw.xmp"), &xmp).unwrap();
+    let sidecar = join(&dir, "raw.xmp");
+    std::fs::write(&sidecar, &xmp).unwrap();
     let mut s = crate::session();
     let output = join(&dir, "out");
-    let p = json!({"input":[path],"output":output,"format":"psd","suppressOpenOptions":true,"suppressWarnings":true,"steps":[]});
-    let result = s.execute("file.automate.batch", p).unwrap();
+    let mut p = json!({"input":[path],"output":output,"format":"psd","suppressOpenOptions":true,"suppressWarnings":true,"steps":[]});
+    let result = s.execute("file.automate.batch", p.clone()).unwrap();
     assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
     let actual = photocraft_io::import("raw.psd", &std::fs::read(join(&output, "raw.psd")).unwrap()).unwrap().document;
     assert_eq!((actual.size.width, actual.size.height), (12, 8), "the 24x16 frame cropped to x 3..15, y 4..12");
+
+    let ignored = join(&dir, "ignored");
+    p["output"] = json!(ignored);
+    // A directory at the sidecar path is refused by the ordinary reader even before XML is parsed.
+    std::fs::rename(&sidecar, join(&dir, "original.xmp")).unwrap();
+    std::fs::create_dir(&sidecar).unwrap();
+    s.execute("prefs.set", json!({"path":"rawDefaults.ignoreXmpSidecars","value":true})).unwrap();
+    let result = s.execute("file.automate.batch", p).unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    let actual = photocraft_io::import("raw.psd", &std::fs::read(join(&ignored, "raw.psd")).unwrap()).unwrap().document;
+    assert_eq!((actual.size.width, actual.size.height), (24, 16), "ignoring sidecars keeps the full RAW extent");
+    assert!(std::path::Path::new(&sidecar).is_dir());
 }
 
 fn tmp(name: &str) -> String {
