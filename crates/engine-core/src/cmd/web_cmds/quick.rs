@@ -141,8 +141,8 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     let (wdoc, _, _) = web_document(&doc, &json!({}), &st)?;
     let mut buf = photocraft_compose::flatten(&wdoc);
     // A new 32-bit RGB document can be untagged. Encode its linear composite
-    // when exporting sRGB PNG. Tagged documents use web_document's ICC conversion.
-    if fmt == "png"
+    // when exporting sRGB PNG or JPEG. Tagged documents use web_document's ICC conversion.
+    if matches!(fmt.as_str(), "png" | "jpg")
         && st.convert_to_srgb
         && doc.mode == photocraft_color::ColorMode::Rgb
         && doc.depth == photocraft_color::SampleType::F32
