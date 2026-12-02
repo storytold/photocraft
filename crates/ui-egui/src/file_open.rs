@@ -23,6 +23,16 @@ pub enum OsEvent {
     Quit,
 }
 
+/// The updated editor's result for a file already admitted by the host.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimedOpenStatus {
+    /// A document tab already owns the open.
+    Open,
+    /// The normal open job or its user prompt still owns the request.
+    Pending,
+}
+
 /// Where files dropped on the window land, as in the reference app. The framework's drop targets
 /// say it: the tab strip (`Slot`), the document canvas (`Canvas`) and the window (`Window`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -329,6 +339,21 @@ impl PhotocraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_path(&mut self, path: &str) -> Result<Vec<String>, String> {
         self.open_path_placed(path, None, None)
+    }
+
+    /// Accept one native file from the update host. The host retains the file's ownership
+    /// claim through the open and the resulting document's editing lifetime.
+    #[cfg(windows)]
+    pub fn open_claimed_native_document(&mut self, path: &str, claim: photocraft_io::FileIdentity) -> Result<ClaimedOpenStatus, String> {
+        let native = std::path::Path::new(path);
+        let extension = native.extension().and_then(std::ffi::OsStr::to_str);
+        if !native.is_absolute() || !extension.is_some_and(|ext| ext.eq_ignore_ascii_case(photocraft_format::EXTENSION)) {
+            return Err(tl!("Choose a PhotoCraft document (.pcraft) to open in the updated editor.").into());
+        }
+        if self.show_if_open(path) {
+            return Err(tl!("That document is already open or opening in the updated editor.").into());
+        }
+        crate::jobs_ui::start_claimed_native_open(self, path, claim)
     }
 
     /// [`Self::open_path`] for a file dropped on a tab slot or opened as one of a set: the slot

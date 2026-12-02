@@ -11,6 +11,34 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+#[cfg(windows)]
+#[test]
+fn claimed_update_open_reports_pending_until_its_document_is_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("incoming.pcraft");
+    let source = Document::with_background("Incoming", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, photocraft_color::Color::WHITE);
+    std::fs::write(&path, photocraft_format::save_to_bytes(&source, &Default::default()).unwrap()).unwrap();
+    let claim = photocraft_io::FileIdentity::of_path(&path).unwrap();
+    let path = path.to_str().unwrap();
+    let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    editor.background_jobs = true;
+    assert_eq!(editor.open_claimed_native_document(path, claim.clone()), Ok(ClaimedOpenStatus::Pending));
+    assert!(editor.session.documents().is_empty());
+    assert!(editor.open_claimed_native_document(path, claim).is_err());
+
+    let ctx = editor.ctx().clone();
+    let start = std::time::Instant::now();
+    while !editor.jobs.opens.is_empty() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+        crate::jobs_ui::tick(&mut editor, &ctx);
+        std::thread::yield_now();
+    }
+    let opened = editor.session.active().unwrap();
+    assert_eq!(opened.doc.size, source.size);
+    assert_eq!(opened.path.as_deref(), Some(path));
+    assert_eq!(editor.session.documents().len(), 1);
+}
+
 /// Writes recorded by the fake writer: (path, bytes).
 type Written = Rc<RefCell<Vec<(String, Vec<u8>)>>>;
 
