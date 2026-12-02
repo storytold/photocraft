@@ -148,6 +148,8 @@ struct ShownFacts<'a> {
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
+    /// Edit › Free Transform Points and Transform Points: Direct Selection's anchors selected (#16902).
+    free_transform_points: bool,
 }
 
 impl<'a> MenuFacts<'a> {
@@ -180,6 +182,7 @@ impl<'a> MenuFacts<'a> {
                 ticks: window_ticks(app),
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
+                free_transform_points: crate::vector_ui::free_transform_points(app),
             },
         }
     }
