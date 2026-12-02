@@ -33,6 +33,7 @@ mod admission;
 mod source;
 
 pub(crate) use admission::SourceRecovery;
+pub(crate) use source::observe_recovered_close;
 
 const SWITCH: &str = "--internal-explicit-update-v1";
 const MAX_BOOTSTRAP_BYTES: usize = 4096;

@@ -1,7 +1,7 @@
 //! Durable authority for the one document offer. The path is sent only by the admitted source.
 
 use std::io::{Read as _, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use craft::platform::owner_only;
 use craft_update::{self_update::StagedWindowsChild, updater::InstallHold};
@@ -23,6 +23,25 @@ const RETIRED_NAME: &str = "explicit-open-grant.closed.json";
 /// Prepared on the original editor's startup before opening or recovering documents.
 pub(crate) struct SourceRecovery {
     owner: UpdateFileOwnership,
+    close: RecoveredClose,
+}
+
+pub(crate) struct RecoveredClose {
+    root: PathBuf,
+    grant: Grant,
+}
+
+impl RecoveredClose {
+    pub(crate) fn try_release(&self, app: &mut PhotocraftApp) -> Result<ReleaseCheck, String> {
+        if !app.retained_update_can_release() {
+            return Ok(ReleaseCheck::Waiting);
+        }
+        let result = retire_if_drained(&self.root, &self.grant)?;
+        if matches!(result, ReleaseCheck::Released) {
+            app.release_retained_update_scope();
+        }
+        Ok(result)
+    }
 }
 
 impl SourceRecovery {
@@ -43,30 +62,31 @@ impl SourceRecovery {
         let source_sha256 = craft_update::http::sha256_file(&image)?;
         if grant.receiver.launch.source_sha256 == source_sha256 {
             match retire_if_drained(root, &grant) {
-                Ok(true) => return Ok(None),
-                Ok(false) => {}
+                Ok(ReleaseCheck::Released) => return Ok(None),
+                Ok(_) => {}
                 Err(error) => log::warn!("Retaining the update file reservation after a close verification error: {error}"),
             }
         }
         let ownership = root.join("ownership");
         super::verify_private_directory(&ownership, &user)?;
-        Self::restore_files(&ownership, grant, &source_sha256).map(Some)
+        let owner = Self::restore_files(&ownership, &grant, &source_sha256)?;
+        Ok(Some(Self { owner, close: RecoveredClose { root: root.to_path_buf(), grant } }))
     }
 
     /// Install the protected scope and keep the old updater suspended before ordinary startup work.
-    pub(crate) fn attach(self, app: &mut PhotocraftApp) -> Result<InstallHold, String> {
+    pub(crate) fn attach(self, app: &mut PhotocraftApp) -> Result<(InstallHold, RecoveredClose), String> {
         let hold = app.hold_update_installer()?;
         app.restore_retained_update_scope(self.owner)?;
-        Ok(hold)
+        Ok((hold, self.close))
     }
 
-    fn restore_files(ownership: &Path, grant: Grant, source_sha256: &str) -> Result<Self, String> {
+    fn restore_files(ownership: &Path, grant: &Grant, source_sha256: &str) -> Result<UpdateFileOwnership, String> {
         if grant.receiver.launch.source_sha256 != source_sha256 {
             return Err("The saved update belongs to a different source executable.".into());
         }
         let owner = UpdateFileOwnership::new(ownership).map_err(problem)?;
-        owner.reserve_for_updated_editor(grant.reserved).map_err(problem)?;
-        Ok(Self { owner })
+        owner.reserve_for_updated_editor(grant.reserved.clone()).map_err(problem)?;
+        Ok(owner)
     }
 }
 
@@ -127,20 +147,20 @@ pub(super) fn record_native_close(directory: &Path, expected: &Ready) -> Result<
     }
 }
 
-fn retire_if_drained(root: &Path, expected: &Grant) -> Result<bool, String> {
+fn retire_if_drained(root: &Path, expected: &Grant) -> Result<ReleaseCheck, String> {
     let directory = root.join(&expected.launch_directory);
     let receipt = directory.join(CLOSE_NAME);
-    if !path_exists(&receipt)? {
-        return Ok(false);
-    }
-    let user = owner_only::current_user_sid().map_err(problem)?;
-    super::verify_private_directory(&directory, &user)?;
     let writer = super::writer_handle(root, false)?;
     match writer.try_lock() {
-        Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(ReleaseCheck::Waiting),
         Err(std::fs::TryLockError::Error(error)) => return Err(problem(error)),
         Ok(()) => {}
     }
+    if !path_exists(&receipt)? {
+        return Ok(ReleaseCheck::RecoveryRequired);
+    }
+    let user = owner_only::current_user_sid().map_err(problem)?;
+    super::verify_private_directory(&directory, &user)?;
     // Re-read under the lease. A previous participant may already have retired this grant.
     let actual = read_grant(root)?;
     let expected = close_receipt(expected)?;
@@ -149,7 +169,7 @@ fn retire_if_drained(root: &Path, expected: &Grant) -> Result<bool, String> {
     }
     move_without_replace(&root.join(GRANT_NAME), &directory.join(RETIRED_NAME))
         .map_err(|error| format!("could not retire the closed update writer grant: {error}"))?;
-    Ok(true)
+    Ok(ReleaseCheck::Released)
 }
 
 #[derive(Debug)]
@@ -168,6 +188,7 @@ pub(crate) struct AdmittedSource {
     offer: Result<Option<PendingOffer>, String>,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum ReleaseCheck {
     Waiting,
     RecoveryRequired,
@@ -212,11 +233,11 @@ impl AdmittedSource {
         if grant.receiver != self.ready || grant.launch_directory != directory_name(directory)? {
             return Err("the closing editor does not match the source's admitted writer".into());
         }
-        if retire_if_drained(root, &grant)? {
+        let result = retire_if_drained(root, &grant)?;
+        if matches!(result, ReleaseCheck::Released) {
             app.release_retained_update_scope();
-            return Ok(ReleaseCheck::Released);
         }
-        Ok(ReleaseCheck::RecoveryRequired)
+        Ok(result)
     }
 }
 
@@ -384,14 +405,14 @@ mod tests {
         ready.target_created += 1;
         assert!(authorize_offer(&directory, &ready, path).is_err());
         drop(claim);
-        assert!(SourceRecovery::restore_files(root.path(), read_grant(root.path()).unwrap(), &"ff".repeat(32)).is_err());
-        let restored = SourceRecovery::restore_files(root.path(), read_grant(root.path()).unwrap(), &ready.launch.source_sha256).unwrap();
-        assert!(matches!(restored.owner.claim_document(selected.to_str().unwrap()), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+        assert!(SourceRecovery::restore_files(root.path(), &read_grant(root.path()).unwrap(), &"ff".repeat(32)).is_err());
+        let restored = SourceRecovery::restore_files(root.path(), &read_grant(root.path()).unwrap(), &ready.launch.source_sha256).unwrap();
+        assert!(matches!(restored.claim_document(selected.to_str().unwrap()), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
 
-        assert!(!retire_if_drained(root.path(), &grant).unwrap());
+        assert!(matches!(retire_if_drained(root.path(), &grant), Ok(ReleaseCheck::Waiting)));
         assert!(record_native_close(&directory, &ready).is_err());
         record_native_close(&directory, &grant.receiver).unwrap();
-        assert!(!retire_if_drained(root.path(), &grant).unwrap(), "the live target still holds its lease");
+        assert!(matches!(retire_if_drained(root.path(), &grant), Ok(ReleaseCheck::Waiting)), "the live target still holds its lease");
         drop(writer);
         let close_path = directory.join(CLOSE_NAME);
         let mismatched = CloseReceipt { schema: SCHEMA, grant_digest: "00".repeat(32) };
@@ -399,7 +420,7 @@ mod tests {
         assert!(retire_if_drained(root.path(), &grant).is_err());
         assert!(root.path().join(GRANT_NAME).is_file());
         fs::write(&close_path, bootstrap_frame(&close_receipt(&grant).unwrap()).unwrap()).unwrap();
-        assert!(retire_if_drained(root.path(), &grant).unwrap());
+        assert!(matches!(retire_if_drained(root.path(), &grant), Ok(ReleaseCheck::Released)));
         assert!(!root.path().join(GRANT_NAME).exists());
         assert!(directory.join(RETIRED_NAME).is_file());
     }

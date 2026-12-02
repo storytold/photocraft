@@ -732,7 +732,7 @@ fn main() -> eframe::Result {
     };
     // Keep the recovered installer hold through native teardown, including the final settings write.
     #[cfg(windows)]
-    let recovery_hold = std::sync::Arc::new(std::sync::OnceLock::new());
+    let recovery_hold = std::sync::Arc::new(std::sync::Mutex::new(None));
     #[cfg(windows)]
     let hold_in_callback = recovery_hold.clone();
     #[cfg(windows)]
@@ -778,9 +778,10 @@ fn main() -> eframe::Result {
             #[cfg(windows)]
             let (mut app, waiting_update) = match (retained_update, update_receiver) {
                 (Some(recovery), None) => {
-                    let (app, hold) = PhotocraftApp::with_update_context(cc.egui_ctx.clone(), session, services, |app| recovery.attach(app))
+                    let (mut app, (hold, close)) = PhotocraftApp::with_update_context(cc.egui_ctx.clone(), session, services, |app| recovery.attach(app))
                         .map_err(std::io::Error::other)?;
-                    hold_in_callback.set(hold).map_err(|_| std::io::Error::other("the recovered update installer already has a hold"))?;
+                    *hold_in_callback.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hold);
+                    update_launch::observe_recovered_close(&mut app, close, hold_in_callback);
                     (app, None)
                 }
                 (None, Some(receiver)) => {

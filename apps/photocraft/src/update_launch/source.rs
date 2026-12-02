@@ -2,22 +2,45 @@
 
 use std::path::PathBuf;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     mpsc::{self, Receiver, TryRecvError},
 };
 use std::time::{Duration, Instant};
 
-use craft_update::{Http, Stop, self_update::stage_windows_portable};
+use craft_update::{Http, Stop, self_update::stage_windows_portable, updater::InstallHold};
 use photocraft_ui_egui::{PhotocraftApp, UPDATE_APP, file_open::is_native_update_document_path, update_receiver::OfferOutcome};
 
 use super::{
     ReadySource,
-    admission::{AdmittedSource, ReleaseCheck},
+    admission::{AdmittedSource, RecoveredClose, ReleaseCheck},
     problem, start_source,
 };
 
 const OFFER_LIMIT: Duration = Duration::from_secs(50);
 const CLOSE_POLL: Duration = Duration::from_secs(1);
+
+/// Keep the installer hold through native teardown if the recovered writer is still live.
+pub(crate) fn observe_recovered_close(app: &mut PhotocraftApp, close: RecoveredClose, hold: Arc<Mutex<Option<InstallHold>>>) {
+    let mut check_at = Instant::now();
+    app.observe_recovered_update_close(move |app| {
+        if Instant::now() >= check_at {
+            match close.try_release(app) {
+                Ok(ReleaseCheck::Waiting) => check_at = Instant::now() + CLOSE_POLL,
+                Ok(ReleaseCheck::Released) => {
+                    drop(hold.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+                    return false;
+                }
+                Ok(ReleaseCheck::RecoveryRequired) => return false,
+                Err(error) => {
+                    log::warn!("Retaining the recovered writer reservation: {error}");
+                    return false;
+                }
+            }
+        }
+        app.ctx().request_repaint_after(check_at.saturating_duration_since(Instant::now()));
+        true
+    });
+}
 
 /// Created by the desktop only after its startup recovery has enabled explicit opens.
 pub(crate) struct SourceUpdate {

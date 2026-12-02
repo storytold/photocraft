@@ -4,6 +4,9 @@ use serde_json::Value;
 
 use crate::PhotocraftApp;
 
+#[cfg(windows)]
+type CloseObserver = Box<dyn FnMut(&mut PhotocraftApp) -> bool>;
+
 /// The update checker's state (desktop); the web build has none.
 pub(crate) struct Runtime {
     /// The one checker: the startup prompt, the manual check, the installation and the last update's outcome.
@@ -15,6 +18,8 @@ pub(crate) struct Runtime {
     /// The last update's outcome opened the result window; it opens once, so closing it with `ui.set` stays closed.
     #[cfg(not(target_arch = "wasm32"))]
     outcome_announced: bool,
+    #[cfg(windows)]
+    close_observer: Option<CloseObserver>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,12 +38,20 @@ impl Default for Runtime {
             result_dialog: None,
             #[cfg(not(target_arch = "wasm32"))]
             outcome_announced: false,
+            #[cfg(windows)]
+            close_observer: None,
         }
     }
 }
 
 #[cfg(windows)]
 impl PhotocraftApp {
+    /// Poll the desktop's recovered writer until it closes or requires recovery.
+    pub fn observe_recovered_update_close(&mut self, observe: impl FnMut(&mut Self) -> bool + 'static) {
+        self.updates_rt.close_observer = Some(Box::new(observe));
+        self.ctx().request_repaint();
+    }
+
     /// Reserve the ordinary installer before the desktop starts a side-by-side receiver.
     pub fn prepare_explicit_update(&mut self) -> Result<(craft::update::Release, craft::update::updater::InstallHold), String> {
         let release = self
@@ -83,6 +96,12 @@ pub(crate) fn check(_app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Val
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn tick(app: &mut PhotocraftApp) {
     use craft::update::updater::Status;
+    #[cfg(windows)]
+    if let Some(mut observe) = app.updates_rt.close_observer.take()
+        && observe(app)
+    {
+        app.updates_rt.close_observer = Some(observe);
+    }
     let Some(updater) = app.updates_rt.updater.as_mut() else { return };
     if app.session.prefs().general.automatically_check_updates {
         updater.check_at_start();
