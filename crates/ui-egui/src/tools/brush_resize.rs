@@ -69,7 +69,8 @@ fn options(app: &PhotocraftApp) -> BrushResizeOptions {
     } else if levels_tolerance(app) {
         options.level(BrushLevel::Opacity).travel(TOLERANCE_TRAVEL)
     } else {
-        options.level(BrushLevel::Opacity).travel(OPACITY_TRAVEL)
+        let travel = if app.session.prefs().tools.disable_brush_opacity_on_hud { 0.0 } else { OPACITY_TRAVEL };
+        options.level(BrushLevel::Opacity).travel(travel)
     };
     // Preferences ▸ Cursors ▸ Brush Preview colour; red, as in Photoshop, when it is unreadable.
     let [r, g, b] =
@@ -205,12 +206,16 @@ impl PaintResize {
             // A cancel puts back the exact Tolerance, which the start level rounded to a whole percent.
             let start = self.start_tolerance.filter(|_| step.phase == GesturePhase::Cancel);
             app.ui.tool_options.cr_tolerance = start.unwrap_or(level * 100.0);
-        } else {
+        } else if !app.session.prefs().tools.disable_brush_opacity_on_hud {
             after.opacity = level;
         }
         crate::panels::brush_panel::commit_keyed(app, &before, &after, Some(format!("brush-resize:{}", self.key)));
     }
 }
+
+#[cfg(test)]
+#[path = "brush_hud_disable_opacity_tests.rs"]
+mod brush_hud_disable_opacity_tests;
 
 #[cfg(test)]
 mod tests;
