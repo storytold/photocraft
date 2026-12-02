@@ -945,14 +945,15 @@ fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
     let last = last_transform(s).map_err(|error| error.to_string())?;
     if let (Some(rect), Some(quad)) = (last.get("rect"), last.get("quad"))
         && crate::channel_cmds::targeted_channel(s).is_none()
-        && s.active().is_some_and(|st| {
-            crate::transform_cmds::selection_targets(st)
-                .into_iter()
-                .any(|id| st.doc.layer(id).is_some_and(|layer| matches!(layer.content, LayerContent::Text(_))))
-        })
         && let Ok(h) = transform_again_homography(rect, quad)
         && !h.is_identity()
         && (h.0[6].abs() >= 1e-12 || h.0[7].abs() >= 1e-12)
+        && s.active().is_some_and(|st| {
+            let selected = crate::transform_cmds::selection_targets(st);
+            crate::transform_cmds::box_targets(&st.doc, &selected)
+                .into_iter()
+                .any(|id| st.doc.layer(id).is_some_and(|layer| matches!(layer.content, LayerContent::Text(_))))
+        })
     {
         return Err("Distort and Perspective need rasterized type (Type › Rasterize Type Layer)".into());
     }
@@ -961,9 +962,7 @@ fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
 
 /// The map saved for a four-corner transform. A rectangle and quad can also describe an affine edit.
 fn transform_again_homography(rect: &Value, quad: &Value) -> Result<photocraft_algo::transform::Homography> {
-    let coordinates = |value: &Value| -> Vec<f64> {
-        value.as_array().map(|values| values.iter().filter_map(Value::as_f64).collect()).unwrap_or_default()
-    };
+    let coordinates = |value: &Value| -> Vec<f64> { value.as_array().map(|values| values.iter().filter_map(Value::as_f64).collect()).unwrap_or_default() };
     let r = coordinates(rect);
     let q: Vec<Vec<f64>> = quad.as_array().map(|rows| rows.iter().map(coordinates).collect()).unwrap_or_default();
     if r.len() != 4 || q.len() != 4 || q.iter().any(|row| row.len() < 2) {

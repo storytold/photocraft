@@ -1,4 +1,4 @@
-//! #17861: Transform Again disables a projective repeat only when its selected targets include editable type.
+//! #17861: Transform Again disables a projective repeat when its targets include editable type.
 
 use photocraft_doc::LayerId;
 use photocraft_engine::{EngineError, Result, Session};
@@ -62,11 +62,29 @@ fn a_projective_repeat_on_selected_type_is_disabled_and_does_not_edit() -> Resul
 }
 
 #[test]
+fn a_projective_repeat_on_unselected_linked_type_is_disabled_and_does_not_edit() -> Result<()> {
+    let (mut s, pixels) = document(json!({"rect": FRAME, "quad": DISTORT}))?;
+    let text = id_of(s.execute("type.create", json!({"x": 55, "y": 48, "text": "Editable"}))?)?;
+    select_both(&mut s, text, pixels)?;
+    assert_eq!(s.execute("layer.linkLayers", json!({}))?["linked"], true);
+    s.execute("layer.select", json!({"layer": pixels.0}))?;
+
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    assert_eq!(st.selected_layers(), &[pixels]);
+    assert!(!s.is_enabled(AGAIN));
+    let before = st.doc.clone();
+    let steps = st.history.past_len();
+    let error = s.execute(AGAIN, json!({})).err().map(|e| e.to_string());
+    assert!(error.is_some_and(|e| e.contains("need rasterized type")));
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    assert_eq!(st.doc, before);
+    assert_eq!(st.history.past_len(), steps);
+    Ok(())
+}
+
+#[test]
 fn an_affine_repeat_on_selected_type_stays_enabled_and_runs() -> Result<()> {
-    for transform in [
-        json!({"matrix": [1, 0, 0, 1, 2, 3]}),
-        json!({"rect": FRAME, "quad": [[12, 12], [36, 12], [39, 30], [15, 30]]}),
-    ] {
+    for transform in [json!({"matrix": [1, 0, 0, 1, 2, 3]}), json!({"rect": FRAME, "quad": [[12, 12], [36, 12], [39, 30], [15, 30]]})] {
         let (mut s, pixels) = document(transform)?;
         let text = id_of(s.execute("type.create", json!({"x": 55, "y": 48, "text": "Editable"}))?)?;
         select_both(&mut s, text, pixels)?;
