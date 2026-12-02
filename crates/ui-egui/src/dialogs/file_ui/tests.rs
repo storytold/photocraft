@@ -146,6 +146,27 @@ fn an_empty_fresh_printer_list_drops_the_saved_driver_settings() {
     assert_eq!(shown, (json!(""), Value::Null, false));
 }
 
+#[test]
+fn print_dialog_keeps_a_fractional_scaled_width() {
+    let mut app = app();
+    app.run("file.new", json!({"width": 3600, "height": 1800, "resolution": 120})).unwrap();
+    let print = super::print::open_print(&mut app);
+    set_option(&mut app, print, "scaleToFit", json!(true));
+    set_option(&mut app, print, "width", json!(2.5));
+    let fields = print_fields(&mut app, print);
+    assert_eq!(fields.bool("scaleToFit"), Some(false));
+    let params = super::print::print_params(fields);
+    let doc = &app.session.active().unwrap().doc;
+    let layout = photocraft_engine::print_cmds::layout(doc, &params, "file.print").unwrap();
+    assert!((layout.rect.2 - 180.0).abs() < 1e-9, "width is exactly 2.5 in: {layout:?}");
+    assert!((layout.rect.3 - 90.0).abs() < 1e-9, "the aspect ratio is preserved: {layout:?}");
+    set_option(&mut app, print, "width", json!(0.25));
+    let params = super::print::print_params(print_fields(&mut app, print));
+    let doc = &app.session.active().unwrap().doc;
+    let layout = photocraft_engine::print_cmds::layout(doc, &params, "file.print").unwrap();
+    assert!((layout.rect.2 - 18.0).abs() < 1e-9, "width sets the exact size below a one-percent scale: {layout:?}");
+}
+
 /// Whether the open Print dialog's Print would start a job.
 fn print_ready(app: &mut PhotocraftApp, id: DialogId) -> bool {
     let ctx = app.ctx().clone();

@@ -1,8 +1,10 @@
-use craft::behavior::EditEvent;
+use craft::behavior::{EditEvent, NumberCodec};
+use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, NumberUnit, Param, ParamKind};
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::runtime::requests::PathKind;
+use craft::ui::text::NumberField;
 use craft_print::ui::{Destination, Duplex, HostedPrint, PrintAnswer, PrintFinish, PrintMarks, PrintSection, PrintSheet, Printer, Settings, State};
 use serde_json::{Map, Value, json};
 
@@ -13,6 +15,10 @@ const COMMAND: &str = "file.print";
 
 /// Keys of `file.print` that the print panel's `Settings` carries instead of a section row.
 const SETTINGS_KEYS: [&str; 4] = ["printer", "copies", "duplex", "grayscale"];
+
+const WIDTH_AT_100: &str = "__printWidthAt100";
+const HEIGHT_AT_100: &str = "__printHeightAt100";
+const FIT_SCALE: &str = "__printFitScale";
 
 /// Number fields: a remembered whole number (`100`) is still a number field's value.
 const NUMERIC_KEYS: [&str; 4] = ["top", "left", "scale", "bleed"];
@@ -146,12 +152,70 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
         }
     }
     write_settings(&mut fields, &state.settings);
+    if let Some(st) = app.session.active() {
+        let doc = &st.doc;
+        let dpi = f64::from(doc.resolution_dpi.max(1.0));
+        fields.set(WIDTH_AT_100, f64::from(doc.size.width) / dpi);
+        fields.set(HEIGHT_AT_100, f64::from(doc.size.height) / dpi);
+    }
     let sections = sections(&fields);
     app.framework.dialogs.open(HostedPrint::new(state, fields, sections).json_form(|fields, listing| {
+        for key in [WIDTH_AT_100, HEIGHT_AT_100, FIT_SCALE] {
+            listing.remove(key);
+        }
+        for key in ["width", "height"] {
+            if let Some(value) = scaled_inches(fields, key) {
+                listing.insert(key.into(), json!(value));
+            }
+        }
         if fields.text("paper") == Some("custom") {
             listing.insert("paper".into(), print_params(fields)["paper"].clone());
         }
     }))
+}
+
+/// The unscaled length of the document along one dimension, in inches.
+fn natural_inches(fields: &DialogFields, key: &str) -> Option<f64> {
+    let base_key = if key == "width" { WIDTH_AT_100 } else { HEIGHT_AT_100 };
+    fields.number(base_key).filter(|v| *v > 0.0 && v.is_finite())
+}
+
+fn scaled_inches(fields: &DialogFields, key: &str) -> Option<f64> {
+    let scale = if fields.bool("scaleToFit") == Some(true) { FIT_SCALE } else { "scale" };
+    Some(natural_inches(fields, key)? * fields.number(scale).unwrap_or(100.0) / 100.0)
+}
+
+fn set_print_size(fields: &mut DialogFields, key: &str, inches: Value) -> Result<(), String> {
+    let base = natural_inches(fields, key).ok_or_else(|| "No document size".to_string())?;
+    let scale =
+        inches.as_f64().map(|size| size / base * 100.0).filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| "Print size must be positive".to_string())?;
+    fields.set("scaleToFit", false);
+    fields.set("scale", scale);
+    Ok(())
+}
+
+fn print_size_row(key: &'static str, label: &'static str) -> Param {
+    Param::custom(key, label, move |ui, fields, _| {
+        let (kind, per_inch, places) = match fields.text("units") {
+            Some("in") => (UnitKind::Inches, 1.0, 3),
+            Some("mm") => (UnitKind::Millimetres, 25.4, 2),
+            Some("pt") => (UnitKind::Points, 72.0, 2),
+            Some("pica") => (UnitKind::Picas, 6.0, 2),
+            _ => (UnitKind::Centimetres, 2.54, 2),
+        };
+        let env = Env::of(ui);
+        let current = scaled_inches(fields, key).map(|inches| inches * per_inch);
+        let shown =
+            NumberField::new(label, Bind::given(current)).codec(NumberCodec::new(env.units().reader(Some(kind)), places)).unit_kind(kind).step(0.1).show(ui);
+        if let (Some(before), Some(after)) = (current, shown.edit.value().copied().flatten()) {
+            let precision = 10_f64.powi(places as i32);
+            if (before * precision).round() != (after * precision).round() {
+                let _ = set_print_size(fields, key, json!(after / per_inch));
+            }
+        }
+        shown.edit.response
+    })
+    .on_set(set_print_size)
 }
 
 /// The dialog's sections under the printer panel, as rows over today's `file.print` keys.
@@ -272,6 +336,8 @@ pub(super) fn sections(fields: &DialogFields) -> Vec<PrintSection> {
                 Param::new("scaleToFit", tl!("Scale to Fit Media"), ParamKind::bool(false)),
                 Param::new("scale", tl!("Scale (%)"), ParamKind::number(Some(1.0), Some(1000.0), 100.0, 1.0, 2))
                     .enabled_when("scaleToFit", FieldValue::Bool(false)),
+                print_size_row("height", tl!("Height")),
+                print_size_row("width", tl!("Width")),
             ],
         ),
         PrintSection::new(
@@ -516,6 +582,11 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         ctx.data_mut(|d| d.insert_temp(slot, (key, sheet.clone())));
         Some(sheet)
     });
+    if fields.bool("scaleToFit") == Some(true)
+        && let Ok(layout) = photocraft_engine::print_cmds::layout(&doc, &print_params(&fields), COMMAND)
+    {
+        dialog.fields_mut().set(FIT_SCALE, layout.scale * 100.0);
+    }
     if let Some(sheet) = sheet {
         dialog.set_sheet(sheet);
     }
@@ -547,7 +618,7 @@ fn finish(app: &mut PhotocraftApp, answer: PrintAnswer) {
 pub(super) fn print_params(f: &DialogFields) -> Value {
     let mut p = Map::new();
     for (k, v) in f.iter() {
-        if matches!(k, "paperWidth" | "paperHeight") {
+        if matches!(k, "paperWidth" | "paperHeight" | WIDTH_AT_100 | HEIGHT_AT_100 | FIT_SCALE) {
             continue;
         }
         if let Ok(v) = serde_json::to_value(v) {

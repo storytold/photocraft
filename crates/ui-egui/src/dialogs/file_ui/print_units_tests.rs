@@ -91,3 +91,21 @@ fn inches_typed_in_points_or_picas_stay_inches() {
     enter_length(&mut h, "Left", "2in");
     assert_eq!(fields(&h, id)["left"], 2.0, "2 in typed in Picas is 12 picas, two inches");
 }
+
+#[test]
+fn scaled_width_accepts_fractions_and_survives_leaving_scale() {
+    let (mut app, id) = app_with_document(json!({"width": 3600, "height": 1800, "resolution": 120}), None);
+    set_fields(&mut app, id, json!({"units": "in", "scaleToFit": true}));
+    let mut h = harness(app);
+    enter_length(&mut h, "Width", "2.5");
+    let first = fields(&h, id);
+    assert_eq!(first["scaleToFit"], false);
+    assert!((first["width"].as_f64().unwrap() - 2.5).abs() < 1e-9);
+    assert!((first["height"].as_f64().unwrap() - 1.25).abs() < 1e-9);
+
+    h.get_by_role_and_label(Role::SpinButton, "Scale (%)").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(fields(&h, id)["scale"], first["scale"]);
+}
