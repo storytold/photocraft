@@ -40,12 +40,16 @@ impl Default for Runtime {
 #[cfg(windows)]
 impl PhotocraftApp {
     /// Reserve the ordinary installer before the desktop starts a side-by-side receiver.
-    pub fn hold_installer_for_explicit_update(&mut self) -> Result<craft::update::updater::InstallHold, String> {
-        self.updates_rt
-            .updater
-            .as_mut()
-            .and_then(craft::update::updater::Updater::try_hold_installation)
-            .ok_or_else(|| tl!("PhotoCraft cannot start a document handoff while an ordinary update is pending.").into())
+    pub fn prepare_explicit_update(&mut self) -> Result<(craft::update::Release, craft::update::updater::InstallHold), String> {
+        let updater = self.updates_rt.updater.as_mut().ok_or_else(|| tl!("Updates are unavailable in this editor.").to_owned())?;
+        let release = updater
+            .available()
+            .filter(|release| !release.prerelease && release.version.as_ref().is_some_and(|version| version.pre.is_empty()))
+            .cloned()
+            .ok_or_else(|| tl!("No stable PhotoCraft update is available.").to_owned())?;
+        let hold =
+            updater.try_hold_installation().ok_or_else(|| tl!("PhotoCraft cannot start a document handoff while an ordinary update is pending.").to_owned())?;
+        Ok((release, hold))
     }
 }
 

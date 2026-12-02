@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use winsafe::{HPROCESS, HPROCESSLIST, HVERSIONINFO, LANGID, co};
 
 mod admission;
+mod source;
 
 const SWITCH: &str = "--internal-explicit-update-v1";
 const MAX_BOOTSTRAP_BYTES: usize = 4096;
