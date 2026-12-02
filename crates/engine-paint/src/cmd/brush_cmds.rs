@@ -382,11 +382,26 @@ fn apply_auto_erase(brush: &mut BrushSettings, surf: &Surface, start: Option<&St
 /// The Pencil's brush: the session brush made aliased (every pixel fully painted or untouched,
 /// dabs on the pixel grid), hard and at full flow, with the options-bar mode.
 fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
+    use photocraft_color::{ColorMode, SampleType, convert::rgb_to_gray};
+
     let mut brush = pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)?;
-    // A mask, an alpha channel or a single colour channel takes the colour as before.
-    let layer_pixels = !is_mask_target(p) && !crate::channel_cmds::is_channel_target(p) && crate::color_channels::target(s, p)?.is_none();
-    if layer_pixels {
+    if is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
+        return Ok(brush);
+    }
+    let colors = crate::color_channels::target(s, p)?;
+    if colors.is_none() {
         brush.color = pencil_gray_in_doc(s, brush.color);
+    } else if colors.is_some_and(|set| set.len() == 1)
+        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::U8)
+        && !brush.erase
+        && !flag(p, "block", false)
+        && !flag(p, "autoErase", false)
+    {
+        // A single RGB8 component takes the Pencil foreground's luma. The existing channel
+        // writeback keeps the other components intact.
+        let [r, g, b, alpha] = brush.color;
+        let gray = rgb_to_gray([r, g, b]);
+        brush.color = [gray, gray, gray, alpha];
     }
     Ok(brush)
 }
@@ -1675,6 +1690,10 @@ fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../pencil_color_channel_grey_tests.rs"]
+mod pencil_color_channel_grey_tests;
 
 #[cfg(test)]
 #[path = "color_replacement_modes_tests.rs"]
