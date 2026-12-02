@@ -16,6 +16,9 @@ use crate::state::Tool;
 
 pub(crate) mod bar;
 
+#[cfg(test)]
+mod bitmap_straighten_tests;
+
 /// The crop host kept at `app.canvas_tools.crop`: the framework tool and nothing else.
 #[derive(Default)]
 pub(crate) struct CropHost {
@@ -62,7 +65,13 @@ pub(crate) fn document(app: &PhotocraftApp) -> Option<CropDocument> {
     let selection = st.doc.selection.as_ref().map(|s| s.content_bounds().intersect(&canvas)).filter(|b| !b.is_empty());
     let bounds = selection.map(|b| Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)));
     let size = Size::new(f64::from(st.doc.size.width), f64::from(st.doc.size.height));
-    Some(CropDocument::new(CropDocKey::new(st.doc.id.0), size, f64::from(st.doc.resolution_dpi)).selection(bounds))
+    Some(CropDocument::new(CropDocKey::new(st.doc.id.0), size, f64::from(st.doc.resolution_dpi)).selection(bounds).upright(upright(app)))
+}
+
+/// The active document cannot be turned (a Bitmap document, #17678): `image.crop` refuses an angle there as Image
+/// Rotation › Arbitrary does, so Straighten is greyed and a drag outside the frame moves it instead of turning it.
+pub(crate) fn upright(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some() && !app.session.is_enabled("image.rotation.arbitrary")
 }
 
 /// Maps what a canvas pass reported and acknowledges the crop on the tool that emitted it.
@@ -127,6 +136,9 @@ pub(crate) fn refit(app: &mut PhotocraftApp, editing: bool) {
 
 /// The Straighten button.
 pub(crate) fn toggle_straighten(app: &mut PhotocraftApp) {
+    if upright(app) {
+        return;
+    }
     app.canvas_tools.crop.tool.toggle_straighten();
 }
 

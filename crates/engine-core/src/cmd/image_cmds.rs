@@ -1026,6 +1026,9 @@ fn crop_angle(p: &Value) -> Result<Option<f64>> {
 /// overhang and leaving the uncovered corners transparent (#10867).
 fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_aware: bool, unlock: bool, crop_target: &CropTarget) -> Result<Value> {
     const CMD: &str = "image.crop";
+    // #17678, measured: a turned crop in a Bitmap document is refused with Image Rotation › Arbitrary's
+    // alert, and nothing changes.
+    crate::mode_cmds::rotate_arbitrary_enabled(s).map_err(|why| EngineError::Disabled(CMD.into(), why))?;
     let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
     let (w, h) = (f64::from(r.width()), f64::from(r.height()));
     let (cx, cy) = (f64::from(r.x0) + w / 2.0, f64::from(r.y0) + h / 2.0);
@@ -1505,3 +1508,7 @@ mod canvas_size_noop_history_tests;
 
 #[cfg(test)]
 mod canvas_size_gray_tests;
+
+#[cfg(test)]
+#[path = "crop_bitmap_turn_tests.rs"]
+mod crop_bitmap_turn_tests;

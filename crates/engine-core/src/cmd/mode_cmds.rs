@@ -56,7 +56,7 @@ fn mode_is(s: &Session, modes: &[ColorMode], what: &str) -> Enabled {
 /// [`rotate_arbitrary_with`] but was not measured in Bitmap, so only this spec's gate names it.
 const BITMAP_ROTATE_REFUSAL: &str = "Could not complete the command because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
 
-fn rotate_arbitrary_enabled(s: &Session) -> Enabled {
+pub(crate) fn rotate_arbitrary_enabled(s: &Session) -> Enabled {
     let d = s.active().ok_or("no document open")?;
     if d.doc.mode == ColorMode::Bitmap {
         return Err(BITMAP_ROTATE_REFUSAL.into());
