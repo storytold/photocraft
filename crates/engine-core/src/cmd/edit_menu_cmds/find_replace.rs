@@ -301,7 +301,13 @@ pub fn find_replace_warning(
 pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.findAndReplaceText";
     let find = p.get("find").and_then(Value::as_str).filter(|f| !f.is_empty()).ok_or_else(|| bad(cmd, "missing `find`"))?.to_string();
+    if find.chars().count() > 255 {
+        return Err(bad(cmd, "`find` is longer than 255 characters"));
+    }
     let replace = str_or(p, "replace", "").to_string();
+    if replace.chars().count() > 255 {
+        return Err(bad(cmd, "`replace` is longer than 255 characters"));
+    }
     let edit = type_edit(s, p)?;
     let (case, whole, forward, all_layers) =
         (bool_or(p, "caseSensitive", false), bool_or(p, "wholeWord", false), bool_or(p, "forward", true), bool_or(p, "allLayers", true) && edit.is_none());
