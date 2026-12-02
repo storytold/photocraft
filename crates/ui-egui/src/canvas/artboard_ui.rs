@@ -33,29 +33,34 @@ pub(crate) fn pages(app: &PhotocraftApp, idx: usize) -> Arc<[PageFrame]> {
     })
 }
 
-/// Where visible layers outside the boards draw. Loose work stays over the pasteboard (#5712),
-/// and a visible Background opens the whole canvas (#17309) unless an ordinary canvas-wide
-/// layer keeps the pasteboard. The framework subtracts these rects and the pages from it.
+/// Where visible layers outside the boards draw. Loose work stays over the pasteboard (#5712).
+/// A bounded pixel layer spanning the canvas opens it, as does a visible Background (#17309)
+/// when no other canvas-wide layer keeps the pasteboard. The framework subtracts these rects
+/// and the pages from the pasteboard.
 pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
     let canvas = doc.bounds();
     let background = doc.background();
     let background_id = background.map(|layer| layer.id);
     let mut regions = Vec::new();
     let mut has_canvas_wide_layer = false;
-    let layer_bounds = doc
-        .layers
-        .iter()
-        .filter(|l| l.visible && !is_artboard(l) && Some(l.id) != background_id)
-        .map(|l| photocraft_compose::composite_bounds(l, canvas).unwrap_or(canvas))
-        .filter(|b| !b.is_empty());
-    for bounds in layer_bounds {
+    let mut has_canvas_wide_pixels = false;
+    for layer in doc.layers.iter().filter(|l| l.visible && !is_artboard(l) && Some(l.id) != background_id) {
+        let Some(bounds) = photocraft_compose::composite_bounds(layer, canvas) else {
+            has_canvas_wide_layer = true;
+            continue;
+        };
+        if bounds.is_empty() {
+            continue;
+        }
         if bounds.contains_rect(&canvas) {
             has_canvas_wide_layer = true;
+            has_canvas_wide_pixels |= matches!(layer.content, photocraft_doc::LayerContent::Raster(_));
         } else {
             regions.push(doc_rect(bounds));
         }
     }
-    if background.is_some_and(|layer| layer.visible) && !canvas.is_empty() && !has_canvas_wide_layer {
+    let show_background = background.is_some_and(|layer| layer.visible) && !has_canvas_wide_layer;
+    if !canvas.is_empty() && (has_canvas_wide_pixels || show_background) {
         regions.push(doc_rect(canvas));
     }
     regions
@@ -159,22 +164,6 @@ mod tests {
     }
 
     #[test]
-    fn full_canvas_layers_keep_the_pasteboard() {
-        // An ordinary layer filling the whole canvas keeps the pasteboard, with or without a Background.
-        let (mut app, _) = app();
-        app.run("layer.new.artboard", json!({"rect": [0, 0, 40, 50]})).unwrap();
-        let mut doc = (*app.session.active().unwrap().doc).clone();
-        assert!(doc.background().unwrap().visible);
-        let mut px = photocraft_doc::Layer::raster("Wash", doc.pixel_format());
-        px.surface_mut().unwrap().fill_rect(doc.bounds(), &[0.0, 0.0, 1.0, 1.0]);
-        doc.layers.push(px);
-        assert!(uncovered(&doc).is_empty(), "a visible Background does not expose the full-canvas layer");
-        doc.background_mut().unwrap().locks.position = false;
-        assert!(doc.background().is_none());
-        assert!(uncovered(&doc).is_empty(), "the same rule applies without a Background");
-    }
-
-    #[test]
     fn layers_with_an_opaque_default_keep_the_pasteboard() {
         let (mut app, _) = app();
         app.run("layer.new.artboard", json!({"rect": [0, 0, 40, 50]})).unwrap();
@@ -227,3 +216,7 @@ mod tests {
 #[cfg(test)]
 #[path = "../artboard_top_level_background_tests.rs"]
 mod top_level_background_tests;
+
+#[cfg(test)]
+#[path = "artboard_outside_layers_tests.rs"]
+mod artboard_outside_layers_tests;
