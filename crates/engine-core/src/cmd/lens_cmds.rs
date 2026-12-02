@@ -42,6 +42,16 @@ fn flag(p: &Value, k: &str, d: bool) -> bool {
 
 /// Lens Correction settings from params; `exif` resolves `"profile":"auto"`.
 pub fn lens_params(cmd: &str, p: &Value, frame: Rect, info: Option<&exif::CameraInfo>) -> Result<LensCorrection> {
+    lens_params_with_profile(cmd, p, frame, info, None)
+}
+
+fn lens_params_with_profile(
+    cmd: &str,
+    p: &Value,
+    frame: Rect,
+    info: Option<&exif::CameraInfo>,
+    resolved: Option<&lens::LensProfile>,
+) -> Result<LensCorrection> {
     let mut lc = LensCorrection {
         correct_distortion: flag(p, "correctDistortion", true),
         correct_vignette: flag(p, "correctVignette", true),
@@ -65,7 +75,10 @@ pub fn lens_params(cmd: &str, p: &Value, frame: Rect, info: Option<&exif::Camera
         "background" | "color" => EdgeMode::Color(crate::commands::color_param(cmd, p, "edgeColor", [0.0, 0.0, 0.0, 1.0])?),
         other => return Err(bad(cmd, format!("unknown edge `{other}` (transparency|edgeExtension|black|white|color)"))),
     };
-    lc.profile = lens_profile(cmd, p, info)?;
+    lc.profile = match resolved {
+        Some(profile) => Some(profile.clone()),
+        None => lens_profile(cmd, p, info)?,
+    };
     if let Some(Value::Array(line)) = p.get("straighten") {
         let pt = |v: &Value| -> Option<[f64; 2]> { Some([v.get(0)?.as_f64()?, v.get(1)?.as_f64()?]) };
         let (Some(a), Some(b)) = (line.first().and_then(pt), line.get(1).and_then(pt)) else {
@@ -82,7 +95,11 @@ pub fn lens_params(cmd: &str, p: &Value, frame: Rect, info: Option<&exif::Camera
 /// Resolve a user profile once. Smart filters store the parsed calibration, so replay never
 /// depends on a profile file still existing or having the same contents.
 fn lens_profile(cmd: &str, p: &Value, info: Option<&exif::CameraInfo>) -> Result<Option<lens::LensProfile>> {
-    if let Some(value) = p.get("resolvedProfile") {
+    // Underscore keys are private saved-filter data, admitted by the engine bookkeeping contract.
+    if let Some(value) = p.get("_lcpProfile") {
+        if value.get("name").and_then(Value::as_str).is_some_and(|name| name.len() > photocraft_algo::lcp::MAX_BYTES) {
+            return Err(bad(cmd, "lens profile name is too large"));
+        }
         let profile: photocraft_algo::lcp::Profile =
             serde::Deserialize::deserialize(value).map_err(|e| bad(cmd, format!("invalid resolved lens profile: {e}")))?;
         profile.validate().map_err(|e| bad(cmd, e))?;
@@ -151,7 +168,7 @@ fn resolved_lens_params(p: &Value, lc: &LensCorrection, focal: Option<f64>) -> V
         m.remove("profileXml");
         m.remove("matchBestProfile");
         if let Some(profile) = lc.profile.as_ref().and_then(|profile| profile.lcp.as_ref()) {
-            m.insert("resolvedProfile".into(), json!(profile));
+            m.insert("_lcpProfile".into(), json!(profile));
         }
         m.remove("straighten");
         m.remove("autoScale");
@@ -385,10 +402,14 @@ fn run_filter(s: &mut Session, cmd: &str, label: &str, p: &Value, stored: Value,
 }
 
 fn lens_correction(s: &mut Session, p: &Value) -> Result<Value> {
+    lens_correction_with_profile(s, p, None)
+}
+
+fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&lens::LensProfile>) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let frame = st.doc.bounds();
     let info = camera_info(&st.doc);
-    let lc = lens_params(LENS, p, frame, info.as_ref())?;
+    let lc = lens_params_with_profile(LENS, p, frame, info.as_ref(), resolved)?;
     let focal = if lc.profile.as_ref().is_some_and(|profile| profile.lcp.is_some()) { None } else { profile_focal(LENS, p, info.as_ref())? };
     let stored = resolved_lens_params(p, &lc, focal);
     let t0 = Stopwatch::start();
@@ -497,16 +518,15 @@ fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
         // Batch default: the EXIF-driven profile, as Photoshop's dialog suggests.
         m.entry("profile").or_insert(json!("auto"));
     }
-    if params.get("matchBestProfile").and_then(Value::as_bool) != Some(true) && (params.get("profilePath").is_some() || params.get("profileXml").is_some()) {
-        let profile = lens_profile(LENS_BATCH, &params, None)?;
-        if let Some(profile) = profile.and_then(|profile| profile.lcp)
-            && let Some(map) = params.as_object_mut()
-        {
-            map.insert("resolvedProfile".into(), json!(profile));
-            map.remove("profilePath");
-            map.remove("profileXml");
-        }
-    }
+    // Resolve a manual file once for the whole batch, retaining typed calibration data rather
+    // than admitting an internal cache representation as public command input.
+    let resolved = if params.get("matchBestProfile").and_then(Value::as_bool) != Some(true)
+        && (params.get("profilePath").is_some() || params.get("profileXml").is_some())
+    {
+        lens_profile(LENS_BATCH, &params, None)?
+    } else {
+        None
+    };
     let r = crate::file_cmds::process_files(s, &inputs, &output, &format, crate::file_cmds::SaveOpts::from_params(s, p, LENS_BATCH)?, "", &|scratch| {
         if scratch.active().is_some_and(|d| d.doc.layers.len() > 1) {
             scratch.execute("layer.flattenImage", json!({}))?;
@@ -515,7 +535,14 @@ fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
         if scratch.active().is_some_and(|d| d.doc.mode == ColorMode::Grayscale && d.doc.depth == SampleType::U8) {
             scratch.execute("image.mode.rgb", json!({}))?;
         }
-        scratch.execute(LENS, params.clone())?;
+        if let Some(profile) = resolved.as_ref() {
+            // Preserve normal command admission before the typed internal helper. The scratch
+            // document is private to this batch, and run_filter supplies its ordinary edit/locks.
+            scratch.precheck(LENS, &params)?;
+            lens_correction_with_profile(scratch, &params, Some(profile))?;
+        } else {
+            scratch.execute(LENS, params.clone())?;
+        }
         Ok(())
     });
     // Photoshop closes a listed source that is open in the app, as file.close does (#13991).
@@ -636,7 +663,11 @@ mod tests {
             assert_eq!(active_px(&s, 1, 1), before);
             s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
             let result = s.execute(LENS, json!({"profileXml": xml})).unwrap();
-            assert!(result["params"]["resolvedProfile"].is_object());
+            assert!(result["params"]["_lcpProfile"].is_object());
+            s.precheck(LENS, &result["params"]).unwrap();
+            let mut malformed = result["params"].clone();
+            malformed["_lcpProfile"]["distortion"]["focal"] = json!([0, 1]);
+            assert!(lens_params(LENS, &malformed, Rect::new(0, 0, 120, 80), None).is_err());
             assert!(result["params"].get("profileXml").is_none());
             let st = s.active().unwrap();
             let src = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
@@ -670,7 +701,13 @@ mod tests {
         let result = s.execute(LENS_BATCH, json!({"files": [input], "output": output, "profilePath": path})).unwrap();
         assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
         assert!(output.join("source.png").is_file());
+        // A batch's typed calibration no longer depends on a file after its first read.
+        let params = json!({"profilePath": path});
+        let resolved = lens_profile(LENS_BATCH, &params, None).unwrap().unwrap();
         std::fs::write(&path, "<broken>").unwrap();
+        let mut scratch = session(8);
+        scratch.precheck(LENS, &params).unwrap();
+        lens_correction_with_profile(&mut scratch, &params, Some(&resolved)).unwrap();
         assert!(s.execute(LENS_BATCH, json!({"files": [input], "output": output, "profilePath": path})).is_err());
     }
 
