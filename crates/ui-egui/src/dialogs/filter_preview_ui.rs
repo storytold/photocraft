@@ -78,11 +78,38 @@ fn picture_factor(app: &PhotocraftApp, id: DialogId, dialog: &HostedParamDialog,
 pub(crate) fn feed(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let ids: Vec<DialogId> = app.framework.dialogs.stack().ids().collect();
     for id in ids {
-        let Some(picture) = picture(app, ctx, id) else { continue };
+        // Previewing on the GPU (#5772): the filtered image is the canvas's texture, drawn over a clear picture of the
+        // document's size (as the Navigator draws it), so no CPU proxy of the document is built or uploaded. A
+        // press-and-hold compare shows the original, from the CPU.
+        let gpu = crate::filter_gpu_preview::pane_overlay(app, id).filter(|_| {
+            app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some_and(|dialog| !dialog.is_comparing() && subject(app, dialog).is_some())
+        });
+        let picture = match (&gpu, app.session.active()) {
+            (Some(_), Some(st)) => Some(Some(clear_picture(ctx, [st.doc.size.width, st.doc.size.height]))),
+            _ => picture(app, ctx, id),
+        };
+        let Some(picture) = picture else { continue };
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             dialog.set_preview(picture.map(PreviewState::Ready));
+            dialog.set_preview_overlay(gpu);
         }
     }
+}
+
+/// A transparent picture of `size` pixels: one clear texel stretched over the pane's picture, under what the GPU draws.
+fn clear_picture(ctx: &egui::Context, size: [u32; 2]) -> SizedTexture {
+    let id = egui::Id::unique("filter-preview-clear-texel");
+    // The texture is loaded outside the data lock: loading takes the context's own.
+    let handle = match ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        Some(handle) => handle,
+        None => {
+            let image = egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT);
+            let handle = ctx.load_texture("filter-preview-clear-texel", image, egui::TextureOptions::NEAREST);
+            ctx.data_mut(|d| d.insert_temp(id, handle.clone()));
+            handle
+        }
+    };
+    SizedTexture::new(handle.id(), egui::vec2(size[0] as f32, size[1] as f32))
 }
 
 /// The picture of dialog `id`: `None` when the dialog has no preview pane, `Some(None)` when it has one and there

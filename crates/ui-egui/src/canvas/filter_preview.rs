@@ -79,6 +79,10 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     if crate::adjust_preview::on_layer(app, idx) {
         return None;
     }
+    // Previewing on the GPU (a layer operator): no CPU preview.
+    if crate::filter_gpu_preview::on_gpu(app, idx) {
+        return None;
+    }
     // The open dialog with its Preview box on, whichever family hosts it; its key is the command.
     let (id, cmd, params) = if let Some(request) = adjust_request(app) {
         request

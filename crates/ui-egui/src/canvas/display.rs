@@ -148,6 +148,10 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
     if let Some(shown) = crate::adjust_preview::display_doc(app, idx) {
         return shown;
     }
+    // Filter dialog previewing on the GPU: the target's content is a layer operator (#5772).
+    if let Some(shown) = crate::filter_gpu_preview::display_doc(app, idx) {
+        return shown;
+    }
     // Gradient tool (live) drag, or a stop dragged in the Properties panel.
     // PLAN: assumed `gradient_ui::display_doc(app, idx, live: LiveProposal<'_>)` (tools-w44); the tree still has the two-argument form
     if let Some(shown) = crate::gradient_ui::display_doc(app, idx, live) {

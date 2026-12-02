@@ -1129,6 +1129,9 @@ fn finish(
         Some(p) if outcome.is_ok() && running => p.committing = true,
         _ => app.filter_preview = None,
     }
+    // The GPU preview likewise (`filter_gpu_preview`).
+    let running = outcome.is_ok() && app.session.active().is_some_and(|st| app.session.job_on(st.doc.id).is_some());
+    crate::filter_gpu_preview::confirmed(app, running);
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
     }
