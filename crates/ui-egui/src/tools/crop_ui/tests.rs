@@ -459,3 +459,205 @@ fn the_grown_area_previews_in_the_background_colour_the_crop_fills_it_with() {
     assert!(layered.background().is_none());
     assert_eq!(crop_ui::grown_fill(&app, &layered), None, "no Background: the other layers stay transparent there");
 }
+
+/// The pending-crop menu, so a test can read Reset Crop and Rotate Crop Box and pick them.
+fn show_crop_menu(app: &mut PhotocraftApp) {
+    use crate::canvas::canvas_tool_menu::{CanvasToolMenu, MenuKind};
+    app.ui.canvas_tool_menu = Some(CanvasToolMenu {
+        pos: [8.0, 8.0],
+        doc: app.session.active().map(|st| st.doc.id),
+        tool: Tool::Crop,
+        kind: MenuKind::Crop { presets: Vec::new() },
+        canvas: egui::Id::NULL,
+        has_selection: false,
+        has_path: false,
+        path_name: None,
+        under: None,
+        sampler: None,
+        sampler_at: None,
+        color: None,
+        inside_selection: false,
+        point: None,
+    });
+}
+
+/// Whether the open crop menu's row `id` is enabled.
+fn menu_row(app: &PhotocraftApp, id: &str) -> bool {
+    let menu = app.ui.canvas_tool_menu.as_ref().expect("the crop menu is open");
+    crate::canvas::canvas_tool_menu::entries(app, menu)
+        .into_iter()
+        .find(|entry| entry.value().is_some_and(|value| value == id))
+        .unwrap_or_else(|| panic!("{id} is a crop menu row"))
+        .is_enabled()
+}
+
+fn pick_crop(app: &mut PhotocraftApp, id: &str) {
+    let ctx = app.ctx().clone();
+    crate::canvas::canvas_tool_menu::choose(app, &ctx, id);
+}
+
+fn history_len(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.past_len()
+}
+
+/// Reset Crop, after a handle drag, returns the frame a fresh crop starts with and greys itself again.
+/// On the untouched frame the row is already grey. It commits nothing and adds no document step.
+#[test]
+fn reset_crop_restores_the_fresh_frame_and_greys_itself() {
+    use crate::canvas::canvas_tool_menu::{CROP_RESET, CROP_ROTATE};
+    let mut app = app(SampleType::U8);
+    crate::canvas::testing::frame(&mut app);
+    let fresh = crop_ui::frame(&app).expect("a fresh crop shows the default frame");
+    let (steps, size) = (history_len(&app), doc_size(&app));
+    show_crop_menu(&mut app);
+    assert!(!menu_row(&app, CROP_RESET), "the untouched frame greys Reset Crop");
+    assert!(!menu_row(&app, CROP_ROTATE), "X is the app's over the untouched frame, so Rotate Crop Box is grey");
+    pick_crop(&mut app, CROP_RESET);
+    assert_eq!(crop_ui::frame(&app), Some(fresh), "a greyed Reset Crop changes nothing");
+
+    // The default frame's bottom-right handle, inward: a resize, the opposite corner staying put.
+    let handle = [fresh.rect.x1, fresh.rect.y1];
+    drag(&mut app, &[handle, [handle[0] - 48.0, handle[1] - 30.0]], NONE);
+    let resized = crop_ui::frame(&app).expect("the handle drag leaves a frame");
+    assert_ne!(resized, fresh, "the handle moved the frame");
+    assert!((resized.rect.x0 - fresh.rect.x0).abs() < 1e-6 && (resized.rect.y0 - fresh.rect.y0).abs() < 1e-6, "the opposite corner stayed: {resized:?}");
+    show_crop_menu(&mut app);
+    assert!(menu_row(&app, CROP_RESET), "a resized frame enables Reset Crop");
+    pick_crop(&mut app, CROP_RESET);
+    assert_eq!(crop_ui::frame(&app), Some(fresh), "Reset Crop returns the frame a fresh crop starts with");
+    show_crop_menu(&mut app);
+    assert!(!menu_row(&app, CROP_RESET), "the restored frame greys Reset Crop again");
+    assert_eq!((doc_size(&app), history_len(&app)), (size, steps), "Reset Crop commits nothing and adds no document step");
+}
+
+/// A state Rotate Crop Box and X are compared in: Classic Mode or the image mode, Delete Cropped Pixels, a 4 × 2 in
+/// W × H × Resolution target, and the pending frame.
+#[derive(Clone, Copy)]
+struct RotateCase {
+    name: &'static str,
+    classic: bool,
+    delete_pixels: bool,
+    target: bool,
+    frame: [f64; 4],
+}
+
+/// The 200 × 100 document with `case`'s options and its frame as a pending crop, the canvas settled on it.
+fn rotate_app(case: RotateCase) -> Box<PhotocraftApp> {
+    let mut app = app(SampleType::U8);
+    let crop = &mut app.ui.tool_options.crop;
+    crop.shield.classic_mode = case.classic;
+    crop.delete_pixels = case.delete_pixels;
+    if case.target {
+        size_target(crop, 4.0, 2.0, "300");
+    }
+    crate::canvas::testing::frame(&mut app);
+    let [x0, y0, x1, y1] = case.frame;
+    tool(&mut app).crop_to(boxed(x0, y0, x1, y1, 0.0));
+    crate::canvas::testing::shown(&mut app);
+    assert!(crop_ui::pending(&app), "{}: the frame is a pending crop", case.name);
+    app
+}
+
+/// What X or Rotate Crop Box can change: the frame, the options (W and H) and the view.
+fn rotate_state(app: &PhotocraftApp) -> (Option<CropBox>, CropSettings, Option<craft::behavior::CanvasView>) {
+    (crop_ui::frame(app), app.ui.tool_options.crop.clone(), crate::canvas::testing::view(app))
+}
+
+/// Rotate Crop Box does what X does in the same state: the swap with W and H, the refit to the swapped W × H, the
+/// Delete Cropped Pixels clamp and the image-mode view. It is greyed exactly where X changes nothing, and neither
+/// commits the crop or adds a document step.
+#[test]
+fn rotate_crop_box_is_the_x_key() {
+    use crate::canvas::canvas_tool_menu::CROP_ROTATE;
+    let landscape = [20.0, 40.0, 160.0, 70.0];
+    let cases = [
+        RotateCase { name: "W x H", classic: true, delete_pixels: false, target: true, frame: landscape },
+        RotateCase { name: "Delete Cropped Pixels", classic: true, delete_pixels: true, target: false, frame: landscape },
+        RotateCase { name: "image mode", classic: false, delete_pixels: false, target: true, frame: [10.0, 10.0, 90.0, 50.0] },
+        RotateCase { name: "square", classic: true, delete_pixels: false, target: false, frame: [40.0, 20.0, 100.0, 80.0] },
+    ];
+    for case in cases {
+        let name = case.name;
+        let mut keyed = rotate_app(case);
+        let before = rotate_state(&keyed);
+        let (steps, size) = (history_len(&keyed), doc_size(&keyed));
+        crate::canvas::testing::key(&mut keyed, egui::Key::X, NONE);
+        crate::canvas::testing::shown(&mut keyed);
+        let after = rotate_state(&keyed);
+
+        let mut picked = rotate_app(case);
+        assert!(rotate_state(&picked) == before, "{name}: both start alike");
+        show_crop_menu(&mut picked);
+        let enabled = menu_row(&picked, CROP_ROTATE);
+        assert_eq!(enabled, after != before, "{name}: Rotate Crop Box is greyed exactly where X changes nothing");
+        pick_crop(&mut picked, CROP_ROTATE);
+        crate::canvas::testing::frame(&mut picked);
+        crate::canvas::testing::shown(&mut picked);
+        assert!(rotate_state(&picked) == after, "{name}: Rotate Crop Box leaves what X leaves: {:?} vs {:?}", rotate_state(&picked), after);
+        for app in [&keyed, &picked] {
+            assert_eq!((doc_size(app), history_len(app)), (size, steps), "{name}: no commit and no document step");
+            assert!(crop_ui::pending(app), "{name}: the crop stays pending");
+        }
+
+        let (frame, settings, view) = (after.0.expect("a frame"), &after.1, after.2);
+        let [x0, y0, x1, y1] = case.frame;
+        match name {
+            "W x H" => {
+                assert!(frame.rect.height() > frame.rect.width(), "{name}: the frame turns portrait: {frame:?}");
+                let wh = |s: &CropSettings| (s.size.width.map(|l| l.value), s.size.height.map(|l| l.value));
+                assert_eq!(wh(settings), (Some(2.0), Some(4.0)), "{name}: W and H swap");
+                let aspect = frame.rect.width() / frame.rect.height();
+                assert!((aspect - 0.5).abs() < 1e-6, "{name}: the frame refits to 2 x 4, not the plain swap: {frame:?}");
+            }
+            "Delete Cropped Pixels" => {
+                let swapped = boxed(x0, y0, x1, y1, 0.0).swapped();
+                assert!(swapped.rect.y0 < 0.0, "the plain swap reaches past the canvas: {swapped:?}");
+                assert!(frame.rect.y0 >= -1e-6 && frame.rect.y1 <= 100.0 + 1e-6, "{name}: the frame stays on the canvas: {frame:?}");
+            }
+            "image mode" => assert_ne!(view, before.2, "{name}: the view follows the turned frame"),
+            _ => assert_eq!(after, before, "{name}: a square frame with no W x H has nothing to swap"),
+        }
+    }
+}
+
+/// A plain landscape frame that stays on the 200 × 100 canvas when turned: Classic Mode, no W × H, nothing deleted.
+const LANDSCAPE: RotateCase = RotateCase { name: "landscape", classic: true, delete_pixels: false, target: false, frame: [60.0, 30.0, 140.0, 70.0] };
+
+/// Picks Rotate Crop Box and lets the canvas take the X it hands over.
+fn rotate_by_menu(app: &mut PhotocraftApp) {
+    use crate::canvas::canvas_tool_menu::CROP_ROTATE;
+    show_crop_menu(app);
+    assert!(menu_row(app, CROP_ROTATE), "Rotate Crop Box is enabled on a landscape frame");
+    pick_crop(app, CROP_ROTATE);
+    crate::canvas::testing::frame(app);
+    crate::canvas::testing::shown(app);
+}
+
+/// Rotate Crop Box turns a landscape frame portrait about the same centre.
+#[test]
+fn rotate_crop_box_turns_a_landscape_frame_portrait_about_its_centre() {
+    let mut app = rotate_app(LANDSCAPE);
+    let before = crop_ui::frame(&app).expect("a frame");
+    assert!(before.rect.width() > before.rect.height(), "the frame starts landscape: {before:?}");
+    rotate_by_menu(&mut app);
+    let after = crop_ui::frame(&app).expect("the turned frame");
+    assert!(after.rect.height() > after.rect.width(), "the frame turns portrait: {after:?}");
+    let (was, now) = (before.rect.center(), after.rect.center());
+    assert!((was.x - now.x).abs() < 1e-6 && (was.y - now.y).abs() < 1e-6, "the centre stays put: {before:?} -> {after:?}");
+    assert!(crop_ui::pending(&app), "the crop stays pending");
+}
+
+/// Rotate Crop Box twice gives back the frame it started from.
+#[test]
+fn rotate_crop_box_twice_returns_the_original_frame() {
+    let mut app = rotate_app(LANDSCAPE);
+    let before = crop_ui::frame(&app).expect("a frame");
+    let (steps, size) = (history_len(&app), doc_size(&app));
+    rotate_by_menu(&mut app);
+    assert_ne!(crop_ui::frame(&app), Some(before), "one turn changes the frame");
+    rotate_by_menu(&mut app);
+    let after = crop_ui::frame(&app).expect("a frame");
+    let same = [(before.rect.x0, after.rect.x0), (before.rect.y0, after.rect.y0), (before.rect.x1, after.rect.x1), (before.rect.y1, after.rect.y1)];
+    assert!(same.iter().all(|(a, b)| (a - b).abs() < 1e-6), "two turns give back the frame: {before:?} -> {after:?}");
+    assert_eq!((doc_size(&app), history_len(&app)), (size, steps), "no commit and no document step");
+}
