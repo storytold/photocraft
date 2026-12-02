@@ -8,7 +8,7 @@
 
 use egui::Modifiers;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use super::delete_anchor_menu_tests::{assert_top_entry, right_clicked, saved, setup, steps};
@@ -54,7 +54,8 @@ fn assert_rows(h: &Harness<'static, Box<PhotocraftApp>>, labels: [&str; 3]) {
         "Free Transform",
     ];
     for label in ALL {
-        assert_eq!(h.query_by_label(label).is_some(), labels.contains(&label), "{label}: expected only {labels:?}");
+        let in_menu = h.query_all_by_role(egui::accesskit::Role::MenuItem).any(|n| n.accesskit_node().label().as_deref() == Some(label));
+        assert_eq!(in_menu, labels.contains(&label), "{label}: expected only {labels:?}");
     }
 }
 

@@ -178,7 +178,8 @@ fn transform_task_bar_done_and_cancel_match_the_keys() {
         let actual = pixels(&toolbar);
         assert!(actual == pixels(&keys), "{label} should produce the same pixels as the key");
         assert_eq!(actual != original, edits != 0, "{label}");
-        assert_eq!(bar(&mut toolbar)["visible"], false);
+        assert!(crate::transform_task_bar::shown_rect(toolbar.state(), &toolbar.ctx).is_none(), "{label} hides the Free Transform bar");
+        assert!(crate::tools::place_action_bar::shown_rect(toolbar.state(), &toolbar.ctx).is_some(), "{label} hands back to the pixel layer bar");
     }
 }
 

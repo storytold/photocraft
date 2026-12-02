@@ -24,6 +24,8 @@ fn app() -> Box<PhotocraftApp> {
     app.sync_views();
     app.run("tools.setColors", json!({"foreground": FOREGROUND})).unwrap();
     app.ui.tool = Tool::PaintBucket;
+    // The pixel layer's contextual task bar (#16751) would sit over `[230.0, 170.0]` below the canvas.
+    app.ui.panels.context_task_bar = false;
     app
 }
 

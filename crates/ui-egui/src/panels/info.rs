@@ -256,6 +256,8 @@ mod tests {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         let ctx = app.ctx().clone();
         app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+        // The 100x100 viewport clamps the pixel layer's contextual task bar (#16751) over the canvas drag points.
+        app.ui.panels.context_task_bar = false;
         app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": "pixels"})).unwrap();
         app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
         app.session

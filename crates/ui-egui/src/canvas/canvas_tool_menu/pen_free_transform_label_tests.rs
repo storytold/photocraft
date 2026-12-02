@@ -20,9 +20,10 @@ pub(super) fn transform_row(mut app: Box<PhotocraftApp>, tool: Tool) -> (&'stati
     let center = h.state().last_canvas_rect.center();
     right_click(&mut h, center, Modifiers::NONE);
     assert!(h.state().ui.canvas_tool_menu.as_ref().is_some_and(|m| m.tool == tool && rows(m) == PEN_MENU), "{tool:?}: the path menu is open");
-    let shown: Vec<_> = LABELS.into_iter().filter(|label| h.query_by_label(label).is_some()).collect();
+    let menu_item = |label: &str| h.query_all_by_role(egui::accesskit::Role::MenuItem).find(|n| n.accesskit_node().label().as_deref() == Some(label));
+    let shown: Vec<_> = LABELS.into_iter().filter(|label| menu_item(label).is_some()).collect();
     assert_eq!(shown.len(), 1, "{tool:?}: one transform row, got {shown:?}");
-    let enabled = !h.get_by_label(shown[0]).accesskit_node().is_disabled();
+    let enabled = !menu_item(shown[0]).unwrap().accesskit_node().is_disabled();
     let inspected = crate::control::inspect(h.state(), &h.ctx);
     let entries = inspected["canvasToolMenu"]["entries"].as_array().cloned().unwrap_or_default();
     let entry = entries.iter().find(|e| e["id"] == "path.transform");
