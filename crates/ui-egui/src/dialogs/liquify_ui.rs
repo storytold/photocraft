@@ -580,14 +580,15 @@ impl Grid {
         Color32::from_rgba_premultiplied(r, g, b, a)
     }
 
-    /// This grid box-averaged by 2 each way; an odd last row or column averages only the pixels it covers.
+    /// This grid box-averaged by 2 each way; an odd last row or column counts the pixels past the edge as
+    /// transparent, so its coverage stays partial as a read at level 0 would give it.
     fn halved(&self) -> Grid {
         let (w, h) = (self.w.div_ceil(2), self.h.div_ceil(2));
         let mut px = vec![Color32::TRANSPARENT; w * h];
         let fill = |y: usize, row: &mut [Color32]| {
             for (x, o) in row.iter_mut().enumerate() {
                 let (x0, y0) = (x as i32 * 2, y as i32 * 2);
-                *o = self.average(x0, y0, (x0 + 2).min(self.w as i32), (y0 + 2).min(self.h as i32));
+                *o = self.average(x0, y0, x0 + 2, y0 + 2);
             }
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -631,16 +632,17 @@ impl BackdropPixels {
     /// pixels, each the average of the pixels it covers.
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         let factor = factor.clamp(1, 1 << 30);
-        // The coarsest level whose pixels tile the texels exactly: 2^n dividing `factor`.
-        let level = (factor.trailing_zeros() as usize).min(self.levels.len().saturating_sub(1));
+        // The coarsest level whose pixels tile the texels exactly: 2^n dividing `factor` and the region's corner,
+        // so no texel takes in a document pixel outside its own footprint.
+        let level = factor.trailing_zeros().min(region.x0.trailing_zeros()).min(region.y0.trailing_zeros()) as usize;
+        let level = level.min(self.levels.len().saturating_sub(1));
         let Some(grid) = self.levels.get(level) else { return };
         let step = 1i32 << level;
         let per_texel = (factor >> level) as i32;
         let ow = out.size[0].max(1);
-        let aligned = region.x0.rem_euclid(step) == 0 && region.y0.rem_euclid(step) == 0;
         let (gx, gy) = (region.x0.div_euclid(step), region.y0.div_euclid(step));
         let fill = |oy: usize, row: &mut [Color32]| {
-            if per_texel == 1 && aligned {
+            if per_texel == 1 {
                 // Texel = level pixel: copy the part of the row inside the grid.
                 row.fill(Color32::TRANSPARENT);
                 let y = gy.saturating_add(oy as i32);
@@ -654,15 +656,14 @@ impl BackdropPixels {
                 }
                 return;
             }
-            // The level pixels texel `i` from `start` covers, rounded out to whole pixels.
+            // The level pixels texel `i` from level pixel `start` covers.
             let cells = |start: i32, i: usize| {
-                let p0 = start.saturating_add((i as i32).saturating_mul(factor as i32));
-                let p1 = p0.saturating_add(factor as i32);
-                (p0.div_euclid(step), p1.div_euclid(step) + i32::from(p1.rem_euclid(step) != 0))
+                let c0 = start.saturating_add((i as i32).saturating_mul(per_texel));
+                (c0, c0.saturating_add(per_texel))
             };
-            let (y0, y1) = cells(region.y0, oy);
+            let (y0, y1) = cells(gy, oy);
             for (ox, o) in row.iter_mut().enumerate() {
-                let (x0, x1) = cells(region.x0, ox);
+                let (x0, x1) = cells(gx, ox);
                 *o = grid.average(x0, y0, x1, y1);
             }
         };

@@ -250,6 +250,31 @@ fn backdrop_keeps_document_detail() {
     }
 }
 
+/// `n` texels of `px` (`w` columns) at `factor` from column `x`, one texel high.
+fn backdrop_row(px: &[[f32; 4]], w: usize, x: i32, factor: u32, n: usize) -> Vec<Color32> {
+    let b = BackdropPixels::new(px, w, px.len() / w).expect("a backdrop");
+    let mut out = ColorImage::filled([n, 1], Color32::TRANSPARENT);
+    b.read(PixelRect::new(x, 0, x + n as i32 * factor as i32, factor as i32), factor, &mut out);
+    out.pixels
+}
+
+/// A texel past the canvas's edge covers transparent pixels, at a power-of-two factor as at any other.
+#[test]
+fn backdrop_edge_texel_keeps_partial_coverage() {
+    let white = vec![[1.0; 4]; 5 * 4];
+    let edge = backdrop_row(&white, 5, 4, 4, 1)[0];
+    assert!(edge.a() > 0 && edge.a() < 255, "a texel with one of its four columns on the canvas is part transparent: {edge:?}");
+    assert_eq!(backdrop_row(&white, 5, 0, 4, 1)[0].a(), 255, "a texel inside the canvas stays opaque");
+}
+
+/// A read off a level's grid takes in only the pixels of each texel's own footprint.
+#[test]
+fn backdrop_off_grid_read_excludes_neighbours() {
+    let px: Vec<[f32; 4]> = (0..8 * 2).map(|i| if i % 8 == 0 { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] }).collect();
+    let texels = backdrop_row(&px, 8, 1, 2, 3);
+    assert!(texels.iter().all(|c| c.r() == 0 && c.a() == 255), "columns 1.. are black: {texels:?}");
+}
+
 /// #418: the brush settings survive Cancel, OK and Esc, and come back the next time Liquify opens.
 #[test]
 fn brush_settings_are_remembered_between_uses() {
