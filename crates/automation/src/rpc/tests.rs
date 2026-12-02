@@ -19,9 +19,19 @@ fn document_activation_reply_survives_engine_rpc() {
 
 #[test]
 fn serve_exports_measurement_log_csv_without_writing_a_file() {
-    let root = std::env::temp_dir().join(format!("pc-rpc-measurement-log-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let workspace = crate::AuthorizedWorkspace::new(None, Some(&root)).unwrap();
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).unwrap();
+    let path = std::env::temp_dir().join(format!("pc-rpc-measurement-log-{:032x}", u128::from_ne_bytes(nonce)));
+    std::fs::create_dir(&path).unwrap();
+    let root = TempDir(path);
+    let workspace = crate::AuthorizedWorkspace::new(None, Some(&root.0)).unwrap();
     let h = Mutex::new(Headless::with_workspace(workspace));
     let input = concat!(
         r#"{"method":"doc.new","params":{"width":16,"height":16}}"#,
@@ -48,7 +58,7 @@ fn serve_exports_measurement_log_csv_without_writing_a_file() {
     let filtered = json!({"method": "engine.execute", "params": {"command": "measurementLog.export", "params": {"rows": [row]}}});
     assert_eq!(respond(&h, &filtered.to_string())["result"], replies[4]["result"]);
 
-    let path = root.join("measurements.csv");
+    let path = root.0.join("measurements.csv");
     for path_arg in [json!(path), Value::Null, json!(42)] {
         let input = json!({"method": "engine.execute", "params": {"command": "measurementLog.export", "params": {"path": path_arg}}});
         let denied = respond(&h, &input.to_string());
@@ -56,7 +66,6 @@ fn serve_exports_measurement_log_csv_without_writing_a_file() {
         assert!(denied["error"].as_str().unwrap().contains("ambient filesystem paths"), "{denied}");
     }
     assert!(!path.exists());
-    let _ = std::fs::remove_dir(root);
 }
 
 #[test]
