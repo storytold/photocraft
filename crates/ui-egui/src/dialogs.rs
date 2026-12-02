@@ -491,6 +491,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     rasterize_prompt::answer,
     live_shape_prompt::answer,
     video_transform_prompt::answer,
+    crate::menus::invoke::answer_point_overflow,
     replace_layer_mask_prompt::answer,
     assign_profile_layers_alert::answer,
     preset_group_prompt::answer,

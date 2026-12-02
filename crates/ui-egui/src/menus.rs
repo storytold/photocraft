@@ -15,7 +15,7 @@ pub mod enable_rules;
 pub(crate) mod facts;
 #[cfg(test)]
 mod fade_label_tests;
-mod invoke;
+pub(crate) mod invoke;
 mod items;
 pub mod native_menu;
 pub mod parity;
