@@ -76,10 +76,10 @@ fn eraser_mode_name(mode: EraserMode) -> &'static str {
 
 /// The Mode list of the Brush and Pencil: the blend modes with Behind and Clear after Dissolve. Unlike the
 /// Shift+right-click menu and the Pattern Stamp's list, it keeps both on the Background, so the wheel steps through
-/// them there too.
-fn mode_entries() -> Vec<Entry<PaintMode>> {
-    static CACHE: crate::i18n::LangCache<(), Vec<Entry<PaintMode>>> = crate::i18n::LangCache::new();
-    CACHE.get_or_build((), || {
+/// them there too. A Brush targeting a layer mask disables the modes that need colour or transparency.
+fn mode_entries(layer_mask: bool) -> Vec<Entry<PaintMode>> {
+    static CACHE: crate::i18n::LangCache<bool, Vec<Entry<PaintMode>>> = crate::i18n::LangCache::new();
+    CACHE.get_or_build(layer_mask, || {
         let keys: Vec<BlendKeyEntry<PaintMode>> = brush_mode_menu::choices()
             .into_iter()
             .map(|((mode, behind), _)| match (mode, behind) {
@@ -88,7 +88,22 @@ fn mode_entries() -> Vec<Entry<PaintMode>> {
                 (None, false) => BlendKeyEntry::clear(PaintMode::Clear),
             })
             .collect();
-        blend_entries(&keys, |entry| Label::from(tl!(entry.key.text()).to_string()))
+        let entries = blend_entries(&keys, |entry| Label::from(tl!(entry.key.text()).to_string()));
+        if !layer_mask {
+            return entries;
+        }
+        entries
+            .into_iter()
+            .map(|entry| {
+                let item = match entry.value().copied() {
+                    Some(PaintMode::Blend(mode)) => brush_mode_menu::Item::Blend(mode),
+                    Some(PaintMode::Behind) => brush_mode_menu::Item::Behind,
+                    Some(PaintMode::Clear) => brush_mode_menu::Item::Clear,
+                    _ => return entry,
+                };
+                entry.enabled(brush_mode_menu::allowed_on_layer_mask(item))
+            })
+            .collect()
     })
 }
 
@@ -250,6 +265,7 @@ fn open_range_alert(app: &mut PhotocraftApp, ui: &egui::Ui, range: &RangeAlert) 
 struct PaintProps<'a> {
     tool: PaintTool,
     values: PaintValues<PaintMode>,
+    layer_mask_modes: bool,
     /// The Eraser's mode; `None` for the other tools.
     eraser: Option<EraserMode>,
     /// The symmetry menu, for the Brush, Pencil and Eraser.
@@ -291,6 +307,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
     let props = PaintProps {
         tool: paint,
         values: paint_values(app, tool, &app.session.tools.brush),
+        layer_mask_modes: brush_mode_menu::limits_layer_mask_modes(app, tool),
         eraser: (tool == Tool::Eraser).then(|| eraser_mode_of(&app.ui.tool_options.eraser_mode)),
         symmetry: matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser).then(|| crate::symmetry_ui::menu_input(app, ui)),
         out: Outbox::new(&mut sent),
@@ -329,7 +346,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
 /// The paint members' view: `PaintBar` and the symmetry menu.
 fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
     let before = props.values.clone();
-    let modes = if matches!(props.tool, PaintTool::Brush | PaintTool::Pencil) { mode_entries() } else { Vec::new() };
+    let modes = if matches!(props.tool, PaintTool::Brush | PaintTool::Pencil) { mode_entries(props.layer_mask_modes) } else { Vec::new() };
     let mut bar = PaintBar::new(props.tool, &mut props.values).modes(&modes);
     if let Some(eraser) = props.eraser.as_mut() {
         bar = bar.eraser_mode(eraser);
@@ -366,6 +383,10 @@ fn report(app: &mut PhotocraftApp, result: Result<serde_json::Value, String>) {
         app.ui.status_error = true;
     }
 }
+
+#[cfg(test)]
+#[path = "../../brush_mode_mask_target_tests.rs"]
+mod brush_mode_mask_target_tests;
 
 #[cfg(test)]
 #[path = "../../mixer_blend_combination_tests.rs"]
