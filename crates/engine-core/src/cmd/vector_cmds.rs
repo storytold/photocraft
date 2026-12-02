@@ -340,7 +340,9 @@ pub fn specs() -> Vec<CommandSpec> {
             if p.get("layer").is_some() { shape_rasterize(s, p) } else { crate::extra_cmds::rasterize(s, p, Some("shape")) }
         }),
         // With two or more shape layers selected (and no `layer`/`subpath`), these merge them into
-        // the top-most one, as in Photoshop; with one, they set the operation of its components.
+        // the top-most one, as in Photoshop; with an explicit `layer`/`subpath`, they set the
+        // operation of that layer's components. The greyed state (fewer than two, or a non-shape
+        // among them) is a clear error (#18450).
         spec!("layer.combineShapes.unite", "Unite Shapes", [], COMBINE_PARAMS, has_layer, |s, p| combine_shapes(s, p, "combine", "Unite Shapes")),
         spec!("layer.combineShapes.subtractFrontShape", "Subtract Front Shape", [], COMBINE_PARAMS, has_layer, |s, p| combine_shapes(
             s,

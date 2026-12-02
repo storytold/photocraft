@@ -1258,24 +1258,31 @@ fn combine_shapes_keeps_the_single_layer_behaviour() {
     assert!(d.layer(LayerId(a)).is_some());
     assert_eq!(shape(&s, b).path.subpaths[1].op, PathOp::Subtract);
     assert!((alpha_sum(&shape(&s, b)) - 1500.0).abs() < 2.0);
-    // One selected shape layer: the operation applies to its own components.
+    // One selected shape layer is the greyed state: a clear error, no history state (#18450).
     s.execute("layer.select", json!({"layer": b})).unwrap();
-    s.execute("layer.combineShapes.unite", json!({})).unwrap();
-    assert!(doc(&s).layer(LayerId(a)).is_some());
-    assert!((alpha_sum(&shape(&s, b)) - 1600.0).abs() < 2.0);
+    let before = doc(&s).clone();
+    let history = s.active().unwrap().history.past_len();
+    let e = s.execute("layer.combineShapes.unite", json!({})).unwrap_err();
+    assert!(e.to_string().contains("two or more"), "{e}");
+    assert_eq!(*doc(&s), before, "nothing changed");
+    assert_eq!(s.active().unwrap().history.past_len(), history, "no history state");
 }
 
 #[test]
-fn combine_shapes_ignores_selected_non_shape_layers() {
+fn combine_shapes_refuses_a_selection_holding_a_non_shape_layer() {
     let (mut s, a, b) = two_selected_rects(8);
     let bg = doc(&s).walk()[0].2.id;
     s.execute("layer.select", json!({"layer": bg.0, "mode": "add"})).unwrap();
     assert_eq!(s.active().unwrap().selected_layers().len(), 3);
-    s.execute("layer.combineShapes.unite", json!({})).unwrap();
-    let d = doc(&s);
-    assert!(d.layer(bg).is_some(), "the Background is left alone");
-    assert!(d.layer(LayerId(a)).is_none());
-    assert!((alpha_sum(&shape(&s, b)) - 2800.0).abs() < 2.0);
+    let before = doc(&s).clone();
+    let history = s.active().unwrap().history.past_len();
+    let e = s.execute("layer.combineShapes.unite", json!({})).unwrap_err();
+    assert!(e.to_string().contains("shape layer"), "{e}");
+    assert_eq!(*doc(&s), before, "nothing changed");
+    assert_eq!(s.active().unwrap().history.past_len(), history, "no history state");
+    // An explicit layer still works in the same state.
+    s.execute("layer.combineShapes.unite", json!({"layer": b})).unwrap();
+    assert!(doc(&s).layer(LayerId(a)).is_some());
 }
 
 #[test]

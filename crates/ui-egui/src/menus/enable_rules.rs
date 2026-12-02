@@ -54,8 +54,14 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
         "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
-        _ => id.starts_with("layer.combineShapes.") && !matches!(c, LayerContent::Shape(_)),
+        _ => false,
     }
+}
+
+/// A shape layer for Combine Shapes: a shape layer, or a fill layer with a vector mask
+/// (the reference application's shape layer, #18450).
+fn is_shape_layer(l: &Layer) -> bool {
+    matches!(l.content, LayerContent::Shape(_)) || (matches!(l.content, LayerContent::Fill(_)) && l.vector_mask.is_some())
 }
 
 /// Is `id` greyed in Photoshop for this document state, regardless of the engine's own check?
@@ -114,6 +120,13 @@ fn selection_targets(id: &str) -> Option<Targets> {
 /// runs on all of them is greyed only when none of them can take it (the active layer alone must
 /// not decide). Everything else, and a single selected layer, is judged by the active layer.
 pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Option<&Layer>, id: &str) -> bool {
+    // Combine Shapes merges the whole selection: enabled only when two or more layers are
+    // selected and every one is a shape layer (a fill layer with a vector mask), whichever
+    // of them is active (#18450).
+    if id.starts_with("layer.combineShapes.") {
+        let layers: Vec<&Layer> = selected.iter().filter_map(|l| doc.layer(*l)).collect();
+        return !(layers.len() >= 2 && layers.iter().all(|l| is_shape_layer(l)));
+    }
     // The reference application refuses Group from Layers whenever the Background is among the
     // selected layers, not only when it is the active one.
     if id == "layer.new.groupFromLayers" && selected.iter().filter_map(|l| doc.layer(*l)).any(|l| crate::doc_props_ui::is_background(doc, l)) {
@@ -206,7 +219,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return true;
     }
     // Only these commands depend on the selection; skip walking the layers for the rest.
-    if selection_targets(id).is_some() || id == "layer.new.groupFromLayers" {
+    if selection_targets(id).is_some() || id == "layer.new.groupFromLayers" || id.starts_with("layer.combineShapes.") {
         return disabled_for_selection(&st.doc, st.selected_layers(), active, id);
     }
     disabled_for(&st.doc, active, id)
@@ -521,3 +534,7 @@ mod tests {
 #[cfg(test)]
 #[path = "warp_split_enable_tests.rs"]
 mod warp_split_enable_tests;
+
+#[cfg(test)]
+#[path = "combine_shapes_enabled_states_tests.rs"]
+mod combine_shapes_enabled_states_tests;

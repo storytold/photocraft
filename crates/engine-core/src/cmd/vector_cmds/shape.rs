@@ -841,8 +841,10 @@ pub fn bake_path(path: &Path, tol: f64) -> Result<Path> {
 }
 
 /// The shape layers Layer › Combine Shapes merges into one: with none of the `narrow` params
-/// given and two or more shape layers selected, those layers bottom-to-top (other selected layers
-/// are left alone). `None` keeps the single-layer behaviour (acting on one layer's components).
+/// given, two or more selected layers that are all shape layers (a fill layer with a vector
+/// mask is one), bottom-to-top. `None` keeps the single-layer behaviour (an explicit target);
+/// the greyed state (fewer than two selected, or a non-shape among them) is a clear error
+/// (#18450).
 fn combine_targets(s: &Session, p: &Value, narrow: &[&str]) -> Result<Option<Vec<LayerId>>> {
     if narrow.iter().any(|k| p.get(*k).is_some()) {
         return Ok(None);
@@ -850,8 +852,15 @@ fn combine_targets(s: &Session, p: &Value, narrow: &[&str]) -> Result<Option<Vec
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let sel = d.selected_layers();
     let ids = crate::layer_multi_cmds::top_level(&d.doc, sel);
-    let ids: Vec<LayerId> = ids.into_iter().filter(|id| d.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)))).collect();
-    Ok((ids.len() > 1).then_some(ids))
+    let is_shape = |id: LayerId| d.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)) || (matches!(l.content, LayerContent::Fill(_)) && l.vector_mask.is_some()));
+    if ids.len() < 2 {
+        return Err(EngineError::Other("Combine Shapes needs two or more shape layers selected".into()));
+    }
+    if let Some(bad) = ids.iter().find(|id| !is_shape(**id)) {
+        let name = d.doc.layer(*bad).map(|l| l.name.clone()).unwrap_or_default();
+        return Err(EngineError::Other(format!("Combine Shapes needs every selected layer to be a shape layer (\"{name}\" is not one)")));
+    }
+    Ok(Some(ids))
 }
 
 /// Layer › Combine Shapes with several shape layers selected: Photoshop merges them into the
@@ -920,8 +929,10 @@ fn merge_shape_layers(s: &mut Session, ids: &[LayerId], op: Option<PathOp>, labe
 }
 
 /// Layer › Combine Shapes › Unite / Subtract Front Shape / Intersect / Exclude: merges the
-/// selected shape layers with `op` ([`merge_shape_layers`]), or with one layer (or an explicit
-/// `layer`/`subpath`) sets the operation of that layer's components (`shape.edit`'s `op`).
+/// selected shape layers with `op` ([`merge_shape_layers`]), or with an explicit
+/// `layer`/`subpath` sets the operation of that layer's components (`shape.edit`'s `op`).
+/// Without one, the greyed state (fewer than two selected layers, or a non-shape among them)
+/// is a clear error (#18450).
 pub(super) fn combine_shapes(s: &mut Session, p: &Value, op: &str, label: &str) -> Result<Value> {
     if let Some(ids) = combine_targets(s, p, &["layer", "subpath"])? {
         let op = op_from(op).ok_or_else(|| EngineError::Other(format!("unknown op `{op}`")))?;

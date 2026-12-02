@@ -1,6 +1,7 @@
 //! #18451: with two or more shape layers selected, each Layer › Combine Shapes entry adds one History state named as
 //! the entry. Unite Shapes at Overlap and Subtract Shapes at Overlap used the names these entries had before #11455.
-//! With one shape layer the entries set the operation of its components, a step that keeps the name "Edit Shape".
+//! With an explicit `layer` the entries set the operation of that layer's components, a step that keeps the name
+//! "Edit Shape". One selected shape layer is the greyed state: a clear error, no history state (#18450).
 
 use serde_json::{Value, json};
 
@@ -42,17 +43,23 @@ fn merging_shape_layers_adds_one_state_named_as_the_entry() {
     }
 }
 
-/// Outside the measurement: on one shape layer the entries set the operation of its components.
+/// Outside the measurement: an explicit `layer` narrows it to that layer's components, a step
+/// that keeps the name "Edit Shape". One selected shape layer is the greyed state: a clear
+/// error, no history state (#18450).
 #[test]
 fn one_shape_layer_keeps_edit_shape() {
-    let edit = (1, Some("Edit Shape".to_string()));
     for (cmd, _) in ENTRIES {
         // Two selected shape layers, narrowed to one by `layer`.
         let (mut s, b) = two_selected_shapes();
         s.execute("shape.create", json!({"addTo": b, "rect": [50, 50, 10, 10]})).unwrap();
-        assert_eq!(run(&mut s, cmd, json!({"layer": b})), edit, "{cmd} with a layer");
-        // One selected shape layer.
+        assert_eq!(run(&mut s, cmd, json!({"layer": b})), (1, Some("Edit Shape".to_string())), "{cmd} with a layer");
+        // One selected shape layer: the greyed state refuses without a history state.
         s.execute("layer.select", json!({"layer": b})).unwrap();
-        assert_eq!(run(&mut s, cmd, json!({})), edit, "{cmd} with one layer selected");
+        let before = (*s.active().unwrap().doc).clone();
+        let history = s.active().unwrap().history.past_len();
+        let e = s.execute(cmd, json!({})).unwrap_err();
+        assert!(e.to_string().contains("two or more"), "{cmd}: {e}");
+        assert_eq!(*s.active().unwrap().doc, before, "{cmd}: nothing changed");
+        assert_eq!(s.active().unwrap().history.past_len(), history, "{cmd}: no history state");
     }
 }
