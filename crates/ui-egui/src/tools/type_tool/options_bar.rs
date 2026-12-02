@@ -1,8 +1,7 @@
 use super::defaults::{target, target_doc};
 use super::{LayerId, PhotocraftApp, byte_of, fonts, insertion_style, json, text_layer, values};
 use craft::behavior::EditEvent;
-use craft::text::ui::character::CharacterChange;
-use craft::text::ui::type_bar::{TypeBar, TypeBarChange};
+use craft::text::ui::type_bar::TypeBar;
 
 /// Photoshop's Type options bar: the members of the type tool, shown inside the host's options `Bar`, which adds
 /// the commit and cancel buttons while a type session is open.
@@ -28,7 +27,6 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let mut out = bar.show(ui);
     fonts::finish_font_state(app, font_state);
-    remember_size_choices(app, &out.edits);
     values::apply_bar_events(app, &out.edits);
     values::follow_family(app, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
     if let Some(request) = out.requests.take_color() {
@@ -60,28 +58,40 @@ pub(super) fn new_type_size(app: &PhotocraftApp) -> Option<f32> {
     Some(app.ui.type_size_overrides.get(&doc.id).copied().unwrap_or_else(|| automatic_size(app.current_zoom(), doc.resolution_dpi)))
 }
 
-/// Size changes alone override the automatic fallback. A cancelled gesture restores whether a document was automatic.
-fn remember_size_choices(app: &mut PhotocraftApp, events: &[EditEvent<TypeBarChange>]) {
-    if app.ui.tool != crate::state::Tool::Type || !app.session.prefs().type_.set_default_font_size_automatically {
+/// Record a real size choice from the common controls/defaults path, never from merely showing a computed value.
+pub(crate) fn remember_size_choice(app: &mut PhotocraftApp, size: f32) {
+    if !app.session.prefs().type_.set_default_font_size_automatically || photocraft_engine::type_cmds::check_size_tracking(&json!({"size": size})).is_err() {
+        return;
+    }
+    if let Some(document) = app.session.active().map(|st| st.doc.id) {
+        app.ui.type_size_overrides.insert(document, size);
+    }
+}
+
+/// Remember automatic-vs-explicit state before either the Character panel or bar applies a gesture.
+/// Keep this separate from its default writeback: Cancel restores the document state after that writeback.
+pub(super) fn begin_size_gestures<T>(app: &mut PhotocraftApp, events: &[EditEvent<T>]) {
+    if !app.session.prefs().type_.set_default_font_size_automatically {
         return;
     }
     let Some(document) = app.session.active().map(|st| st.doc.id) else { return };
-    let draft = egui::Id::unique("photocraft.auto-type-size-before").with(document);
     for event in events {
-        let choice = |change: &TypeBarChange| match change {
-            TypeBarChange::Character(CharacterChange::Size(size)) => Some(*size),
-            _ => None,
-        };
-        let size = match event {
-            EditEvent::Begin { .. } => {
-                let previous = app.ui.type_size_overrides.get(&document).copied();
-                app.ctx().data_mut(|data| data.insert_temp(draft, previous));
-                None
-            }
-            EditEvent::Update { value, .. } => choice(value),
-            EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
+        if let EditEvent::Begin { id, .. } = event {
+            let draft = egui::Id::unique("photocraft.auto-type-size-before").with(document).with(id);
+            let previous = app.ui.type_size_overrides.get(&document).copied();
+            app.ctx().data_mut(|data| data.insert_temp(draft, previous));
+        }
+    }
+}
+
+pub(super) fn finish_size_gestures<T>(app: &mut PhotocraftApp, events: &[EditEvent<T>]) {
+    let Some(document) = app.session.active().map(|st| st.doc.id) else { return };
+    for event in events {
+        let Some(id) = event.id() else { continue };
+        let draft = egui::Id::unique("photocraft.auto-type-size-before").with(document).with(id);
+        match event {
+            EditEvent::Commit { .. } => {
                 app.ctx().data_mut(|data| data.remove_temp::<Option<f32>>(draft));
-                choice(after)
             }
             EditEvent::Cancel { .. } => {
                 if let Some(previous) = app.ctx().data_mut(|data| data.remove_temp::<Option<f32>>(draft)) {
@@ -94,12 +104,8 @@ fn remember_size_choices(app: &mut PhotocraftApp, events: &[EditEvent<TypeBarCha
                         }
                     }
                 }
-                None
             }
-            _ => None,
-        };
-        if let Some(size) = size.filter(|size| size.is_finite() && *size > 0.0) {
-            app.ui.type_size_overrides.insert(document, size);
+            _ => {}
         }
     }
 }

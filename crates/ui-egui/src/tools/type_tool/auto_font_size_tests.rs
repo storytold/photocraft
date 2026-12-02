@@ -41,6 +41,33 @@ fn bar(app: Box<PhotocraftApp>) -> H {
     h
 }
 
+/// One full app owns both the options bar and canvas, including the first fit and later zoom requests.
+fn window(app: Box<PhotocraftApp>, zoom: f32) -> H {
+    let _ = photocraft_text::shared();
+    let ctx = app.ctx().clone();
+    let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |_cc| app);
+    h.run_steps(8);
+    set_zoom(&mut h, zoom);
+    h
+}
+
+fn set_zoom(h: &mut H, zoom: f32) {
+    let ctx = h.ctx.clone();
+    let (request, _reply) = crate::control::ControlRequest::new("ui.set", json!({"zoom": zoom}));
+    assert!(matches!(crate::control::handle(h.state_mut(), &ctx, &request), crate::control::Reply::Done(_)));
+    h.run_steps(32);
+    assert!((h.state().current_zoom() - zoom).abs() < 0.0001, "the app shows the requested zoom");
+}
+
+fn canvas_click(h: &mut H) {
+    let p = crate::canvas::testing::to_screen(h.state(), [120.0, 160.0]);
+    h.hover_at(p);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+}
+
 fn field<'a>(h: &'a H) -> egui_kittest::Node<'a> {
     h.query_all_by_role(Role::SpinButton)
         .find(|node| node.accesskit_node().label().is_some_and(|label| label == "Set font size" || label == "Font size"))
@@ -116,9 +143,9 @@ fn actual_bar_recomputes_before_click_without_mutating_document_or_stored_defaul
 
 #[test]
 fn the_canvas_click_uses_the_size_shown_before_it() {
-    let mut h = bar(app(0.5, 300.0));
+    let mut h = window(app(0.5, 300.0), 0.5);
     assert_eq!(shown(&h), 24.0);
-    type_tool::mask_replace_selection_tests::click(h.state_mut(), 120.0, 160.0, Modifiers::NONE);
+    canvas_click(&mut h);
     let ed = h.state().ui.text_edit.as_ref().expect("new text edit");
     let t = text_layer(&h.state().session.active().unwrap().doc, LayerId(ed.layer)).unwrap();
     assert_eq!(t.char_runs()[0].style.size_pt, 24.0);
@@ -127,11 +154,12 @@ fn the_canvas_click_uses_the_size_shown_before_it() {
 #[test]
 fn typing_and_picking_sizes_override_only_their_document_until_close() {
     for preset in [false, true] {
-        let mut h = bar(app(1.0, 72.0));
+        let mut h = window(app(1.0, 72.0), 1.0);
         let document = h.state().session.active().unwrap().doc.id;
         let expected = if preset {
             field(&h).get_by_role_and_label(Role::Button, "Presets").click();
             h.run_steps(4);
+            type_tool::canvas_tests::reveal(&mut h, "30 pt");
             h.get_by_label("30 pt").click();
             h.run_steps(4);
             30.0
@@ -140,19 +168,18 @@ fn typing_and_picking_sizes_override_only_their_document_until_close() {
             30.0
         };
         assert_eq!(h.state().ui.type_size_overrides.get(&document), Some(&(expected as f32)));
-        h.state_mut().ui.views[0].zoom = 0.5;
-        h.run_steps(4);
+        set_zoom(&mut h, 0.5);
         assert_eq!(shown(&h), expected);
         h.state_mut().run("file.new", json!({"width": 800, "height": 600})).unwrap();
-        h.run_steps(4);
+        h.run_steps(8);
+        set_zoom(&mut h, 1.0);
         assert_eq!(shown(&h), 50.0, "a new document computes independently");
-        h.state_mut().ui.views[1].zoom = 0.25;
-        h.run_steps(4);
+        set_zoom(&mut h, 0.25);
         assert_eq!(shown(&h), 200.0);
         h.state_mut().run("document.activate", json!({"document": 0})).unwrap();
         h.run_steps(4);
         assert_eq!(shown(&h), expected, "returning restores this document's explicit size");
-        type_tool::mask_replace_selection_tests::click(h.state_mut(), 120.0, 160.0, Modifiers::NONE);
+        canvas_click(&mut h);
         let ed = h.state().ui.text_edit.as_ref().expect("new explicit-size text");
         let text = text_layer(&h.state().session.active().unwrap().doc, LayerId(ed.layer)).unwrap();
         assert_eq!(text.char_runs()[0].style.size_pt, expected as f32, "the click uses the per-document choice");
@@ -162,6 +189,56 @@ fn typing_and_picking_sizes_override_only_their_document_until_close() {
         h.run_steps(4);
         assert_eq!(shown(&h), 200.0);
     }
+}
+
+#[test]
+fn actual_character_size_choice_is_authoritative_without_turning_other_edits_into_size_choices() {
+    let app = app(1.0, 72.0);
+    let _ = photocraft_text::shared();
+    let ctx = app.ctx().clone();
+    let mut h = Harness::builder()
+        .with_context(ctx)
+        .with_size(egui::vec2(760.0, 800.0))
+        .with_max_steps(64)
+        .build_app(|ui, app| type_tool::character_panel(app, ui, false), app);
+    h.run_steps(4);
+    let document = h.state().session.active().unwrap().doc.id;
+    h.get_by_role_and_label(Role::SpinButton, "Tracking").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text("80".into()));
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(!h.state().ui.type_size_overrides.contains_key(&document), "a tracking edit is not a size choice");
+    type_size(&mut h, "30");
+    assert_eq!(h.state().ui.type_size_overrides.get(&document), Some(&30.0));
+    h.state_mut().ui.views[0].zoom = 0.5;
+    h.run_steps(4);
+    assert_eq!(super::new_type_size(h.state()), Some(30.0));
+    assert_eq!(type_tool::create_params(h.state(), false, &type_tool::TypeSnapshot::live(h.state()))["size"], 30.0);
+    h.state_mut().run("file.new", json!({"width": 800, "height": 600})).unwrap();
+    h.run_steps(4);
+    assert_eq!(super::new_type_size(h.state()), Some(50.0), "global default writeback does not override the new document");
+    h.state_mut().run("document.activate", json!({"document": 0})).unwrap();
+    assert_eq!(super::new_type_size(h.state()), Some(30.0));
+}
+
+#[test]
+fn an_explicit_tool_preset_size_wins_but_font_only_presets_leave_the_document_automatic() {
+    let mut app = app(0.5, 72.0);
+    app.run("tool.presets.new", json!({"name": "Font only", "tool": "type", "options": {"toolOptions": {"type_font": "Inter"}}})).unwrap();
+    crate::panels::preset_panels::select_tool_preset(&mut app, "Font only");
+    assert_eq!(super::new_type_size(&app), Some(100.0));
+    assert!(app.ui.type_size_overrides.is_empty());
+    app.run("tool.presets.new", json!({"name": "Explicit size", "tool": "type", "options": {"toolOptions": {"type_size": 30.0}}})).unwrap();
+    crate::panels::preset_panels::select_tool_preset(&mut app, "Explicit size");
+    assert_eq!(super::new_type_size(&app), Some(30.0));
+    app.ui.views[0].zoom = 2.0;
+    assert_eq!(super::new_type_size(&app), Some(30.0));
+    app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+    assert_eq!(super::new_type_size(&app), Some(50.0));
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    assert_eq!(super::new_type_size(&app), Some(30.0));
 }
 
 #[test]
@@ -204,9 +281,12 @@ fn cancelling_a_size_gesture_restores_automatic_behavior() {
     let mut app = app(1.0, 72.0);
     let change = |size| TypeBarChange::Character(CharacterChange::Size(size));
     let id = GestureId::new(1);
-    super::remember_size_choices(&mut app, &[EditEvent::begin(id, Mixed::Same(change(50.0)), "Font size".into(), None), EditEvent::update(id, change(30.0))]);
+    type_tool::values::apply_bar_events(
+        &mut app,
+        &[EditEvent::begin(id, Mixed::Same(change(50.0)), "Font size".into(), None), EditEvent::update(id, change(30.0))],
+    );
     assert_eq!(super::new_type_size(&app), Some(30.0));
-    super::remember_size_choices(&mut app, &[EditEvent::cancel(id, CancelReason::Escape, Some(Mixed::Same(change(50.0))))]);
+    type_tool::values::apply_bar_events(&mut app, &[EditEvent::cancel(id, CancelReason::Escape, Some(Mixed::Same(change(50.0))))]);
     app.ui.views[0].zoom = 0.5;
     assert_eq!(super::new_type_size(&app), Some(100.0));
 }
