@@ -522,3 +522,6 @@ mod brush_size_fade_end_tests;
 
 #[cfg(test)]
 mod symmetry_diagonal_angle_tests;
+
+#[cfg(test)]
+mod pencil_small_tip_square_tests;

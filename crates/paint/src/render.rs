@@ -382,8 +382,13 @@ impl BrushContext {
             (pc, ps, 1.0 / d.proj_scale.max(0.05) - 1.0)
         });
         let r = d.radius;
-        let ro = d.roundness.max(0.5 / r).min(1.0);
-        let rm = (r * ro).max(0.5);
+        // A 2 or 3 px Pencil tip is always the full square, whatever the angle and roundness (#17758).
+        let small_pencil = aliased && {
+            let n = (2.0 * r).round();
+            (2.0..=3.0).contains(&n)
+        };
+        let ro = if small_pencil { 1.0 } else { d.roundness.max(0.5 / r).min(1.0) };
+        let rm = if small_pencil { r.max(0.5) } else { (r * ro).max(0.5) };
         let profile = TipProfile::new(rm, hardness);
         let reach = if aliased || mips.is_some() { rm } else { profile.reach().max(rm) };
         let reach2 = (reach + 0.5) * (reach + 0.5);
@@ -1540,8 +1545,13 @@ pub fn render_stroke_clipped(
 #[inline(never)]
 fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool) {
     let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
-    let ro = d.roundness.max(0.5 / d.radius).min(1.0);
-    let rm = (d.radius * ro).max(0.5);
+    // A 2 or 3 px Pencil tip is always the full square (#17758).
+    let small_pencil = aliased && {
+        let n = (2.0 * d.radius).round();
+        (2.0..=3.0).contains(&n)
+    };
+    let ro = if small_pencil { 1.0 } else { d.roundness.max(0.5 / d.radius).min(1.0) };
+    let rm = if small_pencil { d.radius.max(0.5) } else { (d.radius * ro).max(0.5) };
     let w = rect.width() as usize;
     if w == 0 {
         return;
