@@ -811,12 +811,19 @@ fn unlock_background_for_crop(doc: &mut Document) {
     }
 }
 
+/// Indexed, Bitmap and Multichannel documents always delete what a crop cuts off: the reference application greys
+/// Delete Cropped Pixels checked there, and a crop with it off crops as with it on (#17676).
+pub fn crop_deletes_always(mode: ColorMode) -> bool {
+    matches!(mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel)
+}
+
 fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value> {
     let delete = match p.get("deleteCroppedPixels") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(value)) => *value,
         Some(value) => return Err(bad("image.crop", format!("`deleteCroppedPixels` must be true or false, not {value}"))),
     };
+    let delete = delete || s.active().is_some_and(|d| crop_deletes_always(d.doc.mode));
     // The Crop tool's Fill: Content-Aware Fill of what the crop uncovers (#3823).
     let content_aware = match p.get("contentAware") {
         None | Some(Value::Null) => false,
@@ -1505,3 +1512,7 @@ mod canvas_size_noop_history_tests;
 
 #[cfg(test)]
 mod canvas_size_gray_tests;
+
+#[cfg(test)]
+#[path = "crop_delete_forced_modes_tests.rs"]
+mod crop_delete_forced_modes_tests;
