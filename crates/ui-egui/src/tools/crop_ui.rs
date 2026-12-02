@@ -61,6 +61,12 @@ pub(crate) fn delete_forced(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| photocraft_engine::image_cmds::crop_deletes_always(st.doc.mode))
 }
 
+/// The active document has no Background layer: Fill's first entry reads Transparent also with Delete Cropped Pixels
+/// on (#17688).
+pub(crate) fn no_background(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.background().is_none())
+}
+
 /// The options the tool works with: the stored ones, with Delete Cropped Pixels on where the document forces it. The
 /// stored option keeps the user's value for the next document.
 pub(crate) fn settings(app: &PhotocraftApp) -> CropSettings {
