@@ -75,6 +75,13 @@ fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
         tilt_x: a.tilt_x + (b.tilt_x - a.tilt_x) * ff,
         tilt_y: a.tilt_y + (b.tilt_y - a.tilt_y) * ff,
         rotation: a.rotation + (b.rotation - a.rotation) * ff,
+        rotation_present: if f <= 0.0 {
+            a.rotation_present
+        } else if f >= 1.0 {
+            b.rotation_present
+        } else {
+            b.rotation_present
+        },
         wheel: a.wheel + (b.wheel - a.wheel) * ff,
         time: a.time + (b.time - a.time) * f,
     }
@@ -101,6 +108,8 @@ fn pull(brush: &StrokePoint, p: &StrokePoint, f: f64) -> StrokePoint {
         tilt_x: brush.tilt_x + (p.tilt_x - brush.tilt_x) * ff,
         tilt_y: brush.tilt_y + (p.tilt_y - brush.tilt_y) * ff,
         rotation: (brush.rotation + dr * ff).rem_euclid(360.0),
+        // Availability belongs to this pointer, not the smoother's retained brush state.
+        rotation_present: p.rotation_present,
         wheel: brush.wheel + (p.wheel - brush.wheel) * ff,
         time: p.time,
     }
@@ -554,6 +563,16 @@ fn scalar(d: &Dynamic, s: &StepInput, r: f32) -> f32 {
     v.max(min)
 }
 
+/// Mixer Wetness and Mix keep the configured amount when no rotation sample exists. Keep this
+/// fallback at those two controls: opacity, flow and other dynamics have independent rules.
+fn mixer_scalar(d: &Dynamic, s: &StepInput, r: f32) -> f32 {
+    if d.control == Control::Rotation && !s.point.rotation_present.unwrap_or(s.point.rotation != 0.0) {
+        scalar(&Dynamic { control: Control::Off, ..*d }, s, r)
+    } else {
+        scalar(d, s, r)
+    }
+}
+
 fn rgb_to_hsv(c: [f32; 3]) -> [f32; 3] {
     let mx = c[0].max(c[1]).max(c[2]);
     let mn = c[0].min(c[1]).min(c[2]);
@@ -747,7 +766,7 @@ impl DabBuilder {
                 opacity = scalar(&tr.opacity, s, r(stream::OPACITY));
                 flow *= scalar(&tr.flow, s, r(stream::FLOW));
             }
-            let (wet, mix) = if tr.enabled { (scalar(&tr.wetness, s, r(stream::WET)), scalar(&tr.mix, s, r(stream::MIX))) } else { (1.0, 1.0) };
+            let (wet, mix) = if tr.enabled { (mixer_scalar(&tr.wetness, s, r(stream::WET)), mixer_scalar(&tr.mix, s, r(stream::MIX))) } else { (1.0, 1.0) };
             if b.pressure_opacity && !(tr.enabled && tr.opacity.control != Control::Off) {
                 opacity *= s.point.pressure.clamp(0.0, 1.0);
             }
@@ -861,6 +880,7 @@ pub fn apply_pose(b: &BrushSettings, mut p: StrokePoint) -> StrokePoint {
         }
         if pose.override_rotation {
             p.rotation = pose.rotation;
+            p.rotation_present = Some(true);
         }
         if pose.override_pressure || !p.pressure_present {
             p.pressure = pose.pressure;
