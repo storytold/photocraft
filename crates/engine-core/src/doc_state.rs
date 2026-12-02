@@ -34,6 +34,10 @@ pub struct DocState {
     /// The channel views undo brings back, by the step they belong to: the ids of the history
     /// states New Channel or Calculations started from and made (#14683). View state, not history.
     pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView)>,
+    /// The painting symmetry undo brings back, by the step it belongs to: the ids of the history
+    /// states Delete Path started from and made, when the path deleted was its source (#17384).
+    /// Tool state, not history.
+    pub(crate) undo_symmetry: Vec<(u64, u64, symmetry_cmds::PaintingSymmetry)>,
     /// Select › Isolate Layers: the Layers panel lists only these layers (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
@@ -64,8 +68,18 @@ pub struct DocState {
     /// When Saving), so saving an unchanged document again doesn't add a duplicate row.
     pub(crate) save_snapshot: Option<u64>,
     /// The snapshot set as the History Brush's source (`history.setSource {snapshot}`); `None`:
-    /// the source is a state, kept by the history ([`photocraft_ops::History::brush_source`]).
+    /// the source is a state ([`DocState::source_state_id`]) or the default
+    /// ([`crate::history_source_cmds::source`]).
     pub(crate) source_snapshot: Option<u64>,
+    /// The state id chosen as the History Brush's source (`history.setSource {state}`, or the state
+    /// `image.duplicate` starts its copy on, which is not the document as opened); `None`: no state
+    /// was set, so the default applies (#12845). The history keeps the state it names past its
+    /// own time; Edit › Purge › Histories clears it along with the states it removed.
+    pub(crate) source_state_id: Option<u64>,
+    /// The snapshot holding the document as opened (`DocState::new`), `None` when History Options ›
+    /// Automatically Create First Snapshot was off when the document was admitted. It is the
+    /// History Brush's default source (#12845); deleting that snapshot leaves the default empty.
+    pub(crate) open_snapshot: Option<u64>,
     /// Names the user gave layers (Rename Layer, Duplicate Layer's Name, `type.edit`'s name): a
     /// type layer keeps such a name although it looks like a copy's ("Title copy 2"), while a
     /// name Duplicate Layer made still follows the text (#9023). Kept for the session only.
@@ -130,7 +144,8 @@ impl DocState {
         };
         let doc = Arc::new(doc);
         // Photoshop's first snapshot: the document as opened, named after it, so the History
-        // panel's top row can always bring it back (#2966).
+        // panel's top row can always bring it back (#2966). It is also the History Brush's default
+        // source (#12845).
         let first = history_cmds::Snapshot { id: 0, name: doc.name.clone(), doc: doc.clone(), layers: target };
         Self {
             inputs: DocStateInputs { doc, active_layer, selected_layers: active_layer.into_iter().collect() },
@@ -148,6 +163,7 @@ impl DocState {
             coalesce: None,
             channel_view,
             undo_channel_views: Vec::new(),
+            undo_symmetry: Vec::new(),
             isolated_layers: Vec::new(),
             symmetry: None,
             fx_collapsed: Vec::new(),
@@ -159,6 +175,10 @@ impl DocState {
             next_snapshot: 1,
             save_snapshot: None,
             source_snapshot: None,
+            source_state_id: None,
+            // The id `DocState::new` gives the document-as-opened snapshot above; session's
+            // `add_document` clears it when Automatically Create First Snapshot is off.
+            open_snapshot: Some(0),
             typed_names: Default::default(),
             pixel_revision: 0,
         }
@@ -387,10 +407,17 @@ pub struct ToolState {
     /// and the alternate pair used while targeting masks.
     /// Each association also records its RGB stand-in.
     pub cmyk_roles: CmykRoles,
+    /// The active document is in Quick Mask ([`ToolState::quick_mask`]).
+    pub quick_mask_on: bool,
+    /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
+    /// Mask, the pixel (or layer mask) pair inside it (#17490).
+    pub quick_mask_aside: ([[f32; 4]; 2], CmykPair),
 }
 
 /// Native CMYK inks associated with each color role.
-pub type CmykRoles = [[Option<([f32; 3], [f32; 4])>; 2]; 2];
+pub type CmykRoles = [CmykPair; 2];
+/// Native CMYK inks of one foreground/background pair.
+pub type CmykPair = [Option<([f32; 3], [f32; 4])>; 2];
 impl ToolState {
     /// How many CMYK picks are remembered.
     pub const CMYK_PICKS: usize = 8;
@@ -478,11 +505,40 @@ impl ToolState {
             return false;
         }
         self.mask_targeted = mask;
+        // In Quick Mask the pixel or mask pair is the one Quick Mask put aside.
+        if self.quick_mask_on {
+            let (pair, roles) = &mut self.quick_mask_aside;
+            std::mem::swap(&mut self.other_colors, pair);
+            std::mem::swap(&mut self.cmyk_roles[1], roles);
+            return true;
+        }
         self.cmyk_roles.swap(0, 1);
         let [fg, bg] = std::mem::replace(&mut self.other_colors, [self.foreground, self.background]);
         self.foreground = fg;
         self.background = bg;
         true
+    }
+
+    /// Enter or leave Quick Mask. As in the reference application, Quick Mask keeps its own
+    /// app-wide foreground/background pair (white / black until one is picked): entering puts
+    /// the current pair aside and brings the Quick Mask pair back, leaving restores the pair
+    /// unchanged (#17490). Not kept between sessions. Returns whether the state changed.
+    pub fn quick_mask(&mut self, on: bool) -> bool {
+        if self.quick_mask_on == on {
+            return false;
+        }
+        self.quick_mask_on = on;
+        let (pair, roles) = &mut self.quick_mask_aside;
+        std::mem::swap(&mut self.foreground, &mut pair[0]);
+        std::mem::swap(&mut self.background, &mut pair[1]);
+        std::mem::swap(&mut self.cmyk_roles[0], roles);
+        true
+    }
+
+    /// The current pair and its CMYK roles as they are outside Quick Mask: the pair Quick Mask
+    /// put aside while it is on, for what stores the swatches.
+    pub fn outer_pair(&self) -> ([[f32; 4]; 2], CmykPair) {
+        if self.quick_mask_on { self.quick_mask_aside } else { ([self.foreground, self.background], self.cmyk_roles[0]) }
     }
 }
 
@@ -507,6 +563,8 @@ impl Default for ToolState {
             other_colors: Self::MASK_COLORS,
             cmyk_picks: Vec::new(),
             cmyk_roles: [[None; 2]; 2],
+            quick_mask_on: false,
+            quick_mask_aside: (Self::MASK_COLORS, [None; 2]),
         }
     }
 }
@@ -546,6 +604,10 @@ pub fn selected_in(doc: &Document, active: Option<LayerId>, selected: &[LayerId]
     ids.dedup();
     ids
 }
+
+#[cfg(test)]
+#[path = "quick_mask_swatch_pair_tests.rs"]
+mod quick_mask_swatch_pair_tests;
 
 #[cfg(test)]
 mod selected_tests {

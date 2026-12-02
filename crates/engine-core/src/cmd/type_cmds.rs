@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::text::{
-    AntiAlias, Caps, CharStyle, FontBaseline, FontFeature, FontVariation, Kerning, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextDirection,
+    AntiAlias, Caps, CharStyle, Digits, FontBaseline, FontFeature, FontVariation, Kerning, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextDirection,
     TextRun, TextShape,
 };
 use photocraft_doc::{Affine, Document, Layer, LayerContent, LayerId, TextLayer};
@@ -140,6 +140,11 @@ pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
         && !matches!(v.as_str(), Some("normal" | "superscript" | "subscript"))
     {
         return Err("baseline must be \"normal\", \"superscript\" or \"subscript\"".into());
+    }
+    if let Some(v) = p.get("digits").filter(|v| !v.is_null())
+        && v.as_str().and_then(digits_of).is_none()
+    {
+        return Err(format!("digits must be one of {DIGIT_NAMES}"));
     }
     for key in ["horizontalScale", "verticalScale"] {
         if let Some(v) = p.get(key) {
@@ -433,7 +438,33 @@ fn apply_char_features(s: &mut CharStyle, p: &Value) -> bool {
         s.language = v.as_str().map(str::to_string);
         hit(true);
     }
+    // An unknown value keeps the style (the commands reject it in `check_size_tracking`).
+    if let Some(d) = p.get("digits").and_then(Value::as_str).and_then(digits_of) {
+        s.digits = d;
+        hit(true);
+    }
     any
+}
+
+const DIGIT_NAMES: &str = "asTyped, western, contextual, devanagari, bengali, gurmukhi, gujarati, odia, tamil, telugu, kannada, malayalam";
+
+/// The digit style named `v` (the `digits` key of the type commands).
+fn digits_of(v: &str) -> Option<Digits> {
+    Some(match v {
+        "asTyped" => Digits::AsTyped,
+        "western" => Digits::Western,
+        "contextual" => Digits::Contextual,
+        "devanagari" => Digits::Devanagari,
+        "bengali" => Digits::Bengali,
+        "gurmukhi" => Digits::Gurmukhi,
+        "gujarati" => Digits::Gujarati,
+        "odia" => Digits::Odia,
+        "tamil" => Digits::Tamil,
+        "telugu" => Digits::Telugu,
+        "kannada" => Digits::Kannada,
+        "malayalam" => Digits::Malayalam,
+        _ => return None,
+    })
 }
 
 /// Applies paragraph-style keys from JSON. Returns true if any key was present.
@@ -1004,7 +1035,7 @@ pub fn name_selection_commit(s: &mut Session) {
     }
 }
 
-const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.1..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"features":{"ss01":1},"variations":{"wght":650},"language":str"##;
+const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.1..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam""##;
 
 /// The Type commands: create and edit type layers, set styles, fill paths, and the queries about them.
 pub fn specs() -> Vec<CommandSpec> {

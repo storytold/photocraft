@@ -24,6 +24,16 @@ use crate::{EngineError, Result, Session};
 
 pub use crate::state::{CustomShape, EditState, FadeSource, FadeTarget, FindCursor};
 
+/// Edit › Fade's menu label, as the reference application shows it (#13803): `Fade <history name
+/// of the step it fades>…` (`Fade Invert…`, `Fade Gaussian Blur…`) while Fade can run, plain
+/// `Fade…` when it can't.
+pub fn fade_menu_label(s: &Session) -> String {
+    match s.edit_state.fade.as_ref().filter(|_| can_fade(s).is_ok()) {
+        Some(f) => format!("Fade {}…", f.label),
+        None => "Fade…".into(),
+    }
+}
+
 /// Commands whose result Edit › Fade can blend back against the previous state.
 fn fadeable(id: &str) -> bool {
     id.starts_with("filter.")
@@ -393,7 +403,8 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "edit.presets.exportImportPresets",
             "Export/Import Presets…",
-            ["Edit", "Presets"],
+            // No menu item: the reference application has none (#14625). Automation only.
+            [],
             None,
             r##"{"action":"export|import","kinds":["brushes","customShapes","tools"]?,"data":json (import),"includeBuiltins":bool=false}"##,
             always,

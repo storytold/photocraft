@@ -62,6 +62,10 @@ pub struct ToolOptions {
     pub gradient_classic: bool,
     /// Blend mode used by both live and classic gradient drags.
     pub gradient_blend_mode: photocraft_color::BlendMode,
+    /// Classic gradient › Mode: Behind, which paints only the pixels' transparency (#12011).
+    /// Picking it sets `gradient_blend_mode` to Normal, as the Paint Bucket's Behind does; picking
+    /// any other mode leaves it.
+    pub gradient_behind: bool,
     pub fill_opacity: f32,
     /// Paint Bucket fill source: false = Foreground colour, true = Pattern (Patterns panel selection).
     pub bucket_fill_pattern: bool,
@@ -69,6 +73,10 @@ pub struct ToolOptions {
     pub bucket_blend_mode: photocraft_color::BlendMode,
     /// Paint Bucket › Mode: Clear, which erases the filled area (see `brush_clear`).
     pub bucket_clear: bool,
+    /// Paint Bucket › Mode: Behind, which fills only the pixels' transparency (#12531). Picking
+    /// it sets `bucket_blend_mode` to Normal, as the Brush's Behind does; picking any other mode
+    /// leaves it.
+    pub bucket_behind: bool,
     /// Type tool: family, style name, size (pt), anti-aliasing and paragraph alignment.
     pub type_font: String,
     pub type_style: String,
@@ -276,6 +284,9 @@ pub struct ToolOptions {
     pub cr_limits: String,
     pub cr_tolerance: f32,
     pub cr_anti_alias: bool,
+    /// The Color Replacement popup's "Tolerance:" pen control (#11931): `off` (the reference's
+    /// default), `penPressure` or `stylusWheel`.
+    pub cr_tolerance_control: String,
     /// Zoom tool › Scrubby Zoom: dragging left/right zooms continuously (else a zoom rectangle).
     #[serde(default = "yes")]
     pub zoom_scrubby: bool,
@@ -321,6 +332,11 @@ pub struct ToolOptions {
     /// the Info panel.
     #[serde(default)]
     pub eyedropper: EyedropperOptions,
+    /// Magic Wand › Sample Size: 1 = Point Sample, else the side of the averaged square the
+    /// click compares against (`select.magicWand`'s `sampleSize`). The wand's own value, not the
+    /// Eyedropper's.
+    #[serde(default = "one_u32")]
+    pub magic_wand_sample_size: u32,
     /// Art History Brush: dab layout, Area (0–100), Tolerance (0–100).
     #[serde(default = "default_art_history_style")]
     pub art_history_style: String,
@@ -336,6 +352,10 @@ fn default_art_history_style() -> String {
 
 pub(super) fn yes() -> bool {
     true
+}
+
+fn one_u32() -> u32 {
+    1
 }
 
 fn default_move_target() -> String {
@@ -480,10 +500,12 @@ impl Default for ToolOptions {
             gradient_dither: true,
             gradient_classic: false,
             gradient_blend_mode: photocraft_color::BlendMode::Normal,
+            gradient_behind: false,
             fill_opacity: 100.0,
             bucket_fill_pattern: false,
             bucket_blend_mode: photocraft_color::BlendMode::Normal,
             bucket_clear: false,
+            bucket_behind: false,
             type_font: "Inter".into(),
             type_style: "Regular".into(),
             type_size: 50.0,
@@ -575,6 +597,7 @@ impl Default for ToolOptions {
             cr_limits: "contiguous".into(),
             cr_tolerance: 30.0,
             cr_anti_alias: true,
+            cr_tolerance_control: "off".into(),
             zoom_scrubby: true,
             zoom_in: true,
             hand_scroll_all: false,
@@ -588,6 +611,7 @@ impl Default for ToolOptions {
             red_eye_pupil_size: 50.0,
             red_eye_darken: 50.0,
             eyedropper: EyedropperOptions::default(),
+            magic_wand_sample_size: 1,
             art_history_style: default_art_history_style(),
             art_history_area: 50.0,
             art_history_tolerance: 0.0,

@@ -4,6 +4,7 @@ use std::ops::RangeInclusive;
 
 use craft::behavior::PixelSize;
 use craft::behavior::geometry::{Constraint, SelectionOperation};
+use craft::color_ui::ui::{SampleSize, SampleSizeSelect};
 use craft::imaging::ui::select::{SelectionOpWords, selection_operations};
 use craft::ui::bars::ConstraintFields;
 use craft::ui::buttons::{Button, ToggleButton};
@@ -274,10 +275,17 @@ fn magnetic_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The Magic Wand: operations, Tolerance, Anti-alias, Contiguous, Sample All Layers, Select Subject
-/// and Select and Mask.
+/// The Magic Wand: operations, Sample Size, Tolerance, Anti-alias, Contiguous, Sample All Layers,
+/// Select Subject and Select and Mask.
 fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     operation_segments(app, ui, true);
+    divider(ui);
+    // The wand's own Sample Size (#11777), not the Eyedropper's shared one.
+    let mut size = SampleSize::from_pixels(app.ui.tool_options.magic_wand_sample_size).unwrap_or_default();
+    SampleSizeSelect::new(Bind::bound(&mut size)).show(ui);
+    if size.pixels() != app.ui.tool_options.magic_wand_sample_size {
+        app.ui.tool_options.magic_wand_sample_size = size.pixels();
+    }
     divider(ui);
     if let Some(next) = number(ui, "tolerance", label("Tolerance"), f64::from(app.ui.tool_options.tolerance), 0.0..=255.0, None, None) {
         app.ui.tool_options.tolerance = next as f32;
