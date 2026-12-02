@@ -15,6 +15,8 @@ struct Desktop {
     keyboard: Option<ViewportId>,
     raised: Vec<u64>,
     minimized: Option<ViewportId>,
+    reject_focus: bool,
+    pointer_press: Option<ViewportId>,
     time: f64,
 }
 
@@ -43,7 +45,9 @@ impl Desktop {
                     self.keyboard = None;
                 } else if let Some((_, window, _)) = self.windows.iter().find(|(id, _, _)| id == viewport) {
                     self.raised.push(*window);
-                    self.keyboard = Some(*viewport);
+                    if !self.reject_focus {
+                        self.keyboard = Some(*viewport);
+                    }
                 }
             }
         }
@@ -66,6 +70,15 @@ impl Desktop {
             desktop.time += 1.0 / 60.0;
             desktop.time
         };
+        let pressed = {
+            let mut desktop = shared.borrow_mut();
+            let pressed = desktop.pointer_press == Some(id);
+            if pressed {
+                desktop.pointer_press = None;
+                desktop.keyboard = Some(id);
+            }
+            pressed
+        };
         let viewports = shared.borrow().infos();
         let focused = shared.borrow().keyboard == Some(id);
         let input = egui::RawInput {
@@ -73,6 +86,16 @@ impl Desktop {
             viewports,
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
             focused,
+            events: if pressed {
+                let pos = Pos2::new(80.0, 10.0);
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+                ]
+            } else {
+                Vec::new()
+            },
             time: Some(time),
             ..Default::default()
         };
@@ -208,4 +231,119 @@ fn a_minimized_window_keeps_the_unmeasured_focus_path_while_hidden() {
     steps(&mut h, &desktop, 3);
     let pending = h.ctx.data(|data| data.get_temp::<ScreenModeReturn>(egui::Id::unique("screen mode floating document return"))).unwrap();
     assert!(!pending.eligible, "losing viewport facts while hidden must not make the minimized layout eligible");
+}
+
+fn pending_return(document: DocId) -> ScreenModeReturn {
+    ScreenModeReturn { document, eligible: true, opening_frame: None, requested_frame: None }
+}
+
+#[test]
+fn return_focus_waits_for_host_updates_but_never_repeats_a_focus_request() {
+    let mut pending = Some(pending_return(DocId(1)));
+    let mut requests = 0;
+    for frame in 20..60 {
+        if let Some(returning) = pending.as_mut() {
+            match returning.focus_step(frame, true, true, false, true) {
+                ReturnFocus::Request => requests += 1,
+                ReturnFocus::Wait => {}
+                ReturnFocus::Release => pending = None,
+            }
+        }
+    }
+    assert_eq!(requests, 1);
+    assert!(pending.is_none(), "a permanently denied focus/attention request releases the guard");
+    let mut opening = pending_return(DocId(1));
+    assert_eq!(opening.focus_step(20, false, false, false, false), ReturnFocus::Wait);
+    assert_eq!(opening.focus_step(20, false, false, false, false), ReturnFocus::Wait, "a discard pass is not another host update");
+    assert_eq!(opening.focus_step(21, false, false, false, false), ReturnFocus::Release, "missing window facts are bounded too");
+}
+
+#[test]
+fn an_explicit_activation_retargets_without_renewing_the_same_documents_wait() {
+    let mut pending = pending_return(DocId(1));
+    assert_eq!(pending.focus_step(20, true, true, false, true), ReturnFocus::Request);
+    pending.retarget(DocId(2));
+    assert_eq!(pending.document, DocId(2));
+    assert_eq!(pending.focus_step(20, true, true, false, true), ReturnFocus::Request);
+    pending.retarget(DocId(2));
+    assert_eq!(pending.focus_step(20, true, true, false, true), ReturnFocus::Wait);
+    assert_eq!(pending.focus_step(21, true, true, true, false), ReturnFocus::Release);
+}
+
+fn start_unacknowledged_return(h: &mut App, desktop: &RefCell<Desktop>, initial: usize) -> DocId {
+    h.state_mut().session.set_active(initial);
+    mode(h, desktop, "fullScreen");
+    let expected = h.state().session.active().unwrap().doc.id;
+    desktop.borrow_mut().reject_focus = true;
+    desktop.borrow_mut().raised.clear();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.screenMode.standard", json!({})).unwrap();
+    steps(h, desktop, 1);
+    assert!(h.ctx.data(|data| data.get_temp::<ScreenModeReturn>(egui::Id::unique("screen mode floating document return"))).is_some());
+    assert_eq!(h.state().session.active().unwrap().doc.id, expected);
+    expected
+}
+
+#[test]
+fn activation_while_a_return_is_pending_owns_the_next_native_focus_request() {
+    let (mut h, desktop) = floating_pair();
+    start_unacknowledged_return(&mut h, &desktop, 0);
+    // The same activation command Ctrl+Tab dispatches, while the old return has not been acknowledged.
+    h.state_mut().run("document.activate", json!({"offset":1})).unwrap();
+    let expected = h.state().session.active().unwrap().doc.id;
+    desktop.borrow_mut().reject_focus = false;
+    desktop.borrow_mut().raised.clear();
+    steps(&mut h, &desktop, 4);
+    assert_eq!(h.state().session.active().unwrap().doc.id, expected);
+    assert_eq!(keyboard_document(&h, &desktop.borrow()), Some(expected));
+    assert_eq!(desktop.borrow().raised.len(), 1, "the new document gets one request, not the stale target");
+}
+
+#[test]
+fn denied_focus_falls_back_once_and_a_late_native_focus_event_keeps_session_in_sync() {
+    for activate in [false, true] {
+        let (mut h, desktop) = floating_pair();
+        let mut requested = start_unacknowledged_return(&mut h, &desktop, 0);
+        if activate {
+            h.state_mut().run("document.activate", json!({"offset":1})).unwrap();
+            requested = h.state().session.active().unwrap().doc.id;
+            // Hold physical focus on the other window while the newly selected document's request is denied.
+            let other = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown != Some(requested)).unwrap().0.id;
+            let viewport = desktop.borrow().windows.iter().find(|(_, id, _)| *id == other).unwrap().0;
+            desktop.borrow_mut().keyboard = Some(viewport);
+        }
+        steps(&mut h, &desktop, 4);
+        assert!(h.ctx.data(|data| data.get_temp::<ScreenModeReturn>(egui::Id::unique("screen mode floating document return"))).is_none());
+        assert_eq!(desktop.borrow().raised.len(), if activate { 2 } else { 1 }, "each explicit target gets at most one native request");
+        let focused = keyboard_document(&h, &desktop.borrow()).unwrap();
+        assert_ne!(focused, requested, "this fixture leaves another reopened window focused");
+        assert_eq!(h.state().session.active().unwrap().doc.id, focused, "release follows actual focus even without a new gained edge");
+        let raised = desktop.borrow().raised.len();
+        steps(&mut h, &desktop, 8);
+        assert_eq!(desktop.borrow().raised.len(), raised);
+        // The compositor may deliver the requested focus late, or the user may focus that window later.
+        let window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown == Some(requested)).unwrap().0.id;
+        let viewport = desktop.borrow().windows.iter().find(|(_, id, _)| *id == window).unwrap().0;
+        desktop.borrow_mut().keyboard = Some(viewport);
+        steps(&mut h, &desktop, 4);
+        assert_eq!(keyboard_document(&h, &desktop.borrow()), Some(requested));
+        assert_eq!(h.state().session.active().unwrap().doc.id, requested, "ordinary focus-follow resumes after fallback, including an explicit switch");
+        assert_eq!(desktop.borrow().raised.len(), raised);
+    }
+}
+
+#[test]
+fn a_pointer_selection_cancels_an_unacknowledged_return() {
+    let (mut h, desktop) = floating_pair();
+    start_unacknowledged_return(&mut h, &desktop, 0);
+    let chosen = h.state().session.documents()[1].doc.id;
+    let window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown == Some(chosen)).unwrap().0.id;
+    let viewport = desktop.borrow().windows.iter().find(|(_, id, _)| *id == window).unwrap().0;
+    desktop.borrow_mut().pointer_press = Some(viewport);
+    desktop.borrow_mut().raised.clear();
+    steps(&mut h, &desktop, 4);
+    assert_eq!(h.state().session.active().unwrap().doc.id, chosen);
+    assert_eq!(keyboard_document(&h, &desktop.borrow()), Some(chosen));
+    assert!(h.ctx.data(|data| data.get_temp::<ScreenModeReturn>(egui::Id::unique("screen mode floating document return"))).is_none());
+    assert!(desktop.borrow().raised.is_empty(), "the cancelled return sends no further request for its old target");
 }
