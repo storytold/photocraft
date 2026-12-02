@@ -660,6 +660,9 @@ fn text_formatting_rows(app: &PhotocraftApp, text: &TextLayer) -> [MenuRow<Strin
             .iter()
             .filter(|(group, _, _, _)| *group == path)
             .map(|&(_, label, _, command)| {
+                if command == "---" {
+                    return Entry::separator().into();
+                }
                 Entry::new(command.to_string(), tl!(label).to_string()).enabled(crate::menus::is_enabled(app, command)).checked(command == checked_id).into()
             })
             .collect();
