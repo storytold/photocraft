@@ -96,7 +96,10 @@ fn the_mask_drag_uses_the_mode_and_opacity_chosen_on_the_bar() {
     let mut h = bar(masked_pixels());
     h.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("Normal")).unwrap().click();
     h.run_steps(3);
-    h.get_by_label("Difference").click();
+    // The picker renders only its visible rows. Type ahead to reach Difference below them.
+    h.event(egui::Event::Text("Difference".into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
     h.run_steps(3);
     h.query_all_by_role(Role::SpinButton)
         .find(|node| node.accesskit_node().label().as_deref().is_some_and(|label| label.trim_end_matches(':') == "Opacity"))
