@@ -2,7 +2,8 @@
 //! section (Color with thirteen names at Magenta, Outline 0-50 px at 0 px, Opacity whole percents
 //! 0-100 at 32 %, and the Auto / Always / Never Show Overlay radios at Auto), and the options bar
 //! carries the Show all objects toggle between Refresh and the gear, off by default and flipped while
-//! N is held. The gear's four rows (#12857) stay as they were.
+//! N is held. The gear's four rows (#12857) stay as they were. The hover tint draws in the chosen
+//! colour and opacity with an outline of the chosen width.
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Modifiers, Rect, vec2};
@@ -403,12 +404,12 @@ fn the_hover_tint_looks_as_the_settings_ask() {
             .expect("a picked colour shows a tint");
     assert_eq!(picked.color, egui::Color32::from_rgb(0x1C, 0x84, 0x88), "the picked colour");
     assert_eq!(picked.opacity, 1.0, "100 %");
-    // The measured bottom of the Opacity field draws no overlay at all, like Never Show Overlay.
+    // The measured bottom of the Opacity field with no outline draws no overlay at all, like Never
+    // Show Overlay.
     let zero = crate::object_finder::overlay_look(&ToolOptions { object_overlay_opacity: 0.0, ..ToolOptions::default() }).expect("a look to judge");
     assert!(!crate::object_finder::overlay_draws(&zero), "0 % shows no overlay");
     let standard = crate::object_finder::overlay_look(&ToolOptions::default()).expect("Auto shows a tint");
     assert!(crate::object_finder::overlay_draws(&standard), "32 % draws the tint");
-    // The Outline setting is kept for the tint; its width joins the call with the framework prop.
     assert_eq!(ToolOptions::default().object_overlay_outline, 0.0, "the Outline field starts at 0 px");
 }
 
@@ -501,4 +502,127 @@ fn the_object_finder_still_highlights_what_a_click_selects() {
     app.ui.tool_options.object_overlay_show = OverlayShow::Never;
     let r = hover(&mut app, DISC).shown.expect("Never still finds it");
     assert!(r.at(100, 80) >= 0.5, "and the same one");
+}
+
+// The drawn tint: the framework uploads the hover mask as a texture of its own (its store is named
+// `canvas_controls.hover_mask`), so these tests read the pixels the Opacity and Outline settings put
+// on the canvas, through whole-app frames with the pointer over the disc.
+
+/// One whole-app pass at `time` with the pointer at `pointer`, in the order eframe runs them; the
+/// hover tint the pass uploaded comes back, if it uploaded one.
+fn pass(app: &mut PhotocraftApp, ctx: &egui::Context, time: f64, pointer: Option<egui::Pos2>) -> Option<egui::ColorImage> {
+    use eframe::App as _;
+    let events = pointer.map(egui::Event::PointerMoved).into_iter().collect();
+    let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0));
+    let mut input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, focused: true, ..Default::default() };
+    app.raw_input_hook(ctx, &mut input);
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut delta = ctx
+        .run_ui(input, |ui| {
+            app.logic(ui.ctx(), &mut frame);
+            app.ui(ui, &mut frame);
+        })
+        .textures_delta;
+    let tint = uploaded_tint(ctx, &delta);
+    delta.clear();
+    tint
+}
+
+/// The last hover tint `delta` uploaded, if it uploaded one.
+fn uploaded_tint(ctx: &egui::Context, delta: &egui::TexturesDelta) -> Option<egui::ColorImage> {
+    let tints = ctx.tex_manager().read().allocated().filter(|(_, meta)| meta.name.contains("hover_mask")).map(|(id, _)| *id).collect::<Vec<_>>();
+    let whole = |d: &egui::epaint::ImageDelta| match &d.image {
+        egui::ImageData::Color(image) if d.pos.is_none() => Some(egui::ColorImage::clone(image)),
+        _ => None,
+    };
+    delta.set.iter().filter(|(id, _)| tints.contains(id)).find_map(|(_, deltas)| deltas.iter().rev().find_map(whole))
+}
+
+/// The disc document on a 100 % canvas, the pointer resting on the disc until the finder shows its
+/// tint; the tint's pixels come back with the app, its context, the pointer and the time reached.
+fn hovered_disc(set: impl FnOnce(&mut ToolOptions)) -> (Box<PhotocraftApp>, egui::Context, egui::Pos2, f64, egui::ColorImage) {
+    let mut app = disc_app();
+    set(&mut app.ui.tool_options);
+    let ctx = app.ctx().clone();
+    PhotocraftApp::setup_context(&ctx, Default::default());
+    let mut t = 1.0;
+    for _ in 0..3 {
+        pass(&mut app, &ctx, t, None);
+        t += 0.02;
+    }
+    let v = &mut app.ui.views[0];
+    v.zoom = 1.0;
+    v.center = [100.0, 80.0];
+    v.clear_pending();
+    for _ in 0..2 {
+        pass(&mut app, &ctx, t, None);
+        t += 0.02;
+    }
+    let p = crate::canvas::testing::to_screen(&app, DISC);
+    for _ in 0..600 {
+        let tint = pass(&mut app, &ctx, t, Some(p));
+        t += 0.02;
+        if let Some(tint) = tint {
+            return (app, ctx, p, t, tint);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the finder never tinted the disc");
+}
+
+/// The tint the canvas uploads after `set` changes the settings of an app already hovering the disc.
+fn retinted(hovered: &mut (Box<PhotocraftApp>, egui::Context, egui::Pos2, f64, egui::ColorImage), set: impl FnOnce(&mut ToolOptions)) -> egui::ColorImage {
+    let (app, ctx, p, t, _) = hovered;
+    set(&mut app.ui.tool_options);
+    for _ in 0..8 {
+        let tint = pass(app, ctx, *t, Some(*p));
+        *t += 0.02;
+        if let Some(tint) = tint {
+            return tint;
+        }
+    }
+    panic!("a new setting drew no new tint");
+}
+
+/// The tint's alpha in the middle of the image: the disc's centre, far from its edge.
+fn middle_alpha(tint: &egui::ColorImage) -> u8 {
+    let [w, h] = tint.size;
+    tint.pixels[(h / 2) * w + w / 2].a()
+}
+
+/// How many texels stand out above the middle's fill: the outline band along the disc's edge.
+fn outlined(tint: &egui::ColorImage) -> usize {
+    let fill = middle_alpha(tint);
+    tint.pixels.iter().filter(|p| p.a() > fill.saturating_add(16)).count()
+}
+
+#[test]
+fn the_drawn_tint_follows_the_opacity_setting() {
+    let mut hovered = hovered_disc(|_| {});
+    let standard = middle_alpha(&hovered.4);
+    assert!(standard > 0, "32 % tints the disc");
+    let strong = middle_alpha(&retinted(&mut hovered, |o| o.object_overlay_opacity = 80.0));
+    assert!(strong > standard, "80 % draws a stronger tint than 32 % ({strong} vs {standard})");
+    let weak = middle_alpha(&retinted(&mut hovered, |o| o.object_overlay_opacity = 10.0));
+    assert!(weak > 0 && weak < standard, "10 % draws a fainter tint than 32 % ({weak} vs {standard})");
+}
+
+#[test]
+fn the_drawn_outline_follows_the_outline_setting_and_is_absent_at_0_px() {
+    let mut hovered = hovered_disc(|_| {});
+    assert_eq!(outlined(&hovered.4), 0, "0 px, the default, draws no outline over the fill");
+    let thin = outlined(&retinted(&mut hovered, |o| o.object_overlay_outline = 2.0));
+    assert!(thin > 0, "2 px draws an outline");
+    let thick = outlined(&retinted(&mut hovered, |o| o.object_overlay_outline = 10.0));
+    assert!(thick > thin, "10 px reaches deeper than 2 px ({thick} vs {thin})");
+}
+
+#[test]
+fn an_outline_still_draws_at_0_percent_opacity() {
+    let (.., tint) = hovered_disc(|o| {
+        o.object_overlay_opacity = 0.0;
+        o.object_overlay_outline = 4.0;
+    });
+    assert_eq!(middle_alpha(&tint), 0, "no fill at 0 %");
+    assert!(tint.pixels.iter().any(|p| p.a() > 0), "the outline is still drawn");
 }

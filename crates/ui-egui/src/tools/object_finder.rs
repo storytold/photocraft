@@ -120,17 +120,20 @@ pub(crate) const OVERLAY_COLORS: [(&str, &str, [u8; 3]); 13] = [
     ("black", "Black", [0x1A, 0x1A, 0x1A]),
 ];
 
-/// The Opacity field's measured range, in percents (#12860). The Outline field takes whole px
-/// 0..=50; its setting is stored and shown today and joins the tint with the framework prop
-/// (craft-libs#2783), so it is not read here yet.
+/// The Opacity field's measured range, in percents (#12860).
 pub(crate) const OVERLAY_OPACITY_RANGE: std::ops::RangeInclusive<f32> = 0.0..=100.0;
 
+/// The Outline field's measured range, in px (#12860): document pixels of edge along the mask.
+pub(crate) const OVERLAY_OUTLINE_RANGE: std::ops::RangeInclusive<f32> = 0.0..=50.0;
+
 /// What the gear's Overlay Options ask the hover tint to look like (#12860): the colour of the
-/// chosen name and the opacity as a share 0..=1. `None` draws nothing, which is what Never Show
-/// Overlay means; Always keeps today's preview, as the issue leaves it.
+/// chosen name, the opacity as a share 0..=1 and the outline width in document pixels (0: none).
+/// `None` draws nothing, which is what Never Show Overlay means; Always keeps today's preview, as
+/// the issue leaves it.
 pub(crate) struct OverlayLook {
     pub color: Color32,
     pub opacity: f32,
+    pub outline: f32,
 }
 
 /// A remembered number that the options bar never showed: a hand-edited preference can hold a
@@ -147,13 +150,14 @@ pub(crate) fn overlay_look(options: &ToolOptions) -> Option<OverlayLook> {
     }
     let rgb = OVERLAY_COLORS.iter().find(|(id, ..)| *id == options.object_overlay_color).map_or(DEFAULT_OVERLAY_RGB, |(.., rgb)| *rgb);
     let opacity = overlay_fit(options.object_overlay_opacity, OVERLAY_OPACITY_RANGE, 32.0) / *OVERLAY_OPACITY_RANGE.end();
-    Some(OverlayLook { color: Color32::from_rgb(rgb[0], rgb[1], rgb[2]), opacity })
+    let outline = overlay_fit(options.object_overlay_outline, OVERLAY_OUTLINE_RANGE, 0.0);
+    Some(OverlayLook { color: Color32::from_rgb(rgb[0], rgb[1], rgb[2]), opacity, outline })
 }
 
-/// Whether `look` draws anything on the canvas: the measured bottom of the Opacity field, 0 %,
-/// shows no overlay, like Never Show Overlay (which leaves no look at all).
+/// Whether `look` draws anything on the canvas: at 0 % Opacity with no outline there is nothing to
+/// draw, like Never Show Overlay (which leaves no look at all); an outline still draws at 0 %.
 pub(crate) fn overlay_draws(look: &OverlayLook) -> bool {
-    look.opacity > 0.0
+    look.opacity > 0.0 || look.outline > 0.0
 }
 
 /// The hover mask of an object: the one place a region becomes the tint the outline shows.
@@ -330,9 +334,9 @@ fn start(app: &PhotocraftApp) -> Option<Finder> {
     })
 }
 
-/// Updates the preview for this frame and shows the highlight. `at` is the pointer in document
-/// units on the active document's canvas, `None` anywhere else.
-pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: Option<Point>) {
+/// Updates the preview for this frame and shows the highlight over `rect`, the canvas body. `at` is
+/// the pointer in document units on the active document's canvas, `None` anywhere else.
+pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect, at: Option<Point>) {
     let ctx = ui.ctx().clone();
     let (pressed, now) = ctx.input(|i| (i.pointer.any_down(), i.time));
     let up = update(app, at.map(|p| [p.x, p.y]), pressed, now, &ctx);
@@ -353,11 +357,13 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: Option<Point>
         return;
     }
     let Some((_, mask)) = app.object_finder.as_ref().and_then(|f| f.mask.as_ref()) else { return };
-    // Only the colour reaches the framework with the `craft` revision pinned today: `HoverOutline`
-    // tints at its own fixed alpha with a one-texel edge and takes no opacity or outline width,
-    // which is what craft-libs#2783 adds. Both values are stored and read here, and the call takes
-    // them as soon as a pinned revision carries that change.
-    HoverOutline::new(tl!("Object Finder"), Some(HoverShape::Mask(mask.clone()))).color(DataColor::new(look.color)).show(ui);
+    // Shown at the body's rect: the control measures no size of its own, so `show` would place it
+    // at an empty rect and the tint would never paint.
+    HoverOutline::new(tl!("Object Finder"), Some(HoverShape::Mask(mask.clone())))
+        .color(DataColor::new(look.color))
+        .tint_opacity(look.opacity)
+        .edge_width(look.outline)
+        .show_at(ui, rect);
 }
 
 #[cfg(test)]
