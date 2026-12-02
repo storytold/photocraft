@@ -62,8 +62,8 @@ fn alt_l_n_a_opens_the_group_dialog_and_escape_cancels_it() {
         let mut h = app_harness(app);
         tap(&mut h, Key::L, Modifiers::ALT);
         tap(&mut h, Key::N, Modifiers::NONE);
-        assert_eq!(h.get_by_label("Group from Layers…").accesskit_node().access_key(), Some("A"));
-        assert_ne!(h.get_by_label("Artboard…").accesskit_node().access_key(), Some("A"));
+        assert_eq!(h.get_by_label("Group from Layers…").accesskit_node().data().access_key(), Some("A"));
+        assert_ne!(h.get_by_label("Artboard…").accesskit_node().data().access_key(), Some("A"));
         tap(&mut h, Key::A, Modifiers::NONE);
         assert!(h.query_by_label("New Group from Layers").is_some(), "{os:?}: A opens the expected dialog immediately");
         assert!(h.state().dialog_open());
