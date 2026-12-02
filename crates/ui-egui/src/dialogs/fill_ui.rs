@@ -15,11 +15,10 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::blend_options::{blending_params, blending_rows, forced_preserve_transparency, opening_fields, remember_blending};
-use crate::dialogs::params::{captured, open_param};
+use crate::dialogs::params::{captured, open_param, open_param_unsaved};
 
 /// The command of the dialog, which is also its dialog key.
 pub const COMMAND: &str = "edit.fill";
-const REMEMBER: &str = "photocraft.dialog.edit.fill";
 const REMEMBER_INKS: &str = "photocraft.dialog.edit.fill.inks";
 
 /// The Contents menu: (param, label), in Photoshop's order. Color… opens the Color Picker on every choice (#17470).
@@ -145,8 +144,33 @@ fn defaults(foreground: [f32; 3], first_pattern: Option<String>, inks: Option<[f
     f
 }
 
+fn background_delete_id() -> egui::Id {
+    egui::Id::unique("photocraft.fill.background-delete")
+}
+
+/// The Background shortcut uses the ordinary command admission and dialog, with one-time opening values.
+pub(crate) fn invoke_background_delete(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Value, String> {
+    ctx.data_mut(|d| d.insert_temp(background_delete_id(), true));
+    let result = crate::menus::invoke(app, ctx, COMMAND, json!({}));
+    // Admission or a pending modal can stop the command before it reaches the opener.
+    ctx.data_mut(|d| d.remove_temp::<bool>(background_delete_id()));
+    result
+}
+
+/// Only the ordinary Fill opening applies the persisted parameter fields.
+fn open_fill_param(
+    app: &mut PhotocraftApp,
+    fields: DialogFields,
+    held: Value,
+    background_delete: bool,
+    build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
+) -> DialogId {
+    if background_delete { open_param_unsaved(app, COMMAND, fields, held, build) } else { open_param(app, COMMAND, fields, held, build) }
+}
+
 /// Open Fill with the current editing target captured, so live UI changes cannot redirect confirmation.
 pub fn open(app: &mut PhotocraftApp) -> DialogId {
+    let background_delete = app.ctx().data_mut(|d| d.remove_temp::<bool>(background_delete_id())).unwrap_or(false);
     let target = fill_target(app);
     // Alpha and Quick Mask belong to the document, independently of its active layer.
     let layer_bound = target.as_str() != Some("quickMask") && target.get("channel").is_none();
@@ -165,19 +189,23 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let rows = rows(app, first.clone(), preserve);
     let inks = crate::color_picker_ui::ink_value(craft::theme::Srgba::rgb(r, g, b), app.session.tools.picked_role_cmyk(0));
     let mut reset = defaults([r, g, b], first, app.session.tools.picked_role_cmyk(0), preserve);
-    reset.set("contents", opening_contents(app));
-    let mut fields = opening_fields(app.ctx(), COMMAND);
-    // The picker starts on the remembered fill colour, which the dialog keeps over this one; the foreground until then.
-    fields.set("color", FieldValue::Color([r, g, b]));
-    let remembered: Option<DialogFields> = MemoryStage::peek_saved(app.ctx(), &SaveKey::named(REMEMBER_INKS));
-    let remembered_inks = remembered.as_ref().and_then(|saved| saved.get(&crate::color_picker_ui::ink_field("color"))).cloned();
-    fields.set(crate::color_picker_ui::ink_field("color"), remembered_inks.unwrap_or(inks));
-    remembered_color(app, &mut fields);
+    reset.set("contents", if background_delete { "contentAware" } else { opening_contents(app) });
+    let fields = if background_delete {
+        reset.clone()
+    } else {
+        let mut fields = opening_fields(app.ctx(), COMMAND);
+        // The picker starts on the remembered fill colour, which the dialog keeps over this one; the foreground until then.
+        fields.set("color", FieldValue::Color([r, g, b]));
+        let remembered: Option<DialogFields> = MemoryStage::peek_saved(app.ctx(), &SaveKey::named(REMEMBER_INKS));
+        let remembered_inks = remembered.as_ref().and_then(|saved| saved.get(&crate::color_picker_ui::ink_field("color"))).cloned();
+        fields.set(crate::color_picker_ui::ink_field("color"), remembered_inks.unwrap_or(inks));
+        remembered_color(app, &mut fields);
+        fields
+    };
     let title = Label::from(tl!("Fill"));
-    open_param(app, COMMAND, fields, held, move |fields| {
+    open_fill_param(app, fields, held, background_delete, move |fields| {
         ParamDialog::new(COMMAND, title.clone(), rows.clone())
             .values(Bind::bound(fields))
-            .remember(SaveKey::named(REMEMBER))
             .reset_to(reset.clone())
             .patterns(crate::panels::preset_browser::pattern_source(patterns.clone()))
     })
@@ -189,7 +217,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
 fn remembered_color(app: &PhotocraftApp, fields: &mut DialogFields) {
     let Some(entry) = app.session.prefs().dialogs.get(REMEMBERED_COLOR) else { return };
     let Some(color) = entry.get("color").and_then(Value::as_str).and_then(crate::color_picker_ui::parse_hex) else { return };
-    // The opener's key, which replaces REMEMBER: the one the dialog reads and OK writes.
+    // The ordinary opener's key is the one the dialog reads and OK writes.
     let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
     let mut saved = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &key).unwrap_or_default();
     if saved.color("color") != Some(color) {
