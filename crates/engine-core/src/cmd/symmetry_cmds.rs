@@ -109,11 +109,18 @@ fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
             [values.first().and_then(Value::as_f64).ok_or_else(fail)?, values.get(1).and_then(Value::as_f64).ok_or_else(fail)?]
         }
     };
+    let rotation_given = p.get("rotation").is_some();
     let rotation = match p.get("rotation") {
         None => 0.0,
         Some(v) => v.as_f64().ok_or_else(fail)?,
     };
-    let preset = PresetSymmetry::for_canvas(mode, center, rotation, [st.doc.size.width, st.doc.size.height]).ok_or_else(fail)?;
+    // Only an unturned preset starts on the canvas diagonal: that is the start the issue measured.
+    // A caller that names a turn — Transform Symmetry sends its preview back through here — keeps
+    // the turn it was given, so the canvas angle is never added a second time.
+    let preset = match rotation_given {
+        true => PresetSymmetry::new(mode, center, rotation).ok_or_else(fail)?,
+        false => PresetSymmetry::for_canvas(mode, center, 0.0, [st.doc.size.width, st.doc.size.height]).ok_or_else(fail)?,
+    };
     let symmetry = PaintingSymmetry::Preset(preset);
     let result = symmetry.inspect();
     s.active_mut().ok_or(EngineError::NoDocument)?.symmetry = Some(symmetry);
