@@ -603,12 +603,12 @@ mod tests {
         assert_eq!(default_capture_bounds(&s).unwrap(), s.active().unwrap().doc.bounds());
         let mut selection = Surface::new(PixelFormat::GRAY8);
         selection.fill_rect(Rect::new(-2, 3, 7, 9), &[1.0]);
-        s.active_mut().unwrap().doc.selection = Some(selection);
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(selection);
         assert_eq!(default_capture_bounds(&s).unwrap(), Rect::new(0, 3, 7, 9));
         let result = define(&mut s, &json!({"rect": [10.2, 11.8, 15.4, 17.1]})).unwrap();
         assert_eq!(result["info"]["width"], 5);
         assert_eq!(result["info"]["height"], 5);
-        s.active_mut().unwrap().doc.selection = Some(Surface::new(PixelFormat::GRAY8));
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(Surface::new(PixelFormat::GRAY8));
         assert!(default_capture_bounds(&s).unwrap_err().to_string().contains("the area is empty"));
         assert!(define(&mut s, &Value::Null).unwrap_err().to_string().contains("the area is empty"));
     }

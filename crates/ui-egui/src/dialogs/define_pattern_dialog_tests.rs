@@ -69,14 +69,14 @@ fn thumbnail_matches_selected_merged_visible_tile_at_each_depth() {
 #[test]
 fn no_selection_uses_canvas_and_preview_allocation_is_bounded() {
     let mut app = source(SampleType::F32);
-    let doc = &mut app.session.active_mut().unwrap().doc;
+    let doc = std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
     doc.selection = None;
     doc.size = Size::new(512, 256);
     let image = thumbnail(&app).unwrap();
     assert_eq!(image.size, [64, 64]);
     assert_eq!(image.pixels.len(), 64 * 64);
     assert_eq!(photocraft_engine::pattern_cmds::default_capture_bounds(&app.session).unwrap(), Rect::new(0, 0, 512, 256));
-    app.session.active_mut().unwrap().doc.size = Size::new(8001, 1);
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).size = Size::new(8001, 1);
     assert!(thumbnail(&app).unwrap_err().contains("8000"), "command size refusal happens before rendering");
 }
 

@@ -12,6 +12,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param};
 use craft::ui::runtime::env::Label;
 use craft::ui::text::TextField;
 use egui::{Color32, ColorImage};
+use photocraft_engine::color_cmds::ColorExt;
 use serde_json::Value;
 
 use crate::PhotocraftApp;
