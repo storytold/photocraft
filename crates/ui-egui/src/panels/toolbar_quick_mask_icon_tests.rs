@@ -11,20 +11,29 @@ use crate::input::shortcut_dispatch::tests::app_harness;
 
 const LABEL: &str = "Edit in Quick Mask Mode";
 
-fn icon_texture(shape: &Shape, button: Rect) -> Option<TextureId> {
+fn icon_texture(shape: &Shape, button: Rect, found: &mut Vec<(f32, TextureId)>) {
     match shape {
-        Shape::Vec(shapes) => shapes.iter().find_map(|shape| icon_texture(shape, button)),
-        Shape::PaintChunk(shapes) => shapes.iter().find_map(|shape| icon_texture(&shape.shape, button)),
-        Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() && button.contains(mesh.calc_bounds().center()) => Some(mesh.texture_id),
-        _ => None,
+        Shape::Vec(shapes) => shapes.iter().for_each(|shape| icon_texture(shape, button, found)),
+        Shape::PaintChunk(shapes) => shapes.iter().for_each(|shape| icon_texture(&shape.shape, button, found)),
+        Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() && button.contains(mesh.calc_bounds().center()) => {
+            found.push((mesh.calc_bounds().center().distance(button.center()), mesh.texture_id));
+        }
+        _ => {}
     }
 }
 
-/// Read the glyph that was actually painted inside the accessible button's bounds.
+/// Read the glyph that was actually painted inside the accessible button's bounds: the mesh nearest its center, so a
+/// glyph painted over the button by the rail above it (the footer is drawn under the rail's last row) is not mistaken
+/// for the button's own icon.
 fn glyph(h: &Harness<'_, Box<PhotocraftApp>>, pressed: Toggled) -> TextureId {
     let button = h.get_by_role_and_label(Role::Button, LABEL);
     assert_eq!(button.accesskit_node().toggled(), Some(pressed));
-    h.output().shapes.iter().find_map(|shape| icon_texture(&shape.shape, button.rect())).expect("Quick Mask button paints a glyph")
+    let mut found = Vec::new();
+    for shape in &h.output().shapes {
+        icon_texture(&shape.shape, button.rect(), &mut found);
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.into_iter().next().map(|(_, texture)| texture).expect("Quick Mask button paints a glyph")
 }
 
 #[test]
