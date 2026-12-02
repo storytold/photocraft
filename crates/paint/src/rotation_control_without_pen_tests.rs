@@ -31,16 +31,16 @@ fn serialization_distinguishes_missing_rotation_from_explicit_zero() {
     let absent: StrokePoint = serde_json::from_value(json!({"x": 20, "y": 32})).unwrap();
     let zero: StrokePoint = serde_json::from_value(json!({"x": 20, "y": 32, "rotation": 0})).unwrap();
     assert_eq!(absent.rotation, zero.rotation);
-    assert!(!absent.rotation_present);
-    assert!(zero.rotation_present);
-    for point in [absent, zero, StrokePoint { rotation: 90.0, rotation_present: true, ..zero }] {
+    assert_eq!(absent.rotation_present, Some(false));
+    assert_eq!(zero.rotation_present, Some(true));
+    for point in [absent, zero, StrokePoint { rotation: 90.0, rotation_present: Some(true), ..zero }] {
         let wire = serde_json::to_value(point).unwrap();
         assert_eq!(serde_json::from_value::<StrokePoint>(wire).unwrap(), point);
     }
     let legacy_mouse: StrokePoint = serde_json::from_value(json!({"pressure": 1, "pressurePresent": false, "rotation": 0})).unwrap();
-    assert!(!legacy_mouse.rotation_present, "older mouse records padded the absent axis with zero");
+    assert!(legacy_mouse.rotation_present == Some(false), "older mouse records padded the absent axis with zero");
     let explicit_zero: StrokePoint = serde_json::from_value(json!({"pressurePresent": false, "rotation": 0, "rotationPresent": true})).unwrap();
-    assert!(explicit_zero.rotation_present, "explicit rotation provenance takes precedence");
+    assert!(explicit_zero.rotation_present == Some(true), "explicit rotation provenance takes precedence");
     assert!(serde_json::from_value::<StrokePoint>(json!({"rotation": null})).is_err());
     assert!(serde_json::from_value::<StrokePoint>(json!({"rotationPresent": "false"})).is_err());
 }
@@ -53,7 +53,7 @@ fn absent_rotation_keeps_wetness_and_mix_and_measured_angles_scale_them() {
     assert!(!missing.is_empty());
     assert_eq!(missing, off);
     for rotation in [0.0, 45.0, 90.0, 180.0, 270.0] {
-        let point = StrokePoint { rotation, rotation_present: true, ..mouse };
+        let point = StrokePoint { rotation, rotation_present: Some(true), ..mouse };
         let actual = dabs(&stroke(brush(Control::Rotation), point));
         for dab in actual {
             for value in [dab.wet, dab.mix] {
@@ -100,7 +100,7 @@ fn mixer_pixels_without_rotation_match_off_at_all_rgba_depths() {
         let (missing, off) = (render(Control::Rotation, mouse), render(Control::Off, mouse));
         let region = Rect::new(0, 0, 120, 64);
         assert_eq!(missing.read_region(region), off.read_region(region), "{format:?}: same rendered stroke as Control Off");
-        let zero = render(Control::Rotation, StrokePoint { rotation_present: true, ..mouse });
+        let zero = render(Control::Rotation, StrokePoint { rotation_present: Some(true), ..mouse });
         assert!(missing.rgba(60, 32)[0] > zero.rgba(60, 32)[0], "{format:?}: measured zero keeps the black load while absent rotation mixes the red canvas");
     }
 }
@@ -110,7 +110,7 @@ fn smoothing_and_spacing_keep_the_rotation_presence() {
     for present in [false, true] {
         let mut b = brush(Control::Rotation);
         b.smoothing = Smoothing { enabled: true, amount: 0.5, catch_up_on_end: true, ..Default::default() };
-        let point = StrokePoint { rotation_present: present, ..StrokePoint::without_pressure(20.0, 32.0) };
+        let point = StrokePoint { rotation_present: Some(present), ..StrokePoint::without_pressure(20.0, 32.0) };
         let actual = dabs(&stroke(b, point));
         assert!(!actual.is_empty());
         assert!(actual.iter().all(|d| d.mix == if present { 0.0 } else { 1.0 }));
@@ -123,7 +123,7 @@ fn dab_angle_and_non_transfer_rotation_scalars_keep_their_rules() {
     let step = StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0 };
     assert_eq!(control_angle(Control::Rotation, 25, &step), 0.0);
     assert_eq!(control_value(Control::Rotation, 25, &step), 0.0, "the shared shape/scatter/colour/texture scalar keeps its original rule");
-    let step = StepInput { point: StrokePoint { rotation: 90.0, rotation_present: true, ..point }, ..step };
+    let step = StepInput { point: StrokePoint { rotation: 90.0, rotation_present: Some(true), ..point }, ..step };
     assert_eq!(control_angle(Control::Rotation, 25, &step), 90.0);
     assert_eq!(control_value(Control::Rotation, 25, &step), 0.25);
     let mut b = brush(Control::Off);
@@ -145,15 +145,15 @@ fn smoothing_restores_mixer_fallback_when_a_measured_zero_reading_goes_absent() 
         let b = brush(Control::Rotation);
         let cfg = Smoothing { enabled: true, amount: 0.5, pulled_string, ..Default::default() };
         let mut smoother = Smoother::new(&cfg, 1.0);
-        let zero = StrokePoint { rotation_present: true, ..StrokePoint::new(20.0, 32.0, 0.6) };
-        let absent = StrokePoint { x: 400.0, time: 32.0, rotation_present: false, ..zero };
+        let zero = StrokePoint { rotation_present: Some(true), ..StrokePoint::new(20.0, 32.0, 0.6) };
+        let absent = StrokePoint { x: 400.0, time: 32.0, rotation_present: Some(false), ..zero };
         let mut points = Vec::new();
         smoother.push(zero, &mut points);
-        assert!(points[0].rotation_present);
+        assert_eq!(points[0].rotation_present, Some(true));
         points.clear();
         smoother.push(absent, &mut points);
         assert!(!points.is_empty());
-        assert!(points.iter().all(|p| !p.rotation_present && p.rotation == 0.0 && p.pressure_present));
+        assert!(points.iter().all(|p| p.rotation_present == Some(false) && p.rotation == 0.0 && p.pressure_present));
         let mut builder = DabBuilder::new(&b);
         let mut dabs = Vec::new();
         for point in points {
@@ -164,11 +164,25 @@ fn smoothing_restores_mixer_fallback_when_a_measured_zero_reading_goes_absent() 
         let mut points = Vec::new();
         smoother.push(StrokePoint { x: 800.0, time: 64.0, ..zero }, &mut points);
         assert!(!points.is_empty());
-        assert!(points.iter().all(|p| p.rotation_present && p.rotation == 0.0));
+        assert!(points.iter().all(|p| p.rotation_present == Some(true) && p.rotation == 0.0));
         dabs.clear();
         for point in points {
             builder.build(&StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0 }, &mut dabs);
         }
         assert!(dabs.iter().all(|dab| dab.wet == 0.0 && dab.mix == 0.0), "a new measured zero stays present");
+    }
+}
+
+#[test]
+fn explicit_absence_overrides_a_nonzero_residue_but_unknown_legacy_values_keep_their_rule() {
+    let unknown = StrokePoint { rotation: 90.0, ..StrokePoint::without_pressure(20.0, 32.0) };
+    let absent = StrokePoint { rotation_present: Some(false), ..unknown };
+    assert!(dabs(&stroke(brush(Control::Rotation), unknown)).iter().all(|dab| dab.wet == 0.25 && dab.mix == 0.25));
+    assert!(dabs(&stroke(brush(Control::Rotation), absent)).iter().all(|dab| dab.wet == 1.0 && dab.mix == 1.0));
+    for point in [unknown, absent] {
+        let wire = serde_json::to_value(point).unwrap();
+        assert_eq!(serde_json::from_value::<StrokePoint>(wire).unwrap(), point);
+        let step = StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0 };
+        assert_eq!(control_value(Control::Rotation, 25, &step), 0.25, "other scalar dynamics retain numeric rotation");
     }
 }

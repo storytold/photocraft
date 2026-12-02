@@ -80,7 +80,7 @@ fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
         } else if f >= 1.0 {
             b.rotation_present
         } else {
-            a.rotation_present || b.rotation_present
+            b.rotation_present
         },
         wheel: a.wheel + (b.wheel - a.wheel) * ff,
         time: a.time + (b.time - a.time) * f,
@@ -566,7 +566,7 @@ fn scalar(d: &Dynamic, s: &StepInput, r: f32) -> f32 {
 /// Mixer Wetness and Mix keep the configured amount when no rotation sample exists. Keep this
 /// fallback at those two controls: opacity, flow and other dynamics have independent rules.
 fn mixer_scalar(d: &Dynamic, s: &StepInput, r: f32) -> f32 {
-    if d.control == Control::Rotation && !s.point.rotation_present && s.point.rotation == 0.0 {
+    if d.control == Control::Rotation && !s.point.rotation_present.unwrap_or(s.point.rotation != 0.0) {
         scalar(&Dynamic { control: Control::Off, ..*d }, s, r)
     } else {
         scalar(d, s, r)
@@ -880,7 +880,7 @@ pub fn apply_pose(b: &BrushSettings, mut p: StrokePoint) -> StrokePoint {
         }
         if pose.override_rotation {
             p.rotation = pose.rotation;
-            p.rotation_present = true;
+            p.rotation_present = Some(true);
         }
         if pose.override_pressure || !p.pressure_present {
             p.pressure = pose.pressure;

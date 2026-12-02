@@ -60,6 +60,8 @@ pub struct RawEvent {
     pub tilt: (f64, f64),
     /// `rotation`, degrees.
     pub rotation: f32,
+    /// Matches tablet-point and proximity events from the same device.
+    pub device_id: usize,
     /// `pointingDeviceType` (proximity events only).
     pub device: usize,
     /// `isEnteringProximity` (proximity events only).
@@ -95,6 +97,8 @@ pub fn event_mask() -> u64 {
 pub struct State {
     /// The tool in proximity is the eraser end.
     pub eraser: bool,
+    rotation_device: Option<usize>,
+    rotation_observed: bool,
 }
 
 impl State {
@@ -127,10 +131,18 @@ impl State {
             }
             return Update::Set(Some(self.sample(e)));
         }
-        if mouse { Update::Set(None) } else { Update::Keep }
+        if mouse {
+            self.rotation_device = None;
+            self.rotation_observed = false;
+            Update::Set(None)
+        } else {
+            Update::Keep
+        }
     }
 
     fn proximity(&mut self, e: &RawEvent) -> Update {
+        self.rotation_device = e.entering.then_some(e.device_id);
+        self.rotation_observed = false;
         if !e.entering {
             self.eraser = false;
             return Update::Set(None);
@@ -142,12 +154,20 @@ impl State {
         }
         self.eraser = e.device == device::ERASER;
         // Hovering: no pressure yet, but the end in use is known (the eraser switch happens now).
-        Update::Set(Some(Sample { pressure: 0.0, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, eraser: self.eraser }))
+        Update::Set(Some(Sample { rotation_available: None, pressure: 0.0, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, eraser: self.eraser }))
     }
 
-    fn sample(&self, e: &RawEvent) -> Sample {
+    fn sample(&mut self, e: &RawEvent) -> Sample {
+        if self.rotation_device != Some(e.device_id) {
+            self.rotation_device = Some(e.device_id);
+            self.rotation_observed = false;
+        }
+        // AppKit returns zero for unsupported rotation; its capability bits are vendor-defined.
+        // A valid nonzero report establishes this device for the current proximity session.
+        self.rotation_observed |= e.rotation.is_finite() && e.rotation != 0.0;
         let tilt = |v: f64| if v.is_finite() { (v.clamp(-1.0, 1.0) * TILT_DEGREES) as f32 } else { 0.0 };
         Sample {
+            rotation_available: self.rotation_observed.then_some(true),
             pressure: e.pressure,
             tilt_x: tilt(e.tilt.0),
             // AppKit's +y tilts away from the user; W3C's +y tilts towards the user.
@@ -178,7 +198,7 @@ mod tests {
     fn tablet_mouse_events_carry_pressure_tilt_and_rotation() {
         let mut st = State::default();
         let s = set(st.handle(&pen(event_type::LEFT_MOUSE_DRAGGED, 0.5, (0.5, -0.25), 30.0))).unwrap();
-        assert_eq!(s, Sample { pressure: 0.5, tilt_x: 30.0, tilt_y: 15.0, rotation: 30.0, eraser: false });
+        assert_eq!(s, Sample { rotation_available: Some(true), pressure: 0.5, tilt_x: 30.0, tilt_y: 15.0, rotation: 30.0, eraser: false });
         let s = set(st.handle(&pen(event_type::TABLET_POINT, 0.8, (-1.0, 1.0), 0.0))).unwrap();
         assert_eq!((s.pressure, s.tilt_x, s.tilt_y), (0.8, -60.0, -60.0));
     }
@@ -236,9 +256,9 @@ mod tests {
     fn malformed_values_are_clamped_not_trusted() {
         let mut st = State::default();
         let s = set(st.handle(&pen(event_type::LEFT_MOUSE_DRAGGED, f32::NAN, (f64::NAN, f64::INFINITY), f32::NAN))).unwrap();
-        assert_eq!(s, Sample { pressure: 1.0, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, eraser: false });
+        assert_eq!(s, Sample { rotation_available: Some(false), pressure: 1.0, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, eraser: false });
         let s = set(st.handle(&pen(event_type::LEFT_MOUSE_DRAGGED, 4.0, (7.0, -9.0), -30.0))).unwrap();
-        assert_eq!(s, Sample { pressure: 1.0, tilt_x: 60.0, tilt_y: 60.0, rotation: 330.0, eraser: false });
+        assert_eq!(s, Sample { rotation_available: Some(true), pressure: 1.0, tilt_x: 60.0, tilt_y: 60.0, rotation: 330.0, eraser: false });
         let s = set(st.handle(&pen(event_type::LEFT_MOUSE_DRAGGED, -1.0, (f64::MAX, f64::MIN), f32::MAX))).unwrap();
         assert!(s.pressure == 0.0 && s.tilt_x == 60.0 && s.tilt_y == 60.0 && (0.0..360.0).contains(&s.rotation));
     }
@@ -250,5 +270,27 @@ mod tests {
             assert!(m & (1 << t) != 0, "{t}");
         }
         assert_eq!(m & (1 << 10), 0, "key down is not monitored");
+    }
+}
+
+#[cfg(test)]
+mod rotation_availability_tests {
+    use super::*;
+    fn reading(st: &mut State, device_id: usize, rotation: f32) -> Sample {
+        let event = RawEvent { kind: event_type::TABLET_POINT, device_id, pressure: 0.6, rotation, ..Default::default() };
+        let Update::Set(Some(sample)) = st.handle(&event) else { panic!("tablet point") };
+        sample
+    }
+    #[test]
+    fn ambiguous_zero_stays_unknown_until_a_valid_report_on_that_device() {
+        let mut st = State::default();
+        assert_eq!(reading(&mut st, 7, 0.0).rotation_available, None);
+        assert_eq!(reading(&mut st, 7, 90.0).rotation_available, Some(true));
+        assert_eq!(reading(&mut st, 7, 0.0).rotation_available, Some(true));
+        assert_eq!(reading(&mut st, 8, 0.0).rotation_available, None);
+        assert_eq!(reading(&mut st, 7, 0.0).rotation_available, None);
+        let event = RawEvent { kind: event_type::TABLET_PROXIMITY, device_id: 7, entering: false, ..Default::default() };
+        st.handle(&event);
+        assert_eq!(reading(&mut st, 7, 0.0).rotation_available, None);
     }
 }

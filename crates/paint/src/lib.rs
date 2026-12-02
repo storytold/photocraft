@@ -61,8 +61,9 @@ pub struct StrokePoint {
     pub tilt_y: f32,
     /// Barrel rotation in degrees 0..360.
     pub rotation: f32,
-    /// Whether rotation was supplied. A reported 0° is distinct from absent rotation data.
-    pub rotation_present: bool,
+    /// Confirmed reading (including zero), known absence, or unknown legacy provenance.
+    /// Unknown numeric zero uses the Mixer fallback; unknown nonzero keeps legacy callers.
+    pub rotation_present: Option<bool>,
     /// Airbrush stylus wheel 0..1.
     pub wheel: f32,
     /// Timestamp in milliseconds (airbrush build-up and smoothing catch-up).
@@ -71,7 +72,7 @@ pub struct StrokePoint {
 
 impl Default for StrokePoint {
     fn default() -> Self {
-        Self { x: 0.0, y: 0.0, pressure: 1.0, pressure_present: true, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, rotation_present: false, wheel: 1.0, time: 0.0 }
+        Self { x: 0.0, y: 0.0, pressure: 1.0, pressure_present: true, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, rotation_present: None, wheel: 1.0, time: 0.0 }
     }
 }
 
@@ -103,14 +104,19 @@ struct StrokePointData {
     tilt_y: f32,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present_axis")]
     rotation: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    rotation_present: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present_rotation_flag")]
+    rotation_present: Option<Option<bool>>,
     wheel: f32,
     time: f64,
 }
 
 fn present_axis<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
     f32::deserialize(d).map(Some)
+}
+
+// Explicit null retains unknown provenance; an omitted flag infers from the supplied axis.
+fn present_rotation_flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<bool>>, D::Error> {
+    Option::<bool>::deserialize(d).map(Some)
 }
 
 impl Default for StrokePointData {
@@ -130,7 +136,9 @@ impl From<StrokePointData> for StrokePoint {
             tilt_x: p.tilt_x,
             tilt_y: p.tilt_y,
             rotation: p.rotation.unwrap_or(0.0),
-            rotation_present: p.rotation_present.unwrap_or(p.rotation.is_some() && !(p.pressure_present == Some(false) && p.rotation == Some(0.0))),
+            rotation_present: p
+                .rotation_present
+                .unwrap_or_else(|| Some(p.rotation.is_some() && !(p.pressure_present == Some(false) && p.rotation == Some(0.0)))),
             wheel: p.wheel,
             time: p.time,
         }

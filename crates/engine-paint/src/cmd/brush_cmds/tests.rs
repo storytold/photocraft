@@ -1829,7 +1829,7 @@ fn rotation_presence_survives_legacy_arrays_objects_and_command_replay() {
         (json!({"x": 10, "y": 20, "rotation": 0, "rotationPresent": true, "pressurePresent": false}), true),
     ] {
         let parsed = super::parse_points(&json!({"points": [point]}), "paint.mixerBrush").unwrap();
-        assert_eq!(parsed[0].rotation_present, expected);
+        assert_eq!(parsed[0].rotation_present.unwrap_or(false), expected);
         let replay = super::parse_points(&json!({"points": serde_json::to_value(&parsed).unwrap()}), "paint.mixerBrush").unwrap();
         assert_eq!(replay, parsed);
     }
@@ -1847,5 +1847,20 @@ fn invalid_rotation_metadata_rejects_the_whole_stroke() {
         let before = s.active().unwrap().doc.clone();
         assert!(s.execute("paint.mixerBrush", json!({"points": [[10, 20], invalid]})).is_err());
         assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    }
+}
+
+#[test]
+fn explicit_rotation_absence_and_unknown_survive_object_and_array_replay() {
+    for (point, expected) in [
+        (json!([10, 20, 1, 0, 0, 90, 0, 1, 1, 0]), Some(false)),
+        (json!([10, 20, 1, 0, 0, 90, 0, 1, 1, -1]), None),
+        (json!({"x": 10, "y": 20, "rotation": 90, "rotationPresent": false}), Some(false)),
+        (json!({"x": 10, "y": 20, "rotation": 90, "rotationPresent": null}), None),
+    ] {
+        let points = super::parse_points(&json!({"points": [point]}), "paint.mixerBrush").unwrap();
+        assert_eq!(points[0].rotation_present, expected);
+        let replay = super::parse_points(&json!({"points": serde_json::to_value(&points).unwrap()}), "paint.mixerBrush").unwrap();
+        assert_eq!(points, replay);
     }
 }

@@ -1132,7 +1132,7 @@ fn pose_axes_override_only_the_selected_stylus_components() {
         tilt_x: 13.0,
         tilt_y: -27.0,
         rotation: 67.0,
-        rotation_present: true,
+        rotation_present: Some(true),
         wheel: 0.24,
         time: 73.0,
     };
@@ -1210,7 +1210,7 @@ fn pose_axes_legacy_combined_override_and_existing_rotation_pressure_are_preserv
                 tilt_y: if enabled && legacy { -18.0 } else { input.tilt_y },
                 pressure: if enabled { 0.4 } else { input.pressure },
                 rotation: if enabled { 120.0 } else { input.rotation },
-                rotation_present: enabled || input.rotation_present,
+                rotation_present: if enabled { Some(true) } else { input.rotation_present },
                 ..input
             };
             assert_eq!(crate::dynamics::apply_pose(&b, input), expected);
