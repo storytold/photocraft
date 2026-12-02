@@ -103,7 +103,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if let Some(next) = Segmented::new(Label::from(tl!("Gradient style").to_string()), Bind::given(style), &styles).show(ui).value().copied() {
             app.ui.tool_options.gradient_style = stops::style_name(next).to_owned();
         }
-        if classic {
+        if classic || (crate::canvas::paint_target(app).as_str() == Some("mask") && !super::live_mode(app)) {
             let fill_opacity = app.ui.tool_options.fill_opacity;
             {
                 let o = &app.ui.tool_options;
@@ -213,6 +213,10 @@ fn preset_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Pos2) {
 #[cfg(test)]
 #[path = "../../gradient_mask_target_greyed_modes_tests.rs"]
 mod gradient_mask_target_greyed_modes_tests;
+
+#[cfg(test)]
+#[path = "../gradient_bar_mask_target_tests.rs"]
+mod gradient_bar_mask_target_tests;
 
 #[cfg(test)]
 #[path = "../../gradient_opacity_text_filter_tests.rs"]
