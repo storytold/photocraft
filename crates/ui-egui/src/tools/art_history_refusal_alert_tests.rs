@@ -92,20 +92,15 @@ fn target_the_mask(app: &mut PhotocraftApp) {
     app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
 }
 
-/// The alerts were measured on a layer's pixels only: a hidden layer with its mask targeted keeps
-/// the status bar's text.
+/// #18337: a hidden layer with its mask targeted opens the same Art History alert as pixels.
 #[test]
-fn a_hidden_layer_with_its_mask_targeted_keeps_the_status_bar() {
+fn a_hidden_layer_with_its_mask_targeted_opens_the_alert() {
     let mut app = art_history();
     let id = active(&app);
     target_the_mask(&mut app);
     app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-    let before = steps(&app);
-    stroke(&mut app);
-    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
-    assert_eq!(steps(&app), before);
-    assert!(app.ui.status_error && app.ui.status.contains("target layer is hidden"), "{:?}", app.ui.status);
-    assert!(!app.ui.status.contains("art history"), "{}", app.ui.status);
+    refused(&mut app, "Could not use the art history brush because the target layer is hidden.");
+    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
 }
 
 /// A release-time refusal of a mask target stays in the status bar too, here the 32-bit one;

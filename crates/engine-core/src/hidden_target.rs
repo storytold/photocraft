@@ -119,9 +119,10 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if shown(&st.doc, layer.id) {
         return None;
     }
-    // The Art History Brush's text was measured on a layer's pixels only.
+    // The Art History Brush's text was measured on a layer's pixels and its layer mask (#18337);
+    // alpha channels and the Quick Mask keep the shared text (not measured).
     Some(match id {
-        "paint.artHistoryBrush" if target == Target::Pixels => ART_HISTORY_HIDDEN,
+        "paint.artHistoryBrush" if matches!(target, Target::Pixels | Target::Mask) => ART_HISTORY_HIDDEN,
         "paint.backgroundEraser" if background_eraser_hidden_is_measured(&st.doc, layer, target) => BACKGROUND_ERASER_HIDDEN,
         _ => HIDDEN,
     })
@@ -159,6 +160,7 @@ fn gradient_mask_refusal(s: &Session, params: &Value) -> Option<&'static str> {
     } else {
         None
     }
+}
 }
 
 /// Why `paint.colorReplacement` with `params` (its `target` filled in) can't recolour its target
