@@ -49,6 +49,33 @@ pub(super) fn set_font(app: &mut PhotocraftApp, props: &serde_json::Value) -> bo
     true
 }
 
+/// Keeps the caret's pending font `kept` after another character change at the same caret: the style the command
+/// stored there (in the layer's own units) with the chosen font on it, for the new revision, so the next typed text
+/// still takes the chosen font and the change.
+pub(super) fn rebase(app: &mut PhotocraftApp, mut kept: TypeInsertionStyle, props: &serde_json::Value) {
+    let Some((mut style, _)) = styles_at(app) else { return };
+    let Some(st) = app.session.active() else { return };
+    let chosen = &kept.style;
+    style.font_family.clone_from(&chosen.font_family);
+    style.weight = chosen.weight;
+    style.italic = chosen.italic;
+    style.postscript_name.clone_from(&chosen.postscript_name);
+    style.variations.clone_from(&chosen.variations);
+    // An axis the change set itself wins over the chosen font's saved value; the others stay as chosen.
+    if let Some(axes) = props.get("variations").and_then(serde_json::Value::as_object) {
+        for (axis, value) in axes {
+            let Some(value) = value.as_f64() else { continue };
+            match style.variations.iter_mut().find(|v| v.axis == *axis) {
+                Some(v) => v.value = value as f32,
+                None => style.variations.push(photocraft_doc::text::FontVariation { axis: axis.clone(), value: value as f32 }),
+            }
+        }
+    }
+    kept.style = style;
+    kept.revision = st.revision;
+    app.ui.type_insertion_style = Some(kept);
+}
+
 /// How many characters `text` adds once the engine stores it: a CRLF pair becomes one `\n` (a lone CR is one
 /// character either way), so a pasted Windows line break moves the caret by one, not two.
 pub(super) fn stored_chars(text: &str) -> usize {

@@ -22,11 +22,11 @@ pub const COMMAND: &str = "edit.fill";
 const REMEMBER: &str = "photocraft.dialog.edit.fill";
 const REMEMBER_INKS: &str = "photocraft.dialog.edit.fill.inks";
 
-/// The Contents menu: (param, label), in Photoshop's order. Color reads without an ellipsis: choosing it opens nothing.
+/// The Contents menu: (param, label), in Photoshop's order. Color… opens the Color Picker on every choice (#17470).
 pub const CONTENTS: [(&str, &str); 9] = [
     ("foreground", "Foreground Color"),
     ("background", "Background Color"),
-    ("color", "Color"),
+    ("color", "Color…"),
     ("contentAware", "Content-Aware"),
     ("pattern", "Pattern"),
     ("history", "History"),
@@ -80,7 +80,7 @@ fn quick_mask_greyed_keys() -> impl Iterator<Item = String> {
 }
 
 /// The dialog's rows, with the Preserve Transparency the target forces.
-fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>, preserve: Option<bool>) -> Vec<Param> {
+fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<bool>) -> Vec<Param> {
     let quick_mask = quick_mask(app);
     let contents = CONTENTS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
     let mut contents = Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(app).into())));
@@ -101,9 +101,11 @@ fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>
     if !greyed.is_empty() {
         contents = contents.disabled_options(greyed);
     }
+    // Each choice of Color…, also while it is the current one, opens "Color Picker (Fill Color)" at the colour under
+    // `color`, which has no row of its own (#17470).
+    contents = contents.option_picks_color("color", "color", tl!("Fill Color"));
     let mut rows = vec![
         contents,
-        Param::new("color", tl!("Color:"), ParamKind::color(Some(foreground))).visible_when("contents", "color"),
         Param::new("pattern", tl!("Custom Pattern:"), ParamKind::pattern(first_pattern)).visible_when("contents", "pattern"),
         // Script lays the pattern out tile by tile in the chosen script's own dialog, opened by OK (#17428).
         Param::new("script", tl!("Script"), ParamKind::bool(false)).visible_when("contents", "pattern"),
@@ -160,11 +162,13 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let [r, g, b, _] = app.session.tools.foreground;
     let first = app.session.patterns.items.first().map(|p| p.id.clone());
     let patterns = crate::panels::preset_browser::pattern_swatches(app);
-    let rows = rows(app, [r, g, b], first.clone(), preserve);
+    let rows = rows(app, first.clone(), preserve);
     let inks = crate::color_picker_ui::ink_value(craft::theme::Srgba::rgb(r, g, b), app.session.tools.picked_role_cmyk(0));
     let mut reset = defaults([r, g, b], first, app.session.tools.picked_role_cmyk(0), preserve);
     reset.set("contents", opening_contents(app));
     let mut fields = opening_fields(app.ctx(), COMMAND);
+    // The picker starts on the remembered fill colour, which the dialog keeps over this one; the foreground until then.
+    fields.set("color", FieldValue::Color([r, g, b]));
     let remembered: Option<DialogFields> = MemoryStage::peek_saved(app.ctx(), &SaveKey::named(REMEMBER_INKS));
     let remembered_inks = remembered.as_ref().and_then(|saved| saved.get(&crate::color_picker_ui::ink_field("color"))).cloned();
     fields.set(crate::color_picker_ui::ink_field("color"), remembered_inks.unwrap_or(inks));
@@ -316,6 +320,8 @@ fn keep_mode(ctx: &egui::Context, key: &str, mode: String) {
     }
 }
 
+#[cfg(test)]
+mod color_entry_tests;
 #[cfg(test)]
 mod content_aware_greyed_tests;
 #[cfg(test)]

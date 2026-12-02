@@ -78,6 +78,7 @@ fn composite_area(
     mode: FillMode,
     coverage: impl Fn(i32, i32) -> f32 + Sync,
     color: impl Fn(i32, i32) -> [f32; 4] + Sync,
+    blend_pixel: impl Fn(BlendMode, [f32; 4], [f32; 4], f32, bool) -> [f32; 4] + Sync,
     lock_transparency: bool,
     inks: Option<[f32; 4]>,
     rim: Option<&(dyn Fn(i32, i32) -> f32 + Sync)>,
@@ -123,8 +124,7 @@ fn composite_area(
                     continue;
                 }
                 let o = match mode {
-                    FillMode::Blend(m) if lock_transparency => blend::composite_atop(m, d, color(x, y), k),
-                    FillMode::Blend(m) => blend::composite(m, d, color(x, y), k),
+                    FillMode::Blend(m) => blend_pixel(m, d, color(x, y), k, lock_transparency),
                     // Locked transparency keeps the alpha, so Clear leaves the pixel as it is.
                     FillMode::Clear if lock_transparency => d,
                     FillMode::Clear => [d[0], d[1], d[2], d[3] * (1.0 - k.min(1.0))],
@@ -155,6 +155,10 @@ fn composite_area(
     for (r, region) in done {
         s.write_region(r, &region);
     }
+}
+
+fn composite_blend(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], coverage: f32, lock_transparency: bool) -> [f32; 4] {
+    if lock_transparency { blend::composite_atop(mode, backdrop, source, coverage) } else { blend::composite(mode, backdrop, source, coverage) }
 }
 
 /// [`FillMode::Behind`] for one pixel: `src` laid under `d` at coverage `k`, with the Brush's
@@ -194,6 +198,10 @@ pub fn paint_gradient(
     let smooth_16 =
         fmt.sample == photocraft_color::SampleType::U16 && matches!(fmt.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale);
     let dither = dither && !smooth_16;
+    let hard_mix_rgb8 = mode == FillMode::Blend(BlendMode::HardMix)
+        && fmt.mode == photocraft_color::ColorMode::Rgb
+        && fmt.sample == photocraft_color::SampleType::U8
+        && !dither;
     composite_area(
         s,
         area,
@@ -212,10 +220,33 @@ pub fn paint_gradient(
             }
             c
         },
+        |mode, backdrop, source, coverage, locked| {
+            if hard_mix_rgb8 {
+                composite_hard_mix_gradient(backdrop, source, coverage, locked)
+            } else {
+                composite_blend(mode, backdrop, source, coverage, locked)
+            }
+        },
         lock_transparency,
         None,
         None,
     );
+}
+
+fn composite_hard_mix_gradient(backdrop: [f32; 4], mut source: [f32; 4], coverage: f32, locked: bool) -> [f32; 4] {
+    // Round the comparison exactly as a Normal RGB8 gradient would store it. Equal sums
+    // take white for a dark source and black for a light source.
+    let quantize = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u16;
+    let blend_weight = if locked { 1.0 } else { backdrop[3] };
+    for (color, base) in source[..3].iter_mut().zip(&backdrop[..3]) {
+        let s = quantize(*color);
+        let sum = quantize(*base) + s;
+        let mixed = if sum > 255 || (sum == 255 && s <= 127) { 1.0 } else { 0.0 };
+        // In source-over, only the overlap uses the blend. The uncovered part keeps the
+        // unblended gradient colour. Normal then applies the existing coverage and alpha math.
+        *color = (1.0 - blend_weight) * *color + blend_weight * mixed;
+    }
+    composite_blend(BlendMode::Normal, backdrop, source, coverage, locked)
 }
 
 /// Paint bucket: fills the region similar to the seed pixel (on the layer's
@@ -352,7 +383,7 @@ fn fill_region(
         if hit == Some(&true) { strength(x, y) } else { 0.0 }
     };
     let rim: Option<&(dyn Fn(i32, i32) -> f32 + Sync)> = if use_rim { Some(&on_ring) } else { None };
-    composite_area(s, b, mode, |x, y| region.at(x, y) * strength(x, y), src, lock_transparency, inks, rim);
+    composite_area(s, b, mode, |x, y| region.at(x, y) * strength(x, y), src, composite_blend, lock_transparency, inks, rim);
 }
 
 /// Over `region.bbox` (row-major): the pixels the region leaves uncovered that touch one of its
@@ -377,6 +408,14 @@ mod gradient_dither_16bit_tests;
 #[cfg(test)]
 #[path = "paint_gradient_sample_tests.rs"]
 mod paint_gradient_sample_tests;
+
+#[cfg(test)]
+#[path = "gradient_hard_mix_tie_tests.rs"]
+mod gradient_hard_mix_tie_tests;
+
+#[cfg(test)]
+#[path = "gradient_hard_mix_rounded_source_tests.rs"]
+mod gradient_hard_mix_rounded_source_tests;
 
 #[cfg(test)]
 mod tests {

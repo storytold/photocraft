@@ -117,7 +117,14 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         (Target::Brush { flow: true }, true) => {
             let _ = app.run("tools.setBrush", json!({ "brush": { "flow": v.max(0.01) } }));
         }
-        (Target::ToolOpacity, false) => app.ui.tool_options.fill_opacity = percent,
+        // The field starts at 1%. The Paint Bucket's `00` is 100%, as the Brush's is (#17742); the
+        // Gradient's was not measured, so it keeps the 1% the field can hold.
+        (Target::ToolOpacity, false) => {
+            app.ui.tool_options.fill_opacity = match tool {
+                Tool::PaintBucket if percent <= 0.0 => 100.0,
+                _ => percent.max(1.0),
+            }
+        }
         // The Tolerance field starts at 1%; `00` (0%) keeps today's value rather than guessing.
         (Target::BgTolerance, false) if percent >= 1.0 => app.ui.tool_options.bg_tolerance = percent,
         // The field starts at 1%; an unmeasured 00 keeps its existing value.
@@ -136,6 +143,10 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "opacity_keys_bucket_double_zero_tests.rs"]
+mod bucket_double_zero_tests;
 
 #[cfg(test)]
 mod tests {
