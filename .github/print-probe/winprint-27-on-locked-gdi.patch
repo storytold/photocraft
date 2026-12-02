@@ -24,22 +24,14 @@ diff --git a/crates/gdi/README.md b/crates/gdi/README.md
 index 0e38663..4446e4c 100644
 --- a/crates/gdi/README.md
 +++ b/crates/gdi/README.md
-@@ -1,6 +1,6 @@
- # craft-winprint-gdi
-
+@@ -3 +3 @@
 -Safe Windows driver settings, printable geometry and RGB/GDI transport. Other platforms return Unsupported. Callers compose page pixels and vector strokes and perform ICC conversion; the transport owns no app or document state. Manual copies use a validated single-copy DEVMODE. Application-managed and unmanaged RGB use ICM_DONE_OUTSIDEDC, reapplied after StartPage; driver-managed RGB uses ICM_OFF. Driver automatic color correction still belongs to its settings.
 +Safe Windows driver settings, printable geometry and RGB/GDI transport. Other platforms return Unsupported. Callers compose page pixels and vector strokes and perform ICC conversion; the transport owns no app or document state. Manual copies use a validated single-copy DEVMODE. Application-managed and unmanaged RGB use ICM_DONE_OUTSIDEDC, reapplied after StartPage; driver-managed RGB follows the validated DEVMODE: ICM_ON when its dmICMMethod asks for color matching (System, Driver or Device), so the sRGB image is matched as the settings ask, else ICM_OFF. Driver automatic color correction still belongs to its settings.
-
- The Win32 module is isolated; no unsafe code is required in consumers. This package is a separate Cargo workspace, so tests do not enable the root package's PDFium feature. Run cargo test --manifest-path crates/gdi/Cargo.toml. Ignored driver tests require Microsoft Print to PDF and must be run only in a task-owned Windows test environment.
-
 diff --git a/crates/gdi/src/lib.rs b/crates/gdi/src/lib.rs
 index 0cd8b39..26809af 100644
 --- a/crates/gdi/src/lib.rs
 +++ b/crates/gdi/src/lib.rs
-@@ -124,6 +124,29 @@ impl DevMode {
-         })
-     }
-
+@@ -126,0 +127,23 @@ impl DevMode {
 +    /// Whether these settings ask for image color matching (`dmICMMethod` System, Driver or
 +    /// Device, marked valid in `dmFields`). Settings that ask for none, leave the field unmarked
 +    /// or predate it (a `dmSize` without it) answer `false`; so do driver-defined methods.
@@ -63,24 +55,12 @@ index 0cd8b39..26809af 100644
 +            && u32_at(ICM_METHOD_AT).is_some_and(|m| matches!(m, 2..=4))
 +    }
 +
-     /// Hex, for JSON parameters and remembered print settings.
-     pub fn to_hex(&self) -> String {
-         self.0.iter().map(|b| format!("{b:02x}")).collect()
-@@ -202,7 +225,9 @@ impl Primitive {
- /// One print job.
- #[derive(Clone, Copy, Debug, PartialEq, Eq)]
- pub enum ColorPolicy {
+@@ -205 +228,3 @@ pub enum ColorPolicy {
 -    /// The driver applies its color settings to the RGB image.
 +    /// The driver applies its color settings to the RGB image. When those settings ask for
 +    /// color matching (`dmICMMethod` System, Driver or Device), ICM is on for the page, so the
 +    /// sRGB image is matched as they ask; otherwise ICM is off.
-     DriverManaged,
-     /// The caller has converted the pixels into the printer's RGB space.
-     ApplicationManaged,
-@@ -416,6 +441,38 @@ mod tests {
-         );
-     }
-
+@@ -418,0 +444,32 @@ mod tests {
 +    /// Driver-managed RGB follows the settings' own ICM method: an Epson SC-F100 preset with
 +    /// dmICMMethod System printed sRGB values unconverted (far too blue) under ICM_OFF and
 +    /// matched Photoshop's Printer Manages Colors under ICM_ON.
@@ -113,56 +93,29 @@ index 0cd8b39..26809af 100644
 +        assert!(with(220, 0x0780_9b0f, 2).wants_icm());
 +    }
 +
-     #[test]
-     fn device_rect_is_relative_to_the_printable_corner() {
-         // A3 at 360 dpi with a 3 mm (8.5 pt) unprintable margin.
 diff --git a/crates/gdi/src/windows.rs b/crates/gdi/src/windows.rs
 index c5f5021..ef5a61a 100644
 --- a/crates/gdi/src/windows.rs
 +++ b/crates/gdi/src/windows.rs
-@@ -18,7 +18,7 @@ use windows_sys::Win32::Graphics::Printing::{
-     PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_4W,
- };
- use windows_sys::Win32::Storage::Xps::{AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
+@@ -21 +21 @@ use windows_sys::Win32::Storage::Xps::{AbortDoc, DOCINFOW, EndDoc, EndPage, Star
 -use windows_sys::Win32::UI::ColorSystem::{ICM_DONE_OUTSIDEDC, ICM_OFF, SetICMMode};
 +use windows_sys::Win32::UI::ColorSystem::{ICM_DONE_OUTSIDEDC, ICM_OFF, ICM_ON, SetICMMode};
-
- use crate::{
-     ColorPolicy, DevMode, Job, Page, Primitive, PrintError, Printed, Printer, Result, RgbImage,
-@@ -212,8 +212,9 @@ pub fn properties(
-     }
- }
-
+@@ -215,2 +215,3 @@ pub fn properties(
 -/// A printer device context, deleted on drop.
 -struct Dc(HDC);
 +/// A printer device context, deleted on drop, and whether the driver-validated settings it was
 +/// created with ask for image color matching ([`DevMode::wants_icm`]).
 +struct Dc(HDC, bool);
-
- impl Dc {
-     fn create(printer: &str, settings: Option<&DevMode>, manual_copies: bool) -> Result<Self> {
-@@ -262,7 +263,11 @@ impl Dc {
-         if hdc.is_null() {
-             return Err(last_error(&format!("opening printer “{printer}”")));
-         }
+@@ -265 +266,5 @@ impl Dc {
 -        Ok(Dc(hdc))
 +        Ok(Dc(hdc, merged.as_ref().is_some_and(DevMode::wants_icm)))
 +    }
 +
 +    fn wants_icm(&self) -> bool {
 +        self.1
-     }
-
-     fn cap(&self, index: u32) -> i32 {
-@@ -441,6 +446,11 @@ pub fn print(job: &Job<'_>, image: &RgbImage<'_>, rect: (f64, f64, f64, f64)) ->
-         fwType: 0,
-     };
-     let color_mode = match job.color_policy {
+@@ -443,0 +449,5 @@ pub fn print(job: &Job<'_>, image: &RgbImage<'_>, rect: (f64, f64, f64, f64)) ->
 +        // Follow the validated settings: with dmICMMethod System, Driver or Device they ask for
 +        // the sRGB image to be color matched (System: GDI converts it through the printer's
 +        // associated profile), and ICM_OFF would send its values unconverted. Settings asking
 +        // for no matching keep ICM_OFF.
 +        ColorPolicy::DriverManaged if dc.wants_icm() => ICM_ON,
-         ColorPolicy::DriverManaged => ICM_OFF,
-         // ICM_OFF enables old-style halftone correction. Pixels converted by the caller
-         // need both DC conversion and that correction off (Microsoft SetICMMode contract).

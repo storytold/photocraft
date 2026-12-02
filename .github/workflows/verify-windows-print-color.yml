@@ -21,6 +21,7 @@ jobs:
         with:
           ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       - name: Apply the contributor's ICM change to the locked driver checkout
+        id: overlay
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -32,10 +33,12 @@ jobs:
           $directories = @(Get-ChildItem -Directory (Join-Path $env:CARGO_HOME 'git/checkouts/winprint.rs-*'))
           $overlay = @($directories | ForEach-Object { Get-ChildItem -Directory $_.FullName } | Where-Object Name -eq $env:GDI_REV.Substring(0,7))
           if ($overlay.Count -ne 1 -or (git -C $overlay[0].FullName rev-parse HEAD) -ne $env:GDI_REV) { throw 'Expected exactly one locked GDI checkout' }
-          $patch = Join-Path $env:GITHUB_WORKSPACE '.github/print-probe/winprint-27-on-locked-gdi.patch'
-          git -C $overlay[0].FullName apply --check -- $patch
+          $storedPatch = Join-Path $env:GITHUB_WORKSPACE '.github/print-probe/winprint-27-on-locked-gdi.patch'
+          $patch = Join-Path $env:RUNNER_TEMP 'winprint-27-on-locked-gdi.patch'
+          [IO.File]::WriteAllText($patch, [IO.File]::ReadAllText($storedPatch).Replace("`r`n", "`n"))
+          git -C $overlay[0].FullName apply --unidiff-zero --check -- $patch
           if ($LASTEXITCODE) { throw 'The ICM patch no longer applies to the locked GDI checkout' }
-          git -C $overlay[0].FullName apply -- $patch
+          git -C $overlay[0].FullName apply --unidiff-zero -- $patch
           if ($LASTEXITCODE) { throw 'Unable to apply the ICM patch' }
           "CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR" >> $env:GITHUB_ENV
           "CARGO_HOME=$env:CARGO_HOME" >> $env:GITHUB_ENV
@@ -59,7 +62,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: Test PhotoCraft's profile routing and print commands
-        if: '!cancelled()'
+        if: "!cancelled() && steps.overlay.outcome == 'success'"
         shell: pwsh
         env:
           PHOTOCRAFT_NO_PRINT: '1'
