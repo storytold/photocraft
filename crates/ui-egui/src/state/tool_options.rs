@@ -20,7 +20,7 @@ pub enum ObjectFinderMode {
 
 /// Object Selection › gear › Overlay Options › the Show Overlay radios (#12860). Only Never is
 /// measured (no tint at all); Auto and Always keep today's hover preview.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
 pub enum OverlayShow {
     /// Auto Show Overlay: the tint follows the hover preview as today.
     #[default]
