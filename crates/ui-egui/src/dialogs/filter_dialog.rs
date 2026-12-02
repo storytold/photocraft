@@ -33,6 +33,9 @@ pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+const CONVERT_PROFILE: &str = "edit.convertToProfile";
+const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
+const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
 #[cfg(test)]
 pub(crate) const MATCH_COLOR_DESTINATION: &str = "__matchColorDestination";
 /// The key of the document id Lens Blur captures at open (see [`validate_lens_blur_document`]).
@@ -394,6 +397,18 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list.insert(0, custom_shape_preview_row(app, None));
     }
     rows::custom_rows(app, command, &mut list);
+    if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
+        for param in &mut list {
+            if param.key == "dither" {
+                if let ParamKind::Bool { default, .. } = &mut param.kind {
+                    *default = true;
+                }
+                *param = param.clone().enabled_when(CONVERT_DITHER_ENABLED, true);
+            } else if param.key == "flatten" {
+                *param = param.clone().enabled_when(CONVERT_FLATTEN_ENABLED, true).disabled_value(false);
+            }
+        }
+    }
     if command == color_settings_presets::COMMAND {
         // The Settings menu: Custom, a greyed group label and the named setups in groups (#14229).
         if let Some(p) = list.iter_mut().find(|p| p.key == "preset") {
@@ -480,6 +495,13 @@ fn scale_effects_row(p: Param) -> Param {
 pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> DialogFields {
     let mut fields = DialogFields::new();
     overlay(params, &command_defaults(app, command, params), &mut fields);
+    if command == CONVERT_PROFILE
+        && let Some((dither, flatten)) = convert_profile_option_state(app)
+    {
+        // Enable conditions compare FieldValue variants, not their JSON equivalents.
+        fields.set(CONVERT_DITHER_ENABLED, FieldValue::Bool(dither));
+        fields.set(CONVERT_FLATTEN_ENABLED, FieldValue::Bool(flatten));
+    }
     // Replace Color starts from the foreground colour.
     if command == rows::REPLACE_COLOR {
         let fg = app.session.tools.foreground;
@@ -540,6 +562,18 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
         map.extend(current.into_iter().filter(|(key, _)| params.iter().any(|p| p.key == *key)));
     }
     map
+}
+
+/// Only the measured source modes get new UI defaults/greying. A group is not a flat layer.
+fn convert_profile_option_state(app: &PhotocraftApp) -> Option<(bool, bool)> {
+    use photocraft_color::{ColorMode, SampleType};
+    let doc = &app.session.active()?.doc;
+    if !matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed) {
+        return None;
+    }
+    let dither = doc.depth == SampleType::U8 && doc.mode != ColorMode::Indexed;
+    let flat = doc.layers.len() == 1 && doc.layers.first().is_some_and(|layer| layer.children().is_none());
+    Some((dither, !flat))
 }
 
 /// The editing target the dialog captures when it opens, as the command's `target` parameter: the
@@ -749,6 +783,10 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         if let FieldValue::Color(rgb) = value {
             map.insert(key.to_owned(), json!(crate::color_picker_ui::hex(*rgb)));
         }
+    }
+    if command == CONVERT_PROFILE && fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false) {
+        // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
+        map.insert("flatten".into(), json!(false));
     }
     if let Some(spec) = photocraft_engine::commands::find(command) {
         for key in document_keys(spec.params) {
@@ -1166,7 +1204,14 @@ fn finish(
             return Err(error);
         }
     };
+    let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
+        .then(|| app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(|memory| memory.get("flatten")).cloned());
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
+    if outcome.is_ok()
+        && let Some(before) = held_flatten
+    {
+        restore_convert_flatten_memory(app, before);
+    }
     if let Ok(r) = &outcome {
         report_file_errors(app, command, r);
     }
@@ -1200,6 +1245,27 @@ fn finish(
         abandon(app, token);
     }
     outcome
+}
+
+/// A disabled form sends false, but #14260's committed-command memory must retain the held choice.
+/// Restore before the frame can flush preferences; scripts/actions without this form keep their own policy.
+fn restore_convert_flatten_memory(app: &mut PhotocraftApp, before: Option<Value>) {
+    let Some(memory) = app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(Value::as_object) else { return };
+    if memory.get("flatten") == before.as_ref() {
+        return;
+    }
+    app.session.edit_prefs(|prefs| {
+        if let Some(memory) = prefs.dialogs.get_mut(CONVERT_PROFILE).and_then(Value::as_object_mut) {
+            match before {
+                Some(value) => {
+                    memory.insert("flatten".into(), value);
+                }
+                None => {
+                    memory.remove("flatten");
+                }
+            }
+        }
+    });
 }
 
 /// Batch and the other folder runs (Image Processor, …) go on past a file that fails and list it
@@ -1509,6 +1575,9 @@ pub struct FilterPreviewKey {
 
 #[cfg(test)]
 mod artboard_from_layers_size_range_tests;
+#[cfg(test)]
+#[path = "convert_profile_options_tests.rs"]
+mod convert_profile_options_tests;
 #[cfg(test)]
 mod global_light_angle_range_tests;
 #[cfg(test)]
