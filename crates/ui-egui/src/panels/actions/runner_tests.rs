@@ -2009,10 +2009,13 @@ fn a_shortcut_played_action_failing_on_exposure_keeps_its_step_line() {
     assign_shortcut(&mut app, "Expose", "F9").unwrap();
     let ctx = app.ctx().clone();
     let catalog = "\tExposure needs an RGB or Grayscale document (this one is {mode})\tL'exposition exige un document RVB (celui-ci est {mode})\n";
-    for lang in [crate::i18n::Lang::EN, crate::i18n::fixture_lang("fr", catalog)] {
+    let cases = [
+        (crate::i18n::Lang::EN, "Exposure needs an RGB or Grayscale document (this one is CMYK Color)"),
+        (crate::i18n::fixture_lang("fr", catalog), "L'exposition exige un document RVB (celui-ci est CMYK Color)"),
+    ];
+    for (lang, expected) in cases {
         crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Expose")));
-        assert!(app.ui.status.starts_with("Step 1 (image.adjustments.exposure) failed: "), "{}", app.ui.status);
-        assert!(app.ui.status.contains("(this one is CMYK Color)") || app.ui.status.contains("(celui-ci est CMYK Color)"), "{}", app.ui.status);
+        assert_eq!(app.ui.status, format!("Step 1 (image.adjustments.exposure) failed: {expected}"));
     }
 }
 
