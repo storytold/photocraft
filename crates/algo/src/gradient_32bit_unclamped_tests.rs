@@ -98,3 +98,35 @@ fn eight_bit_documents_stay_clamped() {
     let hue = rgb(&drawn(f, BlendMode::Hue, G2), 50, 0);
     assert!(hue.iter().all(|v| (0.0..=1.0).contains(v)), "{hue:?}");
 }
+
+#[test]
+fn a_transparent_backdrop_takes_the_gradient_colour() {
+    // A fully transparent pixel can still hold a huge colour; Divide by the gradient overflows it, and the
+    // source-over must not carry that into the opaque result.
+    let mut surface = Surface::new(PixelFormat::RGBA32F);
+    surface.fill_rect(Rect::new(0, 0, 800, 1), &[f32::MAX, 1.0, 1.0, 0.0]);
+    let stops = [(0.0, G2[0]), (1.0, G2[1])];
+    let mut normal = Surface::new(PixelFormat::RGBA32F);
+    for (s, mode) in [(&mut surface, BlendMode::Divide), (&mut normal, BlendMode::Normal)] {
+        paint_gradient(
+            s,
+            Rect::new(0, 0, 800, 1),
+            (100.0, 0.0),
+            (700.0, 0.0),
+            GradientShape::Linear,
+            &stops,
+            false,
+            1.0,
+            FillMode::Blend(mode),
+            false,
+            None,
+            false,
+        );
+    }
+    for x in [50, 400, 750] {
+        let p = surface.pixel(x, 0);
+        assert!(p.iter().all(|v| v.is_finite()), "x {x}: {p:?}");
+        assert_near(rgb(&surface, x, 0), rgb(&normal, x, 0), 1e-5, &format!("Divide over transparent, x {x}"));
+        assert_eq!(p[3], 1.0, "x {x}");
+    }
+}

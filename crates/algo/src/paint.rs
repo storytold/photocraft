@@ -330,6 +330,10 @@ fn composite_blended(b: [f32; 3], backdrop: [f32; 4], source: [f32; 4], coverage
     if ao <= 0.0 {
         return [0.0; 4];
     }
+    // Over a transparent pixel the result is the source; its hidden colour must not reach `b`'s term as inf × 0.
+    if ab <= 0.0 {
+        return [source[0], source[1], source[2], ao];
+    }
     [0, 1, 2, 3].map(|i| if i == 3 { ao } else { ((1.0 - a_s) * ab * backdrop[i] + (1.0 - ab) * a_s * source[i] + a_s * ab * b[i]) / ao })
 }
 
