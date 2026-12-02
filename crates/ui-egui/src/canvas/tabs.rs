@@ -88,7 +88,7 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, out: DocumentT
     for event in out.events {
         match event {
             DocumentTabsEvent::Selected(tab) | DocumentTabsEvent::Picked(tab) | DocumentTabsEvent::Activated(tab) => show_tab(app, tab),
-            DocumentTabsEvent::CloseRequested(DocTab::Doc(id)) => close_document(app, ctx, id),
+            DocumentTabsEvent::CloseRequested(DocTab::Doc(id)) => close_tab(app, ctx, id),
             DocumentTabsEvent::CloseRequested(DocTab::Opening(job)) => {
                 let _ = crate::jobs_ui::cancel(app, job);
             }
@@ -120,7 +120,18 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, out: DocumentT
     menu
 }
 
-/// The guarded close shared by the tab strip and a tiled document's title.
+/// The close affordance shared by the tab strip and a tiled document's title.
+pub(super) fn close_tab(app: &mut PhotocraftApp, ctx: &egui::Context, id: DocId) {
+    if app.ui.tool == crate::Tool::PerspectiveCrop
+        && app.session.active().is_some_and(|document| document.doc.id == id)
+        && crate::perspective_crop_ui::quad(app).is_some()
+    {
+        return;
+    }
+    close_document(app, ctx, id);
+}
+
+/// Closes an open document, showing its unsaved-changes prompt when needed.
 pub(super) fn close_document(app: &mut PhotocraftApp, ctx: &egui::Context, id: DocId) {
     if let Some(index) = document_index(app, id) {
         let _ = crate::menus::invoke(app, ctx, "file.close", json!({"document": index}));
@@ -306,6 +317,10 @@ mod file_info_copyright_title_tests;
 #[cfg(test)]
 #[path = "tab_indexed_bitmap_label_tests.rs"]
 mod tab_indexed_bitmap_label_tests;
+
+#[cfg(test)]
+#[path = "tabs_perspective_crop_close_tests.rs"]
+mod tabs_perspective_crop_close_tests;
 
 #[cfg(test)]
 #[path = "../tab_title_channel_target_tests.rs"]
