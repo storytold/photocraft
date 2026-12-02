@@ -2,7 +2,7 @@
 //! that opens the gradient presets, the style, and for the Classic gradient the blend mode and Opacity, then Reverse
 //! and Dither.
 
-use craft::behavior::IconId;
+use craft::behavior::{IconId, NumberCodec};
 use craft::color_ui::ui::gradient::GradientStops;
 use craft::draw::ui::gradient::{GradientFillWords, GradientStyle, GradientSwatch};
 use craft::ui::buttons::IconButton;
@@ -119,13 +119,24 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     o.gradient_blend_mode = mode.unwrap_or(BlendMode::Normal);
                 }
             }
+            let mut out_of_range = None;
             labelled(ui, tl!("Opacity"), |ui| {
-                let field =
-                    NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity)))).range(1.0..=100.0).unit("%").scrub_by_label();
-                if let Some(next) = field.show(ui).value().copied().flatten() {
+                let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
+                    .range(1.0..=100.0)
+                    .step(1.0)
+                    .codec(NumberCodec::new(Env::of(ui).units().reader(None), 0))
+                    .unit("%")
+                    .scrub_by_label();
+                let shown = field.show(ui);
+                if let Some(next) = shown.value().copied().flatten() {
                     app.ui.tool_options.fill_opacity = next as f32;
                 }
+                // A value typed out of range is clamped, and the reference says so (#18640).
+                out_of_range = shown.out_of_range.clone();
             });
+            if let Some(out_of_range) = out_of_range {
+                crate::tools::option_cells::range_alert(app, ui, &out_of_range);
+            }
         }
         if let Some(on) = Checkbox::new(Bind::given(app.ui.tool_options.gradient_reverse)).label(tl!("Reverse").to_owned()).show(ui).value().copied() {
             app.ui.tool_options.gradient_reverse = on;
@@ -150,6 +161,10 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "../../gradient_preview_swatch_opacity_tests.rs"]
 mod gradient_preview_swatch_opacity_tests;
+
+#[cfg(test)]
+#[path = "../../gradient_opacity_range_alert_tests.rs"]
+mod gradient_opacity_range_alert_tests;
 
 /// The gradient preset picker's open state between passes, kept in egui's memory: it is the bar's popup, not a setting.
 #[derive(Clone, Copy, Default)]
