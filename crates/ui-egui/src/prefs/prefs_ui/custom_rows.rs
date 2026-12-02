@@ -9,18 +9,20 @@ use craft::theme::{ModeChoice, Size, ThemeId};
 use craft::theme_store::ui::AppearancePage;
 use craft::theme_store::{SelectionChange, SuiteView};
 use craft::ui::buttons::Button;
-use craft::ui::choice::Checkbox;
+use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
-use craft::ui::layout_components::Row;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::preferences::PathSetting;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::{Env, system_appearance};
-use craft::ui::sections::Section;
+use craft::ui::runtime::env::{Env, Word, system_appearance};
+use craft::ui::runtime::requests::ColorRequest;
+use craft::ui::sections::{GroupBox, Section};
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 
 use super::fields::{PrefPages, RESET_WARNING_DIALOGS_ROW, choice_label};
 use super::{PhotocraftApp, prefs};
@@ -56,6 +58,8 @@ const SYSTEM_TEMP: &str = "(system temp)";
 pub(super) struct PrefsCustom {
     suite: SuiteView,
     picker_open: bool,
+    // Shared only by clones for this Preferences pass; never a global pending picker request.
+    cursor_color: Arc<Mutex<Option<ColorRequest>>>,
     lang: crate::i18n::Lang,
     gpu_info: Vec<String>,
     adapters: Vec<String>,
@@ -69,6 +73,10 @@ pub(super) struct PrefsCustom {
 }
 
 impl PrefsCustom {
+    pub(super) fn take_cursor_color(&self) -> Option<ColorRequest> {
+        self.cursor_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
     /// The rows for the next pass. `picker_open` is the dialog host's answer: whether a Color Picker opened from the
     /// window is open.
     pub(super) fn new(app: &PhotocraftApp, picker_open: bool) -> Self {
@@ -77,6 +85,7 @@ impl PrefsCustom {
         PrefsCustom {
             suite: app.framework.suite().view(),
             picker_open,
+            cursor_color: Arc::default(),
             lang: crate::i18n::Lang::from_pref(&app.session.prefs().interface.language),
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
@@ -116,8 +125,11 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         false
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn page(&mut self, ui: &mut egui::Ui, page: &str, draft: &mut SettingsDraft) -> bool {
+        if page == "cursors" {
+            cursors_rows(ui, draft, &self.cursor_color);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if page == AGENTS_PAGE {
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
         }
@@ -532,6 +544,93 @@ fn tablet_input_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     );
     help(ui, tl!("Applies at next launch."));
 }
+
+const CURSOR_PAINTING: &str = "cursors.painting";
+const CURSOR_CROSSHAIR: &str = "cursors.showCrosshairInBrushTip";
+const CURSOR_ONLY: &str = "cursors.showOnlyCrosshairWhilePainting";
+const CURSOR_OTHER: &str = "cursors.other";
+const CURSOR_COLOR: &str = "cursors.brushPreviewColor";
+
+/// Draws only settings already implemented by the engine. Disabled/forced checks are presentation,
+/// never writes to the stored crosshair preference when Standard or Precise is selected.
+fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
+    Row::new().show(ui, |ui, _| {
+        GroupBox::new(tl!("Painting Cursors"), None).fill(false).show(ui, |ui, _| {
+            let mut painting: String = draft.get(CURSOR_PAINTING).unwrap_or_else(|| "normalTip".into());
+            let before = painting.clone();
+            RadioGroup::new(tl!("Painting Cursor"), Bind::bound(&mut painting)).show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    for (value, label) in [
+                        ("standard", tl!("Standard")),
+                        ("precise", tl!("Precise")),
+                        ("normalTip", tl!("Normal Brush Tip")),
+                        ("fullSizeTip", tl!("Full Size Brush Tip")),
+                    ] {
+                        Radio::new(value.to_string()).label(label).show(ui);
+                    }
+                });
+            });
+            if painting != before {
+                draft.set(CURSOR_PAINTING, &painting);
+            }
+            let enabled = matches!(painting.as_str(), "normalTip" | "fullSizeTip");
+            let stored: bool = draft.get(CURSOR_CROSSHAIR).unwrap_or(false);
+            let mut checked = stored || painting == "precise";
+            Checkbox::new(Bind::bound(&mut checked))
+                .label(tl!("Show Crosshair in Brush Tip"))
+                .tooltip(Word::keyed("setting.cursors.showCrosshairInBrushTip.help", "Always show crosshair in center of brush cursor"))
+                .enabled(enabled)
+                .show(ui);
+            if enabled && checked != stored {
+                draft.set(CURSOR_CROSSHAIR, &checked);
+            }
+            let stored: bool = draft.get(CURSOR_ONLY).unwrap_or(false);
+            let mut checked = stored;
+            Checkbox::new(Bind::bound(&mut checked))
+                .label(tl!("Show Only Crosshair While Painting"))
+                .tooltip(Word::keyed(
+                    "setting.cursors.showOnlyCrosshairWhilePainting.help",
+                    "Switch to only a crosshair while painting to improve performance with large brushes",
+                ))
+                .enabled(enabled)
+                .show(ui);
+            if enabled && checked != stored {
+                draft.set(CURSOR_ONLY, &checked);
+            }
+        });
+        GroupBox::new(tl!("Other Cursors"), None).fill(false).show(ui, |ui, _| {
+            let mut other: String = draft.get(CURSOR_OTHER).unwrap_or_else(|| "standard".into());
+            let before = other.clone();
+            RadioGroup::new(tl!("Other Cursor"), Bind::bound(&mut other)).show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    Radio::new("standard".to_string()).label(tl!("Standard")).show(ui);
+                    Radio::new("precise".to_string()).label(tl!("Precise")).show(ui);
+                });
+            });
+            if other != before {
+                draft.set(CURSOR_OTHER, &other);
+            }
+        });
+        GroupBox::new(tl!("Brush Preview"), None).fill(false).show(ui, |ui, _| {
+            let value: String = draft.get(CURSOR_COLOR).unwrap_or_else(|| "#ff0000".into());
+            let color = craft::theme::Srgba::from_hex(&value).unwrap_or_else(|| craft::theme::Srgba::from(craft::theme::Rgba([255, 0, 0, 255])));
+            Row::new().show(ui, |ui, _| {
+                Text::new(tl!("Color:")).show(ui);
+                let shown = Swatch::new(tl!("Brush Preview Color"), color)
+                    .picker(CURSOR_COLOR)
+                    .tooltip(Word::keyed("setting.cursors.brushPreviewColor.help", "Color to use for brush editing preview"))
+                    .show(ui);
+                if let Some(request) = shown.pick_color {
+                    *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Preview Color")));
+                }
+            });
+        });
+    });
+}
+
+#[cfg(test)]
+#[path = "cursors_page_layout_tests.rs"]
+mod cursors_page_layout_tests;
 
 #[cfg(test)]
 mod raw_resolution_alert_tests;
