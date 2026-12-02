@@ -149,7 +149,7 @@ fn out_of_window_neighbours_read_as_zero() {
 
 #[test]
 fn opaque_rgba_retains_ordered_colour_averages_and_alpha() {
-    let win = Rect::new(-5, -7, 33, 29);
+    let win = Rect::new(-5, -7, 74, 64);
     let mut src = image(win, 4, true);
     let px = src.data.as_chunks_mut::<4>().0;
     for p in px.iter_mut() {
@@ -160,15 +160,18 @@ fn opaque_rgba_retains_ordered_colour_averages_and_alpha() {
         px[interior + i][i % 3] = value;
     }
     let ctx = Ctx { bounds: win, mode: ColorMode::Rgb, alpha: true };
-    // Include the window edges, where missing neighbours are still transparent black.
-    for radius in [12.0, 13.0] {
-        let quality = BlurQuality::High;
-        let mode = SmartBlurMode::Normal;
-        exact(
-            &smart_blur(&src, win, &ctx, radius, 25.0, quality, mode),
-            &smart_blur_oracle(&src, win, &ctx, radius, 25.0, quality, mode),
-            &format!("opaque RGBA r={radius}"),
-        );
+    // A full window includes the scalar border, several interior blocks and a short tail.
+    // A narrow crop reads its neighbours from both sides of the output rectangle.
+    for out in [win, Rect::new(9, 6, 12, 17)] {
+        for radius in [12.0, 13.0] {
+            let quality = BlurQuality::High;
+            let mode = SmartBlurMode::Normal;
+            exact(
+                &smart_blur(&src, out, &ctx, radius, 25.0, quality, mode),
+                &smart_blur_oracle(&src, out, &ctx, radius, 25.0, quality, mode),
+                &format!("opaque RGBA r={radius} {out:?}"),
+            );
+        }
     }
 }
 
