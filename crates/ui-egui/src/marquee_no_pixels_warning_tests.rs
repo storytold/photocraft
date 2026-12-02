@@ -1,8 +1,9 @@
 //! #18106: only a successful Elliptical Marquee gesture whose final result is empty warns.
-//! The one-pixel cases require the independent #18105 algorithm fix; no emptiness is faked here.
+//! Standalone empty-result fixtures use positive-size ellipses clipped entirely off-canvas.
+//! On-canvas one-pixel acceptance remains a combined #19212/#19221 verification requirement.
 
 use craft::behavior::geometry::SelectionOperation;
-use craft::behavior::kurbo::Rect;
+use craft::behavior::kurbo::{Point, Rect};
 use craft::imaging::ui::select::SelectionShape;
 use craft::ui::dialog::{StackDialog as _, StandardPrompt};
 use egui::{Key, Modifiers};
@@ -44,16 +45,38 @@ fn alerts(app: &PhotocraftApp) -> usize {
 
 /// Cross the drag threshold before returning to the tiny final bounds: this is a genuine
 /// pointer gesture, not a click, a direct commit call, or an automation selection.
-fn drag(app: &mut PhotocraftApp, width: f64, height: f64, mods: Modifiers) {
-    tool_event(app, ToolEvent::Down { x: 20.1, y: 20.1, pressure: 1.0 }, mods);
-    tool_event(app, ToolEvent::Move { x: 35.1, y: 35.1, pressure: 1.0 }, mods);
-    tool_event(app, ToolEvent::Move { x: 20.1 + width, y: 20.1 + height, pressure: 1.0 }, mods);
+fn drag_from(app: &mut PhotocraftApp, origin: f64, width: f64, height: f64, mods: Modifiers) {
+    tool_event(app, ToolEvent::Down { x: origin, y: origin, pressure: 1.0 }, mods);
+    tool_event(app, ToolEvent::Move { x: origin + 15.0, y: origin + 15.0, pressure: 1.0 }, mods);
+    tool_event(app, ToolEvent::Move { x: origin + width, y: origin + height, pressure: 1.0 }, mods);
     assert_eq!(alerts(app), 0, "the warning waits for release");
-    tool_event(app, ToolEvent::Up { x: 20.1 + width, y: 20.1 + height }, mods);
+    tool_event(app, ToolEvent::Up { x: origin + width, y: origin + height }, mods);
+}
+
+fn drag(app: &mut PhotocraftApp, width: f64, height: f64, mods: Modifiers) {
+    drag_from(app, 20.1, width, height, mods);
+}
+
+/// At 100% zoom this point is inside the canvas body but outside the 64×64 document.
+/// The actual select.rect command commits positive bounds and clips them to an empty mask
+/// even before the independent one-pixel geometry correction.
+fn empty_drag(app: &mut PhotocraftApp, width: f64, height: f64, mods: Modifiers) {
+    crate::canvas::testing::shown(app);
+    let view = crate::canvas::testing::view(app).unwrap();
+    for at in [Point::new(100.1, 100.1), Point::new(115.1, 115.1), Point::new(100.1 + width, 100.1 + height)] {
+        assert!(view.rect.contains(view.to_screen(at)), "off-document input remains inside the actual canvas body");
+    }
+    drag_from(app, 100.1, width, height, mods);
+    assert!(!app.ui.status_error, "the gesture's command succeeded: {}", app.ui.status);
+    let (command, params) = app.session.journal.last().unwrap();
+    assert_eq!(command, "select.rect", "a genuine committed ellipse, not a Deselect click");
+    assert_eq!(params["ellipse"], true);
+    assert!(params["width"].as_i64().is_some_and(|v| v > 0) && params["height"].as_i64().is_some_and(|v| v > 0));
+    assert!(params["x"].as_i64().is_some_and(|v| v >= 64) && params["y"].as_i64().is_some_and(|v| v >= 64));
 }
 
 #[test]
-fn empty_tiny_ellipse_drags_warn_once_and_keep_one_history_state() {
+fn empty_ellipse_drags_warn_once_and_keep_one_history_state() {
     for depth in [8, 16] {
         for anti_alias in [false, true] {
             for feather in [0.0, 3.0] {
@@ -62,8 +85,8 @@ fn empty_tiny_ellipse_drags_warn_once_and_keep_one_history_state() {
                     app.ui.tool_options.anti_alias = anti_alias;
                     app.ui.tool_options.feather = feather;
                     let before = history(&app).0;
-                    drag(&mut app, width, height, Modifiers::NONE);
-                    assert!(no_selection(&app), "#18105 prerequisite: {width}x{height}, AA={anti_alias}, feather={feather}, depth={depth}");
+                    empty_drag(&mut app, width, height, Modifiers::NONE);
+                    assert!(no_selection(&app), "clipped {width}x{height}, AA={anti_alias}, feather={feather}, depth={depth}");
                     assert_eq!(alerts(&app), 1, "one warning after the empty commit");
                     assert_eq!(history(&app), (before + 1, Some("Elliptical Marquee".into())));
                     crate::canvas::testing::frame(&mut app);
@@ -78,7 +101,7 @@ fn empty_tiny_ellipse_drags_warn_once_and_keep_one_history_state() {
 fn warning_text_and_checkbox_are_accessible_and_enter_keeps_the_committed_history() {
     let mut app = app(8);
     let before = history(&app).0;
-    drag(&mut app, 1.0, 4.0, Modifiers::NONE);
+    empty_drag(&mut app, 1.0, 4.0, Modifiers::NONE);
     let fields = app.framework.dialogs.get::<StandardPrompt>().and_then(|p| p.json_fields()).unwrap();
     assert_eq!(fields["skip"], json!(false), "Don't show again starts unchecked");
     let mut h = app_harness(app);
@@ -97,7 +120,7 @@ fn dismissal_is_independent_from_other_no_pixels_warnings() {
         let mut app = app(8);
         app.session.edit_prefs(|prefs| prefs.dialogs.insert(key.into(), json!({"skip": true})));
         let before = history(&app).0;
-        drag(&mut app, 1.0, 4.0, Modifiers::NONE);
+        empty_drag(&mut app, 1.0, 4.0, Modifiers::NONE);
         assert_eq!(alerts(&app) != 0, warned, "dismissed {key}");
         assert!(no_selection(&app));
         assert_eq!(history(&app).0, before + 1);
@@ -130,7 +153,7 @@ fn clicks_nonempty_results_and_other_tools_keep_their_behavior() {
 
     let mut add = app(8);
     add.run("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
-    drag(&mut add, 1.0, 4.0, Modifiers::SHIFT);
+    empty_drag(&mut add, 1.0, 4.0, Modifiers::SHIFT);
     assert!(!no_selection(&add), "adding an empty ellipse preserves the old selection");
     assert_eq!(alerts(&add), 0, "the actual combined result is nonempty");
 }
@@ -138,8 +161,8 @@ fn clicks_nonempty_results_and_other_tools_keep_their_behavior() {
 #[test]
 fn scripted_empty_ellipse_reports_the_result_without_opening_a_warning() {
     let mut app = app(8);
-    let reply = app.run("select.rect", json!({"x": 20, "y": 20, "width": 1, "height": 4, "ellipse": true})).unwrap();
-    assert!(no_selection(&app), "#18105 prerequisite");
+    let reply = app.run("select.rect", json!({"x": 100, "y": 100, "width": 1, "height": 4, "ellipse": true})).unwrap();
+    assert!(no_selection(&app), "the positive ellipse is clipped off-canvas");
     assert_eq!(alerts(&app), 0, "automation never opens the gesture warning");
     assert_eq!(reply["noPixels"], true, "automation reports the empty result");
 }
