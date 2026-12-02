@@ -716,6 +716,10 @@ pub struct PhotocraftApp {
     #[cfg(windows)]
     update_file_ownership: Option<update_file_ownership::UpdateFileOwnership>,
     #[cfg(windows)]
+    retained_update_writers: Option<update_file_ownership::OriginalWriters>,
+    #[cfg(windows)]
+    update_close: Option<update_receiver::CloseApproval>,
+    #[cfg(windows)]
     update_receiver: Option<update_receiver::ReceiverState>,
     pub(crate) prompt_order: std::collections::VecDeque<open_prompt::PromptKind>,
     pub(crate) held_record_again: Option<actions::record_again::Held>,

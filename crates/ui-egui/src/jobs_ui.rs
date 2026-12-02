@@ -592,6 +592,11 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
 /// no save worker is left.
 fn close_after_saves(app: &mut PhotocraftApp, ctx: &egui::Context) {
     app.jobs.saves.retain(|s| !(s.ended && s.state.finished()));
+    #[cfg(windows)]
+    if app.jobs.close_after_saves && app.update_close_waits_for_work() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        return;
+    }
     if !app.saving() && !app.printing() && std::mem::take(&mut app.jobs.close_after_saves) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }

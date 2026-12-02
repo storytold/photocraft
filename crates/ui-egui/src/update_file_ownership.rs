@@ -294,8 +294,27 @@ impl crate::PhotocraftApp {
         if self.update_file_ownership.is_some() || !self.session.documents().is_empty() || !self.session.update_file_workers_idle() {
             return Err(tl!("PhotoCraft must restore update ownership before opening documents.").into());
         }
-        let _ = self.enable_update_file_protection(owner);
+        self.retained_update_writers = Some(self.enable_update_file_protection(owner));
         Ok(())
+    }
+
+    /// Whether A can take down its guard after the native host verifies B's exit and receipt.
+    pub fn retained_update_can_release(&self) -> bool {
+        self.retained_update_writers.is_some()
+            && self.session.update_file_workers_idle()
+            && !self.saving()
+            && !self.printing()
+            && self.held_opens.is_empty()
+            && self.held_memory_prompts.is_empty()
+            && self.prefs_rt.update_recovery_idle(self.services.recover.is_some())
+    }
+
+    /// Called by the native host after the exact drained grant has been retired.
+    pub fn release_retained_update_scope(&mut self) {
+        if let Some(previous) = self.retained_update_writers.take() {
+            self.update_document_claims.clear();
+            self.restore_update_file_protection(previous);
+        }
     }
 
     /// Claim the live source's named documents before offering work to the updated process.
@@ -333,7 +352,9 @@ impl crate::PhotocraftApp {
         let previous = self.enable_update_file_protection(owner);
         self.update_document_claims = claims;
         let result = enqueue();
-        if result.is_err() {
+        if result.is_ok() {
+            self.retained_update_writers = Some(previous);
+        } else {
             self.update_document_claims.clear();
             self.restore_update_file_protection(previous);
         }

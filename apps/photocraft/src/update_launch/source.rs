@@ -10,9 +10,14 @@ use std::time::{Duration, Instant};
 use craft_update::{Http, Stop, self_update::stage_windows_portable};
 use photocraft_ui_egui::{PhotocraftApp, UPDATE_APP, file_open::is_native_update_document_path, update_receiver::OfferOutcome};
 
-use super::{ReadySource, admission::AdmittedSource, problem, start_source};
+use super::{
+    ReadySource,
+    admission::{AdmittedSource, ReleaseCheck},
+    problem, start_source,
+};
 
 const OFFER_LIMIT: Duration = Duration::from_secs(50);
+const CLOSE_POLL: Duration = Duration::from_secs(1);
 
 /// Created by the desktop only after its startup recovery has enabled explicit opens.
 pub(crate) struct SourceUpdate {
@@ -22,7 +27,8 @@ pub(crate) struct SourceUpdate {
 enum State {
     Preparing(Preparation),
     Offering { writer: AdmittedSource, result: Receiver<OfferOutcome>, deadline: Instant },
-    Retained { _writer: AdmittedSource },
+    Retained { writer: AdmittedSource, check_at: Instant },
+    RecoveryRequired { _writer: AdmittedSource },
     Finished,
 }
 
@@ -95,15 +101,31 @@ impl SourceUpdate {
                 }
             },
             State::Offering { writer, result, deadline } => match result.try_recv() {
-                Ok(outcome) => (State::Retained { _writer: writer }, Some(outcome)),
+                Ok(outcome) => (retained(writer, ctx), Some(outcome)),
                 Err(TryRecvError::Empty) if Instant::now() < deadline => {
                     ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
                     (State::Offering { writer, result, deadline }, None)
                 }
-                Err(_) => {
-                    (State::Retained { _writer: writer }, Some(OfferOutcome::Indeterminate("PhotoCraft could not confirm the updated editor's reply.".into())))
-                }
+                Err(_) => (retained(writer, ctx), Some(OfferOutcome::Indeterminate("PhotoCraft could not confirm the updated editor's reply.".into()))),
             },
+            State::Retained { mut writer, check_at } => {
+                if Instant::now() < check_at {
+                    ctx.request_repaint_after(check_at.saturating_duration_since(Instant::now()));
+                    (State::Retained { writer, check_at }, None)
+                } else {
+                    match writer.try_release(app) {
+                        Ok(ReleaseCheck::Waiting) => (retained(writer, ctx), None),
+                        Ok(ReleaseCheck::Released) => (State::Finished, None),
+                        Ok(ReleaseCheck::RecoveryRequired) => (
+                            State::RecoveryRequired { _writer: writer },
+                            Some(OfferOutcome::Indeterminate(
+                                "The updated editor exited without a normal close. PhotoCraft is keeping its file reserved.".into(),
+                            )),
+                        ),
+                        Err(error) => (State::RecoveryRequired { _writer: writer }, Some(OfferOutcome::Indeterminate(error))),
+                    }
+                }
+            }
             state => (state, None),
         };
         self.state = state;
@@ -111,11 +133,16 @@ impl SourceUpdate {
     }
 }
 
+fn retained(writer: AdmittedSource, ctx: &egui::Context) -> State {
+    ctx.request_repaint_after(CLOSE_POLL);
+    State::Retained { writer, check_at: Instant::now() + CLOSE_POLL }
+}
+
 fn offer(mut writer: AdmittedSource, ctx: &egui::Context) -> (State, Option<OfferOutcome>) {
     let offer = match writer.take_offer() {
         Ok(Some(offer)) => offer,
-        Ok(None) => return (State::Retained { _writer: writer }, Some(OfferOutcome::NotSent("The update offer was already taken.".into()))),
-        Err(error) => return (State::Retained { _writer: writer }, Some(OfferOutcome::Indeterminate(error))),
+        Ok(None) => return (retained(writer, ctx), Some(OfferOutcome::NotSent("The update offer was already taken.".into()))),
+        Err(error) => return (retained(writer, ctx), Some(OfferOutcome::Indeterminate(error))),
     };
     let (send, result) = mpsc::sync_channel(1);
     let worker_ctx = ctx.clone();
@@ -128,6 +155,6 @@ fn offer(mut writer: AdmittedSource, ctx: &egui::Context) -> (State, Option<Offe
             ctx.request_repaint_after(OFFER_LIMIT);
             (State::Offering { writer, result, deadline }, None)
         }
-        Err(error) => (State::Retained { _writer: writer }, Some(OfferOutcome::NotSent(error.to_string()))),
+        Err(error) => (retained(writer, ctx), Some(OfferOutcome::NotSent(error.to_string()))),
     }
 }

@@ -8,7 +8,8 @@ use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout};
 use std::sync::{
-    OnceLock,
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
     mpsc::{self, SyncSender},
 };
 use std::time::{Duration, Instant};
@@ -70,9 +71,25 @@ pub(crate) struct Bootstrap {
 }
 
 pub(crate) struct WaitingEditor {
-    launch: Launch,
+    ready: Ready,
     send: SyncSender<ExplicitUpdateOffer>,
     directory: PathBuf,
+}
+
+pub(crate) struct CloseWitness {
+    completed: Arc<AtomicBool>,
+    ready: Ready,
+    directory: PathBuf,
+}
+
+impl CloseWitness {
+    /// Called only after the native event loop has returned successfully.
+    pub(crate) fn record(&self) -> Result<(), String> {
+        if self.completed.load(Ordering::Acquire) && TARGET_WRITER.get().is_some() {
+            admission::record_native_close(&self.directory, &self.ready)?;
+        }
+        Ok(())
+    }
 }
 
 /// A prepared child whose native window, launch identity and input fence were confirmed.
@@ -247,10 +264,14 @@ impl Bootstrap {
         Ok(Self { launch, owner, directory: directory.to_owned() })
     }
 
-    pub(crate) fn attach(self, app: &mut PhotocraftApp) -> Result<WaitingEditor, String> {
+    pub(crate) fn attach(self, app: &mut PhotocraftApp) -> Result<(WaitingEditor, CloseWitness), String> {
         let (send, offers) = mpsc::sync_channel(1);
+        let ready = Ready { launch: self.launch, target_pid: std::process::id(), target_created: creation_time(&HPROCESS::GetCurrentProcess())? };
         app.wait_for_explicit_update(self.owner, offers)?;
-        Ok(WaitingEditor { launch: self.launch, send, directory: self.directory })
+        let completed = Arc::new(AtomicBool::new(false));
+        app.track_update_receiver_close(Arc::clone(&completed));
+        let close = CloseWitness { completed, ready: ready.clone(), directory: self.directory.clone() };
+        Ok((WaitingEditor { ready, send, directory: self.directory }, close))
     }
 }
 
@@ -260,8 +281,8 @@ impl WaitingEditor {
             return Err("the receiving editor did not keep its startup input fence".into());
         }
         let context = app.ctx().clone();
-        let channel = ExplicitUpdateChannel::new(self.launch.nonce.clone())?;
-        let ready = Ready { launch: self.launch, target_pid: std::process::id(), target_created: creation_time(&HPROCESS::GetCurrentProcess())? };
+        let channel = ExplicitUpdateChannel::new(self.ready.launch.nonce.clone())?;
+        let ready = self.ready;
         std::thread::Builder::new()
             .name("photocraft-update-receiver".into())
             .spawn(move || {

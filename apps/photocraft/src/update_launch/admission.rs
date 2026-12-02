@@ -8,7 +8,7 @@ use craft_update::{self_update::StagedWindowsChild, updater::InstallHold};
 use photocraft_ui_egui::file_open::is_native_update_document_path;
 use photocraft_ui_egui::update_file_ownership::UpdateDocumentReservation;
 use photocraft_ui_egui::update_receiver::OfferOutcome;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{
     ExplicitUpdateChannel, PhotocraftApp, Ready, ReadySource, UpdateFileOwnership, bootstrap_frame, confirm_target_writer, lower_hex, pinned_regular_file,
@@ -17,6 +17,8 @@ use super::{
 
 pub(super) const GRANT_NAME: &str = "explicit-open-grant.json";
 const SCHEMA: u32 = 1;
+const CLOSE_NAME: &str = "explicit-open-close.json";
+const RETIRED_NAME: &str = "explicit-open-grant.closed.json";
 
 /// Prepared on the original editor's startup before opening or recovering documents.
 pub(crate) struct SourceRecovery {
@@ -39,6 +41,13 @@ impl SourceRecovery {
         let image = std::env::current_exe().map_err(problem)?;
         let _image_pin = pinned_regular_file(&image)?;
         let source_sha256 = craft_update::http::sha256_file(&image)?;
+        if grant.receiver.launch.source_sha256 == source_sha256 {
+            match retire_if_drained(root, &grant) {
+                Ok(true) => return Ok(None),
+                Ok(false) => {}
+                Err(error) => log::warn!("Retaining the update file reservation after a close verification error: {error}"),
+            }
+        }
         let ownership = root.join("ownership");
         super::verify_private_directory(&ownership, &user)?;
         Self::restore_files(&ownership, grant, &source_sha256).map(Some)
@@ -89,6 +98,60 @@ struct Grant {
     reserved: UpdateDocumentReservation,
 }
 
+#[derive(Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CloseReceipt {
+    schema: u32,
+    grant_digest: String,
+}
+
+fn close_receipt(grant: &Grant) -> Result<CloseReceipt, String> {
+    Ok(CloseReceipt { schema: SCHEMA, grant_digest: blake3::hash(&bootstrap_frame(grant)?).to_hex().to_string() })
+}
+
+/// Called by the original target after a guarded, drained native window close. The process
+/// still holds the profile writer lease, which prevents the source from acting on the receipt.
+pub(super) fn record_native_close(directory: &Path, expected: &Ready) -> Result<(), String> {
+    let root = directory.parent().ok_or("the update has no private transaction directory")?;
+    if !path_exists(&root.join(GRANT_NAME))? {
+        return Ok(());
+    }
+    let grant = read_grant(root)?;
+    if &grant.receiver != expected || grant.launch_directory != directory_name(directory)? {
+        return Err("the closing editor does not match the durable writer grant".into());
+    }
+    let destination = directory.join(CLOSE_NAME);
+    match publish_once(&destination, &close_receipt(&grant)?)? {
+        Publication::Published => Ok(()),
+        Publication::Indeterminate(error) => Err(error),
+    }
+}
+
+fn retire_if_drained(root: &Path, expected: &Grant) -> Result<bool, String> {
+    let directory = root.join(&expected.launch_directory);
+    let receipt = directory.join(CLOSE_NAME);
+    if !path_exists(&receipt)? {
+        return Ok(false);
+    }
+    let user = owner_only::current_user_sid().map_err(problem)?;
+    super::verify_private_directory(&directory, &user)?;
+    let writer = super::writer_handle(root, false)?;
+    match writer.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+        Err(std::fs::TryLockError::Error(error)) => return Err(problem(error)),
+        Ok(()) => {}
+    }
+    // Re-read under the lease. A previous participant may already have retired this grant.
+    let actual = read_grant(root)?;
+    let expected = close_receipt(expected)?;
+    if close_receipt(&actual)? != expected || read_record::<CloseReceipt>(&receipt)? != expected {
+        return Err("the update close receipt does not match the current writer grant".into());
+    }
+    move_without_replace(&root.join(GRANT_NAME), &directory.join(RETIRED_NAME))
+        .map_err(|error| format!("could not retire the closed update writer grant: {error}"))?;
+    Ok(true)
+}
+
 #[derive(Debug)]
 enum Publication {
     Published,
@@ -100,8 +163,15 @@ enum Publication {
 #[must_use = "retain the installer and child ownership while the writer decision is live"]
 pub(crate) struct AdmittedSource {
     child: StagedWindowsChild,
+    ready: Ready,
     _install_hold: InstallHold,
     offer: Result<Option<PendingOffer>, String>,
+}
+
+pub(crate) enum ReleaseCheck {
+    Waiting,
+    RecoveryRequired,
+    Released,
 }
 
 /// The single permitted file offer, for the source's background transport worker.
@@ -129,6 +199,24 @@ impl AdmittedSource {
             }
             Err(error) => Err(error.clone()),
         }
+    }
+
+    /// A live source must observe its original child exit as well as the durable close.
+    pub(crate) fn try_release(&mut self, app: &mut PhotocraftApp) -> Result<ReleaseCheck, String> {
+        if self.child.try_wait().map_err(problem)?.is_none() || !app.retained_update_can_release() {
+            return Ok(ReleaseCheck::Waiting);
+        }
+        let directory = self.child.directory();
+        let root = directory.parent().ok_or("the update has no private transaction directory")?;
+        let grant = read_grant(root)?;
+        if grant.receiver != self.ready || grant.launch_directory != directory_name(directory)? {
+            return Err("the closing editor does not match the source's admitted writer".into());
+        }
+        if retire_if_drained(root, &grant)? {
+            app.release_retained_update_scope();
+            return Ok(ReleaseCheck::Released);
+        }
+        Ok(ReleaseCheck::RecoveryRequired)
     }
 }
 
@@ -165,25 +253,33 @@ impl ReadySource {
             Publication::Published => Ok(Some(PendingOffer { channel: self.channel, input: self.input, output: self.output, path })),
             Publication::Indeterminate(error) => Err(error),
         };
-        Ok(AdmittedSource { child: self.child, _install_hold: self.install_hold, offer })
+        Ok(AdmittedSource { child: self.child, ready: self.ready, _install_hold: self.install_hold, offer })
     }
 }
 
 fn publish(root: &Path, grant: &Grant) -> Result<Publication, String> {
-    let frame = bootstrap_frame(grant)?;
-    let mut staged = tempfile::NamedTempFile::new_in(root).map_err(problem)?;
+    publish_once(&root.join(GRANT_NAME), grant)
+}
+
+fn publish_once(destination: &Path, record: &impl Serialize) -> Result<Publication, String> {
+    let frame = bootstrap_frame(record)?;
+    let parent = destination.parent().ok_or("the update record has no private transaction directory")?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(problem)?;
     staged.write_all(&frame).map_err(problem)?;
     staged.as_file().sync_all().map_err(problem)?;
     let staged = staged.into_temp_path();
-    let target = root.join(GRANT_NAME);
-    let old = staged.to_str().ok_or("the update grant staging path is not Unicode")?;
-    let target = target.to_str().ok_or("the update grant path is not Unicode")?;
     // Keep source ownership on any ambiguous failure after requesting publication. The
     // durable path is never replaced, and neither a partial write nor a conflict can send.
-    Ok(match winsafe::MoveFileEx(old, Some(target), winsafe::co::MOVEFILE::WRITE_THROUGH) {
+    Ok(match move_without_replace(&staged, destination) {
         Ok(()) => Publication::Published,
-        Err(error) => Publication::Indeterminate(format!("PhotoCraft could not confirm the update writer grant: {error}")),
+        Err(error) => Publication::Indeterminate(format!("PhotoCraft could not confirm the update record: {error}")),
     })
+}
+
+fn move_without_replace(from: &Path, to: &Path) -> Result<(), String> {
+    let from = from.to_str().ok_or("the update record staging path is not Unicode")?;
+    let to = to.to_str().ok_or("the update record path is not Unicode")?;
+    winsafe::MoveFileEx(from, Some(to), winsafe::co::MOVEFILE::WRITE_THROUGH).map_err(|error| error.to_string())
 }
 
 pub(super) fn authorize_offer(directory: &Path, expected: &Ready, path: &str) -> Result<String, String> {
@@ -196,13 +292,9 @@ pub(super) fn authorize_offer(directory: &Path, expected: &Ready, path: &str) ->
 }
 
 fn read_grant(root: &Path) -> Result<Grant, String> {
-    let file = pinned_regular_file(&root.join(GRANT_NAME))?;
-    let mut input = std::io::BufReader::new(file.take((super::MAX_BOOTSTRAP_BYTES + 1) as u64));
-    let grant: Grant = super::read_bootstrap(&mut input)?;
+    let grant: Grant = read_record(&root.join(GRANT_NAME))?;
     let launch = &grant.receiver.launch;
-    let mut trailing = [0];
-    if input.read(&mut trailing).map_err(problem)? != 0
-        || grant.schema != SCHEMA
+    if grant.schema != SCHEMA
         || ![&launch.nonce, &launch.source_sha256, &launch.target_sha256, &launch.package_sha256, &grant.file_revision, &grant.path_digest]
             .into_iter()
             .all(|value| lower_hex(value))
@@ -222,6 +314,17 @@ fn read_grant(root: &Path) -> Result<Grant, String> {
         return Err("the update grant does not name an ordinary launch directory".into());
     }
     Ok(grant)
+}
+
+fn read_record<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let file = pinned_regular_file(path)?;
+    let mut input = std::io::BufReader::new(file.take((super::MAX_BOOTSTRAP_BYTES + 1) as u64));
+    let record = super::read_bootstrap(&mut input)?;
+    let mut trailing = [0];
+    if input.read(&mut trailing).map_err(problem)? != 0 {
+        return Err("the update record has trailing data".into());
+    }
+    Ok(record)
 }
 
 fn directory_name(directory: &Path) -> Result<&str, String> {
@@ -244,7 +347,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let launch_directory = format!(".standby-{}-receiver", "12".repeat(16));
         let directory = root.path().join(&launch_directory);
-        fs::create_dir(&directory).unwrap();
+        let user = owner_only::current_user_sid().unwrap();
+        owner_only::create_private_dir(&directory, &user).unwrap();
+        let writer = super::super::acquire_target_writer(root.path()).unwrap();
         let path = r"C:\fixtures\ordinary.pcraft";
         let selected = root.path().join("ordinary.pcraft");
         fs::write(&selected, b"selected document").unwrap();
@@ -282,5 +387,20 @@ mod tests {
         assert!(SourceRecovery::restore_files(root.path(), read_grant(root.path()).unwrap(), &"ff".repeat(32)).is_err());
         let restored = SourceRecovery::restore_files(root.path(), read_grant(root.path()).unwrap(), &ready.launch.source_sha256).unwrap();
         assert!(matches!(restored.owner.claim_document(selected.to_str().unwrap()), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+
+        assert!(!retire_if_drained(root.path(), &grant).unwrap());
+        assert!(record_native_close(&directory, &ready).is_err());
+        record_native_close(&directory, &grant.receiver).unwrap();
+        assert!(!retire_if_drained(root.path(), &grant).unwrap(), "the live target still holds its lease");
+        drop(writer);
+        let close_path = directory.join(CLOSE_NAME);
+        let mismatched = CloseReceipt { schema: SCHEMA, grant_digest: "00".repeat(32) };
+        fs::write(&close_path, bootstrap_frame(&mismatched).unwrap()).unwrap();
+        assert!(retire_if_drained(root.path(), &grant).is_err());
+        assert!(root.path().join(GRANT_NAME).is_file());
+        fs::write(&close_path, bootstrap_frame(&close_receipt(&grant).unwrap()).unwrap()).unwrap();
+        assert!(retire_if_drained(root.path(), &grant).unwrap());
+        assert!(!root.path().join(GRANT_NAME).exists());
+        assert!(directory.join(RETIRED_NAME).is_file());
     }
 }

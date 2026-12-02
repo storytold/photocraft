@@ -53,6 +53,10 @@ impl PhotocraftApp {
 
     /// Shared logic body. A wrapping host owns the final reset tail after its own work.
     pub fn logic_frame(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        if self.update_close_is_drained() {
+            return;
+        }
         self.cap_frame_rate();
         // Shortcuts run in this phase: a pass whose input carries an injected step acts for the
         // automation client here too.
@@ -107,6 +111,10 @@ impl PhotocraftApp {
         i18n::sync_context(ctx, &self.session.prefs().interface.language);
         // The runtime's close path, which asks PhotoCraft when the window was asked to close.
         craft::ui::shell::embed::logic(ctx, || discard_ui::close_decision(self));
+        #[cfg(windows)]
+        if self.update_close_is_drained() {
+            return;
+        }
         // A component refused its input (a zoom field turning a Tab or Alt away, a dialog field):
         // the alert plays once per frame, whatever the number of refusals.
         if std::mem::take(&mut self.framework.refused)
@@ -159,6 +167,10 @@ impl PhotocraftApp {
     /// Shared UI body.
     pub fn ui_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(windows)]
+        if self.update_close_is_drained() {
+            return;
+        }
         #[cfg(windows)]
         if self.update_receiver_is_parked() {
             ui.label(crate::update_receiver::waiting_message());

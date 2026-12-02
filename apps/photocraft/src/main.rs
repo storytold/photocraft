@@ -735,6 +735,10 @@ fn main() -> eframe::Result {
     let recovery_hold = std::sync::Arc::new(std::sync::OnceLock::new());
     #[cfg(windows)]
     let hold_in_callback = recovery_hold.clone();
+    #[cfg(windows)]
+    let update_close = std::sync::Arc::new(std::sync::OnceLock::new());
+    #[cfg(windows)]
+    let close_in_callback = update_close.clone();
     let result = eframe::run_native(
         os_window::name_for(os_window::identity()),
         options,
@@ -784,8 +788,9 @@ fn main() -> eframe::Result {
                     if !cc.window_handle().is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Win32(_))) {
                         return Err(std::io::Error::other("the update receiver has no native Windows window").into());
                     }
-                    let (app, waiting) = PhotocraftApp::with_update_context(cc.egui_ctx.clone(), session, services, |app| receiver.attach(app))
+                    let (app, (waiting, close)) = PhotocraftApp::with_update_context(cc.egui_ctx.clone(), session, services, |app| receiver.attach(app))
                         .map_err(std::io::Error::other)?;
+                    close_in_callback.set(close).map_err(|_| std::io::Error::other("an updated editor already has a close witness"))?;
                     (app, Some(waiting))
                 }
                 (None, None) => (PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services), None),
@@ -1006,6 +1011,13 @@ fn main() -> eframe::Result {
             Ok(app)
         }),
     );
+    #[cfg(windows)]
+    if result.is_ok()
+        && let Some(close) = update_close.get()
+        && let Err(error) = close.record()
+    {
+        log::warn!("The updated editor closed without recording its writer release: {error}");
+    }
     // This is a controlled return, even for a handled startup error or CPU relaunch. Release
     // health ownership BEFORE primary IPC, so a successor never observes a stale busy owner.
     // A renderer failure before the window (and so before the CPU retry) has not shown an

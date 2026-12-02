@@ -244,6 +244,10 @@ impl PhotocraftApp {
             #[cfg(windows)]
             update_file_ownership: None,
             #[cfg(windows)]
+            retained_update_writers: None,
+            #[cfg(windows)]
+            update_close: None,
+            #[cfg(windows)]
             update_receiver: None,
             prompt_order: Default::default(),
             held_record_again: None,
@@ -285,7 +289,7 @@ impl PhotocraftApp {
         kys_import::offer(self);
         // File › Scripts › Script Events Manager: "Start Application".
         #[cfg(windows)]
-        if self.update_file_ownership.is_some() {
+        if self.update_file_ownership.is_some() || self.update_receiver_is_parked() {
             return;
         }
         photocraft_engine::automate_cmds::fire_event(&mut self.session, "startApplication");
@@ -308,6 +312,8 @@ impl eframe::App for PhotocraftApp {
         if let Some(at_exit) = self.services.at_exit.take() {
             at_exit();
         }
+        #[cfg(windows)]
+        self.complete_update_close();
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {

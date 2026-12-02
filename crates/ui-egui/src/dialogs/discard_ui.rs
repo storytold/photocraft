@@ -141,6 +141,14 @@ pub fn close_decision(app: &mut PhotocraftApp) -> CloseDecision {
         app.jobs.close_after_saves = true;
         return CloseDecision::Hold;
     }
+    #[cfg(windows)]
+    {
+        if app.update_close_waits_for_work() {
+            app.jobs.close_after_saves = true;
+            return CloseDecision::Hold;
+        }
+        app.approve_update_close();
+    }
     CloseDecision::Close
 }
 

@@ -1,6 +1,10 @@
 //! The document hook for an authenticated Windows update receiver.
 
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{Receiver, Sender, TryRecvError},
+};
 
 use crate::PhotocraftApp;
 use crate::file_open::{ClaimedOpenStatus, is_native_update_document_path};
@@ -26,11 +30,53 @@ pub(crate) enum ReceiverState {
     Closing,
 }
 
+pub(crate) struct CloseApproval {
+    completed: Arc<AtomicBool>,
+    drained: bool,
+}
+
 pub(crate) fn waiting_message() -> &'static str {
     tl!("Waiting for the update handoff.")
 }
 
 impl PhotocraftApp {
+    /// Let the native host attest a close approved by the app's ordinary quit flow.
+    pub fn track_update_receiver_close(&mut self, completed: Arc<AtomicBool>) {
+        self.update_close = Some(CloseApproval { completed, drained: false });
+    }
+
+    pub(crate) fn update_close_waits_for_work(&self) -> bool {
+        self.update_close.is_some()
+            && !self.window_lost()
+            && (!self.session.update_file_workers_idle()
+                || (!self.update_receiver_is_parked() && !self.prefs_rt.update_recovery_idle(self.services.recover.is_some())))
+    }
+
+    pub(crate) fn approve_update_close(&mut self) {
+        if !self.window_lost()
+            && let Some(close) = self.update_close.as_mut()
+        {
+            close.drained = true;
+        }
+    }
+
+    pub(crate) fn update_close_is_drained(&self) -> bool {
+        self.update_close.as_ref().is_some_and(|close| close.drained)
+    }
+
+    pub(crate) fn complete_update_close(&mut self) {
+        if !self.update_close_is_drained() || self.window_lost() {
+            return;
+        }
+        if self.services.flush_autosaves.as_mut().is_some_and(|flush| flush().into_iter().any(|(_, _, result)| result.is_err())) {
+            log::warn!("PhotoCraft could not drain autosave writes while closing the update editor");
+            return;
+        }
+        if let Some(close) = &self.update_close {
+            close.completed.store(true, Ordering::Release);
+        }
+    }
+
     /// Fence a fresh isolated editor while it waits for an offer on its private host channel.
     /// The host installs this before starting the window's normal frame or incoming services.
     pub fn wait_for_explicit_update(&mut self, owner: UpdateFileOwnership, offers: Receiver<ExplicitUpdateOffer>) -> Result<(), String> {
@@ -113,6 +159,25 @@ mod tests {
     use photocraft_doc::Document;
     use photocraft_geom::Size;
     use std::sync::mpsc;
+
+    #[test]
+    fn the_receiver_attests_only_an_approved_close_with_drained_autosaves() {
+        let app = || PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut receiver = app();
+        let completed = Arc::new(AtomicBool::new(false));
+        receiver.track_update_receiver_close(completed.clone());
+        receiver.complete_update_close();
+        assert!(!completed.load(Ordering::Acquire));
+
+        crate::discard_ui::close_decision(&mut receiver);
+        assert!(receiver.update_close_is_drained());
+        receiver.services.flush_autosaves = Some(Box::new(|| vec![(1, 1, Err("write failed".into()))]));
+        receiver.complete_update_close();
+        assert!(!completed.load(Ordering::Acquire));
+        receiver.services.flush_autosaves = Some(Box::new(Vec::new));
+        receiver.complete_update_close();
+        assert!(completed.load(Ordering::Acquire));
+    }
 
     #[test]
     fn parked_update_editor_opens_only_its_single_file_offer() {
