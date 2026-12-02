@@ -73,6 +73,12 @@ const H: i32 = 480;
 /// How long a test waits for the GPU.
 const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Poll for what is left of `deadline`: a loop that waits for read-backs ends with a failed
+/// assertion when the device stalls, not after one `WAIT` per poll with the GPU lock held.
+fn poll_within(g: &Gpu, readback: &MaskReadback, deadline: std::time::Instant) -> Vec<((i32, i32), Vec<f32>, u64)> {
+    readback.poll(&g.device, Some(deadline.saturating_duration_since(std::time::Instant::now())))
+}
+
 /// A plain round dab of `radius` at (x, y).
 fn dab_at(x: f64, y: f64, radius: f32) -> GpuDab {
     let brush = BrushSettings { size: radius * 2.0, ..BrushSettings::default() };
@@ -89,11 +95,12 @@ fn every_cell() -> Vec<GpuDab> {
 fn read_back(g: &Gpu, readback: &MaskReadback, layer: LayerId, keys: &[(i32, i32)], tag: u64) -> Vec<((i32, i32), Vec<f32>, u64)> {
     let mut pending = keys.to_vec();
     let mut tiles = Vec::new();
-    for _ in 0..100 {
+    let deadline = std::time::Instant::now() + WAIT;
+    while std::time::Instant::now() < deadline {
         let taken = readback.request(&g.comp, &g.device, &g.queue, layer, &pending, tag).expect("a layer with an external mask");
         pending.drain(..taken);
         assert!(readback.in_flight() <= MAX_IN_FLIGHT);
-        tiles.extend(readback.poll(&g.device, Some(WAIT)));
+        tiles.extend(poll_within(g, readback, deadline));
         if pending.is_empty() && readback.in_flight() == 0 {
             break;
         }
@@ -442,8 +449,9 @@ fn request_all_goes_past_the_in_flight_cap() {
     readback.request_all(&g.comp, &g.device, &g.queue, layer, &keys, 9).expect("a layer with an external mask");
     assert!(readback.in_flight() > photocraft_gpu::MAX_IN_FLIGHT, "every buffer is out at once: {}", readback.in_flight());
     let mut back = Vec::new();
-    for _ in 0..100 {
-        back.extend(readback.poll(&g.device, Some(WAIT)));
+    let deadline = std::time::Instant::now() + WAIT;
+    while std::time::Instant::now() < deadline {
+        back.extend(poll_within(&g, &readback, deadline));
         if readback.in_flight() == 0 {
             break;
         }
@@ -559,8 +567,9 @@ fn zero_tiles_come_back_in_request_order() {
         assert_eq!(readback.request(&g.comp, &g.device, &g.queue, layer, &[key], tag), Ok(1));
     }
     let mut tags = Vec::new();
-    for _ in 0..100 {
-        tags.extend(readback.poll(&g.device, Some(WAIT)).into_iter().map(|(_, _, tag)| tag));
+    let deadline = std::time::Instant::now() + WAIT;
+    while std::time::Instant::now() < deadline {
+        tags.extend(poll_within(&g, &readback, deadline).into_iter().map(|(_, _, tag)| tag));
         if readback.in_flight() == 0 {
             break;
         }
@@ -765,4 +774,62 @@ fn a_tile_at_the_edge_of_the_coordinate_range_reads_as_absent() {
     let tiles = read_back(&g, &readback, layer, &[(i32::MAX, i32::MAX), (i32::MIN, 0)], 1);
     assert_eq!(tiles.len(), 2);
     assert!(tiles.iter().all(|(_, values, _)| values.iter().all(|v| *v == 0.0)));
+}
+
+/// A tail, recorded and submitted, whatever comes of it.
+fn try_tail(g: &mut Gpu, layer: LayerId, dabs: &[GpuDab]) -> Result<usize, Unsupported> {
+    let mut encoder = g.device.create_command_encoder(&Default::default());
+    let saved = g.comp.stamp_tail(&g.device, &g.queue, &mut encoder, layer, dabs);
+    g.queue.submit([encoder.finish()]);
+    saved
+}
+
+/// A tail that cannot be made leaves the one before it in the mask, and still restorable: what
+/// the refused call recorded is dropped, as the canvas does on an error.
+#[test]
+fn a_refused_tail_leaves_the_previous_tail_restorable() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    stamp(&mut g, layer, &[dab_at(100.0, 100.0, 10.0)]);
+    let before = mask_of(&g, layer);
+    try_tail(&mut g, layer, &[dab_at(100.0, 100.0, 20.0)]).expect("a tail");
+    let with_tail = mask_of(&g, layer);
+    assert!(with_tail != before, "the tail is in the mask");
+    // The next tail needs a cell nothing has made: its allocation fails.
+    g.comp.fail_layer_allocs(1);
+    let mut dropped = g.device.create_command_encoder(&Default::default());
+    let refused = g.comp.stamp_tail(&g.device, &g.queue, &mut dropped, layer, &[dab_at(356.0, 100.0, 20.0)]);
+    assert!(refused.is_err(), "{refused:?}");
+    drop(dropped);
+    assert!(mask_of(&g, layer) == with_tail, "a refused tail changes nothing");
+    let mut encoder = g.device.create_command_encoder(&Default::default());
+    g.comp.restore_tail(&mut encoder, layer);
+    g.queue.submit([encoder.finish()]);
+    assert!(mask_of(&g, layer) == before, "the previous tail is still taken back");
+}
+
+/// The backup of a tail is memory like the mask's cells: it counts against the resident budget,
+/// and a tail that fits the backup the layer already holds does not pay for it again.
+#[test]
+fn a_tail_backup_counts_against_the_resident_budget() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    stamp(&mut g, layer, &[dab_at(100.0, 100.0, 10.0)]);
+    let before = mask_of(&g, layer);
+    // Room for the cell alone: a tail inside it adds no cell, but its backup does not fit.
+    let cells = g.comp.resident_bytes();
+    g.comp.set_resident_budget(cells);
+    let tail = [dab_at(100.0, 100.0, 20.0)];
+    let refused = try_tail(&mut g, layer, &tail);
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(mask_of(&g, layer) == before, "a refused tail changes nothing");
+    g.comp.set_resident_budget(cells + (4 << 20));
+    try_tail(&mut g, layer, &tail).expect("a tail with room for its backup");
+    // The backup is paid for: the same tail again needs nothing more, whatever the budget says.
+    g.comp.set_resident_budget(cells);
+    try_tail(&mut g, layer, &tail).expect("a tail that fits the backup already held");
 }

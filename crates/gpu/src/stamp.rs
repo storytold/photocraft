@@ -144,6 +144,8 @@ struct SavedTile {
 /// tail was stamped ([`Compositor::stamp_tail`]): an atlas of tile slots in the mask's format.
 pub(crate) struct TailSave {
     atlas: Option<(wgpu::Texture, u32)>,
+    /// The bytes the atlas takes, charged against the resident budget.
+    bytes: u64,
     saved: Vec<SavedTile>,
 }
 
@@ -159,6 +161,8 @@ struct PreparedCells {
     /// [`External::area`] once they are.
     area: Rect,
     cells: Vec<(CellPlan, Resident)>,
+    /// The bytes they add to the resident pages.
+    incoming: u64,
 }
 
 /// The page cells `r` overlaps.
@@ -376,7 +380,7 @@ impl Compositor {
             let cell = external_cell(texture, ext, plan.desired);
             cells.push((plan, cell));
         }
-        Ok(PreparedCells { area, cells })
+        Ok(PreparedCells { area, cells, incoming })
     }
 
     /// Put the prepared cells in `layer`'s mask, recording the copy of what a grown cell held
@@ -417,7 +421,9 @@ impl Compositor {
     /// tail's tiles is not touched, so what a tail costs follows its size. Everything is recorded
     /// into `encoder`, in this order; copies are bit copies, so restoring gives the mask exactly as
     /// it was. Returns the number of tiles saved. A tail whose cells or backup don't fit the
-    /// resident budget, or can't be allocated, is [`Unsupported`] and stamps nothing.
+    /// resident budget, or can't be allocated, is [`Unsupported`] and stamps nothing: the previous
+    /// tail is then still there and still restorable, as nothing is recorded until what can fail
+    /// has succeeded.
     pub fn stamp_tail(
         &mut self,
         device: &wgpu::Device,
@@ -426,17 +432,18 @@ impl Compositor {
         layer: LayerId,
         dabs: &[GpuDab],
     ) -> Result<usize, Unsupported> {
-        self.restore_tail(encoder, layer);
         let Some(ext) = self.external.get(&layer).copied() else {
             return Err(Unsupported("the layer has no external mask (begin_external_mask)".into()));
         };
         let rects: Vec<Rect> = dabs.iter().map(|d| d.rect).collect();
         if rects.iter().all(Rect::is_empty) {
+            self.restore_tail(encoder, layer);
             return Ok(0);
         }
-        // The cells are made (or grown) before their tiles are saved, so that a tile nothing was
-        // stamped into is saved as the zeros it is. The mask changes only once the backup is
-        // there too.
+        // What can fail comes first, with the previous tail untouched: its restore is recorded
+        // once the new cells and backup exist. The cells are made (or grown) before their tiles
+        // are saved, so that a tile nothing was stamped into is saved as the zeros it is. The mask
+        // changes only once the backup is there too.
         let prepared = self.prepare_cells(device, layer, &ext, &rects)?;
         let (page, tile) = (self.page as i32, TILE);
         let mut tiles = BTreeSet::new();
@@ -449,12 +456,18 @@ impl Compositor {
         }
         let slots = tiles.len() as u32;
         let have = self.tails.get(&layer).and_then(|t| t.atlas.as_ref()).map_or(0, |(_, n)| *n);
+        let mut grown = None;
         if have < slots {
-            // Nothing is saved at this point (restored above): a bigger atlas starts empty.
             let rows = slots.div_ceil(TAIL_COLS).next_power_of_two();
             let (w, h) = (TAIL_COLS * tile as u32, rows * tile as u32);
             if h > device.limits().max_texture_dimension_2d {
                 return Err(Unsupported(format!("the smoothing tail reaches {slots} tiles: more than the backup texture holds")));
+            }
+            // The backup counts with the pages: the atlas it replaces stays until the new one is in.
+            let bytes = u64::from(w) * u64::from(h) * ext.kind.bytes_per_pixel() as u64;
+            let held: u64 = self.tails.values().map(|t| t.bytes).sum();
+            if self.resident_bytes().saturating_add(prepared.incoming).saturating_add(held).saturating_add(bytes) > self.resident_budget {
+                return Err(over_budget());
             }
             let (texture, error) = first_error(device, || {
                 device.create_texture(&wgpu::TextureDescriptor {
@@ -471,7 +484,13 @@ impl Compositor {
             if let Some(e) = error {
                 return Err(Unsupported(format!("couldn't allocate the smoothing tail's backup: {e}")));
             }
-            self.tails.insert(layer, TailSave { atlas: Some((texture, rows * TAIL_COLS)), saved: Vec::new() });
+            grown = Some(TailSave { atlas: Some((texture, rows * TAIL_COLS)), bytes, saved: Vec::new() });
+        }
+        // Nothing can fail from here on (but the stamp itself, which finds its cells in place).
+        self.restore_tail(encoder, layer);
+        if let Some(save) = grown {
+            // Nothing is saved at this point (restored above): a bigger atlas starts empty.
+            self.tails.insert(layer, save);
         }
         self.commit_cells(encoder, layer, prepared);
         let mut saved = Vec::with_capacity(tiles.len());
