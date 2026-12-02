@@ -92,7 +92,7 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
     let mode = if o.gradient_behind && target == json!("pixels") { "behind" } else { o.gradient_blend_mode.label() };
     let params = json!({
         "from": from, "to": to, "style": o.gradient_style, "reverse": o.gradient_reverse, "dither": o.gradient_dither,
-        "opacity": o.fill_opacity, "mode": mode, "target": target,
+        "opacity": o.fill_opacity, "mode": mode, "target": target, "classic": o.gradient_classic,
     });
     let status = (app.ui.status.clone(), app.ui.status_error);
     let result = app.run("paint.gradient", params);

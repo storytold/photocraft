@@ -1,6 +1,7 @@
 //! #18637: a Gradient mode drag into the layer mask of a hidden or Lock All pixel layer opens the reference
 //! application's one-button alert on release, changes nothing and adds no History state. A disabled mask on a shown,
-//! unlocked layer is still drawn into. CLI and automation callers get the same words from `paint.gradient`.
+//! unlocked layer is still drawn into. CLI and automation callers get the same words from `paint.gradient` with
+//! `"classic": false`. Classic mode, and a call without the flag, keep the refusals from before (#18902).
 
 use serde_json::json;
 
@@ -84,14 +85,56 @@ fn a_disabled_mask_on_a_shown_unlocked_layer_is_still_drawn_into() {
     assert_ne!(mask_pixels(&app), before, "the gradient is drawn into the mask");
 }
 
-/// Automation callers get the same words.
+/// Automation callers that ask for Gradient mode get the same words.
 #[test]
 fn the_engine_refuses_with_the_same_text() {
-    let gradient = json!({"from": [20.0, 60.0], "to": [180.0, 60.0], "target": "mask"});
+    let gradient = json!({"from": [20.0, 60.0], "to": [180.0, 60.0], "target": "mask", "classic": false});
     for (props, message) in [(json!({"visible": false}), HIDDEN), (json!({"locks": {"all": true}}), LOCKED)] {
         let mut app = app();
         app.run("layer.setProps", props).unwrap();
         let err = app.session.execute("paint.gradient", gradient.clone()).unwrap_err().to_string();
         assert!(err.contains(message), "{err}");
     }
+}
+
+/// A Classic call, or one that doesn't say its mode, keeps the generic refusals (#18902).
+#[test]
+fn a_classic_or_unflagged_call_keeps_the_generic_refusals() {
+    for classic in [Some(true), None] {
+        for (props, gradient_text) in [(json!({"visible": false}), HIDDEN), (json!({"locks": {"all": true}}), LOCKED)] {
+            let mut app = app();
+            app.run("layer.setProps", props).unwrap();
+            let mut gradient = json!({"from": [20.0, 60.0], "to": [180.0, 60.0], "target": "mask"});
+            if let Some(classic) = classic {
+                gradient["classic"] = json!(classic);
+            }
+            let err = app.session.execute("paint.gradient", gradient).unwrap_err().to_string();
+            assert!(!err.contains(gradient_text) && err.contains("Could not complete your request"), "{classic:?}: {err}");
+        }
+    }
+}
+
+/// Classic mode on a Lock All layer's mask: the status bar keeps the generic text that names the layer, no alert (#18902).
+#[test]
+fn classic_lock_all_mask_keeps_the_status_bar_text() {
+    let mut app = app();
+    app.ui.tool_options.gradient_classic = true;
+    app.run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
+    let (steps, before) = (history(&app), mask_pixels(&app));
+    drag(&mut app);
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    assert!(app.ui.status_error && app.ui.status.contains("\"LockMask\" is locked"), "{}", app.ui.status);
+    assert_eq!(history(&app), steps);
+    assert_eq!(mask_pixels(&app), before);
+}
+
+/// Classic mode on a hidden layer's mask keeps its press-time alert and text (#18902).
+#[test]
+fn classic_hidden_mask_keeps_the_press_alert() {
+    let mut app = app();
+    app.ui.tool_options.gradient_classic = true;
+    app.run("layer.setProps", json!({"visible": false})).unwrap();
+    let none = egui::Modifiers::NONE;
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 60.0, pressure: 1.0 }, none);
+    assert_eq!(alerts(&app), ["Could not use the gradient tool because the target layer is hidden.".to_string()]);
 }

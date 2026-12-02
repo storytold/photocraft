@@ -97,9 +97,10 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
 
 /// Why `paint.gradient` with `params` (its `target` filled in) can't draw into a pixel layer's mask (#18637): the layer is
 /// hidden, else it has Lock All. A hidden or locked adjustment, fill or group layer's mask was not measured and keeps the
-/// generic refusals.
+/// generic refusals. These texts are Gradient mode's: a Classic call (`"classic": true`) or one without the flag keeps the
+/// generic refusals too (#18902).
 fn gradient_mask_refusal(s: &Session, params: &Value) -> Option<&'static str> {
-    if crate::channel_cmds::target_of(params) != crate::channel_cmds::Target::Mask {
+    if params.get("classic").and_then(Value::as_bool) != Some(false) || crate::channel_cmds::target_of(params) != crate::channel_cmds::Target::Mask {
         return None;
     }
     let st = s.active()?;
