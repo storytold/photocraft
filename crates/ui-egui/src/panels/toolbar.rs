@@ -431,9 +431,10 @@ fn show_drawer(
 /// column.
 fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
     let tools = &app.session.tools;
-    // In Quick Mask the chips show the Quick Mask pair in grey, the tone it paints the mask with (#17490).
+    // The chips show the tone of the current swatches on a mask or an ordinary alpha channel.
+    let show_gray = tools.quick_mask_on || app.layer_mask_targeted() || crate::panels::color::alpha_target(app);
     let shown = |c: [f32; 4]| {
-        if !tools.quick_mask_on {
+        if !show_gray {
             return c;
         }
         let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0);
@@ -478,3 +479,7 @@ fn chip_command(app: &mut PhotocraftApp, id: &str) {
         crate::type_tool::foreground_changed(app);
     }
 }
+
+#[cfg(test)]
+#[path = "../swatches_mask_target_tests.rs"]
+mod swatches_mask_target_tests;
