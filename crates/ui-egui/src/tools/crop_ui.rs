@@ -61,6 +61,29 @@ pub(crate) fn delete_forced(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| photocraft_engine::image_cmds::crop_deletes_always(st.doc.mode))
 }
 
+/// Why the Fill select's Content-Aware Fill entry is greyed, `None` while it can be picked (#17686): it synthesises
+/// pixels on a plain pixel layer, or on the Background when that is the only layer. A smart object, a shape, type or
+/// adjustment layer, or the Background with other layers above it, greys it. A selection of several layers and the
+/// other layer kinds were not measured and keep it enabled.
+pub(crate) fn content_aware_unavailable(app: &PhotocraftApp) -> Option<String> {
+    use photocraft_doc::LayerContent;
+    let st = app.session.active()?;
+    if st.selected_layers().len() > 1 {
+        return None;
+    }
+    let layer = st.doc.layer(st.active_layer()?)?;
+    match &layer.content {
+        LayerContent::Smart(_) | LayerContent::Shape(_) | LayerContent::Text(_) | LayerContent::Adjustment(_) => {
+            let kind = layer.content.kind_name().to_lowercase();
+            Some(format!("Content-Aware Fill is unavailable with {} {kind} layer active", layer.content.article()))
+        }
+        LayerContent::Raster(_) if st.doc.is_background(layer.id) && st.doc.layers.len() > 1 => {
+            Some("Content-Aware Fill is unavailable with the Background active while the document has other layers".to_string())
+        }
+        _ => None,
+    }
+}
+
 /// The options the tool works with: the stored ones, with Delete Cropped Pixels on where the document forces it. The
 /// stored option keeps the user's value for the next document.
 pub(crate) fn settings(app: &PhotocraftApp) -> CropSettings {
