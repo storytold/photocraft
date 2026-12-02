@@ -1,6 +1,6 @@
 //! #18451: with two or more shape layers selected, each Layer › Combine Shapes entry adds one History state named as
 //! the entry. Unite Shapes at Overlap and Subtract Shapes at Overlap used the names these entries had before #11455.
-//! With one shape layer the entries set the operation of its components, a step that keeps the name "Edit Shape".
+//! With an explicit shape target the entries set the operation of its components, keeping the name "Edit Shape".
 
 use serde_json::{Value, json};
 
@@ -42,17 +42,19 @@ fn merging_shape_layers_adds_one_state_named_as_the_entry() {
     }
 }
 
-/// Outside the measurement: on one shape layer the entries set the operation of its components.
 #[test]
-fn one_shape_layer_keeps_edit_shape() {
+fn an_explicit_shape_target_keeps_edit_shape() {
     let edit = (1, Some("Edit Shape".to_string()));
     for (cmd, _) in ENTRIES {
         // Two selected shape layers, narrowed to one by `layer`.
         let (mut s, b) = two_selected_shapes();
         s.execute("shape.create", json!({"addTo": b, "rect": [50, 50, 10, 10]})).unwrap();
         assert_eq!(run(&mut s, cmd, json!({"layer": b})), edit, "{cmd} with a layer");
-        // One selected shape layer.
+        // One selected shape still needs an explicit target.
         s.execute("layer.select", json!({"layer": b})).unwrap();
-        assert_eq!(run(&mut s, cmd, json!({})), edit, "{cmd} with one layer selected");
+        let history = s.active().unwrap().history.past_len();
+        assert!(s.execute(cmd, json!({})).is_err(), "{cmd} with one implicit layer");
+        assert_eq!(s.active().unwrap().history.past_len(), history);
+        assert_eq!(run(&mut s, cmd, json!({"layer": b})), edit, "{cmd} with one explicit layer");
     }
 }
