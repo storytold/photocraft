@@ -149,6 +149,10 @@ pub(crate) mod params {
             ..ParamFamily::new(|key| key == "file.automate.batch", filter_dialog::run)
         },
         ParamFamily { document: Some(file_info_document), ..ParamFamily::new(|key| key == "file.fileInfo", run_file_info) },
+        ParamFamily {
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == crate::view_cmds::dialogs::DATA_SETS, crate::view_cmds::dialogs::data_sets_run)
+        },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
         crate::prefs_ui::PRESETS_FAMILY,
         crate::swatches_ui::SWATCH_NAME_FAMILY,
@@ -462,6 +466,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     preset_group_prompt::answer,
     open_prompt::answer_prompt,
     alerts::answer,
+    crate::view_cmds::dialogs::data_sets_answer,
     contact_sheet_ui::answer,
     crate::jobs_ui::answer,
     crate::gpu_status::answer,
