@@ -108,6 +108,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
+            "type.setDefaultFontSizeAutomatically" => auto_type_size_row(ui, draft),
             _ => {}
         }
         false
@@ -123,6 +124,20 @@ impl CustomSettings<PrefPages> for PrefsCustom {
 
     fn nested_open(&self) -> bool {
         self.picker_open
+    }
+}
+
+/// A draft-only Type preference with its localized hover explanation.
+fn auto_type_size_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let key = "type.setDefaultFontSizeAutomatically";
+    let mut on = draft.get(key).unwrap_or(true);
+    let was = on;
+    Checkbox::new(Bind::bound(&mut on))
+        .label(tl!("Set default font size automatically"))
+        .tooltip(tl!("Calculate and set the default font size based on document resolution and zoom factor"))
+        .show(ui);
+    if on != was {
+        draft.set(key, &on);
     }
 }
 

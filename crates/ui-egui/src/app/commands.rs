@@ -384,6 +384,8 @@ impl PhotocraftApp {
         // A pen path under construction belongs to the document it was started on too.
         vector_ui::cancel_stale(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
+        // Explicit new-type sizes belong to this open document, never to a later tab that reuses its id.
+        self.ui.type_size_overrides.retain(|id, _| ids.contains(id));
         // Where the document of view `i` is now. Views not tracked yet keep their index.
         let now = |i: usize| match self.view_docs.get(i) {
             Some(id) => ids.iter().position(|d| d == id),

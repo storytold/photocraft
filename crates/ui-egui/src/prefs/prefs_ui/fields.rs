@@ -199,6 +199,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb", "performance.memoryUsagePercent"] {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
+    // The Type checkbox has a hover tooltip, drawn by its own standard checkbox row.
+    tweak(&mut rules, "type.setDefaultFontSizeAutomatically", |r| r.label("Set default font size automatically").custom_rows());
+
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
 

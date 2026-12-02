@@ -44,6 +44,10 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
         }
         if let Ok(opts) = serde_json::from_value(cur) {
             *app.ui.tool_options = opts;
+            if stored.get("type_size").is_some() {
+                let size = app.ui.tool_options.type_size;
+                crate::type_tool::remember_size_choice(app, size);
+            }
         }
     }
     // As the options bar does: a crop preset's ratio (or W x H) fits the frame at once.
