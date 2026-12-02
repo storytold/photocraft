@@ -714,3 +714,7 @@ mod layers_vector_mask_click_tests;
 #[cfg(test)]
 #[path = "layers_mask_menu_tests.rs"]
 mod layers_mask_menu_tests;
+
+#[cfg(test)]
+#[path = "mask_dblclick_question_tests.rs"]
+mod mask_dblclick_question_tests;
