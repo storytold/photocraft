@@ -97,13 +97,13 @@ pub fn read_rgba(src: &Surface, area: Rect, purpose: &str) -> Result<Vec<[f32; 4
 /// a paste into a layer mask or channel, which keeps the pasted pixels' luminosity (#1035).
 pub fn composite_over(surf: &mut Surface, src: &Surface, area: Rect, limit: Option<&Surface>) -> Result<()> {
     let source = Source::Pixels(area, read_rgba(src, area, "pasting pixels")?);
-    blend_into(surf, area, &source, limit, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false })
+    blend_into(surf, area, &source, limit, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, mask_target: false })
 }
 
 /// `area` of `surf` filled with an opaque `color` (Normal, 100 %), weighted by `sel` when given:
 /// Clear on a targeted alpha channel or the Quick Mask (#2734).
 pub fn fill_color(surf: &mut Surface, area: Rect, color: [f32; 4], sel: Option<&Surface>) -> Result<()> {
-    blend_into(surf, area, &Source::Color(color), sel, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false })
+    blend_into(surf, area, &Source::Color(color), sel, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, mask_target: false })
 }
 
 /// Reuse Edit › Fill's compositing for Edit › Stroke. The stroke's rasterized band
@@ -124,7 +124,7 @@ pub fn blend_color_mask(
         Some(cmyk) if color[3] >= 1.0 => Source::Cmyk { rgba: color, cmyk },
         _ => Source::Color(color),
     };
-    blend_into(surf, area, &source, Some(coverage), Blend { mode, opacity, keep_alpha: preserve_transparency, restore: false })
+    blend_into(surf, area, &source, Some(coverage), Blend { mode, opacity, keep_alpha: preserve_transparency, restore: false, mask_target: false })
 }
 
 /// How the source goes onto the target.
@@ -136,6 +136,9 @@ pub struct Blend {
     pub keep_alpha: bool,
     /// Normal mode replaces the pixels, transparency included (History: back to that state).
     pub restore: bool,
+    /// The target is a mask or channel (Quick Mask, alpha channel, layer or filter mask), not layer
+    /// pixels. Only there does an exact 8-bit half at 50 % coverage round down (#17486).
+    pub mask_target: bool,
 }
 
 /// `d` moved towards `c` by `k`, in premultiplied space (straight RGBA in and out).
@@ -230,7 +233,7 @@ impl<'a> Mask<'a> {
 
 /// Blend into one tile's encoded pixels (`bytes`, the tile at `origin`) over `tr`.
 pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rect, tr: Rect, source: &Source, mask: Option<&Mask>, b: Blend) {
-    let Blend { mode, opacity, keep_alpha, restore } = b;
+    let Blend { mode, opacity, keep_alpha, restore, mask_target } = b;
     let n = fmt.channels();
     let bpp = fmt.bytes_per_pixel();
     let blend = if mode == BlendMode::Dissolve { BlendMode::Normal } else { mode };
@@ -316,11 +319,12 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
                 o[3] = d[3];
             }
             let m = from_rgba_into(fmt, o, &mut enc);
-            // A one-channel 8-bit target (Quick Mask, alpha channel, mask) mixed at 50 % coverage
-            // takes an exact half between two levels down, as the reference application does:
-            // Black at 50 % over 255 is 127, not 128 (#17486). Other coverages were not measured
-            // and keep rounding a half up (30 % Black over 255 stays 179).
-            if n == 1 && fmt.sample == SampleType::U8 && (k - 0.5).abs() < 1e-6 {
+            // An 8-bit mask or channel target (Quick Mask, alpha channel, mask) mixed at 50 %
+            // coverage takes an exact half between two levels down, as the reference application
+            // does: Black at 50 % over 255 is 127, not 128 (#17486). Other coverages and pixel
+            // layers (even a one-channel Grayscale layer) were not measured and keep rounding a
+            // half up (30 % Black over 255 stays 179).
+            if mask_target && n == 1 && fmt.sample == SampleType::U8 && (k - 0.5).abs() < 1e-6 {
                 enc[0] = half_down_u8(enc[0]);
             }
             photocraft_raster::encode_pixel(fmt, enc.get(..m.min(n)).unwrap_or(&[]), pb);

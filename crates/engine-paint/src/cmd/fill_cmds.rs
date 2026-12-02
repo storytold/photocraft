@@ -151,7 +151,8 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit("Fill", |doc, _| {
             let sel = doc.selection.clone();
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
-            blend_into(surf, area, &source, sel.as_ref(), Blend { mode, opacity, keep_alpha: preserve || lock, restore })?;
+            let mask_target = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
+            blend_into(surf, area, &source, sel.as_ref(), Blend { mode, opacity, keep_alpha: preserve || lock, restore, mask_target })?;
             Ok(())
         })
     })?;
@@ -171,6 +172,9 @@ mod tests;
 
 #[cfg(test)]
 mod mode_by_document_tests;
+
+#[cfg(test)]
+mod target_kind_rounding_tests;
 
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]

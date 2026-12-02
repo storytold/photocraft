@@ -1,7 +1,7 @@
 //! Edit › Fill at 50 % opacity into a one-channel 8-bit target (Quick Mask, alpha channel,
 //! mask): an exact half between two 8-bit levels rounds down, as in the reference application,
 //! where Black at 50 % over a 255 Quick Mask gives 127 (#17486). Other opacities (not measured),
-//! full-opacity blends and pixel layers keep their values.
+//! full-opacity blends and pixel layers (even one-channel ones) keep their values.
 
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
@@ -25,8 +25,13 @@ fn quick_mask() -> Surface {
     s
 }
 
+/// Fill a mask or channel target (`mask_target`), as Edit › Fill does for the Quick Mask.
 fn fill(surf: &mut Surface, color: [f32; 4], mode: BlendMode, opacity: f32) {
-    blend_into(surf, AREA, &Source::Color(color), None, Blend { mode, opacity, keep_alpha: false, restore: false }).unwrap();
+    fill_target(surf, color, mode, opacity, true);
+}
+
+fn fill_target(surf: &mut Surface, color: [f32; 4], mode: BlendMode, opacity: f32, mask_target: bool) {
+    blend_into(surf, AREA, &Source::Color(color), None, Blend { mode, opacity, keep_alpha: false, restore: false, mask_target }).unwrap();
 }
 
 /// Channel 0 at (`x`, `y`) as an 8-bit level.
@@ -56,7 +61,7 @@ fn gray_multiply_and_screen_keep_their_values() {
 fn pixel_layer_fill_at_50_percent_keeps_todays_value() {
     let mut layer = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
     layer.fill_rect(AREA, &[1.0, 1.0, 1.0, 1.0]);
-    fill(&mut layer, gray(0), BlendMode::Normal, 0.5);
+    fill_target(&mut layer, gray(0), BlendMode::Normal, 0.5, false);
     let px = layer.pixel(100, 50);
     assert_eq!((px[0] * 255.0).round() as u8, 128, "an RGB layer still rounds 127.5 up");
 }
@@ -77,4 +82,12 @@ fn black_at_30_percent_over_white_quick_mask_keeps_179() {
     fill(&mut q, gray(0), BlendMode::Normal, 0.3);
     assert_eq!(level(&q, 100, 50), 179, "inside, over 255");
     assert_eq!(level(&q, 10, 10), 0, "outside, over 0");
+}
+
+#[test]
+fn one_channel_pixel_layer_at_50_percent_keeps_todays_value() {
+    // A Grayscale 8-bit layer with no alpha is one channel like the Quick Mask, but it is pixels.
+    let mut layer = quick_mask();
+    fill_target(&mut layer, gray(0), BlendMode::Normal, 0.5, false);
+    assert_eq!(level(&layer, 100, 50), 128, "a pixel layer still rounds 127.5 up");
 }
