@@ -548,7 +548,7 @@ fn a_shape_properties_gradient_color_well_samples_only_the_requested_stop() -> R
             return Err("the fixture must create a gradient".into());
         };
         *opacity_stops = photocraft_io::gradient_bake::bake_interpolation_opacity(&source).ok_or("the fixture must have baked opacity stops")?;
-        *interpolation = Some(source);
+        *interpolation = Some(Box::new(source));
         photocraft_engine::vector_cmds::with_shape(&mut app.session, layer, "Test gradient", |shape, _| {
             match which {
                 Paint::Fill => shape.fill = Some(gradient.clone()),
