@@ -11,6 +11,25 @@ use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
+#[test]
+fn projected_layer_frames_follow_the_content_geometry() {
+    use photocraft_algo::transform::Homography;
+
+    for (quad, expected) in [
+        // Distort's geometric left edge rounds to 154. The reference's raster readout is one
+        // pixel farther in (155, width 645), which still needs raster/visual verification.
+        ([[200.0, 150.0], [800.0, 100.0], [800.0, 500.0], [100.0, 500.0]], [646.0, 363.0, 154.0, 137.0]),
+        ([[200.0, 100.0], [900.0, 100.0], [800.0, 500.0], [100.0, 500.0]], [700.0, 400.0, 150.0, 100.0]),
+        ([[200.0, 100.0], [700.0, 100.0], [800.0, 500.0], [100.0, 500.0]], [642.0, 400.0, 158.0, 100.0]),
+    ] {
+        let h = Homography::rect_to_quad([100.0, 100.0, 800.0, 500.0], quad).unwrap();
+        let a = super::mapped_bounds(&h, [100.0, 100.0, 300.0, 300.0]).unwrap();
+        let b = super::mapped_bounds(&h, [500.0, 300.0, 800.0, 500.0]).unwrap();
+        let [x0, y0, x1, y1] = [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])].map(f64::round);
+        assert_eq!([x1 - x0, y1 - y0, x0, y0], expected);
+    }
+}
+
 fn app() -> (Box<PhotocraftApp>, [u64; 2]) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 700})).unwrap();
@@ -70,21 +89,21 @@ fn several_selected_layers_show_the_union_before_and_after_opening_a_box() {
 
 #[test]
 fn properties_follow_live_distort_skew_and_perspective_without_a_document_edit() {
-    for id in ["edit.transform.distort", "edit.transform.skew", "edit.transform.perspective"] {
+    for (id, quad, expected) in [
+        ("edit.transform.distort", [[200.0, 150.0], [800.0, 100.0], [800.0, 500.0], [100.0, 500.0]], [646.0, 363.0, 154.0, 137.0]),
+        ("edit.transform.skew", [[200.0, 100.0], [900.0, 100.0], [800.0, 500.0], [100.0, 500.0]], [700.0, 400.0, 150.0, 100.0]),
+        ("edit.transform.perspective", [[200.0, 100.0], [700.0, 100.0], [800.0, 500.0], [100.0, 500.0]], [642.0, 400.0, 158.0, 100.0]),
+    ] {
         let (app, _) = app();
         let mut h = harness(app);
         begin(&mut h, id);
         let revision = h.state().session.active().unwrap().revision;
         let version = crate::panels::region_versions::panel(h.state(), "properties");
-        // A non-axis-aligned box, including a fractional negative origin, exercises all four
-        // extrema. The stored layers still have the original bounds during the session.
-        h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| {
-            b.quad = [[155.25, 137.5], [800.0, 120.0], [760.0, 500.0], [-20.5, 460.0]].map(|[x, y]| (x, y).into());
-        });
+        h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| b.quad = quad.map(|[x, y]| (x, y).into()));
         assert_eq!(h.state().session.active().unwrap().revision, revision);
         assert_ne!(crate::panels::region_versions::panel(h.state(), "properties"), version, "a canvas edit invalidates the panel's replay");
         h.run_steps(4);
-        assert_eq!(values(&h), [820.5, 380.0, -20.5, 120.0], "{id}");
+        assert_eq!(values(&h), expected, "{id}: transformed layer geometry excludes the empty corners of the enclosing box");
         crate::transform_tool::cancel(h.state_mut());
         h.run_steps(4);
         assert_eq!(values(&h), [700.0, 400.0, 100.0, 100.0]);

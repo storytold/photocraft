@@ -8,6 +8,7 @@ use craft::ui::contract::{Bind, Props as _, Show as _, Sizing, clicked};
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
 
+use photocraft_algo::transform::Homography;
 use photocraft_doc::{Layer, LayerContent, LayerId};
 use serde_json::json;
 
@@ -15,19 +16,40 @@ use crate::PhotocraftApp;
 
 pub(super) mod adjustments;
 
-/// Bounds shown for a selection of several layers. The open box has document-space corners,
-/// while the stored layers keep their original geometry until the transform is committed.
+/// Maps a layer's content frame through the open transform, excluding the empty corners of the
+/// selection's enclosing box. These are geometry reads, so dragging never resamples the layers.
+fn mapped_bounds(h: &Homography, [x0, y0, x1, y1]: [f64; 4]) -> Option<[f64; 4]> {
+    let points = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| h.apply(x, y));
+    if points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+        return None;
+    }
+    let [(x, y), rest @ ..] = points;
+    Some(rest.into_iter().fold([x, y, x, y], |b, (x, y)| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]))
+}
+
+/// Bounds shown for several selected layers. Their stored geometry stays unchanged until the
+/// transform commits, so the live readout maps each layer before joining the frames (#17862).
 pub(super) fn transform_bounds(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
+    use photocraft_engine::transform_cmds as tc;
     let st = app.session.active()?;
     if st.selected_layers().len() <= 1 {
         return None;
     }
     if let Some(t) = app.ui.transform.as_ref().filter(|t| t.layer == layer.id.0 && !t.selection && t.target.is_none() && t.path.is_none()) {
-        let [first, rest @ ..] = t.session.quad();
-        let bounds = rest.into_iter().fold([first.x, first.y, first.x, first.y], |b, p| [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)]);
-        return bounds.into_iter().all(f64::is_finite).then_some(bounds);
+        let h = Homography::rect_to_quad(t.rect_array(), t.quad_array())?;
+        let mut bounds: Option<[f64; 4]> = None;
+        for selected in st.selected_layers().iter().filter_map(|id| st.doc.layer(*id)) {
+            let b = tc::transform_bounds(&st.doc, selected);
+            if b.is_empty() {
+                continue;
+            }
+            let b = mapped_bounds(&h, [b.x0, b.y0, b.x1, b.y1].map(f64::from))?;
+            bounds = Some(bounds.map_or(b, |a| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]));
+        }
+        // Pixel frames are integral, including the live readout of their transformed edges.
+        return bounds.map(|b| b.map(f64::round));
     }
-    let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, st.selected_layers());
+    let b = tc::transform_frame_of(&st.doc, st.selected_layers());
     (!b.is_empty()).then(|| [b.x0, b.y0, b.x1, b.y1].map(f64::from))
 }
 
