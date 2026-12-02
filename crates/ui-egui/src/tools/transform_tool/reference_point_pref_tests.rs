@@ -50,13 +50,22 @@ fn assert_checked(h: &AppHarness, label: &str, on: bool) {
     assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(state), "{label}");
 }
 
-fn assert_transform(h: &AppHarness, show: bool) {
+fn assert_transform(h: &mut AppHarness, show: bool) {
     assert_checked(h, BAR_LABEL, show);
     assert_eq!(h.query_all_by_role_and_label(Role::Button, POINT_LABEL).next().is_some(), show, "the canvas reference point");
     let transform = &h.state().ui.transform.as_ref().expect("Free Transform is open").session;
     assert_eq!(transform.reference_point(), show, "the box's visibility");
     if show {
         assert_eq!(transform.pivot(), transform.rect().center(), "the reference point begins at the center");
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let ctx = h.ctx.clone();
+        let (request, _receiver) = crate::control::ControlRequest::new("ui.inspect", json!({}));
+        let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
+            panic!("ui.inspect returns immediately");
+        };
+        assert_eq!(reply["result"]["toolOptions"]["transform"]["showReferencePoint"], json!(show), "the control response agrees with the canvas");
     }
 }
 
@@ -85,15 +94,15 @@ fn preference_and_options_bar_share_the_reference_point_across_restart() {
     let mut h = harness(&files);
     change_in_preferences(&mut h, false);
     invoke(&mut h, "edit.freeTransform");
-    assert_transform(&h, true);
+    assert_transform(&mut h, true);
     cancel_transform(&mut h);
 
     change_in_preferences(&mut h, true);
     invoke(&mut h, "edit.freeTransform");
-    assert_transform(&h, false);
+    assert_transform(&mut h, false);
     h.get_by_role_and_label(Role::CheckBox, BAR_LABEL).click();
     h.run_steps(4);
-    assert_transform(&h, true);
+    assert_transform(&mut h, true);
     cancel_transform(&mut h);
 
     invoke(&mut h, "edit.preferences.tools");
@@ -105,7 +114,7 @@ fn preference_and_options_bar_share_the_reference_point_across_restart() {
 
     let mut restarted = harness(&files);
     invoke(&mut restarted, "edit.freeTransform");
-    assert_transform(&restarted, true);
+    assert_transform(&mut restarted, true);
 }
 
 fn assert_migrated(app: &PhotocraftApp, show: bool) {
