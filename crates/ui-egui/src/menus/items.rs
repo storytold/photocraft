@@ -293,13 +293,13 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             .enumerate()
             .map(|(i, p)| {
                 let label = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
-                Row::new(&rp, format!("file.openRecent.{i}").as_str(), label)
+                Row::new(&rp, format!("file.openRecent.{i}").as_str(), label).enabled(!perspective_crop)
             })
             .collect();
         if !recent.is_empty() {
             recent.push(Row::separator(&rp));
         }
-        recent.push(Row::new(&rp, "file.clearRecent", "Clear Recent File List").enabled(!app.ui.recent_files.is_empty()));
+        recent.push(Row::new(&rp, "file.clearRecent", "Clear Recent File List").enabled(!perspective_crop && !app.ui.recent_files.is_empty()));
         for (k, it) in recent.into_iter().enumerate() {
             rows.insert(after + 1 + k, it);
         }

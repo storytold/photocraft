@@ -103,6 +103,8 @@ fn a_complete_quad_gates_file_and_window_actions_until_cleared() {
     for id in ["file.close", "file.save", "file.saveAs", "file.saveACopy", "file.exit", "window.document.0", "view.zoomIn", "edit.copy"] {
         assert_eq!(drawing[id], idle[id], "{id} keeps its ordinary availability");
     }
+    assert!(control(&mut app, "ui.menu.invoke", json!({"id": "file.clearRecent"})).is_err());
+    assert_eq!(app.ui.recent_files.len(), 1);
     assert!(control(&mut app, "ui.menu.invoke", json!({"id": "window.document.1"})).is_err());
     let ctx = app.ctx().clone();
     assert!(crate::menus::invoke(&mut app, &ctx, "window.document.1", json!({})).is_err());

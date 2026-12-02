@@ -96,8 +96,8 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
     }
     let row = crate::shortcut_dispatch::screen_mode_row(command).map(CommandRef::new);
     let command = row.as_ref().unwrap_or(command);
-    // These rows are dynamic rather than registered commands, but Perspective Crop also greys Open Recent.
-    let recent = perspective && command.id.starts_with("file.openRecent.");
+    // Open Recent's entries and Clear action are assembled outside the registered commands.
+    let recent = perspective && (command.id == "file.clearRecent" || command.id.starts_with("file.openRecent."));
     !(is_live(&command.id) || recent) || gate.allows_under(rules, command)
 }
 
