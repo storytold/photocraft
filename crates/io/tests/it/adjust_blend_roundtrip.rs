@@ -140,6 +140,8 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
             | Adjustment::GradientMap { .. }
             | Adjustment::SelectiveColor { .. }
             | Adjustment::Unsupported { .. } => {}
+            // No PSD encoding yet (#1748): `grain_warns_on_psd_save`.
+            Adjustment::Grain { .. } => {}
         }
     }
     all
@@ -239,6 +241,17 @@ fn color_lookup_tetrahedral_warns_on_psd_save() {
         };
         assert!(!t, "PSD reopens as trilinear");
     }
+}
+
+/// Grain has no PSD encoding yet (#1748): a PSD save says the layer's grain is not written.
+#[test]
+fn grain_warns_on_psd_save() {
+    let mut d = Document::new("grain", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let fmt = d.pixel_format();
+    d.layers.push(raster("Background", fmt, d.bounds(), 1, false));
+    d.layers.push(Layer::new("Grain 1", LayerContent::Adjustment(Adjustment::default_grain())));
+    let (_, warnings, _) = export_import(&d);
+    assert!(warnings.iter().any(|w| w.contains("\"Grain 1\"") && w.contains("Grain") && w.contains("not yet written to PSD")), "{warnings:?}");
 }
 
 /// One document per blend mode: the mode on a pixel layer (with fill opacity and a mask), on a

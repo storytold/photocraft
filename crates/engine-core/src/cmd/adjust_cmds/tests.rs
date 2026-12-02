@@ -312,6 +312,37 @@ fn adjustment_of(s: &Session, id: photocraft_doc::LayerId) -> Adjustment {
     }
 }
 
+/// A Grain layer (#1748) is made, edited and undone by command at every depth and mode; there is no
+/// destructive Image › Adjustments › Grain.
+#[test]
+fn grain_layer_by_command_at_every_depth_and_mode() {
+    let flat = |s: &Session| photocraft_compose::flatten(doc(s)).px.clone();
+    for depth in DEPTHS {
+        for mode in MODES {
+            let what = format!("{depth} {mode}");
+            let mut s = session(depth, mode);
+            let plain = flat(&s);
+            let made = s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80, "size": 10})).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let id = photocraft_doc::LayerId(made["layer"].as_u64().unwrap());
+            assert!(matches!(adjustment_of(&s, id), Adjustment::Grain { monochrome: true, .. }), "{what}: defaults fill the rest");
+            let grainy = flat(&s);
+            assert!(plain.iter().zip(&grainy).any(|(a, b)| changed(*a, *b) > 1e-3), "{what}: the grain shows");
+            s.execute("layer.setAdjustment", json!({"layer": id.0, "amount": 0})).unwrap();
+            // Within half an 8-bit level: an adjustment layer's result is rounded to the document's depth (in CMYK
+            // and Lab after the trip through screen RGB), with or without grain.
+            let worst = plain.iter().zip(&flat(&s)).map(|(a, b)| changed(*a, *b)).fold(0.0, f32::max);
+            assert!(worst <= 0.5 / 255.0 + 1e-6, "{what}: Amount 0 adds no grain ({worst})");
+
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(flat(&s), grainy, "{what}: undo the edit");
+            s.execute("edit.undo", json!({})).unwrap();
+            assert!(doc(&s).layer(id).is_none(), "{what}: undo the layer");
+        }
+    }
+    let mut s = session(8, "rgb");
+    assert!(matches!(s.execute("image.adjustments.grain", json!({})), Err(EngineError::UnknownCommand(_))));
+}
+
 #[test]
 fn selective_color_and_color_lookup_reject_wrong_typed_params() {
     let cube = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
