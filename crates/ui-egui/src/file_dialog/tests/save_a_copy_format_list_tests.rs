@@ -136,7 +136,7 @@ fn exr_is_a_save_as_and_save_copy_format_of_32_bit_documents_only() {
             answer(&files, chose("/pics/flat.exr"));
             app.poll_file_dialog();
             if offered {
-                // OpenEXR Options ask first; OK writes the file.
+                // OpenEXR Save Options ask first; OK writes the file.
                 let id = crate::new_layer_ui::testing::top(&app);
                 crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
             }

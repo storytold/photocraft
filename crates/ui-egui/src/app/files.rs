@@ -321,7 +321,7 @@ impl PhotocraftApp {
             tiff_options_ui::park(self, path.clone(), false, "file.saveAs")?;
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
-        // An RGB 32-bit OpenEXR asks for its layout, alpha, compression and sample type.
+        // An RGB 32-bit OpenEXR asks for its OpenEXR Save Options.
         if choices.exr.is_none() && exr_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             exr_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
@@ -490,8 +490,11 @@ impl PhotocraftApp {
                         | "tiffPyramid"
                         | "exrCompression"
                         | "exrTiles"
+                        | "exrTileSize"
                         | "exrPremultiplied"
                         | "exrHalf"
+                        | "exrLayers"
+                        | "exrMetadata"
                 )
             })
         {

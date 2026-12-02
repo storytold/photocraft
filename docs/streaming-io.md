@@ -31,14 +31,17 @@ offsets and lengths, hostile metadata and oversized headers.
 An OpenEXR save or export of an RGB 32-bit document
 (`photocraft_io` `flat::exr_stream`) reads the composite, or the single layer, one band of rows
 at a time, converts it to linear light as the whole-image export does, and hands it to the
-shared scanline writer (`craft_exr::write`) row by row. No full-size float composite, converted
-copy or per-channel plane is held; the encoded file is. The file is a single-part flat scanline
-EXR, so it reopens through the block decoder above. Other modes and depths, and exports through
-a custom renderer, use the whole-image encoder.
+shared writer (`craft_exr::write`) row by row, or tile by tile. No full-size float composite,
+converted copy or per-channel plane is held; the encoded file is. The file is a single-part EXR,
+so it reopens through the block decoder above. Other modes and depths, and exports through a
+custom renderer, use the whole-image encoder.
 
-The OpenEXR options (`photocraft_io::ExrOptions`) choose the compression, 64 × 64 tiles instead
-of scanlines (the tiled writer takes the tiles from the same bands), premultiplied instead of
-straight alpha, and 16-bit half instead of 32-bit float samples. The defaults (ZIP scanlines,
-straight alpha, float) write the same bytes as before the options existed. Tiles, premultiplied
-alpha and half samples are written only on this banded path; the whole-image encoder refuses
-them.
+The OpenEXR options (`photocraft_io::ExrOptions`) choose the compression (also PXR24, B44, B44A,
+DWAA and DWAB), tiles of 16 to 4096 pixels instead of scanlines (the bands are a whole number of
+tiles high), premultiplied instead of straight alpha, 16-bit half instead of 32-bit float
+samples, the chromaticities of the stored linear sRGB primaries, and layers: each layer with
+pixels of its own, drawn alone as it shows, is written as a channel group named after it under
+its groups' names (`G1.Inner.R`) instead of the composite, and a band then holds that band of
+every layer. The defaults (the composite as ZIP scanlines, straight alpha, float) write the same
+bytes as before the options existed. Everything else is written only on this banded path; the
+whole-image encoder refuses it.

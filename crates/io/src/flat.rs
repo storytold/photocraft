@@ -1886,14 +1886,14 @@ pub fn export_flat_with_renderer(
         return export_png_streamed_with_renderer(doc, opts, ctl, 0, renderer);
     }
     // Save As offers OpenEXR for RGB 32-bit documents; their file is written a band of rows at a
-    // time. A custom renderer keeps the whole-image path below, unless the options ask for tiles,
-    // premultiplied alpha or half samples, which only the banded writer writes.
-    let exr_options = opts.exr != crate::ExrOptions { compression: opts.exr.compression, ..Default::default() };
-    if format == Format::OpenExr && (renderer.is_none() || exr_options) && exr_stream::streams(doc) {
+    // time. A custom renderer keeps the whole-image path below, unless the options ask for what
+    // only the banded writer writes (tiles, premultiplied alpha, half samples, layers, or PXR24,
+    // B44 or DWA compression).
+    if format == Format::OpenExr && (renderer.is_none() || opts.exr.whole_image().is_none()) && exr_stream::streams(doc) {
         let mut r = exr_stream::export(doc, opts, ctl, 0)?;
         if let Some(renderer) = &mut renderer {
             renderer.push_diagnostic(
-                "custom renderer unsupported: OpenEXR tiles, premultiplied alpha and half samples use the CPU compositor; falling back to CPU".into(),
+                "custom renderer unsupported: these OpenEXR options use the CPU compositor; falling back to CPU".into(),
             );
             r.warnings.extend(renderer.drain_diagnostics());
         }
@@ -2359,12 +2359,15 @@ fn with_alpha_channel(doc: &Document, img: Image, channel: &AlphaChannel, what: 
 pub(crate) fn encode_image(img: &Image, format: Format, opts: &ExportOptions, mut warnings: Vec<String>) -> Result<ExportResult, IoError> {
     let exr;
     let encode = if format == Format::OpenExr {
-        // Tiles, premultiplied alpha and half samples are written by the banded OpenEXR save of
-        // RGB 32-bit documents only.
-        if opts.exr != (crate::ExrOptions { compression: opts.exr.compression, ..Default::default() }) {
-            return Err(IoError::Unsupported("OpenEXR tiles, premultiplied alpha and half samples need an RGB 32-bit document".into()));
-        }
-        exr = codecs::EncodeOptions { exr_compression: opts.exr.compression, ..opts.encode.clone() };
+        // Tiles, premultiplied alpha, half samples, layers and PXR24, B44 or DWA compression are
+        // written by the banded OpenEXR save of RGB 32-bit documents only.
+        let Some(compression) = opts.exr.whole_image() else {
+            return Err(IoError::Unsupported(
+                "OpenEXR tiles, premultiplied alpha, half samples, layers and PXR24, B44 or DWA compression need an RGB 32-bit document".into(),
+            ));
+        };
+        let chromaticities = if opts.exr.chromaticities { Some(exr_stream::LINEAR_SRGB_CHROMATICITIES) } else { opts.encode.exr_chromaticities };
+        exr = codecs::EncodeOptions { exr_compression: compression, exr_chromaticities: chromaticities, ..opts.encode.clone() };
         &exr
     } else {
         &opts.encode

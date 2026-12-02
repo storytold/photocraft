@@ -1,21 +1,35 @@
-//! OpenEXR Options: what File › Save, Save As and Save a Copy ask before writing an OpenEXR from an RGB
-//! 32-bit document: the layout (scanlines or tiles), the alpha (straight or premultiplied), the
-//! compression (none, RLE, ZIPS, ZIP or PIZ) and the sample type (32-bit float or 16-bit half).
-//! The defaults write the file the save wrote before these options existed: ZIP scanlines with
-//! straight alpha in 32-bit float (see `photocraft_io::ExrOptions`).
+//! OpenEXR Save Options: what File › Save, Save As and Save a Copy ask before writing an OpenEXR
+//! from an RGB 32-bit document, top to bottom:
+//!
+//! - File layout: Single-part, the only layout written yet (Multi-view, Multi-part and Multi-view
+//!   & Multi-part are shown greyed, as are the Default view and Default part a single part has
+//!   no use for), with the note on what a single part holds.
+//! - Image arrangement: Scanline or Tiled, and the Tile size (16 x 16 to 4096 x 4096) of tiles.
+//! - Image encoding: the Alpha Output (Premultiplied or Straight), the Compression (the two
+//!   HT JPEG 2K entries are greyed: the shared writer can't encode them) and the Pixel type
+//!   (16-bit half float or 32-bit float), with Preserve original pixel type when possible.
+//! - Metadata: Include PhotoCraft document data, Include OpenEXR metadata (the chromaticities)
+//!   and Include XMP/EXIF/IPTC metadata.
+//! - Compatibility: Force consistent data window across all parts, greyed for a single part.
+//!
+//! The form starts at Single-part, Scanline, Premultiplied, None and 16-bit half float, and
+//! remembers its last answer except the Alpha Output, which starts at Premultiplied every time.
+//! Save As and Save a Copy write each layer as its own channel group (their Layers option);
+//! File › Save of the document's own OpenEXR writes the composite, as it did before. The
+//! defaults of a save that doesn't ask (`photocraft_io::ExrOptions`) are unchanged.
 //!
 //! The shared format options dialog has no OpenEXR page, so this is a parameter form. The save is
 //! parked (`format_prompts::ParkedSave`) while the form is up and written once answered, recorded
 //! as `file.saveAs` or `file.saveACopy` (`file.save` when File › Save rewrites the document's own
-//! OpenEXR) with the options' params. Cancel drops the save. The form
-//! remembers its last answer. Scripts skip the prompt by passing any of `exrCompression`,
-//! `exrTiles`, `exrPremultiplied` or `exrHalf`.
+//! OpenEXR) with the options' params. Cancel drops the save. Scripts skip the prompt by passing
+//! any of `exrCompression`, `exrTiles`, `exrTileSize`, `exrPremultiplied`, `exrHalf`,
+//! `exrLayers` or `exrMetadata`.
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
-use photocraft_io::ExrOptions;
+use photocraft_io::{ExrCompression, ExrOptions};
 use serde_json::Value;
 
 use crate::dialogs::params;
@@ -30,7 +44,7 @@ pub(crate) fn owns(key: &str) -> bool {
     key == KEY
 }
 
-/// Whether saving the active document to `path` asks for OpenEXR Options: an OpenEXR of an RGB
+/// Whether saving the active document to `path` asks for OpenEXR Save Options: an OpenEXR of an RGB
 /// 32-bit document, the documents whose OpenEXR is written with these options.
 pub fn wants_prompt(app: &PhotocraftApp, path: &str) -> bool {
     photocraft_engine::file_cmds::extension(path).and_then(|e| photocraft_formats::from_extension(&e)) == Some(photocraft_formats::Format::OpenExr)
@@ -46,8 +60,11 @@ pub fn options_param(params: &Value, cmd: &str) -> Result<Option<ExrOptions>, St
 pub fn record(options: ExrOptions, step: &mut Value) {
     step["exrCompression"] = ExrOptions::compression_name(options.compression).into();
     step["exrTiles"] = options.tiles.into();
+    step["exrTileSize"] = options.tile_size.into();
     step["exrPremultiplied"] = options.premultiplied.into();
     step["exrHalf"] = options.half.into();
+    step["exrLayers"] = options.layers.into();
+    step["exrMetadata"] = options.chromaticities.into();
 }
 
 /// Parks the save behind the prompt. A prompt already waiting is never replaced.
@@ -61,48 +78,103 @@ pub fn park_dialog(app: &mut PhotocraftApp, path: String, copy: bool, record: &'
     let save = ParkedSave { doc, path, copy, record, format: ParkedFormat::Exr };
     format_prompts::park_with(app, save, |app| {
         params::open_param(app, KEY, DialogFields::new(), Value::Null, |fields: &mut DialogFields| {
-            ParamDialog::command(KEY, tl!("OpenEXR Options"), rows()).values(Bind::bound(fields))
+            ParamDialog::command(KEY, tl!("OpenEXR Save Options"), rows()).values(Bind::bound(fields))
         })
     })
 }
 
 /// The form's rows, starting at the defaults.
 fn rows() -> Vec<Param> {
-    // A two-way row starting at its first option.
-    let choice = |key: &str, label: &'static str, options: [(&str, &'static str); 2]| {
-        let default = options[0].0.to_owned();
-        let options = options.iter().map(|(id, label)| ((*id).to_owned(), Label::from(*label))).collect();
-        Param::new(key, label, ParamKind::choice(options, Some(default)))
+    let choice = |key: &str, label: &'static str, options: Vec<(&str, Label)>, default: &str| {
+        let options = options.into_iter().map(|(id, label)| (id.to_owned(), label)).collect();
+        Param::new(key, label, ParamKind::choice(options, Some(default.to_owned())))
     };
-    let compressions = vec![
-        ("none".to_owned(), Label::from(tl!("None"))),
-        ("rle".to_owned(), Label::from(tl!("RLE"))),
-        ("zips".to_owned(), Label::from(tl!("ZIPS"))),
-        ("zip".to_owned(), Label::from(tl!("ZIP"))),
-        ("piz".to_owned(), Label::from(tl!("PIZ"))),
+    let unwritten = tl!("PhotoCraft can't write this yet");
+    let mut layout = choice(
+        "fileLayout",
+        tl!("File layout"),
+        vec![
+            ("single", tl!("Single-part").into()),
+            ("multiView", tl!("Multi-view").into()),
+            ("multiPart", tl!("Multi-part").into()),
+            ("multiViewPart", tl!("Multi-view & Multi-part").into()),
+        ],
+        "single",
+    );
+    for id in ["multiView", "multiPart", "multiViewPart"] {
+        layout = layout.disabled_option(id, unwritten);
+    }
+    // A single part has no views or parts to pick a default from.
+    let none = |key: &str, label: &'static str| Param::new(key, label, ParamKind::choice(Vec::new(), None)).disabled().not_remembered();
+    let tile_sizes = ExrOptions::TILE_SIZES.iter().map(|n| (n.to_string(), Label::from(format!("{n} x {n}")))).collect();
+    let compressions: [(&str, &'static str); 12] = [
+        ("none", tl!("None (no compression)")),
+        ("rle", tl!("RLE (run-length encoding)")),
+        ("zips", tl!("ZIPS (Deflate, 1 line)")),
+        ("zip", tl!("ZIP (Deflate, 16 lines)")),
+        ("piz", tl!("PIZ (wavelet, 32 lines)")),
+        ("pxr24", tl!("PXR24 (16 lines)")),
+        ("b44", tl!("B44 (4x4 block, lossy)")),
+        ("b44a", tl!("B44A (4x4 block with flat, lossy)")),
+        ("dwaa", tl!("DWAA (DCT 32 lines, lossy)")),
+        ("dwab", tl!("DWAB (DCT 256 lines, lossy)")),
+        ("htj2k256", tl!("HT JPEG 2K (256 lines)")),
+        ("htj2k32", tl!("HT JPEG 2K (32 lines, lossy)")),
     ];
+    let mut compression = choice("compression", tl!("Compression"), compressions.iter().map(|&(id, label)| (id, label.into())).collect(), "none");
+    // The shared writer encodes every compression but HT JPEG 2K.
+    for (id, _) in compressions.iter().filter(|(id, _)| ExrOptions::compression_from_name(id).is_none()) {
+        compression = compression.disabled_option(*id, unwritten);
+    }
     vec![
-        choice("layout", tl!("Layout"), [("scanlines", tl!("Scanlines")), ("tiles", tl!("Tiles"))]),
-        choice("alpha", tl!("Alpha"), [("straight", tl!("Straight")), ("premultiplied", tl!("Premultiplied"))]),
-        Param::new("compression", tl!("Compression"), ParamKind::choice(compressions, Some("zip".to_owned()))),
-        choice("sampleType", tl!("Sample Type"), [("float", tl!("32-bit Float")), ("half", tl!("16-bit Half"))]),
+        Param::section(tl!("File layout")),
+        layout,
+        none("defaultView", tl!("Default view")),
+        none("defaultPart", tl!("Default part")),
+        Param::read_only_text(
+            "layoutNote",
+            tl!("File layout"),
+            tl!("Channels will be saved in a single part file. Folders in the layers panel will represent channel subgroups."),
+        )
+        .full_width(),
+        Param::section(tl!("Image arrangement")),
+        choice("arrangement", tl!("Image arrangement"), vec![("scanline", tl!("Scanline").into()), ("tiled", tl!("Tiled").into())], "scanline"),
+        Param::new("tileSize", tl!("Tile size"), ParamKind::choice(tile_sizes, Some("64".to_owned()))).enabled_when("arrangement", "tiled"),
+        Param::section(tl!("Image encoding")),
+        // Not remembered: every prompt starts at Premultiplied.
+        choice("alpha", tl!("Alpha Output"), vec![("premultiplied", tl!("Premultiplied").into()), ("straight", tl!("Straight").into())], "premultiplied")
+            .not_remembered(),
+        compression,
+        choice("pixelType", tl!("Pixel type"), vec![("half", tl!("16-bit half float").into()), ("float", tl!("32-bit float").into())], "half"),
+        Param::new("preservePixelType", tl!("Preserve original pixel type when possible"), ParamKind::bool(true)),
+        Param::section(tl!("Metadata")),
+        Param::new("documentData", tl!("Include PhotoCraft document data"), ParamKind::bool(true)),
+        Param::new("exrMetadata", tl!("Include OpenEXR metadata"), ParamKind::bool(true)),
+        Param::new("xmpMetadata", tl!("Include XMP/EXIF/IPTC metadata"), ParamKind::bool(true)),
+        Param::section(tl!("Compatibility")),
+        Param::new("consistentDataWindow", tl!("Force consistent data window across all parts"), ParamKind::bool(false)).disabled().not_remembered(),
     ]
 }
 
-/// The options the form's values choose.
-fn options(fields: &DialogFields) -> ExrOptions {
+/// The options the form's values choose; `layers` is the save's Layers option.
+fn options(fields: &DialogFields, layers: bool) -> ExrOptions {
     ExrOptions {
-        compression: fields.text("compression").and_then(ExrOptions::compression_from_name).unwrap_or_default(),
-        tiles: fields.text("layout") == Some("tiles"),
-        premultiplied: fields.text("alpha") == Some("premultiplied"),
-        half: fields.text("sampleType") == Some("half"),
+        compression: fields.text("compression").and_then(ExrOptions::compression_from_name).unwrap_or(ExrCompression::None),
+        tiles: fields.text("arrangement") == Some("tiled"),
+        tile_size: fields.text("tileSize").and_then(|t| t.parse().ok()).filter(|n| ExrOptions::TILE_SIZES.contains(n)).unwrap_or(64),
+        premultiplied: fields.text("alpha") != Some("straight"),
+        half: fields.text("pixelType") != Some("float"),
+        layers,
+        chromaticities: fields.bool("exrMetadata").unwrap_or(true),
     }
 }
 
 /// OK: writes the parked save with the form's options, and journals it.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let Some(save) = app.parked_save.take_if(|save| matches!(save.format, ParkedFormat::Exr)) else { return };
-    let options = options(&result.fields);
+    // Save As and Save a Copy keep the layers (their Layers option); File › Save of the
+    // document's own OpenEXR writes the composite, as it did before this form.
+    let options = options(&result.fields, save.record != "file.save");
     // The next prompt starts at this answer.
     result.remember(ctx);
     let settings = ExportSettings { exr: options, ..save.settings(app) };
@@ -116,5 +188,53 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
 pub(crate) fn cancel(app: &mut PhotocraftApp, _ctx: &egui::Context, _dialog: DialogId) {
     if app.parked_save.take_if(|save| matches!(save.format, ParkedFormat::Exr)).is_some() {
         format_prompts::canceled(app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::new_layer_ui::testing::{fields, set};
+
+    /// OK writes the answer: Save a Copy keeps the layers and File › Save writes the composite.
+    /// The next prompt starts at the last answer, except the Alpha Output, which is back on
+    /// Premultiplied; the HT JPEG 2K compressions can't be picked.
+    #[test]
+    fn the_answer_is_written_and_remembered_but_the_alpha_output() {
+        let written: Rc<RefCell<Vec<ExrOptions>>> = Rc::default();
+        let w = written.clone();
+        let services = crate::Services {
+            export: Some(Box::new(move |_: &photocraft_doc::Document, _: &str, settings: &ExportSettings| {
+                w.borrow_mut().push(settings.exr);
+                Ok((b"out".to_vec(), Vec::new()))
+            })),
+            write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 4, "height": 4, "depth": 32})).unwrap();
+        let first = park_dialog(&mut app, "/pics/copy.exr".into(), true, "file.saveACopy").unwrap();
+        let shown = |app: &PhotocraftApp, id| ["compression", "alpha", "pixelType", "arrangement"].map(|k| fields(app, id).text(k).map(str::to_owned));
+        assert_eq!(shown(&app, first), ["none", "premultiplied", "half", "scanline"].map(|v| Some(v.to_owned())));
+        assert!(set(&mut app, first, "compression", json!("htj2k32")).is_err());
+        for (key, value) in [("compression", "zip"), ("alpha", "straight"), ("pixelType", "float"), ("arrangement", "tiled")] {
+            set(&mut app, first, key, json!(value)).unwrap();
+        }
+        crate::dialogs::confirm(&mut app, &ctx, first).unwrap();
+
+        let again = park_dialog(&mut app, "/pics/own.exr".into(), false, "file.save").unwrap();
+        assert_eq!(shown(&app, again), ["zip", "premultiplied", "float", "tiled"].map(|v| Some(v.to_owned())));
+        crate::dialogs::confirm(&mut app, &ctx, again).unwrap();
+
+        let written = written.borrow();
+        let [copy, own] = written.as_slice() else { panic!("two saves: {written:?}") };
+        assert!(copy.layers && copy.tiles && !copy.premultiplied && !copy.half && copy.compression == ExrCompression::Zip16);
+        assert!(!own.layers && own.premultiplied, "File › Save writes the composite");
     }
 }

@@ -1767,23 +1767,28 @@ fn save_a_copy_writes_the_dpx_bits_asked_for() {
 }
 
 /// The OpenEXR options reach the file: `exrTiles` writes a tiled file (its header describes the
-/// tiles) and unset options write scanlines. A bad value is refused before anything is written.
+/// tiles) and unset options write scanlines. Save a Copy's Layers option writes the layer as its
+/// own channel group and `"layers": false` the composite. A bad value is refused before anything
+/// is written.
 #[test]
 fn save_a_copy_writes_the_exr_options_asked_for() {
     let dir = tmp("exr-options");
     let mut s = session(80, 70, 32);
-    let mut tiled = |params: Value| {
+    let mut saved = |params: Value| {
         let out = join(&dir, "a.exr");
         let mut p = params.clone();
         p["path"] = json!(out);
         s.execute("file.saveACopy", p).unwrap();
         let bytes = std::fs::read(&out).unwrap();
         assert_eq!(photocraft_io::import("a.exr", &bytes).unwrap().document.size, photocraft_geom::Size::new(80, 70), "{params}");
-        bytes.windows(8).any(|w| w == b"tiledesc")
+        let has = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
+        // A grouped channel name ends its layer's name with a dot before the channel.
+        (has(b"tiledesc"), has(b".R\0"))
     };
-    assert!(!tiled(json!({})));
-    assert!(tiled(json!({"exrTiles": true, "exrCompression": "piz", "exrPremultiplied": true, "exrHalf": true})));
-    for bad in [json!({"exrCompression": "dwaa"}), json!({"exrTiles": "yes"})] {
+    assert_eq!(saved(json!({})), (false, true));
+    assert_eq!(saved(json!({"layers": false})), (false, false));
+    assert_eq!(saved(json!({"exrTiles": true, "exrTileSize": 256, "exrCompression": "dwab", "exrPremultiplied": true, "exrHalf": true})), (true, true));
+    for bad in [json!({"exrCompression": "htj2k"}), json!({"exrTiles": "yes"}), json!({"exrTileSize": 100})] {
         let out = join(&dir, "bad.exr");
         let mut p = bad.clone();
         p["path"] = json!(out);

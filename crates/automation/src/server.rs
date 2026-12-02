@@ -221,12 +221,23 @@ pub struct SaveParams {
     /// DDS: also write the full mip chain, each level a box filter of the one above.
     #[serde(default, rename = "ddsMipmaps")]
     pub dds_mipmaps: bool,
-    /// OpenEXR: compression, "none", "rle", "zips", "zip" (the default) or "piz".
+    /// OpenEXR: compression, "none", "rle", "zips", "zip" (the default) or "piz"; "pxr24",
+    /// "b44", "b44a", "dwaa" or "dwab" for RGB 32-bit documents only.
     #[serde(default, rename = "exrCompression")]
     pub exr_compression: Option<String>,
-    /// OpenEXR: write 64 x 64 tiles instead of scanlines. RGB 32-bit documents only.
+    /// OpenEXR: write tiles instead of scanlines. RGB 32-bit documents only.
     #[serde(default, rename = "exrTiles")]
     pub exr_tiles: Option<bool>,
+    /// OpenEXR: the tile edge in pixels, 16, 32, 64 (the default), 128, 256, 512, 1024, 2048 or 4096.
+    #[serde(default, rename = "exrTileSize")]
+    pub exr_tile_size: Option<u32>,
+    /// OpenEXR: write each layer as a channel group named after it under its groups' names
+    /// instead of the composite. RGB 32-bit documents only.
+    #[serde(default, rename = "exrLayers")]
+    pub exr_layers: Option<bool>,
+    /// OpenEXR: write the chromaticities of the stored primaries.
+    #[serde(default, rename = "exrMetadata")]
+    pub exr_metadata: Option<bool>,
     /// OpenEXR: store the colour multiplied by alpha instead of straight. RGB 32-bit documents only.
     #[serde(default, rename = "exrPremultiplied")]
     pub exr_premultiplied: Option<bool>,
@@ -1327,7 +1338,15 @@ impl PhotocraftMcp {
             Ok(c) => c,
             Err(e) => return Ok(fail(e.to_string())),
         };
-        let exr_params = json!({"exrCompression": p.exr_compression, "exrTiles": p.exr_tiles, "exrPremultiplied": p.exr_premultiplied, "exrHalf": p.exr_half});
+        let exr_params = json!({
+            "exrCompression": p.exr_compression,
+            "exrTiles": p.exr_tiles,
+            "exrTileSize": p.exr_tile_size,
+            "exrPremultiplied": p.exr_premultiplied,
+            "exrHalf": p.exr_half,
+            "exrLayers": p.exr_layers,
+            "exrMetadata": p.exr_metadata,
+        });
         let exr = match photocraft_engine::file_cmds::exr_param(&exr_params, "save") {
             Ok(exr) => exr,
             Err(e) => return Ok(fail(e.to_string())),

@@ -1,5 +1,5 @@
 //! The save waiting on a format's options: JPEG, TIFF, Targa and DDS Options are one hosted
-//! dialog (`HostedFormatOptions`), OpenEXR Options a parameter form, and each one parked save, so the park, the cancel and the write are
+//! dialog (`HostedFormatOptions`), OpenEXR Save Options a parameter form, and each one parked save, so the park, the cancel and the write are
 //! written once here and each format keeps its start facts and its answer.
 //!
 //! A save [`park`]s behind the dialog and returns. `dialogs::run` draws the dialog and [`take`]
@@ -40,7 +40,7 @@ pub enum ParkedFormat {
     Targa,
     /// DDS Options.
     Dds,
-    /// OpenEXR Options, a parameter form ([`exr_options_ui`]).
+    /// OpenEXR Save Options, a parameter form ([`exr_options_ui`]).
     Exr,
 }
 

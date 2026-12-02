@@ -3,13 +3,13 @@ use super::FileDialogFn;
 use super::{Document, OsEvent, Value, dds_options_ui, exr_options_ui, jobs_ui, jpeg_options_ui, monitor_status, targa_options_ui, tiff_options_ui};
 
 /// The error a save gets while another save waits on its format prompt.
-pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS, JPEG or OpenEXR Options before starting another save";
+pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS, JPEG or OpenEXR Save Options before starting another save";
 
 /// The format answers a save takes instead of asking: the Targa bits per pixel (`"tgaBits"`),
 /// the DDS options (`"ddsCompression"`, `"ddsMipmaps"`), JPEG Options (`"quality"` 0–12,
 /// `"jpegFormat"`), TIFF Options (`"tiffCompression"`, `"tiffTransparency"`, `"tiffPyramid"`,
-/// `"tiffLayers"`), OpenEXR Options (`"exrCompression"`, `"exrTiles"`, `"exrPremultiplied"`,
-/// `"exrHalf"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
+/// `"tiffLayers"`), OpenEXR Save Options (`"exrCompression"`, `"exrTiles"`, `"exrTileSize"`,
+/// `"exrPremultiplied"`, `"exrHalf"`, `"exrLayers"`, `"exrMetadata"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
 /// asks in Save As and takes the default in automation saves, which never prompt (Maximize
 /// Compatibility: Preferences › File Handling decides).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -131,8 +131,8 @@ pub struct ExportSettings {
     /// DDS: the compression and mip chain from DDS Options (uncompressed without mipmaps unless
     /// chosen).
     pub dds: photocraft_io::DdsOptions,
-    /// OpenEXR: the compression, layout, alpha and sample type from OpenEXR Options (ZIP
-    /// scanlines with straight alpha in 32-bit float unless chosen).
+    /// OpenEXR: the answer of OpenEXR Save Options (unless chosen, the composite as ZIP scanlines
+    /// with straight alpha in 32-bit float).
     pub exr: photocraft_io::ExrOptions,
     /// PSD/PSB: embed a thumbnail (Preferences › File Handling › Image Previews; see
     /// [`PhotocraftApp::save_settings`]).

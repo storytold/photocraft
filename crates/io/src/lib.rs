@@ -447,42 +447,94 @@ pub struct ExportOptions {
     /// omit it; check the manifest's `full_composite` member ([`photocraft_format::read_full_composite`]
     /// reads it). Off by default.
     pub pcraft_full_composite: bool,
-    /// OpenEXR: compression, layout, alpha and sample type ([`ExrOptions`]). Tiles,
-    /// premultiplied alpha and half samples are written for RGB 32-bit documents only.
+    /// OpenEXR: compression, layout, alpha, sample type, layers and metadata ([`ExrOptions`]).
+    /// Everything but the five whole-image compressions is written for RGB 32-bit documents only.
     pub exr: ExrOptions,
 }
 
-/// OpenEXR save options. The default writes scanlines, straight alpha, ZIP and 32-bit float.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// The compression of an OpenEXR the banded writer saves (`craft_exr`).
+pub use craft_exr::decode::Compression as ExrCompression;
+
+/// OpenEXR save options. The default writes the composite as scanlines, straight alpha, ZIP and
+/// 32-bit float, without chromaticities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExrOptions {
-    /// Lossless compression of every block.
-    pub compression: photocraft_codecs::ExrCompression,
-    /// Write 64 × 64 pixel tiles instead of scanlines.
+    /// The compression of every block.
+    pub compression: ExrCompression,
+    /// Write tiles of [`Self::tile_size`] instead of scanlines.
     pub tiles: bool,
+    /// The edge of a tile in pixels, one of [`Self::TILE_SIZES`].
+    pub tile_size: u32,
     /// Store the colour multiplied by alpha (associated alpha) instead of straight colour.
     pub premultiplied: bool,
     /// Store 16-bit half floats instead of 32-bit floats.
     pub half: bool,
+    /// Write each layer as a channel group named after it, nested under its groups' names
+    /// (`Group.Layer.R`), instead of the composite (`R`, `G`, `B`, `A`): Save As and Save a Copy
+    /// with their Layers option.
+    pub layers: bool,
+    /// Write the chromaticities of the stored (linear sRGB) primaries.
+    pub chromaticities: bool,
+}
+
+impl Default for ExrOptions {
+    fn default() -> Self {
+        ExrOptions {
+            compression: ExrCompression::Zip16,
+            tiles: false,
+            tile_size: 64,
+            premultiplied: false,
+            half: false,
+            layers: false,
+            chromaticities: false,
+        }
+    }
 }
 
 impl ExrOptions {
     /// The `exrCompression` names, in the order the options list them.
-    pub const COMPRESSIONS: [(&'static str, photocraft_codecs::ExrCompression); 5] = [
-        ("none", photocraft_codecs::ExrCompression::None),
-        ("rle", photocraft_codecs::ExrCompression::Rle),
-        ("zips", photocraft_codecs::ExrCompression::Zip1),
-        ("zip", photocraft_codecs::ExrCompression::Zip16),
-        ("piz", photocraft_codecs::ExrCompression::Piz),
+    pub const COMPRESSIONS: [(&'static str, ExrCompression); 10] = [
+        ("none", ExrCompression::None),
+        ("rle", ExrCompression::Rle),
+        ("zips", ExrCompression::Zip1),
+        ("zip", ExrCompression::Zip16),
+        ("piz", ExrCompression::Piz),
+        ("pxr24", ExrCompression::Pxr24),
+        ("b44", ExrCompression::B44),
+        ("b44a", ExrCompression::B44a),
+        ("dwaa", ExrCompression::Dwaa),
+        ("dwab", ExrCompression::Dwab),
     ];
 
-    /// The compression `name` (`none`, `rle`, `zips`, `zip`, `piz`) stands for.
-    pub fn compression_from_name(name: &str) -> Option<photocraft_codecs::ExrCompression> {
+    /// The tile edges, in pixels, the options offer.
+    pub const TILE_SIZES: [u32; 9] = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
+
+    /// The compression `name` (one of [`Self::COMPRESSIONS`]) stands for.
+    pub fn compression_from_name(name: &str) -> Option<ExrCompression> {
         Self::COMPRESSIONS.iter().find(|(n, _)| *n == name).map(|&(_, c)| c)
     }
 
     /// The name of `c` in [`Self::COMPRESSIONS`].
-    pub fn compression_name(c: photocraft_codecs::ExrCompression) -> &'static str {
+    pub fn compression_name(c: ExrCompression) -> &'static str {
         Self::COMPRESSIONS.iter().find(|(_, x)| *x == c).map_or("zip", |&(n, _)| n)
+    }
+
+    /// The compression of the whole-image encoder (any mode and depth) these options ask for;
+    /// `None` when only the banded writer of RGB 32-bit documents writes them: tiles, premultiplied
+    /// alpha, half samples, layers, or PXR24, B44 or DWA compression.
+    pub fn whole_image(&self) -> Option<photocraft_codecs::ExrCompression> {
+        use photocraft_codecs::ExrCompression as C;
+        if self.tiles || self.premultiplied || self.half || self.layers {
+            return None;
+        }
+        match self.compression {
+            ExrCompression::None => Some(C::None),
+            ExrCompression::Rle => Some(C::Rle),
+            ExrCompression::Zip1 => Some(C::Zip1),
+            ExrCompression::Zip16 => Some(C::Zip16),
+            ExrCompression::Piz => Some(C::Piz),
+            _ => None,
+        }
     }
 }
 
