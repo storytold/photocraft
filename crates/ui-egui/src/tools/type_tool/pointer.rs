@@ -175,8 +175,19 @@ pub(crate) fn hover_path_target(app: &mut PhotocraftApp, x: f64, y: f64, shift: 
 /// (at least 4 screen pixels both ways).
 fn makes_box(app: &PhotocraftApp, start: [f64; 2], end: [f64; 2]) -> bool {
     let (w, h) = ((end[0] - start[0]).abs(), (end[1] - start[1]).abs());
-    let min = 4.0 / app.point_zoom().max(0.01) as f64;
+    let min = box_min(app);
     w >= min && h >= min
+}
+
+/// The least drag on each axis, in document units, that makes a box: 4 screen points.
+fn box_min(app: &PhotocraftApp) -> f64 {
+    4.0 / app.point_zoom().max(0.01) as f64
+}
+
+/// Whether the pointer moved from `start` to `end` by a box's least size on either axis: a drag, flat or thin too.
+fn moved(app: &PhotocraftApp, start: [f64; 2], end: [f64; 2]) -> bool {
+    let min = box_min(app);
+    (end[0] - start[0]).abs() >= min || (end[1] - start[1]).abs() >= min
 }
 
 /// A press at document `(x, y)`: edits the type under it, or answers `Claimed` for a press that makes new text on
@@ -402,8 +413,9 @@ impl CanvasTool for TypeTool<'_> {
         let end = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
         self.scope.with_app(|app| {
-            // A ⇧-drag from the press that committed is not measured: it makes nothing, as before.
-            if after_commit && makes_box(app, [start.x, start.y], [end.x, end.y]) {
+            // A ⇧-drag from the press that committed is not measured: it makes nothing, as before, whether or not it
+            // is big enough for a box.
+            if after_commit && moved(app, [start.x, start.y], [end.x, end.y]) {
                 return;
             }
             create_text(app, [start.x, start.y], [end.x, end.y], alt);

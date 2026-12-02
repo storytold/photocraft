@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::mask_replace_selection_tests::click;
 use crate::PhotocraftApp;
+use crate::canvas::testing::{ToolEvent, tool_event};
 use crate::state::Tool;
 
 /// A 400 x 200 document with type layers Alpha (left) and Bravo (right), Alpha in edit mode with `tool`. Editing a
@@ -100,4 +101,20 @@ fn the_vertical_type_tool_keeps_committing_only() {
     click(&mut app, 200.0, 170.0, Modifiers::SHIFT);
     assert!(app.ui.text_edit.is_none(), "not measured: commit only");
     assert_eq!(order(&app), layers);
+}
+
+/// A ⇧-drag from the press that commits is not measured: it only commits, whatever its shape. A flat or thin drag
+/// makes no box, and still makes no point text either.
+#[test]
+fn a_shift_drag_outside_only_commits_flat_thin_or_boxed() {
+    for (from, to, name) in [([200.0, 170.0], [240.0, 170.0], "flat"), ([200.0, 130.0], [200.0, 190.0], "thin"), ([150.0, 130.0], [240.0, 190.0], "box")] {
+        let (mut app, _, _) = editing_alpha(Tool::Type);
+        let (before, layers) = (history(&app), order(&app));
+        tool_event(&mut app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, Modifiers::SHIFT);
+        tool_event(&mut app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, Modifiers::SHIFT);
+        tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, Modifiers::SHIFT);
+        assert!(app.ui.text_edit.is_none(), "{name}: the edit ended and nothing started");
+        assert_eq!(history(&app).len(), before.len() + 1, "{name}: only the commit");
+        assert_eq!(order(&app), layers, "{name}: no new layer");
+    }
 }
