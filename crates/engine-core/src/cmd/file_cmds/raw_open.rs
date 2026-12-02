@@ -69,7 +69,7 @@ pub(super) fn prepare(s: &Session, name: &str, shown: &str, path: Option<&str>, 
     if s.authorize.is_some() || crate::jobs::authorization_installed() {
         return Err(EngineError::Other("RAW sidecar opening requires a trusted session; no implicit read capability is available".into()));
     }
-    let prior = prior_settings(path)?;
+    let prior = if defaults.ignore_xmp_sidecars { None } else { prior_settings(path)? };
     let crop = prior.as_ref().and_then(|(_, crop)| *crop);
     let prior = prior.map(|(settings, _)| settings);
     let mut settings = prior.clone().unwrap_or_default();
