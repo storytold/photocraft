@@ -550,10 +550,62 @@ fn batch_form(app: &PhotocraftApp, dir: &str) -> Option<(Vec<Param>, DialogField
         Param::new("startingSerial", tl!("Starting Serial Number"), ParamKind::int(Some(1), None, 1)),
         // Off sends no quality, which keeps the command's JPEG and lossless WebP defaults.
         Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, None, 8.0, 0)),
-        Param::new("stopOnError", tl!("Stop For Errors"), ParamKind::bool(false)),
-        Param::new("errorLog", tl!("Error Log"), ParamKind::text("")),
+        batch_errors_row(),
     ]);
     Some((rows, DialogFields::new()))
+}
+
+const BATCH_ERRORS: &str = "__batchErrors";
+
+fn batch_errors_row() -> Param {
+    use craft::ui::buttons::Button;
+    use craft::ui::contract::{Entry, clicked};
+    use craft::ui::display::{Elide, Text};
+    use craft::ui::pickers::Select;
+    use craft::ui::runtime::requests::{PathFilter, PathRequest};
+    Param::custom(BATCH_ERRORS, tl!("Errors"), |ui, fields, requests| {
+        let entries = [Entry::new("stop", tl!("Stop for Errors")), Entry::new("log", tl!("Log Errors to File"))];
+        ui.vertical(|ui| {
+            let response = ui.horizontal(|ui| {
+                let selected = if fields.text(BATCH_ERRORS) == Some("log") { "log" } else { "stop" };
+                let picked = Select::new(tl!("Errors"), Bind::given(selected), &entries).show(ui);
+                if let Some(value) = picked.value().copied() {
+                    fields.set(BATCH_ERRORS, FieldValue::Text(value.into()));
+                }
+                let logging = fields.text(BATCH_ERRORS) == Some("log");
+                if clicked(&Button::new(tl!("Save As…")).enabled(logging).show(ui)) {
+                    requests.request_path(PathRequest::save("errorLog", "Untitled.txt", [PathFilter::new(tl!("Log (*.TXT)"), &["txt"])]));
+                }
+                picked.response().clone()
+            });
+            if let Some(path) = fields.text("errorLog").filter(|path| !path.is_empty()) {
+                Text::new(Label::from(path.to_owned())).elide(Elide::Middle).show(ui);
+            }
+            response.response
+        })
+        .response
+    })
+    .opens_with(FieldValue::Text("stop".into()))
+    .companions(["errorLog"])
+    .on_set(|fields, key, value| {
+        let value = value.as_str().ok_or_else(|| format!("{key} must be text"))?;
+        if key == BATCH_ERRORS && !matches!(value, "stop" | "log") {
+            return Err("Errors must be stop or log".into());
+        }
+        fields.set(key, FieldValue::Text(value.into()));
+        Ok(())
+    })
+}
+
+/// Only the Batch form translates the Errors choice. Script defaults and recorded ATN policy stay engine-owned.
+pub(crate) fn batch_error_params(map: &mut serde_json::Map<String, Value>) {
+    let logging = map.remove(BATCH_ERRORS).and_then(|value| value.as_str().map(|s| s == "log")).unwrap_or(false);
+    map.insert("stopOnError".into(), json!(!logging));
+    map.insert("includeNonImages".into(), json!(logging));
+    if !logging {
+        // Switching back to Stop must never write the stale log path or process non-images.
+        map.remove("errorLog");
+    }
 }
 
 /// The channel workflow forms (see channels_panel.rs for the channel references): Save and Load Selection, Apply
@@ -1196,6 +1248,9 @@ pub(crate) fn data_sets_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, an
     true
 }
 
+#[cfg(test)]
+#[path = "batch_errors_dropdown_tests.rs"]
+mod batch_errors_dropdown_tests;
 #[cfg(test)]
 #[path = "batch_ok_validation_tests.rs"]
 mod batch_ok_validation_tests;
