@@ -584,6 +584,20 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRow
         }
         return;
     }
+    // A Smart Filter row or its filter mask: the entry names the layer and the engine index, and the
+    // right-clicked row is picked before the command runs.
+    if command.starts_with(layers_tree::SMART_FILTER) {
+        if let Some((layer, index, action)) = layers_tree::parse_smart_filter_menu(command) {
+            smart_filter_menu_pick(app, ctx, layer, index, action, actions);
+        }
+        return;
+    }
+    if command.starts_with(layers_tree::FILTER_MASK) {
+        if let Some((layer, action)) = layers_tree::parse_filter_mask_menu(command) {
+            filter_mask_menu_pick(app, layer, action, actions);
+        }
+        return;
+    }
     let Some(id) = layer else { return };
     // A vector mask thumbnail's entry acts on the clicked layer; the toggle says its direction so the
     // history step is named Enable or Disable Vector Mask (#16781).
@@ -614,6 +628,108 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRow
     } else {
         let _ = ctx;
         actions.push((command.to_string(), Value::Null));
+    }
+}
+
+/// The clicked Smart Filter row, so the panel highlight names it.
+fn remember_filter(app: &mut PhotocraftApp, layer: LayerId, index: Option<usize>) {
+    let Some(doc) = app.session.active().map(|st| st.doc.id) else { return };
+    crate::smart_ui::pick(&mut app.smart_filter_picks, doc, (layer.0, index));
+}
+
+/// Drops the picked Smart Filter row of the active document. A delete or a clear drops it: the index
+/// would otherwise point at the filter that slid into its place.
+fn forget_filter(app: &mut PhotocraftApp) {
+    let Some(doc) = app.session.active().map(|st| st.doc.id) else { return };
+    crate::smart_ui::deselect(&mut app.smart_filter_picks, doc);
+}
+
+fn smart_clone(app: &PhotocraftApp, layer: LayerId) -> Option<photocraft_doc::SmartObject> {
+    match &app.session.active()?.doc.layer(layer)?.content {
+        LayerContent::Smart(sm) => Some(sm.clone()),
+        _ => None,
+    }
+}
+
+/// Edit and Blending Options open the dialogs a double-click opens. The other rows are one engine command.
+fn smart_filter_menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, layer: LayerId, index: Option<usize>, action: &str, actions: &mut Vec<Action>) {
+    let Some(sm) = smart_clone(app, layer) else { return };
+    match action {
+        "edit" => {
+            let Some(index) = index.filter(|index| sm.smart_filters.get(*index).is_some()) else { return };
+            if !crate::smart_ui::menu_admits(app, layer.0, "layer.smartFilter.setParams") {
+                return;
+            }
+            remember_filter(app, layer, Some(index));
+            crate::smart_ui::open_editor(app, ctx, layer.0, &sm, index);
+        }
+        "blending" => {
+            let Some(index) = index.filter(|index| sm.smart_filters.get(*index).is_some()) else { return };
+            if !crate::smart_ui::menu_admits(app, layer.0, "layer.smartFilter.blendingOptions") {
+                return;
+            }
+            remember_filter(app, layer, Some(index));
+            if let Err(e) = crate::smart_filter_dialog::open(app, layer, index) {
+                crate::notices::error(app, e);
+            }
+        }
+        "visible" => {
+            let Some(index) = index else { return };
+            let Some(visible) = sm.smart_filters.get(index).map(|f| f.visible) else { return };
+            if !crate::smart_ui::menu_admits(app, layer.0, "layer.smartFilter.setVisible") {
+                return;
+            }
+            remember_filter(app, layer, Some(index));
+            actions.push(crate::smart_ui::row_menu_action(layer.0, Some(index), crate::smart_ui::RowMenuPick::SetVisible(!visible)));
+        }
+        "delete" => {
+            let Some(index) = index.filter(|index| sm.smart_filters.get(*index).is_some()) else { return };
+            if !crate::smart_ui::menu_admits(app, layer.0, "layer.smartFilter.delete") {
+                return;
+            }
+            forget_filter(app);
+            actions.push(crate::smart_ui::row_menu_action(layer.0, Some(index), crate::smart_ui::RowMenuPick::Delete));
+        }
+        "disable" => {
+            if index.is_some() || !crate::smart_ui::menu_admits(app, layer.0, "layer.smartFilter.disableSmartFilters") {
+                return;
+            }
+            remember_filter(app, layer, None);
+            actions.push(crate::smart_ui::row_menu_action(layer.0, None, crate::smart_ui::RowMenuPick::DisableFilters(!sm.filters_enabled)));
+        }
+        "clear" => {
+            if index.is_some() || !crate::smart_ui::menu_admits(app, layer.0, "layer.smartFilter.clearSmartFilters") {
+                return;
+            }
+            forget_filter(app);
+            actions.push(crate::smart_ui::row_menu_action(layer.0, None, crate::smart_ui::RowMenuPick::Clear));
+        }
+        _ => {}
+    }
+}
+
+/// Disable/Enable and Delete on the filter mask. A row the engine predicate refuses changes nothing.
+/// The mask is no filter row, so a pick drops the picked filter row: Delete would otherwise act on
+/// it (the Smart Filters header's pick clears every filter).
+fn filter_mask_menu_pick(app: &mut PhotocraftApp, layer: LayerId, action: &str, actions: &mut Vec<Action>) {
+    let Some(sm) = smart_clone(app, layer) else { return };
+    match action {
+        "disable" => {
+            let Some(enabled) = sm.filter_mask.as_ref().map(|m| m.enabled) else { return };
+            if !crate::smart_ui::menu_admits(app, layer.0, "layer.smartFilter.disableFilterMask") {
+                return;
+            }
+            forget_filter(app);
+            actions.push(crate::smart_ui::row_menu_action(layer.0, None, crate::smart_ui::RowMenuPick::DisableMask(!enabled)));
+        }
+        "delete" => {
+            if sm.filter_mask.is_none() || !crate::smart_ui::menu_admits(app, layer.0, "layer.smartFilter.deleteFilterMask") {
+                return;
+            }
+            forget_filter(app);
+            actions.push(crate::smart_ui::row_menu_action(layer.0, None, crate::smart_ui::RowMenuPick::DeleteMask));
+        }
+        _ => {}
     }
 }
 
@@ -714,3 +830,7 @@ mod layers_vector_mask_click_tests;
 #[cfg(test)]
 #[path = "layers_mask_menu_tests.rs"]
 mod layers_mask_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_smart_filter_menu_tests.rs"]
+mod layers_smart_filter_menu_tests;
