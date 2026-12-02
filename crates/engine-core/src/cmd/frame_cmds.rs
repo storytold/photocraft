@@ -154,11 +154,13 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let ids = explicit.map_or_else(|| st.selected_layers().to_vec(), |id| vec![id]);
     // A single Background or empty pixel layer can be framed even though ordinary grouping or
-    // Smart Object conversion refuses it. Leave mixed selections and clipping chains to grouping.
+    // Smart Object conversion refuses it. Leave mixed selections, clipping chains and the
+    // existing frame's image slot to the ordinary grouping path.
     if let [id] = ids.as_slice()
         && let Some(layer) = st.doc.layer(*id)
         && !layer.clipped
         && crate::clip_group::clipped_to(&st.doc, *id).is_empty()
+        && frame_of(&st.doc, *id).is_none()
     {
         let background = st.doc.is_background(*id);
         let empty = matches!(&layer.content, LayerContent::Raster(surface) if surface.format().alpha

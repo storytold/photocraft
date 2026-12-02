@@ -66,3 +66,27 @@ fn empty_pixel_layer_frames_at_the_default_size_with_an_editable_empty_image() -
     assert!(source.layers[0].surface().is_some_and(|surface| surface.content_bounds().is_empty()));
     Ok(())
 }
+
+#[test]
+fn an_empty_rasterized_frame_image_cannot_be_replaced_with_a_nested_frame() -> Result<()> {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 18, "background": "white"}))?;
+    s.execute("layer.new.layer", json!({"name": "Empty"}))?;
+    let frame = s.execute("layer.new.frameFromLayers", json!({}))?;
+    let frame_target = json!({"layer": frame["layer"]});
+    let info = s.execute("layer.frame.info", frame_target.clone())?;
+    let image_id = LayerId(info["content"].as_u64().ok_or_else(|| EngineError::Other("missing frame image id".into()))?);
+    let image_target = json!({"layer": image_id.0});
+    s.execute("layer.rasterize.smartObject", image_target.clone())?;
+    let history = s.active().ok_or(EngineError::NoDocument)?.history.entries();
+
+    let result = s.execute("layer.new.frameFromLayers", image_target);
+
+    assert!(matches!(result, Err(EngineError::Other(message)) if message.contains("the layer is empty")));
+    assert_eq!(s.execute("layer.frame.info", frame_target)?, info);
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let image = st.doc.layer(image_id).ok_or(EngineError::NoLayer(image_id))?;
+    assert!(matches!(&image.content, LayerContent::Raster(surface) if surface.content_bounds().is_empty()));
+    assert_eq!(st.history.entries(), history);
+    Ok(())
+}
