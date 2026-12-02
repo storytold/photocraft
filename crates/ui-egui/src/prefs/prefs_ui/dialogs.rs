@@ -433,3 +433,7 @@ mod find_replace_empty_tests {
         assert!(app.dialog_open());
     }
 }
+
+#[cfg(test)]
+#[path = "grid_live_preview_tests.rs"]
+mod grid_live_preview_tests;
