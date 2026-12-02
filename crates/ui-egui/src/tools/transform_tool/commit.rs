@@ -144,6 +144,37 @@ pub fn commit(app: &mut PhotocraftApp) {
     }
 }
 
+/// Edit › Transform Points › Rotate or Flip with no box open (#16902): while ⌘T would transform
+/// Direct Selection's selected anchors, the preset turns only them, about the centre of the frame
+/// the box would open over, as opening the box, choosing the preset and committing would. A live
+/// shape asks the live-shape question first. `None` when the menu reads Transform (no eligible
+/// anchors): the preset then runs on the layer as before.
+pub(crate) fn points_preset(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json::Value, String>> {
+    preset_for_command(id)?;
+    if app.ui.transform.is_some() || !crate::vector_ui::free_transform_points(app) {
+        return None;
+    }
+    let (mut p, path) = crate::vector_ui::free_transform_path(app)?;
+    let (x0, y0, x1, y1) = crate::vector_ui::free_transform_point_bounds(&p, &path)?;
+    let (sx, sy) = (x0 + x1, y0 + y1);
+    let (cx, cy) = (sx / 2.0, sy / 2.0);
+    // The engine's Rotate and Flip maps (`transform_preset`), about the anchors' frame.
+    let m: [f64; 6] = match id {
+        "edit.transform.rotate180" => [-1.0, 0.0, 0.0, -1.0, sx, sy],
+        "edit.transform.rotate90Cw" => [0.0, 1.0, -1.0, 0.0, cx + cy, cy - cx],
+        "edit.transform.rotate90Ccw" => [0.0, -1.0, 1.0, 0.0, cx - cy, cx + cy],
+        "edit.transform.flipHorizontal" => [-1.0, 0.0, 0.0, 1.0, sx, 0.0],
+        _ => [1.0, 0.0, 0.0, -1.0, 0.0, sy],
+    };
+    p["matrix"] = json!(m);
+    if let Some(layer) = layer_path_target(&p)
+        && crate::dialogs::live_shape_prompt::ask_edit(app, crate::direct_select::PathRef::Layer(layer), "path.transform", &p)
+    {
+        return Some(Ok(serde_json::Value::Null));
+    }
+    Some(app.run("path.transform", p))
+}
+
 /// The layer whose own path `path.transform`'s `params` name: a shape layer's path or a vector mask,
 /// not a Type Path. The live-shape question asks only about a live shape layer
 /// (`live_shape_prompt::ask_edit`).

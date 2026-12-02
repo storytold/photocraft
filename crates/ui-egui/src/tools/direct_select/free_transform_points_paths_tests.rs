@@ -294,3 +294,46 @@ fn the_edit_menu_labels_follow_the_anchor_selection() {
     assert_eq!(edit_labels(&app).0, "Free Transform Points");
     assert_ne!(crate::menus::facts::key(&app), key, "the menu model is keyed on the point transform");
 }
+
+/// Edit › Transform Points › `id` with no box open, as the menu runs it.
+fn transform_points_preset(app: &mut PhotocraftApp, id: &str) {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
+    assert!(app.ui.transform.is_none(), "a preset opens no box");
+}
+
+/// Edit › Transform Points › Rotate 180° turns only the selected anchors, about the centre of the
+/// frame ⌘T would open over them, in one "Transform Points" step.
+#[test]
+fn transform_points_rotate_turns_only_the_selected_anchors() {
+    let mut app = saved_path_app();
+    select_across_subpaths(&mut app);
+    let before = steps(&app);
+    transform_points_preset(&mut app, "edit.transform.rotate180");
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
+    let p = path1(&app);
+    assert_eq!(anchors(&p, 0), vec![[100.0, 300.0], [300.0, 300.0], [400.0, 300.0], [100.0, 500.0]], "only (300,500) of the square turned");
+    assert_eq!(anchors(&p, 1), vec![[300.0, 500.0], [700.0, 300.0]], "only the line's start turned");
+}
+
+/// Edit › Transform Points › Flip Horizontal on a live shape's corners asks the live-shape question
+/// first, and its Yes flips only those corners; the shape's other corners stay.
+#[test]
+fn transform_points_flip_on_a_live_shape_asks_then_flips_only_the_selected_anchors() {
+    let (mut app, layer) = shape_app();
+    let (held, _) = shape(&app, layer);
+    select_two_shape_corners(&mut app, layer);
+    let before = steps(&app);
+    transform_points_preset(&mut app, "edit.transform.flipHorizontal");
+    let id = question(&app).expect("the live-shape question");
+    assert_eq!((shape(&app, layer), steps(&app)), ((held, true), before), "nothing changes before the answer");
+    answer(&mut app, id, true);
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
+    let (p, live) = shape(&app, layer);
+    assert!(!live, "the shape became a regular path");
+    assert_eq!(
+        sorted(anchors(&p, 0)),
+        vec![[550.0, 50.0], [550.0, 50.0], [750.0, 200.0], [750.0, 200.0]],
+        "(750,50) and (550,200) flipped about x = 650; (550,50) and (750,200) stayed"
+    );
+}
