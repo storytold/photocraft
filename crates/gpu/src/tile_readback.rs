@@ -6,12 +6,14 @@
 //! 256-byte copy alignment: an R32F row of 64 is exactly that, an R16F row takes 128 of 256
 //! bytes) and starts mapping it; [`MaskReadback::poll`] returns the tiles of the requests that
 //! finished, in the order they were requested, converting R16F to `f32`. At most
-//! [`MAX_IN_FLIGHT`] requests are out at once and as many idle buffers are kept for reuse
-//! (each at most 4 MiB, 32 MiB together), so a stroke's read-back memory stays bounded: a new
-//! buffer is made only after idle ones make room for it, and a request that [`MaskReadback::poll`]
-//! has taken to decode counts until it returns (the end of a stroke asks for all it has left with
-//! [`MaskReadback::request_all`]). The handle is shared (`Clone`): one thread may request while
-//! another polls, but only one thread polls at a time.
+//! [`MAX_IN_FLIGHT`] capped requests are out at once and as many idle buffers are kept for reuse
+//! (each at most 4 MiB, 32 MiB together), so while no uncapped read-back is out the staging memory
+//! stays within that: a new buffer is made only after idle ones make room for it, and a request
+//! that [`MaskReadback::poll`] has taken to decode counts until it returns. The end of a stroke
+//! asks for all it has left with [`MaskReadback::request_all`], which is not held to the count of
+//! requests: the staging it takes follows the number of tiles it asks for (4 MiB per 256), and
+//! at most [`MAX_IN_FLIGHT`] of their buffers are kept once returned. The handle is shared
+//! (`Clone`): one thread may request while another polls, but only one thread polls at a time.
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -27,7 +29,8 @@ const TILE_BYTES: u64 = 64 * 256;
 pub const MAX_TILES_PER_BUFFER: usize = 256;
 /// Requests in flight at most, and idle staging buffers kept.
 pub const MAX_IN_FLIGHT: usize = 8;
-/// Staging bytes held at most, idle and in flight: [`MAX_IN_FLIGHT`] full buffers.
+/// Staging bytes the pool keeps, idle, and that capped requests hold with them: [`MAX_IN_FLIGHT`]
+/// full buffers. Uncapped requests ([`MaskReadback::request_all`]) can exceed it while they are out.
 const STAGING_LIMIT: u64 = MAX_IN_FLIGHT as u64 * MAX_TILES_PER_BUFFER as u64 * TILE_BYTES;
 
 const PENDING: u8 = 0;

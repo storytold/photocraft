@@ -161,8 +161,16 @@ struct PreparedCells {
     /// [`External::area`] once they are.
     area: Rect,
     cells: Vec<(CellPlan, Resident)>,
-    /// The bytes they add to the resident pages.
-    incoming: u64,
+}
+
+/// What stamping some dabs draws with, made ahead so that nothing that can fail is left once the
+/// mask starts to change.
+struct PreparedDabs {
+    pipeline: wgpu::RenderPipeline,
+    vbuf: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    /// Per cell: its instances' byte range in `vbuf` and their count; pass `n` uses uniform `n`.
+    draws: Vec<(Cell, std::ops::Range<u64>, u32)>,
 }
 
 /// The page cells `r` overlaps.
@@ -351,19 +359,24 @@ impl Compositor {
     /// Allocate the cells stamping `rects` needs, evicting ordinary pages to make room within
     /// the resident budget. Nothing of the mask changes ([`Self::commit_cells`] does that): on an
     /// error what was stamped before stays as it was.
-    fn prepare_cells(&mut self, device: &wgpu::Device, layer: LayerId, ext: &External, rects: &[Rect]) -> Result<PreparedCells, Unsupported> {
+    ///
+    /// `atlas` is the bytes of a tail backup the same call allocates (0 for none). What has to
+    /// fit together is every page, the cells made here in full (a grown cell's old texture stays
+    /// until its replacement is in), the backups tails hold and `atlas`. A call that adds no cell
+    /// and no atlas checks nothing and evicts nothing.
+    fn prepare_cells(&mut self, device: &wgpu::Device, layer: LayerId, ext: &External, rects: &[Rect], atlas: u64) -> Result<PreparedCells, Unsupported> {
         // A rectangle whose own pixels can never fit is refused before its cells are listed.
         if rects.iter().any(|r| mask_bytes(*r, ext.kind) > self.resident_budget) {
             return Err(over_budget());
         }
         let (area, plans) = self.plan_cells(layer, rects);
-        let incoming =
-            plans.iter().map(|p| mask_bytes(p.desired, ext.kind).saturating_sub(p.old.map_or(0, |o| mask_bytes(o, ext.kind)))).fold(0u64, u64::saturating_add);
-        if incoming > 0 {
+        let incoming = plans.iter().map(|p| mask_bytes(p.desired, ext.kind)).fold(0u64, u64::saturating_add);
+        if incoming > 0 || atlas > 0 {
+            let need = incoming.saturating_add(atlas).saturating_add(self.tails.values().map(|t| t.bytes).fold(0u64, u64::saturating_add));
             // Stamping happens between renders: the pages the last one drew with are not in use.
             self.stamp += 1;
-            self.evict_residents(self.resident_budget, incoming, None);
-            if self.resident_bytes().saturating_add(incoming) > self.resident_budget {
+            self.evict_residents(self.resident_budget, need, None);
+            if self.resident_bytes().saturating_add(need) > self.resident_budget {
                 return Err(over_budget());
             }
         }
@@ -380,7 +393,7 @@ impl Compositor {
             let cell = external_cell(texture, ext, plan.desired);
             cells.push((plan, cell));
         }
-        Ok(PreparedCells { area, cells, incoming })
+        Ok(PreparedCells { area, cells })
     }
 
     /// Put the prepared cells in `layer`'s mask, recording the copy of what a grown cell held
@@ -443,8 +456,7 @@ impl Compositor {
         // What can fail comes first, with the previous tail untouched: its restore is recorded
         // once the new cells and backup exist. The cells are made (or grown) before their tiles
         // are saved, so that a tile nothing was stamped into is saved as the zeros it is. The mask
-        // changes only once the backup is there too.
-        let prepared = self.prepare_cells(device, layer, &ext, &rects)?;
+        // changes only once the backup and what the dabs are drawn from are there too.
         let (page, tile) = (self.page as i32, TILE);
         let mut tiles = BTreeSet::new();
         for r in rects.iter().filter(|r| !r.is_empty()) {
@@ -456,19 +468,22 @@ impl Compositor {
         }
         let slots = tiles.len() as u32;
         let have = self.tails.get(&layer).and_then(|t| t.atlas.as_ref()).map_or(0, |(_, n)| *n);
-        let mut grown = None;
+        // The backup, when the layer's has too few slots: its bytes count with the pages (the atlas
+        // it replaces stays until the new one is in), so the cells below are made with room for it.
+        let mut atlas = None;
         if have < slots {
             let rows = slots.div_ceil(TAIL_COLS).next_power_of_two();
             let (w, h) = (TAIL_COLS * tile as u32, rows * tile as u32);
             if h > device.limits().max_texture_dimension_2d {
                 return Err(Unsupported(format!("the smoothing tail reaches {slots} tiles: more than the backup texture holds")));
             }
-            // The backup counts with the pages: the atlas it replaces stays until the new one is in.
-            let bytes = u64::from(w) * u64::from(h) * ext.kind.bytes_per_pixel() as u64;
-            let held: u64 = self.tails.values().map(|t| t.bytes).sum();
-            if self.resident_bytes().saturating_add(prepared.incoming).saturating_add(held).saturating_add(bytes) > self.resident_budget {
-                return Err(over_budget());
-            }
+            atlas = Some((rows, w, h, u64::from(w) * u64::from(h) * ext.kind.bytes_per_pixel() as u64));
+        }
+        let (pipeline, bgl) = self.stamp_pipeline(device, ext.kind)?;
+        let prepared = self.prepare_cells(device, layer, &ext, &rects, atlas.map_or(0, |a| a.3))?;
+        let dabs_ready = self.prepare_dabs(device, queue, pipeline, &bgl, prepared.area, dabs)?;
+        let mut grown = None;
+        if let Some((rows, w, h, bytes)) = atlas {
             let (texture, error) = first_error(device, || {
                 device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("pc_tail_backup"),
@@ -521,8 +536,110 @@ impl Compositor {
             save.saved = saved;
         }
         let count = self.tails.get(&layer).map_or(0, |t| t.saved.len());
-        self.stamp_dabs(device, queue, encoder, layer, dabs)?;
+        self.record_dabs(encoder, layer, &dabs_ready);
         Ok(count)
+    }
+
+    /// The stamping pipeline for masks of `kind`, and its bind group layout.
+    fn stamp_pipeline(&mut self, device: &wgpu::Device, kind: TexKind) -> Result<(wgpu::RenderPipeline, wgpu::BindGroupLayout), Unsupported> {
+        let stamper = self.stamper.get_or_insert_with(|| Stamper::new(device));
+        let pipeline = stamper.pipeline(device, kind.format())?;
+        Ok((pipeline, stamper.bgl.clone()))
+    }
+
+    /// List `dabs` per cell of a mask covering `area` and make the buffers they are drawn from.
+    /// Nothing of the mask changes; [`Self::record_dabs`] draws once its cells are in place.
+    fn prepare_dabs(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipeline: wgpu::RenderPipeline,
+        bgl: &wgpu::BindGroupLayout,
+        area: Rect,
+        dabs: &[GpuDab],
+    ) -> Result<PreparedDabs, Unsupported> {
+        // Per cell, the dabs that reach it in stroke order (listed once their cells fit).
+        let mut by_cell: BTreeMap<Cell, Vec<usize>> = BTreeMap::new();
+        for (i, d) in dabs.iter().enumerate() {
+            for cell in cells_over(d.rect, self.page) {
+                by_cell.entry(cell).or_default().push(i);
+            }
+        }
+        // Instances of every cell, one after another, and the cell uniforms.
+        let mut instances: Vec<f32> = Vec::with_capacity(by_cell.values().map(Vec::len).sum::<usize>() * INSTANCE_FLOATS);
+        let mut uniforms = vec![0u8; by_cell.len() * STRIDE as usize];
+        let mut draws: Vec<(Cell, std::ops::Range<u64>, u32)> = Vec::new();
+        for (n, (cell, list)) in by_cell.iter().enumerate() {
+            let region = cell_rect(*cell, self.page).intersect(&area);
+            let start = instances.len() as u64 * 4;
+            for &i in list {
+                instances.extend_from_slice(&dabs[i].instance());
+            }
+            draws.push((*cell, start..instances.len() as u64 * 4, list.len() as u32));
+            let words = [region.x0 as f32, region.y0 as f32, region.width() as f32, region.height() as f32];
+            for (k, w) in words.iter().enumerate() {
+                if let Some(dst) = uniforms.get_mut(n * STRIDE as usize + k * 4..n * STRIDE as usize + k * 4 + 4) {
+                    dst.copy_from_slice(&w.to_le_bytes());
+                }
+            }
+        }
+        let ((vbuf, ubuf, group), error) = first_error(device, || {
+            let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("pc_stamp_dabs"),
+                size: instances.len() as u64 * 4,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("pc_stamp_cells"),
+                size: uniforms.len() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("pc_stamp_cells"),
+                layout: bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &ubuf, offset: 0, size: std::num::NonZeroU64::new(16) }),
+                }],
+            });
+            (vbuf, ubuf, group)
+        });
+        if let Some(e) = error {
+            return Err(Unsupported(format!("couldn't allocate the dab buffers: {e}")));
+        }
+        queue.write_buffer(&vbuf, 0, &instances.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>());
+        queue.write_buffer(&ubuf, 0, &uniforms);
+        Ok(PreparedDabs { pipeline, vbuf, group, draws })
+    }
+
+    /// Record the passes that draw `prepared` into the cells of `layer`'s mask, which are in place.
+    fn record_dabs(&self, encoder: &mut wgpu::CommandEncoder, layer: LayerId, prepared: &PreparedDabs) -> StampStats {
+        let mut stats = StampStats::default();
+        for (n, (cell, range, count)) in prepared.draws.iter().enumerate() {
+            let Some(resident) = self.residents.get(&(layer, Role::Mask, *cell)) else { continue };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("pc_stamp_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &resident.view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&prepared.pipeline);
+            pass.set_bind_group(0, &prepared.group, &[(n as u64 * STRIDE) as u32]);
+            pass.set_vertex_buffer(0, prepared.vbuf.slice(range.clone()));
+            pass.draw(0..4, 0..*count);
+            stats.passes += 1;
+            stats.quads += *count as usize;
+        }
+        stats
     }
 
     /// Take back the tail [`stamp_tail`](Self::stamp_tail) stamped: its tiles get the values they
@@ -572,88 +689,14 @@ impl Compositor {
         if rects.iter().all(Rect::is_empty) {
             return Ok(stats);
         }
-        let format = ext.kind.format();
-        let stamper = self.stamper.get_or_insert_with(|| Stamper::new(device));
-        let pipeline = stamper.pipeline(device, format)?;
-        let bgl = stamper.bgl.clone();
-        let prepared = self.prepare_cells(device, layer, &ext, &rects)?;
-        // Per cell, the dabs that reach it in stroke order (listed once their cells fit).
-        let mut by_cell: BTreeMap<Cell, Vec<usize>> = BTreeMap::new();
-        for (i, r) in rects.iter().enumerate() {
-            for cell in cells_over(*r, self.page) {
-                by_cell.entry(cell).or_default().push(i);
-            }
-        }
-        // Instances of every cell, one after another, and the cell uniforms.
-        let mut instances: Vec<f32> = Vec::with_capacity(by_cell.values().map(Vec::len).sum::<usize>() * INSTANCE_FLOATS);
-        let mut uniforms = vec![0u8; by_cell.len() * STRIDE as usize];
-        let mut draws: Vec<(Cell, std::ops::Range<u64>, u32)> = Vec::new();
-        for (n, (cell, list)) in by_cell.iter().enumerate() {
-            let region = cell_rect(*cell, self.page).intersect(&prepared.area);
-            let start = instances.len() as u64 * 4;
-            for &i in list {
-                instances.extend_from_slice(&dabs[i].instance());
-            }
-            draws.push((*cell, start..instances.len() as u64 * 4, list.len() as u32));
-            let words = [region.x0 as f32, region.y0 as f32, region.width() as f32, region.height() as f32];
-            for (k, w) in words.iter().enumerate() {
-                if let Some(dst) = uniforms.get_mut(n * STRIDE as usize + k * 4..n * STRIDE as usize + k * 4 + 4) {
-                    dst.copy_from_slice(&w.to_le_bytes());
-                }
-            }
-        }
-        let ((vbuf, ubuf, group), error) = first_error(device, || {
-            let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("pc_stamp_dabs"),
-                size: instances.len() as u64 * 4,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("pc_stamp_cells"),
-                size: uniforms.len() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("pc_stamp_cells"),
-                layout: &bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &ubuf, offset: 0, size: std::num::NonZeroU64::new(16) }),
-                }],
-            });
-            (vbuf, ubuf, group)
-        });
-        if let Some(e) = error {
-            return Err(Unsupported(format!("couldn't allocate the dab buffers: {e}")));
-        }
-        queue.write_buffer(&vbuf, 0, &instances.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>());
-        queue.write_buffer(&ubuf, 0, &uniforms);
+        let (pipeline, bgl) = self.stamp_pipeline(device, ext.kind)?;
+        let prepared = self.prepare_cells(device, layer, &ext, &rects, 0)?;
+        let ready = self.prepare_dabs(device, queue, pipeline, &bgl, prepared.area, dabs)?;
         // Nothing can fail from here on.
         stats.cells_created = self.commit_cells(encoder, layer, prepared);
-        for (n, (cell, range, count)) in draws.iter().enumerate() {
-            let Some(resident) = self.residents.get(&(layer, Role::Mask, *cell)) else { continue };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("pc_stamp_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &resident.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &group, &[(n as u64 * STRIDE) as u32]);
-            pass.set_vertex_buffer(0, vbuf.slice(range.clone()));
-            pass.draw(0..4, 0..*count);
-            stats.passes += 1;
-            stats.quads += *count as usize;
-        }
+        let drawn = self.record_dabs(encoder, layer, &ready);
+        stats.passes = drawn.passes;
+        stats.quads = drawn.quads;
         Ok(stats)
     }
 }

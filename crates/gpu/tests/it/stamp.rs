@@ -810,6 +810,25 @@ fn a_refused_tail_leaves_the_previous_tail_restorable() {
     assert!(mask_of(&g, layer) == before, "the previous tail is still taken back");
 }
 
+/// A tail's backup makes room the way a new cell does: the ordinary pages a finished render left
+/// behind go before the tail is refused for want of memory.
+#[test]
+fn a_tail_backup_reclaims_the_pages_of_a_finished_render() {
+    let _lock = crate::GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut g) = gpu() else { return };
+    let (doc, layer) = document(1.0);
+    g.comp.begin_external_mask(&g.device, doc.id, layer, doc.bounds(), None);
+    stamp(&mut g, layer, &[dab_at(100.0, 100.0, 10.0)]);
+    photocraft_gpu::render_to_vec(&mut g.comp, &g.device, &g.queue, &doc, doc.bounds()).expect("renders");
+    // The pages that are resident now are all there is room for: a tail inside the mask's cell adds
+    // no cell, only a backup, which fits once the render's page goes.
+    let full = g.comp.resident_bytes();
+    g.comp.set_resident_budget(full);
+    let tail = try_tail(&mut g, layer, &[dab_at(100.0, 100.0, 20.0)]);
+    assert!(tail.is_ok(), "{tail:?}");
+    assert!(g.comp.resident_bytes() < full, "an ordinary page went to make room");
+}
+
 /// The backup of a tail is memory like the mask's cells: it counts against the resident budget,
 /// and a tail that fits the backup the layer already holds does not pay for it again.
 #[test]
