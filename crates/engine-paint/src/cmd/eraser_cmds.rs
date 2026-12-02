@@ -215,10 +215,7 @@ pub fn background_eraser_target_refusal(s: &Session, p: &Value) -> Option<&'stat
     match target {
         crate::channel_cmds::Target::Mask
             if matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Lab | ColorMode::Grayscale)
-                && crate::commands::layer_param(s, p)
-                    .ok()
-                    .and_then(|id| st.doc.layer(id))
-                    .is_some_and(|l| matches!(l.content, LayerContent::Raster(_))) =>
+                && crate::commands::layer_param(s, p).ok().and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_))) =>
         {
             Some(CHANNEL_TARGET_REFUSED)
         }

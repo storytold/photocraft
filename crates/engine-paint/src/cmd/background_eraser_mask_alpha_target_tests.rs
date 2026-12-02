@@ -89,7 +89,12 @@ fn an_alpha_channel_refuses_the_press_and_the_drag() {
             assert_refused(&mut s, stroke(points, json!({"channel": 0})), ALPHA_TARGET_REFUSED, &format!("{depth}-bit alpha channel, {} points", points.len()));
         }
         // The targeted channel is filled in for a caller that gives no target.
-        assert_refused(&mut s, json!({"points": DRAG, "size": 20, "hardness": 1, "tolerance": 50}), ALPHA_TARGET_REFUSED, &format!("{depth}-bit: the targeted alpha channel"));
+        assert_refused(
+            &mut s,
+            json!({"points": DRAG, "size": 20, "hardness": 1, "tolerance": 50}),
+            ALPHA_TARGET_REFUSED,
+            &format!("{depth}-bit: the targeted alpha channel"),
+        );
     }
 }
 
