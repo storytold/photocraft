@@ -1,7 +1,6 @@
 //! Zoom shortcuts and View menu commands both use the active document when all documents float.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use egui::{Key, Modifiers, Pos2, Rect, ViewportId};
@@ -77,11 +76,10 @@ fn zoom_shortcuts_follow_the_active_document_when_all_documents_float() {
 fn main_window_zoom_shortcuts_reach_a_separate_viewport() {
     // Render each floating window with its own viewport while the main window has OS focus.
     // The immediate viewport renderer is thread-local so it does not affect the other tests.
-    let shown = Rc::new(RefCell::new(HashSet::new()));
+    let shown = Rc::new(RefCell::new(egui::ViewportIdMap::default()));
     let shown_in_renderer = Rc::clone(&shown);
     egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
         let id = viewport.ids.this;
-        shown_in_renderer.borrow_mut().insert(id);
         let rect = Rect::from_min_size(Pos2::ZERO, viewport.builder.inner_size.unwrap_or(egui::vec2(500.0, 400.0)));
         let native = egui::ViewportInfo {
             inner_rect: Some(rect),
@@ -90,14 +88,10 @@ fn main_window_zoom_shortcuts_reach_a_separate_viewport() {
             native_pixels_per_point: Some(1.0),
             ..Default::default()
         };
-        let root = egui::ViewportInfo { focused: Some(true), ..Default::default() };
-        let input = egui::RawInput {
-            viewport_id: id,
-            viewports: [(ViewportId::ROOT, root), (id, native)].into_iter().collect(),
-            screen_rect: Some(rect),
-            focused: false,
-            ..Default::default()
-        };
+        shown_in_renderer.borrow_mut().insert(id, native);
+        let mut viewports = shown_in_renderer.borrow().clone();
+        viewports.insert(ViewportId::ROOT, egui::ViewportInfo { focused: Some(true), ..Default::default() });
+        let input = egui::RawInput { viewport_id: id, viewports, screen_rect: Some(rect), focused: false, ..Default::default() };
         let mut output = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
         output.textures_delta.clear();
     });
@@ -113,6 +107,9 @@ fn main_window_zoom_shortcuts_reach_a_separate_viewport() {
     h.run_steps(4);
     invoke(&mut h, "window.arrange.floatAllInWindows");
     assert_eq!(shown.borrow().len(), 3, "the three floating documents have separate viewports");
+    // Like eframe, give the root frame the full list of open windows too.
+    h.input_mut().viewports.extend(shown.borrow().clone());
+    h.run_steps(3);
     assert_shortcuts_match_menu(&mut h, 2);
     invoke(&mut h, "window.document.1");
     assert_shortcuts_match_menu(&mut h, 1);
