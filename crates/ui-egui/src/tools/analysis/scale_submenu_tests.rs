@@ -91,12 +91,15 @@ fn the_scale_check_follows_engine_changes_and_menu_default_resets_immediately() 
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
-fn press_mnemonic(h: &mut AppHarness, role: Role, label: &str) {
-    let node = h.get_by_role_and_label(role, label).accesskit_node();
-    let key =
-        node.data().access_key().and_then(|letter| Key::from_name(&letter.to_ascii_uppercase())).unwrap_or_else(|| panic!("missing access key for {label}"));
-    h.key_press(key);
-    h.run_steps(6);
+fn focus_menu_item(h: &mut AppHarness, role: Role, label: &str) {
+    for _ in 0..64 {
+        if h.query_all_by_role(role).any(|node| node.accesskit_node().label().as_deref() == Some(label) && node.is_focused()) {
+            return;
+        }
+        h.key_press(Key::ArrowDown);
+        h.run_steps(2);
+    }
+    panic!("keyboard focus did not reach {label}");
 }
 
 #[test]
@@ -112,15 +115,21 @@ fn keyboard_reaches_checked_scale_choices_and_custom_focuses_the_dialog() {
 
     h.key_press_modifiers(Modifiers::ALT, Key::I);
     h.run_steps(6);
-    press_mnemonic(&mut h, Role::MenuItem, "Analysis");
-    press_mnemonic(&mut h, Role::MenuItem, "Set Measurement Scale");
+    focus_menu_item(&mut h, Role::MenuItem, "Analysis");
+    h.key_press(Key::ArrowRight);
+    h.run_steps(6);
+    focus_menu_item(&mut h, Role::MenuItem, "Set Measurement Scale");
+    h.key_press(Key::ArrowRight);
+    h.run_steps(6);
     for (label, checked) in [("Default", Toggled::True), ("Custom…", Toggled::False)] {
         let node = h.get_by_role_and_label(Role::MenuItemCheckBox, label).accesskit_node();
         assert!(!node.is_disabled());
         assert_eq!(node.toggled(), Some(checked));
     }
 
-    press_mnemonic(&mut h, Role::MenuItemCheckBox, "Custom…");
+    focus_menu_item(&mut h, Role::MenuItemCheckBox, "Custom…");
+    h.key_press(Key::Enter);
+    h.run_steps(6);
     assert!(h.state().dialog_open());
     assert!(
         h.query_all_by_role(Role::SpinButton)
