@@ -161,7 +161,8 @@ WRAPPER
     rm -f "$NFPM_STAGE/usr/bin/photocraft"
     mv "$NFPM_STAGE/usr/bin/photocraft-cli" "$NFPM_STAGE/usr/bin/$NFPM_CLI"
     mv "$NFPM_STAGE/usr/share/doc/photocraft" "$NFPM_STAGE/usr/share/doc/$NFPM_NAME"
-    sed -e "s|^Exec=photocraft\([[:space:]]\|$\)|Exec=$NFPM_BIN\1|" \
+    sed -e "s|^Exec=photocraft\([[:space:]]\)|Exec=$NFPM_BIN\1|" \
+        -e "s|^Exec=photocraft$|Exec=$NFPM_BIN|" \
         -e "s|^TryExec=photocraft$|TryExec=$NFPM_BIN|" \
         -e "s|^Icon=$APP_ID$|Icon=$NIGHTLY_DESK_ID|" \
         -e "s|^Name=PhotoCraft$|Name=PhotoCraft Nightly|" \
@@ -209,6 +210,7 @@ WRAPPER
   # Without the completions (a cross build with no EMULATOR) the deb's zsh symlink would dangle,
   # so its entry is dropped too.
   DROP_LIB_TREE=
+  # Match the literal ${STAGE} token in nfpm.yaml before substituting it.
   # shellcheck disable=SC2016
   [[ -d "$NFPM_STAGE/usr/lib" ]] || DROP_LIB_TREE='\|^  - src: \${STAGE}/usr/lib/|,+2d;'
   DROP_ZSH_LINK=

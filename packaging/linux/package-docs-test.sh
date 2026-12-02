@@ -154,4 +154,18 @@ for index, arg in enumerate(args[:-1]):
     assert launch_out == ["--launch-profile", "nightly-v1", "--profile-root", str(temp / "xdg-data/photocraft-nightly"), "--", "sample.psd"], launch_out
     assert_docs(nightly_appdir / "usr/share/doc/photocraft")
     print("PASS: Nightly package.sh namespaces AppImage to ai.storyteller.photocraft.nightly-v1 and bootstraps nightly-v1 profile")
+    # Inspect the real native package staging without invoking the packager.
+    nfpm = tools / "nfpm"
+    nfpm.write_text("#!/bin/sh\nexit 0\n")
+    nfpm.chmod(0o755)
+    run(["bash", "packaging/linux/package.sh", "--skip-build", "--formats", "deb"], fixture, nightly_env)
+    native = target / "linux-package/nfpm-root/usr"
+    desktop = native / "share/applications/ai.storyteller.photocraft.nightly-v1.desktop"
+    entry = desktop.read_text().splitlines()
+    assert "Exec=photocraft-nightly %F" in entry, entry
+    assert "TryExec=photocraft-nightly" in entry, entry
+    assert "StartupWMClass=ai.storyteller.photocraft.nightly-v1" in entry, entry
+    assert not (native / "share/applications/ai.storyteller.photocraft.desktop").exists()
+    assert (native / "bin/photocraft-nightly").is_file()
+    print("PASS: Nightly native package desktop launches the isolated nightly executable")
 PY
