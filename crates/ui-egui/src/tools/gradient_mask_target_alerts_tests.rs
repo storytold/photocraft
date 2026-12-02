@@ -23,11 +23,15 @@ fn app() -> Box<PhotocraftApp> {
     app
 }
 
+/// Drags across the mask; no alert may open before the release.
 fn drag(app: &mut PhotocraftApp) {
     let none = egui::Modifiers::NONE;
     tool_event(app, ToolEvent::Down { x: 20.0, y: 60.0, pressure: 1.0 }, none);
-    tool_event(app, ToolEvent::Move { x: 100.0, y: 60.0, pressure: 1.0 }, none);
-    tool_event(app, ToolEvent::Move { x: 180.0, y: 60.0, pressure: 1.0 }, none);
+    assert!(alerts(app).is_empty(), "no alert on the press: {:?}", alerts(app));
+    for x in [100.0, 180.0] {
+        tool_event(app, ToolEvent::Move { x, y: 60.0, pressure: 1.0 }, none);
+        assert!(alerts(app).is_empty(), "no alert while dragging: {:?}", alerts(app));
+    }
     tool_event(app, ToolEvent::Up { x: 180.0, y: 60.0 }, none);
 }
 
