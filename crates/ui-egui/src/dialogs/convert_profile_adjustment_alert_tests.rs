@@ -319,3 +319,97 @@ fn added_kinds_with_flatten_prechecked_keep_the_existing_single_background_path(
         assert!(doc.background().is_some());
     }
 }
+
+fn live_profile_preview(app: &mut PhotocraftApp) {
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    for _ in 0..3 {
+        // Draw the actual host without draining results: ownership tests need the old Cancel
+        // to remain queued while a newer preview opening is prepared.
+        crate::testing::run_ui(&ctx, Default::default(), |ui| app.framework.dialogs.run(ui));
+    }
+    assert!(crate::canvas::filter_preview::ensure_filter_preview(app, 0, &ctx).is_some());
+    assert!(app.filter_preview.is_some());
+}
+
+/// A real playing action paused at its form, then at the question, with its live preview.
+fn paused_profile_question() -> (Box<PhotocraftApp>, DialogId, u64) {
+    use craft::automation::actions::{Action, ActionStep};
+    use photocraft_engine::actions_cmds::ActionsExt;
+    let mut app = fixture(8);
+    app.background_jobs = false;
+    let mut action = Action::new(
+        "Host-close conversion",
+        vec![ActionStep::new("edit.convertToProfile", json!({"profile":"sgray"})), ActionStep::new("layer.new.layer", json!({"name":"Must not run"}))],
+    );
+    action.dialogs.insert(0);
+    app.session.actions_mut().list.push(action).unwrap();
+    let reply = crate::actions::play(&mut app, &json!({"action":"Host-close conversion"})).unwrap();
+    assert!(reply["paused"].is_object());
+    let source = app.framework.dialogs.get::<HostedParamDialog>().unwrap().id();
+    let token = crate::actions::token_of(&app, source).unwrap();
+    live_profile_preview(&mut app);
+    assert_eq!(app.filter_preview.as_ref().unwrap().key.dialog, source);
+    confirm(&mut app, source);
+    assert!(question(&app).is_some());
+    assert!(app.filter_preview.is_some());
+    (app, source, token)
+}
+
+#[test]
+fn a_host_closed_question_clears_its_preview_and_abandons_the_exact_action_without_conversion() {
+    let (mut app, source, token) = paused_profile_question();
+    let before = app.session.active().unwrap().doc.clone();
+    let history = app.session.active().unwrap().history.past_len();
+    let ctx = app.ctx().clone();
+    let prompt = question(&app).unwrap();
+    // Raw host cancellation has no PromptAnswer; dialogs::cancel would instead answer Cancel.
+    assert!(app.framework.dialogs.cancel_by_id(&ctx, prompt));
+    assert_eq!(crate::actions::token_of(&app, source), Some(token));
+    assert!(app.filter_preview.is_some(), "cleanup is drained with the host result");
+    crate::dialogs::take_results(&mut app, &ctx);
+    assert!(crate::actions::token_of(&app, source).is_none());
+    assert!(app.filter_preview.is_none());
+    assert_eq!(*app.session.active().unwrap().doc, *before);
+    assert_eq!(app.session.active().unwrap().history.past_len(), history);
+    assert!(question(&app).is_none());
+}
+
+#[test]
+fn host_close_preserves_a_new_opening_of_the_same_preview_dialog() {
+    let (mut app, source, _) = paused_profile_question();
+    let old_open = app.filter_preview.as_ref().unwrap().key.open;
+    let ctx = app.ctx().clone();
+    let prompt = question(&app).unwrap();
+    assert!(app.framework.dialogs.cancel_by_id(&ctx, prompt));
+    let newer = form(&mut app, "adobe-rgb-compat", false);
+    assert_eq!(newer, source, "the command reuses its dialog id");
+    live_profile_preview(&mut app);
+    let new_open = app.filter_preview.as_ref().unwrap().key.open;
+    assert_ne!(old_open, new_open, "ownership also needs the opening serial");
+    crate::dialogs::take_results(&mut app, &ctx);
+    assert!(crate::actions::token_of(&app, source).is_none());
+    assert_eq!(app.filter_preview.as_ref().unwrap().key.open, new_open, "the newer preview survives old cleanup");
+    assert!(app.framework.dialogs.get::<HostedParamDialog>().is_some());
+}
+
+#[test]
+fn delayed_host_close_does_not_abandon_a_new_playback_at_the_same_dialog_id() {
+    let (mut app, source, old_token) = paused_profile_question();
+    let ctx = app.ctx().clone();
+    let prompt = question(&app).unwrap();
+    assert!(app.framework.dialogs.cancel_by_id(&ctx, prompt));
+    crate::actions::abandoned(&mut app, old_token);
+    let reply = crate::actions::play(&mut app, &json!({"action":"Host-close conversion"})).unwrap();
+    assert!(reply["paused"].is_object());
+    let new_token = crate::actions::token_of(&app, source).unwrap();
+    assert_ne!(old_token, new_token);
+    crate::dialogs::take_results(&mut app, &ctx);
+    assert_eq!(crate::actions::token_of(&app, source), Some(new_token));
+    assert!(app.framework.dialogs.get::<HostedParamDialog>().is_some());
+    assert_eq!(app.session.active().unwrap().doc.mode, photocraft_color::ColorMode::Rgb);
+    confirm(&mut app, source);
+    answer(&mut app, "proceed");
+    assert_eq!(app.session.active().unwrap().doc.mode, photocraft_color::ColorMode::Grayscale);
+    assert!(app.session.active().unwrap().doc.layers.iter().any(|layer| layer.name == "Must not run"), "the new playback still resumes its own tail");
+}
