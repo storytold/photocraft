@@ -24,6 +24,8 @@ pub struct ExplicitUpdateOffer {
     pub authorization: GrantedDocument,
     /// Whether the regular PhotoCraft import attached the offered document or refused it.
     pub reply: Sender<Result<ClaimedOpenStatus, String>>,
+    // The transport has finished its reply attempt. An empty receiver can then close.
+    reply_finished: Arc<AtomicBool>,
 }
 
 /// The file identity the verified desktop host read from the current durable grant.
@@ -39,6 +41,7 @@ pub struct GrantedDocument {
 
 pub(crate) enum ReceiverState {
     Waiting { owner: UpdateFileOwnership, offers: Receiver<ExplicitUpdateOffer> },
+    Draining { reply_finished: Arc<AtomicBool> },
     Closing,
 }
 
@@ -47,6 +50,7 @@ pub(crate) struct UpdateOpenCompletion {
     path: String,
     identity: photocraft_io::FileIdentity,
     reply: Sender<Result<ClaimedOpenStatus, String>>,
+    reply_finished: Arc<AtomicBool>,
 }
 
 pub(crate) struct CloseApproval {
@@ -67,7 +71,8 @@ impl PhotocraftApp {
     pub(crate) fn update_close_waits_for_work(&self) -> bool {
         self.update_close.is_some()
             && !self.window_lost()
-            && (!self.session.update_file_workers_idle()
+            && (matches!(self.update_receiver, Some(ReceiverState::Draining { .. }))
+                || !self.session.update_file_workers_idle()
                 || (!self.update_receiver_is_parked() && !self.prefs_rt.update_recovery_idle(self.services.recover.is_some())))
     }
 
@@ -138,6 +143,20 @@ impl PhotocraftApp {
     pub(crate) fn poll_update_receiver(&mut self, ctx: &egui::Context) {
         let (owner, offers) = match self.update_receiver.take() {
             Some(ReceiverState::Waiting { owner, offers }) => (owner, offers),
+            Some(ReceiverState::Draining { reply_finished }) => {
+                let replied = reply_finished.load(Ordering::Acquire);
+                self.update_receiver = Some(ReceiverState::Draining { reply_finished });
+                // A canceled Open may have reported its result before the worker returns.
+                crate::jobs_ui::tick(self, ctx);
+                if self.session.update_file_workers_idle() {
+                    if replied {
+                        self.close_update_receiver(ctx);
+                    }
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
+                return;
+            }
             state => {
                 self.update_receiver = state;
                 return;
@@ -147,7 +166,7 @@ impl PhotocraftApp {
             self.close_update_receiver(ctx);
             return;
         }
-        let ExplicitUpdateOffer { path, authorization, reply } = match offers.try_recv() {
+        let ExplicitUpdateOffer { path, authorization, reply, reply_finished } = match offers.try_recv() {
             Ok(offer) => offer,
             Err(TryRecvError::Empty) => {
                 self.update_receiver = Some(ReceiverState::Waiting { owner, offers });
@@ -175,16 +194,15 @@ impl PhotocraftApp {
             Ok(claim) => {
                 // OpenOrder follows this attempt through the worker and its ordinary open prompts.
                 let order = OpenOrder { batch: crate::jobs_ui::begin_batch(self), seq: 0 };
-                self.update_open_completion = Some(UpdateOpenCompletion { order, path, identity: claim.identity(), reply });
+                self.update_open_completion = Some(UpdateOpenCompletion { order, path, identity: claim.identity(), reply, reply_finished });
                 if let Err(reason) = self.open_claimed_native_document_in_order(claim, Some(order)) {
                     self.refuse_update_open(Some(order), reason);
-                    self.close_update_receiver(ctx);
                 }
                 crate::jobs_ui::end_batch(self);
             }
             Err(reason) => {
-                self.close_update_receiver(ctx);
                 let _ = reply.send(Err(reason));
+                self.drain_refused_update(reply_finished);
             }
         }
     }
@@ -205,6 +223,14 @@ impl PhotocraftApp {
     pub(crate) fn refuse_update_open(&mut self, order: Option<OpenOrder>, reason: String) {
         if let Some(completion) = self.take_update_open_completion(order) {
             let _ = completion.reply.send(Err(reason));
+            self.drain_refused_update(completion.reply_finished);
+        }
+    }
+
+    fn drain_refused_update(&mut self, reply_finished: Arc<AtomicBool>) {
+        if self.session.documents().is_empty() && self.jobs.opens.is_empty() && !crate::open_prompt::waiting(self) {
+            self.update_receiver = Some(ReceiverState::Draining { reply_finished });
+            self.ctx().request_repaint();
         }
     }
 
@@ -234,6 +260,10 @@ mod tests {
     fn authorization(owner: &UpdateFileOwnership, path: &str) -> GrantedDocument {
         let claim = owner.claim_document(path).unwrap();
         GrantedDocument { revision: claim.handoff_revision(), grant_digest: "12".repeat(32), reservation: claim.handoff_reservation().clone() }
+    }
+
+    fn already_replied(path: &str, authorization: GrantedDocument, reply: Sender<Result<ClaimedOpenStatus, String>>) -> ExplicitUpdateOffer {
+        ExplicitUpdateOffer { path: path.into(), authorization, reply, reply_finished: Arc::new(AtomicBool::new(true)) }
     }
 
     #[test]
@@ -281,8 +311,8 @@ mod tests {
 
         let first_grant = authorization(&owner, &first);
         let separate_grant = authorization(&owner, &separate);
-        offer.send(ExplicitUpdateOffer { path: first.clone(), authorization: first_grant, reply }).ok().unwrap();
-        offer.send(ExplicitUpdateOffer { path: separate.clone(), authorization: separate_grant, reply: extra_reply }).ok().unwrap();
+        offer.send(already_replied(&first, first_grant, reply)).ok().unwrap();
+        offer.send(already_replied(&separate, separate_grant, extra_reply)).ok().unwrap();
         editor.poll_update_receiver(&ctx);
         assert_eq!(result.try_recv().unwrap(), Ok(ClaimedOpenStatus::Open));
         assert_eq!(extra_result.try_recv(), Err(TryRecvError::Disconnected));
@@ -313,7 +343,7 @@ mod tests {
         let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
         editor.background_jobs = true;
         editor.wait_for_explicit_update(owner, requests).unwrap();
-        offer.send(ExplicitUpdateOffer { path: path.into(), authorization: grant, reply }).ok().unwrap();
+        offer.send(already_replied(path, grant, reply)).ok().unwrap();
 
         let context = editor.ctx().clone();
         editor.poll_update_receiver(&context);
@@ -338,6 +368,105 @@ mod tests {
         }
         assert_eq!(editor.session.active().unwrap().path.as_deref(), Some(path));
         assert!(editor.update_open_completion.is_none());
+    }
+
+    #[test]
+    fn canceling_a_native_update_profile_prompt_refuses_the_offer_and_closes_only_an_empty_receiver() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("profile.pcraft");
+        let mut document = Document::with_background("Profile", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        document.icc_profile = Some(Arc::new(craft::cms::Builtin::from_id("adobe-rgb-compat").unwrap().profile().to_bytes().to_vec()));
+        std::fs::write(&path, photocraft_format::save_to_bytes(&document, &Default::default()).unwrap()).unwrap();
+        let path = path.to_str().unwrap();
+
+        for has_other_tab in [false, true] {
+            let owner = UpdateFileOwnership::new(directory.path()).unwrap();
+            let (offer, requests) = mpsc::channel();
+            let (reply, result) = mpsc::channel();
+            let completed = Arc::new(AtomicBool::new(false));
+            let reply_finished = Arc::new(AtomicBool::new(false));
+            let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+            editor.run("edit.colorSettings", serde_json::json!({"askOnMismatch": true})).unwrap();
+            editor.track_update_receiver_close(Arc::clone(&completed));
+            let grant = authorization(&owner, path);
+            editor.wait_for_explicit_update(owner, requests).unwrap();
+            offer.send(ExplicitUpdateOffer { path: path.into(), authorization: grant, reply, reply_finished: Arc::clone(&reply_finished) }).ok().unwrap();
+            let context = editor.ctx().clone();
+            editor.poll_update_receiver(&context);
+            assert_eq!(editor.held_opens.len(), 1);
+            assert_eq!(result.try_recv(), Err(TryRecvError::Empty));
+            if has_other_tab {
+                editor.run("file.new", serde_json::json!({"width": 8, "height": 8})).unwrap();
+            }
+
+            crate::open_prompt::answer(&mut editor, None).unwrap();
+            assert!(result.try_recv().unwrap().is_err());
+            assert!(editor.held_opens.is_empty());
+            assert!(editor.update_open_completion.is_none());
+            if has_other_tab {
+                assert_eq!(editor.session.documents().len(), 1);
+                assert!(!editor.update_receiver_is_parked());
+                assert!(!editor.allow_close);
+            } else {
+                assert!(editor.session.documents().is_empty());
+                editor.poll_update_receiver(&context);
+                assert!(editor.update_close_waits_for_work());
+                assert!(!editor.allow_close);
+                assert!(!completed.load(Ordering::Acquire));
+
+                reply_finished.store(true, Ordering::Release);
+                editor.poll_update_receiver(&context);
+                assert!(editor.allow_close);
+                assert!(!editor.update_close_waits_for_work());
+                crate::discard_ui::close_decision(&mut editor);
+                editor.complete_update_close();
+                assert!(completed.load(Ordering::Acquire));
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_native_update_open_refuses_and_drains_the_receiver() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("unreadable.pcraft");
+        std::fs::write(&path, b"incomplete PhotoCraft document").unwrap();
+        let path = path.to_str().unwrap();
+        let owner = UpdateFileOwnership::new(directory.path()).unwrap();
+        let (offer, requests) = mpsc::channel();
+        let (reply, result) = mpsc::channel();
+        let reply_finished = Arc::new(AtomicBool::new(false));
+        let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+        editor.background_jobs = true;
+        let grant = authorization(&owner, path);
+        editor.wait_for_explicit_update(owner, requests).unwrap();
+        offer.send(ExplicitUpdateOffer { path: path.into(), authorization: grant, reply, reply_finished: Arc::clone(&reply_finished) }).ok().unwrap();
+
+        let context = editor.ctx().clone();
+        editor.poll_update_receiver(&context);
+        assert_eq!(editor.jobs.opens.len(), 1);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            crate::jobs_ui::tick(&mut editor, &context);
+            match result.try_recv() {
+                Ok(Err(_)) => break,
+                Err(TryRecvError::Empty) => {
+                    assert!(std::time::Instant::now() < deadline, "the failed open did not report its result");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                outcome => panic!("unexpected completion: {outcome:?}"),
+            }
+        }
+        assert!(editor.session.documents().is_empty());
+        assert!(editor.update_receiver_is_parked());
+        assert!(!editor.allow_close);
+        reply_finished.store(true, Ordering::Release);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !editor.allow_close {
+            editor.poll_update_receiver(&context);
+            assert!(std::time::Instant::now() < deadline, "the refused receiver did not finish closing");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(editor.session.update_file_workers_idle());
     }
 
     #[test]
@@ -392,7 +521,7 @@ mod tests {
             }
             let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
             editor.wait_for_explicit_update(owner, requests).unwrap();
-            offer.send(ExplicitUpdateOffer { path: separate.into(), authorization: granted, reply }).ok().unwrap();
+            offer.send(already_replied(separate, granted, reply)).ok().unwrap();
             let ctx = editor.ctx().clone();
             editor.poll_update_receiver(&ctx);
             assert!(result.try_recv().unwrap().is_err());

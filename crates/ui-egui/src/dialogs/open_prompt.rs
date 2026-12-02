@@ -263,6 +263,8 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
         return Err("answer the damaged PSD confirmation first".into());
     }
     let Some(action) = action else {
+        #[cfg(windows)]
+        let update_order = app.update_open_completion.as_ref().map(|completion| completion.order);
         let dropped = app.held_opens.len() + app.held_memory_prompts.len();
         let name = app.held_opens.front().map(|h| h.name.clone()).or_else(|| app.held_memory_prompts.front().map(|m| m.name.clone())).unwrap_or_default();
         for m in app.held_memory_prompts.drain(..) {
@@ -276,6 +278,8 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
         }
         app.jobs.opens.clear();
         app.jobs.batches.clear();
+        #[cfg(windows)]
+        app.refuse_update_open(update_order, tl!("Opening the document was canceled.").into());
         app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &name)]);
         app.ui.status_error = false;
         return Ok(json!({"cancelled": dropped}));

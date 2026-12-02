@@ -1,7 +1,11 @@
 //! The private PhotoCraft document exchange after the desktop host admits the staged process.
 
 use std::io::{BufRead, Read, Write};
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, SyncSender},
+};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -105,7 +109,10 @@ impl ExplicitUpdateChannel {
         context: &egui::Context,
         authorize: impl FnOnce(&str) -> Result<GrantedDocument, String>,
     ) -> Result<(), String> {
-        let result = self.receive_inner(input, output, &editor, context, authorize);
+        let reply_finished = Arc::new(AtomicBool::new(false));
+        let result = self.receive_inner(input, output, &editor, context, authorize, Arc::clone(&reply_finished));
+        // A known refusal can close the empty window only after the wire reply was attempted.
+        reply_finished.store(true, Ordering::Release);
         // Also wake an empty fenced editor after EOF, a malformed frame or a refused reply.
         drop(editor);
         context.request_repaint();
@@ -119,6 +126,7 @@ impl ExplicitUpdateChannel {
         editor: &SyncSender<ExplicitUpdateOffer>,
         context: &egui::Context,
         authorize: impl FnOnce(&str) -> Result<GrantedDocument, String>,
+        reply_finished: Arc<AtomicBool>,
     ) -> Result<(), String> {
         let offer: Offer = read(input)?;
         if offer.launch_nonce != self.launch_nonce || offer.sequence != FIRST_OFFER {
@@ -129,7 +137,7 @@ impl ExplicitUpdateChannel {
             Ok(authorization) => {
                 let (reply, result) = mpsc::channel();
                 editor
-                    .try_send(ExplicitUpdateOffer { path: offer.path, authorization, reply })
+                    .try_send(ExplicitUpdateOffer { path: offer.path, authorization, reply, reply_finished })
                     .map_err(|_| "the update editor is no longer waiting for a file")?;
                 context.request_repaint();
                 match result.recv_timeout(EDITOR_REPLY_LIMIT).map_err(|error| error.to_string())? {
@@ -175,13 +183,15 @@ mod tests {
         let ctx = egui::Context::default();
         let request = encode(&Offer { launch_nonce: nonce.clone(), sequence: FIRST_OFFER, path: ORDINARY.into() }).unwrap();
         let mut receipt = Vec::new();
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
+        let reply_finished = std::thread::scope(|scope| {
+            let editor = scope.spawn(move || {
                 let offer = requests.recv().unwrap();
                 assert_eq!(offer.path, ORDINARY);
                 assert_eq!(offer.authorization.revision, "43".repeat(32));
                 assert!(offer.authorization.reservation.is_valid());
+                assert!(!offer.reply_finished.load(Ordering::Acquire));
                 offer.reply.send(Ok(ClaimedOpenStatus::Pending)).unwrap();
+                offer.reply_finished
             });
             ExplicitUpdateChannel::new(nonce.clone())
                 .unwrap()
@@ -194,7 +204,9 @@ mod tests {
                     })
                 })
                 .unwrap();
+            editor.join().unwrap()
         });
+        assert!(reply_finished.load(Ordering::Acquire));
         let mut sent = Vec::new();
         assert_eq!(ExplicitUpdateChannel::new(nonce).unwrap().offer(ORDINARY.into(), &mut sent, &mut receipt.as_slice()), OfferOutcome::Pending);
         assert_eq!(sent, request);
