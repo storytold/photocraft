@@ -190,7 +190,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
                 return Row::separator(path);
             }
             // Keyboard Shortcuts also belongs to Edit; only its duplicate Workspace row is disabled.
-            let workspace_shortcuts = perspective_crop && id == "edit.keyboardShortcuts" && path == &["Window", "Workspace"];
+            let workspace_shortcuts = perspective_crop && id == "edit.keyboardShortcuts" && path == ["Window", "Workspace"];
             let mut row = Row::new(path, id, label).enabled(!workspace_shortcuts && is_live(id) && is_enabled(app, id));
             if let Some(chord) = shortcut_of(app, id, sc) {
                 row = row.shortcut(chord);
