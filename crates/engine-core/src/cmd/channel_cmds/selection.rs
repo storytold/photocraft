@@ -1,7 +1,11 @@
 use super::planes::{channel_format, next_alpha_name, plane_surface, read_plane};
 use super::refs::{ChanRef, bad, doc_index, parse_ref, source};
 use super::view::{ChannelTarget, QuickMaskOptions};
-use super::{AlphaChannel, ColorIndicates, Document, EngineError, PixelFormat, Rect, Result, SelectionMode, Session, Surface, Value, json, operation, sel};
+use super::{
+    AlphaChannel, ColorIndicates, ColorMode, Document, EngineError, PixelFormat, Rect, Result, SelectionMode, Session, Surface, Value, json, operation, sel,
+};
+use crate::color_cmds::{ColorExt, cms_err, document_profile};
+use craft_cms::TransformOptions;
 
 pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "select.saveSelection";
@@ -77,6 +81,43 @@ fn load_label(doc: &Document, p: &Value) -> &'static str {
     }
 }
 
+/// The composite of an RGB document as a luminosity selection, as Photoshop builds one: the composite converted
+/// from the document's profile into the working gray (Edit › Color Settings › Gray) with the Color Settings
+/// conversion options. The working gray decides how much each tone is selected: with Gray Gamma 2.2 (Adobe RGB's
+/// tone curve) a middle grey loads about half selected, with a dot gain gray clearly less, and the 50 % ants move
+/// with it. `None` for any other channel or document mode, which loads its values as before. Source: Greg Benz,
+/// "How to optimize your gray working space for better luminosity masks" (gregbenzphotography.com).
+fn composite_luminosity(s: &Session, p: &Value, cmd: &str) -> Result<Option<Vec<f32>>> {
+    // Pixels converted per call, so the interleaved RGB copy stays small.
+    const BAND: usize = 1 << 16;
+    let di = doc_index(s, p, "document")?;
+    let Some(doc) = s.documents().get(di).map(|st| &st.doc) else { return Ok(None) };
+    if doc.mode != ColorMode::Rgb || p.get("channel").and_then(|v| parse_ref(v, doc)) != Some(ChanRef::Composite) {
+        return Ok(None);
+    }
+    // Invert applies to the gray, after the conversion, not to each colour plane.
+    let mut plain = p.clone();
+    if let Some(m) = plain.as_object_mut() {
+        m.remove("invert");
+    }
+    let planes = source(s, &plain, cmd, false)?;
+    let [red, green, blue] = planes.as_slice() else { return Ok(None) };
+    let color = s.color();
+    let options = TransformOptions { intent: color.settings.intent(), bpc: color.settings.bpc, ..TransformOptions::default() };
+    let transform = craft_cms::cached(&document_profile(doc), &color.working(ColorMode::Grayscale), options).map_err(cms_err)?;
+    let mut gray = vec![0.0f32; red.len()];
+    let mut rgb = Vec::with_capacity(BAND * 3);
+    for (((out, r), g), b) in gray.chunks_mut(BAND).zip(red.chunks(BAND)).zip(green.chunks(BAND)).zip(blue.chunks(BAND)) {
+        rgb.clear();
+        rgb.extend(r.iter().zip(g).zip(b).flat_map(|((&r, &g), &b)| [r, g, b]));
+        transform.convert_f32(&rgb, 3, out, 1, false).map_err(cms_err)?;
+    }
+    if p.get("invert").and_then(Value::as_bool).unwrap_or(false) {
+        gray.iter_mut().for_each(|v| *v = 1.0 - *v);
+    }
+    Ok(Some(gray))
+}
+
 pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "select.loadSelection";
     let mode = match operation(p, "operation") {
@@ -103,12 +144,19 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
         };
     }
     let p = &targeted;
-    // Composite and colour channels load their luminosity / values, as ⌘-clicking them does.
-    let plane = source(s, p, cmd, true)?.into_iter().next().ok_or_else(|| bad(cmd, "the channel has no pixels"))?;
+    // An RGB composite loads its luminosity in the working gray; other channels (colour channels, alphas, masks)
+    // load their values, as ⌘-clicking them does.
+    let plane = match composite_luminosity(s, p, cmd)? {
+        Some(plane) => plane,
+        None => source(s, p, cmd, true)?.into_iter().next().ok_or_else(|| bad(cmd, "the channel has no pixels"))?,
+    };
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let label = load_label(doc, p);
+    // A loaded channel meets the selection with channel arithmetic (multiply, screen), as Photoshop combines one:
+    // ⌘⇧⌥-clicking the composite again narrows a luminosity selection to brighter tones each time (lights,
+    // brighter lights, … up to the pure whites), where min / max would leave it unchanged.
     let selected = s.edit(label, |doc, _| {
-        doc.selection = sel::combine(doc.selection.as_ref(), &plane, doc.bounds(), mode);
+        doc.selection = sel::combine_scaled(doc.selection.as_ref(), &plane, doc.bounds(), mode);
         Ok(doc.selection.is_some())
     })?;
     Ok(json!({ "selected": selected }))
