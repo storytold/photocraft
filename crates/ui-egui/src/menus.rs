@@ -339,3 +339,6 @@ mod window_documents_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod perspective_crop_menu_states_tests;
