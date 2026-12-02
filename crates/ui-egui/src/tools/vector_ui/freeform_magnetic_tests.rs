@@ -845,3 +845,60 @@ fn enter_after_a_retract_under_a_standing_pointer_leaves_the_taken_back_point_ou
         "the path ends where the retract left the trace, not back under the standing pointer: kept {kept_end:?}, committed end {end:?}"
     );
 }
+
+/// The guard compares the pointer's own position with its own last position, not with the edge point
+/// a fastening left at the end of the trail: the last stride of this gesture fastens, which rewrites
+/// the trail, and a pointer that stands still afterwards must still lay nothing back.
+#[test]
+fn a_still_pointer_after_a_fastening_on_its_last_sample_lays_nothing_back_on_enter() {
+    let mut app = app();
+    let o = &mut app.ui.tool_options;
+    o.freeform_magnetic_on = true;
+    o.freeform_magnetic.frequency = 100.0;
+    traced_along(&mut app, &[[140.0, 92.0], [250.0, 92.0]], 1.0);
+    let laid = app.canvas_tools.vector.freeform.draft.points().len();
+    crate::canvas::testing::move_to(&mut app, [258.0, 92.0], Modifiers::NONE);
+    let fastened = app.canvas_tools.vector.freeform.draft.points().len();
+    assert_eq!(fastened, laid + 1, "the last stride fastens one point: {laid} to {fastened}");
+    let retracted = app.canvas_tools.vector.freeform.draft.points().last().copied();
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, Modifiers::NONE);
+    let Some(kept_end) = app.canvas_tools.vector.freeform.draft.points().last().copied() else {
+        panic!("the retract leaves a live trace");
+    };
+    assert_ne!(Some(kept_end), retracted, "Backspace took the last fastening back");
+    for _ in 0..2 {
+        crate::canvas::testing::move_to(&mut app, [258.0, 92.0], Modifiers::NONE);
+    }
+    assert_eq!(app.canvas_tools.vector.freeform.draft.points().len(), laid, "a pointer that has not moved lays nothing in its place");
+    finish(&mut app);
+    let points = anchors(&app);
+    let Some(end) = points.last().copied() else { panic!("the trace commits a path: {points:?}") };
+    assert!(
+        gap(end, [kept_end.x, kept_end.y]) < 2.0,
+        "the path ends where the retract left the trace, not back under the standing pointer: kept {kept_end:?}, committed end {end:?}"
+    );
+}
+
+/// Magnetic off under an open trace: the trace keeps the click-a-vertex rules it began with, so its
+/// retract still clears the trace's live end. That cleanup cannot key on the checkbox, which is off here.
+#[test]
+fn retract_after_the_magnetic_box_goes_off_under_a_trace_leaves_the_point_out_on_enter() {
+    let mut app = app();
+    app.ui.tool_options.freeform_magnetic_on = true;
+    app.ui.tool_options.freeform_magnetic.frequency = 100.0;
+    traced_along(&mut app, &[[140.0, 92.0], [200.0, 92.0], [260.0, 92.0]], 1.0);
+    let laid = app.canvas_tools.vector.freeform.draft.points().len();
+    crate::canvas::testing::control(&mut app, "ui.set", json!({"freeformMagnetic": false}));
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, Modifiers::NONE);
+    assert_eq!(app.canvas_tools.vector.freeform.draft.points().len(), laid - 1, "Backspace still takes the last fastening back");
+    let Some(kept_end) = app.canvas_tools.vector.freeform.draft.points().last().copied() else {
+        panic!("the retract leaves a live trace");
+    };
+    finish(&mut app);
+    let points = anchors(&app);
+    let Some(end) = points.last().copied() else { panic!("the trace commits a path: {points:?}") };
+    assert!(
+        gap(end, [kept_end.x, kept_end.y]) < 2.0,
+        "the path ends where the retract left the trace, not back at the taken-back point: kept {kept_end:?}, committed end {end:?}"
+    );
+}

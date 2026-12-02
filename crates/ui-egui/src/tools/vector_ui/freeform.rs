@@ -67,6 +67,10 @@ pub(crate) struct FreeformPenTool {
     edges: PcEdges,
     /// Magnetic: the pointer's path since the trace began, the guide the border is searched along.
     guide: Vec<Point>,
+    /// Magnetic: the pointer's own last sample. The "the pointer has not moved" guard compares
+    /// against this rather than the end of [`guide`](Self::guide): a fastening rewrites the guide
+    /// with the edge point it placed, so after one the raw position is no longer at its end.
+    last_sample: Option<Point>,
     /// Magnetic: the edge point the live segment last found by the pointer, and the zoom it was
     /// taken at. Enter ends the trace with an anchor there, which is where the reference's end sits.
     live_end: Option<(Point, f64)>,
@@ -89,6 +93,7 @@ impl Default for FreeformPenTool {
             magnetic: None,
             edges: PcEdges::default(),
             guide: Vec::new(),
+            last_sample: None,
             live_end: None,
         }
     }
@@ -175,8 +180,11 @@ impl FreeformPenTool {
         // took back with Backspace must not come right back while the pointer has not moved, which is
         // the rule the Magnetic Lasso applies to its own trail. The trace's live end belongs to that
         // rule as well: taken back with the point, Enter must not place it under a pointer that has
-        // not moved.
-        if self.guide.last() == Some(&at.at) {
+        // not moved. The comparison is with the pointer's own last sample, not with the end of the
+        // guide: a fastening left an edge point there, which would make a standing pointer look moved.
+        let standing_still = self.last_sample == Some(at.at);
+        self.last_sample = Some(at.at);
+        if standing_still {
             return None;
         }
         self.live_end = Some((target, at.zoom));
@@ -334,6 +342,7 @@ impl FreeformPenTool {
     /// nothing and has no live end to place.
     fn drop_trace(&mut self) {
         self.guide.clear();
+        self.last_sample = None;
         self.live_end = None;
     }
 }
@@ -437,6 +446,7 @@ impl CanvasTool for FreeformPenTool {
         if matches!(event, Some(DraftEvent::Started { .. })) {
             // A Magnetic trace begins at the click, unsnapped, and follows the edges from there.
             self.guide = vec![at.at];
+            self.last_sample = Some(at.at);
             self.live_end = None;
         }
         self.apply(event);
@@ -501,10 +511,13 @@ impl CanvasTool for FreeformPenTool {
             }
             ToolKey::Delete { .. } => {
                 self.draft.retract();
-                if self.magnetic.is_some() {
+                if self.draft.kind() == DraftKind::Polygonal {
                     // Magnetic: the point taken back must not come straight back while the pointer
                     // stands still, and the next border is searched from the point the trace kept —
                     // which `follow_edges` reads from the draft, so the pointer's trail stays as it is.
+                    // The cleanup follows the rules the trace is running under, not the checkbox: the
+                    // box can go off mid-trace while the draft keeps its click-a-vertex rules, and
+                    // `finish_trace` places the live end under exactly those rules.
                     self.live_end = None;
                 }
             }
