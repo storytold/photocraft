@@ -22,9 +22,10 @@ use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
 
-use super::fields::{PrefPages, choice_label};
+use super::fields::{PrefPages, RESET_WARNING_DIALOGS_ROW, choice_label};
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, SettingsDraft};
+use photocraft_engine::prefs::{RawSharpen, RawSharpenAmount};
 
 const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 const MEMORY_MB: &str = "performance.memoryUsageMb";
@@ -38,7 +39,11 @@ const LIGHT_THEME: &str = "interface.lightTheme";
 const DARK_THEME: &str = "interface.darkTheme";
 const FAVORITE_THEMES: &str = "interface.favoriteThemes";
 const DENSITY: &str = "interface.density";
+const RAW_XMP_SIDECARS: &str = "rawDefaults.writeXmpSidecars";
+const RAW_IGNORE_XMP_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
+const RAW_SHARPEN_FOR: &str = "rawDefaults.sharpenFor";
+const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
@@ -88,9 +93,15 @@ impl PrefsCustom {
 impl CustomSettings<PrefPages> for PrefsCustom {
     fn row(&mut self, ui: &mut egui::Ui, key: &str, draft: &mut SettingsDraft) -> bool {
         match key {
+            RESET_WARNING_DIALOGS_ROW => {
+                if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
+                    ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
+                }
+            }
             MEMORY_PERCENT => memory_percent_row(ui, draft),
             MEMORY_MB => self.memory_mb_row(ui, draft),
             RENDERING_MODE => rendering_mode_row(ui, draft),
+            RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
             GPU_ADAPTER => self.gpu_rows(ui, draft),
             SCRATCH_DISKS => scratch_disks_row(ui, draft),
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
@@ -98,6 +109,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             "tools.tabletInput" => tablet_input_row(ui, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
+            RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
+            RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
             _ => {}
         }
         false
@@ -114,6 +127,10 @@ impl CustomSettings<PrefPages> for PrefsCustom {
     fn nested_open(&self) -> bool {
         self.picker_open
     }
+}
+
+pub(super) fn reset_warning_dialogs_id() -> egui::Id {
+    egui::Id::unique(RESET_WARNING_DIALOGS_ROW)
 }
 
 /// The GPU memory budget lines of Performance › Graphics.
@@ -151,6 +168,43 @@ fn choose(ui: &mut egui::Ui, label: &str, salt: &'static str, current: String, o
     picked
 }
 
+/// The reference offers embedded DNG XMP, sidecars, or ignoring sidecars. Embedded DNG writing
+/// is not supported here, so the selector exposes the two implemented choices and keeps the
+/// legacy choice to write only when Done is requested.
+fn raw_xmp_sidecars_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let ignore: bool = draft.get(RAW_IGNORE_XMP_SIDECARS).unwrap_or(false);
+    let write: bool = draft.get(RAW_XMP_SIDECARS).unwrap_or(true);
+    let current = if ignore {
+        "ignore"
+    } else if write {
+        "sidecars"
+    } else {
+        "readOnly"
+    };
+    let options = [
+        ("sidecars".into(), tl!("Always use sidecar XMP files").to_string()),
+        ("ignore".into(), tl!("Ignore sidecar XMP files").to_string()),
+        ("readOnly".into(), tl!("Use sidecars, write only on Done").to_string()),
+    ];
+    if let Some(selected) = choose(ui, tl!("Sidecars"), "raw-xmp-sidecars", current.to_string(), &options) {
+        match selected.as_str() {
+            "sidecars" => {
+                draft.set(RAW_XMP_SIDECARS, &true);
+                draft.set(RAW_IGNORE_XMP_SIDECARS, &false);
+            }
+            "ignore" => {
+                draft.set(RAW_XMP_SIDECARS, &false);
+                draft.set(RAW_IGNORE_XMP_SIDECARS, &true);
+            }
+            "readOnly" => {
+                draft.set(RAW_XMP_SIDECARS, &false);
+                draft.set(RAW_IGNORE_XMP_SIDECARS, &false);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The choices a preference path lists, with their shown labels.
 fn choices_of(path: &str) -> Vec<(String, String)> {
     prefs::choices(path).unwrap_or(&[]).iter().map(|o| (o.to_string(), choice_label(o))).collect()
@@ -183,6 +237,45 @@ fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
         let message = env.words::<TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
         ui.data_mut(|data| data.insert_temp(range_alert_id(), message));
+    }
+}
+
+/// None is the saved off state. Show Screen as the disabled choice and start there when turned on.
+fn raw_sharpen_for_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let stored: RawSharpen = draft.get(RAW_SHARPEN_FOR).unwrap_or_default();
+    let was_on = stored != RawSharpen::None;
+    let mut on = was_on;
+    let mut medium = if was_on { stored } else { RawSharpen::Screen };
+    let options = [
+        Entry::new(RawSharpen::Screen, tl!("Screen").to_string()),
+        Entry::new(RawSharpen::Glossy, tl!("Glossy Paper").to_string()),
+        Entry::new(RawSharpen::Matte, tl!("Matte Paper").to_string()),
+    ];
+    Row::new().show(ui, |ui, _| {
+        Checkbox::new(Bind::bound(&mut on)).label(tl!("Sharpen For")).show(ui);
+        Select::new(tl!("Output Medium").to_string(), Bind::bound(&mut medium), &options).enabled(on).show(ui);
+    });
+    let next = if on { medium } else { RawSharpen::None };
+    if next != stored {
+        draft.set(RAW_SHARPEN_FOR, &next);
+    }
+}
+
+fn raw_sharpen_amount_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let on = draft.get::<RawSharpen>(RAW_SHARPEN_FOR).unwrap_or_default() != RawSharpen::None;
+    let stored: RawSharpenAmount = draft.get(RAW_SHARPEN_AMOUNT).unwrap_or_default();
+    let mut amount = stored;
+    let options = [
+        Entry::new(RawSharpenAmount::Low, tl!("Low").to_string()),
+        Entry::new(RawSharpenAmount::Standard, tl!("Standard").to_string()),
+        Entry::new(RawSharpenAmount::High, tl!("High").to_string()),
+    ];
+    let label = tl!("Amount");
+    Field::new(label.to_string()).show(ui, |ui, _| {
+        Select::new(label.to_string(), Bind::bound(&mut amount), &options).enabled(on).show(ui);
+    });
+    if amount != stored {
+        draft.set(RAW_SHARPEN_AMOUNT, &amount);
     }
 }
 

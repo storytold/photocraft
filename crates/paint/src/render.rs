@@ -189,18 +189,47 @@ const HEIGHT_REACH: f32 = 12.0;
 /// - Linear Height is Height, but where the reach stays below the top of the pattern the paint
 ///   fades with the pattern instead of being cut off.
 pub fn texture_combine(mode: MaskMode, v: f32, t: f32, d: f32) -> f32 {
+    texture_combine_for_tip(mode, v, t, d, false)
+}
+
+// Hard, sampled and aliased tips keep their existing arithmetic; the latter two ignore hardness.
+// Coverage alone cannot identify their provenance. The public four-argument API is unchanged.
+fn texture_combine_for_tip(mode: MaskMode, v: f32, t: f32, d: f32, legacy_tip: bool) -> f32 {
     if v <= 0.0 {
         return 0.0;
     }
     let r = match mode {
         MaskMode::Subtract => v - d * t,
-        MaskMode::ColorDodge => v / (1.0 - d * t).max(1e-3),
+        MaskMode::ColorDodge => {
+            // A small soft-coverage headroom matches the measured shoulder without changing solid tips.
+            let texture = if legacy_tip { t } else { t * (1.0 - (1.0 - v) / 32.0) };
+            v / (1.0 - d * texture).max(1e-3)
+        }
         MaskMode::ColorBurn => 1.0 - (1.0 - v) / (1.0 - d + d * t).max(1e-3),
         // Photoshop steps the depth in 1/255ths here, which shows at the lowest depths.
         MaskMode::Height => HEIGHT_REACH * (d * 255.0).round() / 255.0 * v - t,
         MaskMode::LinearHeight => {
             let reach = HEIGHT_REACH * (d * 255.0).round() / 255.0 * v;
             if reach < 1.0 { reach * (1.0 - t) } else { reach - t }
+        }
+        MaskMode::HardMix => {
+            const NEAR_BLACK: f32 = 1.0 / 255.0;
+            const DARKEST_MEASURED: f32 = 64.0 / 255.0;
+            if legacy_tip || v >= 1.0 || t <= NEAR_BLACK {
+                // Preserve the hard-tip endpoints and the legacy threshold for near-black textures.
+                mask_combine(mode, v, t, d)
+            } else {
+                let mixed = if t < DARKEST_MEASURED {
+                    // Narrow the measured ramp around the legacy threshold as the pattern approaches black.
+                    let width = (t - NEAR_BLACK) / (DARKEST_MEASURED - NEAR_BLACK);
+                    let threshold = 1.0 - t;
+                    threshold + 4.0 * (v - threshold) / width
+                } else {
+                    4.0 * v - 3.0 * (1.0 - t)
+                };
+                let mixed = mixed.clamp(0.0, 1.0);
+                v + (mixed - v) * d
+            }
         }
         _ => mask_combine(mode, v, t, d),
     };
@@ -450,12 +479,64 @@ impl BrushContext {
         }
     }
 
-    /// One dab's dense footprint (for the sequential retouch tools).
+    /// One dab's dense footprint (for the sequential retouch tools). It carries no modulation map
+    /// ([`Footprint::mods`] is `None`): only a tool that hardens the tip's edge asks for one.
     pub fn footprint(&self, d: &Dab, index: usize) -> Footprint {
         let rect = self.dab_rect(d, false);
         let mut cov = Vec::new();
         self.rasterize(d, false, rect, &mut cov);
-        Footprint { dab: *d, index, rect, cov }
+        Footprint { dab: *d, index, rect, cov, mods: None }
+    }
+
+    /// [`footprint`](Self::footprint), additionally building the dab's [`Footprint::mods`] map for
+    /// an effect that hardens the tip's edge and must keep the rest of the dab's strength
+    /// (Color Replacement with Anti-alias off, #13160). That is a second rasterising pass, so it is
+    /// asked for only where it is read; the map stays `None` for a brush without Wet Edges or
+    /// per-tip Texture, whose fully covered pixels take exactly the dab's alpha.
+    pub fn footprint_with_mods(&self, d: &Dab, index: usize) -> Footprint {
+        let rect = self.dab_rect(d, false);
+        let mut cov = Vec::new();
+        self.rasterize(d, false, rect, &mut cov);
+        let mods = self.dab_modulations(d, rect);
+        Footprint { dab: *d, index, rect, cov, mods }
+    }
+
+    /// The dab's strength at each pixel it covers once its own tip edge is forced to full coverage
+    /// (the `mods` map of [`Footprint`], #13160): the per-tip Texture combine and the Wet Edges
+    /// factor at the dab's depth, times the dab's alpha. `None` when the brush carries neither
+    /// modulation — then the value the dab leaves at a fully covered pixel is just its alpha.
+    fn dab_modulations(&self, d: &Dab, rect: Rect) -> Option<Vec<f32>> {
+        let b = &self.brush;
+        let wet = b.wet_edges;
+        let tex_tip = b.texture.enabled && b.texture.each_tip && self.texture.is_some();
+        if !wet && !tex_tip {
+            return None;
+        }
+        // With `depth` the rasteriser leaves Wet Edges out of the coverage and reports each painted
+        // pixel's depth (1 − rn) inside the dab, which is exactly the rn the wet factor takes. A
+        // brush carrying one of the modulations takes the general loop either way. Both maps are
+        // w × h dense: rasterize_into sizes every output it is given from `rect`.
+        let mut scratch = Vec::new();
+        let mut depth = Vec::new();
+        self.rasterize_into(d, false, rect, &mut scratch, Some(&mut depth));
+        let w = rect.width() as usize;
+        let mut mods = vec![0.0f32; scratch.len()];
+        for (i, (sc, dp)) in scratch.iter().zip(depth.iter()).enumerate() {
+            if *sc <= 0.0 {
+                continue;
+            }
+            let mut val = 1.0f32;
+            if tex_tip {
+                // The same combine the row applies, at full tip coverage; `d.depth` is the dab's
+                // own texture depth, what the combine takes there too.
+                val = texture_combine(b.texture.mode, 1.0, self.texture_at(rect.x0 + (i % w) as i32, rect.y0 + (i / w) as i32), d.depth);
+            }
+            if wet {
+                val *= wet_factor(1.0 - *dp);
+            }
+            mods[i] = val * d.alpha;
+        }
+        Some(mods)
     }
 
     /// Stroke-level masks applied to accumulated coverage `c` at a pixel.
@@ -477,7 +558,13 @@ impl BrushContext {
             m = mask_combine(b.dual_brush.mode, m, dv, 1.0);
         }
         if self.texture.is_some() && !b.texture.each_tip {
-            m = texture_combine(b.texture.mode, m, self.texture_at(x, y), b.texture.depth.clamp(0.0, 1.0));
+            m = texture_combine_for_tip(
+                b.texture.mode,
+                m,
+                self.texture_at(x, y),
+                b.texture.depth.clamp(0.0, 1.0),
+                self.tip.is_some() || b.aliased || b.hardness >= 1.0,
+            );
         }
         m
     }
@@ -1678,7 +1765,7 @@ impl GeneralTip<'_> {
                 val += (hard - val) * 0.15;
             }
             if tex_tip {
-                val = texture_combine(b.texture.mode, val, ctx.texture_at(x, y), d.depth);
+                val = texture_combine_for_tip(b.texture.mode, val, ctx.texture_at(x, y), d.depth, mips.is_some() || aliased || b.hardness >= 1.0);
             }
             if wet {
                 val *= wet_factor(rn);

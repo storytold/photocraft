@@ -157,6 +157,8 @@ pub(crate) fn color_replacement_params(app: &PhotocraftApp) -> Value {
         // As the field stores it (#11930), so a restored fraction replaces the same pixels before
         // and after the options bar shows it.
         "tolerance": crate::eraser_ui::stored_tolerance(o.cr_tolerance),
+        // The popup's "Tolerance:" control (#17786): on Pen Pressure each dab's tolerance follows the pen.
+        "toleranceControl": o.cr_tolerance_control,
         "antiAlias": o.cr_anti_alias,
         // A mask or channel target is refused: the tool recolours layer pixels only.
         "target": crate::canvas::paint_target(app),
