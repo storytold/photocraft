@@ -69,7 +69,7 @@ pub(crate) fn layer_count_label(command: &str, multi: bool) -> Option<&'static s
 /// (#18165). A multi-selection keeps the plain entries. The base of a clip group
 /// (`clip_base`, [`photocraft_engine::layer_multi_cmds::merges_clipping_mask`]) reads Merge Clipping Mask in place of
 /// Merge Down (#18481).
-pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool, clip_base: bool, mode: ColorMode) -> Vec<Entry> {
+pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool, clip_base: bool, mode: ColorMode, group_copy_css: bool) -> Vec<Entry> {
     // #18165 measured these single Background rows only; other rows and multi-selections
     // retain the ordinary menu, including the existing command routing.
     if short_background_menu(mode, background, multi) {
@@ -93,6 +93,18 @@ pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool
         && let Some(merge) = v.iter_mut().flatten().find(|e| e.1 == "layer.mergeDown")
     {
         *merge = (tl!("Merge Clipping Mask"), "layer.mergeLayers");
+    }
+    if group_copy_css && let Some(style_end) = v.iter().position(|entry| entry.is_some_and(|(_, id)| id == "layer.layerStyle.clear")) {
+        let after_style = style_end + 1;
+        v.splice(
+            after_style..after_style,
+            [
+                None,
+                Some((tl!("Update All Modified Content"), "layer.smartObjects.updateAllModifiedContent")),
+                None,
+                Some((tl!("Copy CSS"), photocraft_engine::layer_css_cmds::ID)),
+            ],
+        );
     }
     v
 }

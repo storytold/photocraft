@@ -877,14 +877,31 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let Some(l) = tree.layer(&id) else { return Vec::new() };
             let background = tree.doc().is_background(id);
             let clip_base = photocraft_engine::layer_multi_cmds::merges_clipping_mask(tree.doc(), id);
-            let mut out =
-                commands(crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, tree.doc().mode), target.on_selection);
+            let single_name = target.part.is_none() && !target.on_selection;
+            let group_copy_css = single_name
+                && l.is_group()
+                && l.artboard().is_none()
+                && l.frame.is_none()
+                && l.children().is_some_and(|layers| !layers.is_empty())
+                && tree.doc().path_of(id).is_some_and(|path| tree.doc().shown_at(&path));
+            let entries = crate::layer_menu_ui::row_entries(
+                l,
+                target.on_selection,
+                has_selection,
+                background,
+                clip_base,
+                tree.doc().mode,
+                group_copy_css,
+            );
+            let mut out = commands(entries, target.on_selection);
             if !short_background {
                 let at =
                     out.iter().position(|entry| entry.value().is_some_and(|value| value == "layer.selectLinkedLayers")).map_or(out.len(), |index| index + 1);
                 out.insert(at, Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
-            if target.part.is_none() && !target.on_selection && !background && !l.is_group() {
+            let ordinary_copy_css = matches!(l.content, LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Shape(_))
+                || (matches!(l.content, LayerContent::Fill(_)) && l.vector_mask.is_some());
+            if single_name && !background && ordinary_copy_css {
                 let command = photocraft_engine::layer_css_cmds::ID;
                 out.push(Entry::separator());
                 out.push(Entry::new(command.to_string(), tl!("Copy CSS").to_string()).enabled(crate::menus::is_enabled(app, command)));
