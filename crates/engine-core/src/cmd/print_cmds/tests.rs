@@ -1254,10 +1254,10 @@ mod cups {
                 paper: (612., 792.),
                 landscape: false,
             };
-            assert!(cups_spool(&job).is_err(), "uncertain or unavailable default must not redirect: {failed_op:?}");
+            assert!(cups_spool(&job, &craft_print::Job::default()).is_err(), "uncertain or unavailable default must not redirect: {failed_op:?}");
             assert!(!rx.try_iter().any(|(op, _, _)| op == OP_PRINT_JOB), "no document may be sent");
             job.printer = Some("Office".into());
-            assert_eq!(cups_spool(&job).ok().as_deref(), Some("job 42 on Office"));
+            assert_eq!(cups_spool(&job, &craft_print::Job::default()).ok().as_deref(), Some("job 42 on Office"));
             assert!(rx.try_iter().any(|(op, _, _)| op == OP_PRINT_JOB), "explicit known printer remains usable");
         }
     }
@@ -1269,11 +1269,13 @@ mod cups {
         }
         let (server, rx) = fake_cups(&["Office"], &["Lab"], Some("Lab"));
         let mut s = session("rgb", 8);
-        let r = s.execute("file.print", json!({"printServer": server, "copies": 3})).unwrap();
+        let r = s.execute("file.print", json!({"printServer": server, "copies": 3, "duplex": "shortEdge", "grayscale": true})).unwrap();
         assert_eq!((r["sent"].as_bool(), r["backend"].as_str(), r["spooler"].as_str()), (Some(true), Some("ipp"), Some("job 42 on Lab")));
         assert!(r["pdf"].is_null());
         let job = std::iter::from_fn(|| rx.try_recv().ok()).find(|(op, _, _)| *op == OP_PRINT_JOB).expect("a Print-Job request");
         let attr = |name: &str| job.1.iter().find(|a| a.name == name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(attr("sides").text(), "two-sided-short-edge");
+        assert_eq!(attr("print-color-mode").text(), "monochrome");
         assert!(attr("printer-uri").text().ends_with("/classes/Lab"), "{}", attr("printer-uri").text());
         assert_eq!(
             (attr("copies").int(), attr("job-name").text().as_str(), attr("document-format").text().as_str()),

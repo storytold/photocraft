@@ -318,7 +318,7 @@ fn spool_job(spooler: Option<&Spooler>, job: &PrintJob, lp: &craft_print::Job) -
             };
         }
     }
-    match cups_spool(job) {
+    match cups_spool(job, lp) {
         Ok(m) => Ok((m, "ipp".into())),
         Err(SpoolError::NoRoute(why)) => match spooler {
             Some(sp) => app(sp),
@@ -499,7 +499,7 @@ fn cups_printers(server: &craft_print::cups::Server) -> std::result::Result<Cups
 
 /// The IPP route: the job to the system's (or the named) CUPS server.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
-fn cups_spool(job: &PrintJob) -> std::result::Result<String, SpoolError> {
+fn cups_spool(job: &PrintJob, options: &craft_print::Job) -> std::result::Result<String, SpoolError> {
     let failed = |e: craft_print::Error| SpoolError::Failed(e.to_string());
     let ep = cups_server(job.server.as_deref())?;
     let listing = cups_printers(&ep).map_err(failed)?;
@@ -520,7 +520,7 @@ fn cups_spool(job: &PrintJob) -> std::result::Result<String, SpoolError> {
         std::slice::from_ref(&ep),
         &craft_print::cups::Destination { name: printer.clone(), is_class },
         &job.pdf,
-        &craft_print::Job { printer: Some(printer.clone()), title: job.title.clone(), copies: job.copies, ..Default::default() },
+        options,
         &user,
     )
     .map_err(failed)?;
@@ -530,7 +530,7 @@ fn cups_spool(job: &PrintJob) -> std::result::Result<String, SpoolError> {
 /// No IPP route here: a named server is a failure, the system's a missing route (the app's
 /// spooler may have one).
 #[cfg(any(target_arch = "wasm32", target_os = "windows"))]
-fn cups_spool(job: &PrintJob) -> std::result::Result<String, SpoolError> {
+fn cups_spool(job: &PrintJob, _options: &craft_print::Job) -> std::result::Result<String, SpoolError> {
     let why = if cfg!(target_arch = "wasm32") {
         "printing needs the desktop app"
     } else {
