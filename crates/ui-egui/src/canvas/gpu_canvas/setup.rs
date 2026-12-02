@@ -78,8 +78,10 @@ pub fn use_adapter_limits_with(setup: &mut egui_wgpu::WgpuSetup, on_adapter: imp
 }
 
 /// How the app asks for its device: egui's defaults, the adapter's texture and buffer size
-/// limits ([`device_limits`]), and timestamp queries where the adapter has them, so the canvas
-/// can report how long the GPU actually spends compositing ([`photocraft_gpu::GpuTimer`]).
+/// limits ([`device_limits`]), timestamp queries where the adapter has them, so the canvas
+/// can report how long the GPU actually spends compositing ([`photocraft_gpu::GpuTimer`]), and
+/// R32F blending where it has that, which a stroke needs for the GPU to draw its dabs
+/// ([`photocraft_gpu::Compositor::full_precision_masks`]).
 /// A bench or test that builds its own device should use this rather than [`device_limits`]
 /// alone, or it measures a device the app never creates. (`bevel_bench`, `fx_bench` and
 /// `interactive_bench` still call [`device_limits`] directly and so report no GPU time.)
@@ -87,7 +89,7 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
     wgpu::DeviceDescriptor {
         label: Some("photocraft wgpu device"),
         required_limits: device_limits(adapter),
-        required_features: timing_features(adapter),
+        required_features: timing_features(adapter) | (adapter.features() & wgpu::Features::FLOAT32_BLENDABLE),
         ..Default::default()
     }
 }

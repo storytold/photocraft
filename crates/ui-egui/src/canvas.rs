@@ -36,6 +36,7 @@ pub(crate) mod document_windows;
 mod eyedropper_tool;
 pub(crate) mod filter_preview;
 pub mod gpu_canvas;
+mod gpu_dabs;
 mod gpu_picture;
 pub mod guide_select;
 pub mod layer_pick_ui;
@@ -107,7 +108,7 @@ pub(crate) use strokes::multiple_color_target;
 pub use strokes::paint_target;
 #[cfg(test)]
 pub(crate) use strokes::strokes_live;
-pub(crate) use strokes::{CommittedStroke, LiveStroke, unsmoothed_line};
+pub(crate) use strokes::{CommittedStroke, LiveStroke, PendingStroke, frame_input_reaches_document, settle_pending_stroke, unsmoothed_line};
 #[cfg(test)]
 use tabs::{main_canvas_document, move_target_after_filter};
 #[cfg(test)]
@@ -268,6 +269,9 @@ mod move_readout_arrows_tests;
 
 #[cfg(test)]
 mod live_frame_tests;
+
+#[cfg(test)]
+mod gpu_dabs_tests;
 
 #[cfg(test)]
 #[path = "canvas/art_history_shift_click_tests.rs"]

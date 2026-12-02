@@ -125,6 +125,12 @@ pub struct Compositor {
     /// Timestamp queries measuring how long the GPU spends on a refresh (see
     /// [`Compositor::measure_gpu_time`]); `None` = not measured.
     timer: Option<timing::GpuTimer>,
+    /// Layers whose mask the compositor owns (see [`Compositor::begin_external_mask`]).
+    external: HashMap<LayerId, stamp::External>,
+    /// The dab stamping pipelines, built when the first dabs are stamped.
+    stamper: Option<stamp::Stamper>,
+    /// The tiles under each external mask's smoothing tail, saved ([`Compositor::stamp_tail`]).
+    tails: HashMap<LayerId, stamp::TailSave>,
 }
 use W::{F, I, U};
 
@@ -143,6 +149,10 @@ mod pipelines;
 pub mod readback;
 mod setup;
 pub use setup::{BuildFailure, BuildFailureKind};
+mod stamp;
+mod tile_readback;
+pub use stamp::{GpuDab, MaskPrecision, STAMP_SHADER, StampStats};
+pub use tile_readback::{MAX_IN_FLIGHT, MAX_TILES_PER_BUFFER, MaskReadback};
 mod textures;
 
 #[cfg(test)]
