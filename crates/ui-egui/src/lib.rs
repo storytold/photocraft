@@ -1167,6 +1167,8 @@ mod rotate_steps_tests;
 #[cfg(test)]
 mod window_options_toggle_tests;
 #[cfg(test)]
+mod zoom_keys_floating_active_document_tests;
+#[cfg(test)]
 mod zoom_mode_tests;
 
 #[cfg(test)]
