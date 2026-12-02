@@ -142,10 +142,8 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     let mut buf = photocraft_compose::flatten(&wdoc);
     // Tagged documents use web_document's ICC conversion. For untagged linear RGB,
     // PNG encodes straight channels and JPEG applies its matte before encoding.
-    let encode_linear_rgb = st.convert_to_srgb
-        && doc.mode == photocraft_color::ColorMode::Rgb
-        && doc.depth == photocraft_color::SampleType::F32
-        && doc.icc_profile.is_none();
+    let encode_linear_rgb =
+        st.convert_to_srgb && doc.mode == photocraft_color::ColorMode::Rgb && doc.depth == photocraft_color::SampleType::F32 && doc.icc_profile.is_none();
     if fmt == "png" && encode_linear_rgb {
         for [r, g, b, _] in &mut buf.px {
             *r = photocraft_color::convert::linear_to_srgb(*r);
