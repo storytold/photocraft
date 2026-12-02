@@ -253,13 +253,23 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     } else {
         mode_label(&st.doc).to_string()
     };
-    let layer = active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default();
+    // A pending crop in default mode names the Crop Preview layer at depth 8 whatever the document's depth, as
+    // Photoshop does (#17662). Measured on RGB and Lab documents with the composite targeted; the other modes and
+    // targets keep the active layer.
+    let crop_preview = app.session.active_index() == Some(i)
+        && crate::crop_ui::previews_layer(app)
+        && !mask
+        && !quick_mask
+        && channel.is_none()
+        && matches!(st.doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Lab);
+    let layer = if crop_preview { format!("{}, ", tl!("Crop Preview")) } else { active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default() };
+    let bits = if crop_preview { 8 } else { st.doc.depth.bits() };
     // An Indexed or Bitmap document names only its mode, with no bit depth: "(Index)",
     // "(Bitmap)" (#17607). A mask target and every other mode keep "RGB/8" and so on.
     let mode = match (mask || quick_mask, st.doc.mode) {
         (false, photocraft_doc::ColorMode::Indexed) => "Index".to_string(),
         (false, photocraft_doc::ColorMode::Bitmap) => "Bitmap".to_string(),
-        _ => format!("{model}/{}", st.doc.depth.bits()),
+        _ => format!("{model}/{bits}"),
     };
     // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
@@ -302,6 +312,10 @@ pub(super) fn move_target_after_filter(visible: &[usize], from: usize, to: usize
 #[cfg(test)]
 #[path = "../file_info_copyright_title_tests.rs"]
 mod file_info_copyright_title_tests;
+
+#[cfg(test)]
+#[path = "crop_preview_title_tests.rs"]
+mod crop_preview_title_tests;
 
 #[cfg(test)]
 #[path = "tab_indexed_bitmap_label_tests.rs"]
