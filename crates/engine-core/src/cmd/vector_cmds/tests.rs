@@ -1358,16 +1358,17 @@ fn combine_shapes_keeps_explicit_single_layer_edits() {
 }
 
 #[test]
-fn combine_shapes_ignores_selected_non_shape_layers() {
-    let (mut s, a, b) = two_selected_rects(8);
+fn combine_shapes_refuses_a_selected_background_layer() {
+    let (mut s, _, _) = two_selected_rects(8);
     let bg = doc(&s).walk()[0].2.id;
     s.execute("layer.select", json!({"layer": bg.0, "mode": "add"})).unwrap();
     assert_eq!(s.active().unwrap().selected_layers().len(), 3);
-    s.execute("layer.combineShapes.unite", json!({})).unwrap();
-    let d = doc(&s);
-    assert!(d.layer(bg).is_some(), "the Background is left alone");
-    assert!(d.layer(LayerId(a)).is_none());
-    assert!((alpha_sum(&shape(&s, b)) - 2800.0).abs() < 2.0);
+    let before = doc(&s).clone();
+    let history = s.active().unwrap().history.past_len();
+    let error = s.execute("layer.combineShapes.unite", json!({})).unwrap_err();
+    assert!(error.to_string().contains("shape layers"), "{error}");
+    assert!(*doc(&s) == before, "all selected layers are left alone");
+    assert_eq!(s.active().unwrap().history.past_len(), history);
 }
 
 #[test]
