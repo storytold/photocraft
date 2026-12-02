@@ -100,8 +100,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp) -> bool {
     let Some(document) = document(app) else { return false };
     let (settings, units) = (app.ui.tool_options.crop.clone(), units(app));
     let event = app.canvas_tools.crop.tool.apply(&settings, &document, &units);
-    let event =
-        event.or_else(|| default_trim_frame(app).map(|frame| CropEvent::Apply(CropCommit::new(frame, &settings, &document, &units))));
+    let event = event.or_else(|| default_trim_frame(app).map(|frame| CropEvent::Apply(CropCommit::new(frame, &settings, &document, &units))));
     handle_event(app, event)
 }
 
