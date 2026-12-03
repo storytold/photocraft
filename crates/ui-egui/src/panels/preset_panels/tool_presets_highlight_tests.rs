@@ -13,7 +13,7 @@ fn app(current_tool_only: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     app.run("tool.presets.new", json!({"name": BRUSH, "tool": "brush", "options": {}})).unwrap();
-    app.ui.presets_ui.current_tool_only = current_tool_only;
+    remember_current_tool_only(&mut app, current_tool_only);
     crate::tool_memory::select(&mut app, Tool::Brush);
     app
 }

@@ -48,6 +48,11 @@ impl PhotocraftApp {
         {
             crate::layer_filter_ui::find::apply(self, reply);
         }
+        if id == "file.automate.batch"
+            && let Ok(reply) = &result
+        {
+            crate::dialogs::batch_result(self, reply);
+        }
         result
     }
 
@@ -296,6 +301,10 @@ impl PhotocraftApp {
             // be edited at once, as in Photoshop (#4028). The layer is made whatever happens here.
             let _ = panel_docking::show_panel(self, "properties", Some(true));
         }
+        // Showing an overlay from View › Show turns Extras back on.
+        if id == photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND && matches!(result, Ok(Value::Bool(true))) {
+            self.ui.view.extras = true;
+        }
         // Making a new selection reveals its outline after View > Extras was hidden (#5597).
         // These interactive selection commands complete inline; a failed command, deselection,
         // or painting inside an existing selection must leave the user's view choice alone.
@@ -384,6 +393,7 @@ impl PhotocraftApp {
         // A pen path under construction belongs to the document it was started on too.
         vector_ui::cancel_stale(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
+        crate::menus::retain_transform_modes(self);
         // Where the document of view `i` is now. Views not tracked yet keep their index.
         let now = |i: usize| match self.view_docs.get(i) {
             Some(id) => ids.iter().position(|d| d == id),

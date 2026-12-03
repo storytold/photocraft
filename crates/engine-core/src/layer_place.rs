@@ -5,7 +5,20 @@
 //! layer (or group) between a base and its clipped layers never becomes their (empty) base.
 //! Artboards are never nested or clipped: a new one goes to the top level.
 
+use std::collections::HashSet;
+
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerPath, MAX_GROUP_DEPTH};
+
+/// Topmost of several selected root layers when none of them is a group.
+pub(crate) fn topmost_ungrouped_selection(doc: &Document, selected: &[LayerId]) -> Option<LayerId> {
+    if selected.len() < 2 {
+        return None;
+    }
+    let ids: HashSet<LayerId> = selected.iter().copied().collect();
+    let mut root = doc.layers.iter().rev().filter(|layer| layer.children().is_none() && ids.contains(&layer.id));
+    let top = root.next()?;
+    (root.count() + 1 == ids.len()).then_some(top.id)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -26,6 +39,21 @@ pub enum Place {
     /// Directly below the anchor (⌘-click on the Layers panel's New Layer or New Group button). Never
     /// under the Background, where it goes above instead.
     Below,
+}
+
+/// Placement only for the canonical New Layer command. Its measured collapsed-artboard rule
+/// must not change shared Auto callers, or the unmeasured locked/hidden and Alt-footer cases.
+pub(crate) fn new_plain_layer(doc: &Document, anchor: Option<LayerId>, below: bool, from_footer: bool) -> Place {
+    if below {
+        return Place::Below;
+    }
+    if from_footer {
+        return Place::Auto;
+    }
+    let collapsed_board = anchor.and_then(|id| doc.layers.iter().find(|layer| layer.id == id)).is_some_and(|layer| {
+        layer.visible && !layer.locks.any() && matches!(&layer.content, LayerContent::Group(group) if group.artboard.is_some() && !group.expanded)
+    });
+    if collapsed_board { Place::Above } else { Place::Auto }
 }
 
 /// The slot `layer` would take: its parent's path (empty for the root) and its index among the
