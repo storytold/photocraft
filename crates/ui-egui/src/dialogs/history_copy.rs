@@ -27,6 +27,9 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     if app.automation_input || app.programmatic_playback || app.session.authorize.is_some() || app.ui.transform.is_some() || !app.framework.dialogs.is_empty() {
         return None;
     }
+    if app.session.recording.target.is_some() {
+        return None;
+    }
     let st = app.session.active()?;
     let history = &st.history;
     let past = history.past_len();
@@ -64,6 +67,9 @@ fn selected_row(app: &PhotocraftApp, result: &ParamResult) -> Result<usize, Labe
     if app.ui.transform.is_some() {
         return Err(tl!("Finish the pending editor operation before opening a copy.").into());
     }
+    if app.session.recording.target.is_some() {
+        return Err(tl!("Stop recording the action before opening a history copy.").into());
+    }
     let captured = params::captured(app, KEY);
     let changed = || Label::from(tl!("The source document or its history changed. Cancel and open the history copy again."));
     let st = app.session.active().ok_or_else(changed)?;
@@ -99,6 +105,7 @@ pub(super) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
 mod tests {
     use super::*;
     use craft::ui::patterns::panels::HistoryEvent;
+    use photocraft_engine::actions_cmds::{ActionStep, ActionsExt};
 
     fn app() -> Box<PhotocraftApp> {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -184,6 +191,27 @@ mod tests {
         }
         crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
         assert_eq!(pixel(app.session.active().unwrap()), [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn recording_keeps_the_legacy_copy_and_guards_an_open_picker() {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        let source_pixel = pixel(app.session.active().unwrap());
+        let id = choose_redo(&mut app);
+        app.run("actions.record", json!({"name": "Copy current history state"})).unwrap();
+        let action = app.session.recording.target.unwrap().1;
+        assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err());
+        assert_eq!(app.session.documents().len(), 1);
+        crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+
+        crate::panels::history::apply(&mut app, HistoryEvent::NewDocument);
+        assert!(app.framework.dialogs.is_empty());
+        assert_eq!(app.session.documents().len(), 2);
+        assert_eq!(pixel(app.session.active().unwrap()), source_pixel);
+        app.run("actions.stop", json!({})).unwrap();
+        let steps = &app.session.actions().list.action(action).unwrap().steps;
+        assert_eq!(steps, &[ActionStep::new("history.newDocument", json!({}))]);
     }
 
     #[test]
