@@ -496,6 +496,10 @@ impl CanvasTool for MoveRun<'_> {
             if dragging || at.is_some_and(|at| inside_selection(app, [at.x, at.y]) || inside_transform_box(app, at)) {
                 return Cursor::System(CursorIcon::Default);
             }
+            // Only idle Quick Mask entered without a selection was measured; preserve its other cursor cases.
+            if !alt && app.session.active().is_some_and(|st| st.doc.quick_mask.is_some() && st.doc.quick_mask_unselected && st.doc.selection.is_none()) {
+                return Cursor::System(CursorIcon::Default);
+            }
             Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move)))
         })
     }
@@ -514,6 +518,9 @@ impl CanvasTool for MoveRun<'_> {
 #[cfg(test)]
 #[path = "move_cursor_cross_tests.rs"]
 mod move_cursor_cross_tests;
+#[cfg(test)]
+#[path = "move_quick_mask_cursor_tests.rs"]
+mod move_quick_mask_cursor_tests;
 #[cfg(test)]
 #[path = "../snap_off_lines_tests.rs"]
 mod snap_off_lines_tests;
