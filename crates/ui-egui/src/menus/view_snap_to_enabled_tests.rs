@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::control::{ControlRequest, Reply};
+use crate::menus::view_cmds::SnapTo;
 
 const TARGETS: [&str; 5] = ["guides", "grid", "layers", "slices", "documentBounds"];
 
@@ -77,20 +78,19 @@ fn snap_to_all_counts_every_stored_target_even_when_snap_or_extras_is_off() {
     app.run("file.new", json!({"width": 48, "height": 32})).unwrap();
     app.ui.view.extras = false;
     let all = app.ui.view.snap_to;
+    let one_unchecked: [SnapTo; TARGETS.len()] = [
+        SnapTo { guides: false, ..all },
+        SnapTo { grid: false, ..all },
+        SnapTo { layers: false, ..all },
+        SnapTo { slices: false, ..all },
+        SnapTo { document_bounds: false, ..all },
+    ];
 
     for master in [false, true] {
         app.ui.extras.snap = master;
         assert_eq!(row(&snap_to_rows(&mut app), "all")["enabled"], false);
-        for target in TARGETS {
-            let snap = &mut app.ui.view.snap_to;
-            match target {
-                "guides" => snap.guides = false,
-                "grid" => snap.grid = false,
-                "layers" => snap.layers = false,
-                "slices" => snap.slices = false,
-                "documentBounds" => snap.document_bounds = false,
-                _ => unreachable!(),
-            }
+        for (target, snap_to) in TARGETS.into_iter().zip(one_unchecked) {
+            app.ui.view.snap_to = snap_to;
             let rows = snap_to_rows(&mut app);
             assert_eq!(row(&rows, "all")["enabled"], true, "{target} is unchecked with Snap {master}");
             assert_eq!(row(&rows, target)["checked"], false, "{target}");
