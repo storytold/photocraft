@@ -53,6 +53,9 @@ fn enum_param<T: serde::de::DeserializeOwned>(p: &Value, cmd: &str, k: &str, def
 
 /// The active layer must hold pixels (the erasers don't work on type, shapes, smart objects…).
 fn has_pixel_layer(s: &Session) -> std::result::Result<(), String> {
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
+    }
     let d = s.active().ok_or("no document open")?;
     let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
     if matches!(l.content, LayerContent::Raster(_)) {
@@ -147,6 +150,7 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
         });
         hard.then(|| bounds.intersect(&canvas))
     }
+    let cmyk8 = !sample_all && s.active().is_some_and(|d| d.doc.mode == ColorMode::Cmyk && d.doc.depth == SampleType::U8);
     let (area, img) = if sample_all {
         crate::selection_cmds::sample_rgba8(s, true)?
     } else {
@@ -156,11 +160,13 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
         // and unselected pixels alike, and a seed outside that rectangle finds nothing. A selection with partly
         // selected pixels and Sample All Layers were not measured and keep the whole canvas.
         let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
-        (area, sel::rgba8_image(surf, area))
+        // #18066: in 8-bit CMYK documents, compare colours made directly from the ink levels.
+        let img = if cmyk8 { sel::cmyk8_naive_rgba_image(surf, area) } else { sel::rgba8_image(surf, area) };
+        (area, img)
     };
-    // The reference's colour distance is measured for 8-bit RGB only (#11995).
+    // The reference's Spread distance is measured for 8-bit RGB (#11995) and 8-bit CMYK (#18066).
     let rgb8 = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8);
-    let distance = if rgb8 { sel::ColorDistance::Spread } else { sel::ColorDistance::LargestChannel };
+    let distance = if rgb8 || cmyk8 { sel::ColorDistance::Spread } else { sel::ColorDistance::LargestChannel };
     let region = sel::wand_region_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance);
     drop(img);
     let Some(region) = region else { return Ok(damage(s, Rect::EMPTY, false)) };
@@ -394,6 +400,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod magic_eraser_cmyk_levels_tests;
 #[cfg(test)]
 mod magic_eraser_contiguous_selection_bounds_tests;
 #[cfg(test)]

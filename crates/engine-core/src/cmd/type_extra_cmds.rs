@@ -250,13 +250,19 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
         // Vertical type: columns run along the box height.
         let (x, width) = if l.vertical { (y, height) } else { (x, width) };
         let baseline = l.lines.first().map_or(0.0, |ln| ln.baseline);
-        // Photoshop inserts a hard return at every soft line break.
+        // A hard return at every soft wrap: when the wrap falls on a space, replace that space so
+        // the text length is unchanged (#18340); otherwise insert a return (not measured for
+        // mid-word / after-hyphen wraps keeps today's insert).
         let mut breaks: Vec<usize> = l.lines.windows(2).filter(|w| w[0].paragraph == w[1].paragraph).map(|w| w[1].range.start).collect();
         // Lines a box overflows are dropped from the layout; keep their text after a break.
         breaks.sort_unstable();
         breaks.dedup();
         for at in breaks.iter().rev() {
-            replace_text(t, *at, *at, "\n");
+            if *at > 0 && t.text.as_bytes().get(*at - 1) == Some(&b' ') {
+                replace_text(t, *at - 1, *at, "\n");
+            } else {
+                replace_text(t, *at, *at, "\n");
+            }
         }
         let ax = match first_align(t) {
             TextAlign::Center | TextAlign::JustifyCenter => x + width / 2.0,
@@ -1212,6 +1218,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "type_convert_paragraph_box_tests.rs"]
 mod type_convert_paragraph_box_tests;
+
+#[cfg(test)]
+#[path = "type_convert_point_wrap_tests.rs"]
+mod type_convert_point_wrap_tests;
 
 #[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]

@@ -1,6 +1,5 @@
 use craft::theme::variant::Tone;
 use craft::ui::contract::Show as _;
-use craft::ui::menu::MenuRow;
 use craft::ui::notices::{Notice, NoticeLayout};
 
 use super::{BlendMode, LayerId, PhotocraftApp};
@@ -52,7 +51,7 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let source = PhotoThumbs::new(app, &st.doc);
     let mut panel = LayersPanel::new(tree).settings(settings).thumbnails(&thumbs, &source).filter(Bind::bound(&mut filter)).document(st.doc.id);
     if !holds_menu {
-        panel = panel.row_menu(|target| layers_tree::row_menu(app, tree, target).into_iter().map(MenuRow::from).collect());
+        panel = panel.row_menu(|target| layers_tree::row_menu_rows(app, tree, target));
     }
     if let Some((id, groups)) = reveal {
         panel = panel.reveal(id, groups);
