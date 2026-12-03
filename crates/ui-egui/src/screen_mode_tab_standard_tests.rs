@@ -228,6 +228,24 @@ fn the_tab_chrome_toggle_journals_no_history_step() {
 }
 
 #[test]
+fn tab_in_standard_hides_the_shape_layer_task_bar_and_tab_again_shows_it() {
+    let mut h = app_window();
+    invoke(&mut h, "view.screenMode.standard");
+    let ctx = h.ctx.clone();
+    let (request, _reply) =
+        ControlRequest::new("engine.execute", json!({"command": "shape.create", "params": {"kind": "rect", "rect": [100, 100, 120, 80], "fill": "#ff0000"}}));
+    let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("engine.execute shape.create: expected an immediate reply") };
+    assert_eq!(reply["ok"], true, "shape.create: {reply}");
+    h.run_steps(4);
+    assert_eq!(inspect(&mut h)["taskBar"]["visible"], json!(true), "the selected rectangle shape layer shows the task bar");
+    press_tab(&mut h);
+    assert_eq!(inspect(&mut h)["taskBar"]["visible"], json!(false), "Tab takes the shape layer's bar down with the options bar, the tool strip and the dock");
+    assert!(!crate::shape_task_bar::eligible(h.state()), "and the bar is not eligible in the hidden state");
+    press_tab(&mut h);
+    assert_eq!(inspect(&mut h)["taskBar"]["visible"], json!(true), "Tab again brings the bar back with the rest");
+}
+
+#[test]
 fn tab_in_standard_hides_the_free_transform_task_bar_and_tab_again_shows_it() {
     let mut h = app_window();
     invoke(&mut h, "view.screenMode.standard");
