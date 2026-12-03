@@ -160,7 +160,7 @@ pub(crate) use targeting::{
 };
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode};
-pub(crate) use view::{fix_view, restore_view_after_undo};
+pub(crate) use view::{fix_view, restore_view_after_redo, restore_view_after_undo};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![

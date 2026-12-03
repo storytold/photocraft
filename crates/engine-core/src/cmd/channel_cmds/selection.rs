@@ -1,6 +1,6 @@
 use super::planes::{channel_format, next_alpha_name, plane_surface, read_plane};
 use super::refs::{ChanRef, bad, doc_index, parse_ref, source};
-use super::view::{ChannelTarget, QuickMaskOptions};
+use super::view::{ChannelTarget, ChannelView, QuickMaskOptions, keep_view_for_redo, keep_view_for_undo, view_before_step};
 use super::{
     AlphaChannel, ColorIndicates, ColorMode, Document, EngineError, PixelFormat, Rect, Result, SelectionMode, Session, Surface, Value, json, operation, sel,
 };
@@ -204,6 +204,24 @@ fn selection_from(doc: &Document, ch: &AlphaChannel) -> Option<Surface> {
     sel::combine(None, &vals, area, SelectionMode::Replace)
 }
 
+/// Before Enter Quick Mask: the history state and the view to bring back on undo, when the active
+/// pixel layer's mask is the target (its thumbnail or its Channels row). The Layers panel's
+/// thumbnail target leaves the channel target on the composite, so the kept view names the mask.
+/// A mask shown with Alt+click keeps today's behaviour (not measured), as do the pixels.
+fn mask_target_before_quick_mask(s: &Session) -> Option<(u64, ChannelView)> {
+    let st = s.active()?;
+    let target = st.channel_view.target;
+    let mask = target == ChannelTarget::LayerMask || (target == ChannelTarget::Composite && s.tools.mask_targeted);
+    let raster_with_mask =
+        st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some() && matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
+    if !mask || !raster_with_mask || crate::mask_view_cmds::current(st).is_some() {
+        return None;
+    }
+    let (row, mut view) = view_before_step(s)?;
+    view.target = ChannelTarget::LayerMask;
+    Some((row, view))
+}
+
 pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     let on = s.active().ok_or(EngineError::NoDocument)?.doc.quick_mask.is_some();
     let want = p.get("on").and_then(Value::as_bool).unwrap_or(!on);
@@ -212,6 +230,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let opts = s.quick_mask_options;
     if want {
+        let before = mask_target_before_quick_mask(s);
         s.edit("Enter Quick Mask", |doc, _| {
             doc.quick_mask = Some(quick_mask_from(doc, &opts));
             doc.quick_mask_unselected = doc.selection.is_none();
@@ -221,6 +240,12 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(st) = s.active_mut() {
             st.channel_view.target = ChannelTarget::Composite;
             st.channel_view.quick_mask_hidden = false;
+        }
+        // Undoing the step targets the layer mask again; redoing it targets the Quick Mask, as
+        // entering does (#19872). Neither adds a history state.
+        if before.is_some() {
+            keep_view_for_undo(s, before);
+            keep_view_for_redo(s);
         }
     } else {
         // A channel that selects nothing, after entering with a selection, leaves "no pixels
