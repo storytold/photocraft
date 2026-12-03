@@ -103,6 +103,13 @@ fn snapped(from: [f32; 2], to: [f32; 2], shift: bool) -> [f32; 2] {
 
 /// Runs the drag `from`→`to` as the active mode does: the live Gradient Fill layer, or the classic paint.
 fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<LayerId>) {
+    if !app.ui.tool_options.gradient_classic
+        && crate::canvas::paint_target(app).as_str() == Some("pixels")
+        && let Some(message) = app.session.active().and_then(|state| cmds::create_mode_refusal(state.doc.mode))
+    {
+        let _ = crate::dialogs::alerts::alert(app, tl!(message));
+        return;
+    }
     if live_mode(app) {
         let result = match redraw {
             Some(id) => app.run(cmds::SET, json!({"layer": id.0, "from": from, "to": to})),
@@ -179,16 +186,7 @@ impl CanvasTool for GradientTool<'_> {
         if screen(from).distance(screen(to)) < MIN_DRAG {
             return;
         }
-        self.scope.with_app(|app| {
-            if !app.ui.tool_options.gradient_classic
-                && crate::canvas::paint_target(app).as_str() == Some("pixels")
-                && let Some(message) = app.session.active().and_then(|state| cmds::create_mode_refusal(state.doc.mode))
-            {
-                let _ = crate::dialogs::alerts::alert(app, tl!(message));
-                return;
-            }
-            commit(app, from, to, redraw);
-        });
+        self.scope.with_app(|app| commit(app, from, to, redraw));
     }
 
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {

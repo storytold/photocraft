@@ -4,7 +4,8 @@
 //! makes nothing, and with a modifier held (not measured) the right press keeps today's behaviour.
 
 use egui::Modifiers;
-use photocraft_doc::{Layer, LayerId};
+use photocraft_color::{Color, ColorMode, SampleType};
+use photocraft_doc::{Document, Layer, LayerId, Size};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -78,6 +79,54 @@ fn a_right_press_mid_drag_makes_the_gradient_there_and_the_release_adds_nothing(
         release(&mut app, C, Modifiers::NONE);
         assert_eq!(steps(&app), before + 1, "the left release adds no step (classic: {classic})");
         assert!(layers(&app) == made, "nor moves the end point (classic: {classic})");
+    }
+}
+
+/// Make a document in a refused mode. For the redraw case, retain a fill like one already stored
+/// before the creation guard was introduced.
+fn unsupported_app(mode: ColorMode, redraw: bool) -> Box<PhotocraftApp> {
+    let mut app = app(false);
+    let mut doc = Document::with_background("Unsupported mode", Size::new(200, 150), mode, SampleType::U8, Color::WHITE);
+    let old_fill = redraw.then(|| {
+        let made = app.session.execute("gradient.fill.create", json!({"from": [140, 32], "to": [170, 32]})).unwrap();
+        let id = LayerId(made["layer"].as_u64().unwrap());
+        doc.layers.push(app.session.active().unwrap().doc.layer(id).unwrap().clone());
+        id
+    });
+    app.session.add_document(doc, None);
+    if let Some(id) = old_fill {
+        app.session.select_layer(id).unwrap();
+    }
+    app.sync_views();
+    app
+}
+
+#[test]
+fn either_drag_ending_refuses_new_and_existing_fills_in_unsupported_modes() {
+    for mode in [ColorMode::Indexed, ColorMode::Bitmap, ColorMode::Multichannel] {
+        let message = super::cmds::create_mode_refusal(mode).unwrap();
+        for redraw in [false, true] {
+            for right_press in [false, true] {
+                let mut app = unsupported_app(mode, redraw);
+                assert_eq!(crate::canvas::paint_target(&app), json!("pixels"));
+                assert_eq!(super::active_gradient(&app).is_some(), redraw);
+                let (history, before) = (steps(&app), layers(&app));
+                drag_to_b(&mut app);
+                if right_press {
+                    secondary_click(&mut app, B, Modifiers::NONE);
+                    release(&mut app, C, Modifiers::NONE);
+                } else {
+                    release(&mut app, B, Modifiers::NONE);
+                }
+                let dialogs = app.framework.dialogs.open_dialogs();
+                let alerts: Vec<&str> = dialogs.iter().filter_map(|dialog| dialog.fields.as_ref()?.get("message")?.as_str()).collect();
+                let case = format!("{mode:?}, redraw={redraw}, right press={right_press}");
+                assert_eq!(alerts, [message], "{case}: one mode alert");
+                assert!(app.ui.canvas_tool_menu.is_none(), "{case}: no context menu");
+                assert_eq!(steps(&app), history, "{case}: no History entry");
+                assert!(layers(&app) == before, "{case}: layers and fill geometry unchanged");
+            }
+        }
     }
 }
 
