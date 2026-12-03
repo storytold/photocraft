@@ -197,7 +197,7 @@ impl StackDialog for PrefsDialog {
             },
         );
         self.doc = Some(with_custom.custom(()));
-        if let Some(request) = out.pick_color {
+        if let Some(request) = out.pick_color.or_else(|| self.custom.take_cursor_color()) {
             self.pick = Some(request);
         }
         if let Some(message) = ui.data_mut(|data| data.remove_temp::<String>(super::custom_rows::range_alert_id())) {
@@ -216,13 +216,21 @@ impl StackDialog for PrefsDialog {
     }
 
     fn json_fields(&self) -> Option<Value> {
-        let values = self.doc.as_ref()?.draft().to::<Value>()?;
+        let mut values = self.doc.as_ref()?.draft().to::<Value>()?;
+        if let Some(general) = values.get_mut("general").and_then(Value::as_object_mut) {
+            general.remove("resetWarningDialogs");
+        }
         Some(json!({"values": values, "page": self.state.selected}))
     }
 
-    fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+    fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
         match field {
-            "values" => self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}")),
+            "values" => {
+                if let Some(general) = value.get_mut("general").and_then(Value::as_object_mut) {
+                    general.insert("resetWarningDialogs".into(), json!(false));
+                }
+                self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))
+            }
             "page" => {
                 self.state.selected = value.as_str().ok_or("`page` is not valid: not text")?.to_string();
                 Ok(())
@@ -252,7 +260,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         }
     };
     let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();
-    let doc = doc.pages(pages).rules(rules(app.ctx()));
+    let doc = doc.pages(pages).rules(rules(app.ctx())).custom_page("cursors");
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
     let doc = doc.custom_page(super::custom_rows::AGENTS_PAGE);
@@ -340,6 +348,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(message) = range_alert {
         let _ = crate::dialogs::alerts::alert(app, message);
     }
+    // The reset button requests its own confirmation, even when Preferences closes in this pass.
+    if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_warning_dialogs_id())).unwrap_or(false) {
+        crate::dialogs::alerts::ask_reset_warning_dialogs(app);
+    }
     if let Some((key, color)) = crate::color_picker_ui::answer_for_window(app, PickWindow::Preferences)
         && let Some(doc) = app.framework.dialogs.get_mut::<PrefsDialog>().and_then(|d| d.doc.as_mut())
     {
@@ -351,6 +363,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         dialog.state.error = Some(error);
     }
 }
+
+#[cfg(test)]
+#[path = "../reset_warning_dialogs_tests.rs"]
+mod reset_warning_dialogs_tests;
 
 /// Applies the open window's draft as its Apply button does and keeps the window open. `Err` when it is closed, a
 /// colour picker it opened is still open, or the engine refuses a value.
