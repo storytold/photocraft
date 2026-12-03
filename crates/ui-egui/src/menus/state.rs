@@ -9,6 +9,10 @@ use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 #[path = "type_paste_lorem_greyed_tests.rs"]
 mod type_paste_lorem_greyed_tests;
 
+#[cfg(test)]
+#[path = "../stack_mode_check_mark_tests.rs"]
+mod stack_mode_check_mark_tests;
+
 /// Whether View › Zoom Out has stopped at a document-specific minimum.
 pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
     let Some(document) = app.session.active() else { return false };
@@ -18,6 +22,25 @@ pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
     // The lowest ladder stop stays available. Compare other minima in the view's precision:
     // 20% stored in the view is slightly above 20% stored in the scheme.
     minimum > scheme.rungs[0] && app.current_zoom() <= minimum as f32
+}
+
+/// The layer-opacity History name belongs in Edit > Undo only when Undo reaches that document step.
+pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
+    if crate::vector_ui::pen_can_undo(app)
+        || crate::transform_tool::is_enabled(app, "edit.undo").is_some()
+        || crate::crop_ui::is_enabled(app, "edit.undo").is_some()
+        || crate::caf_ui::owns_history_shortcuts(app)
+        || (app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty())
+    {
+        return None;
+    }
+    if let Some(label) = crate::actions::library::edit_undo_label(app) {
+        return Some(label);
+    }
+    match app.session.active()?.history.undo_label()? {
+        "Master Opacity Change" => Some("Undo Master Opacity Change"),
+        _ => None,
+    }
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
@@ -171,7 +194,7 @@ fn panel_of(id: &str) -> Option<&str> {
 
 /// Is a UI-level toggle currently on (for checkmarks)?
 pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    use photocraft_doc::{ColorMode, SampleType};
+    use photocraft_doc::{ColorMode, LayerContent, SampleType, StackMode};
     if let Some(c) = crate::view_cmds::checked(app, id) {
         return Some(c);
     }
@@ -191,6 +214,10 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     // that warp (#9798).
     if id == "edit.transform.warp" {
         return Some(crate::transform_tool::warps_active_layer(app));
+    }
+    if let Some(mode) = id.strip_prefix("layer.smartObjects.stackMode.").and_then(StackMode::from_id) {
+        let active_layer = app.session.active().and_then(|d| d.doc.layer(d.active_layer?));
+        return Some(matches!(active_layer.map(|layer| &layer.content), Some(LayerContent::Smart(smart)) if smart.stack_mode == Some(mode)));
     }
     if id == "view.proofColors" || id == "view.gamutWarning" {
         let Some(d) = app.session.active() else { return Some(false) };
@@ -270,6 +297,11 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     }
     if id == "edit.fade" {
         return translated_fade_label(lang, label);
+    }
+    if id == "edit.undo"
+        && let Some(step) = label.strip_prefix("Undo ").filter(|step| *step == "Master Opacity Change")
+    {
+        return format!("{} {}", crate::i18n::tr_id(lang, id, "Undo"), crate::i18n::tr(lang, step));
     }
     crate::i18n::tr_id(lang, id, label).to_string()
 }

@@ -499,3 +499,7 @@ mod bg_eraser_reset_pressure_tests;
 #[cfg(test)]
 #[path = "zoom_reset_all_keeps_mode_tests.rs"]
 mod zoom_reset_all_keeps_mode_tests;
+
+#[cfg(test)]
+#[path = "pencil_default_pressure_tests.rs"]
+mod pencil_default_pressure_tests;

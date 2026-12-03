@@ -27,16 +27,12 @@ use crate::state::Tool;
 const HARDNESS_TRAVEL: f32 = 400.0;
 /// Screen points of vertical drag that take the opacity from 0 % to 100 % when "Vary Round Brush
 /// Hardness on HUD" is off.
-const OPACITY_TRAVEL: f32 = 200.0;
+const OPACITY_TRAVEL: f32 = 400.0;
 /// Screen points of vertical drag that take the Color Replacement Tolerance from 0 % to 100 % when "Vary Round Brush
 /// Hardness on HUD" is off: the reference's 0.25 % per screen point, where 50 points down from 30 % give 43 % (#17760).
 const TOLERANCE_TRAVEL: f32 = 400.0;
 /// The overlay alpha of the preview tint.
 const TINT_ALPHA: u8 = 110;
-/// The Background Eraser's third readout row: the reference shows "Opacity : 50 %" there, the
-/// tool's Tolerance after Reset Tool and not an opacity the tool has (#18053). Unmeasured for other
-/// Tolerance values, so the row stays at 50 until they are (#18053).
-const BACKGROUND_ERASER_READOUT_OPACITY: f64 = 50.0;
 
 /// The brush resize drag of the painting tools, kept in `PhotocraftApp::brush_resize`. The painting tool takes it
 /// out of the app for each call, so its methods get the app as an argument.
@@ -152,7 +148,8 @@ impl PaintResize {
 
     /// Asks for the diameter and level readout beside the pointer while a resize runs. `hud`, not `readout`: Show
     /// Transformation Values never hides it. The request lasts one pass, so the tool repeats it every pass.
-    /// The Background Eraser gets a third row, Opacity (#18053); so does Color Replacement, showing its Tolerance (#17760).
+    /// The Background Eraser gets a third row, Opacity, which reads the tool's Tolerance (#18053); so does Color
+    /// Replacement, showing its Tolerance (#17760).
     pub(crate) fn hud(&self, app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
         if !self.resize.active() {
             return;
@@ -162,8 +159,9 @@ impl PaintResize {
         let mut rows = self.resize.readout_rows(&cx.units(), &words);
         // The reference's third row is there beside a Hardness row; with "Vary Round Brush Hardness on HUD" off the
         // level row is already Opacity, and a second one would repeat it.
+        // The tool has no opacity: the row shows its Tolerance, at every value, 0 and 100 % included (#18053).
         if app.ui.tool == Tool::BackgroundEraser && varies_hardness(app) {
-            let opacity = cx.units().percent(BACKGROUND_ERASER_READOUT_OPACITY);
+            let opacity = cx.units().percent(f64::from(app.ui.tool_options.bg_tolerance));
             rows.push((words.opacity.clone(), opacity));
         }
         if levels_tolerance(app) && varies_hardness(app) {
@@ -228,3 +226,7 @@ mod color_replacement_tolerance_tests;
 #[cfg(test)]
 #[path = "../brush_resize_hardness_rate_tests.rs"]
 mod brush_resize_hardness_rate_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_opacity_rate_tests.rs"]
+mod brush_resize_opacity_rate_tests;

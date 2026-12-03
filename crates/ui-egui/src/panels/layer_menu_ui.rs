@@ -2,7 +2,7 @@
 //! menu catalog; the panel greys unavailable ones with the main menus' enablement and runs them as
 //! menu invocations, so dialogs open like in the menu bar.
 
-use photocraft_doc::{LabelColor, Layer, LayerContent};
+use photocraft_doc::{ColorMode, LabelColor, Layer, LayerContent};
 
 /// One entry: label, command id. `None` = separator.
 pub type Entry = Option<(&'static str, &'static str)>;
@@ -64,15 +64,41 @@ pub(crate) fn layer_count_label(command: &str, multi: bool) -> Option<&'static s
 
 /// The context menu entries for a layer's row: [`entries`], led on the Background's row
 /// (`background`, [`photocraft_doc::Document::is_background`]) by Layer from Background… and a
-/// separator, the Layer › New entry (#16764). A multi-selection keeps the plain entries.
-pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool) -> Vec<Entry> {
+/// separator, the Layer › New entry (#16764), except for Bitmap and Multichannel's short menus
+/// (#18165). A multi-selection keeps the plain entries. The base of a clip group
+/// (`clip_base`, [`photocraft_engine::layer_multi_cmds::merges_clipping_mask`]) reads Merge Clipping Mask in place of
+/// Merge Down (#18481).
+pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool, clip_base: bool, mode: ColorMode) -> Vec<Entry> {
+    // #18165 measured these single Background rows only; other rows and multi-selections
+    // retain the ordinary menu, including the existing command routing.
+    if short_background_menu(mode, background, multi) {
+        let mut v = Vec::new();
+        if mode == ColorMode::Bitmap {
+            v.push(Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")));
+            v.push(Some((tl!("Export As…"), "layer.exportAs")));
+            v.push(None);
+        }
+        v.push(Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")));
+        return v;
+    }
     let mut v: Vec<Entry> = Vec::new();
     if background && !multi {
         v.push(Some((tl!("Layer from Background…"), "layer.new.layerFromBackground")));
         v.push(None);
     }
     v.extend(entries(l, multi, has_selection));
+    if clip_base
+        && !multi
+        && let Some(merge) = v.iter_mut().flatten().find(|e| e.1 == "layer.mergeDown")
+    {
+        *merge = (tl!("Merge Clipping Mask"), "layer.mergeLayers");
+    }
     v
+}
+
+/// The measured short row menu excludes the host's Rename and Label Color additions too.
+pub(crate) fn short_background_menu(mode: ColorMode, background: bool, multi: bool) -> bool {
+    background && !multi && matches!(mode, ColorMode::Bitmap | ColorMode::Multichannel)
 }
 
 /// The context menu entries for a layer (Photoshop 2026 order, trimmed to the layer kind).
@@ -202,3 +228,7 @@ mod layer_menu_artboard_group_tests;
 #[cfg(test)]
 #[path = "background_row_menu_tests.rs"]
 mod background_row_menu_tests;
+
+#[cfg(test)]
+#[path = "background_row_menu_special_modes_tests.rs"]
+mod background_row_menu_special_modes_tests;

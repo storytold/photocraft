@@ -170,10 +170,16 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
         Tool::Eraser => {
             (brush.size, brush.hardness, brush.spacing) = ERASER_TOOL_TIP;
             brush.smoothing.amount = 0.0;
+            // The preset scales size with pressure independently of the options-bar override (#17664).
+            crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
         }
         Tool::BackgroundEraser => (brush.size, brush.hardness, brush.spacing) = BACKGROUND_ERASER_TIP,
         Tool::Healing => (brush.size, brush.hardness, brush.spacing) = HEALING_BRUSH_TIP,
-        Tool::Pencil => (brush.size, brush.hardness, brush.spacing) = PENCIL_TOOL_TIP,
+        Tool::Pencil => {
+            (brush.size, brush.hardness, brush.spacing) = PENCIL_TOOL_TIP;
+            // Its preset follows pen pressure even with both options-bar overrides off (#17764).
+            crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
+        }
         Tool::Burn | Tool::Dodge | Tool::Sponge => (brush.size, brush.hardness, brush.spacing) = TONING_TOOL_TIP,
         Tool::Smudge => (brush.size, brush.hardness, brush.spacing) = SMUDGE_TOOL_TIP,
         Tool::ColorReplacement => {
@@ -290,6 +296,20 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
         return None;
     }
     if crate::brush_mode_menu::opens_on(app, tool, mods, Some(doc)) {
+        // A Shift+right-click over a live Gradient fill leaves its canvas controls in place (#17507).
+        if tool == Tool::Gradient
+            && !app.ui.tool_options.gradient_classic
+            && app.session.active().is_some_and(|st| {
+                st.doc.mode == photocraft_doc::ColorMode::Rgb
+                    && st.doc.depth == photocraft_doc::SampleType::U8
+                    && (0.0..f64::from(st.doc.size.width)).contains(&doc[0])
+                    && (0.0..f64::from(st.doc.size.height)).contains(&doc[1])
+            })
+            && super::paint_target(app).as_str() == Some("pixels")
+            && crate::gradient_ui::fill_layer_active(app)
+        {
+            return None;
+        }
         return Some(ContextPopup::Menu(MenuKind::BrushMode { plain: !crate::brush_mode_menu::is_gesture(tool, mods) }));
     }
     if crate::layer_pick_ui::is_gesture(tool, mods) {
@@ -335,3 +355,7 @@ mod pencil_reset_defaults_tests;
 #[cfg(test)]
 #[path = "remove_right_click_tests.rs"]
 mod remove_right_click_tests;
+
+#[cfg(test)]
+#[path = "../tools/eraser_default_pressure_size_tests.rs"]
+mod eraser_default_pressure_size_tests;
