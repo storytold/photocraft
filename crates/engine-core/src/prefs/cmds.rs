@@ -1,5 +1,5 @@
 use super::customize::{keyboard_shortcuts, menus};
-use super::validate::{SECTIONS, get_path, keyed};
+use super::validate::{GRIDLINE_EVERY, SECTIONS, check_gridline_range, get_path, keyed};
 use super::{CommandSpec, EngineError, Map, Result, Session, ToolbarCustomization, Value, json};
 use crate::color_cmds::ColorExt;
 
@@ -15,6 +15,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "quickMask.noPixelsSelected",
     "objectSelection.notFound",
     "layer.layerMask.replace",
+    "layer.vectorMask.trash",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
@@ -75,6 +76,11 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
         s.color_mut().settings = saved_color;
         return Err(bad(cmd, e));
     }
+    if let Err(e) = validate_grid_edit(&changes, saved_prefs.guides_grid_and_slices.grid_unit, &s.prefs().guides_grid_and_slices) {
+        s.prefs.edit(|p| *p = saved_prefs);
+        s.color_mut().settings = saved_color;
+        return Err(bad(cmd, e));
+    }
     // `colorSettings.blendTextGamma` and `spotDotGain` live in the compositor too, as
     // `edit.colorSettings` sets them. Process-wide: only a colour change moves them, so another
     // session's values survive this one's unrelated preferences.
@@ -86,6 +92,21 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     let view = super::saved::prefs_view(s);
     let out: Map<String, Value> = changes.iter().map(|(k, _)| (k.clone(), get_path(&view, k).cloned().unwrap_or(Value::Null))).collect();
     Ok(Value::Object(out))
+}
+
+/// Gridline Every can arrive before Grid Unit, so check the final pair. A legacy spacing
+/// can still be loaded and does not interfere with unrelated preference changes.
+fn validate_grid_edit(changes: &[(String, Value)], previous_unit: super::Unit, grid: &super::GuidesGridAndSlices) -> std::result::Result<(), String> {
+    let spacing_set = changes.iter().any(|(path, value)| match path.as_str() {
+        GRIDLINE_EVERY => true,
+        "guidesGridAndSlices" => value.get("gridlineEvery").is_some(),
+        "" => value.pointer("/guidesGridAndSlices/gridlineEvery").is_some() || value.get(GRIDLINE_EVERY).is_some(),
+        _ => false,
+    });
+    if spacing_set || grid.grid_unit != previous_unit {
+        check_gridline_range(grid)?;
+    }
+    Ok(())
 }
 
 /// Validate policy-changing resets before mutating either preferences or color settings.

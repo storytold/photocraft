@@ -509,6 +509,9 @@ pub(crate) fn pencil_shape(mut brush: BrushSettings, p: &Value) -> Result<BrushS
     if num(p, "flow").is_none() {
         brush.flow = 1.0;
     }
+    // The Pencil ignores Flow Jitter (its Brush Settings block is locked): the stroke paints
+    // without it, the saved brush keeps its value for the Brush.
+    brush.transfer.flow = photocraft_paint::brush::Dynamic::default();
     Ok(brush)
 }
 

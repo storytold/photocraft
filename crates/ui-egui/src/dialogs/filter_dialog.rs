@@ -305,6 +305,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         .into_iter()
         // Optional parameters the generic dialog can't express keep their defaults.
         .filter(|p| {
+            // These optional profile sources belong to scripting and the batch chooser. The
+            // generic form cannot express an absent path/XML/boolean and would send invalid defaults.
+            if command == photocraft_engine::lens_cmds::LENS && matches!(p.key.as_str(), "profilePath" | "profileXml" | "matchBestProfile") {
+                return false;
+            }
             !(matches!(
                 command,
                 "edit.fade" | "edit.findAndReplaceText" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers"
@@ -853,6 +858,9 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if command == crate::dialogs::image_processor_ui::COMMAND {
         crate::dialogs::image_processor_ui::nest(&mut map);
     }
+    if command == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_error_params(&mut map);
+    }
     if command == super::rotate_canvas_ui::COMMAND {
         super::rotate_canvas_ui::command_params(&mut map);
     }
@@ -1212,6 +1220,7 @@ fn finish(
             return Err(error);
         }
     };
+    let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
     let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
         .then(|| app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(|memory| memory.get("flatten")).cloned());
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
@@ -1221,6 +1230,9 @@ fn finish(
         restore_convert_flatten_memory(app, before);
     }
     if let Ok(r) = &outcome {
+        if let Some(previous) = previous_brush {
+            crate::paint_mouse::select_defined_brush(app, previous);
+        }
         report_file_errors(app, command, r);
     }
     // A filter that runs as a background job keeps its preview on screen until the job
