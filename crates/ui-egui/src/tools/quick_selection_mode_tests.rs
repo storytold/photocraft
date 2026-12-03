@@ -366,13 +366,13 @@ fn the_other_selection_tools_keep_their_bars() {
 
     let mut app = app();
     app.ui.tool = Tool::ObjectSelection;
-    app.ui.selection_mode = 2;
+    app.ui.set_selection_mode(2);
     app.ui.tool_options.object_finder = false;
     app.ui.tool = Tool::QuickSelection;
     app.ui.tool_options.quick_selection_mode = QuickSelectionMode::Add;
     let ctx = app.ctx().clone();
     click(&mut app, BLUE, Modifiers::NONE);
-    assert_eq!(app.ui.selection_mode, 2, "a Quick Selection stroke never moves the shared selection mode");
+    assert_eq!(app.ui.tool_options.selection_mode(Tool::ObjectSelection), 2, "a Quick Selection stroke never moves the other tools' modes");
     app.ui.tool = Tool::QuickSelection;
     crate::menus::invoke(&mut app, &ctx, "tool.reset", json!({})).unwrap();
     assert!(!app.ui.tool_options.object_finder, "Object Finder is not Quick Selection's to reset");
