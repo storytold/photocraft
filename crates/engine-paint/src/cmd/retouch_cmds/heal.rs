@@ -234,6 +234,12 @@ pub(super) fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
     Ok(mode)
 }
 
+/// Whether a History Brush stroke scatters whole source pixels (#17839): Dissolve on pixels in an
+/// Indexed Color or Bitmap document. The commit and the live stroke share this condition.
+pub(super) fn history_brush_scatters(mode: BlendMode, p: &Value, doc_mode: photocraft_color::ColorMode) -> bool {
+    mode == BlendMode::Dissolve && super::targets_pixels(p) && matches!(doc_mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap)
+}
+
 /// `paint.historyBrush`: paints the stroke from the `history_source` surface. With `eraseToHistory`
 /// it is the Eraser's Erase to History, and its History row says History Eraser.
 pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
@@ -284,9 +290,6 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
         };
         let paint = Region::read(&src, bounds);
-        let scatter = mode == BlendMode::Dissolve
-            && super::targets_pixels(p)
-            && matches!(pre.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap);
         if threshold {
             let mut before = surf.clone();
             let mix =
@@ -317,7 +320,7 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
                 set_alpha(surf, dmg, Some(kept));
             }
             Ok(dmg)
-        } else if scatter {
+        } else if history_brush_scatters(mode, p, pre.mode) {
             let mix =
                 photocraft_paint::retouch::CoverageMix { rect: bounds, cov: &cov, opacity: stroke.brush.opacity, selection: sel, lock_transparency: lock };
             Ok(photocraft_paint::retouch::restore_coverage_dissolve(surf, &mix, &paint, stroke.brush.seed))
