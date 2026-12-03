@@ -1,5 +1,5 @@
-//! #12929: Quick Selection starts, and comes back after either reset, at 30 px. Only its size is
-//! measured: hardness, spacing and angle survive, while its selection mode and options reset.
+//! #12929: Quick Selection starts at 30 px with its own tip, and comes back to 30 px after either
+//! reset. A reset keeps hardness, spacing and angle, while its selection mode and options reset.
 
 use serde_json::json;
 
@@ -59,21 +59,31 @@ fn assert_reset(app: &mut PhotocraftApp) {
     assert_eq!(b.size.round(), 30.0, "the options-bar brush chip's source");
 }
 
+/// Quick Selection's own tip on first use (#12928) at 30 px.
+const FIRST: [f64; 4] = [30.0, 1.0, 0.25, 0.0];
+
 #[test]
-fn first_pick_starts_at_30_px_and_keeps_the_outgoing_geometry() {
+fn first_pick_starts_at_30_px_with_its_own_tip() {
     let mut app = app();
     pick(&mut app, Tool::Pencil);
     scramble(&mut app);
     pick(&mut app, Tool::QuickSelection);
-    assert_eq!(tip(&mut app), RESET);
-    // First use still inherits the outgoing stroke-level settings, as it does on main.
-    let b = &app.session.tools.brush;
-    assert_eq!((b.opacity, b.flow), (0.4, 0.6));
+    assert_eq!(tip(&mut app), FIRST, "not the outgoing tool's tip");
     // It is a starting size, not an override on every subsequent switch to the tool.
     app.session.tools.brush.size = 42.0;
     pick(&mut app, Tool::Pencil);
     pick(&mut app, Tool::QuickSelection);
     assert_eq!(tip(&mut app)[0], 42.0);
+}
+
+#[test]
+fn reset_all_before_quick_selection_was_used_gives_it_its_first_use_tip() {
+    let mut app = app();
+    pick(&mut app, Tool::Pencil);
+    scramble(&mut app);
+    invoke(&mut app, "tool.resetAll", json!({"confirmed": true}));
+    pick(&mut app, Tool::QuickSelection);
+    assert_eq!(tip(&mut app), FIRST, "not the Pencil's tip");
 }
 
 #[test]

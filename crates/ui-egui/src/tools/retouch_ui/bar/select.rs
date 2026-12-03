@@ -51,18 +51,20 @@ fn quick_mode(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Quick Selection's options: the New / Add / Subtract mode (#12925), Sample All Layers,
-/// Enhance Edge and Select Subject.
+/// Quick Selection's options: the New / Add / Subtract mode (#12925), the brush tip's Angle
+/// (#12926, the angle the Brush Settings panel shows), Sample All Layers, Enhance Edge and Select
+/// Subject.
 pub(super) fn quick_selection(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     quick_mode(app, ui);
     Divider::vertical().show(ui);
+    let angle = super::tone::brush_angle(ui, app);
     let (sample_all, enhance_edge) = bind_tracked!(app.ui.tool_options => sample_all.quick_selection, enhance_edge);
     check(ui, tl!("Sample All Layers"), sample_all, true, None);
     check(ui, tl!("Enhance Edge"), enhance_edge, true, None);
     hint(ui, crate::i18n::fmt(tl!("{key} to subtract"), &[("key", &crate::shortcuts::pretty("Alt"))]));
     Divider::vertical().show(ui);
     select_subject(ui, app, tl!("No subject found — try Object Selection or the Lasso"));
-    None
+    angle
 }
 
 /// A row of the Object Selection gear menu.
