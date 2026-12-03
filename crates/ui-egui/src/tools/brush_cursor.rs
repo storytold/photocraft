@@ -6,7 +6,7 @@
 //! [`cursor`] builds it per call.
 
 use craft::behavior::kurbo::Rect;
-use craft::behavior::{Cursor, CursorIcon, PointerSample};
+use craft::behavior::{Cursor, CursorIcon, PaintedCursor, PointerSample};
 use craft::keymap::Mods;
 use craft::ui::canvas::ToolContext;
 use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTip, BrushTipOutline, PaintingCursor, TipPose, TipRings};
@@ -130,7 +130,7 @@ fn painting_cursor(pref: PaintingPref) -> PaintingCursor {
 
 /// The cursor of the active painting tool over the canvas. Reads the tip [`sync_tip`] built; with no view or no
 /// tip it is the system arrow.
-pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>) -> Cursor {
+pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>, painting: bool) -> Cursor {
     let arrow = Cursor::System(CursorIcon::Default);
     let Some(space) = cx.space() else { return arrow };
     let tool = app.ui.tool;
@@ -142,8 +142,10 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>) -> Cursor {
     if crate::canvas::cursor_policy::source_target(tool, option, prefs.painting, cx.caps_lock) {
         return crate::canvas::cursor_policy::sample_target();
     }
+    if painting && prefs.no_cursor_while_painting && !prefs.show_only_crosshair_while_painting && !cx.caps_lock {
+        return Cursor::Painted(PaintedCursor::Hidden);
+    }
     let centre = crate::canvas::cursor_policy::brush_tip_centre(tool, option, prefs.show_crosshair_in_brush_tip);
-    let painting = crate::canvas::paint_tool::stroking(app).is_some();
     // The framework's Standard cursor is the tool's icon.
     let icon = crate::icons::tool_icon(tool);
     let brush = &app.session.tools.brush;
@@ -178,3 +180,7 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>) -> Cursor {
 #[cfg(test)]
 #[path = "../canvas/eraser_block_caps_lock_cursor_tests.rs"]
 mod eraser_block_caps_lock_cursor_tests;
+
+#[cfg(test)]
+#[path = "../canvas/no_cursor_while_painting_tests.rs"]
+mod no_cursor_while_painting_tests;

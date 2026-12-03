@@ -548,6 +548,7 @@ fn tablet_input_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 const CURSOR_PAINTING: &str = "cursors.painting";
 const CURSOR_CROSSHAIR: &str = "cursors.showCrosshairInBrushTip";
 const CURSOR_ONLY: &str = "cursors.showOnlyCrosshairWhilePainting";
+const CURSOR_HIDE: &str = "cursors.noCursorWhilePainting";
 const CURSOR_OTHER: &str = "cursors.other";
 const CURSOR_COLOR: &str = "cursors.brushPreviewColor";
 
@@ -584,18 +585,36 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             if enabled && checked != stored {
                 draft.set(CURSOR_CROSSHAIR, &checked);
             }
-            let stored: bool = draft.get(CURSOR_ONLY).unwrap_or(false);
-            let mut checked = stored;
+            // Only Crosshair and No Cursor grey each other out. An edited file can store both on: Only Crosshair
+            // wins there as it does on the canvas, so No Cursor shows unchecked and greyed.
+            let only: bool = draft.get(CURSOR_ONLY).unwrap_or(false);
+            let hide = !only && draft.get::<bool>(CURSOR_HIDE).unwrap_or(false);
+            let only_enabled = enabled && !hide;
+            let mut checked = only;
             Checkbox::new(Bind::bound(&mut checked))
                 .label(tl!("Show Only Crosshair While Painting"))
                 .tooltip(Word::keyed(
                     "setting.cursors.showOnlyCrosshairWhilePainting.help",
                     "Switch to only a crosshair while painting to improve performance with large brushes",
                 ))
-                .enabled(enabled)
+                .enabled(only_enabled)
                 .show(ui);
-            if enabled && checked != stored {
+            if only_enabled && checked != only {
                 draft.set(CURSOR_ONLY, &checked);
+                if !checked {
+                    // Drops a stale No Cursor from an edited file, so unchecking does not bring it back on.
+                    draft.set(CURSOR_HIDE, &false);
+                }
+            }
+            let hide_enabled = !only;
+            let mut checked = hide;
+            Checkbox::new(Bind::bound(&mut checked))
+                .label(tl!("No Cursor While Painting"))
+                .tooltip(Word::keyed("setting.cursors.noCursorWhilePainting.help", "Hide the cursor while painting to improve performance with large brushes"))
+                .enabled(hide_enabled)
+                .show(ui);
+            if hide_enabled && checked != hide {
+                draft.set(CURSOR_HIDE, &checked);
             }
         });
         GroupBox::new(tl!("Other Cursors"), None).fill(false).show(ui, |ui, _| {
