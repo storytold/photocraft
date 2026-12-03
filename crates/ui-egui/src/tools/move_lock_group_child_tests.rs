@@ -81,6 +81,28 @@ fn an_all_locked_group_or_the_background_keeps_the_layer_is_locked_alert() {
     assert_eq!(drag_alerts(&mut app), [MESSAGE]);
 }
 
+/// An artboard is a group, but it moves with all its contents: a locked layer on the board does not refuse a drag or a
+/// nudge of the board.
+#[test]
+fn an_artboard_holding_a_locked_layer_still_moves_by_a_drag_and_a_nudge() {
+    for gesture in [drag_alerts as fn(&mut PhotocraftApp) -> Vec<String>, nudge_alerts] {
+        let (mut app, board, child) = group_of_two();
+        app.session
+            .edit("board", |doc, _| {
+                let LayerContent::Group(g) = &mut doc.layer_mut(board).unwrap().content else { panic!("the board is a group") };
+                g.artboard = Some(photocraft_doc::Artboard::new(photocraft_doc::Rect::new(0, 0, 80, 60)));
+                Ok(())
+            })
+            .unwrap();
+        for all in [false, true] {
+            set_locks(&mut app, child, |l| (l.position, l.all) = (!all, all));
+            let before = steps(&app);
+            assert!(gesture(&mut app).is_empty(), "no alert, Lock all: {all}");
+            assert!(steps(&app) > before, "the board moved, Lock all: {all}");
+        }
+    }
+}
+
 /// Not measured, so they keep moving along as before: a child with only a pixel lock, and a locked layer two groups deep.
 #[test]
 fn unmeasured_locks_inside_the_group_keep_moving() {

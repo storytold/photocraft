@@ -48,13 +48,14 @@ fn targets_locked(app: &PhotocraftApp) -> bool {
     })
 }
 
-/// A group the move takes holds a layer with Lock position or Lock all (#18138). Only the group's own children count:
-/// a locked layer two groups deep and a child with only a pixel lock are not measured and keep moving along.
+/// A group the move takes holds a layer with Lock position or Lock all (#18138). Artboards are not counted. Only the
+/// group's own children count: a locked layer two groups deep and a child with only a pixel lock are not measured and keep moving along.
 fn group_child_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()).iter().any(|id| {
         let Some(photocraft_doc::LayerContent::Group(group)) = st.doc.layer(*id).map(|l| &l.content) else { return false };
-        group.children.iter().any(|child| child.locks.position || child.locks.all)
+        // An artboard is a group too, but it moves with all its contents, a locked layer inside included.
+        group.artboard.is_none() && group.children.iter().any(|child| child.locks.position || child.locks.all)
     })
 }
 
