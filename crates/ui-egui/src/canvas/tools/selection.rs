@@ -516,6 +516,15 @@ fn piece_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
 /// The engine command of a selection a tool made: the one `SelectEvent::Commit` mapping. `tool` names the History
 /// step (Single Row, Polygonal Lasso, Patch Tool) and picks the options the bar has for it.
 pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionShape, op: SelectionOperation) {
+    // With no selection to intersect, a single-line marquee starts a new selection (#18176).
+    let op = if matches!(tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
+        && op == SelectionOperation::Intersect
+        && app.session.active().is_some_and(|state| state.doc.selection.is_none())
+    {
+        SelectionOperation::New
+    } else {
+        op
+    };
     let mode = crate::tool_feedback::mode_name(op);
     let (anti_alias, feather) = (app.ui.tool_options.anti_alias, app.ui.tool_options.feather);
     let r = |v: f64| v.round() as i64;
@@ -640,7 +649,12 @@ fn begin_drag(app: &mut PhotocraftApp, kind: DragKind) {
     if crate::move_lock::pixels_locked(app) {
         return;
     }
-    run(app, "select.float", json!({"dx": 0, "dy": 0, "copy": copy}));
+    let mut params = json!({"dx": 0, "dy": 0, "copy": copy});
+    // The floating piece captures its history label when the press creates it.
+    if copy {
+        params["stepName"] = json!("Duplicate");
+    }
+    run(app, "select.float", params);
 }
 
 /// The lock message of a pixel drag that could not cut: shown at the first move, never for a click.
@@ -693,6 +707,14 @@ pub(crate) fn shown_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
         .or_else(|| app.canvas_tools.retouch.drag_offset())
         .or_else(|| crate::move_ui::carries_selection(app).then(|| app.canvas_tools.mover.offset()).flatten())
 }
+
+#[cfg(test)]
+#[path = "../../single_line_marquee_intersect_empty_tests.rs"]
+mod single_line_marquee_intersect_empty_tests;
+
+#[cfg(test)]
+#[path = "selection_duplicate_history_tests.rs"]
+mod selection_duplicate_history_tests;
 
 #[cfg(test)]
 mod tests {

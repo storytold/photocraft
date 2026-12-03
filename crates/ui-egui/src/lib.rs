@@ -764,6 +764,8 @@ mod eyedropper_context_menu_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
 #[cfg(test)]
+mod layer_style_submenu_separator_tests;
+#[cfg(test)]
 mod menu_automate_groups_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
@@ -1119,6 +1121,8 @@ mod artboards_to_pdf_reverse_tests;
 #[cfg(test)]
 mod browse_field_tests;
 #[cfg(test)]
+mod export_data_sets_missing_image_tests;
+#[cfg(test)]
 mod export_quality_tests;
 #[cfg(test)]
 mod select_and_mask_button_tests;
@@ -1151,14 +1155,21 @@ mod view_guides_submenu_tests;
 
 #[cfg(test)]
 mod home_screen_way_back_tests;
+
+#[cfg(test)]
+mod home_screen_escape_no_document_tests;
 #[cfg(test)]
 mod lasso_click_tests;
+#[cfg(test)]
+mod mixer_reset_transfer_flow_tests;
 #[cfg(test)]
 mod reset_tip_tests;
 #[cfg(test)]
 mod rotate_steps_tests;
 #[cfg(test)]
 mod window_options_toggle_tests;
+#[cfg(test)]
+mod zoom_keys_floating_active_document_tests;
 #[cfg(test)]
 mod zoom_mode_tests;
 
@@ -1175,7 +1186,13 @@ mod edit_presets_submenu_tests;
 mod place_visible_centre_tests;
 
 #[cfg(test)]
+mod screen_mode_tab_standard_tests;
+
+#[cfg(test)]
 mod file_info_categories_tests;
 
 #[cfg(test)]
 mod quick_mask_exit_alert_tests;
+
+#[cfg(test)]
+mod brush_transfer_control_entries_tests;
