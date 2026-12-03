@@ -355,19 +355,30 @@ mod paragraph_run_tests {
         assert_eq!(back.paragraphs.last().map(|p| p.style.align), Some(TextAlign::Right));
     }
 
-    /// At exactly the limit, every paragraph still gets its own run.
+    /// Every paragraph's own run, each with its sheet, can take the block past its size cap well
+    /// before the run limit: just under the cap every paragraph still gets its own run; past it
+    /// the model's runs are written instead, so the layer is still written as type.
     #[test]
-    fn paragraph_runs_at_the_import_limit_stay_one_per_paragraph() {
-        let first = "x\n".repeat(MAX_ENGINE_RUNS - 1);
-        let mut l = layer(&format!("{first}last"), TextShape::Point);
-        l.paragraphs = vec![para(first.len(), TextAlign::Center), para(4, TextAlign::Right)];
-        let (lens, sheets) = paragraph_runs(&l);
-        assert_eq!(lens.len(), MAX_ENGINE_RUNS);
-        assert!(lens[..MAX_ENGINE_RUNS - 1].iter().all(|&n| n == 2));
-        assert_eq!(lens.last(), Some(&5));
-        assert_eq!(sheets.len(), MAX_ENGINE_RUNS);
-        let back = text_layer_from_tysh(&build_tysh(&l, 72.0, None).unwrap(), 72.0).unwrap();
-        assert_eq!(back.paragraphs.len(), MAX_ENGINE_RUNS);
+    fn paragraph_runs_past_the_size_cap_keep_the_layer_writable() {
+        let multi = |n: usize| {
+            let first = "x\n".repeat(n);
+            let mut l = layer(&format!("{first}last"), TextShape::Point);
+            l.paragraphs = vec![para(first.len(), TextAlign::Center), para(4, TextAlign::Right)];
+            l
+        };
+        let under = multi(24_000);
+        let bytes = build_tysh(&under, 72.0, None).expect("under the cap");
+        assert!(bytes.len() > envelope::MAX_BYTES / 10 * 9, "{} bytes is not near the cap", bytes.len());
+        let back = text_layer_from_tysh(&bytes, 72.0).unwrap();
+        assert_eq!(back.paragraphs.len(), 24_001);
+        assert_eq!(back.paragraphs.first().map(|p| p.style.align), Some(TextAlign::Center));
+        assert_eq!(back.paragraphs.last().map(|p| p.style.align), Some(TextAlign::Right));
+
+        let over = multi(30_000);
+        assert!(ed::write(&build_engine_data(&over, None, 72.0)).len() > envelope::MAX_BYTES);
+        let back = text_layer_from_tysh(&build_tysh(&over, 72.0, None).expect("falls back under the cap"), 72.0).unwrap();
+        assert_eq!(back.text.replace('\r', "\n"), over.text);
+        assert_eq!(back.paragraphs.len(), 2);
         assert_eq!(back.paragraphs.first().map(|p| p.style.align), Some(TextAlign::Center));
         assert_eq!(back.paragraphs.last().map(|p| p.style.align), Some(TextAlign::Right));
     }

@@ -982,6 +982,12 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
 
 /// Updates (or creates) an EngineData tree for `layer`.
 pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E {
+    engine_data_for(layer, template, dpi, true)
+}
+
+/// [`build_engine_data`], with one paragraph run per paragraph when `per_paragraph` (and within
+/// the importer's run limit), else one per model run.
+fn engine_data_for(layer: &TextLayer, template: Option<E>, dpi: f32, per_paragraph: bool) -> E {
     let k = 72.0 / if dpi.is_finite() && dpi > 0.0 { dpi } else { 72.0 };
     let fresh = || E::Dict(vec![("EngineDict".into(), E::dict()), ("ResourceDict".into(), E::dict())]);
     // The template comes from the PSD: it may not be a dictionary or may lack `EngineDict`.
@@ -1049,7 +1055,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     }
     // Past the importer's run limit, later runs would be dropped on reopen; keep one run per
     // model run then, so every paragraph style survives.
-    if psplit.iter().map(|(_, l)| l.len()).sum::<usize>() > MAX_ENGINE_RUNS {
+    if !per_paragraph || psplit.iter().map(|(_, l)| l.len()).sum::<usize>() > MAX_ENGINE_RUNS {
         for (_, lens) in &mut psplit {
             if !lens.is_empty() {
                 *lens = vec![lens.iter().sum()];
@@ -1198,9 +1204,16 @@ pub(super) fn engine_antialias(n: f64) -> Option<AntiAlias> {
 /// the block can't be written (see [`super::write_tysh`]): the layer then has no `TySh`, as for an
 /// unreadable one, and PSD export writes it as pixels with a warning.
 pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<Vec<u8>> {
+    // A paragraph style copied into every paragraph's run can take the block past its size cap
+    // (craft-psd's `envelope::MAX_BYTES`); the model's runs are written as they are then, so the
+    // layer stays type rather than pixels.
+    tysh_for(layer, dpi, ink, true).or_else(|| tysh_for(layer, dpi, ink, false))
+}
+
+fn tysh_for(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>, per_paragraph: bool) -> Option<Vec<u8>> {
     let old = layer.psd_raw.as_deref().and_then(|d| parse_tysh(d));
     let template = old.as_ref().and_then(|t| engine_data(&t.text));
-    let e = build_engine_data(layer, template, dpi);
+    let e = engine_data_for(layer, template, dpi, per_paragraph);
     let mut text = old.as_ref().map(|t| t.text.clone()).unwrap_or_else(|| Descriptor::new("TxLr"));
     let set = |d: &mut Descriptor, key: &str, v: D| match d.items.iter_mut().find(|(k, _)| k.is(key)) {
         Some(e) => e.1 = v,
