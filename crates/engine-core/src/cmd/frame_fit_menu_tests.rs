@@ -24,7 +24,12 @@ fn image_frame(content: Rect, shape: &str, placed: bool) -> (Session, LayerId, L
     }
     let frame = LayerId(session.execute("layer.new.frame", params).unwrap()["layer"].as_u64().unwrap());
     if !placed {
-        session.execute("layer.frame.setContent", json!({"layer": frame.0, "content": child.0})).unwrap();
+        session
+            .edit("Legacy raster frame content", |doc, _| {
+                let raster = doc.remove(child).unwrap();
+                super::put_content(doc, frame, raster)
+            })
+            .unwrap();
     }
     (session, frame, child)
 }
@@ -75,11 +80,16 @@ fn rectangle_image_fit_actions_take_measured_bounds_in_one_named_step() {
 
 #[test]
 fn selected_raster_and_nonrectangle_keep_their_legacy_fit_routes() {
-    let (mut session, frame, _) = image_frame(Rect::new(100, 100, 400, 300), "rectangle", false);
+    let (mut session, frame, child) = image_frame(Rect::new(100, 100, 400, 300), "rectangle", false);
+    assert!(matches!(session.active().unwrap().doc.layer(child).unwrap().content, LayerContent::Raster(_)));
     session.execute("select.rect", json!({"x": 120, "y": 130, "width": 20, "height": 30})).unwrap();
-    session.execute(FIT, json!({"layer": frame.0, "mode": "frameToContent"})).unwrap();
+    let result = session.execute(FIT, json!({"layer": frame.0, "mode": "frameToContent"})).unwrap();
     let state = session.active().unwrap();
+    assert_eq!(result["layer"], frame.0);
+    assert_eq!(result["content"], child.0);
+    assert_eq!(result["frame"], json!([120, 130, 20, 30]));
     assert_eq!(state.doc.layer(frame).unwrap().frame.as_ref().unwrap().bounds(), Rect::new(120, 130, 140, 160));
+    assert!(matches!(state.doc.layer(child).unwrap().content, LayerContent::Raster(_)));
     assert_eq!(state.history.undo_label(), Some("Frame Properties"));
 
     let (mut session, frame, _) = image_frame(Rect::new(100, 100, 400, 300), "ellipse", true);
