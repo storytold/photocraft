@@ -19,6 +19,16 @@ const MAX_TILES: usize = 256;
 const PREVIEW_SIZE: f32 = 1024.0;
 const TILE: i32 = 256;
 
+/// Let the Mixer Brush report its adjustment-content refusal even if the layer has no mask.
+/// The selected surface and its locks are still checked when the stroke starts.
+pub(super) fn accepts_stroke_context(s: &Session) -> std::result::Result<(), String> {
+    if crate::active_layer_of(s).is_ok_and(|layer| matches!(layer.content, LayerContent::Adjustment(_))) {
+        Ok(())
+    } else {
+        has_paintable(s)
+    }
+}
+
 /// Accept bounded finite channels, including HDR values, without admitting unsafe arithmetic inputs.
 fn valid_color(color: &[f32; 4]) -> bool {
     color.iter().all(|v| v.is_finite() && v.abs() <= 1_000_000.0)
@@ -154,7 +164,7 @@ impl LiveMixer {
         mode_refusal(s)?;
         let captured = crate::channel_cmds::inject_target(s, CMD, p.clone());
         let p = &captured;
-        has_paintable(s).map_err(EngineError::Other)?;
+        accepts_stroke_context(s).map_err(EngineError::Other)?;
         if preview_limits && p.get("points").and_then(Value::as_array).is_some_and(|v| v.len() > 65_536) {
             return Err(bad(CMD, "stroke exceeds 65536 recorded input samples"));
         }
