@@ -153,6 +153,61 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let explicit = crate::commands::explicit_layer(s, p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let ids = explicit.map_or_else(|| st.selected_layers().to_vec(), |id| vec![id]);
+    // A single Background or empty pixel layer can be framed even though ordinary grouping or
+    // Smart Object conversion refuses it. Leave mixed selections, clipping chains and the
+    // existing frame's image slot to the ordinary grouping path.
+    if let [id] = ids.as_slice()
+        && let Some(layer) = st.doc.layer(*id)
+        && !layer.clipped
+        && crate::clip_group::clipped_to(&st.doc, *id).is_empty()
+        && frame_of(&st.doc, *id).is_none()
+    {
+        let background = st.doc.is_background(*id);
+        let empty = matches!(&layer.content, LayerContent::Raster(surface) if surface.format().alpha
+            && surface.content_bounds().is_empty() && surface.default_pixel().last() == Some(&0.0))
+            && !(layer.effects.enabled && !layer.effects.items.is_empty());
+        if background || empty {
+            let id = *id;
+            let (width, height) = if background { (st.doc.size.width, st.doc.size.height) } else { (1920, 1080) };
+            let f = geometry(&json!({"x": 0, "y": 0, "width": width, "height": height}))?;
+            let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
+            let name = opts.name.clone().unwrap_or_else(|| st.doc.next_layer_name("Frame"));
+            let gid = s.edit("Add Frame to Layers", |doc, active| {
+                let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+                let mut image = if background {
+                    crate::smart_cmds::layer_to_smart(doc, layer)?
+                } else {
+                    // An empty cache has no tiles but the embedded source remains editable.
+                    let mut source = Document::new(format!("{}.pcraft", layer.name), doc.size, doc.mode, doc.depth);
+                    source.resolution_dpi = doc.resolution_dpi;
+                    source.icc_profile = doc.icc_profile.clone();
+                    source.global_light = doc.global_light;
+                    source.patterns = doc.patterns.clone();
+                    let mut content = layer.clone();
+                    content.visible = true;
+                    source.layers.push(content);
+                    let bytes = std::sync::Arc::new(crate::smart_cmds::encode_source(&source)?);
+                    let source = photocraft_doc::SmartSource::Embedded { file_name: source.name, bytes };
+                    let cache = photocraft_raster::Surface::new(doc.pixel_format());
+                    let smart = photocraft_doc::SmartObject::new(source, Affine::IDENTITY, Some(cache));
+                    Layer::new(layer.name.clone(), LayerContent::Smart(smart))
+                };
+                image.visible = true;
+                let mut frame = Layer::group(name, vec![image]);
+                opts.apply(&mut frame, false);
+                frame.blend = BlendMode::Normal;
+                frame.frame = Some(Box::new(f));
+                refresh(&mut frame);
+                let gid = frame.id;
+                *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = frame;
+                crate::layer_multi_cmds::check_group_depth(doc, "Add Frame to Layers")?;
+                *active = Some(gid);
+                Ok(gid)
+            })?;
+            crate::layer_multi_cmds::reselect(s, vec![gid], Some(gid));
+            return Ok(json!({"layer": gid.0, "frame": [0, 0, width, height]}));
+        }
+    }
     let bounds = ids
         .iter()
         .filter_map(|id| st.doc.layer(*id))
@@ -427,6 +482,8 @@ pub fn specs() -> Vec<CommandSpec> {
 mod content_name_tests;
 #[cfg(test)]
 mod convert_resize_tests;
+#[cfg(test)]
+mod from_layers_background_tests;
 #[cfg(test)]
 mod from_layers_hidden_tests;
 #[cfg(test)]

@@ -197,7 +197,7 @@ impl StackDialog for PrefsDialog {
             },
         );
         self.doc = Some(with_custom.custom(()));
-        if let Some(request) = out.pick_color {
+        if let Some(request) = out.pick_color.or_else(|| self.custom.take_cursor_color()) {
             self.pick = Some(request);
         }
         if let Some(message) = ui.data_mut(|data| data.remove_temp::<String>(super::custom_rows::range_alert_id())) {
@@ -260,7 +260,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         }
     };
     let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();
-    let doc = doc.pages(pages).rules(rules(app.ctx()));
+    let doc = doc.pages(pages).rules(rules(app.ctx())).custom_page("cursors");
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
     let doc = doc.custom_page(super::custom_rows::AGENTS_PAGE);

@@ -54,7 +54,7 @@ fn opened(id: DialogId) -> Value {
 
 /// Opens the hosted parameter form of command `id`. `fixed` holds values the command needs that no row edits.
 fn open_form(app: &mut PhotocraftApp, id: &str, title: &str, params: Vec<Param>, fields: DialogFields, fixed: Value) -> DialogId {
-    let title = crate::dialogs::filter_dialog::title_of(title);
+    let title = if id == DATA_SETS { Label::from(tl!("Export Data Sets as Files")) } else { crate::dialogs::filter_dialog::title_of(title) };
     open_form_label(app, id, title, params, fields, fixed)
 }
 
@@ -68,11 +68,15 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
     }
     crate::dialogs::params::open_param(app, id, fields, fixed, move |fields: &mut DialogFields| {
         derive(&key, fields);
-        let dialog = ParamDialog::command(key.clone(), title.clone(), params.clone()).values(Bind::bound(fields));
+        // Data Sets export starts without a destination, so Enter must not write into the working directory.
+        let ready = key != DATA_SETS || fields.text("dir").is_some_and(|dir| !dir.trim().is_empty());
+        let dialog = ParamDialog::command(key.clone(), title.clone(), params.clone()).ok_enabled(ready).values(Bind::bound(fields));
         if image_processor {
             image_processor_ui::settings_footer(dialog)
         } else if calculations {
             dialog.previews(true)
+        } else if key == "file.export.artboardsToPdf" {
+            dialog.ok_label(Label::from(tl!("Run")))
         } else {
             dialog
         }
@@ -361,7 +365,8 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         "file.export.artboardsToPdf" => {
             let (_, _, name) = doc?;
             plain(vec![
-                Param::new("path", tl!("File"), ParamKind::text(format!("{dir}/{}.pdf", stem(&name)))),
+                folder("dir", tl!("Destination"), "").not_remembered(),
+                Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))).not_remembered(),
                 export_selected_artboards(selected_artboards(app)),
                 // Include Overlapping Areas / Artboard Content Only, below Export Selected Artboards, with no caption (#13646).
                 Param::new(
@@ -390,9 +395,21 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             ])
         }
         "file.export.dataSetsAsFiles" => {
+            use craft::host::PickRequest;
+            use craft::ui::patterns::form_dialogs::PathRow;
+
             doc?;
+            let destination = Param::custom("dir", tl!("Destination"), |ui, fields, _| {
+                let current = fields.text("dir").unwrap_or_default().to_owned();
+                let shown = PathRow::new(tl!("Destination"), Bind::given(current)).button(tl!("Select Folder…")).pick(PickRequest::folder("dialog")).show(ui);
+                if let Some(path) = shown.picked.or_else(|| shown.edit.value().cloned()) {
+                    fields.set("dir", path);
+                }
+                shown.response
+            })
+            .opens_with("");
             plain(vec![
-                folder("dir", tl!("Destination"), dir),
+                destination,
                 Param::new("naming", tl!("File Naming"), ParamKind::text("{name}")),
                 choice("format", tl!("File Type"), export_formats(), "png"),
             ])
@@ -1463,6 +1480,9 @@ fn export_contents(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 #[cfg(test)]
+#[path = "../../artboards_to_pdf_dialog_tests.rs"]
+mod artboards_to_pdf_dialog_tests;
+#[cfg(test)]
 #[path = "artboards_to_pdf_mode_tests.rs"]
 mod artboards_to_pdf_mode_tests;
 #[cfg(test)]
@@ -1471,3 +1491,7 @@ mod artboards_to_pdf_selected_tests;
 #[cfg(test)]
 #[path = "calculations_channel_list_tests.rs"]
 mod calculations_channel_list_tests;
+
+#[cfg(test)]
+#[path = "../../export_data_sets_folder_tests.rs"]
+mod export_data_sets_folder_tests;
