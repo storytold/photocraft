@@ -615,6 +615,102 @@ fn sample_crop_keys(
     Ok(())
 }
 
+/// Reuse Image Size's initial box averages for deep reductions. Retain at most
+/// the current 24 kernel rows, each bounded by 24 taps per destination tile column.
+#[derive(Default)]
+struct CropBoxCache {
+    rows: Vec<CropBoxRow>,
+    samples: usize,
+}
+
+struct CropBoxRow {
+    bounds: (i32, i32),
+    boxes: std::collections::HashMap<(i32, i32), [f64; 8]>,
+}
+
+impl CropBoxCache {
+    fn sum(
+        &mut self,
+        x: crate::resample::CropKeySpan,
+        y: crate::resample::CropKeySpan,
+        at: &impl Fn(i32, i32, usize) -> f64,
+        channels: usize,
+    ) -> Result<[f64; 8], photocraft_raster::AllocationError> {
+        use photocraft_raster::AllocationError;
+        let bounds = (y.start, y.end);
+        let row = match self.rows.iter().position(|row| row.bounds == bounds) {
+            Some(i) => i,
+            None => {
+                if self.rows.len() >= 24 {
+                    return Err(AllocationError::SizeOverflow);
+                }
+                self.rows.try_reserve(1).map_err(|_| AllocationError::NotEnoughMemory { bytes: 24 * std::mem::size_of::<CropBoxRow>() })?;
+                self.rows.push(CropBoxRow { bounds, boxes: std::collections::HashMap::new() });
+                self.rows.len() - 1
+            }
+        };
+        let row = self.rows.get_mut(row).ok_or(AllocationError::SizeOverflow)?;
+        let key = (x.start, x.end);
+        if let Some(sum) = row.boxes.get(&key) {
+            return Ok(*sum);
+        }
+        // Capacity limits memoization, not valid input. Today's axis-aligned maps
+        // repeat X across destination rows; a future map may shift it while retaining Y.
+        const BOXES: usize = 24 * photocraft_geom::TILE_SIZE as usize;
+        let memoize = row.boxes.len() < BOXES;
+        if channels > 8 {
+            return Err(AllocationError::SizeOverflow);
+        }
+        let width = usize::try_from(i64::from(x.end) - i64::from(x.start)).map_err(|_| AllocationError::SizeOverflow)?;
+        let height = usize::try_from(i64::from(y.end) - i64::from(y.start)).map_err(|_| AllocationError::SizeOverflow)?;
+        self.samples = width.checked_mul(height).and_then(|n| self.samples.checked_add(n)).ok_or(AllocationError::SizeOverflow)?;
+        if self.samples > 1 << 26 {
+            return Err(AllocationError::SizeOverflow);
+        }
+        if memoize {
+            row.boxes.try_reserve(1).map_err(|_| AllocationError::NotEnoughMemory { bytes: BOXES * std::mem::size_of::<((i32, i32), [f64; 8])>() })?;
+        }
+        let mut sum = [0.0; 8];
+        for yy in y.start..y.end {
+            for xx in x.start..x.end {
+                for (c, value) in sum.iter_mut().take(channels).enumerate() {
+                    *value += at(xx, yy, c);
+                }
+            }
+        }
+        if memoize {
+            row.boxes.insert(key, sum);
+        }
+        Ok(sum)
+    }
+}
+
+fn sample_cached_crop_keys(
+    keys: CropKeys,
+    position: [f64; 2],
+    scale: [f64; 2],
+    src_rect: Rect,
+    at: &impl Fn(i32, i32, usize) -> f64,
+    acc: &mut [f64],
+    cache: &mut CropBoxCache,
+) -> Result<(), photocraft_raster::AllocationError> {
+    if scale[0] >= 0.25 && scale[1] >= 0.25 {
+        return sample_crop_keys(keys, position, scale, src_rect, at, acc, &mut cache.samples);
+    }
+    let xs = keys.spans(position[0], scale[0], (src_rect.x0, src_rect.x1 - 1))?;
+    let ys = keys.spans(position[1], scale[1], (src_rect.y0, src_rect.y1 - 1))?;
+    cache.rows.retain(|row| ys.iter().any(|y| y.weight != 0.0 && row.bounds == (y.start, y.end)));
+    for y in ys.iter().filter(|s| s.weight != 0.0) {
+        for x in xs.iter().filter(|s| s.weight != 0.0) {
+            let sum = cache.sum(*x, *y, at, acc.len())?;
+            for (value, sum) in acc.iter_mut().zip(sum) {
+                *value += sum * x.weight * y.weight;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A cancelled `ctl` skips the remaining tiles; the caller discards the result.
 fn warp(
     src: &Surface,
@@ -802,6 +898,7 @@ fn warp(
         outp.resize(len, 0.0f32);
         let mut any = false;
         let mut crop_samples = 0usize;
+        let mut crop_boxes = CropBoxCache::default();
         let mut acc = [0.0f64; 8];
         for y in t.y0..t.y1 {
             for x in t.x0..t.x1 {
@@ -847,7 +944,7 @@ fn warp(
                     }
                     Interp::Bicubic => {
                         if let Some(keys) = crop_keys {
-                            sample_crop_keys(keys, [u, v], [sx, sy], src_rect, &clamped, &mut acc[..n], &mut crop_samples)?;
+                            sample_cached_crop_keys(keys, [u, v], [sx, sy], src_rect, &clamped, &mut acc[..n], &mut crop_boxes)?;
                         } else {
                             let (ix, iy) = (u.floor() as i32, v.floor() as i32);
                             let (wx, wy) = (bicubic(u - ix as f64), bicubic(v - iy as f64));
@@ -923,3 +1020,6 @@ mod tests;
 
 #[cfg(test)]
 mod perspective_bilinear_reduction_tests;
+
+#[cfg(test)]
+mod perspective_crop_deep_keys_tests;

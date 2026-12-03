@@ -243,3 +243,52 @@ fn high_depth_documents_keep_gray8_masks_and_channels_on_the_legacy_filter() {
         }
     }
 }
+
+#[test]
+fn deep_multi_pixel_reductions_complete_for_smoother_sharper_and_automatic() {
+    let canvas = Rect::new(0, 0, 3072, 3072);
+    let mut doc = Document::with_background("authored deep box reuse", Size::new(3072, 3072), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let stripe = Rect::new(1344, 480, 1728, 2592);
+    let format = doc.layers[0].surface().unwrap().format();
+    let gray = photocraft_raster::from_rgba(&format, [0.2, 0.2, 0.2, 1.0]);
+    doc.layers[0].surface_mut().unwrap().write_region(stripe, &gray.repeat(stripe.width() as usize * stripe.height() as usize));
+    for (name, method) in
+        [("bicubicSmoother", Resample::BicubicSmoother), ("bicubicSharper", Resample::BicubicSharper), ("bicubicAutomatic", Resample::BicubicSharper)]
+    {
+        let oracle = resize_surface_in_canvas(doc.layers[0].surface().unwrap(), 1.0 / 48.0, 1.0 / 48.0, method, canvas);
+        let mut s = crate::session();
+        s.add_document(doc.clone(), None);
+        s.execute(CMD, json!({"corners":[[0,0],[3072,0],[3072,3072],[0,3072]],"width":64,"height":64,"interpolation":name})).unwrap();
+        let actual = s.active().unwrap().doc.layers[0].surface().unwrap();
+        for y in 0..64 {
+            for x in 0..64 {
+                for (a, e) in actual.rgba(x, y).into_iter().zip(oracle.rgba(x, y)) {
+                    assert!((a - e).abs() <= 1.0 / 255.0 + 1e-6, "{name} ({x},{y}): {a} vs Image Size {e}");
+                }
+            }
+        }
+        assert!(actual.rgba(32, 32)[0] < 0.3);
+        assert!(actual.rgba(8, 32)[0] > 0.9);
+    }
+}
+
+#[test]
+fn a_deep_projective_crop_keeps_the_existing_bicubic_fallback() {
+    let mut doc = Document::with_background("authored skewed deep crop", Size::new(3072, 3072), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let stripe = Rect::new(1344, 480, 1728, 2592);
+    let format = doc.layers[0].surface().unwrap().format();
+    let gray = photocraft_raster::from_rgba(&format, [0.2, 0.2, 0.2, 1.0]);
+    doc.layers[0].surface_mut().unwrap().write_region(stripe, &gray.repeat(stripe.width() as usize * stripe.height() as usize));
+    let mut actual = crate::session();
+    let mut legacy = crate::session();
+    actual.add_document(doc.clone(), None);
+    legacy.add_document(doc, None);
+    let mut p = json!({"corners":[[0,0],[3072,48],[3000,3072],[0,3072]],"width":64,"height":64,"interpolation":"bicubicSharper"});
+    actual.execute(CMD, p.clone()).unwrap();
+    p["interpolation"] = json!("bicubic");
+    legacy.execute(CMD, p).unwrap();
+    assert_eq!(pixels(&actual), pixels(&legacy));
+    let surface = actual.active().unwrap().doc.layers[0].surface().unwrap();
+    assert!(surface.rgba(32, 32)[0] < 0.3);
+    assert!(surface.rgba(8, 32)[0] > 0.9);
+}
