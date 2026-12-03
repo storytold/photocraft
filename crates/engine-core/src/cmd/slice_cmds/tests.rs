@@ -318,6 +318,7 @@ fn rejected_slice_options_change_nothing() {
 
 #[test]
 fn slice_edit_schemas_name_all_supported_keys() {
+    crate::install().unwrap();
     let options = [
         "rect",
         "x",
