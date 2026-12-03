@@ -73,6 +73,15 @@ platform = 'cfg(target_os = "windows")'
 filter = '(package(photocraft-engine-core) | package(photocraft-engine-paint) | package(photocraft-engine)) & test(/content_aware_move/)'
 threads-required = "num-test-threads"
 
+# The agent link tests start a link over a fresh folder, so it creates its token file. On Windows
+# craft-libs makes that file through whoami and PowerShell and gives up after 10 s, and on a
+# loaded runner PowerShell alone took longer: nothing listened and all three failed (#19378).
+# Each runs alone there; no case or limit changes.
+[[profile.ci.overrides]]
+platform = 'cfg(target_os = "windows")'
+filter = 'package(photocraft-ui-egui) & test(/^prefs::prefs_ui::agents_tests::/)'
+threads-required = "num-test-threads"
+
 # Keep phase timings for the remaining expensive Windows GPU regressions visible. This does
 # not relax their timeout, isolate failures differently or remove any test cases.
 # Page eviction and budget borrowing redraw multi-effect documents. On the Windows
@@ -112,7 +121,7 @@ filter = '''
   (package(photocraft-ui-egui) & test(=input::shortcut_dispatch::tests::every_displayed_shortcut_dispatches_from_where_focus_usually_is)) |
   (package(photocraft-ui-egui) & test(=tone_targets::review_mask_action_context_matches_the_addressed_layer)) |
   (package(photocraft-ui-egui) & test(=tone_targets::grayscale_picker_controls_sample_the_plane_and_change_the_visible_curve)) |
-  (package(photocraft-ui-egui) & test(=dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties)) |
+  (package(photocraft-ui-egui) & test(/^dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties::/)) |
   (package(photocraft-ui-egui) & test(=tone_targets::filter_mask_tone_dialogs_preserve_the_target_and_sample_its_own_levels))
 '''
 priority = 100

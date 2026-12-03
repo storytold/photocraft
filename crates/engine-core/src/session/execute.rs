@@ -33,7 +33,11 @@ impl Session {
     /// `check_params` hooks.
     pub(crate) fn validate_params(&self, id: &str, spec: &crate::registry::CommandSpec, params: &Value) -> Result<()> {
         crate::param_check::check(spec, params)?;
-        crate::registry::hooks().check_params.iter().try_for_each(|check| check(self, id, params))
+        crate::registry::hooks().check_params.iter().try_for_each(|check| check(self, id, params))?;
+        if id == "layer.new.layer" {
+            crate::new_layer::precheck_mode(self, params)?;
+        }
+        Ok(())
     }
 
     /// Check a call without running it: the command exists, its params have the shape
@@ -57,6 +61,9 @@ impl Session {
         }
         if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
             crate::group_options::GroupOptions::parse(id, params)?;
+        }
+        if id == "layer.new.layerFromBackground" {
+            crate::extra_cmds::precheck_layer_from_background(self, params)?;
         }
         // A command that takes `"layer"` (an id or a name, as it resolves it) fails on one the
         // document doesn't have.
