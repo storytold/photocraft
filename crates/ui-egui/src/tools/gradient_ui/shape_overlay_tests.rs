@@ -86,3 +86,29 @@ fn a_shape_stroke_gradient_end_handle_drag_edits_the_stroke() {
     let moved = end_handle(&after.stroke.as_ref().unwrap().paint, &after);
     assert!((moved[0] - to[0]).hypot(moved[1] - to[1]) < 1.0, "the stroke's end handle follows the pointer: {moved:?} for {to:?}");
 }
+
+/// The chip's popover closes on the press that grabs a handle: once its Gradient tab was open for the active shape, the
+/// handles stay with the shape tool after the popover is gone, and a drag of the end handle turns the gradient there.
+#[test]
+fn the_handles_outlast_the_gradient_tab_and_turn_the_gradient() {
+    let mut app = app_with_shape(gradient(), Value::Null);
+    app.ui.tool = Tool::Rectangle;
+    let layer = app.session.active().unwrap().active_layer;
+    super::shape_overlay::tab_shown(&mut app, crate::shape_fill_ui::Paint::Fill, layer);
+    for _ in 0..5 {
+        crate::canvas::testing::frame(&mut app);
+    }
+    let before = (past(&app), layers(&app), shape(&app));
+    let end = end_handle(before.2.fill.as_ref().unwrap(), &before.2);
+    let to = [end[0] + 25.0, end[1] - 10.0];
+    drag(&mut app, end, to);
+    release(&mut app, at(to), Modifiers::NONE);
+    let after = shape(&app);
+    assert_eq!((past(&app), layers(&app)), (before.0 + 1, before.1), "one edit of the shape, no new shape drawn");
+    let (Some(Fill::Gradient { angle: a0, .. }), Some(Fill::Gradient { angle: a1, .. })) = (&before.2.fill, &after.fill) else {
+        panic!("the fill stays a gradient")
+    };
+    assert!((a1 - a0).abs() > 1.0, "the drag turns the gradient: {a0} -> {a1}");
+    let moved = end_handle(after.fill.as_ref().unwrap(), &after);
+    assert!((moved[0] - to[0]).hypot(moved[1] - to[1]) < 1.0, "the end handle follows the pointer: {moved:?} for {to:?}");
+}

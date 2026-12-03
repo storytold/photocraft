@@ -1,6 +1,7 @@
 //! On-canvas handles for a shape layer's gradient fill or stroke: the Gradient Fill layer's `GradientOverlay` over the
-//! active shape layer's gradient paint. They show while the Gradient tool is active, and while the Fill or Stroke
-//! chip's Gradient tab is open for that layer (whatever the tool). A drag of a handle, stop or midpoint previews the
+//! active shape layer's gradient paint. They show while the Gradient tool is active, and once the Fill or Stroke
+//! chip's Gradient tab was opened for that layer, until the active layer, the document or the tool changes: the
+//! chip's popover closes on the press that grabs a handle, so the handles outlast it. A drag of a handle, stop or midpoint previews the
 //! shape in the same pass; its release (and a click that adds a stop, or a key) runs one `shape.edit`.
 
 use craft::behavior::EditEvent;
@@ -9,7 +10,7 @@ use craft::color_ui::gradient::{StopRows, StopRules};
 use craft::draw::ui::gradient::{GradientLine, GradientOverlay, LineGradient};
 use craft::ui::contract::{Bind, Show as _};
 use egui::{Rect, Ui};
-use photocraft_doc::{Fill, LayerContent, LayerId, ShapeLayer};
+use photocraft_doc::{DocId, Fill, LayerContent, LayerId, ShapeLayer};
 use serde_json::{Value, json};
 
 use super::stops;
@@ -17,18 +18,20 @@ use crate::PhotocraftApp;
 use crate::shape_fill_ui::Paint;
 use crate::state::Tool;
 
-/// A chip's Gradient tab shown in pass `pass`, for shape `layer` (`None`: the next shape's colours).
+/// A chip's Gradient tab opened for shape `layer` (`None`: the next shape's colours) of document `doc`, with `tool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GradientTab {
     pub(crate) which: Paint,
+    pub(crate) doc: Option<DocId>,
     pub(crate) layer: Option<LayerId>,
-    pub(crate) pass: u64,
+    pub(crate) tool: Tool,
 }
 
-/// Records that a chip's Gradient tab for `which` is open in `pass`. The canvas may be drawn before the chips, so the
-/// tab counts for the next pass as well.
-pub(crate) fn tab_shown(app: &mut PhotocraftApp, pass: u64, which: Paint, layer: Option<LayerId>) {
-    app.ui.shape_gradient_tab = Some(GradientTab { which, layer, pass });
+/// Records that a chip's Gradient tab for `which` is open. Its handles stay on the canvas after the tab closes, while
+/// the same layer stays active with the same tool.
+pub(crate) fn tab_shown(app: &mut PhotocraftApp, which: Paint, layer: Option<LayerId>) {
+    let doc = app.session.active().map(|st| st.doc.id);
+    app.ui.shape_gradient_tab = Some(GradientTab { which, doc, layer, tool: app.ui.tool });
     app.ui.shape_gradient_paint = Some(which);
 }
 
@@ -61,7 +64,7 @@ struct Target {
     frame: [f32; 4],
 }
 
-fn target(app: &PhotocraftApp, pass: u64) -> Option<Target> {
+fn target(app: &PhotocraftApp) -> Option<Target> {
     let st = app.session.active()?;
     let layer = st.active_layer?;
     let l = st.doc.layer(layer)?;
@@ -71,7 +74,7 @@ fn target(app: &PhotocraftApp, pass: u64) -> Option<Target> {
     if !st.doc.shown_at(&path) || st.doc.locks_at(&path).any() {
         return None;
     }
-    let tab = app.ui.shape_gradient_tab.filter(|t| t.layer == Some(layer) && pass <= t.pass.saturating_add(1));
+    let tab = app.ui.shape_gradient_tab.filter(|t| t.doc == Some(st.doc.id) && t.layer == Some(layer) && t.tool == app.ui.tool);
     let (which, fill) = match tab {
         // The open tab's paint, and only that one.
         Some(t) => (t.which, gradient_of(sh, t.which)?),
@@ -132,7 +135,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     if app.ui.tool == Tool::Gradient && craft::ui::runtime::pointer::mods(ui.ctx()).cmd && crate::canvas::tools::takes_command_stand_in(Tool::Gradient) {
         return None;
     }
-    let Target { layer, which, shape, fill, frame } = target(app, ui.ctx().cumulative_pass_nr())?;
+    let Target { layer, which, shape, fill, frame } = target(app)?;
     let (start, end) = photocraft_compose::gradient_fill::fill_handles_in(&fill, frame)?;
     let Fill::Gradient { style, reverse, .. } = &fill else { return None };
     let value = LineGradient::new(GradientLine::new(point(start), point(end)), stops::of_fill(&fill));

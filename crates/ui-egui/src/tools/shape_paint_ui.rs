@@ -140,16 +140,16 @@ pub(crate) struct ChipLibrary<'a> {
     edited: [Option<photocraft_doc::Fill>; 2],
     /// The colour stop whose Color well a chip's Gradient tab clicked this pass, and the chip.
     stop_requested: Option<(ShapePaint, usize)>,
-    /// The chip whose Gradient tab was shown this pass, and the pass.
-    gradient_tab: Option<(ShapePaint, u64)>,
+    /// The chip whose Gradient tab was shown this pass.
+    gradient_tab: Option<ShapePaint>,
 }
 
 /// What the chips asked of their host this pass ([`ChipLibrary::requests`], for [`apply_requests`]).
 pub(crate) struct ChipRequests {
     /// The colour stop whose Color well was clicked: the chip, the gradient it shows and the stop.
     stop: Option<(ShapePaint, photocraft_doc::Fill, usize)>,
-    /// The chip whose Gradient tab is open, and the pass.
-    gradient_tab: Option<(ShapePaint, u64)>,
+    /// The chip whose Gradient tab is open.
+    gradient_tab: Option<ShapePaint>,
 }
 
 impl<'a> ChipLibrary<'a> {
@@ -216,7 +216,7 @@ pub(crate) fn decorate_chip<'c>(chip: PaintChip<'c>, which: ShapePaint, library:
         .swatches(swatches, Bind::bound(folders))
         .full_picker(true)
         .gradient_editor(default_preview, move |ui: &mut egui::Ui| {
-            *gradient_tab = Some((which, ui.ctx().cumulative_pass_nr()));
+            *gradient_tab = Some(which);
             // A second run in the same pass starts from what the first produced.
             let base = edited.clone().unwrap_or_else(|| from.clone());
             let shown = crate::shape_gradient_ui::editor(ui, &base, gradients, Bind::bound(&mut **gradient_state));
@@ -242,8 +242,8 @@ fn dialog_paint(which: ShapePaint) -> crate::shape_fill_ui::Paint {
 /// asked for (a stop of shape `layer`'s paint, and of the next shape's colours too when `tool`), and has the canvas
 /// show the handles of the paint whose Gradient tab is open.
 pub(crate) fn apply_requests(app: &mut crate::PhotocraftApp, requests: ChipRequests, layer: Option<photocraft_doc::LayerId>, tool: bool) {
-    if let Some((which, pass)) = requests.gradient_tab {
-        crate::gradient_ui::shape_overlay::tab_shown(app, pass, dialog_paint(which), layer);
+    if let Some(which) = requests.gradient_tab {
+        crate::gradient_ui::shape_overlay::tab_shown(app, dialog_paint(which), layer);
     }
     if let Some((which, gradient, index)) = requests.stop {
         let _ = crate::shape_fill_ui::open_stop(app, dialog_paint(which), layer, tool, &gradient, index);
