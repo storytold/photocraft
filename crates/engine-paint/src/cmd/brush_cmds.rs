@@ -1856,3 +1856,41 @@ mod define_brush_size_limit_tests;
 
 #[cfg(test)]
 mod define_brush_mask_target_tests;
+
+#[cfg(test)]
+mod preset_tool_options_tests {
+    use serde_json::json;
+
+    #[test]
+    fn preset_commands_keep_options_without_history_and_honor_explicit_tool_capture() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+        let history = s.active().unwrap().history.past_len();
+        for pressure in [false, true] {
+            s.execute(
+                "tools.setBrush",
+                json!({"size": 83, "mode": "Multiply", "opacity": 0.5, "flow": 0.6,
+                "pressureSize": pressure, "pressureOpacity": !pressure}),
+            )
+            .unwrap();
+            for name in ["Grass", "Hard Round", "Chalk"] {
+                for _ in 0..2 {
+                    s.execute("tools.setBrush", json!({"preset": name})).unwrap();
+                    let b = &s.tools.brush;
+                    assert_eq!(
+                        (b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity),
+                        (photocraft_color::BlendMode::Multiply, 0.5, 0.6, pressure, !pressure),
+                        "{name}"
+                    );
+                    assert_eq!(s.active().unwrap().history.past_len(), history);
+                }
+            }
+        }
+        s.execute("brush.presets.save", json!({"name": "With tool options", "toolSettings": true})).unwrap();
+        s.execute("tools.setBrush", json!({"mode": "Normal", "opacity": 0.9, "flow": 0.8, "pressureSize": false, "pressureOpacity": true})).unwrap();
+        s.execute("tools.setBrush", json!({"preset": "With tool options"})).unwrap();
+        let b = &s.tools.brush;
+        assert_eq!((b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity), (photocraft_color::BlendMode::Multiply, 0.5, 0.6, true, false));
+        assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+}
