@@ -124,11 +124,20 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         Some(w) => show_warp(t, pv, w, ui, rect, &mut out),
         None => {
             let settings = super::settings(app);
-            let shown = TransformOverlay::new("Free Transform", &t.session, &settings).id_salt(super::BOX_ID_SALT).show_at(ui, rect);
-            out.edits = shown.edits;
-            out.snapped = shown.snapped;
-            out.apply = shown.apply;
-            out.discard = shown.discard;
+            // Content-Aware Scale: same box, but every right-click menu entry greyed (#16733).
+            if t.content_aware.is_some() {
+                let shown = crate::cas_transform::show_overlay(&t.session, &settings, ui, rect);
+                out.edits = shown.edits;
+                out.snapped = shown.snapped;
+                out.apply = shown.apply;
+                out.discard = shown.discard;
+            } else {
+                let shown = TransformOverlay::new("Free Transform", &t.session, &settings).id_salt(super::BOX_ID_SALT).show_at(ui, rect);
+                out.edits = shown.edits;
+                out.snapped = shown.snapped;
+                out.apply = shown.apply;
+                out.discard = shown.discard;
+            }
         }
     }
     out
