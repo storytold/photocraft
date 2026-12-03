@@ -50,9 +50,7 @@ pub(super) fn sample_target(app: &PhotocraftApp) -> Option<SampleTarget> {
         return None;
     }
     let StopRef::Color(index) = selected.stop? else { return None };
-    if stops::of_fill(fill).color.get(index).is_none() {
-        return None;
-    }
+    stops::of_fill(fill).color.get(index)?;
     Some(SampleTarget { document, layer: layer.id, fill: fill.clone(), index })
 }
 
