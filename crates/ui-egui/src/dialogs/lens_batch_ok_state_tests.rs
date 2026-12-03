@@ -1,5 +1,6 @@
 //! #13986: as in the reference application, OK in the batch Lens Correction dialog stays greyed while Source Files is
-//! empty or the profile is None, and `ui.dialog.confirm` refuses the same cases. The correction checkboxes do not
+//! empty or there is no profile (Match Best Profile off and no profile file), and `ui.dialog.confirm` refuses the same
+//! cases. The correction checkboxes do not
 //! count.
 
 use craft::ui::dialog::DialogId;
@@ -28,11 +29,11 @@ fn ok_is_greyed_without_a_source_file_or_with_no_profile() {
     assert!(!ok_enabled(&h), "a fresh dialog lists no source");
     let dir = source_folder();
     set(&mut h, id, "input", json!([dir.path().join("a.png")]));
-    assert!(ok_enabled(&h), "a listed file and the Auto profile");
-    set(&mut h, id, "profile", json!("none"));
+    assert!(ok_enabled(&h), "a listed file and Match Best Profile");
+    set(&mut h, id, "matchBestProfile", json!(false));
     assert!(!ok_enabled(&h), "no profile");
-    set(&mut h, id, "profile", json!("generic"));
-    assert!(ok_enabled(&h), "the Generic profile");
+    set(&mut h, id, "profilePath", json!("profiles/lens.lcp"));
+    assert!(ok_enabled(&h), "a profile file");
     for key in ["correctDistortion", "correctCA", "correctVignette", "autoScale"] {
         set(&mut h, id, key, json!(false));
     }
@@ -62,12 +63,12 @@ fn a_folder_counts_by_its_images() {
 #[test]
 fn confirm_refuses_what_the_greyed_ok_does_and_keeps_the_dialog() {
     let (mut h, id) = opened();
-    for (input, profile) in [(json!([]), "auto"), (json!(["/tmp/a.png"]), "none")] {
+    for (input, best) in [(json!([]), true), (json!(["/tmp/a.png"]), false)] {
         set(&mut h, id, "input", input.clone());
-        set(&mut h, id, "profile", json!(profile));
+        set(&mut h, id, "matchBestProfile", json!(best));
         let answer = crate::dialogs::testing::confirm(h.state_mut(), id);
         h.run_steps(3);
-        assert!(answer.is_err(), "{input} {profile}: {answer:?}");
-        assert!(is_open(&h, id), "{input} {profile}: the dialog stays open");
+        assert!(answer.is_err(), "{input} {best}: {answer:?}");
+        assert!(is_open(&h, id), "{input} {best}: the dialog stays open");
     }
 }
