@@ -194,11 +194,28 @@ fn pixel_target(p: &Value) -> bool {
     crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
 }
 
-/// True when the document is 16-bit and its only layer is a Background: the Art History Brush's
-/// 16-bit alert wins over canvas-size and source-depth checks (#18504).
+/// True when the document is RGB, 16-bit and its only layer is a Background: the Art History
+/// Brush's 16-bit alert wins over canvas-size and source-depth checks (#18504). Measured in RGB
+/// only; other colour modes keep the earlier rule in [`refuse_format`].
 fn sixteen_bit_background_only(doc: &photocraft_doc::Document) -> bool {
-    use photocraft_color::SampleType;
-    doc.depth == SampleType::U16 && doc.layer_count() == 1 && doc.background().is_some()
+    use photocraft_color::{ColorMode, SampleType};
+    doc.mode == ColorMode::Rgb && doc.depth == SampleType::U16 && doc.layer_count() == 1 && doc.background().is_some()
+}
+
+/// Whether a 16-bit stroke takes the 16-bit text rather than "not directly editable": an RGB
+/// document whose only layer is a Background (#18504); other colour modes keep the earlier rule,
+/// one layer and a source of the same depth (not measured).
+fn sixteen_bit_text(doc: &photocraft_doc::Document, source: &photocraft_doc::Document) -> bool {
+    if doc.mode == photocraft_color::ColorMode::Rgb { sixteen_bit_background_only(doc) } else { source.depth == doc.depth && doc.layer_count() == 1 }
+}
+
+/// The colour mode of the source the stroke would paint from, before any size check: the
+/// canvas-size refusal leaves the 16-bit text to a source of the document's own mode (#18504; a
+/// mode mismatch with another size is not measured, so it keeps the canvas-size text).
+fn source_mode(st: &crate::DocState, p: &Value) -> Option<photocraft_color::ColorMode> {
+    use crate::history_source_cmds::{parse, source, source_of};
+    let src = parse(st, p, CMD).ok()?.or_else(|| source(st))?;
+    source_of(st, src).map(|doc| doc.mode)
 }
 
 /// The source the stroke paints from, the History Brush's (the `state` or `snapshot` passed, else
@@ -217,7 +234,7 @@ fn source_surface(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -
             Err(SourceRefusal::NoSource) => return Err(EngineError::Other(NO_SOURCE.into())),
             Err(SourceRefusal::CanvasSize { .. }) => {
                 // A lone 16-bit Background outranks the canvas-size alert (#18504).
-                if sixteen_bit_background_only(&st.doc) {
+                if sixteen_bit_background_only(&st.doc) && source_mode(st, p) == Some(st.doc.mode) {
                     return Err(EngineError::Other(
                         "Could not use the art history brush because it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit)."
                             .into(),
@@ -249,9 +266,7 @@ fn refuse_format(doc: &photocraft_doc::Document, source: &photocraft_doc::Docume
         match doc.depth {
             SampleType::U8 => return Ok(()),
             SampleType::F32 => "it does not work with 32 bit per channel images (convert image to 8 or 16 bit per channel to edit).",
-            SampleType::U16 if sixteen_bit_background_only(doc) => {
-                "it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit)."
-            }
+            SampleType::U16 if sixteen_bit_text(doc, source) => "it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).",
             SampleType::U16 => "the pixel data for this layer is not directly editable.",
         }
     };

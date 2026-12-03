@@ -5,8 +5,7 @@ use super::art_history_depth_tests::{BITS16, NOT_EDITABLE};
 use super::art_history_noop_state_tests::{steps, stroke};
 use super::*;
 
-const CANVAS_SIZE: &str =
-    "Could not use the art history brush because the current canvas size does not match that of the history state.";
+const CANVAS_SIZE: &str = "Could not use the art history brush because the current canvas size does not match that of the history state.";
 
 /// The stroke's error, after checking it added no state and changed no pixel.
 fn refused(s: &mut Session, extra: Value, case: &str) -> String {
@@ -96,6 +95,30 @@ fn layered_sixteen_bit_and_thirty_two_bit_keep_today() {
 
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 48, "height": 32, "depth": 32, "background": "white"})).unwrap();
-    let bits32 = "Could not use the art history brush because it does not work with 32 bit per channel images (convert image to 8 or 16 bit per channel to edit).";
+    let bits32 =
+        "Could not use the art history brush because it does not work with 32 bit per channel images (convert image to 8 or 16 bit per channel to edit).";
     assert_eq!(refused(&mut s, json!({"tolerance": 0, "state": null}), "32-bit Background"), bits32);
+}
+
+/// Grayscale at 16 bit is not measured: an 8-bit Background converted to 16 bit keeps today's
+/// "not directly editable" for its 8-bit source.
+#[test]
+fn sixteen_bit_grayscale_background_keeps_todays_depth_change_text() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 48, "height": 32, "depth": 8, "mode": "gray", "background": "white"})).unwrap();
+    s.execute("image.mode.bits16", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.background().is_some());
+    assert_eq!(refused(&mut s, json!({"tolerance": 0, "state": 0}), "8-bit Grayscale source"), NOT_EDITABLE);
+}
+
+/// A source of another colour mode and another canvas size is not measured: the canvas-size text
+/// stays ahead of the 16-bit one.
+#[test]
+fn a_source_of_another_mode_and_size_keeps_the_canvas_size_text() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 60, "depth": 16, "mode": "gray", "background": "white"})).unwrap();
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 90, "height": 60})).unwrap();
+    assert!(s.active().unwrap().doc.background().is_some());
+    assert_eq!(refused(&mut s, json!({"tolerance": 0, "state": 0}), "Grayscale source of another size"), CANVAS_SIZE);
 }
