@@ -243,7 +243,15 @@ pub fn specs() -> Vec<CommandSpec> {
             prefs_set,
             false
         ),
-        spec!("prefs.reset", "Reset Preferences", [], None, r##"{"path":"section|section.key"?=everything}"##, prefs_reset, false),
+        spec!(
+            "prefs.reset",
+            "Reset Preferences",
+            [],
+            None,
+            r##"{"path":"section|section.key"?=everything,"section":"section|section.key"? (alias when path is omitted)}"##,
+            prefs_reset,
+            false
+        ),
         CommandSpec {
             id: RESET_WARNING_DIALOGS,
             label: "Reset All Warning Dialogs",

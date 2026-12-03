@@ -273,6 +273,25 @@ fn get_set_reset_by_path() {
 }
 
 #[test]
+fn reset_rejects_unknown_parameters_before_changing_preferences() {
+    let mut s = session();
+    s.execute("prefs.set", json!({"values": {"performance.historyStates": 17, "colorSettings.bpc": false}})).unwrap();
+    let prefs = s.prefs().clone();
+    let color = s.color().settings.clone();
+    let revision = s.prefs.rev();
+
+    let err = s.execute("prefs.reset", json!({"paht": "performance"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `paht`"), "{err}");
+    assert_eq!(s.prefs(), &prefs);
+    assert_eq!(s.color().settings, color);
+    assert_eq!(s.prefs.rev(), revision);
+
+    s.execute("prefs.reset", json!({"section": "performance"})).unwrap();
+    assert_eq!(s.prefs().performance.history_states, 50);
+    assert_eq!(s.color().settings, color);
+}
+
+#[test]
 fn reset_one_colour_setting() {
     let mut s = session();
     s.execute("prefs.set", json!({"values": {"colorSettings.bpc": false, "colorSettings.workingRgb": "display-p3"}})).unwrap();

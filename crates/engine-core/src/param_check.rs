@@ -80,7 +80,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "path.toShape",
     "path.transform",
     "plugin.run",
-    "prefs.reset",
     "prefs.set",
     "select.convertToShape",
     "select.modify.border",
