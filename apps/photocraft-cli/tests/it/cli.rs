@@ -1093,13 +1093,7 @@ fn metadata_modes_control_flat_exports() {
     }
 }
 
-fn assert_flat_export_image(
-    ext: &str,
-    default: &photocraft_codecs::Image,
-    none: &photocraft_codecs::Image,
-    scrub: &photocraft_codecs::Image,
-    p3: &[u8],
-) {
+fn assert_flat_export_image(ext: &str, default: &photocraft_codecs::Image, none: &photocraft_codecs::Image, scrub: &photocraft_codecs::Image, p3: &[u8]) {
     assert_eq!(default.icc.as_deref(), Some(p3), "{ext}: the default export keeps the input's Display P3 profile");
     for img in [none, scrub] {
         assert_eq!(img.data(), default.data(), "{ext}: pixels");
