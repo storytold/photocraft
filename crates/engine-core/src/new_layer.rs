@@ -8,8 +8,18 @@ use crate::{EngineError, Result, Session};
 
 const CMD: &str = "layer.new.layer";
 
+/// Internal per-invocation provenance: Alt-footer placement is not part of #19647’s measurement.
+pub const FOOTER_ORIGIN: &str = "_fromLayersFooter";
+
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
+}
+
+fn footer_origin(p: &Value) -> Result<bool> {
+    match p.get(FOOTER_ORIGIN) {
+        None | Some(Value::Null) => Ok(false),
+        Some(value) => value.as_bool().ok_or_else(|| bad(format!("`{FOOTER_ORIGIN}` must be true or false"))),
+    }
 }
 
 /// The modes the New Layer dialog greys for `doc` (RGB 32-bit, Lab 8/16-bit, Grayscale; #17369, #18166).
@@ -26,6 +36,7 @@ fn check_mode_available(s: &Session, mode: BlendMode) -> Result<()> {
 
 /// Refuse an unavailable mode before dispatch can settle a floating selection or the UI can commit a transform.
 pub(crate) fn precheck_mode(s: &Session, p: &Value) -> Result<()> {
+    let _ = footer_origin(p)?;
     if let Some(mode) = p.get("mode").and_then(Value::as_str).and_then(crate::commands::parse_blend) {
         check_mode_available(s, mode)?;
     }
@@ -52,6 +63,7 @@ pub(crate) struct NewLayer {
     label: LabelColor,
     neutral: Option<[f32; 3]>,
     below: bool,
+    from_footer: bool,
     name: Option<String>,
     group: Option<GroupRef>,
 }
@@ -60,14 +72,10 @@ pub(crate) struct NewLayer {
 /// the active layer, inside it when it is an open group, below it with `position: below`, the Layers
 /// panel's ⌘/Ctrl-click), joining the clip group it lands in.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
-    let NewLayer { clip, mode, opacity, label, neutral, below, name, group } = parse(p)?;
+    let NewLayer { clip, mode, opacity, label, neutral, below, from_footer, name, group } = parse(p)?;
     check_mode_available(s, mode)?;
-    let place = match (&group, below) {
-        (Some(_), _) => crate::layer_place::Place::Into,
-        (None, true) => crate::layer_place::Place::Below,
-        (None, false) => crate::layer_place::Place::Auto,
-    };
     let id = s.edit("New Layer", |doc, active| {
+        let place = if group.is_some() { crate::layer_place::Place::Into } else { crate::layer_place::new_plain_layer(doc, *active, below, from_footer) };
         let group = group.as_ref().map(|g| g.in_doc(doc, CMD)).transpose()?;
         let name = name.clone().unwrap_or_else(|| doc.next_layer_suggestion());
         let mut layer = Layer::raster(name, doc.pixel_format());
@@ -156,7 +164,8 @@ pub(crate) fn parse(p: &Value) -> Result<NewLayer> {
     if group.is_some() && given_position(p) {
         return Err(bad("give `group` or `position`, not both"));
     }
-    Ok(NewLayer { clip, mode, opacity, label, neutral, below, name, group })
+    let from_footer = footer_origin(p)?;
+    Ok(NewLayer { clip, mode, opacity, label, neutral, below, from_footer, name, group })
 }
 
 /// Whether `p` names a `position` (`"above"` too): New Layer and New Group take it or `group`.
@@ -336,3 +345,7 @@ mod tests {
 #[cfg(test)]
 #[path = "new_layer_modes_gray_lab16_tests.rs"]
 mod new_layer_modes_gray_lab16_tests;
+
+#[cfg(test)]
+#[path = "new_layer_collapsed_artboard_tests.rs"]
+mod new_layer_collapsed_artboard_tests;
