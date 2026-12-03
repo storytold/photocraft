@@ -16,8 +16,12 @@ try {
         Set-PrintConfiguration -PrinterName $queue -PaperSize Letter
         foreach ($case in 'driver-srgb','application-srgb','unmanaged-srgb','p3') {
             if (Test-Path -LiteralPath $port) { throw 'Output from previous job is still present' }
-            & $binary $case $queue $out.FullName | Tee-Object -FilePath (Join-Path $out.FullName "$case.json")
-            if ($LASTEXITCODE) { throw "PhotoCraft print command failed for $case" }
+            $diagnostics = Join-Path $out.FullName "$case.stderr.txt"
+            & $binary $case $queue $out.FullName 2> $diagnostics | Tee-Object -FilePath (Join-Path $out.FullName "$case.json")
+            if ($LASTEXITCODE) {
+                Get-Content -LiteralPath $diagnostics
+                throw "PhotoCraft print command failed for $case"
+            }
             if ($case -eq 'p3') {
                 if (Test-Path -LiteralPath $port) { throw 'The PDF-only profile unexpectedly sent a job' }
                 continue

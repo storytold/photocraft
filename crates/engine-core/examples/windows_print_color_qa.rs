@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fixture(&source)?;
     let as_command_path = |path: &Path| path.to_string_lossy().replace('\\', "/");
     let mut s = photocraft_engine_core::session();
-    s.execute("file.open", json!({"path": as_command_path(&source)}))?;
+    photocraft_engine_core::file_cmds::open_bytes_as(&mut s, "source.png", &std::fs::read(&source)?, None, Some(as_command_path(&source)))?;
     s.execute("image.imageSize", json!({"resolution": 300, "resample": "none"}))?;
     let profile = if case == "p3" { "display-p3" } else { "srgb" };
     s.execute("edit.assignProfile", json!({"profile": profile}))?;

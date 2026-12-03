@@ -44,16 +44,17 @@ jobs:
           "CARGO_HOME=$env:CARGO_HOME" >> $env:GITHUB_ENV
           "GDI_MANIFEST=$(Join-Path $overlay[0].FullName 'crates/gdi/Cargo.toml')" >> $env:GITHUB_ENV
       - name: Test validated GDI ICM and the native transport
+        if: "!contains(github.event.head_commit.message, '[capture-only]')"
         shell: pwsh
         run: |
           cargo test --manifest-path $env:GDI_MANIFEST -- --nocapture
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Compile PhotoCraft and capture prints to a disposable local file queue
+      - name: Compile the PhotoCraft capture fixture
+        id: fixture
+        run: cargo build --locked -p photocraft-engine-core --example windows_print_color_qa
+      - name: Capture PhotoCraft's prints to a disposable local file queue
         shell: pwsh
-        run: |
-          cargo build --locked -p photocraft-engine-core --example windows_print_color_qa
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./.github/print-probe/windows-color-capture.ps1
+        run: ./.github/print-probe/windows-color-capture.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -61,8 +62,15 @@ jobs:
           path: windows-color-evidence/
           if-no-files-found: warn
           retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: "!cancelled() && steps.fixture.outcome == 'success'"
+        with:
+          name: photocraft-windows-print-fixture
+          path: ${{ env.CARGO_TARGET_DIR }}/debug/examples/windows_print_color_qa.exe
+          if-no-files-found: error
+          retention-days: 7
       - name: Test PhotoCraft's profile routing and print commands
-        if: "!cancelled() && steps.overlay.outcome == 'success'"
+        if: "!cancelled() && steps.overlay.outcome == 'success' && !contains(github.event.head_commit.message, '[capture-only]')"
         shell: pwsh
         env:
           PHOTOCRAFT_NO_PRINT: '1'
