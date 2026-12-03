@@ -181,6 +181,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
                 SmartSource::Linked { path } => SmartSourceM::Linked { path: path.clone() },
             },
             vector_preview: s.vector_preview.as_ref().map(|preview| VectorPreviewM { source_hash: preview.source_hash, svg: sink.blob(&preview.svg) }),
+            svgz_as_vector: s.svgz_as_vector,
             transform: s.transform,
             smart_filters: s.smart_filters.clone(),
             cache: s.cache.as_ref().map(|c| surface_m(c, sink)),
@@ -536,6 +537,7 @@ impl Loader<'_> {
                 contents_id,
                 source,
                 vector_preview,
+                svgz_as_vector,
                 transform,
                 smart_filters,
                 cache,
@@ -551,6 +553,7 @@ impl Loader<'_> {
                     SmartSourceM::Embedded { file_name, blob } => SmartSource::Embedded { file_name: file_name.clone(), bytes: self.fetch.blob(blob)? },
                     SmartSourceM::Linked { path } => SmartSource::Linked { path: path.clone() },
                 },
+                svgz_as_vector: *svgz_as_vector,
                 vector_preview: match vector_preview {
                     // A display-only preview must not prevent recovery of the native source
                     // and cached pixels if its optional blob is missing or damaged.

@@ -550,7 +550,7 @@ impl Ex<'_> {
         }
         // Regenerate the private preview from its typed, source-bound value. Never retain a
         // stale block after source replacement or rasterization.
-        raw.retain(|(key, _)| key != &crate::vector_preview::PSD_KEY);
+        raw.retain(|(key, _)| key != &crate::vector_preview::PSD_KEY && key != &crate::svg::PSD_VECTOR_SVGZ);
         let mut regenerated: Vec<([u8; 4], Vec<u8>)> = Vec::new();
         // `keys` is in the importer's priority order (`psd_raw` came from the first key present),
         // not file order: Photoshop writes `PlLd` before `SoLd`, and overwriting the first match
@@ -586,6 +586,9 @@ impl Ex<'_> {
             }
             LayerContent::Text(t) => self.type_blocks(l, t, &mut raw),
             LayerContent::Smart(sm) => {
+                if sm.svgz_as_vector {
+                    raw.push((crate::svg::PSD_VECTOR_SVGZ, crate::svg::PSD_VECTOR_SVGZ_V1.to_vec()));
+                }
                 if let Some(preview) = self.smart.vector_preview(sm) {
                     raw.push((crate::vector_preview::PSD_KEY, preview.block.clone()));
                 }
