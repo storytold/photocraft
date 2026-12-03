@@ -113,10 +113,13 @@ pub fn specs() -> Vec<CommandSpec> {
                     doc.selection = has_on_canvas_pixels.then_some(combined);
                     Ok(())
                 })?;
-                if ellipse && s.active().is_some_and(|st| st.doc.selection.as_ref().is_some_and(|mask| no_pixels_above_half(mask, st.doc.bounds()))) {
-                    Ok(serde_json::json!({"noPixelsAbove50Percent": true}))
-                } else {
-                    Ok(Value::Null)
+                // Automation reports the same outcomes as the gesture warnings without opening UI
+                // (#18106 empty, #18107 nothing above 50 %). Every other result keeps its `null` reply.
+                let selection = s.active().map(|st| st.doc.selection.as_ref().map(|mask| no_pixels_above_half(mask, st.doc.bounds())));
+                match selection {
+                    Some(None) if ellipse => Ok(serde_json::json!({"noPixels": true})),
+                    Some(Some(true)) if ellipse => Ok(serde_json::json!({"noPixelsAbove50Percent": true})),
+                    _ => Ok(Value::Null),
                 }
             }
         ),

@@ -1107,6 +1107,8 @@ mod patch_reset_tool_tests;
 #[cfg(test)]
 mod patch_tool_history_names_tests;
 #[cfg(test)]
+mod polygon_lasso_point_on_release_tests;
+#[cfg(test)]
 mod polygon_lasso_tests;
 
 #[cfg(test)]
