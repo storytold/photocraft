@@ -22,6 +22,54 @@ fn label_of(mode: PaintMode) -> String {
     }
 }
 
+/// The Art History Brush's seven modes in the reference order (#18509), with Normal reading
+/// "Threshold" when `threshold` is set. Separators match the measured list.
+fn art_history_blend_entries(threshold: bool) -> Vec<Entry<PaintMode>> {
+    let blend = |b: BlendMode| {
+        let label = if b == BlendMode::Normal && threshold {
+            tl!("Threshold").to_owned()
+        } else {
+            label_of(PaintMode::Blend(b))
+        };
+        Entry::new(PaintMode::Blend(b), label)
+    };
+    vec![
+        blend(BlendMode::Normal),
+        Entry::separator(),
+        blend(BlendMode::Darken),
+        blend(BlendMode::Lighten),
+        Entry::separator(),
+        blend(BlendMode::Hue),
+        blend(BlendMode::Saturation),
+        blend(BlendMode::Color),
+        blend(BlendMode::Luminosity),
+    ]
+}
+
+/// The Art History Brush Mode list for `doc_mode` (#18509): Threshold in Indexed Color and Bitmap,
+/// with only the reference's enabled rows pickable. Other colour modes keep Normal and every entry.
+pub(crate) fn art_history_mode_entries(doc_mode: Option<photocraft_doc::ColorMode>) -> Vec<Entry<PaintMode>> {
+    let threshold = matches!(doc_mode, Some(photocraft_doc::ColorMode::Indexed | photocraft_doc::ColorMode::Bitmap));
+    let entries = art_history_blend_entries(threshold);
+    match doc_mode {
+        Some(photocraft_doc::ColorMode::Indexed) => entries
+            .into_iter()
+            .map(|entry| match entry.value() {
+                Some(PaintMode::Blend(BlendMode::Normal)) | None => entry,
+                Some(_) => entry.enabled(false),
+            })
+            .collect(),
+        Some(photocraft_doc::ColorMode::Bitmap) => entries
+            .into_iter()
+            .map(|entry| match entry.value() {
+                Some(PaintMode::Blend(BlendMode::Normal | BlendMode::Darken | BlendMode::Lighten)) | None => entry,
+                Some(_) => entry.enabled(false),
+            })
+            .collect(),
+        _ => entries,
+    }
+}
+
 /// The Mode list of `tool` in Photoshop's order, with a rule above each blend group and none first. Behind (Pattern
 /// Stamp) is listed always and enabled by `behind_enabled` (it is greyed on the Background). `threshold` names Normal
 /// "Threshold", as the reference does for the stamps in an Indexed Color document. Empty for a tool without a blend
@@ -29,6 +77,9 @@ fn label_of(mode: PaintMode) -> String {
 pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) -> Vec<Entry<PaintMode>> {
     static CACHE: crate::i18n::LangCache<(Tool, bool, bool), Vec<Entry<PaintMode>>> = crate::i18n::LangCache::new();
     CACHE.get_or_build((tool, behind_enabled, threshold), || {
+        if tool == Tool::ArtHistoryBrush {
+            return art_history_blend_entries(threshold);
+        }
         if tool == Tool::Healing {
             // The Healing Brush's measured list (#12101): Normal, Replace, a rule, Multiply,
             // Screen, Darken, Lighten, a rule, Color, Luminosity. Not the blend-group rules: the
