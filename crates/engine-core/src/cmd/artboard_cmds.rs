@@ -321,7 +321,7 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         let take = take_background && doc.artboards().is_empty() && doc.background().is_some();
         let id = doc.insert_above(None, g);
         if take {
-            move_background_into(doc, id);
+            move_background_into(doc, id, rect);
         }
         let shift = fit_canvas(doc);
         *active = Some(id);
@@ -332,9 +332,15 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
 }
 
-/// Turns the Background into a normal layer ("Layer 0") and makes it the child of board `board`,
-/// as the reference does when the first artboard is drawn. Does nothing without a Background.
-fn move_background_into(doc: &mut Document, board: LayerId) {
+/// Turns the Background into a normal layer ("Layer 0"). An artboard drawn wholly outside the
+/// old canvas leaves the layer at the bottom of the stack, before fitting the canvas to the board.
+fn move_background_into(doc: &mut Document, board: LayerId, rect: Rect) {
+    if rect.intersect(&doc.bounds()).is_empty() {
+        if let Some(layer) = doc.background_mut() {
+            crate::extra_cmds::unlock_background(layer);
+        }
+        return;
+    }
     let Some(bg) = doc.background().map(|l| l.id) else { return };
     let Some(mut layer) = doc.remove(bg) else { return };
     crate::extra_cmds::unlock_background(&mut layer);
@@ -1328,7 +1334,7 @@ fn soft_mask(px: &[[f32; 4]]) -> Result<Option<Vec<u8>>> {
 }
 
 /// File › Export › Artboards to PDF: one page per board (flattened over white, JPEG-encoded),
-/// all in one file at `path`, or with `"mode": "perArtboard"` one single-page file per board
+/// all in one file at `path` (or `<dir>/<prefix>.pdf`), or with `"mode": "perArtboard"` one single-page file per board
 /// named by [`pdf_file_stems`]. Every page is encoded before any file is written.
 /// With `"includeBackground": false` a white board's fill is left out and the page gets a soft
 /// mask, so a viewer shows its own background where the board has no pixels.
@@ -1340,12 +1346,19 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(m)) if m == "perArtboard" => true,
         Some(other) => return Err(bad(cmd, format!("\"mode\" must be \"multiPage\" or \"perArtboard\", not {other}"))),
     };
-    let path = if per_artboard { p.get("path").and_then(Value::as_str).unwrap_or_default().to_string() } else { str_param(p, "path", cmd)?.to_string() };
-    // Document Per Artboard: the folder and prefix default to those of `path` (the dialog's
-    // `<folder>/<document name>.pdf`), so `<folder>/<document name><artboard name>.pdf`.
+    // Scripts keep their explicit full path. The dialog instead supplies a destination folder
+    // and prefix; those form the multi-page path only when no legacy path was supplied.
+    let path = if per_artboard {
+        p.get("path").and_then(Value::as_str).unwrap_or_default().to_string()
+    } else if matches!(p.get("path"), None | Some(Value::Null)) {
+        String::new()
+    } else {
+        str_param(p, "path", cmd)?.to_string()
+    };
     let dir = match p.get("dir").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+        Some(d) if path.is_empty() && d.trim().is_empty() => return Err(bad(cmd, "choose a destination folder (`dir`), or supply a full `path`")),
         Some(d) => d.to_string(),
-        None if per_artboard && path.is_empty() => return Err(bad(cmd, "missing \"dir\" or \"path\"")),
+        None if path.is_empty() => return Err(bad(cmd, "choose a destination folder (`dir`), or supply a full `path`")),
         None => folder_of(&path),
     };
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -1355,6 +1368,7 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         None if path.is_empty() => stem(&doc.name),
         None => stem(&path),
     };
+    let path = if !per_artboard && path.is_empty() { join(&dir, &format!("{}.pdf", sanitize(&prefix))) } else { path };
     let quality = f64_param(p, "quality").or(Some(10.0));
     let zip = match p.get("encoding") {
         None | Some(Value::Null) => false,
@@ -1502,7 +1516,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.artboardsToPdf",
             "Artboards to PDF…",
             &["File", "Export"],
-            r##"{"path":str (.pdf; with "mode":"perArtboard" only gives the defaults of "dir" and "prefix"),"mode":"multiPage|perArtboard"="multiPage" (Multi-Page Document: one file at "path"; Document Per Artboard: one single-page file per board, "<dir>/<prefix><artboard name>.pdf", spaces kept, characters a file name can't hold become "_", a name an earlier board already took, ignoring case, gets "-2", "-3"…),"dir":folder=folder of "path","prefix":str=file name of "path" without ".pdf", else the document name,"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's page also shows the visible boards above it where they overlap it; artboard: Artboard Content Only),"artboards":[id]?,"quality":0..12=10,"includeBackground":bool=true (false: a white board's fill is left out and the page gets a soft mask, so it is transparent where the board's layers have no pixels; an empty board, other fills and documents other than 8-bit RGB keep it),"reversePageOrder":bool=false (the default page order the other way round),"encoding":"jpeg|zip"="jpeg" (zip: lossless Flate pages, quality ignored)} → {path (multi-page), pages, files} (one raster page per board, bottom artboard of the Layers panel first)"##,
+            r##"{"path":str? (.pdf; an explicit path wins for multiPage; with perArtboard supplies dir/prefix defaults),"mode":"multiPage|perArtboard"="multiPage" (Multi-Page Document: one file at "path", else "<dir>/<prefix>.pdf" with portable filename characters; Document Per Artboard: one single-page file per board, "<dir>/<prefix><artboard name>.pdf", spaces kept, characters a file name can't hold become "_", a name an earlier board already took, ignoring case, gets "-2", "-3"…),"dir":folder? (required nonempty when path omitted; else folder of path),"prefix":str=file name of "path" without ".pdf", else the document name,"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's page also shows the visible boards above it where they overlap it; artboard: Artboard Content Only),"artboards":[id]?,"quality":0..12=10,"includeBackground":bool=true (false: a white board's fill is left out and the page gets a soft mask, so it is transparent where the board's layers have no pixels; an empty board, other fills and documents other than 8-bit RGB keep it),"reversePageOrder":bool=false (the default page order the other way round),"encoding":"jpeg|zip"="jpeg" (zip: lossless Flate pages, quality ignored)} → {path (multi-page), pages, files} (one raster page per board, bottom artboard of the Layers panel first)"##,
             export_artboards,
             artboards_to_pdf
         ),
@@ -1524,6 +1538,9 @@ mod file_types_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/first_board_background_tests.rs"]
 mod first_board_background_tests;
+#[cfg(test)]
+#[path = "artboard_cmds/first_board_outside_background_tests.rs"]
+mod first_board_outside_background_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/from_group_reset_props_tests.rs"]
 mod from_group_reset_props_tests;

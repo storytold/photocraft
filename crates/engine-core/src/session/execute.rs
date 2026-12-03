@@ -15,6 +15,8 @@ impl Session {
         let before = self.active_layer_stamp();
         let result = self.dispatch(id, params, false);
         self.note_layer_change(before);
+        // Undo, a document switch or a close can enter or leave Quick Mask too.
+        self.sync_tools_quick_mask();
         match result? {
             jobs::Started::Done(v) => Ok(v),
             // Not reached: inline dispatch never starts a job. Waiting is still correct.
@@ -31,7 +33,11 @@ impl Session {
     /// `check_params` hooks.
     pub(crate) fn validate_params(&self, id: &str, spec: &crate::registry::CommandSpec, params: &Value) -> Result<()> {
         crate::param_check::check(spec, params)?;
-        crate::registry::hooks().check_params.iter().try_for_each(|check| check(self, id, params))
+        crate::registry::hooks().check_params.iter().try_for_each(|check| check(self, id, params))?;
+        if id == "layer.new.layer" {
+            crate::new_layer::precheck_mode(self, params)?;
+        }
+        Ok(())
     }
 
     /// Check a call without running it: the command exists, its params have the shape

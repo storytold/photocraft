@@ -82,7 +82,7 @@ struct SessionFacts {
     mask_targeted: bool,
     /// The Actions library: the list, recording and playing (library edits are undone from Edit › Undo).
     actions: (u64, Option<(usize, usize)>, u8),
-    /// Edit › Undo's label when it undoes an Actions library change.
+    /// Edit › Undo's Actions-library or layer-opacity label, including the tool-history routing it follows.
     undo_label: Option<&'static str>,
     /// The installed plug-ins' revision: a plug-in's menu item needs it installed.
     plugins: u64,
@@ -106,9 +106,9 @@ struct PrefFacts<'a> {
 #[derive(MemoProps)]
 struct UiRuleFacts<'a> {
     tool: u64,
-    /// The open Free Transform: its undo steps' and phase's revision, Content-Aware Scale, its layer count and a
-    /// running commit.
-    transform: Option<(u64, bool, usize, bool)>,
+    /// The open Free Transform: its undo steps' and phase's revision, Content-Aware Scale, its layer count, a
+    /// running commit and whether the Warp grid's pick is an inner anchor (Remove Warp Split, #12942).
+    transform: Option<(u64, bool, usize, bool, bool)>,
     /// The typed text being edited: Cut and Copy follow its selection, the Type menu its style.
     text_edit: Option<&'a crate::state::TextEdit>,
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
@@ -227,15 +227,20 @@ impl<'a> RuleFacts<'a> {
                 measurement_log: s.analysis.log.is_empty(),
                 mask_targeted: s.tools.mask_targeted,
                 actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),
-                undo_label: crate::actions::library::edit_undo_label(app),
+                undo_label: super::state::undo_menu_label(app),
                 plugins: photocraft_plugins::registry::revision(),
             },
             ui: UiRuleFacts {
                 tool: ui.tool as u64,
-                transform: ui
-                    .transform
-                    .as_ref()
-                    .map(|t| (t.session.revision(), t.content_aware.is_some(), t.layers.len(), crate::transform_tool::committing(app).is_some())),
+                transform: ui.transform.as_ref().map(|t| {
+                    (
+                        t.session.revision(),
+                        t.content_aware.is_some(),
+                        t.layers.len(),
+                        crate::transform_tool::committing(app).is_some(),
+                        crate::transform_tool::picked_inner_anchor(app),
+                    )
+                }),
                 text_edit: ui.text_edit.as_ref(),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),

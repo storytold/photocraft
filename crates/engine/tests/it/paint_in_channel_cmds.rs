@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(sel_at(&s, 35, 2), 0.0);
         // History: enter and exit are steps; undo goes back into Quick Mask with the paint.
         let labels: Vec<String> = s.active().unwrap().history.entries().iter().map(|e| e.to_string()).collect();
-        assert!(labels.iter().any(|l| l.contains("Edit in Quick Mask")) && labels.iter().any(|l| l.contains("Exit Quick Mask")), "{labels:?}");
+        assert!(labels.iter().any(|l| l.contains("Enter Quick Mask")) && labels.iter().any(|l| l.contains("Exit Quick Mask")), "{labels:?}");
         s.undo();
         assert!(doc(&s).quick_mask.is_some());
         assert!(doc(&s).selection.is_none());

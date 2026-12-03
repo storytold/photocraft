@@ -58,7 +58,11 @@ pub(crate) fn command_gate(app: &PhotocraftApp) -> CommandGate {
     let (gate, rules) = menu_gate(app);
     // The refusals follow the rows' rules, so they are derived from the facts the menu model is built from.
     let refused = craft::ui::runtime::derived::derived(app.ctx(), egui::Id::unique("photocraft-refused-commands"), &facts::MenuFacts::of(app), || refused(app));
-    CommandGate::new(GateProps { gate, rules, refused }, |props, command| gated(&props.gate, &props.rules, &props.refused, command))
+    let fill_history = crate::caf_ui::owns_history_shortcuts(app) && !crate::prefs_ui::recording(app);
+    CommandGate::new(GateProps { gate, rules, refused, fill_history }, |props, command| {
+        // The workspace declares these same IDs. Let the runtime route them to its history while the app menu stays blocked.
+        (props.fill_history && matches!(command.id.as_str(), "edit.undo" | "edit.redo")) || gated(&props.gate, &props.rules, &props.refused, command)
+    })
 }
 
 /// What the runtime's gate reads: the runtime asks it again only when these change.
@@ -67,6 +71,7 @@ struct GateProps {
     gate: Gate,
     rules: ModalRules,
     refused: Arc<Vec<CommandRef>>,
+    fill_history: bool,
 }
 
 /// [`command_gate`]'s test for one command, for callers that hold no gate.
