@@ -22,11 +22,7 @@ const TILE: i32 = 256;
 /// Let the Mixer Brush report its adjustment-content refusal even if the layer has no mask.
 /// The selected surface and its locks are still checked when the stroke starts.
 pub(super) fn accepts_stroke_context(s: &Session) -> std::result::Result<(), String> {
-    if crate::active_layer_of(s).is_ok_and(|layer| matches!(layer.content, LayerContent::Adjustment(_))) {
-        Ok(())
-    } else {
-        has_paintable(s)
-    }
+    if crate::active_layer_of(s).is_ok_and(|layer| matches!(layer.content, LayerContent::Adjustment(_))) { Ok(()) } else { has_paintable(s) }
 }
 
 /// Accept bounded finite channels, including HDR values, without admitting unsafe arithmetic inputs.
