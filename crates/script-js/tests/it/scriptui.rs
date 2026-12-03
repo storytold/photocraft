@@ -851,6 +851,27 @@ fn an_unpublished_item_leaves_the_kept_array_and_the_selection() {
     assert_eq!(both(src, vec![]), ["1 a true"]);
 }
 
+/// An item a setter added during an `add` that then failed moves up when that add is taken
+/// back, and its `index` follows: removing it by its index removes it.
+#[test]
+fn an_item_added_during_a_failed_add_keeps_its_index_right() {
+    let src = r#"
+        var w = new Window("dialog"), l = w.add("listbox");
+        l.add("item", "a");
+        var arr = l.items, busy = false;
+        Object.defineProperty(l, "items", { configurable: true, get: function () { return arr; }, set: function (v) {
+            arr = v;
+            if (!busy) { busy = true; l.add("item", "c"); throw new Error("no"); }
+        } });
+        try { l.add("item", "b"); } catch (e) {}
+        var c = l.find("c");
+        $.writeln(c.index);
+        l.remove(c.index);
+        $.writeln(l.find("c") === null);
+    "#;
+    assert_eq!(both(src, vec![]), ["1", "true"]);
+}
+
 /// A list's reply is checked against the items as they are once `enabled` was read (its getter
 /// may change them), and applied in one assignment, so an item's `selected` setter that chooses
 /// another item keeps that choice.
@@ -942,6 +963,43 @@ fn a_click_on_a_radio_button_turns_off_a_disabled_one_beside_it() {
     // window 0, group 1, A 2, B 3, OK 4.
     let events = vec![json!({"event": "click", "id": 3, "values": [{"id": 2, "value": false}, {"id": 3, "value": true}]}), json!({"event": "click", "id": 4})];
     assert_eq!(both(src, events), ["1 false true"]);
+}
+
+/// Removing the selected item unselects it with the removal itself: a `selection` getter of the
+/// script's that throws during `remove` leaves no removed item selected once it is put back.
+#[test]
+fn removing_the_selected_item_unselects_it_though_a_getter_throws() {
+    let src = r#"
+        var w = new Window("dialog", "List");
+        var l = w.add("listbox", undefined, ["a", "b"]);
+        l.selection = 0;
+        var real = Object.getOwnPropertyDescriptor(l, "selection");
+        Object.defineProperty(l, "selection", { get: function () { throw new Error("no"); }, set: real.set, configurable: true });
+        try { l.remove(0); } catch (e) {}
+        Object.defineProperty(l, "selection", real);
+        $.writeln(l.selection === null, " ", l.items.length);
+    "#;
+    assert_eq!(both(src, vec![]), ["true 1"]);
+}
+
+/// A radio button's click sets each button of its group once: the values it carries for the
+/// group are not applied before the click turns the group over as well.
+#[test]
+fn a_radio_click_sets_its_group_once() {
+    let src = r#"
+        var w = new Window("dialog", "Pick");
+        var g = w.add("group");
+        var a = g.add("radiobutton", undefined, "A");
+        var b = g.add("radiobutton", undefined, "B");
+        a.value = true;
+        var writes = 0, on = false;
+        Object.defineProperty(b, "value", { get: function () { return on; }, set: function (v) { writes++; on = v; } });
+        b.onClick = function () { w.close(1); };
+        $.writeln(w.show(), " ", writes, " ", a.value, " ", b.value);
+    "#;
+    // window 0, group 1, A 2, B 3.
+    let events = vec![json!({"event": "click", "id": 3, "values": [{"id": 2, "value": false}, {"id": 3, "value": true}]})];
+    assert_eq!(both(src, events), ["1 1 false true"]);
 }
 
 /// A click of the default button the app showed closes the dialog with 1, even when the values

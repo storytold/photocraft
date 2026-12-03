@@ -460,19 +460,24 @@ fn unpublish(ctx: &mut Context, list: u32, item: &JsObject) -> JsResult<()> {
 }
 
 /// Take back `item`, added to `list` by an `add` that failed: out of the list, and its count
-/// given back unless a setter of the script's removed it already (`remove` gives it back).
+/// given back unless a setter of the script's removed it already (`remove` gives it back). The
+/// items after it (a setter's own adds meanwhile) move up, and their `index` with them.
 fn unadd(ctx: &mut Context, list: u32, item: &JsObject) -> JsResult<()> {
-    let removed = element_mut(ctx, list, |e| {
-        let before = e.items.len();
+    let (removed, after) = element_mut(ctx, list, |e| {
+        let at = e.items.iter().position(|i| JsObject::equals(i, item));
         e.items.retain(|i| !JsObject::equals(i, item));
         // A setter that chose it meanwhile chose an item that is gone; another choice stays.
         if e.selection.as_ref().is_some_and(|s| JsObject::equals(s, item)) {
             e.selection = None;
         }
-        e.items.len() != before
+        let after: Vec<(usize, JsObject)> = at.map(|at| e.items.iter().cloned().enumerate().skip(at).collect()).unwrap_or_default();
+        (at.is_some(), after)
     })?;
     if removed {
         count_items(ctx, -1)?;
+    }
+    for (i, moved) in after {
+        set(&moved, "index", i as f64, ctx)?;
     }
     Ok(())
 }
@@ -698,7 +703,17 @@ fn remove(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
             _ => index.map(|n| n as usize).filter(|i| *i < items.len()),
         };
         let Some(at) = at else { return Ok(JsValue::undefined()) };
-        let removed = element_mut(ctx, id, |e| (at < e.items.len()).then(|| e.items.remove(at)))?;
+        // The native selection goes with the item, in the same step: a `selection` getter of the
+        // script's that throws below then leaves no removed item selected.
+        let removed = element_mut(ctx, id, |e| {
+            (at < e.items.len()).then(|| {
+                let gone = e.items.remove(at);
+                if e.selection.as_ref().is_some_and(|s| JsObject::equals(s, &gone)) {
+                    e.selection = None;
+                }
+                gone
+            })
+        })?;
         if removed.is_some() {
             count_items(ctx, -1)?;
         }
@@ -1292,6 +1307,17 @@ fn in_window(ctx: &Context, id: u32) -> JsResult<bool> {
 /// "values": [{"id": control, "value": …}]}`. Values of controls in other windows, and of
 /// controls the user cannot edit, are ignored.
 fn dispatch(ctx: &mut Context, window: u32, answer: &Value) -> JsResult<()> {
+    let event = answer.get("event").and_then(Value::as_str).unwrap_or("");
+    let target = answer.get("id").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok());
+    // A radio button's click sets its group once, through `select_radio` below: the values the
+    // click carries for that group are not applied first as well (a setter would run twice).
+    let clicked_radio = match target.filter(|_| event == "click") {
+        Some(t) => match element(ctx, t, |e| (Kind::from_code(e.kind), e.window, e.parent)) {
+            Ok((Kind::Radio, owner, parent)) if owner == window && usable(ctx, t)? => Some((t, parent)),
+            _ => None,
+        },
+        None => None,
+    };
     if let Some(values) = answer.get("values").and_then(Value::as_array) {
         for v in values {
             let Some(id) = v.get("id").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok()) else { continue };
@@ -1317,6 +1343,7 @@ fn dispatch(ctx: &mut Context, window: u32, answer: &Value) -> JsResult<()> {
                         set(&obj, "text", string(t), ctx)?;
                     }
                 }
+                Kind::Radio if clicked_radio.is_some_and(|(t, parent)| t == id || (parent.is_some() && element(ctx, id, |e| e.parent).ok() == Some(parent))) => {}
                 Kind::Checkbox | Kind::Radio => {
                     if let Some(b) = value.as_bool() {
                         set(&obj, "value", b, ctx)?;
@@ -1347,8 +1374,6 @@ fn dispatch(ctx: &mut Context, window: u32, answer: &Value) -> JsResult<()> {
             }
         }
     }
-    let event = answer.get("event").and_then(Value::as_str).unwrap_or("");
-    let target = answer.get("id").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok());
     if event == "close" {
         let wobj = element(ctx, window, |e| e.obj.clone())?;
         let h = get(&wobj, "onClose", ctx)?;

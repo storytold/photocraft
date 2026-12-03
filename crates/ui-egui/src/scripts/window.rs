@@ -72,9 +72,10 @@ impl ScriptWindow {
         }
     }
 
-    /// The run waits at the window again, with `tree` as its handlers left it.
-    pub(crate) fn wait(&mut self, tree: Value) {
+    /// The run waits at the window again, with `tree` and `title` as its handlers left them.
+    pub(crate) fn wait(&mut self, tree: Value, title: String) {
         self.tree = tree;
+        self.title = title;
         self.edits.clear();
         self.pending = None;
         self.live = true;
@@ -93,10 +94,15 @@ impl ScriptWindow {
     /// The first event of a pass is kept, except that a click outranks a `change` before it: an
     /// edit field loses focus to the button clicked, and the edit travels with the click's values.
     fn fire(&mut self, name: &str, target: u32) {
-        if !self.live || self.pending.as_ref().is_some_and(|(p, _)| !(name == "click" && p == "change")) {
-            return;
+        if self.can_fire(name) {
+            self.pending = Some((name.to_owned(), target));
         }
-        self.pending = Some((name.to_owned(), target));
+    }
+
+    /// Whether event `name` can be the window's event now: it waits, and no other event owns it
+    /// (a click may still replace a change, which goes with it in the values).
+    fn can_fire(&self, name: &str) -> bool {
+        self.live && self.pending.as_ref().is_none_or(|(p, _)| name == "click" && p == "change")
     }
 
     /// A click of the window's default button while the run waits, for automation's confirm.
@@ -219,6 +225,11 @@ impl StackDialog for ScriptWindow {
             let n = self.control(target).ok_or_else(|| format!("the window has no control {target}"))?;
             if !matches!(n["type"].as_str(), Some("button" | "checkbox" | "radiobutton")) || !enabled(&self.tree, target) {
                 return Err(format!("control {target} is not an enabled button, checkbox or radio button"));
+            }
+            // Refused before any value changes: another event's handler would see it changed,
+            // and this control's never run.
+            if !self.can_fire("click") {
+                return Err("the window already has an event for the script: try again once it waits again".into());
             }
             match n["type"].as_str() {
                 Some("checkbox") => {
@@ -499,14 +510,36 @@ fn node(ui: &mut Ui, n: &Value, st: &mut Draw, depth: usize, radios: &[u32], lab
                     // index among the items. A list of up to `ALL_ROWS` lays out every row, so the
                     // keyboard and a screen reader reach each one; a longer one lays out only the
                     // rows in view, so it costs what it shows.
+                    // The arrow keys, Page Up and Down, Home and End move the keyboard focus
+                    // from row to row (Space or Enter chooses), here rather than by egui's
+                    // nearest-widget move: a long list's next row may not be laid out yet. The
+                    // row to focus is scrolled into view and focused as it is drawn.
                     let row = ui.spacing().interact_size.y;
+                    let nav = ui.id().with(("script-list-nav", id));
+                    let pending: Option<usize> = ui.data(|d| d.get_temp(nav));
+                    let page = ((height / (row + ui.spacing().item_spacing.y)) as usize).max(1);
+                    let mut focus_next = None;
                     let mut draw = |ui: &mut egui::Ui, rows: std::ops::Range<usize>| {
                         for i in rows {
                             match items[i].as_str() {
                                 Some(t) => {
-                                    let label = ui.add_sized([ui.available_width(), row], egui::Button::selectable(current == Some(i), t).truncate());
+                                    // Its own id, so focus stays with the row as rows scroll.
+                                    let label = ui
+                                        .push_id(("script-list-row", i), |ui| {
+                                            ui.add_sized([ui.available_width(), row], egui::Button::selectable(current == Some(i), t).truncate())
+                                        })
+                                        .inner;
                                     if label.clicked() {
                                         chosen = Some(i);
+                                    }
+                                    if pending == Some(i) {
+                                        label.request_focus();
+                                        label.scroll_to_me(None);
+                                    }
+                                    if label.has_focus() {
+                                        let filter = egui::EventFilter { vertical_arrows: true, ..Default::default() };
+                                        ui.memory_mut(|m| m.set_focus_lock_filter(label.id, filter));
+                                        focus_next = list_key(ui).and_then(|key| row_after(items, i, key, page)).or(focus_next);
                                     }
                                 }
                                 None => {
@@ -515,12 +548,21 @@ fn node(ui: &mut Ui, n: &Value, st: &mut Draw, depth: usize, radios: &[u32], lab
                             }
                         }
                     };
-                    let area = egui::ScrollArea::vertical().id_salt(("script-list", id)).max_height(height);
+                    let mut area = egui::ScrollArea::vertical().id_salt(("script-list", id)).max_height(height);
+                    // A row out of a long list's laid-out rows: scrolled to first, so it is drawn.
+                    if let Some(i) = pending.filter(|_| items.len() > ALL_ROWS) {
+                        let step = row + ui.spacing().item_spacing.y;
+                        area = area.vertical_scroll_offset((i as f32 * step - height / 2.0).max(0.0));
+                    }
                     if items.len() <= ALL_ROWS {
                         area.show(ui, |ui| draw(ui, 0..items.len()));
                     } else {
                         area.show_rows(ui, row, items.len(), draw);
                     }
+                    ui.data_mut(|d| match focus_next {
+                        Some(i) => d.insert_temp(nav, i),
+                        None => d.remove::<usize>(nav),
+                    });
                 })
             });
             if let Some(i) = chosen.filter(|i| Some(*i) != current) {
@@ -556,6 +598,49 @@ fn node(ui: &mut Ui, n: &Value, st: &mut Draw, depth: usize, radios: &[u32], lab
         (Some(r), Some(tip)) => Some(r.on_hover_text(tip)),
         (r, _) => r,
     }
+}
+
+/// A key that moves the focus in a list, taken from the input so nothing else acts on it too.
+#[derive(Clone, Copy)]
+enum ListKey {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+fn list_key(ui: &Ui) -> Option<ListKey> {
+    use egui::{Key, Modifiers};
+    ui.input_mut(|i| {
+        [
+            (Key::ArrowUp, ListKey::Up),
+            (Key::ArrowDown, ListKey::Down),
+            (Key::PageUp, ListKey::PageUp),
+            (Key::PageDown, ListKey::PageDown),
+            (Key::Home, ListKey::Home),
+            (Key::End, ListKey::End),
+        ]
+        .into_iter()
+        .find_map(|(key, to)| i.consume_key(Modifiers::NONE, key).then_some(to))
+    })
+}
+
+/// The row `key` moves the focus to from row `from` of `items`, skipping separators (non-text
+/// items); `page` rows for Page Up and Down. `None` when there is no such row.
+fn row_after(items: &[Value], from: usize, key: ListKey, page: usize) -> Option<usize> {
+    let text = |i: &usize| items.get(*i).is_some_and(Value::is_string);
+    let last = items.len().checked_sub(1)?;
+    match key {
+        ListKey::Down => (from + 1..=last).find(text),
+        ListKey::Up => (0..from).rev().find(text),
+        ListKey::PageDown => (from.saturating_add(page).min(last)..=last).find(text).or_else(|| (from + 1..=last).rev().find(text)),
+        ListKey::PageUp => (0..=from.saturating_sub(page)).rev().find(text).or_else(|| (0..from).find(text)),
+        ListKey::Home => (0..=last).find(text),
+        ListKey::End => (0..=last).rev().find(text),
+    }
+    .filter(|i| *i != from)
 }
 
 fn children(ui: &mut Ui, n: &Value, st: &mut Draw, depth: usize) {
@@ -599,6 +684,19 @@ mod tests {
             {"id": 9, "type": "button", "text": "Off", "enabled": false}
         ]});
         ScriptWindow::new(1, 0, "Script: t".into(), tree)
+    }
+
+    /// A click that can't be the window's event (another click is waiting for the script) is
+    /// refused before it changes anything: the waiting event's values stay as they were.
+    #[test]
+    fn a_click_refused_for_a_waiting_event_changes_nothing() {
+        let ctx = egui::Context::default();
+        let mut w = window();
+        w.set_json_field(&ctx, "click", json!(7)).unwrap();
+        assert!(w.set_json_field(&ctx, "click", json!(2)).is_err(), "the checkbox's click is refused");
+        let event = w.take_event().unwrap();
+        assert_eq!(event["id"], 7);
+        assert_eq!(event["values"], json!([]), "the checkbox didn't change: {event}");
     }
 
     /// Automation sets values and clicks as the user would, and the run gets one event with the
@@ -655,7 +753,7 @@ mod tests {
         let mut w = window();
         assert_eq!(w.confirm(&ctx), None, "the dialog stays: the script closes it");
         assert_eq!(w.take_event().unwrap()["id"], 7);
-        w.wait(w.tree.clone());
+        w.wait(w.tree.clone(), w.title.clone());
         w.escape();
         assert_eq!(w.take_event().unwrap()["id"], 8);
         let mut bare = ScriptWindow::new(1, 3, "Script: t".into(), json!({"id": 3, "type": "window", "children": []}));

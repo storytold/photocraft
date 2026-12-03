@@ -803,7 +803,7 @@ fn open_dialog(app: &mut PhotocraftApp, kind: ScriptDialog, args: &Value) {
             match kept.and_then(|id| app.framework.dialogs.get_mut_by_id::<window::ScriptWindow>(id).map(|w| (id, w))) {
                 // The same dialog, waiting again: it stayed on the stack while the handler ran.
                 Some((id, w)) => {
-                    w.wait(tree);
+                    w.wait(tree, heading);
                     id
                 }
                 None => {

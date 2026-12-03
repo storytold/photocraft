@@ -895,9 +895,14 @@ fn shown<'h>(h: &'h Harness<'static, Box<PhotocraftApp>>, label: &'h str) -> egu
 
 /// A ScriptUI dialog of window `id`: a label, a More button and a default OK.
 fn script_window(id: u32, label: &str) -> Act {
+    titled_window(id, label, "Count")
+}
+
+/// [`script_window`] with the title `title`.
+fn titled_window(id: u32, label: &str, title: &str) -> Act {
     dialog(
         ScriptDialog::Window,
-        json!({"id": id, "window": {"id": id, "type": "window", "style": "dialog", "text": "Count", "children": [
+        json!({"id": id, "window": {"id": id, "type": "window", "style": "dialog", "text": title, "children": [
             {"id": id + 1, "type": "statictext", "text": label},
             {"id": id + 2, "type": "button", "text": "More"},
             {"id": id + 3, "type": "button", "text": "OK", "default": true}
@@ -915,7 +920,8 @@ fn a_scriptui_dialog_answers_its_events_and_stays_between_them() {
         Act::Run("file.new", json!({"width": 8, "height": 8})),
         script_window(0, "0"),
         Act::Run("layer.new.layer", json!({"name": "From the handler"})),
-        script_window(0, "1"),
+        // The handler retitled it too.
+        titled_window(0, "1", "Done"),
         Act::Emit(ScriptEvent::Window { id: 0, window: None }),
     ];
     let mut h = harness(vec![program], &log, vec![]);
@@ -929,10 +935,44 @@ fn a_scriptui_dialog_answers_its_events_and_stays_between_them() {
     assert_eq!(layer_names(h.state()), ["From the handler"], "the handler's command ran with its window open");
     assert_eq!(waits_at(h.state()), Some(first), "the same dialog waits again");
     shown(&h, "1");
+    assert!(h.query_all_by_label_contains("Done").next().is_some(), "with the title the handler gave it");
     shown(&h, "OK").click();
     h.run_steps(6);
     assert_eq!(log.answers.borrow().len(), 2);
     assert!(!h.state().scripts.running() && !h.state().dialog_open(), "hidden when the script is done with it");
+}
+
+/// The keyboard reaches every row of a list too long to lay out whole: End focuses the last row,
+/// which was not laid out, the arrows go on from there, and Space chooses the focused row.
+#[test]
+fn the_keyboard_reaches_every_row_of_a_long_list() {
+    let items: Vec<String> = (0..1001).map(|i| format!("item {i}")).collect();
+    let window = dialog(
+        ScriptDialog::Window,
+        json!({"id": 0, "window": {"id": 0, "type": "window", "style": "dialog", "text": "Long", "children": [
+            {"id": 1, "type": "listbox", "text": "Items", "items": items},
+            {"id": 2, "type": "button", "text": "OK", "default": true}
+        ]}}),
+    );
+    let log = Log::default();
+    let mut h = harness(vec![vec![window]], &log, vec![]);
+    start_named(h.state_mut(), "long.jsx");
+    h.run_steps(4);
+    assert!(h.query_by_label("item 1000").is_none(), "the last row is not laid out at first");
+    shown(&h, "item 0").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::End);
+    h.run_steps(4);
+    assert!(shown(&h, "item 1000").is_focused(), "End reached the last row");
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(4);
+    assert!(shown(&h, "item 999").is_focused(), "the arrows go on from there");
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    let answered = log.answers.borrow().clone();
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    assert_eq!(answered[0]["event"], "change");
+    assert_eq!(answered[0]["values"], json!([{"id": 1, "value": 999}]));
 }
 
 /// Automation's synthetic input on a ScriptUI dialog is judged as running a script, as its
