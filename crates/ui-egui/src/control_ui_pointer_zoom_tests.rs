@@ -48,10 +48,13 @@ fn center(app: &PhotocraftApp) -> [f32; 2] {
 fn zoom_click_steps_one_stop() {
     let mut app = zoom_app(false, true);
     assert_eq!(zoom(&app), 1.0);
-    let reply = pointer(&mut app, json!({"tool": "zoom", "events": [
-        {"kind": "down", "x": 16, "y": 16},
-        {"kind": "up", "x": 16, "y": 16},
-    ]}));
+    let reply = pointer(
+        &mut app,
+        json!({"tool": "zoom", "events": [
+            {"kind": "down", "x": 16, "y": 16},
+            {"kind": "up", "x": 16, "y": 16},
+        ]}),
+    );
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(app.ui.tool, Tool::Zoom);
     assert!((zoom(&app) - 2.0).abs() < 1e-5, "click steps to 200 %: {}", zoom(&app));
@@ -62,11 +65,14 @@ fn zoom_click_steps_one_stop() {
 fn zoom_scrub_drag_raises_zoom() {
     let mut app = zoom_app(false, true);
     let before = zoom(&app);
-    let reply = pointer(&mut app, json!({"tool": "zoom", "events": [
-        {"kind": "down", "x": 16, "y": 16},
-        {"kind": "move", "x": 116, "y": 16},
-        {"kind": "up", "x": 116, "y": 16},
-    ]}));
+    let reply = pointer(
+        &mut app,
+        json!({"tool": "zoom", "events": [
+            {"kind": "down", "x": 16, "y": 16},
+            {"kind": "move", "x": 116, "y": 16},
+            {"kind": "up", "x": 116, "y": 16},
+        ]}),
+    );
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(zoom(&app) > before * 1.5, "scrub zooms in: {} -> {}", before, zoom(&app));
 }
@@ -76,11 +82,14 @@ fn zoom_scrub_drag_raises_zoom() {
 fn zoom_marquee_drag_fits_on_release() {
     let mut app = zoom_app(false, false);
     let before = zoom(&app);
-    let reply = pointer(&mut app, json!({"tool": "zoom", "events": [
-        {"kind": "down", "x": 8, "y": 8},
-        {"kind": "move", "x": 40, "y": 40},
-        {"kind": "up", "x": 40, "y": 40},
-    ]}));
+    let reply = pointer(
+        &mut app,
+        json!({"tool": "zoom", "events": [
+            {"kind": "down", "x": 8, "y": 8},
+            {"kind": "move", "x": 40, "y": 40},
+            {"kind": "up", "x": 40, "y": 40},
+        ]}),
+    );
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(zoom(&app) > before, "marquee release zooms in: {} -> {}", before, zoom(&app));
 }
@@ -89,15 +98,21 @@ fn zoom_marquee_drag_fits_on_release() {
 #[test]
 fn zoom_alt_click_steps_out() {
     let mut app = zoom_app(false, true);
-    pointer(&mut app, json!({"tool": "zoom", "events": [
-        {"kind": "down", "x": 16, "y": 16},
-        {"kind": "up", "x": 16, "y": 16},
-    ]}));
+    pointer(
+        &mut app,
+        json!({"tool": "zoom", "events": [
+            {"kind": "down", "x": 16, "y": 16},
+            {"kind": "up", "x": 16, "y": 16},
+        ]}),
+    );
     assert!((zoom(&app) - 2.0).abs() < 1e-5, "precondition 200 %: {}", zoom(&app));
-    let reply = pointer(&mut app, json!({"tool": "zoom", "alt": true, "events": [
-        {"kind": "down", "x": 16, "y": 16},
-        {"kind": "up", "x": 16, "y": 16},
-    ]}));
+    let reply = pointer(
+        &mut app,
+        json!({"tool": "zoom", "alt": true, "events": [
+            {"kind": "down", "x": 16, "y": 16},
+            {"kind": "up", "x": 16, "y": 16},
+        ]}),
+    );
     assert_eq!(reply["ok"], true, "{reply}");
     assert!((zoom(&app) - 1.0).abs() < 1e-5, "Alt click steps out to 100 %: {}", zoom(&app));
 }
@@ -109,11 +124,14 @@ fn zoom_wait_between_events_holds_zoom() {
     assert!(app.session.prefs().general.animated_zoom);
     let before = zoom(&app);
     // HoldZoom delay is 0.3 s; rest longer so continuous zoom surpasses a one-stop click (2×).
-    let reply = pointer(&mut app, json!({"tool": "zoom", "events": [
-        {"kind": "down", "x": 16, "y": 16},
-        {"kind": "wait", "x": 16, "y": 16, "wait": 1.0},
-        {"kind": "up", "x": 16, "y": 16},
-    ]}));
+    let reply = pointer(
+        &mut app,
+        json!({"tool": "zoom", "events": [
+            {"kind": "down", "x": 16, "y": 16},
+            {"kind": "wait", "x": 16, "y": 16, "wait": 1.0},
+            {"kind": "up", "x": 16, "y": 16},
+        ]}),
+    );
     assert_eq!(reply["ok"], true, "{reply}");
     // Hold past the delay replaces the click step with continuous zoom.
     assert!(zoom(&app) > before * 2.0, "hold zooms past a click step: {} -> {}", before, zoom(&app));
@@ -124,10 +142,13 @@ fn zoom_wait_between_events_holds_zoom() {
 fn zoom_wait_on_down_holds_zoom() {
     let mut app = zoom_app(true, true);
     let before = zoom(&app);
-    let reply = pointer(&mut app, json!({"tool": "zoom", "events": [
-        {"kind": "down", "x": 16, "y": 16, "wait": 1.0},
-        {"kind": "up", "x": 16, "y": 16},
-    ]}));
+    let reply = pointer(
+        &mut app,
+        json!({"tool": "zoom", "events": [
+            {"kind": "down", "x": 16, "y": 16, "wait": 1.0},
+            {"kind": "up", "x": 16, "y": 16},
+        ]}),
+    );
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(zoom(&app) > before * 2.0, "wait on down holds past a click step: {} -> {}", before, zoom(&app));
 }
@@ -137,16 +158,22 @@ fn zoom_wait_on_down_holds_zoom() {
 fn hand_drag_pans_the_view() {
     let mut app = zoom_app(false, true);
     // Start above 100 % so there is room to pan.
-    pointer(&mut app, json!({"tool": "zoom", "events": [
-        {"kind": "down", "x": 16, "y": 16},
-        {"kind": "up", "x": 16, "y": 16},
-    ]}));
+    pointer(
+        &mut app,
+        json!({"tool": "zoom", "events": [
+            {"kind": "down", "x": 16, "y": 16},
+            {"kind": "up", "x": 16, "y": 16},
+        ]}),
+    );
     let before = center(&app);
-    let reply = pointer(&mut app, json!({"tool": "hand", "events": [
-        {"kind": "down", "x": 32, "y": 32},
-        {"kind": "move", "x": 10, "y": 32},
-        {"kind": "up", "x": 10, "y": 32},
-    ]}));
+    let reply = pointer(
+        &mut app,
+        json!({"tool": "hand", "events": [
+            {"kind": "down", "x": 32, "y": 32},
+            {"kind": "move", "x": 10, "y": 32},
+            {"kind": "up", "x": 10, "y": 32},
+        ]}),
+    );
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(app.ui.tool, Tool::Hand);
     assert_ne!(center(&app), before, "Hand drag moves the view centre: {before:?} -> {:?}", center(&app));
@@ -157,9 +184,13 @@ fn hand_drag_pans_the_view() {
 fn pointer_rejects_wait_outside_range() {
     let mut app = zoom_app(false, true);
     let before = zoom(&app);
-    let reply = call(&mut app, "ui.pointer", json!({"tool": "zoom", "events": [
-        {"kind": "down", "x": 16, "y": 16, "wait": 11},
-    ]}));
+    let reply = call(
+        &mut app,
+        "ui.pointer",
+        json!({"tool": "zoom", "events": [
+            {"kind": "down", "x": 16, "y": 16, "wait": 11},
+        ]}),
+    );
     assert_eq!(reply["ok"], false, "{reply}");
     let error = reply["error"].as_str().unwrap_or_default();
     assert!(error.contains("wait"), "{error}");
