@@ -346,6 +346,28 @@ fn an_agents_synthetic_input_is_judged_like_its_answers() {
     }
 }
 
+/// A prompt asked again after a refused synthetic answer still shows the text that was typed.
+#[test]
+fn a_prompt_asked_again_keeps_the_typed_text() {
+    let ctx = egui::Context::default();
+    let log = Log::default();
+    let mut app = app(vec![vec![dialog(ScriptDialog::Prompt, json!(["Name?", "first", "Who"]))]], &log);
+    start_named(&mut app, "ask.jsx");
+    settle(&mut app);
+    let first = open_id(&app);
+    assert_eq!(call(&mut app, "ui.dialog.set", json!({"dialog": first.value(), "field": "text", "value": "typed"}))["ok"], true);
+    app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+    app.automation_input = true;
+    let _ = crate::dialogs::confirm(&mut app, &ctx, first);
+    app.automation_input = false;
+    assert!(log.answers.borrow().is_empty(), "the refused answer reached the script");
+    let again = waits_at(&app).expect("the run still waits at the prompt");
+    assert!(app.framework.dialogs.stack().ids().any(|id| id == again), "the prompt was asked again");
+    crate::dialogs::confirm(&mut app, &ctx, again).unwrap();
+    settle(&mut app);
+    assert_eq!(*log.answers.borrow(), [json!("typed")], "the typed text was kept");
+}
+
 /// File › Scripts › Browse… runs the JavaScript file picked; other files stay the engine's.
 #[test]
 fn browse_runs_the_picked_script() {

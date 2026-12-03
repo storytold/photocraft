@@ -514,7 +514,11 @@ fn answer(app: &mut PhotocraftApp, id: DialogId, value: Value) {
         && let Err(refusal) = authorize("file.scripts.run", &json!({}))
     {
         app.scripts.log_line(&refusal);
-        if let Some((kind, args)) = app.scripts.run.as_ref().and_then(|a| Some((a.dialog?.kind, a.dialog_args.clone()))) {
+        if let Some((kind, mut args)) = app.scripts.run.as_ref().and_then(|a| Some((a.dialog?.kind, a.dialog_args.clone()))) {
+            // A prompt asked again keeps the text its refused answer gave, as the dialog showed it.
+            if let (ScriptDialog::Prompt, Value::String(text)) = (kind, &value) {
+                args = keep_text(args, text);
+            }
             open_dialog(app, kind, &args);
         }
         return;
@@ -525,6 +529,22 @@ fn answer(app: &mut PhotocraftApp, id: DialogId, value: Value) {
         a.run.cancel();
         app.scripts.log_line(&e);
     }
+}
+
+/// A prompt's arguments (`[message, text, title]`) with `text` as its text.
+fn keep_text(args: Value, text: &str) -> Value {
+    let mut list = match args {
+        Value::Array(list) => list,
+        _ => Vec::new(),
+    };
+    if list.is_empty() {
+        list.push(Value::String(String::new()));
+    }
+    if list.len() < 2 {
+        list.push(Value::Null);
+    }
+    list[1] = Value::String(text.to_owned());
+    Value::Array(list)
 }
 
 // ---------- dialogs ----------
