@@ -15,7 +15,7 @@ pub(crate) fn handle(app: &mut PhotocraftApp, ctx: &Context) {
     if app.ui.tool != Tool::Gradient {
         return;
     }
-    let closed_id = Id::new(CLOSED_WHILE_HELD);
+    let closed_id = Id::unique(CLOSED_WHILE_HELD);
     // After a close, ignore Enter until it is released so a multi-frame press cannot reopen the picker.
     if ctx.data(|d| d.get_temp::<bool>(closed_id).unwrap_or(false)) {
         if ctx.input(|i| i.key_down(Key::Enter)) {
