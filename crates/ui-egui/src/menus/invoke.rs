@@ -63,6 +63,7 @@ fn keeps_box_drag(id: &str) -> bool {
         "view.actualSize",
         "view.rotateView",
         "view.resetView",
+        photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND,
         "view.darkenInterface",
         "view.lightenInterface",
     ];
@@ -114,11 +115,13 @@ fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, Stri
     let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, layer);
     let mut fixed = serde_json::Map::new();
     fixed.insert("layer".into(), json!(layer.id.0));
-    let dialog = crate::filter_dialog::open_with_spec(app, id, tl!("New Frame"), r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
-    let ctx = app.ctx().clone();
-    for (field, value) in [("__preview", json!(false)), ("name", json!("Frame")), ("width", json!(b.width().max(1))), ("height", json!(b.height().max(1)))] {
-        app.framework.dialogs.set_json_field(&ctx, dialog, field, value).map_err(|e| e.to_string())?;
-    }
+    fixed.insert("name".into(), json!(layer.name));
+    fixed.insert("width".into(), json!(b.width().max(1)));
+    fixed.insert("height".into(), json!(b.height().max(1)));
+    // This command has no preview row. Seed the supported fields before opening so a
+    // failed write to a shell-only field cannot leave the visible defaults in place.
+    let dialog =
+        crate::filter_dialog::open_with_spec(app, id, tl!("Add Frame to Layer"), r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
     Ok(dialog_reply(dialog))
 }
 
@@ -911,3 +914,7 @@ fn select_layer_under_cursor(app: &mut PhotocraftApp, ctx: &egui::Context) -> Re
 #[cfg(test)]
 #[path = "view_show_grid_extras_off_tests.rs"]
 mod view_show_grid_extras_off_tests;
+
+#[cfg(test)]
+#[path = "invoke/frame_convert_dialog_tests.rs"]
+mod frame_convert_dialog_tests;
