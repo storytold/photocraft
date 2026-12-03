@@ -145,7 +145,9 @@ fn paint_values(app: &PhotocraftApp, tool: Tool, b: &BrushSettings) -> PaintValu
         PaintMode::Blend(b.mode)
     };
     let mut v = PaintValues::new(mode);
-    v.opacity = fraction(b.opacity);
+    // #17618: the HUD opacity drag can reach 0 %, while the options bar displays at least 1 %
+    // without overwriting `b.opacity` until the field is edited.
+    v.opacity = fraction(b.opacity.max(0.01));
     v.flow = fraction(b.flow);
     let mut smoothing = Smoothing::default();
     smoothing.amount = fraction(b.smoothing.amount);
