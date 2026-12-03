@@ -6,7 +6,6 @@ use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::{Point, Rect, Size};
 use craft::behavior::{ColumnWidth, EditEvent, EditEvents, Mixed, RulerUnits, Ticks};
 use craft::draw::ui::{SizeUnit, TransformFields, TransformGroups, TransformRow};
-use craft::ui::bars::AlignBar;
 use craft::ui::buttons::Button;
 use craft::ui::canvas::{CanvasRulers, RulerText};
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -191,7 +190,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     if matches!(layer.content, LayerContent::Fill(photocraft_doc::Fill::Gradient { .. })) {
         crate::gradient_ui::properties(app, ui, layer);
     } else {
-        align_and_distribute(ui);
+        align_and_distribute(app, ui);
     }
     match &layer.content {
         LayerContent::Text(_) => crate::type_tool::type_properties(app, ui),
@@ -208,16 +207,16 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
 
 /// The Align and Distribute section: the framework's align bar. The align commands are app commands
 /// that `crate::align_bar` states and runs, so the section only shows the bar.
-fn align_and_distribute(ui: &mut egui::Ui) {
+fn align_and_distribute(app: &PhotocraftApp, ui: &mut egui::Ui) {
     Section::new(tl!("Align and Distribute")).show(ui, |ui, _| {
-        AlignBar::new().show(ui);
+        crate::align_bar::bar(app, ui);
     });
 }
 
 /// Several layers selected with the Background active: Photoshop's Properties keeps Align and
 /// Distribute for the selection there, above the Document properties (#4608).
-pub fn selection_align(ui: &mut egui::Ui) {
-    align_and_distribute(ui);
+pub fn selection_align(app: &PhotocraftApp, ui: &mut egui::Ui) {
+    align_and_distribute(app, ui);
 }
 
 /// The Quick Actions a layer kind offers, as (label, command id), Photoshop-style: pixel layers get

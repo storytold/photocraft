@@ -189,12 +189,44 @@ pub(crate) fn toggle_char_style(app: &mut PhotocraftApp, which: CharToggle) {
 }
 
 /// ⌥↑/↓ leading, ⇧⌥↑/↓ baseline shift and ⌥←/→ tracking: steps every selected character from its
-/// own value (`key` is `leadingBy`, `baselineShiftBy` or `trackingBy`).
+/// own value (`key` is `leadingBy`, `baselineShiftBy` or `trackingBy`). With a bare caret in
+/// non-empty text, baseline shift sets the caret's pending typing style (#17903); leading keeps
+/// doing nothing.
 pub(crate) fn step_char_metric(app: &mut PhotocraftApp, key: &str, by: f32) {
     let Some(ed) = app.ui.text_edit.clone() else { return };
-    let Some(range) = format_range(app, &ed) else { return };
+    let Some(range) = format_range(app, &ed) else {
+        if key == "baselineShiftBy" {
+            super::insertion_style::step_baseline_shift(app, bare_caret_baseline_step(by));
+        }
+        return;
+    };
     // Leading steps in the points the Character panel shows for a scaled layer.
     set_style(app, &ed, range, json!({ key: by, "metricsAsShown": key == "leadingBy" }));
+}
+
+/// The plain ⇧⌥↑/↓ step the editor sends for a selection, in points.
+const SELECTION_BASELINE_STEP: f32 = 2.0;
+
+/// ⇧⌥↑/↓ at a bare caret steps the pending baseline shift by 1 pt, as measured in the reference
+/// application (#17903); the ⌘ variant was not measured and keeps the editor's step.
+fn bare_caret_baseline_step(by: f32) -> f32 {
+    if by.abs() <= SELECTION_BASELINE_STEP { by.signum() } else { by }
+}
+
+/// ⇧⌘> / ⇧⌘< (with or without ⌥) while editing non-empty text with a bare caret (#17903): steps
+/// only the caret's pending typing size so existing characters stay unchanged. Returns `false` when
+/// the command should run on the selection, empty layer or whole layer as usual.
+pub(crate) fn step_bare_caret_size(app: &mut PhotocraftApp, id: &str) -> bool {
+    let by = match id {
+        // The plain key steps a bare caret's size by 1 pt, as measured (#17903); the ⌥ variant was
+        // not measured and keeps its 10 pt step.
+        "type.increaseSize" => 1.0,
+        "type.decreaseSize" => -1.0,
+        "type.increaseSizeMore" => 10.0,
+        "type.decreaseSizeMore" => -10.0,
+        _ => return false,
+    };
+    super::insertion_style::step_size(app, by)
 }
 
 /// ⌥⇧⌘H: flips Hyphenate for the paragraphs the selection (or the caret) is in: off when all of
@@ -441,6 +473,10 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
         let _ = app.run("edit.undo", json!({}));
     }
 }
+
+#[cfg(test)]
+#[path = "bare_caret_pending_style_tests.rs"]
+mod bare_caret_pending_style_tests;
 
 /// #12041: what the Type tool's commit does in a document whose colour mode has no type layers to
 /// keep. The engine side - the mode check, the conversion it reuses and the step's name - is pinned
