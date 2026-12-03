@@ -454,7 +454,7 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
         extra_samples: extras,
         ..Default::default()
     };
-    encode_image(&mut img, Format::Tiff, opts, warnings)
+    encode_image(&img, Format::Tiff, opts, warnings)
 }
 
 /// The layer data (`ImageSourceData`) of a layered TIFF saved from `file`, adjusted the way

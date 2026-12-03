@@ -1569,10 +1569,10 @@ pub fn export_preview_png_with_renderer(doc: &Document, renderer: Option<&mut dy
     if let Some(r) = renderer {
         let mut warnings = Vec::new();
         match document_to_preview_with_renderer(doc, &mut warnings, Some(&mut *r)) {
-            Ok(mut img) => {
+            Ok(img) => {
                 // Leave queued diagnostics in the renderer when encoding fails, as a flat
                 // export does, so the caller can still report the fallback reason.
-                let mut res = encode_image(&mut img, Format::Png, &ExportOptions::default(), warnings)?;
+                let mut res = encode_image(&img, Format::Png, &ExportOptions::default(), warnings)?;
                 res.warnings.extend(r.drain_diagnostics());
                 return Ok(res);
             }
@@ -1598,8 +1598,8 @@ pub fn export_preview_png_with_renderer(doc: &Document, renderer: Option<&mut dy
         }
     }
     let mut warnings = Vec::new();
-    let mut img = document_to_preview_with_renderer(doc, &mut warnings, None)?;
-    encode_image(&mut img, Format::Png, &ExportOptions::default(), warnings)
+    let img = document_to_preview_with_renderer(doc, &mut warnings, None)?;
+    encode_image(&img, Format::Png, &ExportOptions::default(), warnings)
 }
 
 /// How a document becomes flat codec pixels, a band of rows at a time: [`document_to_image`]
@@ -1943,9 +1943,10 @@ pub fn export_flat_with_renderer(
         let cmyk_target = format.caps().layouts.iter().any(|layout| layout.is_cmyk());
         let lab_target = format.caps().layouts.iter().any(|layout| layout.is_lab());
         match document_to_image_for_with_renderer(doc, &mut warnings, cmyk_target, lab_target, ctl, Some(r)) {
-            Ok(img) => {
+            Ok(mut img) => {
                 ctl.check().map_err(|_| IoError::Cancelled)?;
                 ctl.progress(composite_share(format));
+                strip_xmp(&mut img.meta, opts);
                 let mut img = prepare_flat(img, format, &mut warnings)?;
                 if format == Format::Tga {
                     img = tga_image(doc, img, opts.tga_bits, opts.preserve_alpha, &mut warnings)?;
@@ -1959,9 +1960,10 @@ pub fn export_flat_with_renderer(
                 if format == Format::Tiff {
                     warnings.extend(crate::tiff_layers::flat_transparency_and_channels(doc, &mut img, opts.tiff_transparency, opts.preserve_alpha)?);
                 }
+                strip_exif(&mut img, format, opts, &mut warnings);
                 // Drain only once encoding succeeded: if it fails, the queued diagnostics stay
                 // with the renderer for the caller to report alongside the error.
-                let mut res = encode_image(&mut img, format, opts, warnings)?;
+                let mut res = encode_image(&img, format, opts, warnings)?;
                 res.warnings.extend(r.drain_diagnostics());
                 return Ok(res);
             }
@@ -1995,9 +1997,10 @@ pub fn export_flat_with_renderer(
     let mut warnings = Vec::new();
     let cmyk_target = format.caps().layouts.iter().any(|layout| layout.is_cmyk());
     let lab_target = format.caps().layouts.iter().any(|layout| layout.is_lab());
-    let img = document_to_image_for_with_renderer(doc, &mut warnings, cmyk_target, lab_target, ctl, None)?;
+    let mut img = document_to_image_for_with_renderer(doc, &mut warnings, cmyk_target, lab_target, ctl, None)?;
     ctl.check().map_err(|_| IoError::Cancelled)?;
     ctl.progress(composite_share(format));
+    strip_xmp(&mut img.meta, opts);
     let mut img = prepare_flat(img, format, &mut warnings)?;
     if format == Format::Tga {
         img = tga_image(doc, img, opts.tga_bits, opts.preserve_alpha, &mut warnings)?;
@@ -2011,19 +2014,17 @@ pub fn export_flat_with_renderer(
     if format == Format::Tiff {
         warnings.extend(crate::tiff_layers::flat_transparency_and_channels(doc, &mut img, opts.tiff_transparency, opts.preserve_alpha)?);
     }
-    encode_image(&mut img, format, opts, warnings)
+    strip_exif(&mut img, format, opts, &mut warnings);
+    encode_image(&img, format, opts, warnings)
 }
 
 /// Export As's Metadata: None drops the XMP packet, which lists the text of every type layer and
 /// one id per placed document (#647), and the free-form descriptions, which can hold the same
-/// sensitive text. EXIF removal is a separate opt-in for flat exports.
-fn filter_metadata(meta: &mut codecs::Metadata, opts: &ExportOptions) {
+/// sensitive text.
+fn strip_xmp(meta: &mut codecs::Metadata, opts: &ExportOptions) {
     if opts.xmp == XmpEmbed::None {
         meta.xmp = None;
         meta.text.clear();
-    }
-    if opts.strip_exif {
-        meta.exif = None;
     }
 }
 
@@ -2213,7 +2214,10 @@ fn stream_png_with_renderer(
     // One blank row through the same steps as the bands gives the file's layout, profile and
     // metadata (and their warnings) before anything is rendered.
     let mut meta = src.meta();
-    filter_metadata(&mut meta, opts);
+    strip_xmp(&mut meta, opts);
+    if opts.strip_exif {
+        meta.exif = None;
+    }
     let row = try_buffer(w as usize, src.layout(alpha).channels() * src.sample.bytes()).map(|mut v| {
         v.resize(v.capacity(), 0);
         v
@@ -2392,18 +2396,25 @@ fn with_alpha_channel(doc: &Document, img: Image, channel: &AlphaChannel, what: 
     Ok(Image::from_raw(w, h, ChannelLayout::Rgba, sample, data)?.with_icc(img.icc.clone()).with_meta(img.meta.clone()))
 }
 
-/// Encodes a flat codec image as `format`: the fidelity warnings, then the codec. The end of
-/// every flat export, and of a layered TIFF (whose composite is a flat image to other readers),
-/// so export-wide policies on the image's metadata apply to both.
-pub(crate) fn encode_image(img: &mut Image, format: Format, opts: &ExportOptions, mut warnings: Vec<String>) -> Result<ExportResult, IoError> {
-    filter_metadata(&mut img.meta, opts);
+/// Strip EXIF after the image has the channel layout the codec will actually encode.
+fn strip_exif(img: &mut Image, format: Format, opts: &ExportOptions, warnings: &mut Vec<String>) {
+    if !opts.strip_exif {
+        return;
+    }
+    img.meta.exif = None;
     // These codec routes use EXIF for resolution and can create a new EXIF block from DPI.
-    if opts.strip_exif && (format == Format::WebP || (format == Format::Jpeg && img.layout() == ChannelLayout::Cmyk)) {
+    if format == Format::WebP || (format == Format::Jpeg && img.layout() == ChannelLayout::Cmyk) {
         let dpi = img.meta.dpi.take();
         if opts.encode.embed_metadata && dpi.is_some_and(|dpi| dpi != (72.0, 72.0)) {
             warnings.push("resolution (DPI) omitted because this format stores it in EXIF".into());
         }
     }
+}
+
+/// Encodes a flat codec image as `format`: the fidelity warnings, then the codec. The end of
+/// every flat export, and of a layered TIFF (whose composite is a flat image to other readers),
+/// so export-wide policies on the image's metadata apply to both.
+pub(crate) fn encode_image(img: &Image, format: Format, opts: &ExportOptions, mut warnings: Vec<String>) -> Result<ExportResult, IoError> {
     for w in codecs::fidelity_warnings_with(img, format, &opts.encode) {
         if w.is_fatal() {
             return Err(IoError::Unsupported(w.to_string()));
