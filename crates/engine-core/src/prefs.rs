@@ -111,6 +111,7 @@ choice!(
 choice!(OtherCursor { Standard = "standard", Precise = "precise" } default Standard);
 choice!(CheckerSize { None = "none", Small = "small", Medium = "medium", Large = "large" } default Medium);
 choice!(CheckerColors { Light = "light", Medium = "medium", Dark = "dark", Red = "red", Orange = "orange", Green = "green", Blue = "blue", Purple = "purple", Custom = "custom" } default Light);
+choice!(GuideLineStyle { Lines = "lines", Dashed = "dashedLines" } default Lines);
 choice!(LineStyle { Lines = "lines", Dashed = "dashedLines", Dots = "dots" } default Lines);
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
 choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
@@ -1054,6 +1055,13 @@ impl UnitsAndRulers {
 pub struct GuidesGridAndSlices {
     pub guide_color: String,
     pub guide_style: LineStyle,
+    #[serde(deserialize_with = "artboard_guide_color")]
+    pub artboard_guide_color: String,
+    pub artboard_guide_style: GuideLineStyle,
+    pub show_inactive_artboard_guides: bool,
+    #[serde(deserialize_with = "artboard_guide_color")]
+    pub inactive_artboard_guide_color: String,
+    pub inactive_artboard_guide_style: GuideLineStyle,
     pub smart_guide_color: String,
     pub grid_color: String,
     pub grid_style: LineStyle,
@@ -1065,11 +1073,22 @@ pub struct GuidesGridAndSlices {
     pub show_slice_numbers: bool,
 }
 
+fn artboard_guide_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    parse_hex(&value).ok_or_else(|| serde::de::Error::custom("expected an RGB hex colour"))?;
+    Ok(value)
+}
+
 impl Default for GuidesGridAndSlices {
     fn default() -> Self {
         Self {
             guide_color: "#4affff".into(),
             guide_style: LineStyle::Lines,
+            artboard_guide_color: "#4a84ff".into(),
+            artboard_guide_style: GuideLineStyle::Lines,
+            show_inactive_artboard_guides: false,
+            inactive_artboard_guide_color: "#4a84ff".into(),
+            inactive_artboard_guide_style: GuideLineStyle::Dashed,
             smart_guide_color: "#ff00ff".into(),
             grid_color: "#8c8c8c".into(),
             grid_style: LineStyle::Lines,
@@ -1974,6 +1993,10 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "prefs/artboard_guides_prefs_tests.rs"]
+mod artboard_guides_prefs_tests;
 
 #[cfg(test)]
 #[path = "prefs/raw_defaults_resolution_tests.rs"]
