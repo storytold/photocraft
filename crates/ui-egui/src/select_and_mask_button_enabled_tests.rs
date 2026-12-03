@@ -1,0 +1,66 @@
+//! #18178: the options bar's Select and Mask… button stays enabled with no selection, and opens
+//! the workspace; the Select menu keeps today's `select.refineEdge` rule.
+use craft::ui::runtime::commands::CommandRef;
+use egui::vec2;
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use serde_json::json;
+
+use super::{SELECT_AND_MASK, command_states};
+use crate::PhotocraftApp;
+use crate::Services;
+use crate::state::Tool;
+
+fn app_with_doc() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app
+}
+
+fn button_state_enabled(app: &PhotocraftApp) -> bool {
+    command_states(app).into_iter().find(|(c, _)| *c == CommandRef::new(SELECT_AND_MASK)).is_some_and(|(_, s)| s.is_enabled())
+}
+
+#[test]
+fn options_bar_select_and_mask_stays_enabled_without_a_selection() {
+    let mut app = app_with_doc();
+    assert!(app.session.active().unwrap().doc.selection.is_none());
+    assert!(button_state_enabled(&app), "options bar publishes enabled with no selection");
+    assert!(!crate::menus::is_enabled(&app, SELECT_AND_MASK), "Select menu stays greyed with no selection");
+
+    app.run("select.all", json!({})).unwrap();
+    assert!(button_state_enabled(&app), "options bar stays enabled with a selection");
+    assert!(crate::menus::is_enabled(&app, SELECT_AND_MASK), "Select menu follows refineEdge with a selection");
+}
+
+#[test]
+fn options_bar_select_and_mask_opens_the_same_workspace_as_the_menu() {
+    let mut app = app_with_doc();
+    app.run("select.all", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, SELECT_AND_MASK, json!({})).unwrap();
+    assert!(app.select_mask_target.is_some(), "button path opens Select and Mask via select.selectAndMask");
+}
+
+fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+        app.sync_views();
+        app.ui.tool = Tool::SingleRowMarquee;
+        app
+    });
+    h.run_steps(8);
+    h
+}
+
+#[test]
+fn marquee_options_bar_button_is_live_without_a_selection() {
+    let h = harness();
+    assert!(h.state().session.active().unwrap().doc.selection.is_none());
+    let button = h.get_by_role_and_label(egui::accesskit::Role::Button, "Select and Mask…");
+    assert!(!button.accesskit_node().is_disabled(), "Single Row Marquee: button is enabled with no selection");
+}
