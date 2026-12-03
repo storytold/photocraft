@@ -11,7 +11,7 @@ use std::sync::Arc;
 use craft::host::Host;
 use craft::i18n::Lang;
 use craft::ui::contract::Bind;
-use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 #[cfg(test)]
 use craft::ui::patterns::preferences::PrefValue;
 use craft::ui::patterns::preferences::{
@@ -23,7 +23,7 @@ use craft::ui::runtime::requests::ColorRequest;
 use photocraft_engine::prefs::SECTIONS;
 use serde_json::{Value, json};
 
-use super::custom_rows::PrefsCustom;
+use super::custom_rows::{PrefsCustom, RangeNotice};
 use super::fields::{PrefPages, rules};
 use crate::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
@@ -101,7 +101,7 @@ type Edits = (Value, Vec<String>);
 
 /// What OK answers with: the edits the window made that no pass has handed on yet, and the range alert of a value
 /// clamped in the pass that closed it (Enter in a field is also the window's OK).
-pub(crate) struct PrefsAnswer(Vec<Edits>, Option<String>);
+pub(crate) struct PrefsAnswer(Vec<Edits>, Option<RangeNotice>);
 
 /// The open Preferences window, a dialog on the framework's host under the key `preferences`.
 pub(crate) struct PrefsDialog {
@@ -120,8 +120,8 @@ pub(crate) struct PrefsDialog {
     custom: PrefsCustom,
     /// The colour row whose swatch was pressed, until `take` opens the picker for it.
     pick: Option<ColorRequest>,
-    /// The message of a typed value a custom row clamped to its range, until `take` opens the alert for it.
-    range_alert: Option<String>,
+    /// A typed value a custom row could not keep, until `take` opens its alert.
+    range_alert: Option<RangeNotice>,
     /// The edits Apply or OK made, until `take` writes them.
     edits: Vec<Edits>,
 }
@@ -200,8 +200,8 @@ impl StackDialog for PrefsDialog {
         if let Some(request) = out.pick_color.or_else(|| self.custom.take_pending_color()) {
             self.pick = Some(request);
         }
-        if let Some(message) = ui.data_mut(|data| data.remove_temp::<String>(super::custom_rows::range_alert_id())) {
-            self.range_alert = Some(message);
+        if let Some(notice) = ui.data_mut(|data| data.remove_temp::<RangeNotice>(super::custom_rows::range_alert_id())) {
+            self.range_alert = Some(notice);
         }
         self.file_edits();
         out.closed.map(|closed| match closed {
@@ -345,8 +345,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(request) = picked {
         crate::color_picker_ui::open_for_window(app, PickWindow::Preferences, request);
     }
-    if let Some(message) = range_alert {
-        let _ = crate::dialogs::alerts::alert(app, message);
+    if let Some(notice) = range_alert {
+        let _ = crate::dialogs::alerts::show(app, Alert::new(notice.title, notice.message));
     }
     // The reset button requests its own confirmation, even when Preferences closes in this pass.
     if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_warning_dialogs_id())).unwrap_or(false) {
