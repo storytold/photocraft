@@ -731,6 +731,8 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
         | "layer.smartObjects.convertToLayers"
         | "layer.smartObjects.exportSvg"
         | "layer.smartObjects.updateSvg" => &["path"],
+        // The engine passes a linked smart object's file here before Stack Mode re-renders it (#18298).
+        id if id.starts_with("layer.smartObjects.stackMode.") => &["path"],
         "image.mode.rgb" | "image.mode.grayscale" | "image.mode.cmyk" | "image.mode.lab" => &["profile"],
         "edit.assignProfile" | "edit.convertToProfile" | "edit.profileInfo" | "view.proofSetup" | "view.gamutWarning" => &["profile"],
         // New Document's Color Profile (#321) can name an .icc file.
