@@ -232,7 +232,16 @@ pub fn apply_coverage(
     paint: &Region,
     blend: BlendMode,
 ) -> Rect {
-    composite_coverage(target, rect, cov, opacity, selection, lock_transparency, paint, blend, false)
+    composite_coverage(target, &CoverageMix { rect, cov, opacity, selection, lock_transparency }, paint, blend, false, None)
+}
+
+/// Parameters for compositing a coverage map onto a target surface.
+pub struct CoverageMix<'a> {
+    pub rect: Rect,
+    pub cov: &'a [f32],
+    pub opacity: f32,
+    pub selection: Option<&'a Surface>,
+    pub lock_transparency: bool,
 }
 
 /// [`apply_coverage`] for the History Brush (#14701): in Normal mode the paint image *replaces*
@@ -250,21 +259,18 @@ pub fn restore_coverage(
     paint: &Region,
     blend: BlendMode,
 ) -> Rect {
-    composite_coverage(target, rect, cov, opacity, selection, lock_transparency, paint, blend, true)
+    composite_coverage(target, &CoverageMix { rect, cov, opacity, selection, lock_transparency }, paint, blend, true, None)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn composite_coverage(
-    target: &mut Surface,
-    rect: Rect,
-    cov: &[f32],
-    opacity: f32,
-    selection: Option<&Surface>,
-    lock_transparency: bool,
-    paint: &Region,
-    blend: BlendMode,
-    replace: bool,
-) -> Rect {
+/// [`restore_coverage`] in Dissolve mode for Indexed Color and Bitmap documents (#17839): each
+/// pixel is either left alone or replaced by its whole source pixel with probability
+/// `cov × opacity × selection`, never blended.
+pub fn restore_coverage_dissolve(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, seed: u64) -> Rect {
+    composite_coverage(target, mix, paint, BlendMode::Dissolve, true, Some(seed))
+}
+
+fn composite_coverage(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, blend: BlendMode, replace: bool, dissolve_seed: Option<u64>) -> Rect {
+    let CoverageMix { rect, cov, opacity, selection, lock_transparency } = *mix;
     if rect.is_empty() {
         return Rect::EMPTY;
     }
@@ -289,16 +295,22 @@ fn composite_coverage(
             }
             None => 1.0,
         };
-        let k = (c * opacity * sel).min(1.0);
+        let mut k = (c * opacity * sel).min(1.0);
         if k <= 0.0 {
             continue;
+        }
+        if let Some(seed) = dissolve_seed {
+            if crate::rng::hash2(x, y, seed) >= k {
+                continue;
+            }
+            k = 1.0;
         }
         let px = &mut region[i * n..(i + 1) * n];
         if lock_transparency && a.is_some_and(|a| px[a] <= 0.0) {
             continue;
         }
         let src = paint.px(x, y);
-        if blend == BlendMode::Normal {
+        if blend == BlendMode::Normal || dissolve_seed.is_some() {
             match a {
                 Some(a) if replace && !lock_transparency => mix_premultiplied(px, src, a, k),
                 _ => over_native(&fmt, px, src, k, lock_transparency),
