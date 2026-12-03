@@ -169,3 +169,26 @@ fn bitmap_darken_and_lighten_compare_pixel_by_pixel_and_other_modes_unchanged() 
         assert!(mid > 10 && mid < 245, "{mode:?} keeps blending at opacity 49 %: got {mid}");
     }
 }
+
+#[test]
+fn indexed_low_flow_drag_keeps_the_blended_restore() {
+    // Not measured in #17837: a drag of low-flow dabs keeps today's fractional restore, so the
+    // middle of the drag moves part of the way from red toward the grey source.
+    let mut s = indexed_session();
+    s.execute("paint.historyBrush", json!({"points": [[20, 40], [30, 40]], "size": 20, "hardness": 100, "opacity": 100, "flow": 10, "snapshot": 0})).unwrap();
+    let got = rgb8(&s, 25, 40);
+    assert!(got != RED && got != GREY, "a low-flow drag restores part of the way, got {got:?}");
+}
+
+#[test]
+fn indexed_live_stroke_is_not_committed_over_the_threshold() {
+    use crate::retouch_cmds::{LiveRetouch, LiveRetouchExt};
+    // The live preview blends at opacity 49; the committed stroke must still change nothing.
+    let mut s = indexed_session();
+    let before = snapshot_pixels(&s);
+    let p = json!({"points": [[30, 40], [34, 40]], "size": 20, "hardness": 100, "opacity": 49, "snapshot": 0});
+    let live = LiveRetouch::begin(&s, "paint.historyBrush", &p).unwrap();
+    s.offer_live_retouch(live).unwrap();
+    s.execute("paint.historyBrush", p).unwrap();
+    assert_eq!(snapshot_pixels(&s), before, "Indexed opacity 49 drag changes no pixel, live or not");
+}

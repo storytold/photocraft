@@ -179,9 +179,21 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     // thin stroke across a large canvas would still ask for the whole box. Refuse it from the
     // points and brush size, before the source surface is cloned or anything is rendered (#4961).
     reject_huge_stroke(CMD, &stroke)?;
-    let live = s.live_commit.take().filter(|l| l.matches(s, CMD, p, &stroke.points));
-    let from_live = live.is_some();
     let erase = flag(p, "eraseToHistory", false);
+    // #17837: in Indexed Color and Bitmap documents, History Brush works as Threshold: a hard
+    // aliased disc regardless of hardness, opacity < 50 % changes nothing while still recording
+    // "History Brush", >= 50 % copies full source pixels, and a single click ignores low Flow.
+    // A drag of low-flow dabs was not measured and keeps today's blended restore.
+    let doc_mode = s.active().map(|st| st.doc.mode);
+    let threshold = !erase
+        && super::targets_pixels(p)
+        && mode != BlendMode::Dissolve
+        && matches!(doc_mode, Some(photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap))
+        && (stroke.points.len() == 1 || stroke.brush.flow >= 1.0);
+    // The live preview blends through the ordinary coverage, so a Threshold stroke renders itself
+    // instead of committing the previewed pixels.
+    let live = s.live_commit.take().filter(|l| !threshold && l.matches(s, CMD, p, &stroke.points));
+    let from_live = live.is_some();
     let src_surface = history_source(s, id, p, CMD)?;
     let label = if erase { "History Eraser" } else { "History Brush" };
     let dmg = run_stroke(s, label, id, p, |pre, surf, sel, lock| {
@@ -191,13 +203,6 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let fmt = surf.format();
         let src = if src_surface.format() == fmt { src_surface } else { src_surface.convert(fmt) };
-        // #17837: in Indexed Color and Bitmap documents, History Brush works as Threshold: a hard
-        // aliased disc regardless of hardness, opacity < 50 % changes nothing while still recording
-        // "History Brush", >= 50 % copies full source pixels, and a single click ignores low Flow.
-        let threshold = !erase
-            && super::targets_pixels(p)
-            && mode != BlendMode::Dissolve
-            && matches!(pre.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap);
         let (bounds, cov) = if erase {
             coverage(CMD, &stroke)?
         } else if threshold {
