@@ -1650,7 +1650,16 @@ fn paint_color_table(doc: &photocraft_doc::Document, p: &Value) -> Option<photoc
 fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
     let mut px = [c];
     if !table.colors.is_empty() {
-        photocraft_algo::quantize::quantize(&mut px, 1, &table.colors, photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
+        // The transparent slot's stored RGB is not a paint colour. Keep the other entries in
+        // table order for nearest-colour ties; the quantizer's returned indices are unused.
+        let colors: std::borrow::Cow<'_, [[u8; 3]]> = match table.transparent {
+            Some(index) => std::borrow::Cow::Owned(table.colors.iter().enumerate().filter_map(|(i, c)| (i != usize::from(index)).then_some(*c)).collect()),
+            None => std::borrow::Cow::Borrowed(&table.colors),
+        };
+        if colors.is_empty() {
+            return [0.0; 4];
+        }
+        photocraft_algo::quantize::quantize(&mut px, 1, &colors, photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
     }
     let [c] = px;
     c
@@ -1663,6 +1672,12 @@ fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: 
     if table.colors.is_empty() {
         return;
     }
+    // Filter once per stroke update, not per pixel/tile. Transparency still controls binary
+    // alpha, but its stored RGB must never win the opaque nearest-colour search (#17603).
+    let colors: std::borrow::Cow<'_, [[u8; 3]]> = match table.transparent {
+        Some(index) => std::borrow::Cow::Owned(table.colors.iter().enumerate().filter_map(|(i, c)| (i != usize::from(index)).then_some(*c)).collect()),
+        None => std::borrow::Cow::Borrowed(&table.colors),
+    };
     let fmt = surf.format();
     let n = fmt.channels();
     let mut enc = [0.0f32; 8];
@@ -1672,6 +1687,11 @@ fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: 
             continue;
         }
         let (before, mut data) = (pre.read_region(t), surf.read_region(t));
+        if colors.is_empty() {
+            // A table containing only transparency has no colour the Brush can paint.
+            surf.write_region(t, &before);
+            continue;
+        }
         let (mut changed, mut px) = (Vec::new(), Vec::new());
         for (i, (q, b)) in data.chunks_exact(n).zip(before.chunks_exact(n)).enumerate() {
             if q != b {
@@ -1683,7 +1703,7 @@ fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: 
             continue;
         }
         let w = px.len();
-        photocraft_algo::quantize::quantize(&mut px, w, &table.colors, photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
+        photocraft_algo::quantize::quantize(&mut px, w, &colors, photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
         let mut mapped = changed.into_iter().zip(px).peekable();
         for (i, q) in data.chunks_exact_mut(n).enumerate() {
             if let Some((_, c)) = mapped.next_if(|(j, _)| *j == i) {
@@ -1697,6 +1717,10 @@ fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "brush_indexed_transparent_slot_tests.rs"]
+mod brush_indexed_transparent_slot_tests;
 
 #[cfg(test)]
 #[path = "../pencil_color_channel_grey_tests.rs"]
