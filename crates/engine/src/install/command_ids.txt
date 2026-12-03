@@ -637,6 +637,7 @@ layer.copyToDocument
 prefs.get
 prefs.set
 prefs.reset
+prefs.resetWarningDialogs
 edit.preferences.general
 edit.preferences.interface
 edit.preferences.workspace
@@ -813,6 +814,7 @@ layer.new.artboardFromLayers
 layer.artboard.set
 view.clearSelectedArtboardGuides
 layer.artboard.addBeside
+view.show.artboardNames
 file.export.artboardsToFiles
 file.export.artboardsToPdf
 filter.liquify

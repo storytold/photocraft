@@ -703,12 +703,12 @@ pub fn content_aware_move_params(app: &PhotocraftApp, offset: [i64; 2]) -> Value
 
 /// Object Selection: the dragged rectangle. A click (or a sub-2 px nudge) cannot be a
 /// rectangle: with Object Finder on it selects the object under the pointer, the one hovering
-/// highlighted (#4087), and finding nothing stays silent. With it off it falls back to a Quick
-/// Selection dab at the brush size instead of looking dead (⌥ or Subtract mode subtracts,
-/// otherwise it adds). Larger drags run the rectangle GrabCut; one that finds nothing opens the
-/// reference application's alert with "Don't show again" (#12861). Both combine as the options
-/// bar's New / Add / Subtract / Intersect buttons say, with ⇧ adding, ⌥ subtracting and ⇧⌥
-/// intersecting (#12853).
+/// highlighted (#4087), and finding nothing stays silent. With it off a click or a nudge does
+/// nothing at all: no selection, no History state and no message, so the tool is not mistaken
+/// for a Quick Selection brush (#12864). Larger drags run the rectangle GrabCut; one that finds
+/// nothing opens the reference application's alert with "Don't show again" (#12861). Both
+/// combine as the options bar's New / Add / Subtract / Intersect buttons say, with ⇧ adding, ⌥
+/// subtracting and ⇧⌥ intersecting (#12853).
 pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], mods: Mods) {
     // Indexed Color and Bitmap: the reference application's alert with OK (#12867), and nothing runs.
     if let Some(why) = app.session.active().and_then(|st| photocraft_engine::smartselect_cmds::object_mode_refusal(st.doc.mode)) {
@@ -742,10 +742,7 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
         return;
     }
     if w < 2.0 || h < 2.0 {
-        let size = app.session.tools.brush.size;
-        let mode = if mods.alt || mode == "subtract" { "subtract" } else { "add" };
-        let r = app.run("select.quick", json!({"points": [[end[0], end[1]]], "size": size, "mode": mode, "sampleAllLayers": sample_all}));
-        report_smart_result(app, r, tl!("Quick Selection found nothing there"));
+        // Object Finder off: the click has nothing to select from, so it does nothing (#12864).
         return;
     }
     let r = app.run(
@@ -837,6 +834,10 @@ mod remove_options_bar_labels_tests;
 #[cfg(test)]
 #[path = "remove_pending_undo_tests.rs"]
 mod remove_pending_undo_tests;
+
+#[cfg(test)]
+#[path = "object_selection_finder_off_tests.rs"]
+mod object_selection_finder_off_tests;
 
 #[cfg(test)]
 #[path = "../smudge_bar_angle_tests.rs"]

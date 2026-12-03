@@ -269,8 +269,8 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut sent = Vec::new();
     let props = LeadProps {
         home_on: on,
-        // With no documents and auto-show on, Home can't be dismissed (there is nothing behind it).
-        home_enabled: documents > 0 || !auto,
+        // Escape can reveal an empty workspace even while auto-show remains on.
+        home_enabled: documents > 0 || !on,
         tool: app.ui.tool,
         warping: app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()),
         out: Outbox::new(&mut sent),
@@ -278,7 +278,7 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let _ = MemoView::new("bar-lead", props, lead_view).show(ui);
     for event in sent {
         match event {
-            LeadEvent::Home => app.ui.chrome.home = if on { None } else { Some(documents) },
+            LeadEvent::Home => crate::canvas::start_screen::toggle_home(app),
             LeadEvent::Reset(reset) => {
                 if let Err(e) = crate::menus::invoke(app, ui.ctx(), reset.command(), json!({})) {
                     app.ui.status = e;

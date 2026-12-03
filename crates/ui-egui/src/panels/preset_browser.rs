@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
-use super::preset_panels::{PresetUi, run, tool_presets};
+use super::preset_panels::{PresetUi, current_tool_only, remember_current_tool_only, run, tool_presets};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -349,11 +349,74 @@ fn swatch_thumb(inputs: &PanelInputs<Vec<Swatch>>, cx: &ContentPainterCx, rect: 
 
 // ------------------------------------------------------------------ Gradients
 
-/// A gradient chip over `stops`, resolved against the current colours.
-fn paint_gradient(cx: &ContentPainterCx, rect: Rect, stops: &[(f32, [f32; 4])]) {
+/// A horizontal gradient chip for the preset popup and list rows.
+fn paint_gradient_strip(cx: &ContentPainterCx, rect: Rect, stops: &[(f32, [f32; 4])]) {
     let colors: Vec<(f32, Srgba)> = stops.iter().map(|&(at, c)| (at, Srgba::new(c[0], c[1], c[2], c[3]))).collect();
     let (radius, edge) = GradientRamp::chip_look(&cx.style_cx());
     GradientRamp::paint_chip(cx, rect, radius, &colors, edge);
+}
+
+/// Reorients the existing ramp's premultiplied vertex colours along the square's main diagonal.
+fn diagonal_gradient_mesh(rect: Rect, colors: &[(f32, Srgba)]) -> Option<egui::Mesh> {
+    use craft::behavior::Axis;
+    use craft::ui::primitives::ramp;
+    use craft::ui::style::DataColor;
+
+    if !rect.is_finite() || !(rect.width() > 0.0 && rect.height() > 0.0) {
+        return None;
+    }
+    let stops: Vec<_> = colors.iter().map(|&(at, color)| (at, DataColor::new(Color32::from(color)))).collect();
+    let strip = ramp(Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), egui::CornerRadius::ZERO, &stops, Axis::X).into_iter().find_map(|shape| match shape {
+        egui::Shape::Mesh(mesh) => Some(mesh),
+        _ => None,
+    })?;
+    // The ramp's vertices are pairs; leave an incomplete final pair out of the contour marks.
+    let (pairs, _) = strip.vertices.as_chunks::<2>();
+    let mut marks: Vec<_> = pairs.iter().map(|[first, _]| (first.pos.x, first.color)).collect();
+    let original = marks.clone();
+    // Include the contour's turn at 1/2, and enough edge samples for mesh_in's rounded corners.
+    // Interpolate premultiplied sRGB vertex values just as the shared ramp does.
+    for sample in 1..64 {
+        let at = sample as f32 / 64.0;
+        let between = original.windows(2).find_map(|pair| {
+            let [a, b] = pair else { return None };
+            (a.0 < at && b.0 > at).then_some((*a, *b))
+        });
+        if let Some((a, b)) = between {
+            let color = a.1.lerp_to_gamma(b.1, (at - a.0) / (b.0 - a.0));
+            marks.push((at, color));
+        }
+    }
+    marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut mesh = egui::Mesh::default();
+    for (at, color) in marks {
+        let (a, b) = if at <= 0.5 { (pos2(2.0 * at, 0.0), pos2(0.0, 2.0 * at)) } else { (pos2(1.0, 2.0 * at - 1.0), pos2(2.0 * at - 1.0, 1.0)) };
+        let base = u32::try_from(mesh.vertices.len()).ok()?;
+        let second = base.checked_add(1)?;
+        let point = |p: Pos2| pos2(rect.left() + p.x * rect.width(), rect.top() + p.y * rect.height());
+        mesh.colored_vertex(point(a), color);
+        mesh.colored_vertex(point(b), color);
+        if base >= 2 {
+            mesh.add_triangle(base - 2, base - 1, base);
+            mesh.add_triangle(base - 1, second, base);
+        }
+    }
+    Some(mesh)
+}
+
+/// A square panel thumbnail over the theme checkerboard, with the shared chip's corners and edge.
+fn paint_gradient(cx: &ContentPainterCx, rect: Rect, stops: &[(f32, [f32; 4])]) {
+    use craft::ui::primitives::{Checker, PaintShape, StrokeWidth};
+
+    let colors: Vec<_> = stops.iter().map(|&(at, c)| (at, Srgba::new(c[0], c[1], c[2], c[3]))).collect();
+    let (radius, edge) = GradientRamp::chip_look(&cx.style_cx());
+    if let Some(mesh) = diagonal_gradient_mesh(rect, &colors) {
+        if colors.iter().any(|(_, color)| color.a < 1.0) {
+            cx.checker_with(&Checker::new(), rect, radius);
+        }
+        cx.mesh_in(rect, radius, mesh);
+    }
+    cx.with_draw(|draw| draw.stroke(&PaintShape::Rect(rect, radius), StrokeWidth::Thin, edge));
 }
 
 /// Window › Gradients: a click selects the gradient for the Gradient tool, a double click or a drop on the canvas
@@ -361,9 +424,10 @@ fn paint_gradient(cx: &ContentPainterCx, rect: Rect, stops: &[(f32, [f32; 4])]) 
 pub fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // PLAN: the current-gradient strip above the browser needs a painter component; the browser's selected row shows it.
     let (names, inputs) = gradient_inputs(app);
-    let source = panel_source(inputs, gradient_thumb);
+    let grid = app.ui.presets_ui.browsers.get(GRADIENTS.id).is_none_or(|state| state.view == PresetView::Grid);
+    let source = if grid { panel_source(inputs, gradient_diagonal_thumb) } else { panel_source(inputs, gradient_thumb) };
     let zone = canvas_zone(app);
-    let look = Look { cell: Some(CellShape::ratio(32, 18)), ..Look::default() };
+    let look = Look { cell: Some(if grid { CellShape::Square } else { CellShape::ratio(32, 18) }), ..Look::default() };
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, GRADIENTS, &source, look);
     apply(app, ui.ctx(), GRADIENTS, &names, &keys, events);
 }
@@ -387,6 +451,14 @@ type ResolvedGradient = (String, Vec<(f32, [f32; 4])>);
 
 /// A gradient panel thumbnail: the preset's stops, resolved against the current colours.
 fn gradient_thumb(inputs: &PanelInputs<Vec<ResolvedGradient>>, cx: &ContentPainterCx, rect: Rect, info: ThumbInfo<'_, PresetKey>) {
+    if let PresetKey::Item(name) = info.key
+        && let Some((_, stops)) = inputs.thumbs.iter().find(|(preset, _)| preset == name)
+    {
+        paint_gradient_strip(cx, rect, stops);
+    }
+}
+
+fn gradient_diagonal_thumb(inputs: &PanelInputs<Vec<ResolvedGradient>>, cx: &ContentPainterCx, rect: Rect, info: ThumbInfo<'_, PresetKey>) {
     if let PresetKey::Item(name) = info.key
         && let Some((_, stops)) = inputs.thumbs.iter().find(|(preset, _)| preset == name)
     {
@@ -798,7 +870,7 @@ pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, 
 /// Window › Tool Presets: a click applies the preset's tool and options. Current Tool Only lists the current tool's
 /// presets.
 pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let only = app.ui.presets_ui.current_tool_only;
+    let only = current_tool_only(app);
     let current = app.ui.tool;
     let presets: Vec<(String, String)> = app
         .session
@@ -820,12 +892,12 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let look = Look {
         list: true,
         flat: true,
-        empty: Some(if only { tl!("No presets for the current tool.") } else { tl!("No tool presets.") }),
+        empty: Some(if only { tl!("No tool presets are defined for the current tool.") } else { tl!("No tool presets.") }),
         leading: Some(Box::new(leading)),
         ..Look::default()
     };
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, TOOL_PRESETS, &source, look);
-    app.ui.presets_ui.current_tool_only = flag.get();
+    remember_current_tool_only(app, flag.get());
     apply(app, ui.ctx(), TOOL_PRESETS, &[], &keys, events);
 }
 
@@ -1156,3 +1228,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tool_presets_row_icon_tests.rs"]
 mod tool_presets_row_icon_tests;
+
+#[cfg(test)]
+#[path = "gradients_panel_thumbnail_tests.rs"]
+mod gradients_panel_thumbnail_tests;
