@@ -319,8 +319,24 @@ fn rejected_slice_options_change_nothing() {
 #[test]
 fn slice_edit_schemas_name_all_supported_keys() {
     let options = [
-        "rect", "x", "y", "width", "height", "name", "kind", "type", "url", "target", "message", "alt", "cellText", "cellTextIsHtml", "horizontalAlign",
-        "verticalAlign", "background", "outsets",
+        "rect",
+        "x",
+        "y",
+        "width",
+        "height",
+        "name",
+        "kind",
+        "type",
+        "url",
+        "target",
+        "message",
+        "alt",
+        "cellText",
+        "cellTextIsHtml",
+        "horizontalAlign",
+        "verticalAlign",
+        "background",
+        "outsets",
     ];
     let addresses = ["slice", "number"];
     let set_keys = [&addresses[..], &options[..]].concat();
