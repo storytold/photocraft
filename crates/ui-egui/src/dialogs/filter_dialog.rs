@@ -1133,16 +1133,29 @@ pub fn params_of(f: &Map<String, Value>) -> Value {
     Value::Object(f.iter().filter(|(k, v)| !k.starts_with("__") && !unset(k, v)).map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
+/// The EXR Parts form displays a filename without an editable value. Both authorization and
+/// execution use the full path captured when the user chose the file.
+pub(crate) fn with_exr_parts_source(app: &PhotocraftApp, command: &str, mut params: Value) -> Value {
+    if command == "file.openExrParts"
+        && let Some(path) = crate::dialogs::params::captured(app, command).get("path").and_then(Value::as_str)
+    {
+        params["path"] = json!(path);
+    }
+    params
+}
+
 /// Runs the confirmed dialog of `command`: the command with the dialog's parameters, then settles
 /// the filter preview and the playing action, and remembers the values on success.
 pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, result: ParamResult) -> Result<Value, String> {
     let dialog = result.id;
     if crate::actions::record_again::owns_dialog(app, dialog) {
-        return crate::actions::record_again::confirm(app, dialog, &result.key, command_params(&result.key, &result.fields));
+        let key = &result.key;
+        let params = with_exr_parts_source(app, key, command_params(key, &result.fields));
+        return crate::actions::record_again::confirm(app, dialog, key, params);
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
     let token = crate::actions::token_of(app, dialog);
-    let params = command_params(command, &result.fields);
+    let params = with_exr_parts_source(app, command, command_params(command, &result.fields));
     let captured = crate::dialogs::params::captured(app, command);
     if let Err(error) = crate::actions::authorize_panel_preview(app, dialog, command, &params) {
         app.filter_preview = None;

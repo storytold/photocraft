@@ -93,10 +93,17 @@ fn open_exr_parts_shows_import_warnings_after_confirmation() -> Result<(), Strin
 
         let mut app = new_app();
         let ctx = app.ctx().clone();
-        crate::menus::invoke(&mut app, &ctx, "file.openExrParts", json!({"path": path.to_str().ok_or("EXR fixture path is not UTF-8")?}))?;
+        let path = path.to_str().ok_or("EXR fixture path is not UTF-8")?;
+        crate::menus::invoke(&mut app, &ctx, "file.openExrParts", json!({"path": path}))?;
         let id = top_dialog(&app);
+        assert!(try_set(&mut app, id, "path", json!("another.exr")).is_err(), "the selected file is read-only");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (_, params) = crate::control::dialogs::hosted_command(&app, id).ok_or("missing command for EXR Parts dialog")?;
+            assert_eq!(params["path"], path, "authorization sees the same source as confirmation");
+        }
         assert!(ok(&mut app, id), "{name}: the form closes after opening");
-        let doc = &app.session.active().ok_or("Open EXR Parts did not open a document")?.doc;
+        let doc = &app.session.active().ok_or_else(|| format!("{name}: Open EXR Parts did not open a document: {}", app.ui.status))?.doc;
         assert_eq!(doc.depth, photocraft_color::SampleType::F32);
         assert_eq!(app.ui.status.contains(warning), warns, "{name}");
         assert_eq!(app.ui.notices.iter().filter(|notice| notice.lines.iter().any(|line| line == warning)).count(), usize::from(warns), "{name}");
