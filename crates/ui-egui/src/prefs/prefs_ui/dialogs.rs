@@ -59,10 +59,8 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
             super::shortcuts::open(app, 1);
             Some(Ok(super::shortcuts::control_reply()))
         }
-        "edit.toolbar" => {
-            crate::panels::toolbar::open_drawer(app);
-            Some(Ok(json!({})))
-        }
+        // Its own dialog, Customize Toolbar (#14616), as in the reference application.
+        "edit.toolbar" => dialog(Ok(super::customize_toolbar::open(app))),
         "edit.colorSettings" => {
             // What Monitor Profile resolves to, so a fallback to sRGB is visible (#569): read the displays again now. The
             // dialog draws the line from the note's cell, which `read_now` fills before the dialog's first frame.
