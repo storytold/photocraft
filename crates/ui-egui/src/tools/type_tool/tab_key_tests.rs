@@ -65,6 +65,9 @@ fn shift_tab_keeps_panels_visible_during_type_editing() {
         tap(&mut h, Key::Tab, Modifiers::SHIFT);
         assert!(panels_shown(&h), "{tool:?}: Shift+Tab leaves the panels visible");
         assert!(editor_focused(&h), "{tool:?}: the editor keeps focus");
+        h.event(egui::Event::Text("cd".into()));
+        h.run_steps(2);
+        assert_eq!(h.state_mut().run("type.info", json!({})).unwrap()["text"], "abcd", "{tool:?}: Shift+Tab leaves the text and caret alone");
     }
 }
 
