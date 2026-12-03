@@ -196,10 +196,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             ("history.newSnapshot", json!({}))
         }
         HistoryEvent::NewDocument => {
-            if waits {
-                return;
+            if !waits {
+                crate::dialogs::history_copy::open(app);
             }
-            ("history.newDocument", json!({}))
+            return;
         }
         _ => return,
     };

@@ -645,6 +645,9 @@ fn file_error(operation: &str, path: &str, error: std::io::Error) -> AutomationE
 /// directory capabilities. Automation must use `doc.open`, `doc.save` and
 /// `doc.render` for file effects until those commands are migrated.
 pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
+    if id == "history.newDocument" {
+        return Err(AutomationError::BadRequest("Open the History panel in PhotoCraft and confirm the editing copy there.".into()));
+    }
     let safe_file_command = matches!(
         id,
         "file.new"
