@@ -670,6 +670,28 @@ pub(super) fn refresh_link_or_fail(doc: &mut Document, id: LayerId, recenter: bo
     require_refresh(doc, id, refreshed)
 }
 
+/// A legacy PSD can still have its source canvas in the placed-layer descriptor.
+fn legacy_link_size(sm: &SmartObject) -> Option<(f64, f64)> {
+    use photocraft_io::smart_map::{parse_sold, stored_size};
+
+    let limit = f64::from(photocraft_format::MAX_CANVAS_SIDE);
+    if let Some(size) =
+        sm.psd_raw.as_deref().and_then(|raw| parse_sold(raw)).and_then(|placed| stored_size(&placed.descriptor)).filter(|&(w, h)| w <= limit && h <= limit)
+    {
+        return Some(size);
+    }
+
+    // Old native files only saved the placed pixels. Their bounds are an estimate of the source
+    // canvas when anchored at the placement origin, and can't recover transparent trailing edges.
+    // Don't estimate from a cache with a visible filter or a known gap at the origin.
+    if sm.stack_mode.is_some() || (sm.filters_enabled && sm.smart_filters.iter().any(|filter| filter.visible)) {
+        return None;
+    }
+    let cached = sm.cache.as_ref()?.content_bounds();
+    let [_, _, _, _, x, y] = sm.transform.m;
+    (!cached.is_empty() && f64::from(cached.x0) == x && f64::from(cached.y0) == y).then_some((f64::from(cached.width()), f64::from(cached.height())))
+}
+
 /// Refresh from one authorized snapshot so the new size describes the pixels actually shown.
 fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool) -> Result<bool> {
     let mut sm = smart(doc, id)?.clone();
@@ -680,15 +702,17 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool) -> Result<bool>
     let prepared = (!is_svg || sm.stack_mode.is_some()).then(|| raster_source(&name, &bytes, doc, &sm, is_svg)).transpose()?;
     let frame = prepared.as_ref().map(|img| img.bounds).or_else(|| photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok());
     let size = frame.filter(|r| !r.is_empty()).map(|r| Size::new(r.width(), r.height()));
+    let dimensions = |size: Size| (f64::from(size.width), f64::from(size.height));
     if recenter
         && sm.warp.is_none()
         && sm.perspective.is_none()
         && sm.transform.m[..4] == [1.0, 0.0, 0.0, 1.0]
-        && let (Some(old), Some(new)) = (sm.source_size, size)
+        && let Some(new) = size.map(dimensions)
+        && let Some(old) = sm.source_size.map(dimensions).or_else(|| legacy_link_size(&sm))
         && old != new
     {
-        sm.transform.m[4] += (f64::from(old.width) - f64::from(new.width)) / 2.0;
-        sm.transform.m[5] += (f64::from(old.height) - f64::from(new.height)) / 2.0;
+        sm.transform.m[4] += (old.0 - new.0) / 2.0;
+        sm.transform.m[5] += (old.1 - new.1) / 2.0;
     }
     let pixels = render_source(doc, &sm, &JobCtx::new(), &name, &bytes, is_svg, prepared.as_ref())?;
     sm.cache = Some(pixels);

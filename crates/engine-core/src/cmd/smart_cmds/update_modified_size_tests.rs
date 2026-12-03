@@ -139,7 +139,7 @@ fn saved_source_geometry_centres_an_odd_sized_replacement_after_reopen() {
 }
 
 #[test]
-fn missing_or_invalid_saved_size_keeps_the_origin_until_a_successful_update_seeds_the_size() {
+fn saved_legacy_link_centres_a_resized_source_on_its_first_refresh() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.png");
     let old = Size::new(100, 60);
@@ -159,13 +159,73 @@ fn missing_or_invalid_saved_size_keeps_the_origin_until_a_successful_update_seed
         write_png(&path, first, Rect::from_size(first), [0.0, 0.0, 1.0, 1.0]);
         session.execute(UPDATE, json!({"layer": id.0})).unwrap();
         assert_eq!(smart(&session, id).source_size, Some(first));
-        assert_eq!(smart(&session, id).cache.as_ref().unwrap().content_bounds(), Rect::new(150, 120, 230, 200));
+        assert_eq!(smart(&session, id).cache.as_ref().unwrap().content_bounds(), Rect::new(160, 110, 240, 190), "{saved:?}");
 
         let second = Size::new(60, 60);
         write_png(&path, second, Rect::from_size(second), [0.0, 1.0, 0.0, 1.0]);
         session.execute(UPDATE, json!({"layer": id.0})).unwrap();
-        assert_eq!(smart(&session, id).cache.as_ref().unwrap().content_bounds(), Rect::new(160, 130, 220, 190));
+        assert_eq!(smart(&session, id).cache.as_ref().unwrap().content_bounds(), Rect::new(170, 120, 230, 180), "{saved:?}");
     }
+}
+
+#[test]
+fn saved_legacy_link_keeps_its_origin_when_canvas_size_stays_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.png");
+    let size = Size::new(100, 60);
+    write_png(&path, size, Rect::from_size(size), [1.0, 0.0, 0.0, 1.0]);
+    let (mut session, id) = place(&path, 100);
+    session
+        .edit("Clear recorded source size", |doc, _| {
+            super::smart_mut(doc, id)?.source_size = None;
+            Ok(())
+        })
+        .unwrap();
+    let (mut session, id) = reopen(&session);
+    let original = smart(&session, id).placement_json();
+    write_png(&path, size, Rect::new(30, 20, 50, 30), [0.0, 0.0, 1.0, 1.0]);
+
+    session.execute(UPDATE, json!({"layer": id.0})).unwrap();
+
+    let updated = smart(&session, id);
+    assert_eq!(updated.placement_json(), original);
+    assert_eq!(updated.cache.as_ref().unwrap().content_bounds(), Rect::new(180, 140, 200, 150));
+}
+
+#[test]
+fn saved_psd_source_size_takes_precedence_over_a_sparse_cache() {
+    use photocraft_io::smart_map::{PlacedSpec, sold_bytes};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.png");
+    write_png(&path, Size::new(100, 60), Rect::new(10, 10, 20, 20), [1.0, 0.0, 0.0, 1.0]);
+    let (mut session, id) = place(&path, 100);
+    session
+        .edit("Store legacy placed layer data", |doc, _| {
+            let object = super::smart_mut(doc, id)?;
+            let spec = PlacedSpec {
+                idnt: "link",
+                placed: "instance",
+                transform: object.transform,
+                perspective: None,
+                size: (100.0, 60.0),
+                dpi: 72.0,
+                warp: None,
+                filter_fx: None,
+            };
+            object.source_size = None;
+            object.psd_raw = Some(std::sync::Arc::new(sold_bytes(None, &spec, &mut Vec::new())));
+            Ok(())
+        })
+        .unwrap();
+    let (mut session, id) = reopen(&session);
+    assert!(smart(&session, id).source_size.is_none());
+
+    let resized = Size::new(80, 80);
+    write_png(&path, resized, Rect::from_size(resized), [0.0, 0.0, 1.0, 1.0]);
+    session.execute(UPDATE, json!({"layer": id.0})).unwrap();
+
+    assert_eq!(smart(&session, id).cache.as_ref().unwrap().content_bounds(), Rect::new(160, 110, 240, 190));
 }
 
 #[test]
