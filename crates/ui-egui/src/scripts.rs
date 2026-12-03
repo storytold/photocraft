@@ -132,6 +132,8 @@ impl RunBudget {
         self.open()?;
         let layers = match id {
             // A new document starts with a layer of its own.
+            // Text typed into an existing layer converts it: no new layer.
+            "type.create" if params.get("layer").is_some_and(|l| !l.is_null()) || params.get("intoActive") == Some(&Value::Bool(true)) => 0,
             "layer.new.layer" | "layer.new.group" | "type.create" | "file.new" => 1,
             "layer.duplicate" => copies.max(1),
             // A move with `copy` duplicates the layer where it goes.
@@ -883,7 +885,11 @@ fn ask_picker(app: &mut PhotocraftApp, token: u64, kind: ScriptDialog, args: &Va
             Picked::Contents(files) if multiple => json!(files.into_iter().map(|(n, _)| n).collect::<Vec<_>>()),
             Picked::Contents(files) => json!(files.into_iter().next().map(|(n, _)| n)),
             Picked::Unavailable(why) | Picked::Failed(why) => {
-                app.ui.status = why;
+                let template = "The script's file dialog could not open: {error}";
+                let message = crate::i18n::fmt(tl!(template), &[("error", &why)]);
+                app.scripts.log_line(&message);
+                app.scripts.output_open = true;
+                app.ui.status = message;
                 app.ui.status_error = true;
                 Value::Null
             }

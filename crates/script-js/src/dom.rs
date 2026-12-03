@@ -352,7 +352,7 @@ fn own_element(obj: &JsObject, i: u64) -> Option<JsValue> {
 fn plain_point(region: &JsObject, i: u64) -> Option<(f64, f64)> {
     let point = own_element(region, i)?;
     let point = point.as_object()?;
-    Some((own_element(point, 0)?.as_number()?, own_element(point, 1)?.as_number()?))
+    Some((own_element(&point, 0)?.as_number()?, own_element(&point, 1)?.as_number()?))
 }
 
 /// Whether a held collection array can be emptied and refilled whole: each of its own elements
@@ -1249,7 +1249,7 @@ fn doc_close(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     let (_, entry) = resolve(doc, ctx)?;
     if !discard && entry["dirty"].as_bool().unwrap_or(true) {
         return Err(error(
-            "the document has unsaved changes: close it with SaveOptions.DONOTSAVECHANGES to discard them, or once saveAs() has written a copy of it",
+            "the document has unsaved changes: close it with SaveOptions.DONOTSAVECHANGES (saveAs() first to keep a copy: it leaves the document unsaved)",
         ));
     }
     // "ask" again in the command: changes made since the check above are not thrown away.

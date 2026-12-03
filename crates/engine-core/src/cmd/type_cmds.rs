@@ -1059,12 +1059,24 @@ fn can_become_text(doc: &photocraft_doc::Document, into: LayerId) -> Result<()> 
 /// Checks `type.create`'s `layer` before a floating selection drops (dispatch's admission), so a
 /// layer that can't become text refuses with nothing changed. The edit checks it again.
 pub(crate) fn admit(s: &Session, id: &str, p: &Value) -> Result<()> {
-    if id != "type.create" || p.get("layer").is_none_or(Value::is_null) {
+    if id != "type.create" {
         return Ok(());
     }
-    let Some(into) = super::explicit_layer(s, p)? else { return Err(bad("type.create", "`layer` must name a layer")) };
-    let Some(d) = s.active() else { return Ok(()) };
+    let (Some(into), Some(d)) = (into_layer(s, p)?, s.active()) else { return Ok(()) };
     can_become_text(&d.doc, into)
+}
+
+/// The layer `type.create` turns into text in place: its `layer` (an id, or the name a recorded
+/// step keeps), or the active layer with `intoActive` (what a step recorded on the active layer
+/// keeps, so a replay converts the layer active then). `None` makes a new layer.
+fn into_layer(s: &Session, p: &Value) -> Result<Option<LayerId>> {
+    match p.get("layer") {
+        None | Some(Value::Null) if p.get("intoActive").and_then(Value::as_bool) == Some(true) => {
+            s.active().and_then(|d| d.active_layer).map(Some).ok_or_else(|| bad("type.create", "`intoActive` needs an active layer"))
+        }
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => Ok(Some(super::explicit_layer(s, p)?.ok_or_else(|| bad("type.create", "`layer` must name a layer"))?)),
+    }
 }
 
 const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.1..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam""##;
@@ -1077,7 +1089,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"layer":id? (an id or name: an empty pixel layer that becomes this text layer in place, keeping its id and settings),"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"layer":id? (an id or name: an empty pixel layer that becomes this text layer in place, keeping its id and settings),"intoActive":bool? (without "layer": the active layer becomes the text, as with "layer"; a recorded step keeps this),"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1086,10 +1098,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let name = given.clone().unwrap_or_else(|| layer_name(&t.text));
                 // An id, or the name a recorded step keeps; one that names no layer fails rather
                 // than making a new layer.
-                let into = match p.get("layer") {
-                    None | Some(Value::Null) => None,
-                    Some(_) => Some(super::explicit_layer(s, p)?.ok_or_else(|| bad("type.create", "`layer` must name a layer"))?),
-                };
+                let into = into_layer(s, p)?;
                 // A name the user gave the layer, even one that reads like "Layer 3", stays.
                 let typed = into.and_then(|id| typed_name(s, id));
                 // The reference application names new vertical text after its tool (#12058).

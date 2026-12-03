@@ -898,6 +898,10 @@ fn a_runs_work_in_the_app_is_bounded() {
     assert!(budget.charge("file.new", &Value::Null, 0).unwrap_err().contains("documents"));
     let mut budget = RunBudget { layers: MAX_RUN_LAYERS, ..RunBudget::default() };
     assert!(budget.charge("file.new", &Value::Null, 0).unwrap_err().contains("layers"));
+    // Text typed into a layer that is there already makes none.
+    assert_eq!(budget.charge("type.create", &json!({"layer": 5}), 0), Ok(()));
+    assert_eq!(budget.charge("type.create", &json!({"intoActive": true}), 0), Ok(()));
+    assert!(budget.charge("type.create", &json!({}), 0).is_err());
 }
 
 /// Duplicating a group or a document copies everything in it, and the run pays for each copy.
