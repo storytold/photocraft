@@ -14,7 +14,7 @@ fn render_ramp(depth: SampleType, profile: Option<Builtin>, inputs: &[f32], (exp
     }
     doc.layers.push(pixels);
     doc.layers.push(Layer::new("Exposure", LayerContent::Adjustment(Adjustment::Exposure { exposure, offset, gamma })));
-    crate::render(&doc, doc.bounds()).px.into_iter().map(|p| p[0] * 255.0).collect()
+    crate::render(&doc, doc.bounds()).px.iter().map(|p| p[0] * 255.0).collect()
 }
 
 #[test]

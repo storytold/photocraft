@@ -170,7 +170,7 @@ mod tests {
                     })
                     .unwrap();
                     s.execute(command, params).unwrap();
-                    photocraft_compose::render(&s.active().unwrap().doc, area).px
+                    photocraft_compose::render(&s.active().unwrap().doc, area).into_px()
                 };
                 let pixels = adjusted("image.adjustments.exposure", json!({"exposure": 1.0}));
                 let gray_channel = adjusted("image.adjustments.exposure", json!({"exposure": 1.0, "target": {"color": 0}}));

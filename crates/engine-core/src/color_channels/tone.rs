@@ -254,7 +254,7 @@ mod tests {
         let colors = ColorChannels::from_indices([0, 2], 3).unwrap();
         for selection in [None, Some(&mask)] {
             let mut actual = source.clone();
-            adjust(&mut actual, colors, &Adjustment::Threshold { level: 0.5 }, selection, bounds).unwrap();
+            adjust(&mut actual, colors, &Adjustment::Threshold { level: 0.5 }, selection, bounds, None).unwrap();
             let pixel = actual.pixel(0, 0);
             assert_eq!(pixel, vec![1.0, -2e30, 1.0, 0.625]);
             if selection.is_some() {
