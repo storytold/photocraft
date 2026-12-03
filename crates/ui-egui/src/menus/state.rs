@@ -61,6 +61,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if id == "ui.symmetryTransform" {
         return crate::symmetry_ui::can_transform(app);
     }
+    // Share only works on some systems; the item stays in the menu but is greyed.
+    if id == "file.export.shareJpg" && !crate::export_dialog::share_supported() {
+        return false;
+    }
     // Draft Pen points can be undone even when the document has no History entries; Redo would
     // put a finished Pen path back beside its own edited draft. Step Backward/Forward alike.
     if let Some(on) = crate::vector_ui::pen_history_enabled(app, id) {
@@ -127,7 +131,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "view.darkenInterface" | "view.lightenInterface" => true,
         // Appearance and Language rows: the theme and the language change with or without a document.
         THEME_COMMAND | LANGUAGE_COMMAND => true,
-        "file.save" | "file.saveAs" | "file.export.exportAs" | "file.export.quickExportAsPng" => {
+        "file.save" | "file.saveAs" | "file.export.exportAs" | "file.export.quickExportAsPng" | "file.export.shareJpg" => {
             app.session.active().is_some() && app.services.export.is_some()
         }
         i if i.starts_with("window.toggle.") => true,
