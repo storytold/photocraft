@@ -93,7 +93,7 @@ fn the_actual_final_mask_uses_the_inclusive_128_threshold() {
         let mut app = app(8);
         let mut selection = Surface::new(PixelFormat::GRAY8);
         selection.write_pixel(3, 3, &[f32::from(level) / 255.0]);
-        app.session.active_mut().unwrap().doc.selection = Some(selection);
+        std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).selection = Some(selection);
         // Add an entirely clipped shape: only the existing final mask controls the result.
         // This also catches a query restricted to the newly drawn region.
         super::run_commit(&mut app, Tool::EllipseMarquee, SelectionShape::Ellipse(Rect::new(100.0, 100.0, 108.0, 108.0)), SelectionOperation::Add);
@@ -110,7 +110,7 @@ fn default_pixels_and_outside_canvas_high_samples_are_handled() {
             selection.write_pixel(3, 3, &[127.0 / 255.0]);
             selection.write_pixel(200, 200, &[1.0]);
         }
-        app.session.active_mut().unwrap().doc.selection = Some(selection);
+        std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).selection = Some(selection);
         super::run_commit(&mut app, Tool::EllipseMarquee, SelectionShape::Ellipse(Rect::new(100.0, 100.0, 108.0, 108.0)), SelectionOperation::Add);
         assert_eq!(warning(&app), warned, "default={default}, outside={outside_high}");
     }
