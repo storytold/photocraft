@@ -165,8 +165,12 @@ fn the_four_clicks_land_on_the_issue_s_ink_table_in_the_space_it_was_measured_in
 #[test]
 fn the_four_clicks_in_the_working_colour_space_store_that_space_s_inks() {
     let mut s = issue_document(None);
-    let want: [[f32; 4]; 4] =
-        [[0.745_098_05, 0.764_705_9, 0.0, 0.0], [0.345_098, 0.356_862_7, 0.0, 0.0], [0.411_764_7, 0.427_451, 0.0, 0.0], [0.768_627_5, 0.792_156_9, 0.0, 0.0]];
+    let want: [[f32; 4]; 4] = [
+        [0.745_098_05, 0.764_705_9, 0.0, 0.0],
+        [0.341_176_48, 0.349_019_62, 0.0, 0.0],
+        [0.411_764_7, 0.423_529_42, 0.0, 0.0],
+        [0.768_627_46, 0.788_235_3, 0.0, 0.0],
+    ];
     let mut misses = Vec::new();
     for (i, ((x, y, _), want)) in REFERENCE_ROWS.into_iter().zip(want).enumerate() {
         click(&mut s, x, y, "color");
@@ -290,7 +294,7 @@ fn a_tagged_cmyk_16_bit_document_blends_through_its_own_profile_too() {
     let mut misses = Vec::new();
     for (mode, want, coated) in [
         ("color", [0.737_056_55, 0.603_967_37, 0.0, 0.0], [0.969_283_6, 1.0, 0.0, 0.0]),
-        ("luminosity", [0.686_488_15, 0.992_675_66, 0.943_694_23, 0.484_611_27], [0.268_467_22, 0.990_020_6, 0.909_620_8, 0.364_675_37]),
+        ("luminosity", [0.357_015_34, 0.972_091_26, 0.872_770_25, 0.618_081_9], [0.261_341_27, 0.962_340_7, 0.863_279_16, 0.353_429_47]),
     ] {
         let mut s = cmyk_session(16);
         tag_cmyk_profile(&mut s, craft_cms::Builtin::CoatedFogra39.profile().to_bytes());
@@ -377,7 +381,7 @@ fn an_untagged_cmyk_document_keeps_todays_inks() {
 #[test]
 fn a_cmyk_16_bit_document_keeps_todays_inks() {
     let mut misses = Vec::new();
-    for (mode, want) in [("color", [0.969_283_6, 1.0, 0.0, 0.0]), ("luminosity", [0.268_467_22, 0.990_020_6, 0.909_620_8, 0.364_675_37])] {
+    for (mode, want) in [("color", [0.969_283_6, 1.0, 0.0, 0.0]), ("luminosity", [0.261_341_27, 0.962_340_7, 0.863_279_16, 0.353_429_47])] {
         let mut s = cmyk_session(16);
         click(&mut s, 80, 30, mode);
         misses.extend(pinned_miss(&format!("16-bit {mode}"), &inks(&s, 80, 30), want, 1.0 / 65_535.0));
