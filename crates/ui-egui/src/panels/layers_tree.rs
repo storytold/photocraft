@@ -644,7 +644,7 @@ fn thumbnail_sizes() -> [(ThumbSize, &'static str); 4] {
 /// Menu values that are no engine command: the panel handles them (`layers_events`).
 pub(crate) const RENAME: &str = "layersPanel:rename";
 /// Collapse All Groups from the panel menu; `menus::invoke` routes it to the panel command set (#18483).
-pub(crate) const COLLAPSE_ALL: &str = "layersPanel.collapseAll";
+pub(crate) const COLLAPSE_ALL: &str = "layersPanel.collapse_all";
 /// A vector mask thumbnail's entries: the engine command after the prefix, run on the clicked layer.
 pub(crate) const VECTOR_MASK: &str = "layersPanel:vectorMask:";
 pub(crate) const THUMB_SIZE: &str = "layersPanel:thumbs:";
