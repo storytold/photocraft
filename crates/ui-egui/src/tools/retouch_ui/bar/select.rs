@@ -31,8 +31,8 @@ fn select_subject(ui: &mut egui::Ui, app: &mut PhotocraftApp, empty: &str) {
 }
 
 /// Quick Selection's New / Add / Subtract segments (#12925), after the preset picker: its own
-/// mode in the tool options, without Intersect, so it never shares or moves the mode the other
-/// selection tools' bars keep in `app.ui.selection_mode`.
+/// mode in the tool options, without Intersect, apart from the per-tool modes the other selection
+/// tools' bars keep in `ToolOptions::selection_modes`.
 fn quick_mode(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let words = Env::of(ui).words::<SelectionOpWords>();
     let entries: Vec<Entry<SelectionOperation>> = selection_operations(&words).into_iter().take(3).collect();

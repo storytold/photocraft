@@ -81,7 +81,7 @@ fn subtract_or_intersect_with_nothing_selected_selects_without_warning() {
     // (options-bar mode: 2 Subtract, 3 Intersect; held keys)
     for (bar, mods) in [(2, Modifiers::NONE), (3, Modifiers::NONE), (0, Modifiers::ALT), (0, Modifiers::SHIFT | Modifiers::ALT)] {
         let mut app = app();
-        app.ui.selection_mode = bar;
+        app.ui.set_selection_mode(bar);
         click(&mut app, 40.0, mods);
         assert!(selected(&app), "bar {bar}, {mods:?}: a new selection, as in the reference");
         assert_eq!(alerts(&app), 0, "bar {bar}, {mods:?}");

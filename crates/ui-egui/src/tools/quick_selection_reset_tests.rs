@@ -45,7 +45,7 @@ fn scramble(app: &mut PhotocraftApp, (hardness, spacing, angle): (f32, f32, f32)
     (b.size, b.hardness, b.spacing, b.angle) = (57.0, hardness, spacing, angle);
     b.opacity = 0.4;
     b.flow = 0.6;
-    app.ui.selection_mode = 2;
+    app.ui.tool_options.quick_selection_mode = crate::state::QuickSelectionMode::Subtract;
     app.ui.tool_options.sample_all.quick_selection = true;
     app.ui.tool_options.enhance_edge = true;
 }
@@ -54,7 +54,7 @@ fn scramble(app: &mut PhotocraftApp, (hardness, spacing, angle): (f32, f32, f32)
 fn assert_reset(app: &mut PhotocraftApp, (hardness, spacing, angle): (f32, f32, f32)) {
     let kept = [30.0, f64::from(hardness), f64::from(spacing), f64::from(angle)].map(|v| (v * 1e4).round() / 1e4);
     assert_eq!(tip(app), kept, "only the size changes");
-    assert_eq!(app.ui.selection_mode, 0, "New selection");
+    assert_eq!(app.ui.tool_options.quick_selection_mode, crate::state::QuickSelectionMode::New, "New selection");
     assert!(!app.ui.tool_options.sample_all.quick_selection, "Sample All Layers is off");
     assert!(!app.ui.tool_options.enhance_edge, "Enhance Edge is off");
     let b = &app.session.tools.brush;

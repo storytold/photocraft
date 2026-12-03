@@ -541,7 +541,7 @@ fn patch_cursor_shows_the_selection_mode_badge() {
         assert_eq!(badge(&app, outside, shift()), Some(CursorBadge::Add), "{tool:?}");
         assert_eq!(badge(&app, outside, alt), Some(CursorBadge::Subtract), "{tool:?}");
         assert_eq!(badge(&app, outside, both), Some(CursorBadge::Intersect), "{tool:?}");
-        app.ui.selection_mode = 1;
+        app.ui.set_selection_mode(1);
         assert_eq!(badge(&app, outside, none), Some(CursorBadge::Add), "{tool:?}: the options-bar mode outside the selection");
         let over = (tool == Tool::Patch).then_some(CursorBadge::Arrow);
         assert_eq!(badge(&app, [20.0, 30.0], none), over, "{tool:?}: a press over the selection drags the patch (Patch shows an arrow, #12130)");
