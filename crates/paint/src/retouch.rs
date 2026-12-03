@@ -163,7 +163,9 @@ pub fn history_brush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option
     coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::for_history_brush(&stroke.brush))
 }
 
-fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRenderer) -> Option<(Rect, Vec<f32>)> {
+/// Admits the rendered extent before making a dense coverage buffer. A caller can supply the
+/// same renderer it uses for live previews so the replay uses the same brush policy.
+pub fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRenderer) -> Option<(Rect, Vec<f32>)> {
     r.push(&stroke.points);
     r.finish();
     let b = r.bounds();
