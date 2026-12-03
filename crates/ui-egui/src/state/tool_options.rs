@@ -47,6 +47,9 @@ pub struct ToolOptions {
     pub adjustment_brush_subtract: bool,
     /// Adjustment Brush: the Overlay checkbox (its tint over the mask is #12520).
     pub adjustment_brush_overlay: bool,
+    /// Adjustment Brush › "Choose an object": the click applies the adjustment to the object the
+    /// finder shows under the pointer, and the button turns itself off afterwards (#17619).
+    pub adjustment_brush_choose_object: bool,
     /// Adjustment Brush: the active layer the dropdown last followed, so selecting another
     /// adjustment layer sets it once and a pick in the dropdown sticks.
     #[serde(skip)]
