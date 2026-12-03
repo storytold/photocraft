@@ -296,6 +296,10 @@ impl PhotocraftApp {
             // be edited at once, as in Photoshop (#4028). The layer is made whatever happens here.
             let _ = panel_docking::show_panel(self, "properties", Some(true));
         }
+        // Showing an overlay from View › Show turns Extras back on.
+        if id == photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND && matches!(result, Ok(Value::Bool(true))) {
+            self.ui.view.extras = true;
+        }
         // Making a new selection reveals its outline after View > Extras was hidden (#5597).
         // These interactive selection commands complete inline; a failed command, deselection,
         // or painting inside an existing selection must leave the user's view choice alone.

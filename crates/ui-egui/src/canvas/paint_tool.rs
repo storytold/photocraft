@@ -69,6 +69,11 @@ impl PaintStroke {
         Self { tool, history_params: None, start, points, modifiers, live: modifiers, released: Mods::NONE, erase, clear: false, constrain: None, line: false }
     }
 
+    /// Where the Background Eraser was pressed, including when a ⇧-click line has an earlier point.
+    fn constraint_start(&self) -> [f64; 2] {
+        if self.tool == Tool::BackgroundEraser && self.line { self.points.get(1).map_or(self.start, |p| [p[0], p[1]]) } else { self.start }
+    }
+
     /// Records the modifiers of a pointer of the gesture.
     pub(crate) fn track(&mut self, mods: Mods) {
         self.live = mods;
@@ -84,6 +89,22 @@ pub(crate) struct PaintState {
     pub(crate) stroke: Option<PaintStroke>,
     /// Where the Paint Bucket was pressed: it fills there on the release (#17744).
     pub(crate) bucket: Option<[f64; 2]>,
+    /// The previous stroke's end, held outside the Background Eraser's live stroke until a ⇧-click is confirmed.
+    background_connection: Option<BackgroundConnection>,
+}
+
+#[derive(Debug)]
+struct BackgroundConnection {
+    press: egui::Pos2,
+    from: [f64; 3],
+}
+
+impl PaintState {
+    fn discard_background_connection_on_drag(&mut self, pos: egui::Pos2, slop: f32) {
+        if self.background_connection.as_ref().is_some_and(|line| line.press.distance(pos) > slop) {
+            self.background_connection = None;
+        }
+    }
 }
 
 /// The paint tool for one pass.
@@ -130,6 +151,7 @@ fn doc_point(cx: &ToolContext<'_>, pos: egui::Pos2) -> Option<[f64; 2]> {
 /// Ends the running stroke without a commit.
 fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
     state.stroke = None;
+    state.background_connection = None;
     app.live_stroke = None;
     app.session.clear_live_stroke();
     app.trail = None;
@@ -325,6 +347,14 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
         let (sx, sy) = snap_aliased_tip(app, tool, p[0], p[1]);
         [sx, sy, p[2]]
     });
+    // A Background Eraser drag starts at its own press. Only a confirmed ⇧-click connects to the
+    // previous stroke, so the live stroke never paints a tentative connecting segment.
+    let from = if tool == Tool::BackgroundEraser {
+        state.background_connection = from.map(|from| BackgroundConnection { press: pointer.pos, from });
+        None
+    } else {
+        from
+    };
     let mut points = vec![[x, y, f64::from(app.stylus.pressure())]];
     if let Some(p) = from {
         points.insert(0, p);
@@ -408,15 +438,17 @@ impl CanvasTool for PaintTool<'_> {
             }) {
                 return;
             }
+            state.discard_background_connection_on_drag(pointer.pos, cx.slop);
             let Some(at) = doc_point(cx, pointer.pos) else { return };
             let Some(stroke) = state.stroke.as_mut() else { return };
             let now_ms = pointer.time * 1000.0;
             app.stylus.record_pointer(now_ms, Some(pointer.sample));
             stroke.track(pointer.mods);
-            // ⇧: straight 0/45/90° strokes (stroke_constraint.rs).
+            // ⇧ constrains the stroke (stroke_constraint.rs).
             let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
             let zoom = app.point_zoom();
-            let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, stroke.start, last, at, pointer.mods.shift, zoom);
+            let start = stroke.constraint_start();
+            let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
             let moved = stroke.points.last().is_none_or(|p| (p[0] - x).abs() + (p[1] - y).abs() > 0.25);
             if moved || hold_due(app, now_ms) {
                 push_point(app, stroke, [x, y]);
@@ -446,6 +478,8 @@ impl CanvasTool for PaintTool<'_> {
                 click_tool(app, Tool::PaintBucket, at);
                 return;
             }
+            state.discard_background_connection_on_drag(pointer.pos, cx.slop);
+            let background_connection = state.background_connection.take();
             let Some(mut stroke) = state.stroke.take() else {
                 // The HUD Color Picker gesture: a control-channel one closes here.
                 crate::color_hud::release(&mut app.ui);
@@ -454,11 +488,14 @@ impl CanvasTool for PaintTool<'_> {
             app.stylus.record_pointer(pointer.time * 1000.0, Some(pointer.sample));
             stroke.track(pointer.mods);
             // A pen tap paints at its peak pressure; a mouse is unchanged.
-            tap_at_peak_pressure(app, &mut stroke);
+            if background_connection.is_none() {
+                tap_at_peak_pressure(app, &mut stroke);
+            }
             if let Some(at) = at {
                 let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
                 let zoom = app.point_zoom();
-                let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, stroke.start, last, at, pointer.mods.shift, zoom);
+                let start = stroke.constraint_start();
+                let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
                 // The release point snaps like the press did, so a click that never moved adds no
                 // second point: it paints its one dab.
                 let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
@@ -467,6 +504,10 @@ impl CanvasTool for PaintTool<'_> {
                     stroke.points.push([x, y, pressure]);
                     app.stylus.record_point();
                 }
+            }
+            if let Some(line) = background_connection {
+                stroke.points.insert(0, line.from);
+                stroke.line = true;
             }
             super::strokes::finish(app, stroke);
             app.trail = None;
@@ -571,3 +612,7 @@ mod tests;
 #[cfg(test)]
 #[path = "paint_bucket_release_tests.rs"]
 mod paint_bucket_release_tests;
+
+#[cfg(test)]
+#[path = "paint_tool_shift_drag_no_connect_tests.rs"]
+mod paint_tool_shift_drag_no_connect_tests;
