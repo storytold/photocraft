@@ -1319,9 +1319,8 @@ mod tests {
     /// that folds some of its tiles, with a mesh big enough to be worth sorting on several
     /// threads, finishes every time.
     ///
-    /// A stall is one warp that never ends, so the time limit is per warp: all 24 in one 120 s
-    /// limit took 45 s on a quiet Linux gate pod and ran out on a loaded one (runs 46778374176,
-    /// 46817118912), while each warp still finished.
+    /// A stall is one warp that never ends, so the time limit is per warp: it does not depend on
+    /// how many warps run or how loaded the machine is.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_fold_never_stalls_the_thread_pool() {
@@ -1344,7 +1343,11 @@ mod tests {
             }
         });
         for n in 0..pools.len() * WARPS {
-            assert!(rx.recv_timeout(std::time::Duration::from_secs(120)).is_ok(), "warp {n} never finished");
+            match rx.recv_timeout(std::time::Duration::from_secs(120)) {
+                Ok(()) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("warp {n} stalled"),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the warp thread ended before warp {n}"),
+            }
         }
     }
 }
