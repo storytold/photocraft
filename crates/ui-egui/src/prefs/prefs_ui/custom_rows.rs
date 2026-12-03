@@ -553,6 +553,8 @@ const CURSOR_CROSSHAIR: &str = "cursors.showCrosshairInBrushTip";
 const CURSOR_ONLY: &str = "cursors.showOnlyCrosshairWhilePainting";
 const CURSOR_OTHER: &str = "cursors.other";
 const CURSOR_COLOR: &str = "cursors.brushPreviewColor";
+const CURSOR_LEASH: &str = "cursors.showBrushLeashWhileSmoothing";
+const CURSOR_LEASH_COLOR: &str = "cursors.brushLeashColor";
 
 /// Draws only settings already implemented by the engine. Disabled/forced checks are presentation,
 /// never writes to the stored crosshair preference when Standard or Precise is selected.
@@ -600,6 +602,29 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             if enabled && checked != stored {
                 draft.set(CURSOR_ONLY, &checked);
             }
+            // The leash and its colour apply under every painting cursor, and the swatch stays enabled while the
+            // leash is off.
+            let stored: bool = draft.get(CURSOR_LEASH).unwrap_or(false);
+            let mut checked = stored;
+            Checkbox::new(Bind::bound(&mut checked))
+                .label(tl!("Show Brush Leash While Smoothing"))
+                .tooltip(tl!("While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer."))
+                .show(ui);
+            if checked != stored {
+                draft.set(CURSOR_LEASH, &checked);
+            }
+            let value: String = draft.get(CURSOR_LEASH_COLOR).unwrap_or_else(|| "#ff4aff".into());
+            let color = craft::theme::Srgba::from_hex(&value).unwrap_or_else(|| craft::theme::Srgba::from(craft::theme::Rgba([255, 74, 255, 255])));
+            Row::new().show(ui, |ui, _| {
+                Text::new(tl!("Brush Leash Color:")).show(ui);
+                let shown = Swatch::new(tl!("Brush Leash Color"), color)
+                    .picker(CURSOR_LEASH_COLOR)
+                    .tooltip(tl!("The color of the line that joins a smoothed stroke to the pointer."))
+                    .show(ui);
+                if let Some(request) = shown.pick_color {
+                    *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Leash Color")));
+                }
+            });
         });
         GroupBox::new(tl!("Other Cursors"), None).fill(false).show(ui, |ui, _| {
             let mut other: String = draft.get(CURSOR_OTHER).unwrap_or_else(|| "standard".into());
