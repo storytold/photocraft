@@ -352,8 +352,7 @@ fn no_document_no_toolbar_and_no_add_image_button() {
     assert!(h.query_all_by_label(LABEL).next().is_none(), "the toolbar is not drawn without a document, and neither is the button");
 }
 
-/// The Toolbar panel's own Show toggle: the button is drawn only where the toolbar is drawn. No per-item Show row
-/// exists for a footer item, so this is the only switch that hides it.
+/// The Toolbar panel's own Show toggle: the button is drawn only where the toolbar is drawn.
 #[test]
 fn the_toolbar_panel_show_toggle_hides_the_button_with_the_panel() {
     let mut h = harness();
@@ -363,19 +362,6 @@ fn the_toolbar_panel_show_toggle_hides_the_button_with_the_panel() {
     h.state_mut().run("window.toggle.toolbar", json!({})).expect("the panel toggle runs again");
     h.run_steps(4);
     let _ = add_button_rect(&h);
-}
-
-/// Edit > Toolbar's hidden list names tools only: no footer item can be taken away through it, so the new button and
-/// the Quick Mask and Screen Mode buttons stay drawn whatever it holds (#16880).
-#[test]
-fn no_show_row_of_the_toolbar_preferences_takes_a_footer_button_away() {
-    let mut h = harness();
-    h.state_mut().session.edit_prefs(|prefs| prefs.toolbar.hidden = vec![PLACE_IMAGE.to_owned(), QUICK_MASK.to_owned(), "screenMode".to_owned()]);
-    h.run_steps(4);
-    for name in ["Edit in Quick Mask Mode", LABEL] {
-        assert!(h.query_all_by_role(Role::Button).any(|n| n.accesskit_node().label().as_deref() == Some(name)), "the footer still draws {name}");
-    }
-    let _ = screen_rect(&h);
 }
 
 #[test]

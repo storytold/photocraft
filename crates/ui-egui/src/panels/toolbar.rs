@@ -33,9 +33,6 @@ mod toolbar_docking_tests;
 #[path = "toolbar_flyout_mark_tests.rs"]
 mod toolbar_flyout_mark_tests;
 #[cfg(test)]
-#[path = "toolbar_measure_tests.rs"]
-mod toolbar_measure_tests;
-#[cfg(test)]
 #[path = "toolbar_quick_mask_icon_tests.rs"]
 mod toolbar_quick_mask_icon_tests;
 #[cfg(test)]
@@ -44,6 +41,10 @@ mod toolbar_rotate_view_reset_tests;
 #[cfg(test)]
 #[path = "toolbar_tab_reveal_tests.rs"]
 mod toolbar_tab_reveal_tests;
+
+#[cfg(test)]
+#[path = "toolbar_measure_tests.rs"]
+mod toolbar_measure_tests;
 
 // ----------------------------------------------------------------------------- toolbar
 
