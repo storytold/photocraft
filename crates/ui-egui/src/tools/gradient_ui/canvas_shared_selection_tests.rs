@@ -1,4 +1,4 @@
-﻿//! #17503: a colour stop selected on the canvas is the selected stop in Properties, and the other way round.
+//! #17503: a colour stop selected on the canvas is the selected stop in Properties, and the other way round.
 //! Adding, deleting and undo keep both on the same stop or both on none.
 
 use craft::color_ui::ui::gradient::StopRef;
@@ -58,19 +58,9 @@ fn marker(h: &Harness<Box<PhotocraftApp>>, text: &str) -> egui::Rect {
 fn click_at(h: &mut Harness<Box<PhotocraftApp>>, pos: Pos2) {
     h.event(egui::Event::PointerMoved(pos));
     h.run_steps(1);
-    h.event(egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed: true,
-        modifiers: egui::Modifiers::NONE,
-    });
+    h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
     h.run_steps(1);
-    h.event(egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed: false,
-        modifiers: egui::Modifiers::NONE,
-    });
+    h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     h.run_steps(3);
 }
 
@@ -102,10 +92,7 @@ fn selecting_a_canvas_stop_selects_it_in_properties() {
     let h = props(app);
     assert_eq!(shared_selection(layer), Some(StopRef::Color(1)), "Properties keeps the canvas selection");
     let value = location_value(&h);
-    assert!(
-        value.contains("33") || value.contains("34") || value.contains("32") || value.contains("35"),
-        "Properties shows the middle stop: {value}"
-    );
+    assert!(value.contains("33") || value.contains("34") || value.contains("32") || value.contains("35"), "Properties shows the middle stop: {value}");
 }
 
 #[test]
@@ -139,10 +126,7 @@ fn adding_a_stop_on_the_canvas_keeps_both_on_the_new_stop() {
     let h = props(app);
     assert_eq!(shared_selection(layer), Some(StopRef::Color(1)), "Properties follows the new stop");
     let value = location_value(&h);
-    assert!(
-        value.contains("33") || value.contains("34") || value.contains("32") || value.contains("35"),
-        "Location is the middle stop: {value}"
-    );
+    assert!(value.contains("33") || value.contains("34") || value.contains("32") || value.contains("35"), "Location is the middle stop: {value}");
 }
 
 #[test]
