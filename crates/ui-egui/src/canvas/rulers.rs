@@ -118,7 +118,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
 
     if app.ui.extras.grid {
         let major = grid_major_px(&g, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
-        let [r, gr, b] = pref_rgb(&g.grid_color, [140, 140, 140]);
+        let [r, gr, b] = pref_rgb(&g.grid_color, [130, 130, 130]);
         CanvasGrid::new("Grid")
             .spacing(Vec2::new(major[0], major[1]))
             .subdivisions(g.subdivisions.max(1))
