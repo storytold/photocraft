@@ -93,7 +93,7 @@ impl CanvasWide {
         match &layer.content {
             LayerContent::Raster(_) | LayerContent::Smart(_) => {
                 self.pixels = true;
-                // Only checked over a fill: reading the alpha is a full-canvas scan.
+                // Only checked over a fill: reading the alpha scans the canvas (whole tiles once).
                 if self.fill && passes && plain(layer, self.mode) && layer.surface().is_some_and(|s| opaque_over(s, self.canvas)) {
                     self.fill = false;
                 }
@@ -128,28 +128,106 @@ fn plain(layer: &Layer, mode: photocraft_color::ColorMode) -> bool {
         && layer.advanced.is_default()
 }
 
-/// Whether every pixel of `surface` inside `canvas` is fully opaque. Rows run in parallel on
-/// native targets and stop at the first transparent one.
+/// Whether every pixel of `surface` inside `canvas` is fully opaque. A whole tile inside the canvas
+/// is scanned once per copy-on-write tile ([`opaque_tiles`]), so a change that leaves the pixels
+/// alone (a layer selection moves the document revision) doesn't scan them again; the edge tiles
+/// the canvas cuts are scanned over their part inside it, and missing tiles read the default
+/// pixel. Tiles run in parallel on native targets and stop at the first transparent one.
 fn opaque_over(surface: &photocraft_raster::Surface, canvas: photocraft_geom::Rect) -> bool {
     let format = surface.format();
     if !format.alpha {
         return true;
     }
     let Some(alpha) = format.channels().checked_sub(1) else { return false };
-    let width = canvas.width() as usize;
-    let row_opaque = |row: &mut Vec<f32>, y: i32| {
-        surface.sample_row_strided(y, canvas.x0, 1, alpha, row);
-        row.iter().all(|a| *a >= 1.0)
+    let default_opaque = surface.default_pixel().get(alpha).is_some_and(|a| *a >= 1.0);
+    let tile_opaque = |coord: photocraft_geom::TileCoord| {
+        let whole = coord.rect();
+        let part = whole.intersect(&canvas);
+        match surface.tile(coord) {
+            None => default_opaque,
+            Some(tile) if part == whole => opaque_tiles::opaque(tile, &format, || rows_opaque(surface, part, alpha)),
+            Some(_) => rows_opaque(surface, part, alpha),
+        }
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
-        (canvas.y0..canvas.y1).into_par_iter().map_init(|| vec![0.0; width], row_opaque).all(|opaque| opaque)
+        canvas.tiles().collect::<Vec<_>>().into_par_iter().all(tile_opaque)
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let mut row = vec![0.0; width];
-        (canvas.y0..canvas.y1).all(|y| row_opaque(&mut row, y))
+        canvas.tiles().all(tile_opaque)
+    }
+}
+
+/// Whether every pixel of `surface` in `rect` has full alpha (channel `alpha`).
+fn rows_opaque(surface: &photocraft_raster::Surface, rect: photocraft_geom::Rect, alpha: usize) -> bool {
+    let mut row = vec![0.0; rect.width() as usize];
+    (rect.y0..rect.y1).all(|y| {
+        surface.sample_row_strided(y, rect.x0, 1, alpha, &mut row);
+        row.iter().all(|a| *a >= 1.0)
+    })
+}
+
+/// Whole-tile opacity cached by copy-on-write tile identity, like the compositor's content-bounds
+/// cache (`photocraft_compose::bounds`). An entry holds a `Weak` to its tile: the allocation can't
+/// be reused for another tile while it lives, and a surface writes a tile only through
+/// `Arc::get_mut` or `Arc::make_mut`, which refuse or move one that has weak references, so the
+/// write lands in a new allocation and an entry never names changed pixels.
+mod opaque_tiles {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+
+    use photocraft_color::PixelFormat;
+    use photocraft_raster::Tile;
+
+    struct Entry {
+        tile: Weak<Tile>,
+        format: PixelFormat,
+        opaque: bool,
+    }
+
+    /// Entries past this many are swept of dead tiles (then twice the survivors, at least this).
+    const MIN_SWEEP: usize = 1 << 14;
+
+    struct Cache {
+        entries: HashMap<usize, Entry>,
+        sweep_at: usize,
+    }
+
+    fn cache() -> &'static Mutex<Cache> {
+        static C: OnceLock<Mutex<Cache>> = OnceLock::new();
+        C.get_or_init(|| Mutex::new(Cache { entries: HashMap::new(), sweep_at: MIN_SWEEP }))
+    }
+
+    fn hit(cache: &Cache, tile: &Arc<Tile>, format: &PixelFormat) -> Option<bool> {
+        let entry = cache.entries.get(&(Arc::as_ptr(tile) as usize))?;
+        (entry.format == *format && entry.tile.upgrade().is_some_and(|t| Arc::ptr_eq(&t, tile))).then_some(entry.opaque)
+    }
+
+    /// Whether `tile` (of a surface in `format`) is opaque throughout: the cached answer, else
+    /// `scan`'s, run without holding the lock and kept only when no scratch read failed under it.
+    pub(super) fn opaque(tile: &Arc<Tile>, format: &PixelFormat, scan: impl FnOnce() -> bool) -> bool {
+        if let Some(opaque) = hit(&cache().lock().unwrap_or_else(PoisonError::into_inner), tile, format) {
+            return opaque;
+        }
+        let generation = photocraft_raster::spill::read_error_generation();
+        let opaque = scan();
+        if photocraft_raster::spill::check_since(generation).is_ok() && tile.scratch_health().is_ok() {
+            let mut c = cache().lock().unwrap_or_else(PoisonError::into_inner);
+            if c.entries.len() > c.sweep_at {
+                c.entries.retain(|_, e| e.tile.strong_count() > 0);
+                c.sweep_at = (c.entries.len().saturating_mul(2)).max(MIN_SWEEP);
+            }
+            c.entries.insert(Arc::as_ptr(tile) as usize, Entry { tile: Arc::downgrade(tile), format: *format, opaque });
+        }
+        opaque
+    }
+
+    /// The cached answer for `tile`, if any.
+    #[cfg(test)]
+    pub(super) fn cached(tile: &Arc<Tile>, format: &PixelFormat) -> Option<bool> {
+        hit(&cache().lock().unwrap_or_else(PoisonError::into_inner), tile, format)
     }
 }
 

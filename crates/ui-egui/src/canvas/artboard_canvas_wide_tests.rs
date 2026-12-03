@@ -185,3 +185,60 @@ fn a_fill_at_zero_opacity_leaves_the_pixels_below_it_open() {
     faint.layers.push(group);
     assert!(in_pasteboard(&faint, AROUND), "a faint fill keeps the pasteboard");
 }
+
+/// Selecting another layer moves the document revision (and empties the per-revision pasteboard
+/// query) but not the pixels: the opaque layer's whole tiles keep their cached opacity, so the
+/// next pasteboard doesn't scan them again. One transparent pixel copies its tile, and that tile
+/// alone is scanned and brings the pasteboard back.
+#[test]
+fn a_layer_selection_keeps_the_opacity_of_unchanged_tiles_cached() {
+    let mut session = Session::new();
+    // 600×600: four whole 256-pixel tiles inside the canvas and edge tiles the canvas cuts.
+    session.execute("file.new", json!({"width": 600, "height": 600, "background": "transparent"})).unwrap();
+    session.execute("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).unwrap();
+    session.execute("layer.new.layer", json!({})).unwrap();
+    // Opaque clouds: every tile holds its own pixels, as a photo's do.
+    session.execute("filter.render.clouds", json!({"seed": 5})).unwrap();
+    let pixels_id = session.active().unwrap().active_layer.unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 100, 100]})).unwrap();
+    let st = session.active().unwrap();
+    let fill_id = st.doc.layers.iter().find(|l| matches!(l.content, LayerContent::Fill(_))).unwrap().id;
+    let tiles = |doc: &Document| -> Vec<(photocraft_geom::TileCoord, Arc<photocraft_raster::Tile>)> {
+        let surface = doc.layer(pixels_id).unwrap().surface().unwrap();
+        doc.bounds().tiles().filter(|c| doc.bounds().contains_rect(&c.rect())).map(|c| (c, surface.tile(c).unwrap().clone())).collect()
+    };
+    let format = st.doc.layer(pixels_id).unwrap().surface().unwrap().format();
+    assert!(!in_pasteboard(&st.doc, AROUND), "the opaque pixels hide the fill below them");
+    let first = tiles(&st.doc);
+    assert_eq!(first.len(), 4);
+    for (coord, tile) in &first {
+        assert_eq!(opaque_tiles::cached(tile, &format), Some(true), "{coord:?} is cached after the first pasteboard");
+    }
+
+    for k in 0..4 {
+        let revision = session.active().unwrap().revision;
+        let id = if k % 2 == 0 { fill_id } else { pixels_id };
+        session.execute("layer.select", json!({"layer": id.0})).unwrap();
+        let st = session.active().unwrap();
+        assert_ne!(st.revision, revision, "a layer selection moves the revision");
+        let now = tiles(&st.doc);
+        for ((coord, before), (_, after)) in first.iter().zip(&now) {
+            assert!(Arc::ptr_eq(before, after), "{coord:?}: the selection leaves the tile alone");
+            assert_eq!(opaque_tiles::cached(after, &format), Some(true), "{coord:?} stays cached");
+        }
+        assert!(!in_pasteboard(&st.doc, AROUND));
+    }
+
+    // One transparent pixel in the first tile: its tile is copied and scanned; the others stay.
+    let mut doc = (*session.active().unwrap().doc).clone();
+    doc.layer_mut(pixels_id).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(10, 10, 11, 11), &[0.0; 4]);
+    assert!(in_pasteboard(&doc, AROUND), "the hole lets the fill show: the pasteboard is back");
+    let holed = tiles(&doc);
+    for ((coord, before), (_, after)) in first.iter().zip(&holed) {
+        if coord.rect().contains(10, 10) {
+            assert!(!Arc::ptr_eq(before, after), "the written tile is a new copy");
+            assert_eq!(opaque_tiles::cached(after, &format), Some(false), "the holed tile is scanned");
+            assert_eq!(opaque_tiles::cached(before, &format), Some(true), "the old tile keeps its entry");
+        }
+    }
+}
