@@ -376,6 +376,7 @@ pub(crate) fn insert_fill_layer(
     let fill = Fill::Pattern { name: pat.name.clone(), scale, id: pat.id.clone(), angle, link, phase };
     let mut l = Layer::new(doc.next_layer_name("Pattern Fill"), LayerContent::Fill(fill));
     crate::commands::mask_new_layer(doc, &mut l, p, "layer.newFillLayer.pattern", default_mask)?;
+    origin_phase(doc, &mut l);
     // Like Photoshop, an empty pixel layer selected becomes the fill layer instead of getting one
     // above it; it keeps its place, opacity and blending, and a name the user gave it.
     if let Some(id) = *active
@@ -393,6 +394,25 @@ pub(crate) fn insert_fill_layer(
     let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
     *active = Some(id);
     Ok(id)
+}
+
+/// Starts the tiles of a new linked Pattern Fill layer `l` at the document origin plus its phase
+/// (#19912). The compositor anchors a linked pattern at the top-left of the layer's frame
+/// ([`photocraft_compose::fill_frame`]), which a layer mask made from a selection moves to the
+/// selection's corner; the phase is stored relative to that frame, so the layer still carries its
+/// pattern along when it moves. A vector mask from a path keeps its anchor, as before.
+fn origin_phase(doc: &Document, l: &mut Layer) {
+    if l.vector_mask.is_some() {
+        return;
+    }
+    let frame = photocraft_compose::fill_frame(l, doc.bounds());
+    if frame.is_empty() || (frame.x0, frame.y0) == (0, 0) {
+        return;
+    }
+    if let LayerContent::Fill(Fill::Pattern { link: true, phase, .. }) = &mut l.content {
+        let shift = |v: f32, by: i32| (f64::from(v) - f64::from(by)) as f32;
+        *phase = (shift(phase.0, frame.x0), shift(phase.1, frame.y0));
+    }
 }
 
 /// A name new layers get ("Layer 3"), so not one the user chose.
