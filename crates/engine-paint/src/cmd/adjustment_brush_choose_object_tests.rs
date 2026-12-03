@@ -212,6 +212,20 @@ fn a_point_outside_the_document_finds_no_object() {
     let r = s.execute(CMD, point(400.0, 300.0)).unwrap();
     assert_eq!((flag(&r, "object"), flag(&r, "created")), (false, false), "{r}");
     assert_eq!((layer_count(&s), past(&s)), (n, before + 1));
+    assert_eq!(s.active().unwrap().history.undo_label(), Some(STROKE_LABEL), "a miss records an Adjustment Brush state, never a layer one");
+}
+
+#[test]
+fn a_live_selection_stays_where_it_is_on_the_point_path() {
+    // The reference run had no selection. The point path leaves a live one alone instead of
+    // quietly turning it into the new layer's mask, and paints only the object.
+    let mut s = doc();
+    scene_active(&mut s);
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 30})).unwrap();
+    s.execute(CMD, point(DISC.0, DISC.1)).unwrap();
+    assert!(s.active().unwrap().doc.selection.is_some(), "the selection is not consumed");
+    let row = hard_row(&s, 120, &[100, 25]);
+    assert_eq!((row[0], row[1]), (255.0, 0.0), "the mask is the object only, not its union with the selection");
 }
 
 #[test]

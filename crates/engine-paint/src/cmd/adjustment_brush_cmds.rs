@@ -219,10 +219,17 @@ fn run_at_point(s: &mut Session, kind: &str, subtract: bool, at: (f32, f32)) -> 
     // An adjustment layer of this kind with a mask is active: the object goes into its mask.
     let into_active =
         active_kind(s) == Some(kind) && s.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))).is_some_and(|l| l.mask.is_some());
-    let label = if into_active { STROKE_LABEL } else { NEW_LAYER_LABEL };
-    let (id, found, damage) = s.edit(label, |doc, active| {
-        let Some(region) = photocraft_engine_core::smartselect_cmds::find_object(doc, *active, true, at.0, at.1) else {
-            return Ok((None, false, photocraft_geom::Rect::EMPTY));
+    // The finder runs before the history state is opened, so the state is named for what actually
+    // happened: a click that found no object is an "Adjustment Brush" state even with a pixel layer
+    // active, as the reference application records it (#17619).
+    let found = s.active().and_then(|st| {
+        let layer = st.active_layer;
+        photocraft_engine_core::smartselect_cmds::find_object(&st.doc, layer, true, at.0, at.1)
+    });
+    let label = if found.is_some() && !into_active { NEW_LAYER_LABEL } else { STROKE_LABEL };
+    let (id, damage) = s.edit(label, |doc, active| {
+        let Some(region) = found.as_ref() else {
+            return Ok((None, photocraft_geom::Rect::EMPTY));
         };
         let covered = region.bbox.intersect(&doc.bounds());
         if into_active {
@@ -230,38 +237,31 @@ fn run_at_point(s: &mut Session, kind: &str, subtract: bool, at: (f32, f32)) -> 
             let canvas = doc.bounds();
             let mask = doc.layer_mut(id).and_then(|l| l.mask.as_mut()).ok_or_else(|| bad("the active layer has no mask to add the object to"))?;
             paint_object_mask(mask, &region, subtract, canvas);
-            return Ok((Some(id), true, covered));
+            return Ok((Some(id), covered));
         }
         let adj = starting_adjustment(kind, mode)?;
         let entry = entry_of(kind).map_or(kind, |e| e.label);
         let mut l = Layer::new(doc.next_layer_name(entry), LayerContent::Adjustment(adj));
-        // A live selection still becomes the mask and goes away, as a stroke's new layer does.
-        let (mut mask, revealed) = match selection_mask(doc)? {
-            Some(mask) => {
-                let revealed = doc.selection.take().map_or(photocraft_geom::Rect::EMPTY, |sel| sel.content_bounds());
-                (mask, revealed)
-            }
-            None => (mask_at_depth(LayerMask::hide_all(), depth)?, photocraft_geom::Rect::EMPTY),
-        };
+        // A live selection is left where it is: the issue measured the object's mask, not a merge
+        // with a selection, and consuming it here would change what the user sees for nothing.
+        let mut mask = mask_at_depth(LayerMask::hide_all(), depth)?;
         paint_object_mask(&mut mask, &region, subtract, doc.bounds());
         l.mask = Some(mask);
         // Directly above the active layer: with the Background active, above it and below the layer
         // over it, as the reference application puts it (#17619).
         let id = doc.insert_above(*active, l);
         *active = Some(id);
-        Ok((Some(id), true, covered.union(&revealed).intersect(&doc.bounds())))
+        Ok((Some(id), covered))
     })?;
     let Some(id) = id else {
         return Ok(json!({"object": false, "created": false}));
     };
-    if found {
-        s.hint_damage(damage);
-        // The new layer's mask is the target, and the colours are the stroke's.
-        crate::commands::channel_cmds::target_layer_mask(s);
-        let (fg, bg) = paint_colors(subtract);
-        s.tools.foreground = fg;
-        s.tools.background = bg;
-    }
+    s.hint_damage(damage);
+    // The new layer's mask is the target, and the colours are the stroke's.
+    crate::commands::channel_cmds::target_layer_mask(s);
+    let (fg, bg) = paint_colors(subtract);
+    s.tools.foreground = fg;
+    s.tools.background = bg;
     Ok(json!({"layer": id.0, "created": !into_active, "object": true, "damage": [damage.x0, damage.y0, damage.width(), damage.height()]}))
 }
 
