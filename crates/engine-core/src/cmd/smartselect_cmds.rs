@@ -96,6 +96,13 @@ pub fn plain_group_active(s: &Session, all_layers: bool) -> bool {
     !all_layers && pixels_targeted(s) && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(plain_group))
 }
 
+/// A Quick Selection stroke on `doc`: `points` in document pixels, brush diameter `size`. A 32-bit
+/// document keeps the plain bilinear edge (#12920 measured the others only).
+pub(crate) fn quick_select(smp: &dyn Sampler, doc: &Document, points: &[(f32, f32)], size: f32) -> Option<Region> {
+    let tuning = quick::Tuning::for_depth(doc.depth == photocraft_color::SampleType::F32);
+    quick::quick_select_with(smp, doc.bounds(), points, size, &tuning)
+}
+
 /// Runs `f` with Quick Selection's sampler: [`with_sampler`]'s, except that with a group active
 /// and Sample All Layers off it reads a flat area, so a click selects only the brush disc instead
 /// of the composite's shapes, as the reference application does (#12933). Artboards and frames,
@@ -282,7 +289,7 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let region = with_quick_sampler(s, all_layers, |smp, doc| {
         let canvas = doc.bounds();
         // Enhance Edge reads the pixels as before.
-        let cut = if on_layer { quick::quick_select(&quick::CutSampler(smp), canvas, &pts, size) } else { quick::quick_select(smp, canvas, &pts, size) };
+        let cut = if on_layer { quick_select(&quick::CutSampler(smp), doc, &pts, size) } else { quick_select(smp, doc, &pts, size) };
         let Some(r) = cut else { return Ok(None) };
         let surface = matting::region_surface(&r);
         if !enhance {
@@ -1219,3 +1226,6 @@ mod quick_composite_cut_tests;
 mod quick_mode_refusal_tests;
 #[cfg(test)]
 mod quick_transparent_tests;
+
+#[cfg(test)]
+mod quick_edge_ring_depth_tests;
