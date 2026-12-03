@@ -117,6 +117,7 @@ choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "
 choice!(RawColorSpace { Srgb = "srgb", AdobeRgb = "adobeRgb", ProPhoto = "proPhoto", DisplayP3 = "displayP3" } default DisplayP3);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
 choice!(RawSharpen { None = "none", Screen = "screen", Glossy = "glossy", Matte = "matte" } default None);
+choice!(RawSharpenAmount { Low = "low", Standard = "standard", High = "high" } default Standard);
 choice!(
     /// How a raw file's colour filter array is filled in when it is developed: AHD
     /// (Hirakawa–Parks) keeps edges cleanest, Malvar–He–Cutler is sharp and fast, bilinear is the
@@ -512,6 +513,8 @@ pub struct Tools {
     /// The size and angle readouts beside the pointer while a marquee or crop frame is drawn,
     /// resized or turned (off: none).
     pub show_transformation_values: bool,
+    /// Show the transform box's reference point, also controlled by its options-bar checkbox.
+    pub show_reference_point: bool,
     /// Move tool with Auto-Select: outline the layer a click would pick under the pointer.
     pub show_highlight_on_rollover: bool,
     pub overscroll: bool,
@@ -545,6 +548,7 @@ impl Default for Tools {
             vary_round_brush_hardness_on_hud: true,
             snap_vector_tools_and_transforms_to_pixel_grid: true,
             show_transformation_values: true,
+            show_reference_point: false,
             show_highlight_on_rollover: true,
             overscroll: true,
             double_click_layer_mask_launches_select_and_mask: true,
@@ -573,7 +577,7 @@ mod shortcuts;
 mod store;
 mod validate;
 
-pub use cmds::specs;
+pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, specs};
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
 pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs, parse_legacy_slots, parse_prefs_json, reset_value};
@@ -1177,6 +1181,7 @@ pub struct RawDefaults {
     #[serde(deserialize_with = "raw_resolution")]
     pub resolution: u32,
     pub sharpen_for: RawSharpen,
+    pub sharpen_amount: RawSharpenAmount,
     pub open_as_smart_object: bool,
     pub apply_auto_tone: bool,
     /// Opening a raw file interactively shows the Camera Raw dialog first (Open / Cancel), as
@@ -1187,13 +1192,34 @@ pub struct RawDefaults {
     pub demosaic: RawDemosaic,
     /// Keep a raw file's develop settings in a sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`),
     /// as Camera Raw's "Save image settings in: Sidecar .xmp files"; the sidecar is read again
-    /// when the file is next opened. Off reads sidecars but never writes one.
+    /// when the file is next opened. Off disables automatic writes.
     pub write_xmp_sidecars: bool,
+    /// Ignore adjacent XMP sidecars when opening raws. Kept separate from
+    /// `write_xmp_sidecars` so older clients can continue to use that preference: setting it
+    /// selects the historical sidecar/read-only behavior and clears this flag.
+    pub ignore_xmp_sidecars: bool,
 }
 
 impl RawDefaults {
     /// What Resolution takes, as the reference application's field does.
     pub const RESOLUTION: std::ops::RangeInclusive<u32> = 1..=999;
+
+    /// Apply output sharpening if a medium is selected and the raw has no Detail sharpening.
+    pub fn apply_output_sharpening(&self, settings: &mut photocraft_algo::camera_raw::CameraRaw) -> bool {
+        if settings.sharpen_amount != 0.0 {
+            return false;
+        }
+        let Some((amount, radius)) = self.sharpen_for.preset() else { return false };
+        // Vary the strength around the existing Standard preset while keeping the medium's radius.
+        let amount = match self.sharpen_amount {
+            RawSharpenAmount::Low => amount * 0.5,
+            RawSharpenAmount::Standard => amount,
+            RawSharpenAmount::High => amount * 1.5,
+        };
+        settings.sharpen_amount = amount;
+        settings.sharpen_radius = radius;
+        true
+    }
 }
 
 /// A saved Raw Defaults › Resolution as the field takes it: the nearest whole number within
@@ -1251,11 +1277,13 @@ impl Default for RawDefaults {
             bit_depth: RawDepth::Sixteen,
             resolution: 300,
             sharpen_for: RawSharpen::None,
+            sharpen_amount: RawSharpenAmount::Standard,
             open_as_smart_object: false,
             apply_auto_tone: false,
             open_in_camera_raw: true,
             demosaic: RawDemosaic::Ahd,
             write_xmp_sidecars: true,
+            ignore_xmp_sidecars: false,
         }
     }
 }
@@ -1690,6 +1718,8 @@ pub struct Preferences {
     /// targets that differ from their defaults, saved as the user toggles them and restored at
     /// launch, as Photoshop keeps them between sessions (#3762). JSON owned by the shell.
     pub view_extras: Value,
+    /// View › Show › Artboard Names, remembered across documents and sessions.
+    pub artboard_names_hidden: bool,
     /// Recently Used Colors (`"#rrggbb"`, newest first), shown by the shape Fill and Stroke
     /// popovers and kept between sessions as in Photoshop. Owned by the shell.
     pub recent_colors: Vec<String>,

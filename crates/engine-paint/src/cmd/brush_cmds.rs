@@ -250,10 +250,13 @@ fn damage_json(s: &mut Session, dmg: Rect) -> Value {
 /// The target layer (`None` for a channel), brush and zoom of a stroke. On a mask or channel the
 /// eraser paints the background colour (Photoshop).
 fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option<photocraft_doc::LayerId>, BrushSettings, f32)> {
-    let gray = is_mask_target(p) || crate::channel_cmds::is_channel_target(p) || crate::color_channels::target(s, p)?.is_some();
-    let id = if crate::channel_cmds::is_channel_target(p) { None } else { Some(layer_id(s, p)?) };
-    let brush =
-        if gray && brush.erase { BrushSettings { erase: false, color: crate::color_cmds::swatch_in_doc(s, s.tools.background), ..brush } } else { brush };
+    use crate::channel_cmds::{Target, target_of};
+
+    let target = target_of(p);
+    let channel = matches!(target, Target::Alpha(_) | Target::QuickMask);
+    let gray = is_mask_target(p) || channel || crate::color_channels::target(s, p)?.is_some();
+    let id = if channel { None } else { Some(layer_id(s, p)?) };
+    let brush = if gray && brush.erase { target.erase_with_background(s, brush, flag(p, "erase", false) && !clear_mode(p)) } else { brush };
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
 }
 
@@ -382,11 +385,30 @@ fn apply_auto_erase(brush: &mut BrushSettings, surf: &Surface, start: Option<&St
 /// The Pencil's brush: the session brush made aliased (every pixel fully painted or untouched,
 /// dabs on the pixel grid), hard and at full flow, with the options-bar mode.
 fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
+    use photocraft_color::{ColorMode, SampleType, convert::rgb_to_gray};
+
     let mut brush = pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)?;
-    // A mask, an alpha channel or a single colour channel takes the colour as before.
-    let layer_pixels = !is_mask_target(p) && !crate::channel_cmds::is_channel_target(p) && crate::color_channels::target(s, p)?.is_none();
-    if layer_pixels {
+    let block = flag(p, "block", false);
+    if block {
+        brush.smoothing.enabled = false;
+    }
+    if is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
+        return Ok(brush);
+    }
+    let colors = crate::color_channels::target(s, p)?;
+    if colors.is_none() {
         brush.color = pencil_gray_in_doc(s, brush.color);
+    } else if colors.is_some_and(|set| set.len() == 1)
+        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::U8)
+        && !brush.erase
+        && !block
+        && !flag(p, "autoErase", false)
+    {
+        // A single RGB8 component takes the Pencil foreground's luma. The existing channel
+        // writeback keeps the other components intact.
+        let [r, g, b, alpha] = brush.color;
+        let gray = rgb_to_gray([r, g, b]);
+        brush.color = [gray, gray, gray, alpha];
     }
     Ok(brush)
 }
@@ -460,8 +482,8 @@ pub fn block_size(zoom: f64) -> f32 {
 
 /// The Eraser's Block mode (`"block": true`): a hard, aliased square of
 /// [`BLOCK_SCREEN_PX`] screen pixels at the stroke's `"zoom"`, i.e. `16 / zoom` document
-/// pixels rounded to whole pixels. Size, opacity, flow, hardness and the brush's dynamics don't
-/// apply (Photoshop); colour, erase, smoothing and the seed are the resolved brush's.
+/// pixels rounded to whole pixels. Size, opacity, flow, hardness and dynamics don't apply.
+/// Colour, erase, smoothing and the seed are the resolved brush's.
 fn block_brush(b: BrushSettings, p: &Value) -> Result<BrushSettings> {
     let zoom = match p.get("zoom") {
         None => 1.0,
@@ -1675,6 +1697,14 @@ fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../pencil_color_channel_grey_tests.rs"]
+mod pencil_color_channel_grey_tests;
+
+#[cfg(test)]
+#[path = "../eraser_block_smoothing_tests.rs"]
+mod eraser_block_smoothing_tests;
 
 #[cfg(test)]
 #[path = "color_replacement_modes_tests.rs"]

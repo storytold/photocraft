@@ -765,6 +765,10 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let fmt = if is_background { fmt } else { PixelFormat::new(fmt.mode, fmt.sample, true) };
         let mut merged = Layer::raster(base.name.clone(), fmt);
         merged.locks = base.locks;
+        // When the visible stack becomes a single Background, its history source is the original Background.
+        if is_background && visible.len() == doc.layers.len() {
+            merged.id = base.id;
+        }
         *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, is_background.then_some([1.0, 1.0, 1.0]));
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
@@ -942,28 +946,48 @@ fn last_transform(s: &Session) -> Result<&Value> {
 
 fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    last_transform(s).map(|_| ()).map_err(|error| error.to_string())
+    let last = last_transform(s).map_err(|error| error.to_string())?;
+    if let (Some(rect), Some(quad)) = (last.get("rect"), last.get("quad"))
+        && crate::channel_cmds::targeted_channel(s).is_none()
+        && let Ok(h) = transform_again_homography(rect, quad)
+        && !h.is_identity()
+        && (h.0[6].abs() >= 1e-12 || h.0[7].abs() >= 1e-12)
+        && s.active().is_some_and(|st| {
+            let selected = crate::transform_cmds::selection_targets(st);
+            crate::transform_cmds::box_targets(&st.doc, &selected)
+                .into_iter()
+                .any(|id| st.doc.layer(id).is_some_and(|layer| matches!(layer.content, LayerContent::Text(_))))
+        })
+    {
+        return Err("Distort and Perspective need rasterized type (Type › Rasterize Type Layer)".into());
+    }
+    Ok(())
+}
+
+/// The map saved for a four-corner transform. A rectangle and quad can also describe an affine edit.
+fn transform_again_homography(rect: &Value, quad: &Value) -> Result<photocraft_algo::transform::Homography> {
+    let coordinates = |value: &Value| -> Vec<f64> { value.as_array().map(|values| values.iter().filter_map(Value::as_f64).collect()).unwrap_or_default() };
+    let r = coordinates(rect);
+    let q: Vec<Vec<f64>> = quad.as_array().map(|rows| rows.iter().map(coordinates).collect()).unwrap_or_default();
+    if r.len() != 4 || q.len() != 4 || q.iter().any(|row| row.len() < 2) {
+        return Err(EngineError::Other("the last transform can't be repeated".into()));
+    }
+    photocraft_algo::transform::Homography::rect_to_quad(
+        [r[0], r[1], r[2], r[3]],
+        [[q[0][0], q[0][1]], [q[1][0], q[1][1]], [q[2][0], q[2][1]], [q[3][0], q[3][1]]],
+    )
+    .ok_or_else(|| EngineError::Other("the last transform can't be repeated".into()))
 }
 
 /// The `edit.transform` params that repeat the last transform on the layers `ids` (their frame
 /// together is the box it starts from).
 fn transform_again_params(s: &Session, ids: &[LayerId]) -> Result<Value> {
     let last = last_transform(s)?;
-    let (rect, quad) = (last.get("rect").cloned(), last.get("quad").cloned());
+    let (rect, quad) = (last.get("rect"), last.get("quad"));
     let mut p = json!({"interpolation": last.get("interpolation").cloned().unwrap_or(json!("bicubic"))});
     match (rect, quad, last.get("matrix").cloned()) {
         (Some(r), Some(q), _) => {
-            let v = |x: &Value| -> Vec<f64> { x.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default() };
-            let r = v(&r);
-            let q: Vec<Vec<f64>> = q.as_array().map(|a| a.iter().map(v).collect()).unwrap_or_default();
-            if r.len() != 4 || q.len() != 4 || q.iter().any(|row| row.len() < 2) {
-                return Err(EngineError::Other("the last transform can't be repeated".into()));
-            }
-            let h = photocraft_algo::transform::Homography::rect_to_quad(
-                [r[0], r[1], r[2], r[3]],
-                [[q[0][0], q[0][1]], [q[1][0], q[1][1]], [q[2][0], q[2][1]], [q[3][0], q[3][1]]],
-            )
-            .ok_or(EngineError::Other("the last transform can't be repeated".into()))?;
+            let h = transform_again_homography(r, q)?;
             let d = s.active().ok_or(EngineError::NoDocument)?;
             d.doc.layer(active_id(s)?).ok_or(EngineError::Other("no active layer".into()))?;
             let b = crate::transform_cmds::transform_bounds_of(&d.doc, ids);
@@ -1338,6 +1362,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "flatten_history_match_tests.rs"]
+mod flatten_history_match_tests;
 
 #[cfg(test)]
 #[path = "layer_via_cut_locked_group_tests.rs"]
