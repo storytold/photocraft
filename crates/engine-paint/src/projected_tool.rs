@@ -120,7 +120,10 @@ impl ProjectedTool {
             || params.get("sampleLayer").and_then(Value::as_str).is_some_and(|v| v != "current");
         // Each kept layer is a view (two with a source) of floats: refuse a request past the budget before resampling.
         let halves = if src_proj.is_some() { 2.0 } else { 1.0 };
-        let kept = if all { st.doc.walk().iter().filter(|(_, _, l)| l.surface().is_some()).count().max(1) } else { 1 };
+        // (A layer keeps its pixels and its mask: a group has a mask and no pixels. The targeted channel is one more.)
+        let held = |l: &photocraft_doc::Layer| usize::from(l.surface().is_some()) + usize::from(l.mask.is_some());
+        let kept = if all { st.doc.walk().iter().map(|(_, _, l)| held(l)).sum::<usize>() } else { layer.and_then(|id| st.doc.layer(id)).map_or(1, held) };
+        let kept = kept.max(1) + usize::from(params.get("target").and_then(|t| t.get("channel")).is_some());
         if w * h * halves > MAX_VIEW_PIXELS || w * h * halves * kept as f64 > 4.0 * MAX_VIEW_PIXELS {
             return Err(bad("the projection view is larger than a projected tool can work in"));
         }
@@ -141,7 +144,7 @@ impl ProjectedTool {
         // A targeted alpha channel is what the tool edits: it is resampled like the layer. The rest are left empty.
         let channel = params.get("target").and_then(|t| t.get("channel")).and_then(Value::as_u64).map(|i| i as usize);
         for (i, c) in doc.channels.iter_mut().enumerate() {
-            c.surface = if Some(i) == channel { finite(to_view(&c.surface, &proj, view, iw, ih)) } else { Surface::new(c.surface.format()) };
+            c.surface = if Some(i) == channel { resample(&c.surface, None) } else { Surface::new(c.surface.format()) };
         }
         let width = if src_proj.is_some() { 2 * view.x1 } else { view.x1 };
         doc.size.width = width as u32;
@@ -185,8 +188,13 @@ impl ProjectedTool {
         // The History Brush paints the state from the source half through the Clone Stamp.
         let cmd = if self.cmd == "paint.historyBrush" { "paint.cloneStamp" } else { self.cmd.as_str() };
         if cmd == "paint.cloneStamp" {
-            p["opacity"] = json!(self.temp.tools.brush.opacity * 100.0);
-            p["flow"] = json!(self.temp.tools.brush.flow * 100.0);
+            // An explicit opacity (the History Brush's own 0..100) stands, as it does on the flat canvas.
+            if p.get("opacity").is_none() {
+                p["opacity"] = json!(self.temp.tools.brush.opacity * 100.0);
+            }
+            if p.get("flow").is_none() {
+                p["flow"] = json!(self.temp.tools.brush.flow * 100.0);
+            }
             p["sampleLayer"] = json!("current");
         }
         self.temp.execute(cmd, p.clone())?;
@@ -254,9 +262,11 @@ pub fn projected_tool(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(Rect::EMPTY);
         }
         // The tool already ran clipped by the selection (resampled into the view, as the preview shows it): weighting
-        // the change by it again would apply it twice.
+        // the change by it again would apply it twice. A coarse view can still carry the change a little past a hard
+        // edge, so the selection keeps it out of the pixels it doesn't reach.
+        let selection = doc.selection.clone();
         let (surf, _) = crate::channel_cmds::target_surface(doc, layer, &params)?;
-        Ok(write_back(surf, &proj, (&pre, &post), damage, (iw, ih), None, None))
+        Ok(write_back(surf, &proj, (&pre, &post), damage, (iw, ih), selection.as_ref().map(|m| (m, true)), None))
     })?;
     // The canvas uploads only the last damage to the GPU: without it the view keeps showing the
     // old pixels (or a previous stroke's rect) and the tool looks like it did nothing.
@@ -301,6 +311,27 @@ mod tests {
         s.execute(CMD, p).unwrap();
         let best = (322..330).map(|x| rgba(&s, x, 180)[0]).fold(0.0f32, f32::max);
         assert!(best > 0.3, "the band healed toward white: {best}");
+    }
+
+    /// A coarse view reads several document pixels as one: a Spot Healing stroke across a hard selection edge must
+    /// still leave the first pixels past the edge as they were.
+    #[test]
+    fn spot_healing_stays_inside_a_hard_selection_edge() {
+        let mut s = doc();
+        // The band is black from x = 300 to 330; the selection ends at 315.
+        s.execute("select.rect", json!({"x": 0, "y": 100, "width": 315, "height": 160, "antiAlias": false})).unwrap();
+        let coarse = json!({"yaw": 0.0, "pitch": 0.0, "fov": 140.0, "width": 60, "height": 60});
+        let vp = ViewProjection::new(Camera { yaw: 0.0, pitch: 0.0, fov: 140.0 }, 60.0, 60.0);
+        let at = (0..60)
+            .map(f64::from)
+            .min_by(|a, b| {
+                (vp.view_to_equirect(*a, 30.0, 720.0, 360.0)[0] - 320.0).abs().total_cmp(&(vp.view_to_equirect(*b, 30.0, 720.0, 360.0)[0] - 320.0).abs())
+            })
+            .unwrap();
+        let p = json!({"command": "paint.spotHealing", "params": {"size": 40, "hardness": 100}, "projection": coarse, "points": [[at, 30], [at + 1.0, 30]]});
+        s.execute(CMD, p).unwrap();
+        let outside: Vec<f32> = (315..326).map(|x| rgba(&s, x, 180)[0]).collect();
+        assert!(outside.iter().all(|v| *v < 0.01), "pixels past the selection edge changed: {outside:?}");
     }
 
     /// Malformed requests fail with an error before anything is resampled, rather than panicking or being

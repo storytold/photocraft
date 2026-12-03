@@ -18,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Projected Brush Stroke",
             [],
             None,
-            r##"{…paint.stroke params except "fill" (refused), with "points" and "size" in view pixels…,"projection":{"yaw":deg,"pitch":deg,"fov":deg (vertical),"width":px,"height":px}} — View › 360° View: a stroke drawn in the perspective view of a 2:1 equirectangular document, reprojected onto its pixels"##,
+            r##"{…paint.stroke params except "fill" (refused), with "points" and "size" in view pixels…,"layer":id?=active (the layer to paint, which need not be the active one),"projection":{"yaw":deg,"pitch":deg,"fov":deg (vertical),"width":px,"height":px}} — View › 360° View: a stroke drawn in the perspective view of a 2:1 equirectangular document, reprojected onto its pixels"##,
             has_paintable,
             crate::brush_cmds::paint_projected_stroke
         ),
@@ -27,7 +27,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Projected Tool Stroke",
             [],
             None,
-            r##"{"command":"paint.healingBrush|paint.spotHealing|paint.patch","params":{…that command's params, without points…},"points":[[x,y,pressure],…] (view px),"rotation":[9 numbers]? (Healing/Patch: destination→source on the sphere),"projection":{"yaw","pitch","fov","width","height"}} — View › 360° View: a retouch tool stroke drawn in the perspective view, reprojected onto the equirect pixels"##,
+            r##"{"command":"paint.healingBrush|paint.spotHealing|paint.patch","params":{…that command's params, without points…},"points":[[x,y,pressure],…] (view px),"rotation":[9 numbers]? (Healing/Patch: destination→source on the sphere),"layer":id?=active (the layer to paint, which need not be the active one),"projection":{"yaw","pitch","fov","width","height"}} — View › 360° View: a retouch tool stroke drawn in the perspective view, reprojected onto the equirect pixels"##,
             has_paintable,
             crate::projected_tool::projected_tool
         ),
