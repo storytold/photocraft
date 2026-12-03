@@ -57,9 +57,7 @@ pub(crate) fn inactive_pick(app: &PhotocraftApp, idx: usize, at: [f64; 2]) -> Op
         return None;
     }
     let composite = view.target == ChannelTarget::Composite;
-    if composite
-        && let Some((rgb, inks)) = native_color_in(st, at, size, zoom, source)
-    {
+    if composite && let Some((rgb, inks)) = native_color_in(st, at, size, zoom, source) {
         return Some((rgb, Some(inks)));
     }
     let [r, g, b, a] = sample_color_at(&st.doc, st.active_layer, at[0], at[1], size, Some(zoom), source);
