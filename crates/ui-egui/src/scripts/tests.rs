@@ -171,12 +171,13 @@ fn harness(programs: Vec<Vec<Act>>, log: &Log, answers: Vec<Picked>) -> Harness<
 #[test]
 fn a_blank_line_written_is_a_row() {
     let log = Log::default();
-    let lines = ["A", "", "B"].map(|l| Act::Emit(ScriptEvent::Output(l.into())));
+    // A line of its own, a line ending in a break, and one broken by CRLF.
+    let lines = ["A", "", "B\n", "C", "D\r\nE"].map(|l| Act::Emit(ScriptEvent::Output(l.into())));
     let mut app = app(vec![lines.into()], &log);
     start_named(&mut app, "blank.jsx");
     settle(&mut app);
     let rows: Vec<&str> = app.scripts.log.iter().map(String::as_str).filter(|l| !l.starts_with('—')).collect();
-    assert_eq!(rows, ["A", "", "B"]);
+    assert_eq!(rows, ["A", "", "B", "", "C", "D", "E"]);
 }
 
 #[test]
@@ -393,6 +394,24 @@ fn browse_runs_the_picked_script() {
     h.run_steps(4);
     let starts = log.starts.borrow();
     assert_eq!((starts[0].name.as_str(), starts[0].source.as_str()), ("hello.jsx", "alert('hi')"));
+}
+
+/// An action file Browse runs whose step fails says so, and that the steps before it ran: not
+/// "Ran script".
+#[test]
+fn an_action_file_that_stops_at_a_step_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("half.json");
+    std::fs::write(&path, r#"[["layer.new.layer", {"name": "made"}], ["layer.select", {"layer": "no such layer"}]]"#).unwrap();
+    let log = Log::default();
+    let mut h = harness(vec![], &log, vec![Picked::Paths(vec![path])]);
+    let ctx = h.ctx.clone();
+    h.state_mut().run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.scripts.browse", json!({})).unwrap();
+    h.run_steps(4);
+    let app = h.state();
+    assert!(layer_names(app).iter().any(|n| n == "made"), "the first step ran");
+    assert!(app.ui.status_error && app.ui.status.contains("layer.select"), "{}", app.ui.status);
 }
 
 /// A script Browse runs keeps the gates of the request that opened the picker, though the pick is

@@ -197,9 +197,9 @@ impl Runtime {
 
     /// Keep `text`, one log row per line it holds: the output window lays out rows of one line.
     fn log_line(&mut self, text: &str) {
-        // An empty line is a row too: `lines` gives none for it.
-        let lines: Box<dyn Iterator<Item = &str>> = if text.is_empty() { Box::new(std::iter::once("")) } else { Box::new(text.lines()) };
-        for line in lines {
+        // Every line break makes a row, a final one too (`lines` drops an empty last line), and
+        // CRLF is one break.
+        for line in text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)) {
             let mut chars = line.chars();
             let mut line: String = chars.by_ref().take(LOG_LINE_CHARS).collect();
             if chars.next().is_some() {
@@ -364,9 +364,22 @@ fn run_picked(app: &mut PhotocraftApp, picked: Picked) -> Result<Value, String> 
 
 /// An action script's result, said in the status bar when it ran.
 fn ran_action_script(app: &mut PhotocraftApp, name: &str, result: Result<Value, String>) -> Result<Value, String> {
-    if result.is_ok() {
-        let template = "Ran script {name}";
-        app.ui.status = crate::i18n::fmt(tl!(template), &[("name", name)]);
+    let Ok(ran) = &result else { return result };
+    // A step that failed ended the script there; the steps before it stay done.
+    let failed = (ran["ok"] == false).then(|| ran["results"].as_array().and_then(|r| r.iter().find(|r| r.get("error").is_some()))).flatten();
+    match failed {
+        Some(step) => {
+            let template = "Script {name} stopped at {command}: {error}. The steps before it ran.";
+            let command = step["command"].as_str().unwrap_or_default();
+            let error = step["error"].as_str().unwrap_or_default();
+            app.ui.status = crate::i18n::fmt(tl!(template), &[("name", name), ("command", command), ("error", error)]);
+            app.ui.status_error = true;
+        }
+        None => {
+            let template = "Ran script {name}";
+            app.ui.status = crate::i18n::fmt(tl!(template), &[("name", name)]);
+            app.ui.status_error = false;
+        }
     }
     result
 }
