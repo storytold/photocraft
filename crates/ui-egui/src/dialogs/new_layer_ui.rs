@@ -36,11 +36,11 @@ pub(crate) fn opacity_param() -> Param {
 
 /// New Layer's opacity row (#17373): a whole-percent field whose arrow opens a 0-100 % slider, as in the reference
 /// application. The arrow is no Tab stop.
-fn layer_opacity_param() -> Param {
+pub(crate) fn layer_opacity_param() -> Param {
     Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).decimals(0).unit(UnitKind::Percent).popup_slider()
 }
 
-fn layer_mode_param(doc: &Document) -> Param {
+pub(crate) fn layer_mode_param(doc: &Document) -> Param {
     super::blend_options::blend_param("mode", tl!("Mode:"), false, BlendMode::Normal)
         .disabled_options(photocraft_engine::new_layer::greyed_modes(doc).iter().map(|mode| mode.key()))
         .beside_next()
