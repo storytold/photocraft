@@ -1048,6 +1048,9 @@ pub struct StrokeRenderer {
     dual_area_left: u64,
     /// A dab was left out for want of budget.
     refused: bool,
+    /// Bitmap-mode 50 % `opacity × selection` switch: every pixel covered by the stroke turns
+    /// fully painted when `opacity × selection >= 0.5` and stays untouched otherwise (#17703).
+    bitmap_threshold: bool,
 }
 
 /// Most dab-rectangle pixels one stroke rasterizes: past it the stroke stops painting, so a very
@@ -1189,6 +1192,7 @@ impl StrokeRenderer {
                         area_left: p.area_left,
                         dual_area_left: p.dual_area_left,
                         refused: p.refused,
+                        bitmap_threshold: p.bitmap_threshold,
                     })
                 }
                 Some(m) => {
@@ -1245,6 +1249,7 @@ impl StrokeRenderer {
             area_left: MAX_STROKE_DAB_AREA,
             dual_area_left: MAX_STROKE_DAB_AREA,
             refused: false,
+            bitmap_threshold: false,
         }
     }
 
@@ -1262,6 +1267,13 @@ impl StrokeRenderer {
     /// inside `clip` come out exactly as without it.
     pub fn with_clip(mut self, clip: Rect) -> Self {
         self.clip = Some(clip);
+        self
+    }
+
+    /// Enable the Bitmap 50 % `opacity × selection` switch for this stroke: every covered pixel
+    /// is painted in full when `opacity × selection >= 0.5`, otherwise left unchanged (#17703).
+    pub fn with_bitmap_threshold(mut self, enabled: bool) -> Self {
+        self.bitmap_threshold = enabled;
         self
     }
 
@@ -1422,6 +1434,7 @@ impl StrokeRenderer {
             area_left: self.area_left,
             dual_area_left: self.dual_area_left,
             refused: self.refused,
+            bitmap_threshold: self.bitmap_threshold,
         };
         t.raster_pending();
         // Tiles whose coverage the tail doesn't change still composite the same: redraw them all.
@@ -1636,6 +1649,12 @@ impl StrokeRenderer {
                         let m = self.ctx.stroke_mask_wet(c, tile.depth.get(ti).copied(), dual.map(|t| t.map_or(0.0, |t| t.cov[ti])), x, y);
                         let s = sel.as_ref().map_or(1.0, |(sc, v)| v[i * sc]);
                         let mut k = (m * opacity * s).min(1.0);
+                        if self.bitmap_threshold {
+                            if m <= 0.0 || opacity * s < 0.5 {
+                                continue;
+                            }
+                            k = 1.0;
+                        }
                         if k <= 0.0 {
                             continue;
                         }
