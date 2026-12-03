@@ -382,7 +382,10 @@ fn activate(
         LayerRowKey::Layer(id) => {
             let Some(l) = doc.layer(id) else { return };
             if doc.is_background(id) {
-                actions.push(("layer.new.layerFromBackground".into(), json!({})));
+                // A plain double-click asks with the New Layer dialog, as the menu entry does (null params); ⌥ converts
+                // at once with the defaults (#14819). The event carries no modifiers, so they are read here.
+                let at_once = ctx.input(|i| i.modifiers.alt);
+                actions.push(("layer.new.layerFromBackground".into(), if at_once { json!({}) } else { Value::Null }));
                 return;
             }
             let command = match on {
@@ -504,7 +507,7 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
         LayersFooterAction::Link => actions.push(("layer.linkLayers".into(), json!({}))),
         LayersFooterAction::NewLayer { ask, below, .. } => {
             let params = if ask {
-                Value::Null
+                json!({(photocraft_engine::new_layer::FOOTER_ORIGIN): true})
             } else if below {
                 json!({"position": "below"})
             } else {
@@ -688,7 +691,11 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
         if crate::shortcut_dispatch::fire_bridged(ctx, &id).is_some() {
             continue;
         }
-        if p.is_null() || id == "layer.newFillLayer.solidColor" || id == photocraft_engine::pattern_fill_cmds::CREATE {
+        if p.is_null()
+            || (id == crate::new_layer_ui::COMMAND && crate::new_layer_ui::from_footer_request(&p))
+            || id == "layer.newFillLayer.solidColor"
+            || id == photocraft_engine::pattern_fill_cmds::CREATE
+        {
             let params = if p.is_null() { json!({}) } else { p };
             if let Err(e) = crate::menus::invoke(app, ctx, &id, params) {
                 app.ui.status = e;

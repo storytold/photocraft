@@ -4,10 +4,10 @@
 //! The menu is state in `UiState::canvas_tool_menu`; [`run`] shows it on the framework's menu layer
 //! every pass.
 
-use craft::behavior::IconId;
+use craft::behavior::{IconId, PointerButton, PressPhase};
 use craft::draw::ui::crop::{CROP_RATIOS, CROP_SIZES, CropBarWords, CropPresetChoice, CropRatio, CropSettings, CropSizeFields};
 use craft::keymap::Mods;
-use craft::ui::canvas::{CanvasOutput, MomentaryTool, ToolHostResponse};
+use craft::ui::canvas::{CanvasOutput, ContextRequest, ContextSource, MomentaryTool, ToolHostResponse};
 use craft::ui::canvas_controls::GuidesOutput;
 use craft::ui::contract::overlay::{Anchor, Trigger};
 use craft::ui::contract::{Bind, CommandSet, Entry};
@@ -2042,6 +2042,40 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
     out
 }
 
+/// Takes an ordinary Eyedropper right-click in an inactive tile and samples supported RGB content.
+fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, request: ContextRequest) -> bool {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    use photocraft_engine::sample_cmds::{SampleLayers, sample_color_at};
+
+    if request.source != ContextSource::Pointer
+        || request.mods != Mods::NONE
+        || !matches!(canvas.press.phase, PressPhase::Release { start, click: true, .. } if start.button == PointerButton::Secondary)
+    {
+        return false;
+    }
+    let Some(idx) = crate::canvas::document_area::inactive_tiled_document(app, canvas.response.id) else { return false };
+    // Once the inactive tile owns the click, an unavailable sample must not open a menu for the active document.
+    let Some(space) = canvas.space.as_ref().filter(|space| space.view.rect.contains(request.at)) else { return true };
+    let st = &app.session.documents()[idx];
+    let point = space.view.to_doc(request.at);
+    if st.doc.mode != ColorMode::Rgb
+        || st.channel_view.target != ChannelTarget::Composite
+        || st.doc.quick_mask.is_some()
+        || photocraft_engine::mask_view_cmds::current(st).is_some()
+    {
+        return true;
+    }
+    let options = app.ui.tool_options.eyedropper;
+    let Some(source) = SampleLayers::parse(options.source.id()) else { return true };
+    // Like document.sampleColor, use the document's active layer and device-pixel zoom for the sample box.
+    let zoom = app.ui.views.get(idx).map_or(1.0, |view| f64::from(view.zoom));
+    let [r, g, b, a] = sample_color_at(&st.doc, st.active_layer, point.x, point.y, options.size.pixels(), Some(zoom), source);
+    if a > 0.0 {
+        let _ = app.run("tools.setColors", json!({"foreground": [r, g, b, 1.0]}));
+    }
+    true
+}
+
 /// Runs every pass of the canvas that owns the menu. Closes a menu whose reason is gone, opens the
 /// one a request asks for (a secondary press the tool did not take, the Menu key, or a guide's
 /// context request, or a secondary press on the Crop frame's overlay), and shows the open menu on the framework's menu layer at its press point, then
@@ -2065,7 +2099,8 @@ pub(crate) fn run(
         let doc = view.to_doc(at);
         open_at(app, tool, mods, at, [doc.x, doc.y], None);
     }
-    if let Some(request) = host.context {
+    // A right press that ended a Gradient drag made the gradient instead (#18703).
+    if let Some(request) = host.context.filter(|_| !app.canvas_tools.gradient.ended_by_right_press()) {
         // A Space-held Hand opens the Hand's menu over the current tool. A momentary Zoom opens no menu of its own, but
         // with ⌘ held the right-click is still the one that lists the layers under the pointer (#307).
         let tool = match request.momentary {
@@ -2074,6 +2109,7 @@ pub(crate) fn run(
             None => Some(app.ui.tool),
         };
         if let Some(tool) = tool
+            && !(tool == Tool::Eyedropper && request.momentary.is_none() && eyedropper_inactive_tile(app, canvas, request))
             && let Some(view) = crate::canvas::document_display::active_view(app)
         {
             let doc = view.to_doc(request.at);
