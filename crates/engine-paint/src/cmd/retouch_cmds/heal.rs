@@ -184,21 +184,57 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let erase = flag(p, "eraseToHistory", false);
     let src_surface = history_source(s, id, p, CMD)?;
     let label = if erase { "History Eraser" } else { "History Brush" };
-    let dmg = run_stroke(s, label, id, p, |_, surf, sel, lock| {
+    let dmg = run_stroke(s, label, id, p, |pre, surf, sel, lock| {
         if let Some(l) = live {
             *surf = l.surface;
             return Ok(l.bounds);
         }
         let fmt = surf.format();
         let src = if src_surface.format() == fmt { src_surface } else { src_surface.convert(fmt) };
+        // #17837: in Indexed Color and Bitmap documents, History Brush works as Threshold: a hard
+        // aliased disc regardless of hardness, opacity < 50 % changes nothing while still recording
+        // "History Brush", >= 50 % copies full source pixels, and a single click ignores low Flow.
+        let threshold = !erase
+            && super::targets_pixels(p)
+            && mode != BlendMode::Dissolve
+            && matches!(pre.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap);
         let (bounds, cov) = if erase {
             coverage(CMD, &stroke)?
+        } else if threshold {
+            let mut ts = stroke.clone();
+            ts.brush.aliased = true;
+            ts.brush.hardness = 1.0;
+            if ts.points.len() == 1 {
+                ts.brush.flow = 1.0;
+            }
+            photocraft_paint::retouch::history_brush_coverage_within(&ts, MAX_STROKE_PIXELS)
+                .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
         } else {
             photocraft_paint::retouch::history_brush_coverage_within(&stroke, MAX_STROKE_PIXELS)
                 .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
         };
         let paint = Region::read(&src, bounds);
-        Ok(restore_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
+        if threshold {
+            let before = surf.clone();
+            let mix =
+                photocraft_paint::retouch::CoverageMix { rect: bounds, cov: &cov, opacity: stroke.brush.opacity, selection: sel, lock_transparency: lock };
+            let dmg = photocraft_paint::retouch::restore_coverage_threshold(surf, &mix, &paint, mode);
+            match pre.mode {
+                photocraft_color::ColorMode::Indexed => {
+                    if let Some(table) = &pre.color_table {
+                        crate::brush_cmds::keep_in_color_table(table, &before, surf, dmg);
+                    }
+                }
+                photocraft_color::ColorMode::Bitmap => {
+                    let bw = photocraft_doc::ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None };
+                    crate::brush_cmds::keep_in_color_table(&bw, &before, surf, dmg);
+                }
+                _ => {}
+            }
+            Ok(dmg)
+        } else {
+            Ok(restore_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
+        }
     })?;
     let mut r = json!({ "damage": damage_json(dmg) });
     if from_live {
@@ -352,3 +388,7 @@ mod heal_replace_tests;
 #[cfg(test)]
 #[path = "history_brush_single_layer_source_tests.rs"]
 mod history_brush_single_layer_source_tests;
+
+#[cfg(test)]
+#[path = "history_brush_indexed_threshold_tests.rs"]
+mod history_brush_indexed_threshold_tests;
