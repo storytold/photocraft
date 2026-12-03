@@ -1,7 +1,6 @@
 //! Layer › New › Layer: Photoshop's New Layer options (name, Use Previous Layer to Create Clipping
 //! Mask, color label, mode, opacity, and Fill with neutral color), applied in one history step.
 
-use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{BlendMode, Document, LabelColor, Layer};
 use serde_json::{Value, json};
 
@@ -13,21 +12,16 @@ fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
 }
 
-/// The New Layer dialog only greys modes measured in RGB 32-bit and Lab 8-bit.
+/// The modes the New Layer dialog greys for `doc` (RGB 32-bit, Lab 8/16-bit, Grayscale; #17369, #18166).
 pub fn greyed_modes(doc: &Document) -> &'static [BlendMode] {
-    match (doc.mode, doc.depth) {
-        (ColorMode::Rgb, SampleType::F32) | (ColorMode::Lab, SampleType::U8) => crate::pixel_fill::greyed_modes(doc.mode, doc.depth),
-        _ => &[],
-    }
+    crate::pixel_fill::greyed_layer_modes(doc.mode, doc.depth)
 }
 
 fn check_mode_available(s: &Session, mode: BlendMode) -> Result<()> {
-    if let Some(st) = s.active()
-        && greyed_modes(&st.doc).contains(&mode)
-    {
-        crate::pixel_fill::check_mode_available(CMD, &st.doc, mode)?;
+    match s.active() {
+        Some(st) => crate::pixel_fill::check_layer_mode_available(CMD, &st.doc, mode),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Refuse an unavailable mode before dispatch can settle a floating selection or the UI can commit a transform.
@@ -222,3 +216,7 @@ mod tests {
         assert_eq!(s.active().unwrap().doc.layers.last().unwrap().opacity, 1.0);
     }
 }
+
+#[cfg(test)]
+#[path = "new_layer_modes_gray_lab16_tests.rs"]
+mod new_layer_modes_gray_lab16_tests;
