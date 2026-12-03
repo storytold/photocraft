@@ -549,10 +549,46 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let t0 = Stopwatch::start();
-    let id = run_filter(s, RAW, "RAW Develop Filter", p, p.clone(), false, &|surf, canvas| {
-        camera_raw_surface(surf, canvas.union(&surf.content_bounds()), &cr, &camera_raw::DevelopInputs::default())
-    })?;
-    Ok(json!({"layer": id.0, "identity": cr.is_identity(), "ms": t0.ms()}))
+    let id = target(s, p)?;
+    let mut stored = p.clone();
+    if let Value::Object(m) = &mut stored {
+        m.remove("layer");
+    }
+    let identity = cr.is_identity();
+    // A job, as the other filters are: started with `Session::start` (the desktop app) the develop runs on a worker
+    // against a copy of the document, so a raw of a hundred megapixels opens without holding the window for seconds;
+    // run with `Session::execute` it is the same edit, inline. One undo step either way.
+    crate::jobs::edit_job(
+        s,
+        "RAW Develop Filter",
+        move |doc, _, ctx| {
+            ctx.check()?;
+            let _working = photocraft_raster::memory::try_reserve_operation(doc.size.area().saturating_mul(64)).map_err(EngineError::Other)?;
+            let canvas = doc.bounds();
+            let selection = doc.selection.clone();
+            let locks = doc.effective_locks(id);
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            // A pixel or full lock refuses the smart filter too, as it does for other filters.
+            if locks.all || locks.pixels {
+                return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+            }
+            if let LayerContent::Smart(_) = l.content {
+                let sf = SmartFilter { command: RAW.to_string(), params: stored, blend: photocraft_color::BlendMode::Normal, opacity: 1.0, visible: true };
+                return crate::smart_cmds::add_smart_filter(doc, id, sf, selection.as_ref());
+            }
+            let LayerContent::Raster(surf) = &mut l.content else {
+                return Err(EngineError::Other("RAW Develop Filter needs a pixel layer".into()));
+            };
+            let out = camera_raw_surface(surf, canvas.union(&surf.content_bounds()), &cr, &camera_raw::DevelopInputs::default());
+            ctx.check()?;
+            *surf = match &selection {
+                Some(sel) => mix_by_selection(surf, &out, sel),
+                None => out,
+            };
+            Ok(())
+        },
+        move |()| json!({"layer": id.0, "identity": identity, "ms": t0.ms()}),
+    )
 }
 
 fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
