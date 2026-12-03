@@ -94,7 +94,7 @@ pub(super) fn projected_clone(s: &mut Session, p: &Value) -> Result<Value> {
                 })
                 .collect()
         });
-        Ok(write_back(surf, &proj, (&pre_view, &post), damage, (iw, ih), sel, cover.as_deref().map(|c| (c, lock))))
+        Ok(write_back(surf, &proj, (&pre_view, &post), damage, (iw, ih), sel.map(|m| (m, false)), cover.as_deref().map(|c| (c, lock))))
     })?;
     Ok(json!({ "damage": damage_json(dmg) }))
 }

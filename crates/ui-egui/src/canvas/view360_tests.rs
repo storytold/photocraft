@@ -271,7 +271,7 @@ fn the_command_sets_the_camera_and_turns_the_view_off() {
     let on = command(&mut app, &json!({"yaw": 270.0, "pitch": 120.0, "fov": 1.0})).unwrap();
     assert_eq!(on["on"], true);
     let l = look(&app);
-    assert!(l.yaw > -180.0 && l.yaw <= 180.0 && l.pitch < 90.0 && l.fov >= MIN_FOV as f32, "{l:?}");
+    assert!((l.yaw + 90.0).abs() < 1e-3 && (f64::from(l.pitch) - MAX_PITCH).abs() < 1e-3 && (f64::from(l.fov) - MIN_FOV).abs() < 1e-3, "{l:?}");
     assert!(command(&mut app, &json!({"yaw": "east"})).is_err());
     let off = command(&mut app, &json!({})).unwrap();
     assert_eq!(off["on"], false);
@@ -513,6 +513,21 @@ fn alt_during_a_clone_stroke_still_commits_it() {
     pass(&mut app, vec![]);
     assert_eq!(app.session.documents()[0].history.past_len(), steps + 1, "the stroke committed");
     assert_eq!(look(&app).clone_source, set, "the source didn't move");
+}
+
+/// An Alt-click that lets go of Alt before the button sets the source and paints nothing.
+#[test]
+fn releasing_alt_before_the_button_sets_the_source_without_a_dab() {
+    let mut app = app(800, 400, Tool::CloneStamp);
+    app.session.tools.brush.size = 16.0;
+    let at = pos2(300.0, 150.0);
+    let steps = app.session.documents()[0].history.past_len();
+    pass(&mut app, vec![Event::PointerMoved(at)]);
+    pass_held(&mut app, vec![button_held(at, true, Modifiers::ALT)], Modifiers::ALT);
+    pass(&mut app, vec![button(at, false)]);
+    pass(&mut app, vec![]);
+    assert!(look(&app).clone_source.is_some(), "the source is set");
+    assert_eq!(app.session.documents()[0].history.past_len(), steps, "no dab from the old source");
 }
 
 /// The Healing Brush without a source says so and paints nothing.

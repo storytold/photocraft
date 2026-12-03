@@ -605,17 +605,30 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
     let colors = colors(ctx);
     // A stroke already being drawn keeps the gesture to its release, whatever Alt does meanwhile.
     let live = app.view360_stroke.as_ref().is_some_and(|s| s.doc == doc && s.owner == owner);
-    if sources && !live && ctx.input(|i| i.modifiers.alt) {
-        // Alt-click (or press) sets the source: a direction, so looking around keeps it.
-        if (response.clicked() || response.drag_started_by(PointerButton::Primary))
-            && let Some(p) = response.interact_pointer_pos()
-        {
+    // The press that set the source ends with the button, even when Alt comes up first: it never also paints.
+    let set_by_press = owner.with("360-source-press");
+    let mut sourced = ctx.data(|d| d.get_temp::<bool>(set_by_press)).unwrap_or(false);
+    let alt = ctx.input(|i| i.modifiers.alt);
+    if sources && !live && alt && response.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()) {
+        // An Alt-press sets the source: a direction, so looking around keeps it.
+        if let Some(p) = response.interact_pointer_pos() {
             let [x, y] = to_view(p);
             look.clone_source = Some(vp.view_to_dir(x, y));
             look.clone_rotation = None;
             app.ui.status = tl!("Source set").to_string();
             app.ui.status_error = false;
+            sourced = true;
         }
+    }
+    let down = ctx.input(|i| i.pointer.any_down());
+    ctx.data_mut(|d| {
+        if sourced && down {
+            d.insert_temp(set_by_press, true);
+        } else {
+            d.remove::<bool>(set_by_press);
+        }
+    });
+    if sources && !live && (alt || sourced) {
         if let Some(h) = response.hover_pos().filter(|_| response.hovered()) {
             crosshair(painter, h, &colors);
             ctx.set_cursor_icon(egui::CursorIcon::None);

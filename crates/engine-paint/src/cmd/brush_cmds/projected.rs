@@ -128,7 +128,7 @@ pub(crate) fn write_back(
     (pre, post): (&Surface, &Surface),
     damage: Rect,
     (iw, ih): (i32, i32),
-    selection: Option<&Surface>,
+    selection: Option<(&Surface, bool)>,
     cover: Option<(&[f32], bool)>,
 ) -> Rect {
     if damage.is_empty() {
@@ -187,7 +187,7 @@ pub(crate) fn write_back(
             continue;
         }
         let mut buf = target.read_region(rect);
-        let sel_buf = selection.map(|m| (m.read_region(rect), m.channels()));
+        let sel_buf = selection.map(|(m, gate)| (m.read_region(rect), m.channels(), gate));
         // Rows in parallel: a stroke near a pole touches the full image width.
         use rayon::prelude::*;
         let row = rect.width() as usize * n;
@@ -205,7 +205,9 @@ pub(crate) fn write_back(
                         continue;
                     }
                     let k = match &sel_buf {
-                        Some((m, mn)) => m[(j * rect.width() as usize + i) * mn].clamp(0.0, 1.0),
+                        // A gate only keeps out what the selection doesn't reach: the tool already clipped its change by it.
+                        Some((m, mn, true)) => f32::from(m[(j * rect.width() as usize + i) * mn] > 0.0),
+                        Some((m, mn, false)) => m[(j * rect.width() as usize + i) * mn].clamp(0.0, 1.0),
                         None => 1.0,
                     };
                     if k <= 0.0 {
@@ -217,6 +219,10 @@ pub(crate) fn write_back(
                         sample_buf(pre_buf, damage, n, vx, vy, &mut was);
                     }
                     for c in 0..n {
+                        // A channel that isn't a number (NaN) stays as it is: a delta can't repair it.
+                        if !line[i * n + c].is_finite() {
+                            continue;
+                        }
                         // The detail the view didn't show, `target − pre`, goes as far as the stroke covers; a
                         // transparency-locked layer keeps its alpha.
                         let keeps = Some(c) == alpha && keep_alpha;
@@ -429,9 +435,12 @@ pub fn paint_projected_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // How much of the target the stroke replaces: its coverage at the brush's opacity. Only a Normal stroke
         // replaces; the other blend modes (Multiply, Behind…) work from what is there, so its detail stays.
-        let cover: Option<Vec<f32>> = (brush.mode == photocraft_color::BlendMode::Normal)
-            .then(|| stroke.coverage_in(damage).into_iter().map(|c| (c * brush.opacity).clamp(0.0, 1.0)).collect());
-        Ok(write_back(surf, &proj, (&pre, &post), damage, (iw, ih), selection.as_ref(), cover.as_deref().map(|c| (c, lock))))
+        // Behind and the Eraser also come in as Normal, but they leave the colour under them alone. A colour with its own
+        // alpha paints that much less of an alpha target, so it replaces that much less.
+        let opacity = brush.opacity * if post.format().alpha { brush.color[3] } else { 1.0 };
+        let cover: Option<Vec<f32>> = (brush.mode == photocraft_color::BlendMode::Normal && !brush.behind && !brush.erase)
+            .then(|| stroke.coverage_in(damage).into_iter().map(|c| (c * opacity).clamp(0.0, 1.0)).collect());
+        Ok(write_back(surf, &proj, (&pre, &post), damage, (iw, ih), selection.as_ref().map(|m| (m, false)), cover.as_deref().map(|c| (c, lock))))
     })?;
     Ok(damage_json(s, dmg))
 }
@@ -517,6 +526,55 @@ pub(crate) mod tests {
         stroke(&mut s, "multiply", "#ffffff");
         let lum: Vec<f32> = (710..714).map(|x| rgba(&s, x, 360)[0]).collect();
         assert!(lum.windows(2).all(|w| (w[0] - w[1]).abs() > 0.9), "white Multiply keeps the stripes: {lum:?}");
+    }
+
+    /// Behind paints nothing over opaque pixels and the Eraser changes no colour, so neither flattens the stripes
+    /// the coarse view couldn't show.
+    #[test]
+    fn behind_and_the_eraser_keep_the_colour_under_them() {
+        let colours = |s: &Session| -> Vec<f32> { (710..714).map(|x| rgba(s, x, 360)[0]).collect() };
+        for (mode, erase) in [("behind", false), ("normal", true)] {
+            let mut s = striped(1.0);
+            let p = json!({
+                "points": [[80, 60], [80, 60]],
+                "size": 30, "hardness": 1.0, "color": "#ff0000", "mode": mode, "erase": erase, "opacity": 0.5,
+                "projection": {"yaw": 0.0, "pitch": 0.0, "fov": 90.0, "width": 160, "height": 120}
+            });
+            s.execute("paint.projectedStroke", p).unwrap();
+            let lum = colours(&s);
+            assert!(lum.windows(2).all(|w| (w[0] - w[1]).abs() > 0.9), "{mode} erase={erase} flattened the stripes: {lum:?}");
+        }
+    }
+
+    /// A colour with its own alpha replaces only that much of what was there.
+    #[test]
+    fn a_translucent_colour_keeps_some_of_the_detail_under_it() {
+        let mut s = striped(1.0);
+        let p = json!({
+            "points": [[80, 60], [80, 60]],
+            "size": 30, "hardness": 1.0, "color": "#ff000040",
+            "projection": {"yaw": 0.0, "pitch": 0.0, "fov": 90.0, "width": 160, "height": 120}
+        });
+        s.execute("paint.projectedStroke", p).unwrap();
+        let lum: Vec<f32> = (710..714).map(|x| rgba(&s, x, 360)[1]).collect();
+        assert!(lum.windows(2).all(|w| (w[0] - w[1]).abs() > 0.3), "the stripes still show through: {lum:?}");
+    }
+
+    /// A stroke that names its layer paints it even when another kind of layer is the active one.
+    #[test]
+    fn a_named_layer_is_painted_while_a_group_is_active() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 1440, "height": 720, "background": "transparent"})).unwrap();
+        let raster = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.new.group", json!({})).unwrap();
+        let p = json!({
+            "points": [[80, 60], [80, 60]], "layer": raster.0,
+            "size": 30, "hardness": 1.0, "color": "#ff0000",
+            "projection": {"yaw": 0.0, "pitch": 0.0, "fov": 90.0, "width": 160, "height": 120}
+        });
+        s.execute("paint.projectedStroke", p).unwrap();
+        let px = s.active().unwrap().doc.layer(raster).unwrap().surface().unwrap().rgba(720, 360);
+        assert!(px[3] > 0.9, "painted: {px:?}");
     }
 
     #[test]
