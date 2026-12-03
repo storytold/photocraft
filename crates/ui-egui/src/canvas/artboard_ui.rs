@@ -84,7 +84,7 @@ fn has_pixel_content(layer: &Layer) -> bool {
 /// returning `Some(true)` if it opens the canvas, `Some(false)` if it keeps the pasteboard, or
 /// `None` if it does neither; any visible sub-canvas pixel bounds when a group leaves gaps on
 /// `canvas` are appended to `fallback_regions`.
-fn canvas_wide_layer_state(layer: &Layer, canvas: photocraft_geom::Rect, fallback_regions: &mut Vec<DocRect>) -> Option<bool> {
+fn canvas_wide_layer_state(layer: &Layer, canvas: photocraft_geom::Rect, fallback_rects: &mut Vec<photocraft_geom::Rect>) -> Option<bool> {
     let Some(bounds) = photocraft_compose::composite_bounds(layer, canvas) else {
         return Some(false);
     };
@@ -100,28 +100,33 @@ fn canvas_wide_layer_state(layer: &Layer, canvas: photocraft_geom::Rect, fallbac
             }
             let mut state = None;
             let mut pixel_rects = Vec::new();
-            let mut local_regions = Vec::new();
-            let mut tile_regions = Vec::new();
-            let flush_tiles = |pixel_rects: &mut Vec<photocraft_geom::Rect>, local_regions: &mut Vec<DocRect>, tile_regions: &mut Vec<DocRect>| -> bool {
+            let mut local_rects = Vec::new();
+            let mut tile_rects = Vec::new();
+            let flush_tiles = |pixel_rects: &mut Vec<photocraft_geom::Rect>,
+                               local_rects: &mut Vec<photocraft_geom::Rect>,
+                               tile_rects: &mut Vec<photocraft_geom::Rect>|
+             -> bool {
                 let covered = covers_rect(canvas, pixel_rects);
                 if covered {
-                    tile_regions.clear();
+                    tile_rects.clear();
                 } else {
-                    local_regions.append(tile_regions);
+                    local_rects.append(tile_rects);
                 }
                 pixel_rects.clear();
                 covered
             };
             for child in g.children.iter().filter(|c| c.visible) {
-                let mut child_regions = Vec::new();
-                if let Some(child_state) = canvas_wide_layer_state(child, canvas, &mut child_regions) {
-                    let _ = flush_tiles(&mut pixel_rects, &mut local_regions, &mut tile_regions);
+                let mut child_rects = Vec::new();
+                if let Some(child_state) = canvas_wide_layer_state(child, canvas, &mut child_rects) {
+                    let _ = flush_tiles(&mut pixel_rects, &mut local_rects, &mut tile_rects);
                     state = Some(child_state);
-                    local_regions.extend(child_regions);
+                    local_rects.extend(child_rects);
                     continue;
                 }
-                if !child_regions.is_empty() {
-                    local_regions.extend(child_regions);
+                if !child_rects.is_empty() {
+                    pixel_rects.extend_from_slice(&child_rects);
+                    tile_rects.extend(child_rects);
+                    continue;
                 }
                 if let Some(child_bounds) = photocraft_compose::composite_bounds(child, canvas)
                     && !child_bounds.is_empty()
@@ -129,13 +134,13 @@ fn canvas_wide_layer_state(layer: &Layer, canvas: photocraft_geom::Rect, fallbac
                     && has_pixel_content(child)
                 {
                     pixel_rects.push(child_bounds);
-                    tile_regions.push(doc_rect(child_bounds));
+                    tile_rects.push(child_bounds);
                 }
             }
-            if flush_tiles(&mut pixel_rects, &mut local_regions, &mut tile_regions) {
+            if flush_tiles(&mut pixel_rects, &mut local_rects, &mut tile_rects) {
                 state = Some(true);
             }
-            fallback_regions.extend(local_regions);
+            fallback_rects.extend(local_rects);
             state
         }
         _ => None,
@@ -164,12 +169,12 @@ pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
             continue;
         }
         if bounds.contains_rect(&canvas) {
-            let mut fallback_regions = Vec::new();
-            if let Some(open) = canvas_wide_layer_state(layer, canvas, &mut fallback_regions) {
+            let mut fallback_rects = Vec::new();
+            if let Some(open) = canvas_wide_layer_state(layer, canvas, &mut fallback_rects) {
                 has_canvas_wide_layer = true;
                 show_canvas_wide_pixels = open;
             }
-            regions.extend(fallback_regions);
+            regions.extend(fallback_rects.into_iter().map(doc_rect));
         } else {
             regions.push(doc_rect(bounds));
         }

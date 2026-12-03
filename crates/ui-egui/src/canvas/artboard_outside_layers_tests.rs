@@ -200,7 +200,7 @@ fn nested_and_grouped_loose_pixels_stay_uncovered_under_closing_fill() {
     q4.surface_mut().unwrap().fill_rect(PixelRect::new(200, 150, 400, 300), &[0.0, 1.0, 0.0, 1.0]);
     let mut sandwiched = base_doc.clone();
     sandwiched.layers.push(full);
-    sandwiched.layers.push(Layer::group("Diagonal", vec![q1, q4]));
+    sandwiched.layers.push(Layer::group("Diagonal", vec![q1.clone(), q4.clone()]));
     sandwiched.layers.push(fill.clone());
     assert!(!in_pasteboard(&sandwiched, Point::new(100.0, 75.0)), "group quadrant remains uncovered under closing fill");
     assert!(in_pasteboard(&sandwiched, Point::new(100.0, 225.0)), "empty quadrant remains pasteboard under closing fill");
@@ -215,7 +215,28 @@ fn nested_and_grouped_loose_pixels_stay_uncovered_under_closing_fill() {
     tiled_under_fill.layers.push(fill.clone());
     assert!(in_pasteboard(&tiled_under_fill, Point::new(100.0, 150.0)), "canvas-wide tiled group keeps pasteboard under closing fill");
 
-    let mut tiled_with_fill_inside = base_doc;
-    tiled_with_fill_inside.layers.push(Layer::group("HalvesClosed", vec![left, right, fill]));
+    let mut tiled_with_fill_inside = base_doc.clone();
+    tiled_with_fill_inside.layers.push(Layer::group("HalvesClosed", vec![left, right, fill.clone()]));
     assert!(in_pasteboard(&tiled_with_fill_inside, Point::new(100.0, 150.0)), "canvas-wide tiled group closed by sibling fill keeps pasteboard");
+
+    // 5. Nested incomplete group tiles combine with outer sibling tiles to close under a Fill,
+    // while leaving a single incomplete group's quadrants uncovered when gaps remain.
+    let mut q2 = Layer::raster("TopRight", base_doc.pixel_format());
+    q2.surface_mut().unwrap().fill_rect(PixelRect::new(200, 0, 400, 150), &[0.0, 0.0, 1.0, 1.0]);
+    let mut q3 = Layer::raster("BottomLeft", base_doc.pixel_format());
+    q3.surface_mut().unwrap().fill_rect(PixelRect::new(0, 150, 200, 300), &[1.0, 1.0, 0.0, 1.0]);
+    let diag_inner = Layer::group("InnerDiag", vec![q1, q4]);
+
+    let mut nested_incomplete_only = base_doc.clone();
+    nested_incomplete_only.layers.push(Layer::group("OuterIncomplete", vec![diag_inner.clone()]));
+    assert!(!in_pasteboard(&nested_incomplete_only, Point::new(100.0, 75.0)), "incomplete nested diagonal retains filled quadrant");
+    assert!(in_pasteboard(&nested_incomplete_only, Point::new(300.0, 75.0)), "incomplete nested diagonal keeps empty quadrant pasteboard");
+
+    let mut nested_completed_under_fill = base_doc;
+    nested_completed_under_fill.layers.push(Layer::group("OuterComplete", vec![diag_inner, q2, q3]));
+    nested_completed_under_fill.layers.push(fill);
+    assert!(
+        in_pasteboard(&nested_completed_under_fill, Point::new(100.0, 75.0)),
+        "nested plus sibling quadrants completing canvas keep pasteboard under closing fill"
+    );
 }
