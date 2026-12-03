@@ -97,6 +97,7 @@ fn save_format_dialog_reorders_both_lists_and_done_is_the_only_commit() {
     let enabled = "Save Dialog File Format Options";
     let disabled = "Disabled File Formats";
     let right = h.get_by_role_and_label(Role::List, disabled).rect();
+    assert!(right.is_positive(), "the accessible empty list has a drop area");
     let psd = h.get_by_label("PSD Document").rect();
     drag(&mut h, psd.center(), right.center());
     assert_eq!(draft(&h), defaults, "the layered format cannot move to the disabled list");

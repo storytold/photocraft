@@ -2,9 +2,9 @@
 
 use std::borrow::Cow;
 
-use craft::behavior::{DisplayOrder, DropOperation, IconId, ItemSource, Selection};
+use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, DropOperation, IconId, ItemSource, Selection};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _};
+use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Props as _, SelectMode, Show as _, ShowCollection as _};
 use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::{Icon, Text};
 use craft::ui::list::{List, ListRow, RowInk};
@@ -145,11 +145,18 @@ fn show_list(ui: &mut Ui, side: Side, formats: &[String], selected: &mut Selecti
         .min_rows(13)
         .max_rows(13)
         .selection(Bind::bound(selected))
-        .drag_payload(move |drag| Some(Move { id: drag.grabbed.clone(), from: side }))
-        .show_items(ui, &Rows(formats), &mut |id, _| {
-            let row = ListRow::new(tl!(name(id).unwrap_or(id)).to_owned());
-            if side == Side::Disabled { row.ink(RowInk::Muted) } else { row }
-        });
+        .drag_payload(move |drag| Some(Move { id: drag.grabbed.clone(), from: side }));
+    // In a content-sized dialog, an empty list has no row from which to measure its width.
+    // Keep its named list and drop area as wide as the column without adding a row or visible header.
+    let list = if formats.is_empty() {
+        list.columns(vec![ColumnSpec::new(ColumnKey::new("format"), "", ColumnWidth::Fixed(ui.available_width()))]).header(false)
+    } else {
+        list
+    };
+    let list = list.show_items(ui, &Rows(formats), &mut |id, _| {
+        let row = ListRow::new(tl!(name(id).unwrap_or(id)).to_owned());
+        if side == Side::Disabled { row.ink(RowInk::Muted) } else { row }
+    });
     let mut picked = false;
     for event in list.events {
         match event {
