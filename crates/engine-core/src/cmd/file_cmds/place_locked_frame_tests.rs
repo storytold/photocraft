@@ -23,7 +23,7 @@ fn png() -> Vec<u8> {
 fn implicit_embed_above_a_locked_frame_is_centred_and_undoable() {
     let (mut session, frame) = frame_session(true);
     let original = session.active().unwrap().doc.clone();
-    let result = place_bytes(&mut session, "image.png", png(), None, &json!({"center": [120, 100], "centerOnSelection": true})).unwrap();
+    let result = place_bytes(&mut session, "image.png", png(), None, &json!({"centerOnSelection": true})).unwrap();
     assert_eq!(result.get("frame"), Some(&Value::Null), "the menu uses this result to start the place transform");
     let [left, top, right, bottom]: [f64; 4] = serde_json::from_value(result["bounds"].clone()).unwrap();
     assert_eq!([(left + right) / 2.0, (top + bottom) / 2.0], [400.0, 300.0]);
@@ -58,4 +58,26 @@ fn explicit_locked_frame_target_still_refuses_the_import() {
     let refusal = place_bytes(&mut session, "image.png", png(), None, &json!({"frame": frame.0})).unwrap_err();
     assert!(refusal.to_string().contains("the frame or its containing group is locked"));
     assert_eq!(session.active().unwrap().doc, before);
+}
+
+#[test]
+fn implicit_embed_above_a_locked_frame_keeps_an_explicit_centre() {
+    let (mut session, _) = frame_session(true);
+    let result = place_bytes(&mut session, "image.png", png(), None, &json!({"center": [120, 100]})).unwrap();
+    assert_eq!(result.get("frame"), Some(&Value::Null));
+    let [left, top, right, bottom]: [f64; 4] = serde_json::from_value(result["bounds"].clone()).unwrap();
+    assert_eq!([(left + right) / 2.0, (top + bottom) / 2.0], [120.0, 100.0], "a script's centre is not dropped");
+}
+
+#[test]
+fn implicit_embed_on_a_locked_filled_frame_still_refuses() {
+    let (mut session, frame) = frame_session(false);
+    place_bytes(&mut session, "image.png", png(), None, &json!({})).unwrap();
+    session.execute("layer.select", json!({"layer": frame.0})).unwrap();
+    assert_eq!(session.active().unwrap().active_layer, Some(frame));
+    session.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    let before = session.active().unwrap().doc.clone();
+    let refusal = place_bytes(&mut session, "image.png", png(), None, &json!({})).unwrap_err();
+    assert!(refusal.to_string().contains("the frame or its containing group is locked"), "{refusal}");
+    assert_eq!(session.active().unwrap().doc, before, "Replace Image adds no layer beside a filled frame");
 }
