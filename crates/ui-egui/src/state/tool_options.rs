@@ -496,6 +496,7 @@ impl Default for ToolOptions {
             adjustment_brush_kind: photocraft_engine::adjustment_brush_cmds::DEFAULT_KIND.into(),
             adjustment_brush_subtract: false,
             adjustment_brush_overlay: false,
+            adjustment_brush_choose_object: false,
             adjustment_brush_followed: None,
             feather: 0.0,
             gradient_style: "linear".into(),

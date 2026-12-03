@@ -232,5 +232,9 @@ fn out_unchanged(before: &photocraft_engine::BrushSettings, after: &photocraft_e
 }
 
 #[cfg(test)]
+#[path = "../adjustment_brush_choose_object_tests.rs"]
+mod adjustment_brush_choose_object_tests;
+
+#[cfg(test)]
 #[path = "../adjustment_brush_tool_tests.rs"]
 mod adjustment_brush_tool_tests;

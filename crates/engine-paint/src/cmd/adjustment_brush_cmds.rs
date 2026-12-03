@@ -179,7 +179,12 @@ fn point_param(p: &Value) -> Result<Option<(f32, f32)>> {
 /// Writes `region` into `mask` the way the reference application's "Choose an object" does: only
 /// 255 (Add) or only 0 (Subtract) inside the object, pixels outside it untouched. Brush Opacity and
 /// Flow do not scale it (#17619). Returns the area it covered.
-fn paint_object_mask(mask: &mut LayerMask, region: &photocraft_algo::selection::Region, subtract: bool, canvas: photocraft_geom::Rect) -> photocraft_geom::Rect {
+fn paint_object_mask(
+    mask: &mut LayerMask,
+    region: &photocraft_algo::selection::Region,
+    subtract: bool,
+    canvas: photocraft_geom::Rect,
+) -> photocraft_geom::Rect {
     let area = region.bbox.intersect(&canvas);
     if area.is_empty() {
         return photocraft_geom::Rect::EMPTY;
