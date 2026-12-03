@@ -177,20 +177,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
                 let mut image = if background {
                     crate::smart_cmds::layer_to_smart(doc, layer)?
                 } else {
-                    // An empty cache has no tiles but the embedded source remains editable.
-                    let mut source = Document::new(format!("{}.pcraft", layer.name), doc.size, doc.mode, doc.depth);
-                    source.resolution_dpi = doc.resolution_dpi;
-                    source.icc_profile = doc.icc_profile.clone();
-                    source.global_light = doc.global_light;
-                    source.patterns = doc.patterns.clone();
-                    let mut content = layer.clone();
-                    content.visible = true;
-                    source.layers.push(content);
-                    let bytes = std::sync::Arc::new(crate::smart_cmds::encode_source(&source)?);
-                    let source = photocraft_doc::SmartSource::Embedded { file_name: source.name, bytes };
-                    let cache = photocraft_raster::Surface::new(doc.pixel_format());
-                    let smart = photocraft_doc::SmartObject::new(source, Affine::IDENTITY, Some(cache));
-                    Layer::new(layer.name.clone(), LayerContent::Smart(smart))
+                    crate::smart_cmds::empty_layer_to_smart(doc, layer)?
                 };
                 image.visible = true;
                 let mut frame = Layer::group(name, vec![image]);
