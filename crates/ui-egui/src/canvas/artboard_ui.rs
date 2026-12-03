@@ -27,9 +27,17 @@ fn doc_rect(r: photocraft_geom::Rect) -> DocRect {
 /// picture paints each board's background.
 pub(crate) fn pages(app: &PhotocraftApp, idx: usize) -> Arc<[PageFrame]> {
     let Some(st) = app.session.documents().get(idx) else { return Arc::new([]) };
-    app.doc_queries.pages(&app.session, st, || {
+    let show_names = app.ui.view.shows(!app.session.prefs().artboard_names_hidden);
+    app.doc_queries.pages(&app.session, st, show_names, || {
         let active = st.active_layer.and_then(|id| st.doc.artboard_of(id));
-        st.doc.artboards().into_iter().map(|(id, name, a)| PageFrame::new(doc_rect(a.rect)).name(name).active(active == Some(id))).collect()
+        st.doc
+            .artboards()
+            .into_iter()
+            .map(|(id, name, a)| {
+                let frame = PageFrame::new(doc_rect(a.rect)).active(active == Some(id));
+                if show_names { frame.name(name) } else { frame }
+            })
+            .collect()
     })
 }
 

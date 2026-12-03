@@ -708,6 +708,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View", "Show"], "Guides", Some("Cmd+;"), "view.show.guides"),
     (&["View", "Show"], "Canvas Guides", None, "view.show.canvasGuides"),
     (&["View", "Show"], "Artboard Guides", None, "view.show.artboardGuides"),
+    (&["View", "Show"], "Artboard Names", None, "view.show.artboardNames"),
     (&["View", "Show"], "Count", None, "view.show.count"),
     (&["View", "Show"], "Smart Guides", None, "view.show.smartGuides"),
     (&["View", "Show"], "Slices", None, "view.show.slices"),
