@@ -17,7 +17,7 @@ use photocraft_algo::retouch::{ToneRange, dodge_burn, local_blur, local_sharpen,
 use photocraft_color::{BlendMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, LayerContent, LayerId};
 use photocraft_geom::Rect;
-use photocraft_paint::retouch::{Footprint, Region, Smudge, alpha_index, apply_coverage, apply_dab_stroke};
+use photocraft_paint::retouch::{Footprint, Region, Smudge, alpha_index, apply_coverage, apply_dab_stroke, restore_coverage};
 use photocraft_paint::{BrushSettings, Stroke, StrokePoint};
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use rayon::prelude::*;
@@ -105,6 +105,9 @@ fn coverage(cmd: &str, stroke: &Stroke) -> Result<(Rect, Vec<f32>)> {
 fn has_pixel_layer(s: &Session) -> std::result::Result<(), String> {
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
+    }
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
     }
     let d = s.active().ok_or("no document open")?;
     let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
@@ -246,6 +249,7 @@ pub(crate) use dab::DabEffect;
 use dab::DabTool;
 pub use dab::LiveDab;
 use dab::dab_cmd;
+pub use heal::history_brush_greyed_modes;
 #[cfg(test)]
 use heal::proximity_source_patch;
 use heal::{heal_region, healing_brush, history_brush, history_source, spot_healing};
@@ -457,6 +461,9 @@ mod tests;
 
 #[cfg(test)]
 mod clone_source_layer_tests;
+
+#[cfg(test)]
+mod untagged_working_space_tests;
 
 #[cfg(test)]
 mod patch_history_names_tests;
