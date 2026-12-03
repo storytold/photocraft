@@ -723,8 +723,9 @@ impl<'a> EffectPass<'a> {
         let vector_shape = matches!(self.layer.content, photocraft_doc::LayerContent::Shape(_));
         let vector_outline = vector_shape && !self.maps.outline;
         // Shape layers: Photoshop strokes the vector outline (estimated from local coverage
-        // for unfilled shapes); the stroke never shows through the shape's pixels. Along a
-        // filled shape's outline it covers the part of each edge pixel outside the path.
+        // for unfilled shapes); beneath an unfilled shape's edge pixels it fills the part they
+        // leave uncovered. Along a filled shape's outline it covers the part of each edge pixel
+        // outside the path.
         let exact = stroke_outside_exact(out_w);
         let d: &[f32] = match (vector_outline, exact) {
             (true, true) => fields.vdout_exact.as_deref(),
@@ -736,7 +737,10 @@ impl<'a> EffectPass<'a> {
         let mut share = alloc.scalar_filled(self.big, 0.0)?;
         for (i, sh) in share.iter_mut().enumerate() {
             let band = (out_w + 0.5 - d[i]).clamp(0.0, 1.0);
-            let k = if inside(shape.v[i]) { if vector_outline { 0.0 } else { band * outline_share(shape.v[i], lay.px[i][3]) } } else { band };
+            // An unfilled shape's own edge pixels are part covered: the stroke beneath fills what
+            // they leave, so the outline has no gaps along the antialiased fringe.
+            let l = if vector_outline { shape.v[i] } else { lay.px[i][3] };
+            let k = if inside(shape.v[i]) { band * outline_share(shape.v[i], l) } else { band };
             let mut k = k * st.common.opacity;
             if st.common.blend == BlendMode::Dissolve {
                 let (x, y) = (i64::from(big.x0) + (i % w) as i64, i64::from(big.y0) + (i / w) as i64);
