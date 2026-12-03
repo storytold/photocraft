@@ -447,12 +447,12 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
 /// The foreground and background as the chips draw them. In a Bitmap document each is drawn as
 /// its grey equivalent in the Gray working space (red 255,0,0 as 130,130,130), as in Photoshop;
 /// the stored colours keep their RGB values. Other modes draw the colours as they are (#17605).
-/// In Quick Mask every mode draws them in grey (#17490).
+/// In Quick Mask, or with a layer mask or an ordinary alpha channel targeted, every mode draws them in grey (#17490).
 pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     let tools = &app.session.tools;
     let colors = [tools.foreground, tools.background];
-    // In Quick Mask the chips show the Quick Mask pair in grey, the tone it paints the mask with (#17490).
-    if tools.quick_mask_on {
+    // The chips show the tone of the current swatches on a mask or an ordinary alpha channel, and in Quick Mask (#17490).
+    if tools.quick_mask_on || app.layer_mask_targeted() || crate::panels::color::alpha_target(app) {
         return colors.map(|c| {
             let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0);
             [g, g, g, c[3]]
