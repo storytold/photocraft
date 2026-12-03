@@ -25,7 +25,15 @@ fn run(h: &mut H, id: &str, params: serde_json::Value) {
 
 /// A red pixel layer with `tool` active.
 fn pixel_layer(tool: Tool) -> H {
+    pixel_layer_in(tool, None)
+}
+
+/// A red pixel layer with `tool` active, in a document converted to `mode` first (RGB when `None`).
+fn pixel_layer_in(tool: Tool, mode: Option<&str>) -> H {
     let mut h = harness(tool);
+    if let Some(mode) = mode {
+        run(&mut h, &format!("image.mode.{mode}"), json!({}));
+    }
     run(&mut h, "layer.new.layer", json!({}));
     run(&mut h, "edit.fill", json!({"color": "#ff0000"}));
     h
@@ -38,6 +46,12 @@ fn cursor(h: &mut H) -> Option<Cursor> {
 
 /// The reference's measured targets, each set up on a fresh red pixel layer with `tool` active.
 fn targets(tool: Tool) -> Vec<(&'static str, H)> {
+    targets_in(tool, None)
+}
+
+/// The same targets in a document converted to `mode` first (RGB when `None`).
+fn targets_in(tool: Tool, mode: Option<&str>) -> Vec<(&'static str, H)> {
+    let pixel_layer = |tool| pixel_layer_in(tool, mode);
     let mut layer_mask = pixel_layer(tool);
     run(&mut layer_mask, "layer.layerMask.revealAll", json!({}));
     layer_mask.state_mut().ui.mask_target = true;
@@ -139,6 +153,28 @@ fn the_other_painting_tools_keep_their_cursor() {
         for (what, mut h) in targets(tool) {
             let got = cursor(&mut h);
             assert!(got.is_some() && got != BLOCKED, "{tool:?} on {what}: {got:?}");
+        }
+    }
+}
+
+/// The reference was measured in RGB documents only: in a grayscale or CMYK document the new
+/// targets keep the cursor they had before #19627. The Magic Eraser keeps its icon everywhere; the
+/// Background Eraser stays blocked on a pixel or fill layer's mask (#18097) and keeps the tip on an
+/// adjustment layer's mask, an alpha channel alone and Quick Mask.
+#[test]
+fn outside_rgb_the_new_targets_keep_their_old_cursor() {
+    for mode in ["grayscale", "cmyk"] {
+        for (what, mut h) in targets_in(Tool::MagicEraser, Some(mode)) {
+            let got = cursor(&mut h);
+            assert!(matches!(got, Some(Cursor::Painted(PaintedCursor::Tool { .. }))), "{mode}, Magic Eraser on {what}: the icon, got {got:?}");
+        }
+        for (what, mut h) in targets_in(Tool::BackgroundEraser, Some(mode)) {
+            if matches!(what, "a pixel layer's mask" | "a fill layer's mask") {
+                assert_blocked(&mut h, &format!("{mode}, Background Eraser on {what}"));
+            } else {
+                let got = cursor(&mut h);
+                assert!(matches!(got, Some(Cursor::Painted(_))) && got != BLOCKED, "{mode}, Background Eraser on {what}: the tip, got {got:?}");
+            }
         }
     }
 }

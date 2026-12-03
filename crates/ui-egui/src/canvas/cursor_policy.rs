@@ -169,26 +169,34 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     if tool == Tool::ArtHistoryBrush {
         return app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap));
     }
-    // The Background Eraser refuses a layer mask (#18097), an adjustment or fill layer's mask, an
-    // alpha channel alone and Quick Mask (#19627), and the composite of a 32-bit document (#18097),
-    // and shows the not-allowed cursor over all of them. Colour channels were not measured and keep
-    // the tip cursor.
+    // The Background Eraser refuses a layer mask (#18097), an adjustment layer's mask, an alpha
+    // channel alone and Quick Mask (#19627), and the composite of a 32-bit document (#18097), and
+    // shows the not-allowed cursor over all of them. The #19627 targets were measured in RGB
+    // documents only; in other modes they keep the tip, as do colour channels.
     if tool == Tool::BackgroundEraser {
         let Some(state) = app.session.active() else { return false };
         let target = super::paint_target(app);
-        let single = matches!(target.as_str(), Some("mask" | "quickMask")) || target.get("channel").is_some();
+        let single = if state.doc.mode == photocraft_doc::ColorMode::Rgb {
+            matches!(target.as_str(), Some("mask" | "quickMask")) || target.get("channel").is_some()
+        } else {
+            target.as_str() == Some("mask") && !crate::adjustment_layer_active(state)
+        };
         let wide = target.as_str() == Some("pixels") && state.doc.depth == photocraft_color::SampleType::F32;
         return single || wide;
     }
     // The Magic Eraser refuses a pixel, adjustment or fill layer's mask, an alpha channel alone and
-    // Quick Mask (#19627): the not-allowed cursor instead of its icon. A group's mask, a smart filter
-    // mask, a vector mask and colour channels were not measured and keep the icon.
+    // Quick Mask (#19627): the not-allowed cursor instead of its icon. That was measured in RGB
+    // documents; other modes, a group's mask, a smart filter mask, a vector mask and colour channels
+    // were not and keep the icon.
     if tool == Tool::MagicEraser {
+        let Some(state) = app.session.active() else { return false };
+        if state.doc.mode != photocraft_doc::ColorMode::Rgb {
+            return false;
+        }
         let target = super::paint_target(app);
         if target.as_str() == Some("quickMask") || target.get("channel").is_some() {
             return true;
         }
-        let Some(state) = app.session.active() else { return false };
         let layer = state.active_layer.and_then(|id| state.doc.layer(id));
         return target.as_str() == Some("mask")
             && layer.is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_)));
