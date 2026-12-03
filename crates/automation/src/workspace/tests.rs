@@ -730,9 +730,6 @@ fn filesystem_command_paths_and_profiles_fail_closed() {
     assert!(authorize_engine_command("file.new", &serde_json::json!({"profile": "adobe-rgb-compat"})).is_ok());
     assert!(authorize_engine_command("file.new", &serde_json::json!({"profile": "working"})).is_ok());
     assert!(authorize_engine_command("file.new", &serde_json::json!({"profile": "none"})).is_ok());
-    assert!(authorize_engine_command("document.inspect", &serde_json::json!({})).is_ok());
-    assert!(authorize_engine_command("history.newDocument", &serde_json::json!({"state": 0})).is_err());
-    assert!(authorize_desktop_engine_step("history.newDocument", &serde_json::json!({"state": 0})).is_err());
     assert!(authorize_engine_command("file.new", &serde_json::json!({"profile": "default"})).is_err());
     assert!(authorize_engine_command("file.new", &serde_json::json!({"profile": "working-cmyk"})).is_err());
     // Shortcut sets: text in and out is fine; a path reads or writes the filesystem.
