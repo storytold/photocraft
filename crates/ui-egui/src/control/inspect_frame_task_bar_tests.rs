@@ -1,6 +1,6 @@
-use egui::accesskit::Role;
+use egui::accesskit::{HasPopup, Role};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -45,11 +45,18 @@ fn assert_frame_bar(h: &mut AppHarness, variant: &str, buttons: &[&str]) -> [f32
         .query_all_by_role_and_label(Role::Group, "Frame")
         .find(|group| group.query_by_label(buttons[0]).is_some())
         .expect("the rendered Frame task bar group");
-    for &button in buttons {
+    let (more, actions) = buttons.split_last().expect("the Frame bar has a More menu");
+    for &button in actions {
         assert!(widget.query_by_role_and_label(Role::Button, button).is_some(), "{button} is in the rendered bar");
     }
     let rect = widget.rect();
     assert!(rect.is_finite() && rect.is_positive());
+    // The popup trigger can sit outside the group's AccessKit subtree.
+    assert!(
+        h.query_all_by_role_and_label(Role::Button, more)
+            .any(|button| rect.contains(button.rect().center()) && button.accesskit_node().has_popup() == Some(HasPopup::Menu)),
+        "{more} opens a menu from inside the rendered bar"
+    );
     let inspected: [f32; 4] = serde_json::from_value(bar["rect"].clone()).unwrap();
     assert_eq!(inspected, [rect.min.x, rect.min.y, rect.max.x, rect.max.y]);
     inspected
