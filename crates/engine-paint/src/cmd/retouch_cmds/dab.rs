@@ -168,17 +168,23 @@ fn tone_stroke(fmt: PixelFormat, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + '
                 if part.is_empty() {
                     continue;
                 }
+                // Growing the map on insert would abort on failure, so make room first.
+                let grown = if cells.contains_key(&(cx, cy)) {
+                    Ok(())
+                } else {
+                    cells.try_reserve(1).map_err(|_| crate::allocation::error(PURPOSE, "the cell table could not grow"))
+                };
                 // Coverage -1: not touched yet, so `orig` and `tone` aren't filled in for that pixel.
-                let cell = match cells.entry((cx, cy)) {
-                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(e) => match Cell::new() {
-                        Ok(cell) => e.insert(cell),
-                        Err(err) => {
-                            failed = true;
-                            fault.set(err);
-                            return;
-                        }
-                    },
+                let cell = match grown.and_then(|()| match cells.entry((cx, cy)) {
+                    std::collections::hash_map::Entry::Occupied(e) => Ok(e.into_mut()),
+                    std::collections::hash_map::Entry::Vacant(e) => Cell::new().map(|cell| e.insert(cell)),
+                }) {
+                    Ok(cell) => cell,
+                    Err(err) => {
+                        failed = true;
+                        fault.set(err);
+                        return;
+                    }
                 };
                 for y in part.y0..part.y1 {
                     for x in part.x0..part.x1 {
