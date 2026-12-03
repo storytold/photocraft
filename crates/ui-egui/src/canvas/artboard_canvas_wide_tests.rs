@@ -157,3 +157,31 @@ fn opaque_pixels_hide_a_fill_below_at_every_depth() {
         assert!(in_pasteboard(&thin, AROUND), "{depth}-bit pixels at 99% alpha let the fill show");
     }
 }
+
+/// A fill that composites nothing (its group or itself at 0% opacity) doesn't cover the pixels
+/// below it: they show around the board as the compositor draws them.
+#[test]
+fn a_fill_at_zero_opacity_leaves_the_pixels_below_it_open() {
+    let mut grouped = board_doc();
+    grouped.layers.push(pixels(&grouped, [1.0, 0.0, 0.0, 1.0]));
+    let mut group = Layer::group("Group", vec![fill()]);
+    group.opacity = 0.0;
+    grouped.layers.push(group);
+    assert!(!in_pasteboard(&grouped, AROUND), "a 0% group's fill hides nothing");
+    assert!(!in_pasteboard(&grouped, ON_BOARD));
+
+    let mut alone = board_doc();
+    alone.layers.push(pixels(&alone, [1.0, 0.0, 0.0, 1.0]));
+    let mut faded = fill();
+    faded.opacity = 0.0;
+    alone.layers.push(faded);
+    assert!(!in_pasteboard(&alone, AROUND), "a 0% fill hides nothing");
+
+    // At any opacity above 0 the fill still keeps the pasteboard.
+    let mut faint = board_doc();
+    faint.layers.push(pixels(&faint, [1.0, 0.0, 0.0, 1.0]));
+    let mut group = Layer::group("Group", vec![fill()]);
+    group.opacity = 0.01;
+    faint.layers.push(group);
+    assert!(in_pasteboard(&faint, AROUND), "a faint fill keeps the pasteboard");
+}

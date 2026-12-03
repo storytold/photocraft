@@ -49,7 +49,7 @@ pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
     for layer in doc.layers.iter().filter(|l| l.visible && !is_artboard(l) && Some(l.id) != background_id) {
         let Some(bounds) = photocraft_compose::composite_bounds(layer, canvas) else {
             wide.layer = true;
-            wide.fill |= matches!(layer.content, LayerContent::Fill(_));
+            wide.fill |= matches!(layer.content, LayerContent::Fill(_)) && layer.opacity > 0.0;
             continue;
         };
         if bounds.is_empty() {
@@ -84,8 +84,12 @@ struct CanvasWide {
 impl CanvasWide {
     /// Adds `layer`, which spans the canvas, and inside an ordinary group its canvas-wide
     /// descendants, bottom to top. `passes` says whether the groups around it show an opaque
-    /// layer as it is, so that it hides what lies below.
+    /// layer as it is, so that it hides what lies below. A layer or group at 0% opacity composites
+    /// nothing, so it neither opens nor covers anything.
     fn add(&mut self, layer: &Layer, passes: bool, depth: usize) {
+        if layer.opacity <= 0.0 {
+            return;
+        }
         match &layer.content {
             LayerContent::Raster(_) | LayerContent::Smart(_) => {
                 self.pixels = true;
