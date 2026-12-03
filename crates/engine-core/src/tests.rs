@@ -1261,6 +1261,11 @@ fn document_activate_by_offset_walks_opening_order() {
         assert_eq!(active(&s), name, "{offset}");
     }
     s.execute("document.activate", json!({"document":1})).unwrap();
+    for (params, typo) in [(json!({"document": 0, "ofset": 1}), "ofset"), (json!({"offset": 1, "documnt": 0}), "documnt")] {
+        let err = s.execute("document.activate", params).unwrap_err().to_string();
+        assert!(err.contains(&format!("unknown parameter `{typo}`")), "{err}");
+        assert_eq!(active(&s), "b", "the rejected command must not switch documents");
+    }
     for bad in [
         json!({}),
         json!({"offset": null}),
