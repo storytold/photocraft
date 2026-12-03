@@ -88,7 +88,10 @@ fn choosing_copy_css_copies_the_clicked_nested_layer_using_the_existing_command(
     let expected = app.session.execute(COPY_CSS, json!({"layer": child.0})).unwrap()["css"].as_str().unwrap().to_owned();
 
     app.run("layer.select", json!({"layer": background.0, "mode": "replace"})).unwrap();
-    let revision = app.session.active().unwrap().revision;
+    let st = app.session.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    let document = st.doc.clone();
+    let history_steps = st.history.past_len();
     let row = LayerRowKey::Layer(child);
     let ctx = app.ctx().clone();
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -99,5 +102,8 @@ fn choosing_copy_css_copies_the_clicked_nested_layer_using_the_existing_command(
     output.textures_delta.clear();
     assert_eq!(output.platform_output.commands, [egui::OutputCommand::CopyText(expected)]);
     assert_eq!(active(&app), child);
-    assert_eq!(app.session.active().unwrap().revision, revision, "copying and selecting do not edit the document");
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc, document, "copying and selecting leave the document contents alone");
+    assert_eq!(st.history.past_len(), history_steps, "copying adds no History step");
+    assert!(!st.is_dirty(), "copying and selecting keep the document clean");
 }
