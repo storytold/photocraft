@@ -46,7 +46,7 @@ fn image_size_tabs_from_width_through_its_unit_to_height_and_back() {
     h.run_steps(2);
     tab(&mut h, Modifiers::NONE);
     assert_focus(&h, Role::ComboBox, "Width unit");
-    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Width").accesskit_node().value(), Some("800"));
+    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Width").accesskit_node().value().as_deref(), Some("800"));
 
     tab(&mut h, Modifiers::NONE);
     assert_focus(&h, Role::SpinButton, "Height");
@@ -60,7 +60,7 @@ fn focused_alert_button(h: &AppHarness) -> String {
     h.get_by_role(Role::AlertDialog)
         .query_all_by_role(Role::Button)
         .find(|node| node.is_focused())
-        .and_then(|node| node.accesskit_node().label().map(str::to_owned))
+        .and_then(|node| node.accesskit_node().label())
         .expect("keyboard focus is on an alert button")
 }
 
