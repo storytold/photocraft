@@ -1248,7 +1248,9 @@ fn doc_close(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     let discard = opt == "SaveOptions.DONOTSAVECHANGES";
     let (_, entry) = resolve(doc, ctx)?;
     if !discard && entry["dirty"].as_bool().unwrap_or(true) {
-        return Err(error("the document has unsaved changes: close it with SaveOptions.DONOTSAVECHANGES to discard them, or once saveAs() has written a copy of it"));
+        return Err(error(
+            "the document has unsaved changes: close it with SaveOptions.DONOTSAVECHANGES to discard them, or once saveAs() has written a copy of it",
+        ));
     }
     // "ask" again in the command: changes made since the check above are not thrown away.
     edit(ctx, doc, "file.close", json!({ "save": if discard { "discard" } else { "ask" } }))?;
