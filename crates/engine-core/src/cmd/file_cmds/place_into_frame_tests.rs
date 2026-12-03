@@ -38,6 +38,9 @@ fn embedded_import_and_replacement_keep_native_size_and_undo_each_step() {
     std::fs::write(&second_path, png(200, 100, [0, 255, 0])).unwrap();
     let (mut session, frame) = frame_session();
     let original = session.active().unwrap().doc.clone();
+    let original_layer = original.layer(frame).unwrap();
+    let original_frame = original_layer.frame.as_deref().expect("the frame has native metadata");
+    assert!(original_frame.stroke.is_some(), "the fixture starts with a frame stroke");
     let history = session.active().unwrap().history.past_len();
 
     let first = session.execute("file.placeEmbedded", json!({"path": first_path})).unwrap();
@@ -51,7 +54,7 @@ fn embedded_import_and_replacement_keep_native_size_and_undo_each_step() {
     let container = st.doc.layer(frame).unwrap();
     assert_eq!(container.name, "first.image Frame");
     assert_eq!(container.children().unwrap()[0].name, "first.image");
-    assert_eq!(container.frame, original.layer(frame).unwrap().frame);
+    assert_eq!(container.frame, original_layer.frame);
     let first_doc = st.doc.clone();
 
     // Import/Replace in both Frame UI surfaces selects the container before calling Place Embedded.
@@ -68,13 +71,11 @@ fn embedded_import_and_replacement_keep_native_size_and_undo_each_step() {
     assert_eq!(container.name, "replacement Frame");
     assert_eq!(container.children().unwrap()[0].name, "replacement");
     assert_eq!(container.children().unwrap().len(), 1);
-    let (LayerContent::Group(before), LayerContent::Group(after)) = (&original.layer(frame).unwrap().content, &container.content) else {
-        panic!("the same frame container survives import and replacement");
-    };
-    assert!(before.frame_stroke.is_some());
-    assert_eq!(after.frame_stroke, before.frame_stroke);
-    assert_eq!(container.frame, original.layer(frame).unwrap().frame);
-    assert_eq!(container.vector_mask, original.layer(frame).unwrap().vector_mask);
+    assert!(matches!((&original_layer.content, &container.content), (LayerContent::Group(_), LayerContent::Group(_))));
+    let replaced_frame = container.frame.as_deref().expect("replacement preserves the native frame");
+    assert_eq!(replaced_frame.stroke, original_frame.stroke);
+    assert_eq!(replaced_frame, original_frame);
+    assert_eq!(container.vector_mask, original_layer.vector_mask);
     assert_ne!(first_id, second_id);
 
     assert!(session.undo());
