@@ -140,3 +140,23 @@ fn eraser_on_pixel_layer_is_unchanged() {
     let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
     assert_eq!(layer.surface().unwrap().rgba(20, 20)[3], 0.0, "erasing a pixel layer still clears alpha");
 }
+
+#[test]
+fn eraser_limited_by_a_selection_keeps_the_channel_conversion() {
+    // Not measured in #17704: a stroke a selection limits keeps today's conversion, so blue
+    // 0,0,255 writes the channel's own grey, not the flat reference 28.
+    let bg = [0, 0, 255];
+    let today = level8(photocraft_color::convert::rgb_to_gray([0.0, 0.0, 1.0]));
+    assert_ne!(today, 28, "the two conversions must differ for this check to mean anything");
+    for depth in [8, 16] {
+        let mut s = make_doc(depth);
+        s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        s.tools.foreground = rgb([0, 0, 0]);
+        s.tools.background = rgb(bg);
+        s.execute("paint.stroke", erase_params(json!({"channel": 0}))).unwrap();
+        let st = s.active().unwrap();
+        let vals = centre_3x3(|x, y| st.doc.channels[0].surface.sample_channel(x, y, 0));
+        assert_eq!(vals, [today; 9], "RGB/{depth} alpha channel under a selection: {vals:?}");
+    }
+}
