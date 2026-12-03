@@ -541,7 +541,10 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
         .into_iter()
         .flatten()
         .map(|(key, _)| key.as_str())
-        .filter(|key| !key.starts_with("__") && !BATCH_FORM_KEYS.contains(key) && !matches!(*key, "errorLog" | "stopOnError" | "includeNonImages"))
+        .filter(|key| !key.starts_with("__") && !matches!(*key, "errorLog" | "stopOnError" | "includeNonImages"))
+        // Set owns its value only when its dropdown exists. An unloaded recorded set must not
+        // silently become the same-named ungrouped action when this editor is confirmed.
+        .filter(|key| !BATCH_FORM_KEYS.contains(key) || (*key == "set" && sets.is_empty()))
         .map(str::to_owned)
         .collect();
     let mut rows = Vec::new();
