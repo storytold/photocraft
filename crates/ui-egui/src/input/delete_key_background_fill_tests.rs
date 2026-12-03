@@ -35,6 +35,22 @@ fn delete_on_a_normal_layer_keeps_clear() {
     assert_eq!(delete_key_command(&app, "edit.clear".into()), "edit.clear");
 }
 
+/// Indexed Color and Bitmap documents refuse Content-Aware, so Delete there keeps clearing the selection instead of
+/// opening a Fill whose OK would fail.
+#[test]
+fn delete_on_an_indexed_or_bitmap_background_keeps_clear() {
+    let mut app = app_with_background_selection();
+    app.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 100})).unwrap();
+    assert_eq!(delete_key_command(&app, "edit.clear".into()), "edit.clear");
+
+    let mut app = app_with_background_selection();
+    app.run("image.mode.grayscale", json!({})).unwrap();
+    app.run("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 100})).unwrap();
+    assert_eq!(delete_key_command(&app, "edit.clear".into()), "edit.clear");
+}
+
 #[test]
 fn edit_clear_id_passthrough_unchanged_for_other_commands() {
     let app = app_with_background_selection();

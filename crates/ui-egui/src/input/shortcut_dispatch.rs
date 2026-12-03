@@ -493,9 +493,11 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
         return cmd.into();
     }
     // Selection on the Background opens Fill (Content-Aware) instead of clearing at once (#18438).
-    // Edit › Clear keeps `edit.clear` because it never goes through this remapping.
+    // Edit › Clear keeps `edit.clear` because it never goes through this remapping. Indexed Color and Bitmap documents,
+    // where `edit.fill` refuses Content-Aware, keep clearing to the background colour.
     if st.doc.selection.is_some()
         && composite
+        && !photocraft_engine::fill_cmds::greyed_contents(st.doc.mode).contains(&"contentAware")
         && st.active_layer.and_then(|lid| st.doc.layer(lid)).is_some_and(|l| crate::doc_props_ui::is_background(&st.doc, l))
     {
         return crate::fill_ui::COMMAND.into();
