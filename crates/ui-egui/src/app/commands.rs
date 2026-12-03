@@ -48,6 +48,11 @@ impl PhotocraftApp {
         {
             crate::layer_filter_ui::find::apply(self, reply);
         }
+        if id == "file.automate.batch"
+            && let Ok(reply) = &result
+        {
+            crate::dialogs::batch_result(self, reply);
+        }
         result
     }
 
