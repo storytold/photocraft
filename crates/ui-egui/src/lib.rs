@@ -1191,3 +1191,6 @@ mod quick_mask_exit_alert_tests;
 
 #[cfg(test)]
 mod brush_transfer_control_entries_tests;
+
+#[cfg(test)]
+mod shape_stroke_width_alert_title_tests;
