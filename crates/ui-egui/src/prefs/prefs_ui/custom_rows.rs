@@ -3,27 +3,33 @@
 //! (`craft::automation::ui::agents`), drawn whole on the desktop. Every row edits the window's draft; nothing is
 //! written before Apply or OK.
 
+use craft::behavior::NumberCodec;
 use craft::theme::variant::Tone;
-use craft::theme::{ModeChoice, ThemeId};
+use craft::theme::{ModeChoice, Size, ThemeId};
 use craft::theme_store::ui::AppearancePage;
 use craft::theme_store::{SelectionChange, SuiteView};
 use craft::ui::buttons::Button;
-use craft::ui::choice::Checkbox;
+use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
-use craft::ui::layout_components::Row;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::preferences::PathSetting;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::system_appearance;
-use craft::ui::sections::Section;
+use craft::ui::runtime::env::{Env, Word, system_appearance};
+use craft::ui::runtime::requests::ColorRequest;
+use craft::ui::sections::{GroupBox, Section};
 use craft::ui::style::TypeRole;
-use craft::ui::text::{NumberField, TextField};
+use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 
-use super::fields::{PrefPages, choice_label};
+use super::fields::{PrefPages, RESET_WARNING_DIALOGS_ROW, choice_label};
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, SettingsDraft};
+use photocraft_engine::prefs::{RawSharpen, RawSharpenAmount};
+
+pub(super) mod artboard_guides;
 
 const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 const MEMORY_MB: &str = "performance.memoryUsageMb";
@@ -36,6 +42,15 @@ const APPEARANCE_MODE: &str = "interface.appearanceMode";
 const LIGHT_THEME: &str = "interface.lightTheme";
 const DARK_THEME: &str = "interface.darkTheme";
 const FAVORITE_THEMES: &str = "interface.favoriteThemes";
+const DENSITY: &str = "interface.density";
+const RAW_XMP_SIDECARS: &str = "rawDefaults.writeXmpSidecars";
+const RAW_IGNORE_XMP_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
+const RAW_RESOLUTION: &str = "rawDefaults.resolution";
+const RAW_SHARPEN_FOR: &str = "rawDefaults.sharpenFor";
+const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
+const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
+const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
+const GRID_SUBDIVISIONS: &str = "guidesGridAndSlices.subdivisions";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
@@ -48,6 +63,8 @@ const SYSTEM_TEMP: &str = "(system temp)";
 pub(super) struct PrefsCustom {
     suite: SuiteView,
     picker_open: bool,
+    // Shared only by clones for this Preferences pass; never a global pending picker request.
+    pending_color: Arc<Mutex<Option<ColorRequest>>>,
     lang: crate::i18n::Lang,
     gpu_info: Vec<String>,
     adapters: Vec<String>,
@@ -61,6 +78,10 @@ pub(super) struct PrefsCustom {
 }
 
 impl PrefsCustom {
+    pub(super) fn take_pending_color(&self) -> Option<ColorRequest> {
+        self.pending_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
     /// The rows for the next pass. `picker_open` is the dialog host's answer: whether a Color Picker opened from the
     /// window is open.
     pub(super) fn new(app: &PhotocraftApp, picker_open: bool) -> Self {
@@ -69,6 +90,7 @@ impl PrefsCustom {
         PrefsCustom {
             suite: app.framework.suite().view(),
             picker_open,
+            pending_color: Arc::default(),
             lang: crate::i18n::Lang::from_pref(&app.session.prefs().interface.language),
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
@@ -81,32 +103,55 @@ impl PrefsCustom {
     }
 }
 
+// Every custom row and page writes the draft only: none has state of its own to report changed.
 impl CustomSettings<PrefPages> for PrefsCustom {
-    fn row(&mut self, ui: &mut egui::Ui, key: &str, draft: &mut SettingsDraft) {
+    fn row(&mut self, ui: &mut egui::Ui, key: &str, draft: &mut SettingsDraft) -> bool {
         match key {
+            RESET_WARNING_DIALOGS_ROW => {
+                if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
+                    ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
+                }
+            }
+            artboard_guides::SHOW_INACTIVE => artboard_guides::rows(ui, draft, &self.pending_color),
             MEMORY_PERCENT => memory_percent_row(ui, draft),
             MEMORY_MB => self.memory_mb_row(ui, draft),
             RENDERING_MODE => rendering_mode_row(ui, draft),
+            RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
             GPU_ADAPTER => self.gpu_rows(ui, draft),
             SCRATCH_DISKS => scratch_disks_row(ui, draft),
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
             "tools.tabletInput" => tablet_input_row(ui, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
+            RAW_RESOLUTION => raw_resolution_row(ui, draft),
+            RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
+            RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
+            GRIDLINE_EVERY => gridline_every_row(ui, draft),
+            GRID_UNIT => grid_unit_row(ui, draft, self.lang),
+            GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
             _ => {}
         }
+        false
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn page(&mut self, ui: &mut egui::Ui, page: &str, draft: &mut SettingsDraft) {
+    fn page(&mut self, ui: &mut egui::Ui, page: &str, draft: &mut SettingsDraft) -> bool {
+        if page == "cursors" {
+            cursors_rows(ui, draft, &self.pending_color);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if page == AGENTS_PAGE {
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
         }
+        false
     }
 
     fn nested_open(&self) -> bool {
         self.picker_open
     }
+}
+
+pub(super) fn reset_warning_dialogs_id() -> egui::Id {
+    egui::Id::unique(RESET_WARNING_DIALOGS_ROW)
 }
 
 /// The GPU memory budget lines of Performance › Graphics.
@@ -144,9 +189,186 @@ fn choose(ui: &mut egui::Ui, label: &str, salt: &'static str, current: String, o
     picked
 }
 
+/// The reference offers embedded DNG XMP, sidecars, or ignoring sidecars. Embedded DNG writing
+/// is not supported here, so the selector exposes the two implemented choices and keeps the
+/// legacy choice to write only when Done is requested.
+fn raw_xmp_sidecars_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let ignore: bool = draft.get(RAW_IGNORE_XMP_SIDECARS).unwrap_or(false);
+    let write: bool = draft.get(RAW_XMP_SIDECARS).unwrap_or(true);
+    let current = if ignore {
+        "ignore"
+    } else if write {
+        "sidecars"
+    } else {
+        "readOnly"
+    };
+    let options = [
+        ("sidecars".into(), tl!("Always use sidecar XMP files").to_string()),
+        ("ignore".into(), tl!("Ignore sidecar XMP files").to_string()),
+        ("readOnly".into(), tl!("Use sidecars, write only on Done").to_string()),
+    ];
+    if let Some(selected) = choose(ui, tl!("Sidecars"), "raw-xmp-sidecars", current.to_string(), &options) {
+        match selected.as_str() {
+            "sidecars" => {
+                draft.set(RAW_XMP_SIDECARS, &true);
+                draft.set(RAW_IGNORE_XMP_SIDECARS, &false);
+            }
+            "ignore" => {
+                draft.set(RAW_XMP_SIDECARS, &false);
+                draft.set(RAW_IGNORE_XMP_SIDECARS, &true);
+            }
+            "readOnly" => {
+                draft.set(RAW_XMP_SIDECARS, &false);
+                draft.set(RAW_IGNORE_XMP_SIDECARS, &false);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The choices a preference path lists, with their shown labels.
 fn choices_of(path: &str) -> Vec<(String, String)> {
     prefs::choices(path).unwrap_or(&[]).iter().map(|o| (o.to_string(), choice_label(o))).collect()
+}
+
+/// A modal validation message left by a custom numeric row for the dialog host.
+#[derive(Clone, Default)]
+pub(super) struct RangeNotice {
+    pub(super) title: &'static str,
+    pub(super) message: String,
+}
+
+pub(super) fn range_alert_id() -> egui::Id {
+    egui::Id::unique("photocraft.preferences.range-alert")
+}
+
+/// RAW Defaults › Resolution: whole numbers within [`prefs::RawDefaults::RESOLUTION`], as the reference application's
+/// field takes them (#18027). A typed comma is dropped, so "72,5" is 725. A typed value past the range keeps the
+/// closest end and leaves the message that says so under [`range_alert_id`].
+fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let (lo, hi) = prefs::RawDefaults::RESOLUTION.into_inner();
+    let (lo, hi) = (f64::from(lo), f64::from(hi));
+    let stored: u32 = draft.get(RAW_RESOLUTION).unwrap_or_else(|| prefs::RawDefaults::default().resolution);
+    let start = f64::from(stored);
+    let env = Env::of(ui);
+    // The reader's expressions and relative input stay; only the comma goes before it reads.
+    let reader = env.units().reader(None);
+    let codec = NumberCodec::new(reader.clone(), 0).parse_with(move |text| reader.read(&text.replace(',', ""), Some(start)).ok());
+    let shown = NumberField::new(tl!("Resolution"), Bind::given(Some(start))).range(lo..=hi).step(1.0).codec(codec).show(ui);
+    if let Some(next) = shown.edit.events.landed().cloned().flatten() {
+        draft.set(RAW_RESOLUTION, &(next.round().clamp(lo, hi) as u32));
+    }
+    if shown.out_of_range.is_some() {
+        // The sentence of a value with a unit: the reference words this field's alert with "A value".
+        let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
+        let message = env.words::<TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: "PhotoCraft", message }));
+    }
+}
+
+/// None is the saved off state. Show Screen as the disabled choice and start there when turned on.
+fn raw_sharpen_for_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let stored: RawSharpen = draft.get(RAW_SHARPEN_FOR).unwrap_or_default();
+    let was_on = stored != RawSharpen::None;
+    let mut on = was_on;
+    let mut medium = if was_on { stored } else { RawSharpen::Screen };
+    let options = [
+        Entry::new(RawSharpen::Screen, tl!("Screen").to_string()),
+        Entry::new(RawSharpen::Glossy, tl!("Glossy Paper").to_string()),
+        Entry::new(RawSharpen::Matte, tl!("Matte Paper").to_string()),
+    ];
+    Row::new().show(ui, |ui, _| {
+        Checkbox::new(Bind::bound(&mut on)).label(tl!("Sharpen For")).show(ui);
+        Select::new(tl!("Output Medium").to_string(), Bind::bound(&mut medium), &options).enabled(on).show(ui);
+    });
+    let next = if on { medium } else { RawSharpen::None };
+    if next != stored {
+        draft.set(RAW_SHARPEN_FOR, &next);
+    }
+}
+
+fn raw_sharpen_amount_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let on = draft.get::<RawSharpen>(RAW_SHARPEN_FOR).unwrap_or_default() != RawSharpen::None;
+    let stored: RawSharpenAmount = draft.get(RAW_SHARPEN_AMOUNT).unwrap_or_default();
+    let mut amount = stored;
+    let options = [
+        Entry::new(RawSharpenAmount::Low, tl!("Low").to_string()),
+        Entry::new(RawSharpenAmount::Standard, tl!("Standard").to_string()),
+        Entry::new(RawSharpenAmount::High, tl!("High").to_string()),
+    ];
+    let label = tl!("Amount");
+    Field::new(label.to_string()).show(ui, |ui, _| {
+        Select::new(label.to_string(), Bind::bound(&mut amount), &options).enabled(on).show(ui);
+    });
+    if amount != stored {
+        draft.set(RAW_SHARPEN_AMOUNT, &amount);
+    }
+}
+
+/// The grid field and its alert use the unit's precision. Only the alert pads trailing zeroes.
+fn grid_decimals(unit: prefs::Unit) -> usize {
+    match unit {
+        prefs::Unit::Pixels | prefs::Unit::Millimeters => 3,
+        prefs::Unit::Inches => 5,
+        prefs::Unit::Centimeters => 4,
+        prefs::Unit::Points => 1,
+        prefs::Unit::Picas | prefs::Unit::Percent => 2,
+    }
+}
+
+fn gridline_every_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let grid: prefs::GuidesGridAndSlices = draft.get("guidesGridAndSlices").unwrap_or_default();
+    let range = prefs::gridline_range(grid.grid_unit);
+    if let Some(value) = grid_number(ui, tl!("Gridline every"), grid.gridline_every, range, grid_decimals(grid.grid_unit)) {
+        draft.set(GRIDLINE_EVERY, &value);
+    }
+}
+
+fn grid_unit_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, lang: crate::i18n::Lang) {
+    let grid: prefs::GuidesGridAndSlices = draft.get("guidesGridAndSlices").unwrap_or_default();
+    let options: Vec<_> = choices_of(GRID_UNIT).into_iter().map(|(id, label)| (id, crate::i18n::tr(lang, &label).to_owned())).collect();
+    let picked = choose(ui, tl!("Grid unit"), GRID_UNIT, grid.grid_unit.name().into(), &options);
+    let Some(unit) = picked.as_deref().and_then(prefs::Unit::parse).filter(|unit| *unit != grid.grid_unit) else { return };
+    let (lo, hi) = prefs::gridline_range(unit);
+    let relative = |unit| matches!(unit, prefs::Unit::Pixels | prefs::Unit::Percent);
+    let mut spacing = grid.gridline_every;
+    if !relative(grid.grid_unit) && !relative(unit) {
+        let point_size: prefs::PointSize = draft.get("unitsAndRulers.pointSize").unwrap_or_default();
+        let ppi = point_size.per_inch();
+        let inches = grid.grid_unit.to_px(spacing, 1.0, 1.0, ppi);
+        spacing = unit.from_px(inches, 1.0, 1.0, ppi);
+    }
+    draft.set(GRID_UNIT, &unit);
+    draft.set(GRIDLINE_EVERY, &spacing.clamp(lo, hi));
+}
+
+fn grid_subdivisions_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let grid: prefs::GuidesGridAndSlices = draft.get("guidesGridAndSlices").unwrap_or_default();
+    let Some(range) = prefs::range(GRID_SUBDIVISIONS) else { return };
+    if let Some(value) = grid_number(ui, tl!("Subdivisions"), f64::from(grid.subdivisions), range, 0) {
+        draft.set(GRID_SUBDIVISIONS, &(value.round() as u32));
+    }
+}
+
+fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, (lo, hi): (f64, f64), decimals: usize) -> Option<f64> {
+    let env = Env::of(ui);
+    let units = env.units();
+    let integer = decimals == 0;
+    let shown = NumberField::new(label.to_owned(), Bind::given(Some(value)))
+        .range(lo..=hi)
+        .step(1.0)
+        .whole_only(integer)
+        .codec(NumberCodec::new(units.reader(None), decimals))
+        .show(ui);
+    if shown.out_of_range.is_some() {
+        let text = env.words::<TextWords>();
+        let template = if integer { &text.range_integer } else { &text.range_number };
+        let low = units.number_ungrouped(lo, decimals..=decimals);
+        let high = units.number_ungrouped(hi, decimals..=decimals);
+        let message = template.fill(&[("low", &low), ("high", &high)]);
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences"), message }));
+    }
+    shown.edit.events.landed().cloned().flatten()
 }
 
 /// A checkbox enabling a 1–95 % field; off stores no value.
@@ -260,7 +482,12 @@ impl PrefsCustom {
             Some("dark") => ModeChoice::Dark,
             _ => ModeChoice::System,
         };
-        let shown = SelectionChange { mode: Some(mode), theme_light: theme(LIGHT_THEME), theme_dark: theme(DARK_THEME), ..Default::default() };
+        let size = match draft.get::<String>(DENSITY).as_deref() {
+            Some("comfortable") => Size::Comfortable,
+            _ => Size::Compact,
+        };
+        let shown =
+            SelectionChange { mode: Some(mode), theme_light: theme(LIGHT_THEME), theme_dark: theme(DARK_THEME), size: Some(size), ..Default::default() };
         let mut change = shown.clone();
         let favorites: Vec<ThemeId> = draft.get::<Vec<String>>(FAVORITE_THEMES).unwrap_or_default().iter().filter_map(|s| ThemeId::parse(s).ok()).collect();
         // Unknown OS answer previews light, which is what Auto resolves to then.
@@ -284,6 +511,11 @@ impl PrefsCustom {
                 && let Some(id) = &change.theme_dark
             {
                 draft.set(DARK_THEME, &id.as_str());
+            }
+            if change.size != shown.size
+                && let Some(size) = change.size
+            {
+                draft.set(DENSITY, &if size == Size::Comfortable { "comfortable" } else { "compact" });
             }
         }
         if let Some(id) = out.favorite_toggled {
@@ -392,3 +624,93 @@ fn tablet_input_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     );
     help(ui, tl!("Applies at next launch."));
 }
+
+const CURSOR_PAINTING: &str = "cursors.painting";
+const CURSOR_CROSSHAIR: &str = "cursors.showCrosshairInBrushTip";
+const CURSOR_ONLY: &str = "cursors.showOnlyCrosshairWhilePainting";
+const CURSOR_OTHER: &str = "cursors.other";
+const CURSOR_COLOR: &str = "cursors.brushPreviewColor";
+
+/// Draws only settings already implemented by the engine. Disabled/forced checks are presentation,
+/// never writes to the stored crosshair preference when Standard or Precise is selected.
+fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
+    Row::new().show(ui, |ui, _| {
+        GroupBox::new(tl!("Painting Cursors"), None).fill(false).show(ui, |ui, _| {
+            let mut painting: String = draft.get(CURSOR_PAINTING).unwrap_or_else(|| "normalTip".into());
+            let before = painting.clone();
+            RadioGroup::new(tl!("Painting Cursor"), Bind::bound(&mut painting)).show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    for (value, label) in [
+                        ("standard", tl!("Standard")),
+                        ("precise", tl!("Precise")),
+                        ("normalTip", tl!("Normal Brush Tip")),
+                        ("fullSizeTip", tl!("Full Size Brush Tip")),
+                    ] {
+                        Radio::new(value.to_string()).label(label).show(ui);
+                    }
+                });
+            });
+            if painting != before {
+                draft.set(CURSOR_PAINTING, &painting);
+            }
+            let enabled = matches!(painting.as_str(), "normalTip" | "fullSizeTip");
+            let stored: bool = draft.get(CURSOR_CROSSHAIR).unwrap_or(false);
+            let mut checked = stored || painting == "precise";
+            Checkbox::new(Bind::bound(&mut checked))
+                .label(tl!("Show Crosshair in Brush Tip"))
+                .tooltip(Word::keyed("setting.cursors.showCrosshairInBrushTip.help", "Always show crosshair in center of brush cursor"))
+                .enabled(enabled)
+                .show(ui);
+            if enabled && checked != stored {
+                draft.set(CURSOR_CROSSHAIR, &checked);
+            }
+            let stored: bool = draft.get(CURSOR_ONLY).unwrap_or(false);
+            let mut checked = stored;
+            Checkbox::new(Bind::bound(&mut checked))
+                .label(tl!("Show Only Crosshair While Painting"))
+                .tooltip(Word::keyed(
+                    "setting.cursors.showOnlyCrosshairWhilePainting.help",
+                    "Switch to only a crosshair while painting to improve performance with large brushes",
+                ))
+                .enabled(enabled)
+                .show(ui);
+            if enabled && checked != stored {
+                draft.set(CURSOR_ONLY, &checked);
+            }
+        });
+        GroupBox::new(tl!("Other Cursors"), None).fill(false).show(ui, |ui, _| {
+            let mut other: String = draft.get(CURSOR_OTHER).unwrap_or_else(|| "standard".into());
+            let before = other.clone();
+            RadioGroup::new(tl!("Other Cursor"), Bind::bound(&mut other)).show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    Radio::new("standard".to_string()).label(tl!("Standard")).show(ui);
+                    Radio::new("precise".to_string()).label(tl!("Precise")).show(ui);
+                });
+            });
+            if other != before {
+                draft.set(CURSOR_OTHER, &other);
+            }
+        });
+        GroupBox::new(tl!("Brush Preview"), None).fill(false).show(ui, |ui, _| {
+            let value: String = draft.get(CURSOR_COLOR).unwrap_or_else(|| "#ff0000".into());
+            let color = craft::theme::Srgba::from_hex(&value).unwrap_or_else(|| craft::theme::Srgba::from(craft::theme::Rgba([255, 0, 0, 255])));
+            Row::new().show(ui, |ui, _| {
+                Text::new(tl!("Color:")).show(ui);
+                let shown = Swatch::new(tl!("Brush Preview Color"), color)
+                    .picker(CURSOR_COLOR)
+                    .tooltip(Word::keyed("setting.cursors.brushPreviewColor.help", "Color to use for brush editing preview"))
+                    .show(ui);
+                if let Some(request) = shown.pick_color {
+                    *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Preview Color")));
+                }
+            });
+        });
+    });
+}
+
+#[cfg(test)]
+#[path = "cursors_page_layout_tests.rs"]
+mod cursors_page_layout_tests;
+
+#[cfg(test)]
+mod raw_resolution_alert_tests;

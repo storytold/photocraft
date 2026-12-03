@@ -39,22 +39,29 @@ fn harness() -> Option<Harness> {
     }
 }
 
-fn control(h: &mut Harness, method: &str, params: Value) -> Value {
+fn request(h: &mut Harness, method: &str, params: Value) -> Value {
     let ctx = h.ctx.clone();
     let (req, _rx) = ControlRequest::new(method, params);
     let Reply::Done(value) = handle(h.state_mut(), &ctx, &req) else { panic!("{method} did not finish") };
     assert_eq!(value["ok"], true, "{method}: {value}");
-    h.run_steps(4);
     value["result"].clone()
 }
 
+fn control(h: &mut Harness, method: &str, params: Value) -> Value {
+    let result = request(h, method, params);
+    h.run_steps(4);
+    result
+}
+
 fn setup(h: &mut Harness, width: u32, height: u32, zoom: f32, center: [f32; 2]) {
+    // Settle once after the document is filled and positioned. The fixture does not
+    // need a canvas frame for the old tab, the empty editor or the temporary white fill.
     while h.state().session.active().is_some() {
-        control(h, "engine.execute", json!({"command":"file.close","params":{"discard":true}}));
+        request(h, "engine.execute", json!({"command":"file.close","params":{"discard":true}}));
     }
-    control(h, "engine.execute", json!({"command":"prefs.set","params":{"path":"interface.language","value":"en"}}));
-    control(h, "engine.execute", json!({"command":"file.new","params":{"width":width,"height":height,"background":"white"}}));
-    control(h, "engine.execute", json!({"command":"edit.fill","params":{"color":"#2266dd"}}));
+    request(h, "engine.execute", json!({"command":"prefs.set","params":{"path":"interface.language","value":"en"}}));
+    request(h, "engine.execute", json!({"command":"file.new","params":{"width":width,"height":height,"background":"white"}}));
+    request(h, "engine.execute", json!({"command":"edit.fill","params":{"color":"#2266dd"}}));
     control(h, "ui.set", json!({"zoom":zoom,"center":center}));
     assert!(h.state().perf.gpu, "the fixture must use the GPU canvas");
 }
@@ -129,18 +136,18 @@ fn size_changing_rotation_preview_is_visible_and_preserves_the_panned_center() {
         setup(&mut h, width, height, zoom, center);
         assert_eq!(photocraft_ui_egui::proxy::factor(&h.state().session.active().unwrap().doc), factor);
         let id = open_previewing(&mut h);
-        let source = blue(&mut h, &format!("{width}x{height}-{degrees}-zero")).0;
-        assert!(source > 5_000, "the unrotated blue image must be visible outside the dialog");
         angle(&mut h, &id, degrees);
         h.get_by_label("Preview").click();
         h.run_steps(4);
         assert!(!preview_on(&h));
-        assert!(blue(&mut h, &format!("{width}x{height}-{degrees}-off")).0 > 5_000, "Preview off shows the original image");
+        let (original, original_top, original_bottom) = blue(&mut h, &format!("{width}x{height}-{degrees}-off"));
+        assert!(original > 5_000, "Preview off shows the original image");
         h.get_by_label("Preview").click();
         h.run_steps(4);
         assert!(preview_on(&h));
         let (count, top, bottom) = blue(&mut h, &format!("{width}x{height}-{degrees}-on"));
         assert!(count > 5_000, "{width}x{height}, {degrees}°, factor {factor}: rotated blue pixels disappeared ({count} remain)");
+        assert!(bottom - top > original_bottom - original_top, "{degrees}°: the rotated preview should be taller");
         let rect = photocraft_ui_egui::canvas::active_view(h.state()).expect("a shown view").rect;
         let expected_y = rect.center().y + (height as f32 / 2.0 - center[1]) * zoom;
         let actual_y = (top + bottom) as f32 / 2.0;

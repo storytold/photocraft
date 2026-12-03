@@ -20,7 +20,7 @@ use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
 use craft::ui::primitives::IconSpec;
 use serde_json::{Map, Value, json};
 
-use super::registry::{self, CANVAS, CANVAS_MIN, LEGACY_GROUPS, TOOLBAR};
+use super::registry::{self, CANVAS, CANVAS_MIN, LEGACY_GROUPS, TOOL_PRESETS_FLOAT_WIDTH, TOOLBAR};
 use crate::PhotocraftApp;
 
 /// The saved arrangement: layout, hidden panels with their return places, and the floated panels' docked places.
@@ -148,13 +148,21 @@ pub(crate) struct DockSpecs {
     documents: String,
     /// The toolbar's cells ([`super::toolbar::cells`]).
     toolbar_cells: usize,
+    /// A standalone Tool Presets window can be narrower than a docked or shared group.
+    tool_presets_floating_alone: bool,
 }
 
 impl DockSpecs {
     /// The specs' model for the interface language and the toolbar now.
     fn of(app: &PhotocraftApp) -> Self {
         let labels = registry::PANELS.iter().map(|entry| (entry.id.to_owned(), (entry.label)())).collect();
-        DockSpecs { lang: crate::i18n::current().code().to_owned(), labels, documents: tl!("Documents").to_string(), toolbar_cells: super::toolbar::cells(app) }
+        DockSpecs {
+            lang: crate::i18n::current().code().to_owned(),
+            labels,
+            documents: tl!("Documents").to_string(),
+            toolbar_cells: super::toolbar::cells(app),
+            tool_presets_floating_alone: tool_presets_floating_alone(app),
+        }
     }
 }
 
@@ -180,12 +188,20 @@ impl Default for DockModel {
     }
 }
 
-/// The spec model for the interface language and the toolbar now: the held one while both are unchanged.
+fn tool_presets_floating_alone(app: &PhotocraftApp) -> bool {
+    app.ui.docking.layout().floating.iter().any(|window| window.contains("toolPresets") && window.panels().count() == 1)
+}
+
+/// Keep the specs while the language, toolbar shape and floating Tool Presets limit are unchanged.
 fn dock_specs(app: &mut PhotocraftApp) -> Arc<Tracked<DockSpecs>> {
     let lang = crate::i18n::current().code();
     let toolbar_cells = super::toolbar::cells(app);
     let held = &app.dock_model.specs;
-    if held.lang != lang || held.toolbar_cells != toolbar_cells || held.labels.is_empty() {
+    if held.lang != lang
+        || held.toolbar_cells != toolbar_cells
+        || held.tool_presets_floating_alone != tool_presets_floating_alone(app)
+        || held.labels.is_empty()
+    {
         app.dock_model.specs = Arc::new(Tracked::new(DockSpecs::of(app)));
     }
     Arc::clone(&app.dock_model.specs)
@@ -200,7 +216,8 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
     }
     let Some(entry) = registry::entry(panel) else { return PanelSpec::new(panel.to_owned()) };
     let label = specs.labels.iter().find(|(id, _)| id == panel).map_or_else(|| (entry.label)(), |(_, label)| label.clone());
-    let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(entry.icon))).limits(SizeLimits::at_least(egui::vec2(entry.min[0], entry.min[1])));
+    let least_width = if panel == "toolPresets" && specs.tool_presets_floating_alone { TOOL_PRESETS_FLOAT_WIDTH } else { entry.min[0] };
+    let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(entry.icon))).limits(SizeLimits::at_least(egui::vec2(least_width, entry.min[1])));
     if let Some(heights) = entry.heights {
         spec = spec.heights(heights);
     }
@@ -210,7 +227,7 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
     if panel == TOOLBAR {
         // The toolbar floats in the main window, as production's: its tooltips, tool flyouts and Edit Toolbar drawer
         // open beside the one-button-wide rail, which its own OS window would clip.
-        spec = spec.grid(DockGrid::rail(specs.toolbar_cells)).allow_native(false);
+        spec = spec.grid(DockGrid::rail(specs.toolbar_cells)).allow_native(false).allow_float_resize(false);
     }
     spec
 }
@@ -221,13 +238,25 @@ struct Panels<'a> {
 }
 
 impl DockPanels<String> for Panels<'_> {
-    /// A panel body is a memoized view keyed by its version (#16118); the canvas shows state that changes without a
-    /// command (the view, redraw progress, animation and job overlays), so it runs every pass.
+    /// A panel body is a memoized view keyed by its version (#16118).
     fn body(&mut self, panel: &String, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
         if panel == CANVAS {
             body(self.app, ui, panel);
         } else {
             super::region_versions::show_panel(self.app, ui, panel);
+        }
+    }
+
+    /// The version of what the dock shows for a panel, which keys its column and the docked tree: the canvas's is the
+    /// document area's, which also keys the area's own view (`region_versions::canvas`). A panel whose body does not show
+    /// (a tab behind another, in a minimized group or an icon column without its flyout) shows only its title and icon,
+    /// which every version holds.
+    fn content(&self, panel: &String) -> Option<u64> {
+        match panel.as_str() {
+            CANVAS => Some(super::region_versions::canvas(self.app)),
+            TOOLBAR => Some(super::region_versions::toolbar(self.app)),
+            id if !is_front(self.app, id) => Some(super::region_versions::hidden_panel(self.app)),
+            id => Some(super::region_versions::panel(self.app, id)),
         }
     }
 
@@ -335,7 +364,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     }
     // Files dropped on a floating panel's own window open as documents, and the main window comes forward.
     if !window_files.is_empty() {
-        app.open_dropped(&ctx, window_files, crate::file_open::DropTo::Window);
+        let files = window_files.into_iter().flat_map(|dropped| dropped.files).collect();
+        app.open_dropped(&ctx, files, crate::file_open::DropTo::Window);
     }
 }
 
@@ -1065,6 +1095,10 @@ pub(crate) mod probe {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "tool_presets_default_width_tests.rs"]
+mod tool_presets_default_width_tests;
 
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
