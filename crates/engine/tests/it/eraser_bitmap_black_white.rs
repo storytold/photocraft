@@ -88,3 +88,20 @@ fn other_colour_modes_keep_erasing_as_today() {
         assert!(px[0] > 0.7 && px[1] < 0.4, "{mode} keeps red background: {px:?}");
     }
 }
+
+#[test]
+fn bitmap_clear_mode_live_preview_writes_only_black_or_white() {
+    // `mode: "clear"` erases without the `erase` param; its soft-edged live preview (which the
+    // commit takes over) keeps black and white only, as the committed stroke does.
+    let s = bitmap_doc("black", "#ffffff");
+    let p = json!({"points": [[24, 24]], "size": 21, "hardness": 0.0, "mode": "clear"});
+    let live = photocraft_engine::brush_cmds::LiveStroke::begin(&s, &p).unwrap();
+    let surf = live.doc.layers[0].surface().unwrap();
+    for y in 0..48 {
+        for x in 0..48 {
+            let v = (surf.rgba(x, y)[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+            assert!(v == 0 || v == 255, "preview pixel ({x},{y}) is grey {v}");
+        }
+    }
+    assert_eq!((surf.rgba(24, 24)[0] * 255.0).round() as u8, 255, "the clear stroke erases to white");
+}
