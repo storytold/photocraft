@@ -185,7 +185,7 @@ fn a_failed_fill_keeps_its_capture_until_retried_or_discarded() {
     let v = &summary["fills"][0]["variations"][0];
     assert!(v["refused"].as_str().unwrap().contains("1536×1024"), "{v}");
     assert_eq!(v["composite"], Value::Null);
-    assert_eq!(v["placement"], Value::Null, "a refused picture went nowhere");
+    assert_eq!(v.get("placement"), Some(&Value::Null), "a refused picture went nowhere, and says so");
     assert!(out.join("returned-1.png").is_file(), "the picture as returned, to look at");
     assert!(summary["fills"][0]["failure"].is_string());
     s.execute(DISCARD, json!({"fill": fills[0].id})).unwrap();
