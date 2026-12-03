@@ -3,7 +3,7 @@
 use egui::accesskit::Role;
 use egui::{Modifiers, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::retouch_cmds::LiveRetouch;
 use serde_json::{Value, json};
 use std::sync::Arc;
