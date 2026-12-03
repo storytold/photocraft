@@ -26,16 +26,32 @@ fn color_value(cmd: &str, p: &Value, key: &str) -> Result<Option<Color>> {
     Ok(Some(Color::rgb(c[0], c[1], c[2])))
 }
 
-/// A new channel is black outside the canvas and the selection. For the usual zero-default
-/// selection, only its stored tiles can contribute; other defaults still fill the canvas.
+/// A new channel is black outside the canvas. For a zero-default selection, only the stored
+/// tiles can contribute. Complete 8-bit tiles already have the channel's encoding.
 fn channel_from_selection(doc: &Document) -> Surface {
     let fmt = channel_format(doc);
     let Some(selection) = &doc.selection else { return Surface::new(fmt) };
-    let mut area = doc.bounds();
-    if selection.format() == PixelFormat::GRAY8 && selection.default_bytes() == [0] {
-        area = area.intersect(&selection.tile_bounds());
+    let canvas = doc.bounds();
+    if selection.format() != PixelFormat::GRAY8 || selection.default_bytes() != [0] {
+        return plane_surface(&sel::mask_from_surface(Some(selection), canvas), canvas, fmt);
     }
-    plane_surface(&sel::mask_from_surface(Some(selection), area), area, fmt)
+    let mut channel = Surface::new(fmt);
+    let mut samples = Vec::new();
+    for (coord, tile) in selection.tiles() {
+        let tile_area = coord.rect();
+        let area = canvas.intersect(&tile_area);
+        if area.is_empty() {
+            continue;
+        }
+        if area == tile_area && fmt == PixelFormat::GRAY8 {
+            channel.put_tiles([(*coord, tile.clone())]);
+        } else {
+            selection.read_region_into(area, &mut samples);
+            channel.write_region(area, &samples);
+        }
+    }
+    channel.prune();
+    channel
 }
 
 pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
