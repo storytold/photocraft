@@ -65,7 +65,7 @@ fn selected_outline_requires_primary_canvas_upright_actual_size_and_one_non_back
     let id = CanvasHost::primary(&app, 0).canvas_id();
     let at = space.view.to_screen(B.center());
     assert_eq!(selected_outline_bounds(&app, space, id, at), Some(egui::Rect::from_min_max(pos2(600.0, 400.0), pos2(750.0, 520.0))));
-    assert!(selected_outline_bounds(&app, space, egui::Id::new("another canvas"), at).is_none());
+    assert!(selected_outline_bounds(&app, space, egui::Id::unique("another canvas"), at).is_none());
     assert!(selected_outline_bounds(&app, space, id, pos2(-1.0, -1.0)).is_none());
     let turned = CanvasSpace::new(space.view.rotation(15.0), 1.0);
     assert!(selected_outline_bounds(&app, turned, id, at).is_none());
