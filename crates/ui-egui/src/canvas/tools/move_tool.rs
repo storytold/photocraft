@@ -89,6 +89,16 @@ impl MoveTool {
         self.run.is_some()
     }
 
+    /// A Move press is still being handled, including a Rotate View press waiting to become a drag.
+    pub(crate) fn has_active_press(&self) -> bool {
+        self.dragging() || self.pending_drag.is_some()
+    }
+
+    /// Whether an active drag carries selected pixels. A pending press has not chosen a target yet.
+    pub(crate) fn drag_moves_selection(&self) -> Option<bool> {
+        self.run.as_ref().map(|run| run.kind == Kind::Pixels)
+    }
+
     /// The moved layers' box at the press and the drag offset so far; `None` outside a layer drag.
     pub(crate) fn dragged_box(&self) -> Option<([f64; 4], [f64; 2])> {
         let r = self.run.as_ref().filter(|r| r.kind == Kind::Layers)?;
@@ -276,13 +286,13 @@ const EXACT: f64 = 1e-6;
 /// offset the drag commits) that line up exactly with another layer's, as in the reference application: nothing
 /// pulls, the line only marks the coincidence (#16857). Snap on draws its lines through `snap_rect`; Smart Guides off
 /// or the suspend key held draws none.
-fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect, mods: Mods) {
+fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect, mods: Mods, moving_pixels: bool) {
     let Some(idx) = app.session.active_index() else { return };
-    let options = crate::canvas::snap_ui::snap(app, idx).options();
+    let options = crate::canvas::snap_ui::options(app);
     if options.on || !options.smart_guides || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
         return;
     }
-    let targets = crate::canvas::snap_ui::targets(app, idx, &crate::canvas::snap_ui::moving_set(app));
+    let targets = crate::canvas::snap_ui::move_guide_targets(app, idx, options, moving_pixels);
     let (_, lines) = targets.snap_rect_of(moved, EXACT, SnapKinds::ALL);
     cx.add_snapped(lines);
 }
@@ -315,7 +325,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     run.moved = true;
     if let Some(b) = run.box_rect {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
-        exact_lines(app, cx, moved, pointer.mods);
+        exact_lines(app, cx, moved, pointer.mods, run.kind == Kind::Pixels);
     }
     if readout {
         let x_arrow = if dx < 0 { "←" } else { "→" };

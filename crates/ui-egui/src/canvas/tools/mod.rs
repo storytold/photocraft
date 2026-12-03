@@ -236,7 +236,7 @@ pub(crate) fn family(tool: Tool) -> Family {
 /// something else to (Hand, Zoom, the crops, Slice, the path and shape tools, the Type tools). Rotate View hands off
 /// only drags, so it keeps the ordinary press behavior around guides and other controls. The
 /// selection tools read ⌘ per press themselves and hand the press to the stand-in (`Ignored`) where ⌘ moves the layer.
-/// `run` installs the Command stand-in by it and the snap targets of the moving set follow it.
+/// `run` installs the Command stand-in by it. Snapping also considers the Rotate View handoff.
 pub(crate) fn takes_command_stand_in(tool: Tool) -> bool {
     !tool.is_type()
         && !matches!(family(tool), Family::Move | Family::Hand | Family::Zoom | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice)
