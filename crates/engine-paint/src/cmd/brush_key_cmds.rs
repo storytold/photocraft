@@ -107,8 +107,11 @@ enum Step {
 
 /// `,` / `.` / ⇧, / ⇧.: pick the previous, next, first or last brush preset (wrapping around), as
 /// a click in the Brushes panel would (`tools.setBrush` with the preset). With no preset picked
-/// yet, Next starts at the first and Previous at the last.
+/// yet, Previous and Next leave the brush unchanged; First and Last still pick their endpoint.
 fn step_preset(s: &mut Session, step: Step) -> Result<Value> {
+    if s.tools.current_preset.is_none() && matches!(step, Step::Previous | Step::Next) {
+        return Ok(json!({ "unchanged": true }));
+    }
     let order = panel_order(&s.tools.presets);
     let n = order.len();
     if n == 0 {
@@ -193,6 +196,10 @@ mod brush_hardness_keys_sampled_tests;
 #[cfg(test)]
 #[path = "brush_key_cmds/hardness_snap_tests.rs"]
 mod hardness_snap_tests;
+
+#[cfg(test)]
+#[path = "brush_preset_keys_no_current_tests.rs"]
+mod brush_preset_keys_no_current_tests;
 
 #[cfg(test)]
 mod tests {
@@ -281,8 +288,8 @@ mod tests {
         *s.tools.presets = std::sync::Arc::new(vec![preset("One", "", &[], 11.0), preset("Two", "", &[], 22.0), preset("Three", "", &[], 33.0)]);
         s.tools.current_preset = None;
         let picked = |s: &Session| (s.tools.current_preset.clone().unwrap_or_default(), s.tools.brush.size);
-        s.execute("tools.nextBrush", Value::Null).unwrap();
-        assert_eq!(picked(&s), ("One".into(), 11.0), "Next with no preset picked starts at the first");
+        s.execute("tools.firstBrush", Value::Null).unwrap();
+        assert_eq!(picked(&s), ("One".into(), 11.0), "First with no preset picked starts at the first");
         s.execute("tools.nextBrush", Value::Null).unwrap();
         assert_eq!(picked(&s), ("Two".into(), 22.0));
         s.execute("tools.lastBrush", Value::Null).unwrap();

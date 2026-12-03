@@ -749,12 +749,11 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         "view.clearSelectedGuides" => {
             Some(crate::guide_select::delete_selected(app).and_then(|done| if done { Ok(Value::Null) } else { Err("No guide is selected".to_string()) }))
         }
-        "view.rulers" | "view.show.grid" | "view.show.guides" | "view.snap" | "view.lockGuides" => {
+        "view.rulers" | "view.show.grid" | "view.snap" | "view.lockGuides" => {
             let extras = &mut app.ui.extras;
             let slot = match id {
                 "view.rulers" => &mut extras.rulers,
                 "view.show.grid" => &mut extras.grid,
-                "view.show.guides" => &mut extras.guides,
                 "view.snap" => &mut extras.snap,
                 _ => &mut extras.lock_guides,
             };
@@ -764,6 +763,24 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 crate::prefs_ui::remember_rulers(app, enabled);
             }
             Some(Ok(json!(enabled)))
+        }
+        // View › Show › Guides masters Canvas Guides and Artboard Guides (#18533).
+        "view.show.guides" => {
+            let show = &mut app.ui.view.show;
+            let (canvas, artboard) = (show.canvas_guides, show.artboard_guides);
+            let (next_canvas, next_artboard) = match (canvas, artboard) {
+                (true, true) => (false, false),
+                (false, false) => (true, false),
+                (true, false) => (true, true),
+                (false, true) => (true, false),
+            };
+            show.canvas_guides = next_canvas;
+            show.artboard_guides = next_artboard;
+            app.ui.extras.guides = next_canvas || next_artboard;
+            if next_canvas || next_artboard {
+                app.ui.view.extras = true;
+            }
+            Some(Ok(json!(next_canvas || next_artboard)))
         }
         "edit.freeTransform"
         | "edit.transform.scale"
