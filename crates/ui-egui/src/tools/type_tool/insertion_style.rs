@@ -163,6 +163,44 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
 /// The explicit plain-paste action uses the editor's range and the engine's normal insertion rule.
 pub(crate) const PASTE_PLAIN: &str = "edit.pasteSpecial.pasteWithoutFormatting";
 
+fn availability_key() -> egui::Id {
+    egui::Id::unique("plain-paste-availability")
+}
+
+/// One UI body's menu sizing and rendering share the fallback clipboard's availability. Menu sizing
+/// registers enabled rows for navigation, so it must not substitute a different disabled state.
+pub(crate) fn with_plain_paste_availability<R>(app: &mut PhotocraftApp, body: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
+    struct Restore {
+        ctx: egui::Context,
+        previous: Option<bool>,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            self.ctx.data_mut(|data| match self.previous {
+                Some(value) => {
+                    data.insert_temp(availability_key(), value);
+                }
+                None => data.remove::<bool>(availability_key()),
+            });
+        }
+    }
+    if app.services.clipboard_has_text.is_some()
+        || craft::ui::runtime::measure::active(app.ctx())
+        || app.ctx().data(|data| data.get_temp::<bool>(availability_key())).is_some()
+    {
+        return body(app);
+    }
+    let available = app.ui.text_edit.is_some() && craft::ui::runtime::commands::ClipboardHandle::of(app.ctx()).has(&["text/plain"]);
+    let ctx = app.ctx().clone();
+    let previous = ctx.data_mut(|data| {
+        let previous = data.get_temp::<bool>(availability_key());
+        data.insert_temp(availability_key(), available);
+        previous
+    });
+    let _restore = Restore { ctx, previous };
+    body(app)
+}
+
 #[derive(Clone)]
 struct PlainPasteLabel {
     document: u64,
@@ -177,7 +215,11 @@ pub(crate) fn plain_paste_enabled(app: &PhotocraftApp) -> bool {
     if let Some(has_text) = &app.services.clipboard_has_text {
         has_text(editing) && editing
     } else {
-        editing && ClipboardHandle::of(app.ctx()).has(&["text/plain"])
+        editing
+            && app
+                .ctx()
+                .data(|data| data.get_temp::<bool>(availability_key()))
+                .unwrap_or_else(|| !craft::ui::runtime::measure::active(app.ctx()) && ClipboardHandle::of(app.ctx()).has(&["text/plain"]))
     }
 }
 

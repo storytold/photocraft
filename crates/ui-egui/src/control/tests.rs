@@ -508,6 +508,73 @@ fn agent_space_right_click_while_typing_keeps_the_type_menu() {
     assert!(matches!(menu.kind, MenuKind::TypeEdit { .. }), "the type edit menu, not the view menu");
 }
 
+/// #18250: both menu passes share availability without reading the runtime clipboard while sizing.
+#[test]
+fn plain_paste_runtime_clipboard_availability_survives_the_measured_type_context_menu() {
+    use craft::platform::clipboard::{Clipboard, MemoryClipboard};
+    use craft::ui::runtime::{
+        InstallSpec,
+        commands::{ClipItem, ClipboardHandle},
+    };
+    use std::sync::Arc;
+    let ctx = egui::Context::default();
+    craft::ui::install(
+        &ctx,
+        InstallSpec::new(craft::host::target::ShellInfo::default(), Arc::new(craft::window::system::NoWindows))
+            .clipboard(Clipboard::new(MemoryClipboard::default())),
+    )
+    .unwrap();
+    PhotocraftApp::setup_context(&ctx, Default::default());
+    let mut app = PhotocraftApp::with_context(ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width":32,"height":32})).unwrap();
+    app.sync_views();
+    app.ui.tool = crate::state::Tool::Type;
+    let id = app.run("type.create", json!({"text":"Hello","size":12,"x":4,"y":20})).unwrap()["layer"].as_u64().unwrap();
+    crate::menus::invoke(&mut app, &ctx, "type.editText", json!({})).unwrap();
+    let command = crate::type_tool::insertion_style::PASTE_PLAIN;
+    let history = app.session.active().unwrap().history.past_len();
+    let click = json!({"space":true,"button":"secondary","events":[{"kind":"down","x":8,"y":16},{"kind":"up","x":8,"y":16}]});
+    for available in [true, false] {
+        if available {
+            ClipboardHandle::of(&ctx).put(&[ClipItem::Text("X".into())]);
+        } else {
+            ClipboardHandle::of(&ctx).put(&[]);
+        }
+        assert_eq!(pointer(&mut app, click.clone())["ok"], true);
+        let menu = app.ui.canvas_tool_menu.clone().unwrap();
+        assert!(matches!(menu.kind, MenuKind::TypeEdit { .. }));
+        assert!(app.ui.text_edit.is_some(), "the real right-click keeps Type editing active");
+        assert_eq!(crate::canvas_tool_menu::entry_enabled(&app, &menu, command), available);
+        crate::type_tool::insertion_style::with_plain_paste_availability(&mut app, |app| {
+            assert_eq!(crate::menus::is_enabled(app, command), available, "the regular menu state");
+            craft::ui::runtime::measure::run(&ctx, || {
+                assert_eq!(crate::menus::is_enabled(app, command), available, "menu measurement agrees with rendering");
+                assert_eq!(crate::canvas_tool_menu::entry_enabled(app, &menu, command), available);
+            });
+            if available {
+                // A changed clipboard does not alter the menu transcript mid-body, but invocation reads it live.
+                ClipboardHandle::of(&ctx).put(&[]);
+                assert!(crate::menus::is_enabled(app, command));
+                crate::type_tool::insertion_style::with_plain_paste_availability(app, |app| {
+                    assert!(crate::menus::is_enabled(app, command), "a nested surface shares the same snapshot");
+                });
+                app.ui.status.clear();
+                app.ui.status_error = false;
+                assert_eq!(call(app, &ctx, "ui.context.choose", json!({"id":command}))["ok"], true, "the control channel acknowledges the menu choice");
+                assert!(app.ui.status_error);
+                assert_eq!(app.ui.status, "the clipboard holds no text", "the actual paste refuses the now-empty clipboard");
+            }
+        });
+        assert!(!crate::menus::is_enabled(&app, command), "the snapshot is gone after the body returns");
+        app.ui.canvas_tool_menu = None;
+    }
+    let photocraft_doc::LayerContent::Text(text) = &app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().content else {
+        panic!("text")
+    };
+    assert_eq!(text.text, "Hello", "unavailable paste never mutates text");
+    assert_eq!(app.session.active().unwrap().history.past_len(), history);
+}
+
 /// #6561: an agent's right-click on a pending crop opens the crop menu, as on the canvas.
 #[test]
 fn agent_right_click_on_a_pending_crop_opens_and_runs_the_crop_menu() {
