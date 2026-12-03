@@ -208,6 +208,7 @@ impl PhotocraftApp {
     /// The frame's UI, between `ui_start` and `finish_frame`.
     fn ui_body(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let home_escape_blocked = canvas::start_screen::home_escape_blocked(self, &ctx);
         // Each painting tool keeps its own brush (#218), so switch the active tool's brush in
         // before anything this frame reads it (the cursor, the options bar, a stroke).
         paint_mouse::sync_tool_brush(self);
@@ -264,7 +265,9 @@ impl PhotocraftApp {
         screen_picker::show(self, ui);
         smart_svg_ui::poll(self, &ctx);
         // Esc and the view keys read the window's intents last, once every UI above had its chance at Esc.
-        crate::shortcuts::escape_keys(self, &ctx);
+        if !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked) {
+            crate::shortcuts::escape_keys(self, &ctx);
+        }
         // A device lost while drawing this frame: switch to the CPU canvas before the next one.
         gpu_status::check(self, &ctx);
         // The tool's brush (settings and tip references) is remembered the same way. Like the

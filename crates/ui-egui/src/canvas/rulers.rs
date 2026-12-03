@@ -140,6 +140,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
         (None, Some((list, c))) => (list.clone(), [c.r(), c.g(), c.b()]),
         (None, None) => (doc.guides.clone(), preference),
     };
+    // Canvas guides follow View › Show › Canvas Guides (and Extras). Guides masters that flag (#18533), and the
+    // same gate decides whether guides take clicks and snap.
     let visible = app.ui.extras.guides && app.ui.view.shows(app.ui.view.show.canvas_guides);
     // A guide dragged out of a ruler is placed with the guides hidden, and placing it shows them.
     if !visible && !previewing && ruler.is_none() {
@@ -231,6 +233,8 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
             let params = json!({"orientation": orientation(is_vertical(guide.along)), "position": round(guide.position)});
             status = status.and(app.run("view.newGuide", params).map(drop));
             // A guide placed out of a ruler shows the guides.
+            app.ui.view.extras = true;
+            app.ui.view.show.canvas_guides = true;
             app.ui.extras.guides = true;
         }
         if let Err(e) = status {

@@ -14,7 +14,7 @@
 use crate::presets::PresetsExt;
 use photocraft_color::Color;
 use photocraft_compose::gradient_fill as gf;
-use photocraft_doc::{Document, Fill, GradientStyle, Layer, LayerContent, LayerId};
+use photocraft_doc::{ColorMode, Document, Fill, GradientStyle, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -31,6 +31,20 @@ pub const STOP: &str = "gradient.fill.stop";
 pub const GET: &str = "gradient.fill.get";
 /// A Gradient tool drag cannot create a fill from a selection with Lock All.
 pub const LOCK_ALL_REFUSAL: &str = "Could not use the gradient tool because the layer is locked.";
+
+/// The refusal shared by Gradient tool releases and direct Gradient Fill creation.
+pub fn create_mode_refusal(mode: ColorMode) -> Option<&'static str> {
+    match mode {
+        ColorMode::Indexed => {
+            Some("Could not use the gradient tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).")
+        }
+        ColorMode::Bitmap => Some("Could not use the gradient tool because it does not work with Bitmap images (convert image to Grayscale mode to edit)."),
+        ColorMode::Multichannel => {
+            Some("Could not use the gradient tool because it does not work with Multichannel images (convert image to RGB Color mode to edit).")
+        }
+        _ => None,
+    }
+}
 
 /// Largest coordinate accepted for a start/end point (pixels).
 const MAX_COORD: f32 = 1.0e7;
@@ -356,8 +370,13 @@ pub(crate) fn admit_target_locks(s: &Session, id: &str, p: &Value) -> Result<()>
 }
 
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
-    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let layer = new_layer(s, doc, p)?;
+    let layer = {
+        let d = s.active().ok_or(EngineError::NoDocument)?;
+        if let Some(message) = create_mode_refusal(d.doc.mode) {
+            return Err(EngineError::Other(message.into()));
+        }
+        new_layer(s, &d.doc, p)?
+    };
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
         doc.selection = None;
         let id = crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::AutoEditable);
@@ -660,3 +679,7 @@ mod tests;
 #[cfg(test)]
 #[path = "gradient_fill_selection_tests.rs"]
 mod gradient_fill_selection_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_mode_refusal_tests.rs"]
+mod gradient_fill_mode_refusal_tests;
