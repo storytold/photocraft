@@ -489,3 +489,7 @@ mod feather_text_entry_tests;
 #[cfg(test)]
 #[path = "marquee_held_shift_mode_tests.rs"]
 mod marquee_held_shift_mode_tests;
+
+#[cfg(test)]
+#[path = "marquee_size_unit_label_tests.rs"]
+mod marquee_size_unit_label_tests;
