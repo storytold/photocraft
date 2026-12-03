@@ -1300,12 +1300,11 @@ fn combine_shapes_fails_gracefully() {
         }
     }
     assert_eq!(s.active().unwrap().history.past_len(), history);
-    // Locked layers refuse the merge without touching the document.
+    // Locks do not block the merge (#18452).
     s.execute("layer.lockLayers", json!({"all": true})).unwrap();
     assert!(doc(&s).effective_locks(LayerId(a)).all);
-    let before = doc(&s).clone();
-    assert!(s.execute("layer.combineShapes.unite", json!({})).is_err());
-    assert_eq!(*doc(&s), before);
+    s.execute("layer.combineShapes.unite", json!({})).unwrap();
+    assert!(doc(&s).layer(LayerId(a)).is_none(), "the locked layers merge");
 }
 
 #[test]

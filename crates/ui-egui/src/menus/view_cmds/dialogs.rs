@@ -54,7 +54,7 @@ fn opened(id: DialogId) -> Value {
 
 /// Opens the hosted parameter form of command `id`. `fixed` holds values the command needs that no row edits.
 fn open_form(app: &mut PhotocraftApp, id: &str, title: &str, params: Vec<Param>, fields: DialogFields, fixed: Value) -> DialogId {
-    let title = crate::dialogs::filter_dialog::title_of(title);
+    let title = if id == DATA_SETS { Label::from(tl!("Export Data Sets as Files")) } else { crate::dialogs::filter_dialog::title_of(title) };
     open_form_label(app, id, title, params, fields, fixed)
 }
 
@@ -68,11 +68,15 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
     }
     crate::dialogs::params::open_param(app, id, fields, fixed, move |fields: &mut DialogFields| {
         derive(&key, fields);
-        let dialog = ParamDialog::command(key.clone(), title.clone(), params.clone()).values(Bind::bound(fields));
+        // Data Sets export starts without a destination, so Enter must not write into the working directory.
+        let ready = key != DATA_SETS || fields.text("dir").is_some_and(|dir| !dir.trim().is_empty());
+        let dialog = ParamDialog::command(key.clone(), title.clone(), params.clone()).ok_enabled(ready).values(Bind::bound(fields));
         if image_processor {
             image_processor_ui::settings_footer(dialog)
         } else if calculations {
             dialog.previews(true)
+        } else if key == "file.export.artboardsToPdf" {
+            dialog.ok_label(Label::from(tl!("Run")))
         } else {
             dialog
         }
@@ -361,7 +365,8 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         "file.export.artboardsToPdf" => {
             let (_, _, name) = doc?;
             plain(vec![
-                Param::new("path", tl!("File"), ParamKind::text(format!("{dir}/{}.pdf", stem(&name)))),
+                folder("dir", tl!("Destination"), "").not_remembered(),
+                Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))).not_remembered(),
                 export_selected_artboards(selected_artboards(app)),
                 // Include Overlapping Areas / Artboard Content Only, below Export Selected Artboards, with no caption (#13646).
                 Param::new(
@@ -390,9 +395,21 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             ])
         }
         "file.export.dataSetsAsFiles" => {
+            use craft::host::PickRequest;
+            use craft::ui::patterns::form_dialogs::PathRow;
+
             doc?;
+            let destination = Param::custom("dir", tl!("Destination"), |ui, fields, _| {
+                let current = fields.text("dir").unwrap_or_default().to_owned();
+                let shown = PathRow::new(tl!("Destination"), Bind::given(current)).button(tl!("Select Folder…")).pick(PickRequest::folder("dialog")).show(ui);
+                if let Some(path) = shown.picked.or_else(|| shown.edit.value().cloned()) {
+                    fields.set("dir", path);
+                }
+                shown.response
+            })
+            .opens_with("");
             plain(vec![
-                folder("dir", tl!("Destination"), dir),
+                destination,
                 Param::new("naming", tl!("File Naming"), ParamKind::text("{name}")),
                 choice("format", tl!("File Type"), export_formats(), "png"),
             ])
@@ -1033,6 +1050,169 @@ pub(crate) fn batch_check(app: &mut PhotocraftApp, result: &ParamResult) -> Resu
     Err(Label::from(message))
 }
 
+/// File › Export › Data Sets as Files (#13767).
+pub(crate) const DATA_SETS: &str = "file.export.dataSetsAsFiles";
+
+/// The Data Sets as Files form's OK: runs the export with `missingImage: "stop"`, so a data set
+/// whose replacement image is missing asks whether to export the remaining sets.
+pub(crate) fn data_sets_run(app: &mut PhotocraftApp, ctx: &egui::Context, mut result: ParamResult) {
+    result.fields.set("missingImage", FieldValue::Text("stop".into()));
+    let doc = app.session.active().map(|st| st.doc.id);
+    let params = crate::dialogs::filter_dialog::command_params(DATA_SETS, &result.fields);
+    let journal = app.session.journal.len();
+    let outcome = crate::dialogs::filter_dialog::run_command(app, ctx, DATA_SETS, result);
+    keep_prompt_params_out_of_the_journal(app, journal, false);
+    match outcome {
+        Ok(reply) => data_sets_went_on(app, doc, params, Vec::new(), &reply),
+        Err(error) => crate::notices::error(app, error),
+    }
+}
+
+/// `missingImage` and `start` belong to the question this form asks, not to the export: a recorded step
+/// that kept them would, on playback, stop at a missing image without an error and skip the sets after it,
+/// or write from a position chosen for another document. The step the form ran loses `missingImage`
+/// (a playback is the plain export, and a missing image is an error again); the resumed run after Yes
+/// (`resumed`) is part of the same export, so its step is not recorded at all.
+fn keep_prompt_params_out_of_the_journal(app: &mut PhotocraftApp, from: usize, resumed: bool) {
+    let journal = &mut app.session.journal;
+    if journal.len() <= from {
+        return;
+    }
+    if resumed {
+        let mut index = 0;
+        journal.retain(|(id, _)| {
+            let keep = index < from || id != DATA_SETS;
+            index += 1;
+            keep
+        });
+        return;
+    }
+    for (id, params) in journal.iter_mut().skip(from) {
+        if id == DATA_SETS
+            && let Some(map) = params.as_object_mut()
+        {
+            map.remove("missingImage");
+            map.remove("start");
+        }
+    }
+}
+
+/// The question a missing replacement image asks: the document, its edit revision and its variables
+/// and data sets as the export read them, the export's parameters, the set it stopped at and where
+/// the batch resumes, and the sets skipped so far.
+pub(crate) struct DataSetsMissingImage {
+    pub(crate) doc: Option<photocraft_doc::DocId>,
+    pub(crate) revision: u64,
+    pub(crate) defs: Vec<photocraft_doc::VariableDef>,
+    pub(crate) sets: Vec<photocraft_doc::DataSet>,
+    pub(crate) params: Value,
+    pub(crate) name: String,
+    pub(crate) resume: usize,
+    pub(crate) skipped: Vec<String>,
+}
+
+/// After one run of the export: a set it stopped at asks Yes / No, unless it was the last set
+/// (not measured: today's error stands). A finished export lists the sets skipped in the status bar.
+fn data_sets_went_on(app: &mut PhotocraftApp, doc: Option<photocraft_doc::DocId>, params: Value, skipped: Vec<String>, reply: &Value) {
+    let Some(stopped) = reply.get("stopped").filter(|s| s.is_object()) else {
+        if !skipped.is_empty() {
+            app.ui.status = crate::i18n::fmt(tl!("Data sets not exported (replacement file not found): {names}"), &[("names", &skipped.join(", "))]);
+            app.ui.status_error = false;
+        }
+        return;
+    };
+    let name = stopped.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let index = stopped.get("index").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+    let remaining = stopped.get("remaining").and_then(Value::as_u64).unwrap_or(0);
+    let (Some(index), true) = (index, remaining > 0) else {
+        let mut error = stopped.get("error").and_then(Value::as_str).unwrap_or(photocraft_engine::DATA_SET_FILE_MISSING).to_owned();
+        // Sets an earlier Yes left out stay listed next to the last set's error.
+        if !skipped.is_empty() {
+            error.push(' ');
+            error.push_str(&crate::i18n::fmt(tl!("Data sets not exported (replacement file not found): {names}"), &[("names", &skipped.join(", "))]));
+        }
+        crate::notices::error(app, error);
+        return;
+    };
+    let message = crate::i18n::fmt(tl!("“{name}” was not exported: its replacement file was not found. Export the remaining data sets?"), &[("name", &name)]);
+    // The sets of the document the export ran on, as Yes compares them: a resumed run restores the document that was
+    // active, which may be another one by now.
+    let (revision, defs, sets) = app
+        .session
+        .documents()
+        .iter()
+        .find(|st| Some(st.doc.id) == doc)
+        .map(|st| (edit_revision(st), st.doc.variables.defs.clone(), st.doc.variables.data_sets.clone()))
+        .unwrap_or_default();
+    let tag = DataSetsMissingImage { doc, revision, defs, sets, params, name, resume: index.saturating_add(1), skipped };
+    let prompt = craft::ui::dialog::StandardPrompt::custom(message)
+        .title(tl!("Data Sets as Files"))
+        .icon(craft::behavior::IconId::new("info"))
+        .button(craft::ui::dialog::PromptChoice::Proceed, tl!("Yes"))
+        .button(craft::ui::dialog::PromptChoice::Cancel, tl!("No"))
+        .tag(tag);
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        crate::dialogs::alerts::report_error(app, tl!("Data Sets as Files stopped: another question is open"));
+    }
+}
+
+/// A document's revision without its view-only changes (channel eyes, Layers panel isolation),
+/// which leave the exported files as they are.
+fn edit_revision(st: &photocraft_engine::DocState) -> u64 {
+    st.revision.wrapping_sub(st.view_revision)
+}
+
+/// The `PROMPTS` entry of the missing-image question: Yes skips that set and exports the rest
+/// (asking again at the next missing image), No stops with the files written so far.
+pub(crate) fn data_sets_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut craft::ui::dialog::PromptAnswer) -> bool {
+    let Some(mut pending) = answer.take_tag::<DataSetsMissingImage>() else { return false };
+    pending.skipped.push(pending.name.clone());
+    if answer.choice != craft::ui::dialog::PromptChoice::Proceed {
+        // Sets skipped by an earlier Yes stay listed next to the one it stopped at.
+        app.ui.status = if pending.skipped.len() > 1 {
+            crate::i18n::fmt(
+                tl!("Data Sets as Files stopped at “{name}”. Data sets not exported (replacement file not found): {names}"),
+                &[("name", &pending.name), ("names", &pending.skipped.join(", "))],
+            )
+        } else {
+            crate::i18n::fmt(tl!("Data Sets as Files stopped at “{name}”"), &[("name", &pending.name)])
+        };
+        app.ui.status_error = false;
+        return true;
+    }
+    // The batch resumes by position from the document as it is now: data sets edited while the
+    // question was open would resume at another set, variables bound anew would write the rest from
+    // other layers, and an edited or resized document would make the rest differ from the files
+    // already written, so the export ends there instead.
+    let unchanged = app
+        .session
+        .documents()
+        .iter()
+        .find(|st| Some(st.doc.id) == pending.doc)
+        .is_some_and(|st| edit_revision(st) == pending.revision && st.doc.variables.defs == pending.defs && st.doc.variables.data_sets == pending.sets);
+    if pending.doc.is_some() && !unchanged {
+        crate::dialogs::alerts::report_error(app, tl!("Data Sets as Files stopped: the document changed while the question was open"));
+        return true;
+    }
+    let mut params = pending.params.clone();
+    if let Some(map) = params.as_object_mut() {
+        map.insert("start".into(), json!(pending.resume));
+        map.insert("missingImage".into(), json!("stop"));
+    }
+    let run = |app: &mut PhotocraftApp| app.run(DATA_SETS, params.clone());
+    let journal = app.session.journal.len();
+    let outcome = match pending.doc {
+        Some(doc) => app.with_document(doc, run),
+        None => run(app),
+    };
+    keep_prompt_params_out_of_the_journal(app, journal, true);
+    match outcome {
+        Ok(reply) => data_sets_went_on(app, pending.doc, pending.params, pending.skipped, &reply),
+        Err(error) => crate::notices::error(app, error),
+    }
+    true
+}
+
 #[cfg(test)]
 #[path = "batch_ok_validation_tests.rs"]
 mod batch_ok_validation_tests;
@@ -1300,6 +1480,9 @@ fn export_contents(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 #[cfg(test)]
+#[path = "../../artboards_to_pdf_dialog_tests.rs"]
+mod artboards_to_pdf_dialog_tests;
+#[cfg(test)]
 #[path = "artboards_to_pdf_mode_tests.rs"]
 mod artboards_to_pdf_mode_tests;
 #[cfg(test)]
@@ -1308,3 +1491,7 @@ mod artboards_to_pdf_selected_tests;
 #[cfg(test)]
 #[path = "calculations_channel_list_tests.rs"]
 mod calculations_channel_list_tests;
+
+#[cfg(test)]
+#[path = "../../export_data_sets_folder_tests.rs"]
+mod export_data_sets_folder_tests;

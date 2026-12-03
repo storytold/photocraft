@@ -130,6 +130,19 @@ pub fn grid_square(x: f64, y: f64, diameter: f32) -> [f64; 4] {
     [f64::from(cx) - h, f64::from(cy) - h, f64::from(cx) + h, f64::from(cy) + h]
 }
 
+/// The tip sizes (diameters) the reference's 32-bit aliased round tip was measured at (#17560).
+const FLOAT_ALIASED_MEASURED: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 9.0, 13.0, 21.0, 50.0];
+
+/// The radius of the aliased (Pencil) round tip of `radius` in a 32-bit RGB or Grayscale
+/// document: two and a half pixels less, never below 0. A pixel is painted when its centre lies
+/// within it of the dab's [`grid_center`], so sizes 2 and 4 paint nothing, 1 and 3 one pixel,
+/// 9 a 5 px disc and 50 a 44 px one, as the reference measures (#17560). Only the measured sizes
+/// get it: any other size returns `None` and keeps the 8 and 16-bit radius.
+pub fn float_aliased_radius(radius: f32) -> Option<f32> {
+    let measured = radius.is_finite() && FLOAT_ALIASED_MEASURED.iter().any(|s| (2.0 * radius - s).abs() < 1e-3);
+    measured.then(|| (radius - 2.5).max(0.0))
+}
+
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -243,6 +256,9 @@ pub struct BrushContext {
     tip: Option<Arc<Mips>>,
     dual_tip: Option<Arc<Mips>>,
     texture: Option<Arc<PatternImage>>,
+    /// The target is a 32-bit RGB or Grayscale document, where the reference's aliased round tip
+    /// is smaller ([`float_aliased_radius`]).
+    float_target: bool,
 }
 
 fn prepare_pattern(b: &BrushSettings) -> Option<Arc<PatternImage>> {
@@ -273,6 +289,13 @@ pub(crate) fn rect_around(d: &Dab, reach: f32) -> Rect {
 }
 
 impl BrushContext {
+    /// This context for a target of `fmt`: a 32-bit RGB or Grayscale target gets the smaller
+    /// aliased round tip the reference paints there (#17560).
+    pub fn for_format(mut self, fmt: Option<PixelFormat>) -> Self {
+        self.float_target = fmt.is_some_and(|f| f.sample == SampleType::F32 && matches!(f.mode, ColorMode::Rgb | ColorMode::Grayscale));
+        self
+    }
+
     pub fn new(brush: &BrushSettings) -> Self {
         let brush = brush.bounded_for_render();
         let mips = |t: &TipShape| match t.bitmap() {
@@ -284,6 +307,7 @@ impl BrushContext {
             dual_tip: if brush.dual_brush.enabled { mips(&brush.dual_brush.tip) } else { None },
             texture: prepare_pattern(&brush),
             brush,
+            float_target: false,
         }
     }
 
@@ -383,8 +407,9 @@ impl BrushContext {
         });
         let r = d.radius;
         let ro = d.roundness.max(0.5 / r).min(1.0);
-        let rm = (r * ro).max(0.5);
-        let profile = TipProfile::new(rm, hardness);
+        let float_round = aliased && self.float_target && mips.is_none() && !b.square && ro >= 1.0 && d.angle == 0.0;
+        let rm = float_round.then(|| float_aliased_radius(r)).flatten().unwrap_or_else(|| (r * ro).max(0.5));
+        let profile = TipProfile::new(rm.max(0.5), hardness);
         let reach = if aliased || mips.is_some() { rm } else { profile.reach().max(rm) };
         let reach2 = (reach + 0.5) * (reach + 0.5);
         // Sampled-tip mapping.
@@ -418,7 +443,7 @@ impl BrushContext {
             && d.alpha.is_finite()
             && w > 0
         {
-            rasterize_round(d, rect, out, profile, aliased);
+            rasterize_round(d, rect, out, profile, aliased, rm);
             return;
         }
         if w == 0 {
@@ -895,6 +920,14 @@ impl Clone for RegionPool {
 }
 
 impl StrokeRenderer {
+    /// History Brush coverage, including its measured very-light hard pressure-size drop-off.
+    /// Keep this opt-in separate from Brush, Eraser, and other retouching tools.
+    pub fn for_history_brush(brush: &BrushSettings) -> Self {
+        let mut renderer = Self::new(brush, None, 1.0);
+        renderer.generator = renderer.generator.for_history_brush();
+        renderer
+    }
+
     /// Composite the union of this stroke and a mirrored pass as one stroke. This keeps
     /// overlapping dabs on a symmetry axis under one opacity ceiling at every bit depth.
     pub fn composite_union(&self, other: &Self, pre: &Surface, target: &mut Surface, selection: Option<&Surface>, lock_transparency: bool) -> Rect {
@@ -1028,7 +1061,7 @@ impl StrokeRenderer {
         let per_dab_color = brush.color_dynamics.enabled && !brush.erase && fmt.is_some();
         let nc = if per_dab_color { fmt.map_or(0, |f| f.mode.color_channels()) } else { 0 };
         Self {
-            ctx: BrushContext::new(brush),
+            ctx: BrushContext::new(brush).for_format(fmt),
             generator: DabGenerator::new(brush, zoom),
             cov: CoverageMap::new(nc),
             dual: brush.dual_brush.enabled.then(|| CoverageMap::new(0)),
@@ -1538,10 +1571,9 @@ pub fn render_stroke_clipped(
 // With zero angle, the transform only changes signs. For circles, any rotation preserves
 // radial distance. Both cases can omit the transform (projection is excluded by the caller).
 #[inline(never)]
-fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool) {
+fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32) {
     let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
     let ro = d.roundness.max(0.5 / d.radius).min(1.0);
-    let rm = (d.radius * ro).max(0.5);
     let w = rect.width() as usize;
     if w == 0 {
         return;
@@ -1743,7 +1775,8 @@ impl GeneralTip<'_> {
                     }
                     let dd = d2.sqrt();
                     let val = if aliased { if dd <= rm { 1.0 } else { 0.0 } } else { profile.coverage(dd) };
-                    (val, dd / rm)
+                    // A 32-bit aliased tip can have radius 0 (one pixel or none).
+                    (val, dd / rm.max(0.5))
                 }
                 Some(m) => {
                     let (px, py) = (u * inv_scale + tw / 2.0, -(v / ro) * inv_scale + th / 2.0);
@@ -1790,3 +1823,7 @@ mod budget_tests;
 #[cfg(test)]
 #[path = "mip_cache_render_tests.rs"]
 mod mip_cache_tests;
+
+#[cfg(test)]
+#[path = "pencil_32bit_tip_tests.rs"]
+mod pencil_32bit_tip_tests;

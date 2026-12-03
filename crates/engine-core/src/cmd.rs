@@ -87,6 +87,8 @@ pub mod layer_label_cmds;
 pub mod layer_list_cmds;
 pub mod layer_mask_props_cmds;
 pub mod layer_menu_cmds;
+#[cfg(test)]
+mod layer_merge_clipping_mask_tests;
 pub mod layer_multi_cmds;
 pub mod layer_nav_cmds;
 mod layer_params;
