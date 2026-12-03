@@ -110,11 +110,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Value, Stri
 /// session greys only the modes the content refuses; Free Transform, Scale and the rotate/flip
 /// presets stay enabled there, so this list turns them off for Content-Aware Scale.
 pub(crate) fn context_menu<W: TransformWarp>(session: &TransformSession<W>, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
-    session
-        .menu(words)
-        .into_iter()
-        .map(|entry| if entry.is_item() { entry.enabled(false) } else { entry })
-        .collect()
+    session.menu(words).into_iter().map(|entry| if entry.is_item() { entry.enabled(false) } else { entry }).collect()
 }
 
 /// What [`show_overlay`] reported: the same fields Free Transform's overlay hands the canvas.
@@ -127,12 +123,7 @@ pub(crate) struct OverlayShown<W> {
 
 /// The Content-Aware Scale box on the canvas: the same overlay as Free Transform, with
 /// [`context_menu`] on the right click so every entry is greyed.
-pub(crate) fn show_overlay<W: TransformWarp>(
-    session: &TransformSession<W>,
-    settings: &TransformSettings,
-    ui: &mut Ui,
-    rect: egui::Rect,
-) -> OverlayShown<W> {
+pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, settings: &TransformSettings, ui: &mut Ui, rect: egui::Rect) -> OverlayShown<W> {
     let mut out = OverlayShown { edits: Vec::new(), snapped: Vec::new(), apply: None, discard: false };
     if session.phase() == TransformPhase::Warp {
         return out;

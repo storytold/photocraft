@@ -56,14 +56,8 @@ fn the_box_menu_matches_free_transform_and_greys_every_entry() {
     let (_, enabled) = menu_state(&app);
     assert!(enabled.iter().all(|on| !*on), "every entry is greyed");
     // The shared session still enables Free Transform, Scale and the presets; only the CAS list greys them.
-    assert!(
-        free.iter().any(|e| matches!(e.value(), Some(TransformChoice::Mode(_))) && e.is_enabled()),
-        "session.menu still enables Free Transform / Scale"
-    );
-    assert!(
-        free.iter().any(|e| matches!(e.value(), Some(TransformChoice::Preset(_))) && e.is_enabled()),
-        "session.menu still enables rotate / flip presets"
-    );
+    assert!(free.iter().any(|e| matches!(e.value(), Some(TransformChoice::Mode(_))) && e.is_enabled()), "session.menu still enables Free Transform / Scale");
+    assert!(free.iter().any(|e| matches!(e.value(), Some(TransformChoice::Preset(_))) && e.is_enabled()), "session.menu still enables rotate / flip presets");
 }
 
 #[test]
@@ -72,14 +66,16 @@ fn a_right_click_in_the_box_lists_every_entry_greyed() {
     let at = to_screen(h.state(), [32.0, 24.0]);
     right_click(&mut h, at, Modifiers::NONE);
     h.run_steps(2);
-    // MenuItem avoids the box's own "Free Transform" label, which also matches get_by_label.
-    let items: Vec<(String, bool)> = h
-        .query_all_by_role(Role::MenuItem)
-        .filter_map(|n| {
+    // Query by role, not label: the box's own "Free Transform" text would also match get_by_label.
+    // A checked row (Free Transform is the current mode) is a check-box item, not a plain one, so
+    // collect every menu-item role.
+    let mut items: Vec<(String, bool)> = Vec::new();
+    for role in [Role::MenuItem, Role::MenuItemCheckBox, Role::MenuItemRadio] {
+        items.extend(h.query_all_by_role(role).filter_map(|n| {
             let node = n.accesskit_node();
             Some((node.label()?.to_string(), node.is_disabled()))
-        })
-        .collect();
+        }));
+    }
     assert!(items.iter().any(|(l, _)| l == "Free Transform"), "Free Transform is listed: {items:?}");
     assert!(items.iter().any(|(l, _)| l == "Scale"), "Scale is listed: {items:?}");
     assert!(items.iter().any(|(l, _)| l.contains("Flip")), "flips are listed: {items:?}");
