@@ -225,14 +225,7 @@ fn record_return_dispatch(app: &mut PhotocraftApp, request: &mut ReturningWindow
     false
 }
 
-fn settle_return_dispatch(
-    app: &mut PhotocraftApp,
-    request: &mut ReturningWindow,
-    wanted: Rect,
-    observed: Option<Rect>,
-    now: f64,
-    zoom_edited: bool,
-) -> bool {
+fn settle_return_dispatch(app: &mut PhotocraftApp, request: &mut ReturningWindow, wanted: Rect, observed: Option<Rect>, now: f64, zoom_edited: bool) -> bool {
     let Some(pending) = &mut request.pending else { return true };
     pending.refit |= zoom_edited;
     if now < pending.deadline && !observed.is_some_and(|actual| fresh_return_placement(pending.before, wanted, actual)) {
