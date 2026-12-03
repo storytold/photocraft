@@ -33,7 +33,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "file.automate.batch",
     "file.automate.createDroplet",
     "file.export.renderVideo",
-    "file.fileInfo",
     "file.import.videoFramesToLayers",
     "file.printOneCopy",
     "file.printers",
