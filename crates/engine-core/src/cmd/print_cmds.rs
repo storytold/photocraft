@@ -1658,7 +1658,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     let mut save_params = p.clone();
     // A native TIFF package must preserve its document layers unless the caller explicitly
     // requests flattening; the package's copied links are otherwise not useful to the output.
-    if matches!(ext.as_str(), "tif" | "tiff") && !save_params.get("tiffLayers").is_some() {
+    if matches!(ext.as_str(), "tif" | "tiff") && matches!(save_params.get("tiffLayers"), None | Some(Value::Null)) {
         save_params["tiffLayers"] = true.into();
     }
     warnings.extend(crate::file_cmds::save_doc(&pdoc, &out, crate::file_cmds::SaveOpts::from_params(s, &save_params, cmd)?)?);

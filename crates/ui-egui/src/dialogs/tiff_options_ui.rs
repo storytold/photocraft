@@ -280,7 +280,7 @@ mod tests {
         app.run("file.new", json!({"width": 8, "height": 8, "background": "#336699"})).unwrap();
         app.session.saved_to(root.path().join("Artwork.tif").to_string_lossy().into_owned());
         let package_dir = root.path().join("Artwork Folder");
-        let dialog = park_package(&mut app, package_dir.to_string_lossy().into_owned()).unwrap();
+        let dialog = park_package(&mut app, package_dir.to_string_lossy().into_owned(), None).unwrap();
         assert!(app.parked_save.is_some());
         crate::dialogs::testing::cancel(&mut app, dialog).unwrap();
         assert!(app.parked_save.is_none());
