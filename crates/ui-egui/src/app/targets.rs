@@ -64,6 +64,8 @@ impl PhotocraftApp {
     /// The active layer's mask is what pixel commands edit: the Layers panel targets it, the layer
     /// is an adjustment layer (no pixels of its own), or every colour channel is off and that mask
     /// is the picture. An alpha channel or Quick Mask wins, as the engine routes those itself.
+    /// A fill layer is not an adjustment: with its content targeted it is not mask-targeted, so
+    /// painting asks to rasterize the fill (#17751); with its mask targeted it is.
     pub fn layer_mask_targeted(&self) -> bool {
         let Some(st) = self.session.active() else { return false };
         if photocraft_engine::mask_view_cmds::current(st).is_some_and(|v| v.filter) {
@@ -71,7 +73,9 @@ impl PhotocraftApp {
         }
         let layer_mask = st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
         let composite = (st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite || layer_mask) && st.doc.quick_mask.is_none();
-        let has_mask = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some());
+        let layer = st.active_layer.and_then(|id| st.doc.layer(id));
+        let has_mask = layer.is_some_and(|l| l.mask.is_some());
+        let fill = layer.is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Fill(_)));
         if matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Color(_))
             && photocraft_engine::mask_view_cmds::current(st).is_some()
         {
@@ -79,6 +83,11 @@ impl PhotocraftApp {
         }
         if !composite || !has_mask {
             return false;
+        }
+        // Fill layers never fall back to the mask the way adjustments do: only an explicit mask
+        // target counts (#17751).
+        if fill {
+            return self.ui.mask_target || layer_mask;
         }
         if self.ui.mask_target || layer_mask || adjustment_layer_active(st) {
             return true;

@@ -81,6 +81,10 @@ pub fn paints_pixels(app: &PhotocraftApp, tool: Tool) -> bool {
 /// The active layer's kind when painting its pixels needs rasterizing first: the tool targets
 /// the layer's pixels (not its mask, an alpha channel or the Quick Mask) and the layer is a
 /// type, shape, Smart Object or fill layer that isn't locked.
+///
+/// A fill layer with a mask still asks when its content is targeted: Channels Composite means
+/// the fill even if the Layers panel still highlights the mask (#17751). An explicit mask
+/// channel paints the mask with no prompt.
 pub fn needed(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
     if crate::canvas::paint_target(app) != json!("pixels") {
         return None;
@@ -290,6 +294,10 @@ mod rasterize_prompt_fill_text_tests;
 #[cfg(test)]
 #[path = "../rasterize_prompt_history_name_tests.rs"]
 mod rasterize_prompt_history_name_tests;
+
+#[cfg(test)]
+#[path = "../fill_layer_mask_rasterize_prompt_tests.rs"]
+mod fill_layer_mask_rasterize_prompt_tests;
 
 #[cfg(test)]
 #[path = "../tools/remove_type_layer_tests.rs"]
