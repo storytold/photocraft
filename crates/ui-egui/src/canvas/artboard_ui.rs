@@ -101,15 +101,23 @@ fn canvas_wide_layer_state(layer: &Layer, canvas: photocraft_geom::Rect, fallbac
             let mut state = None;
             let mut pixel_rects = Vec::new();
             let mut local_regions = Vec::new();
+            let mut tile_regions = Vec::new();
+            let flush_tiles = |pixel_rects: &mut Vec<photocraft_geom::Rect>, local_regions: &mut Vec<DocRect>, tile_regions: &mut Vec<DocRect>| -> bool {
+                let covered = covers_rect(canvas, pixel_rects);
+                if covered {
+                    tile_regions.clear();
+                } else {
+                    local_regions.append(tile_regions);
+                }
+                pixel_rects.clear();
+                covered
+            };
             for child in g.children.iter().filter(|c| c.visible) {
                 let mut child_regions = Vec::new();
                 if let Some(child_state) = canvas_wide_layer_state(child, canvas, &mut child_regions) {
+                    let _ = flush_tiles(&mut pixel_rects, &mut local_regions, &mut tile_regions);
                     state = Some(child_state);
-                    pixel_rects.clear();
                     local_regions.extend(child_regions);
-                    if child_state {
-                        pixel_rects.push(canvas);
-                    }
                     continue;
                 }
                 if !child_regions.is_empty() {
@@ -121,10 +129,10 @@ fn canvas_wide_layer_state(layer: &Layer, canvas: photocraft_geom::Rect, fallbac
                     && has_pixel_content(child)
                 {
                     pixel_rects.push(child_bounds);
-                    local_regions.push(doc_rect(child_bounds));
+                    tile_regions.push(doc_rect(child_bounds));
                 }
             }
-            if state != Some(true) && covers_rect(canvas, &pixel_rects) {
+            if flush_tiles(&mut pixel_rects, &mut local_regions, &mut tile_regions) {
                 state = Some(true);
             }
             fallback_regions.extend(local_regions);

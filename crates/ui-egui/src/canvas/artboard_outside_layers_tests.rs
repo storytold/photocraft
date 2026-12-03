@@ -198,10 +198,24 @@ fn nested_and_grouped_loose_pixels_stay_uncovered_under_closing_fill() {
     q1.surface_mut().unwrap().fill_rect(PixelRect::new(0, 0, 200, 150), &[1.0, 0.0, 0.0, 1.0]);
     let mut q4 = Layer::raster("BottomRight", base_doc.pixel_format());
     q4.surface_mut().unwrap().fill_rect(PixelRect::new(200, 150, 400, 300), &[0.0, 1.0, 0.0, 1.0]);
-    let mut sandwiched = base_doc;
+    let mut sandwiched = base_doc.clone();
     sandwiched.layers.push(full);
     sandwiched.layers.push(Layer::group("Diagonal", vec![q1, q4]));
-    sandwiched.layers.push(fill);
+    sandwiched.layers.push(fill.clone());
     assert!(!in_pasteboard(&sandwiched, Point::new(100.0, 75.0)), "group quadrant remains uncovered under closing fill");
     assert!(in_pasteboard(&sandwiched, Point::new(100.0, 225.0)), "empty quadrant remains pasteboard under closing fill");
+
+    // 4. Split tiles spanning the full canvas do not export as loose fallback regions under a closing fill.
+    let mut left = Layer::raster("Left", base_doc.pixel_format());
+    left.surface_mut().unwrap().fill_rect(PixelRect::new(0, 0, 200, 300), &[1.0, 0.0, 0.0, 1.0]);
+    let mut right = Layer::raster("Right", base_doc.pixel_format());
+    right.surface_mut().unwrap().fill_rect(PixelRect::new(200, 0, 400, 300), &[0.0, 0.0, 1.0, 1.0]);
+    let mut tiled_under_fill = base_doc.clone();
+    tiled_under_fill.layers.push(Layer::group("Halves", vec![left.clone(), right.clone()]));
+    tiled_under_fill.layers.push(fill.clone());
+    assert!(in_pasteboard(&tiled_under_fill, Point::new(100.0, 150.0)), "canvas-wide tiled group keeps pasteboard under closing fill");
+
+    let mut tiled_with_fill_inside = base_doc;
+    tiled_with_fill_inside.layers.push(Layer::group("HalvesClosed", vec![left, right, fill]));
+    assert!(in_pasteboard(&tiled_with_fill_inside, Point::new(100.0, 150.0)), "canvas-wide tiled group closed by sibling fill keeps pasteboard");
 }
