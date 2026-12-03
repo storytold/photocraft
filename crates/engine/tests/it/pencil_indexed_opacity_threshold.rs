@@ -139,3 +139,33 @@ fn other_colour_modes_keep_their_blended_opacity() {
         assert!(v[0] > 40 && v[0] < 215, "{mode:?} keeps blending at 50 %: got {v:?}");
     }
 }
+
+#[test]
+fn a_dissolve_tool_brush_keeps_its_dither_without_a_mode_param() {
+    // The tool's own Dissolve mode (no `mode` in the command) was not measured: at 50 % it keeps
+    // dissolving, leaving some of the dab unpainted.
+    let mut s = indexed_doc();
+    s.execute("tools.setBrush", json!({"mode": "Dissolve"})).unwrap();
+    s.execute("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+    click_at(&mut s, 50);
+    let dissolved = pixels(&s).iter().filter(|&&p| p == BLACK).count();
+    let mut solid = indexed_doc();
+    solid.execute("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+    click_at(&mut solid, 100);
+    let full = pixels(&solid).iter().filter(|&&p| p == BLACK).count();
+    assert!(dissolved > 0, "Dissolve paints some of the dab");
+    assert!(dissolved < full, "Dissolve at 50 % leaves some of the dab unpainted: {dissolved} of {full}");
+}
+
+#[test]
+fn bitmap_darken_and_lighten_keep_their_blended_opacity() {
+    // Not measured in #17557: Darken and Lighten in Bitmap blend as before, so 75 % is not solid.
+    for (mode, base, fg, solid) in [("darken", WHITE, "#000000", BLACK), ("lighten", BLACK, "#ffffff", WHITE)] {
+        let mut s = Session::new();
+        s.add_document(Document::with_background("bmp", Size::new(64, 64), ColorMode::Bitmap, SampleType::U8, c_rgb(base)), None);
+        s.execute("tools.setColors", json!({"foreground": fg})).unwrap();
+        click(&mut s, json!({"opacity": 0.75, "mode": mode}));
+        let v = rgb8(&s, 20, 20);
+        assert!(v != solid && v != base, "Bitmap {mode} at 75 % blends: got {v:?}");
+    }
+}

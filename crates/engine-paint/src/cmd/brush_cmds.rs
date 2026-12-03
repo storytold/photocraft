@@ -893,10 +893,9 @@ impl LiveStroke {
         if !pencil && threshold_mode(s, p).is_some() {
             threshold_indexed_bitmap(&mut brush);
         }
-        if pencil && pencil_opacity_is_switch(s, p) {
+        if pencil && pencil_opacity_is_switch(s, p, brush.mode) {
             // The preview is a 50 % switch too, like the commit (#17557).
             brush.threshold_opacity = true;
-        }
         }
         let bitmap_fg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, fg));
         let bitmap_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, bg));
@@ -1056,7 +1055,7 @@ fn pencil(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.pencil")?;
     let mut brush = pencil_brush(s, p)?;
     // #17557: in Indexed Color and Bitmap documents the Pencil's Opacity is a 50 % switch.
-    if pencil_opacity_is_switch(s, p) {
+    if pencil_opacity_is_switch(s, p, brush.mode) {
         brush.threshold_opacity = true;
     }
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Pencil" };
@@ -1064,13 +1063,21 @@ fn pencil(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The Pencil's Opacity is a 50 % switch (#17557) when the stroke paints a document's pixels in
-/// Indexed Color or Bitmap mode (not a mask or channel, and not in the Dissolve mode, which was
-/// not measured).
-fn pencil_opacity_is_switch(s: &Session, p: &Value) -> bool {
-    !matches!(crate::commands::parse_blend(p.get("mode").and_then(Value::as_str).unwrap_or("normal")), Some(photocraft_color::BlendMode::Dissolve))
+/// Indexed Color or Bitmap mode (not a mask or channel). `mode` is the stroke's resolved blend
+/// mode (the command's `mode` or the tool's own); the cases #17557 did not measure keep today's
+/// blended opacity: Dissolve, and Darken and Lighten in Bitmap.
+fn pencil_opacity_is_switch(s: &Session, p: &Value, mode: photocraft_color::BlendMode) -> bool {
+    use photocraft_color::{BlendMode, ColorMode};
+    let doc_mode = s.active().map(|st| st.doc.mode);
+    let unmeasured = match mode {
+        BlendMode::Dissolve => true,
+        BlendMode::Darken | BlendMode::Lighten => doc_mode == Some(ColorMode::Bitmap),
+        _ => false,
+    };
+    !unmeasured
         && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
         && crate::color_channels::target(s, p).is_ok_and(|c| c.is_none())
-        && s.active().is_some_and(|st| matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap))
+        && matches!(doc_mode, Some(ColorMode::Indexed | ColorMode::Bitmap))
 }
 
 fn pct(p: &Value, k: &str, d: f32) -> f32 {
