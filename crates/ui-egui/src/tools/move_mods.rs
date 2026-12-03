@@ -197,6 +197,10 @@ pub fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64, duplicate_first: bool) {
         return;
     }
     let from = if duplicate_first { duplicate(app) } else { None };
+    // The copy failed (its alert is in the status line): the originals stay where they are.
+    if duplicate_first && from.is_none() {
+        return;
+    }
     let revision = app.session.active().map(|st| st.revision);
     let moved = if duplicate_first {
         // A copy is a state of its own, folded with its move below.

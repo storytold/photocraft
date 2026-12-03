@@ -91,7 +91,9 @@ fn duplication() -> Vec<CommandSpec> {
             }
             let in_place = p.get("inPlace").and_then(Value::as_bool).unwrap_or(false);
             let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
-            if p.get("layer").is_none() && p.get("withLinks").and_then(Value::as_bool).unwrap_or(false) {
+            // A lone layer without linked partners takes the plain copy below, which names it `name`.
+            let with_links = p.get("layer").is_none() && p.get("withLinks").and_then(Value::as_bool).unwrap_or(false);
+            if with_links && s.active().is_some_and(|d| crate::layer_multi_cmds::move_targets(&d.doc, d.selected_layers()).len() > 1) {
                 return crate::layer_multi_cmds::duplicate_selected_with_links(s, in_place, "Duplicate Layers");
             }
             if crate::layer_multi_cmds::multi(s, p) {

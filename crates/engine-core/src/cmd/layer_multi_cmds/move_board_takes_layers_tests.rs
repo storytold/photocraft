@@ -137,3 +137,13 @@ fn layers_of_other_boards_are_never_taken() {
     drag(&mut s, 500, 0);
     assert_eq!(doc(&s).artboard_of(c), Some(b2), "C stays in Board2 under the moved Board1");
 }
+
+#[test]
+fn lock_all_keeps_the_layer_loose() {
+    let Doc { mut s, b1, d, .. } = setup();
+    select(&mut s, d);
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    select(&mut s, b1);
+    drag(&mut s, 0, 150);
+    assert_eq!(doc(&s).artboard_of(d), None, "Lock All on D: D stays loose");
+}

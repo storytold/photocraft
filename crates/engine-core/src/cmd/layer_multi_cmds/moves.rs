@@ -309,7 +309,8 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
         };
         let clipped = if l.clipped { Vec::new() } else { crate::clip_group::clipped_above(doc, l.id) };
         let group: Vec<&Layer> = std::iter::once(l).chain(clipped.iter().filter_map(|id| doc.layer(*id))).collect();
-        if from == to || group.iter().any(|m| doc.effective_locks(m.id).artboard) {
+        // A layer that did not move itself and is under Lock All stays where it is too.
+        if from == to || group.iter().any(|m| doc.effective_locks(m.id).artboard || (!moved && doc.effective_locks(m.id).all)) {
             continue;
         }
         if to.is_some() && group.iter().any(|m| 1 + crate::layer_place::subtree_depth(m) > photocraft_doc::MAX_GROUP_DEPTH) {

@@ -137,3 +137,12 @@ fn alt_nudge_of_a_linked_layer_leaves_the_originals_too() {
     let copies: Vec<LayerId> = stack(&app).into_iter().filter(|id| !before.contains(id)).collect();
     assert_eq!(copies.iter().map(|c| bounds(&app, *c)).collect::<Vec<_>>(), [moved(r1, 1, 0), moved(r2, 1, 0)]);
 }
+
+/// `withLinks` on one layer without partners is the plain copy: it takes the typed name.
+#[test]
+fn with_links_on_a_lone_layer_keeps_the_typed_name() {
+    let (mut app, ids) = app_with(&[Rect::new(8, 8, 24, 24)]);
+    select(&mut app, &ids);
+    let copy = app.run("layer.duplicate", json!({"withLinks": true, "name": "Copy A"})).unwrap()["layer"].as_u64().unwrap();
+    assert_eq!(name(&app, LayerId(copy)), "Copy A");
+}

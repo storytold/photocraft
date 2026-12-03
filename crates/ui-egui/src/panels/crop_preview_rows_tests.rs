@@ -195,3 +195,16 @@ fn crop_preview_shows_the_visible_layers_and_the_background_row_the_background_c
     let background = thumbnail(&h, CROP_BACKGROUND);
     assert!(shows(&background, "#00c800") && !shows(&background, ORANGE), "the background colour, not the Background's pixels");
 }
+
+/// An Indexed document crops with Delete Cropped Pixels forced on (#17676), so its Background row is listed with the
+/// stored option off too.
+#[test]
+fn a_forced_delete_cropped_pixels_lists_the_background_row() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("image.mode.indexedColor", json!({})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().ui.tool_options.crop.delete_pixels = false;
+    pend(&mut h);
+    assert_eq!(listed(&CropRows::of(h.state()).unwrap()), ["Crop Preview", "Background"]);
+}

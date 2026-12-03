@@ -42,7 +42,8 @@ impl CropRows {
             return None;
         }
         let st = app.session.active()?;
-        Some(Self { background: app.ui.tool_options.crop.delete_pixels && st.doc.background().is_some() })
+        // The options the tool crops with: Indexed, Bitmap and Multichannel force Delete Cropped Pixels on.
+        Some(Self { background: crate::crop_ui::settings(app).delete_pixels && st.doc.background().is_some() })
     }
 }
 
