@@ -519,7 +519,7 @@ fn global_cmd_shift_keys_still_work_outside_type_editing() {
     assert!(!char_style(&h, id, 0).faux_italic && char_style(&h, id, 0).caps == photocraft_doc::text::Caps::Normal);
 }
 
-/// ⌥↑/↓ leading (2 pt, 10 with ⌘), ⇧⌥↑/↓ baseline shift and ⌥←/→ tracking over a selection
+/// ⌥↑/↓ leading (1 pt, 5 with ⌘), ⇧⌥↑/↓ baseline shift and ⌥←/→ tracking over a selection
 /// (20, 100 with ⌘): one step per press, from each character's own value, the selection kept.
 #[test]
 fn type_tool_format_keys_step_leading_baseline_and_tracking() {
@@ -531,17 +531,17 @@ fn type_tool_format_keys_step_leading_baseline_and_tracking() {
         h.key_press_modifiers(m, k);
         h.run_steps(2);
     };
-    // Auto leading is 120% of 10 pt: ⌥↓ makes it 14.
+    // Auto leading is 120% of 10 pt: ⌥↓ makes it 13.
     press(&mut h, Modifiers::ALT, Key::ArrowDown);
-    assert_eq!(char_style(&h, id, 0).leading_pt, Some(14.0));
+    assert_eq!(char_style(&h, id, 0).leading_pt, Some(13.0));
     press(&mut h, Modifiers::ALT, Key::ArrowUp);
     assert_eq!(char_style(&h, id, 4).leading_pt, Some(12.0));
     press(&mut h, Modifiers::ALT | Modifiers::COMMAND, Key::ArrowDown);
-    assert_eq!(char_style(&h, id, 0).leading_pt, Some(22.0));
+    assert_eq!(char_style(&h, id, 0).leading_pt, Some(17.0));
     press(&mut h, Modifiers::ALT | Modifiers::SHIFT, Key::ArrowUp);
-    assert_eq!(char_style(&h, id, 0).baseline_shift_pt, 2.0);
+    assert_eq!(char_style(&h, id, 0).baseline_shift_pt, 1.0);
     press(&mut h, Modifiers::ALT | Modifiers::SHIFT | Modifiers::COMMAND, Key::ArrowDown);
-    assert_eq!(char_style(&h, id, 0).baseline_shift_pt, -8.0);
+    assert_eq!(char_style(&h, id, 0).baseline_shift_pt, -4.0);
     press(&mut h, Modifiers::ALT, Key::ArrowRight);
     assert_eq!(char_style(&h, id, 0).tracking, 20.0);
     press(&mut h, Modifiers::ALT | Modifiers::COMMAND, Key::ArrowLeft);
@@ -613,10 +613,16 @@ fn move_alt_copy_cursor_follows_the_latched_duplication_drag() {
     h.state_mut().ui.tool = crate::state::Tool::Move;
     h.state_mut().ui.tool_options.move_show_transform = false;
     let before = h.state().session.active().unwrap().doc.layers.len();
+    // Without ⌥ the Move tool asks for its painted arrow with the cross (#16819), which the window shows as an image.
+    let move_cursor = Some(craft::behavior::Cursor::Painted(craft::behavior::PaintedCursor::pointer_tool(
+        craft::behavior::PointerGlyph::Arrow,
+        crate::icons::tool_icon(crate::state::Tool::Move),
+    )));
+    let requested = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone());
     let p = h.state().last_canvas_rect.center();
     h.hover_at(p);
     h.run_steps(2);
-    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default);
+    assert_eq!(requested(&h), move_cursor);
     h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
     h.run_steps(2);
     assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Copy);
@@ -631,7 +637,7 @@ fn move_alt_copy_cursor_follows_the_latched_duplication_drag() {
     assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Copy, "releasing Alt does not undo an active copy");
     h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
-    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default);
+    assert_eq!(requested(&h), move_cursor, "back to the Move cursor");
     assert_eq!(h.state().session.active().unwrap().doc.layers.len(), before + 1);
 }
 
@@ -674,7 +680,9 @@ fn escape_resets_rotation_before_idle_deselection_for_paint_tools() {
         assert_eq!(h.state().session.active().unwrap().history.entries().len(), history, "view reset is not an edit");
         h.key_press(Key::Escape);
         h.run_steps(2);
-        assert!(h.state().session.active().unwrap().doc.selection.is_none(), "second Esc deselects normally");
+        // The Brush keeps the selection on an idle Esc (#17609); the Pencil deselects.
+        let kept = h.state().session.active().unwrap().doc.selection.is_some();
+        assert_eq!(kept, tool == crate::state::Tool::Brush, "{tool:?}: second Esc");
     }
 }
 

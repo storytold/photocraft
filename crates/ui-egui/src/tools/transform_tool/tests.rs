@@ -1941,7 +1941,8 @@ fn warp_on_type_takes_a_style_and_keeps_the_type_editable() {
     assert!(!app.dialog_open(), "no prompt");
     let w0 = session_warp(&app).warp.clone();
     assert!(session_warp(&app).on_type, "type takes only the styles");
-    assert_eq!(w0.style, WarpStyle::None);
+    // Unwarped type opens as Arc at Bend 0 (#12499).
+    assert_eq!((w0.style, w0.bend), (WarpStyle::Arc, 0.0));
     // No grid to cut on type.
     assert!(split(&mut app, "edit.transform.splitWarpCrosswise", None).is_err());
     assert_eq!(session_warp(&app).warp, w0, "the refused split changed nothing");
@@ -1999,9 +2000,9 @@ fn warp_mode_drags_a_cylinders_handles_and_commits_it_as_a_cylinder() {
     settle(&mut app);
     // The wrap handle, dragged 3 px right: a quarter of the 12 px half axis further along.
     let mut wrapped = cylinder_of(&app);
-    wrapped[6] = 0.6;
+    wrapped[6] = v0[6] - 0.25;
     drag_cylinder(&mut app, 2, wrapped);
-    assert!((cylinder_of(&app)[6] - 0.6).abs() < 1e-9, "{:?}", cylinder_of(&app));
+    assert!((cylinder_of(&app)[6] - wrapped[6]).abs() < 1e-9, "{:?}", cylinder_of(&app));
     settle(&mut app);
     // A drag on the surface moves the whole cylinder.
     let before = cylinder_of(&app);
@@ -2016,9 +2017,9 @@ fn warp_mode_drags_a_cylinders_handles_and_commits_it_as_a_cylinder() {
     let _ = intercept(&mut app, "edit.undo");
     assert_eq!(cylinder_of(&app), before, "undo takes back the move");
     let _ = intercept(&mut app, "edit.undo");
-    assert!((cylinder_of(&app)[6] - 0.85).abs() < 1e-9, "undo takes back the wrap: {:?}", cylinder_of(&app));
+    assert!((cylinder_of(&app)[6] - v0[6]).abs() < 1e-9, "undo takes back the wrap: {:?}", cylinder_of(&app));
     let _ = intercept(&mut app, "edit.redo");
-    assert!((cylinder_of(&app)[6] - 0.6).abs() < 1e-9, "redo: {:?}", cylinder_of(&app));
+    assert!((cylinder_of(&app)[6] - wrapped[6]).abs() < 1e-9, "redo: {:?}", cylinder_of(&app));
     let v = cylinder_of(&app);
     let steps = app.session.active().unwrap().history.past_len();
     commit(&mut app);
@@ -2219,3 +2220,10 @@ fn an_unskewed_box_shows_its_horizontal_skew_as_zero() {
 
 #[path = "warp_remove_split_tests.rs"]
 mod warp_remove_split_tests;
+
+#[path = "group_warp_greyed_tests.rs"]
+mod group_warp_greyed_tests;
+
+#[cfg(test)]
+#[path = "warp_type_defaults_tests.rs"]
+mod warp_type_defaults_tests;
