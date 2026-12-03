@@ -1,6 +1,6 @@
 use super::{
-    DocId, PhotocraftApp, Value, actions, canvas, delete_layer_prompt, gpu_canvas, jobs_ui, json, mask_trash_prompt, notices, panel_docking, smart_svg_ui,
-    state, transform_tool, type_transform, vector_ui,
+    DocId, PhotocraftApp, SvgImport, Value, actions, canvas, delete_layer_prompt, gpu_canvas, jobs_ui, json, mask_trash_prompt, notices, panel_docking,
+    smart_svg_ui, state, transform_tool, type_transform, vector_ui,
 };
 
 impl PhotocraftApp {
@@ -164,19 +164,21 @@ impl PhotocraftApp {
                 // not replace the clip it installed. Vectors still read the OS SVG — a changed
                 // OS bitmap installed by the refresh carries none, while the clipboard may
                 // still hold the vector source this mode asks for.
-                let (imported, svg_error) = if clip_read && mode == "pixels" {
-                    (true, None)
-                } else {
-                    match self.import_os_svg_clipboard() {
-                        Ok(imported) => (imported, None),
-                        Err(error) if mode == "pixels" => (false, Some(error)),
-                        Err(error) => return Err(error),
-                    }
+                //
+                // The SVG import reads the OS bitmap before the SVG (the freshness guard needs
+                // that order) and hands that read on: the pixel import below uses it, so one
+                // paste reads and hashes the clipboard image once, not twice.
+                let import =
+                    if clip_read && mode == "pixels" { SvgImport { imported: true, error: None, bitmap: None } } else { self.import_os_svg_clipboard() };
+                let (imported, svg_error) = match import.error {
+                    Some(error) if mode == "pixels" => (false, Some(error)),
+                    Some(error) => return Err(error),
+                    None => (import.imported, None),
                 };
                 if mode == "pixels"
                     && !imported
                     && !clip_read
-                    && let Err(error) = self.import_os_clipboard()
+                    && let Err(error) = self.import_os_clipboard(import.bitmap)
                 {
                     return Err(svg_error.unwrap_or(error));
                 }
@@ -188,7 +190,7 @@ impl PhotocraftApp {
                     self.ui.status_error = false;
                 }
             } else if !clip_read {
-                self.import_os_clipboard()?;
+                self.import_os_clipboard(None)?;
             }
             if paste_as.is_none() && self.session.clipboard.is_none() && self.services.clipboard_get_image.is_some() {
                 if self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {

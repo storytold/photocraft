@@ -71,7 +71,7 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
         && ["inPlace", "clampToCanvas", "document", "layer", "layers", "path"].iter().all(|key| params.get(key).is_none())
         && params.get("target").is_none_or(|target| target.as_str() == Some("pixels"))
         && !app.clip_read_for_paste
-        && app.import_os_clipboard().unwrap_or(false)
+        && app.import_os_clipboard(None).unwrap_or(false)
     {
         app.clip_read_for_paste = true;
     }

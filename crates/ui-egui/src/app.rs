@@ -29,6 +29,7 @@ pub(super) enum OsClipSignature {
     Unknown,
 }
 
+pub(crate) use clipboard::SvgImport;
 pub(crate) use targets::adjustment_layer_active;
 pub(crate) use thumbs::layer_thumb_frame;
 
