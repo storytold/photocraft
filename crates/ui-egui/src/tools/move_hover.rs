@@ -1,6 +1,6 @@
-//! Move tool › Show Highlight on Rollover (Preferences › Tools, on by default): with Auto-Select
-//! on, or ⌘ held while it is off, hovering the canvas outlines the layer (or group, per the
-//! Auto-Select target) that a click there would pick. The hit test is the click's own
+//! Move tool › Show Highlight on Rollover (Preferences › Tools, on by default): hovering the canvas
+//! outlines the layer or group the Auto-Select hit test finds. Show Transform Controls also allows
+//! the outline while Auto-Select is off and no modifier is held. The hit test is the click's own
 //! (`pick_cmds::move_auto_select_target`), so a type layer is outlined anywhere inside its text, as it
 //! is picked there (#2591). The answer is cached per document revision and pointer pixel: a
 //! pointer resting on the canvas costs nothing per frame.
@@ -14,7 +14,7 @@ use photocraft_geom::Rect;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// The last answer: what a click at `at` on that revision of the document would outline.
+/// The cached rollover target at `at` on this document revision.
 pub(crate) struct Hover {
     doc: DocId,
     revision: u64,
@@ -25,16 +25,17 @@ pub(crate) struct Hover {
 }
 
 /// The document-space bounds to outline with the pointer at `at` (document px), or `None` when
-/// nothing is highlighted: the preference is off, another tool is current, a click wouldn't
-/// Auto-Select (it's off without ⌘, or the selected pixels move instead), a button is down (which
-/// covers every drag), or a transform is under way.
+/// nothing is highlighted: the preference is off, another tool is current, the hover mode is
+/// inactive, the selected pixels move instead, a button is down, or a transform is under way.
 pub(crate) fn target(app: &mut PhotocraftApp, at: Option<[f64; 2]>, command: bool, pressed: bool) -> Option<Rect> {
+    let options = &app.ui.tool_options;
+    let hover_enabled = if options.move_auto_select { !command } else { command || options.move_show_transform };
     if !app.session.prefs().tools.show_highlight_on_rollover
         || app.ui.tool != Tool::Move
-        || !app.ui.tool_options.move_show_hover_bounds
+        || !options.move_show_hover_bounds
         || pressed
         || app.ui.transform.is_some()
-        || app.ui.tool_options.move_auto_select == command
+        || !hover_enabled
         || crate::move_ui::moves_selected_pixels_with(app, Tool::Move)
     {
         app.canvas_hover_layer = None;
@@ -111,7 +112,7 @@ pub(crate) fn active_outline(app: &mut PhotocraftApp, at: Option<[f64; 2]>, comm
 /// position. The Layers panel reads `canvas_hover_layer`, so a change of it asks for a repaint.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, pointer: Option<egui::Pos2>) {
     let prev_canvas_hover = app.canvas_hover_layer;
-    let command = craft::ui::runtime::pointer::frame(ui.ctx()).mods.cmd;
+    let command = craft::ui::runtime::pointer::mods(ui.ctx()).cmd;
     let pressed = crate::canvas::tools::in_gesture(app);
     let at = pointer.and_then(|p| crate::canvas::document_display::doc_point_at(app, p)).map(|p| [p.x, p.y]);
     let outline = active_outline(app, at, command, pressed);
@@ -121,6 +122,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
     let shape = outline.map(|b| HoverShape::Rect(kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1))));
     HoverOutline::new(tl!("Layer rollover"), shape).show_at(ui, canvas);
 }
+
+#[cfg(test)]
+#[path = "../move_hover_auto_select_off_tests.rs"]
+mod move_hover_auto_select_off_tests;
 
 #[cfg(test)]
 mod tests {

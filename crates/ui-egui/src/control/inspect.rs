@@ -100,7 +100,12 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     }
     // Last frame's task bar rect, unless the bar can't show now (hidden by `ui.set` before the
     // next draw).
-    let task_bar_rect = app.ui.task_bar_shown.filter(|_| crate::crop_task_bar::eligible(app)).or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()));
+    let task_bar_rect = app
+        .ui
+        .task_bar_shown
+        .filter(|_| crate::crop_task_bar::eligible(app))
+        .or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()))
+        .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()));
     // The one open canvas context menu, told apart by its kind.
     let menu = app.ui.canvas_tool_menu.as_ref();
     let kind = menu.map(|menu| &menu.kind);
@@ -127,7 +132,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "typeTransform": crate::type_transform::inspect(app),
         "camTransform": app.ui.cam_transform,
         "layerMenu": menu.zip(kind).and_then(|(menu, kind)| match kind {
-            MenuKind::Layers { layers } => Some(json!({
+            MenuKind::Layers { layers, .. } => Some(json!({
                 "pos": menu.pos,
                 "layers": layers.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
             })),
@@ -159,6 +164,8 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
             })
         }),
         "panels": legacy.get("panels").cloned().unwrap_or_else(|| json!(app.ui.panels)),
+        // Window › Options (#16795): whether the options bar is on.
+        "optionsBar": json!({"enabled": app.ui.panels.options_bar}),
         // The contextual task bar (#10890): Window › Contextual Task Bar, whether it shows now and
         // where (screen points), and its place (pinned, dragged-to corner).
         "taskBar": json!({

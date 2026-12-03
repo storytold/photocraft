@@ -60,6 +60,7 @@ fn keeps_box_drag(id: &str) -> bool {
         "view.zoomOut",
         "view.fitOnScreen",
         "view.actualPixels",
+        "view.actualSize",
         "view.rotateView",
         "view.resetView",
         "view.darkenInterface",
@@ -70,8 +71,11 @@ fn keeps_box_drag(id: &str) -> bool {
 
 /// Run a command id from any source (menu, shortcut, palette, automation).
 pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
-    // The regions that ran before it in this pass show its change in the next one.
-    app.commands_run += 1;
+    // The regions that ran before it in this pass show its change in the next one. A view command changes only what
+    // the view's regions hold in their versions.
+    if !crate::panels::region_versions::changes_only_the_view(app, id) {
+        app.commands_run += 1;
+    }
     ctx.request_repaint();
     if app.automation_input
         && let Some(authorize) = app.services.automation_command.as_ref()
@@ -82,6 +86,10 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     // document runs; a command that edits it first would make the drag's box stale and lose it.
     if !keeps_box_drag(id) {
         crate::type_box_preview::end_drag(app);
+    }
+    // An item the menu greys for the layer selection opens nothing when invoked anyway (#18501).
+    if let Some(why) = crate::enable_rules::refusal(app, id, &params) {
+        return Err(why);
     }
     if crate::discard_ui::intercept(app, id, &params) {
         return Ok(Value::Null);
@@ -106,11 +114,13 @@ fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, Stri
     let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, layer);
     let mut fixed = serde_json::Map::new();
     fixed.insert("layer".into(), json!(layer.id.0));
-    let dialog = crate::filter_dialog::open_with_spec(app, id, tl!("New Frame"), r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
-    let ctx = app.ctx().clone();
-    for (field, value) in [("__preview", json!(false)), ("name", json!("Frame")), ("width", json!(b.width().max(1))), ("height", json!(b.height().max(1)))] {
-        app.framework.dialogs.set_json_field(&ctx, dialog, field, value).map_err(|e| e.to_string())?;
-    }
+    fixed.insert("name".into(), json!(layer.name));
+    fixed.insert("width".into(), json!(b.width().max(1)));
+    fixed.insert("height".into(), json!(b.height().max(1)));
+    // This command has no preview row. Seed the supported fields before opening so a
+    // failed write to a shell-only field cannot leave the visible defaults in place.
+    let dialog =
+        crate::filter_dialog::open_with_spec(app, id, tl!("Add Frame to Layer"), r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
     Ok(dialog_reply(dialog))
 }
 
@@ -125,6 +135,9 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     }
     if id == "layer.frame.convert" && params.as_object().is_none_or(|o| o.is_empty()) {
         return Some(frame_convert_dialog(app, id));
+    }
+    if id == crate::panels::QUICK_MASK {
+        return Some(crate::panels::run_quick_mask(app, params.clone()));
     }
     if id == "help.checkForUpdates" {
         return Some(crate::updates_ui::check(app, ctx, params.clone()));
@@ -151,6 +164,10 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     // where a Pen path was finished (closed, ↩/Esc, another tool) gives the path back to the Pen
     // rather than deleting it; Redo finishes it again. Step Backward/Forward step the same way.
     // An open Free Transform or Crop box steps itself first.
+    // Waiting Remove strokes are gesture state too: Undo takes back the last one first (#12544).
+    if id == "edit.undo" && crate::retouch_ui::remove_pending_undo_last(app) {
+        return Some(Ok(json!({"strokes": app.remove_pending.len()})));
+    }
     if let Some(r) = crate::vector_ui::pen_history_step(app, id) {
         return Some(r.map(|_| Value::Null));
     }
@@ -505,8 +522,7 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         // Channels › New Channel… without params: its dialog (with params: the engine). The
         // panel's New button makes one at once, as Photoshop's does.
         crate::channel_options_ui::NEW_CHANNEL if params.as_object().is_none_or(|o| o.is_empty()) => {
-            let dialog = crate::channel_options_ui::open_new_channel(app).ok_or("no document is open")?;
-            Ok(dialog_reply(dialog))
+            crate::channel_options_ui::open_new_channel(app).map(dialog_reply)
         }
         // Channels › Merge Channels… without params: its dialog, which picks the mode and the
         // documents (with params: the engine).
@@ -648,6 +664,7 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
 
 fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     match id {
+        "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
         "type.increaseSize" | "type.decreaseSize" | "type.increaseSizeMore" | "type.decreaseSizeMore"
             if params.as_object().is_none_or(|object| object.is_empty()) =>
         {
@@ -729,9 +746,6 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             };
             *slot = !*slot;
             let enabled = *slot;
-            if id == "view.show.grid" && enabled {
-                app.ui.view.extras = true;
-            }
             if id == "view.rulers" {
                 crate::prefs_ui::remember_rulers(app, enabled);
             }
@@ -854,6 +868,8 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
                 app.run("document.activate", json!({"document": next}))?;
             }
             app.jobs.focus = None;
+            // Next and Previous Document show the document they choose, so they leave Home too (#16802).
+            app.ui.chrome.home = None;
             Ok(json!({"document": next}))
         })()),
         _ if id.starts_with(DOCUMENT_ITEM) => Some((|| {
@@ -862,6 +878,8 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
                 id.strip_prefix(DOCUMENT_ITEM).ok_or("no such document")?.parse::<usize>().ok().filter(|index| *index < count).ok_or("no such document")?;
             app.session.set_active(next);
             app.jobs.focus = None;
+            // Choosing a document shows it, so it leaves the Home screen opened over the documents (#16802).
+            app.ui.chrome.home = None;
             Ok(json!({"document": next}))
         })()),
         _ => None,
@@ -891,3 +909,11 @@ fn select_layer_under_cursor(app: &mut PhotocraftApp, ctx: &egui::Context) -> Re
     }
     Ok(picked)
 }
+
+#[cfg(test)]
+#[path = "view_show_grid_extras_off_tests.rs"]
+mod view_show_grid_extras_off_tests;
+
+#[cfg(test)]
+#[path = "invoke/frame_convert_dialog_tests.rs"]
+mod frame_convert_dialog_tests;
