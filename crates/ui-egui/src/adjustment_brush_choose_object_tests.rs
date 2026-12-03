@@ -179,6 +179,35 @@ fn a_click_on_the_background_keeps_the_button_on_and_paints_no_mask() {
 }
 
 #[test]
+fn turning_it_on_costs_no_history_state_and_escape_keeps_it() {
+    let mut h = bar(app());
+    let past = steps(h.state());
+    h.get_by_label(BUTTON).click();
+    h.run_steps(2);
+    assert!(h.state().ui.tool_options.adjustment_brush_choose_object, "the bar turns it on");
+    assert_eq!(steps(h.state()), past, "turning it on records no history state and paints nothing");
+    crate::canvas::testing::key(h.state_mut(), egui::Key::Escape, Modifiers::NONE);
+    h.run_steps(2);
+    assert!(h.state().ui.tool_options.adjustment_brush_choose_object, "Escape does not turn it off");
+}
+
+/// The pointer the canvas asked the tool host for after hovering at (100, 150).
+fn canvas_cursor(h: &mut Harness<'static, Box<PhotocraftApp>>) -> Option<craft::behavior::Cursor> {
+    crate::guide_cursor_tests::hover(h, 100.0, 150.0, Modifiers::NONE);
+    h.state().canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone())
+}
+
+#[test]
+fn the_toggle_on_gives_object_selections_pointer() {
+    let mut h = crate::guide_cursor_tests::harness(Tool::AdjustmentBrush);
+    let tip = canvas_cursor(&mut h);
+    assert!(tip.is_some(), "off: the tool's own brush-tip cursor");
+    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
+    let wanted = Some(craft::behavior::Cursor::Painted(craft::behavior::PaintedCursor::outline(crate::canvas::cursor_policy::object_selection_rings())));
+    assert_eq!(canvas_cursor(&mut h), wanted, "on: the crosshair with the small dotted square at its lower right");
+}
+
+#[test]
 fn another_tool_keeps_its_own_finder_rule() {
     // Neighbour guard: Object Selection still needs its own Object Finder option (#4087).
     let mut app = app();
