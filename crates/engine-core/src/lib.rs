@@ -55,7 +55,10 @@ pub mod shortcut_sets;
 mod slots;
 pub mod snap;
 mod state;
-pub use variables_cmds::{DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, data_set_preview, export_data_sets_with, import_data_sets_text};
+pub use variables_cmds::{
+    DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, DataSetsExportReport, StoppedDataSet, data_set_preview, export_data_sets_report_with, export_data_sets_with,
+    import_data_sets_text,
+};
 pub use video_cmds::render_video_with;
 
 use std::sync::Arc;
@@ -184,6 +187,16 @@ pub fn pixels_mut(l: &mut photocraft_doc::Layer) -> Result<&mut photocraft_raste
 }
 
 /// The active document's active layer, for `enabled` predicates.
+/// Why a pixel edit is refused when the active layer is the empty Background row of a Multichannel
+/// document ([`photocraft_doc::Document::is_multichannel_inks_only`]): the image lives in the ink
+/// channels, and that row never shows a pixel, so an edit of it would report success and change
+/// nothing (#18164). A targeted channel is edited instead.
+pub fn ink_background_refusal(s: &Session) -> Option<&'static str> {
+    let d = s.active()?;
+    (d.doc.is_multichannel_inks_only() && d.active_layer.is_some_and(|id| d.doc.is_background(id)))
+        .then_some("the image of a Multichannel document is in its channels; target a channel to edit it")
+}
+
 pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Layer, String> {
     let d = s.active().ok_or("no document open")?;
     d.active_layer.and_then(|id| d.doc.layer(id)).ok_or_else(|| "no active layer".into())
@@ -309,6 +322,9 @@ pub struct Session {
     next_pending_preflight: u64,
     /// Shared native memory supervision, owned and stopped by the last session using it.
     scratch_runtime: Option<scratch::Runtime>,
+    /// The scratch disk and memory settings [`Session::apply_prefs`] last configured: an edit of
+    /// other preferences configures nothing again.
+    scratch_applied: Option<scratch::Settings>,
     /// [`photocraft_raster::spill::epoch`] when History's byte limits were last applied: a
     /// scratch disk that pauses or resumes changes the limit ([`Session::sync_scratch_state`]).
     scratch_epoch: u64,
@@ -327,9 +343,15 @@ pub struct Session {
 }
 
 #[cfg(test)]
+mod bitmap_new_channel_tests;
+#[cfg(test)]
 mod embed_all_linked_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;
+#[cfg(test)]
+mod new_layer_name_counter_tests;
+#[cfg(test)]
+mod quick_mask_history_name_tests;
 
 #[cfg(test)]
 mod second_keys_zoom_actions_tests;

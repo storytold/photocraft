@@ -9,9 +9,8 @@
 
 use super::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
-use crate::canvas::document_display::CanvasHost;
 use crate::state::Tool;
-use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture};
+use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture, SnapKinds};
 use craft::behavior::kurbo::{self, Point};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::{Chord, Key, Mods};
@@ -75,6 +74,8 @@ pub(crate) struct MoveLayerDrag {
 #[derive(Default)]
 pub(crate) struct MoveTool {
     run: Option<Run>,
+    /// Rotate View hands over drags while retaining its own click behavior.
+    pending_drag: Option<([f64; 2], Mods)>,
 }
 
 impl MoveTool {
@@ -102,8 +103,8 @@ impl MoveTool {
 }
 
 /// The Move family's tool for a pass (`tools::run`), and the ⌘ stand-in of the families that refuse ⌘.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut MoveTool, _host: CanvasHost) -> FamilyTool<'a> {
-    Box::new(MoveRun { scope, state })
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut MoveTool, drag_only: bool) -> FamilyTool<'a> {
+    Box::new(MoveRun { scope, state, drag_only })
 }
 
 /// The Move tool as the host runs it: the pass's scope over the app, and the tool's own state.
@@ -117,6 +118,7 @@ fn floating(app: &PhotocraftApp) -> bool {
 pub(crate) struct MoveRun<'a> {
     scope: &'a ToolScope<'a>,
     state: &'a mut MoveTool,
+    drag_only: bool,
 }
 
 /// Auto-Select's pick moved the active layer: the Layers panel's reveal honours it (`layer_reveal`).
@@ -267,6 +269,24 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     (ToolAction::Claimed, Some(run))
 }
 
+/// How far apart two coordinates may be and still line up exactly: the moved box sits on whole pixels.
+const EXACT: f64 = 1e-6;
+
+/// With View › Snap off and Smart Guides on, the smart guides of the edges and centres of `moved` (the box at the
+/// offset the drag commits) that line up exactly with another layer's, as in the reference application: nothing
+/// pulls, the line only marks the coincidence (#16857). Snap on draws its lines through `snap_rect`; Smart Guides off
+/// or the suspend key held draws none.
+fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect, mods: Mods) {
+    let Some(idx) = app.session.active_index() else { return };
+    let options = crate::canvas::snap_ui::snap(app, idx).options();
+    if options.on || !options.smart_guides || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
+        return;
+    }
+    let targets = crate::canvas::snap_ui::targets(app, idx, &crate::canvas::snap_ui::moving_set(app));
+    let (_, lines) = targets.snap_rect_of(moved, EXACT, SnapKinds::ALL);
+    cx.add_snapped(lines);
+}
+
 /// The drag to `pointer`: the ⇧ lock, the snap of the moving box, the ⌥ duplicate and, while the button is down
 /// (`readout`), the readout; the release applies its last sample without one.
 /// A pass applies only its own pointer sample, so a second pass of a frame moves the offset to
@@ -293,6 +313,10 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     run.offset = (dx, dy);
     run.delta = [f64::from(dx), f64::from(dy)];
     run.moved = true;
+    if let Some(b) = run.box_rect {
+        let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
+        exact_lines(app, cx, moved, pointer.mods);
+    }
     if readout {
         let x_arrow = if dx < 0 { "←" } else { "→" };
         let y_arrow = if dy < 0 { "↑" } else { "↓" };
@@ -304,6 +328,10 @@ impl CanvasTool for MoveRun<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let at = space.view.to_doc(pointer.pos);
+        if self.drag_only {
+            self.state.pending_drag = Some(([at.x, at.y], pointer.mods));
+            return ToolAction::Claimed;
+        }
         let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
         // A double-click on type edits it, as in Photoshop (#1132): only the selected Move tool, not a ⌘ stand-in for
         // another tool, and not while a transform box is open (its double-click commits).
@@ -326,12 +354,20 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if let Some((at, mods)) = self.state.pending_drag.take() {
+            let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
+            let (_, run) = self.scope.with_app(|app| press_at(app, at, mods, style));
+            self.state.run = run;
+        }
         let Some(run) = self.state.run.as_mut() else { return };
         let Some(space) = cx.space() else { return };
         let at = space.view.to_doc(pointer.pos);
         match run.kind {
             Kind::Marquee => {
-                self.scope.with_app(|app| crate::move_box::drag_to(app, [at.x, at.y]));
+                self.scope.with_app(|app| {
+                    crate::move_box::drag_to(app, [at.x, at.y]);
+                    crate::move_box::readout(app, cx);
+                });
             }
             Kind::Refused => {
                 if !std::mem::replace(&mut run.prompted, true) {
@@ -343,6 +379,17 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if self.state.pending_drag.take().is_some() {
+            // Rotate View's double-click still resets the view.
+            if pointer.clicks >= 2
+                && let Some(space) = cx.space()
+            {
+                let mut view = space.view;
+                view.rotation = 0.0;
+                cx.set_view(view);
+            }
+            return;
+        }
         let Some(mut run) = self.state.run.take() else { return };
         let Some(space) = cx.space() else { return };
         let at = space.view.to_doc(pointer.pos);
@@ -382,6 +429,7 @@ impl CanvasTool for MoveRun<'_> {
 
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
         self.state.run = None;
+        self.state.pending_drag = None;
         self.scope.with_app(|app| {
             crate::move_box::cancel(app);
             crate::move_mods::abandon(app);
@@ -466,3 +514,6 @@ impl CanvasTool for MoveRun<'_> {
 #[cfg(test)]
 #[path = "move_cursor_cross_tests.rs"]
 mod move_cursor_cross_tests;
+#[cfg(test)]
+#[path = "../snap_off_lines_tests.rs"]
+mod snap_off_lines_tests;
