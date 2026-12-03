@@ -417,7 +417,11 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
         _ => &["color", "properties", "layers", "navigator", "history", "brushes"],
     };
     let mut shown: Vec<&'static str> = vec![TOOLBAR];
-    shown.extend(LEGACY_GROUPS.iter().filter(|(key, _)| groups.contains(key)).flat_map(|(_, panels)| panels.iter().copied()));
+    // Brush Settings shares the Brushes tab group but starts closed: `load_at_launch` still treats it as a
+    // transient panel and closes it on a fresh launch, and Window › Brush Settings (F5) opens it into that group.
+    shown.extend(
+        LEGACY_GROUPS.iter().filter(|(key, _)| groups.contains(key)).flat_map(|(_, panels)| panels.iter().copied()).filter(|panel| *panel != "brushSettings"),
+    );
     if name == "Motion" {
         shown.push("timeline");
     }
