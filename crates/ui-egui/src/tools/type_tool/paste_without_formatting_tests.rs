@@ -31,6 +31,79 @@ fn paste(app: &mut PhotocraftApp) {
     let ctx = app.ctx().clone();
     crate::menus::invoke(app, &ctx, PASTE_PLAIN, json!({})).unwrap();
 }
+
+fn style_at(app: &PhotocraftApp, id: u64, character: usize) -> photocraft_doc::text::CharStyle {
+    let t = text(app, id);
+    let byte = t.text.char_indices().nth(character).map(|(at, _)| at).unwrap();
+    let mut offset = 0;
+    t.char_runs()
+        .into_iter()
+        .find_map(|run| {
+            let start = offset;
+            offset += run.len;
+            (start <= byte && byte < offset).then_some(run.style)
+        })
+        .unwrap()
+}
+
+#[test]
+fn paste_without_formatting_pending_font_and_size_survive_paste_and_following_typed_text() {
+    let mut app = app(Some("X\r\nY"));
+    let id = create(&mut app, "WéD");
+    let original = style_at(&app, id, 0);
+    select(&mut app, id, 1, 1);
+    assert!(set_font(&mut app, &json!({"font":"Arial","size":48,"weight":700,"italic":true})));
+    let expected = pending(&app).unwrap().style.clone();
+    assert_eq!(styles_at(&app).unwrap().0, expected, "the effective displayed caret style");
+    assert_eq!(expected.font_family, "Arial");
+    assert_eq!(expected.size_pt, 48.0);
+    paste(&mut app);
+    assert_eq!(text(&app, id).text, "WX\nYéD");
+    assert_eq!(app.ui.text_edit.as_ref().unwrap().caret, 4, "CRLF is one stored character");
+    for at in 1..4 {
+        assert_eq!(style_at(&app, id, at), expected, "pasted character {at}");
+    }
+    assert_eq!(pending(&app).unwrap().style, expected, "pending style follows the new caret and revision");
+    super::super::host::type_text(&mut app, "Z");
+    assert_eq!(text(&app, id).text, "WX\nYZéD");
+    assert_eq!(style_at(&app, id, 4), expected, "following typed text keeps the chosen style");
+    assert_eq!(style_at(&app, id, 0), original);
+    assert_eq!(style_at(&app, id, 5), original, "following original text is untouched");
+}
+
+#[test]
+fn paste_without_formatting_range_ignores_stale_pending_caret_style() {
+    let mut app = app(Some("X"));
+    let id = create(&mut app, "World");
+    let original = style_at(&app, id, 0);
+    select(&mut app, id, 2, 2);
+    assert!(set_font(&mut app, &json!({"font":"Arial","size":48})));
+    select(&mut app, id, 1, 4);
+    assert!(pending(&app).is_none());
+    paste(&mut app);
+    assert_eq!(text(&app, id).text, "WXd");
+    assert_eq!(style_at(&app, id, 1), original);
+    assert!(app.ui.type_insertion_style.is_none());
+}
+
+#[test]
+fn paste_without_formatting_rejects_invalid_pending_runs_before_mutation() {
+    let mut app = app(None);
+    let id = create(&mut app, "World");
+    let before = app.session.active().unwrap().history.entries().len();
+    for runs in [
+        json!(false),
+        json!([{"start":0,"end":2}]),
+        json!([{"start":1,"end":2,"size":-1}]),
+        json!([{"start":"bad","end":2}]),
+        json!([{"start":1,"end":2,"font":"Arial"},{"start":1,"end":3}]),
+    ] {
+        assert!(app.session.execute(PASTE_PLAIN, json!({"layer":id,"start":1,"end":1,"text":"X","runs":runs})).is_err());
+        assert_eq!(text(&app, id).text, "World");
+        assert_eq!(app.session.active().unwrap().history.entries().len(), before);
+    }
+}
+
 #[test]
 fn paste_without_formatting_app_menu_preserves_target_style_and_session_history() {
     let mut app = app(Some("Hello"));

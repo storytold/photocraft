@@ -147,15 +147,30 @@ pub(crate) fn plain_paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, 
     .filter(|text| !text.is_empty())
     .ok_or("the clipboard holds no text")?;
     crate::type_transform::finish(app);
-    let reply = app
-        .run(PASTE_PLAIN, json!({"layer": ed.layer, "start": ed.caret.min(ed.anchor), "end": ed.caret.max(ed.anchor), "text": text, "coalesce": ed.session}))?;
+    let pending = pending(app).cloned();
+    let start = ed.caret.min(ed.anchor);
+    let mut params = json!({"layer": ed.layer, "start": start, "end": ed.caret.max(ed.anchor), "text": text, "coalesce": ed.session});
+    if let Some(p) = &pending {
+        let mut run = json!({"start": start, "end": start.saturating_add(stored_chars(&text)),
+            "font": p.style.font_family, "weight": p.style.weight, "italic": p.style.italic, "size": p.style.size_pt});
+        run["variations"] = p.style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>().into();
+        if let Some(face) = &p.style.postscript_name {
+            run["postscriptName"] = json!(face);
+        }
+        params["runs"] = json!([run]);
+    }
+    let reply = app.run(PASTE_PLAIN, params)?;
     if let Some(caret) = reply["caret"].as_u64().and_then(|n| usize::try_from(n).ok())
         && let Some(edit) = app.ui.text_edit.as_mut()
     {
         edit.caret = caret;
         edit.anchor = caret;
     }
-    app.ui.type_insertion_style = None;
+    app.ui.type_insertion_style = pending.and_then(|mut p| {
+        p.caret = app.ui.text_edit.as_ref()?.caret;
+        p.revision = app.session.active()?.revision;
+        Some(p)
+    });
     if let Some(st) = app.session.active() {
         let label = PlainPasteLabel { document: st.doc.id.0, revision: st.revision, layer: ed.layer, session: ed.session };
         app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(PASTE_PLAIN), label));
