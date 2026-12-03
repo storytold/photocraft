@@ -167,6 +167,18 @@ fn harness(programs: Vec<Vec<Act>>, log: &Log, answers: Vec<Picked>) -> Harness<
     })
 }
 
+/// A blank line a script writes is a row of the output, between the lines around it.
+#[test]
+fn a_blank_line_written_is_a_row() {
+    let log = Log::default();
+    let lines = ["A", "", "B"].map(|l| Act::Emit(ScriptEvent::Output(l.into())));
+    let mut app = app(vec![lines.into()], &log);
+    start_named(&mut app, "blank.jsx");
+    settle(&mut app);
+    let rows: Vec<&str> = app.scripts.log.iter().map(String::as_str).filter(|l| !l.starts_with('—')).collect();
+    assert_eq!(rows, ["A", "", "B"]);
+}
+
 #[test]
 fn a_run_executes_its_commands_waits_at_a_dialog_and_reports_the_end() {
     let log = Log::default();
@@ -346,6 +358,28 @@ fn an_agents_synthetic_input_is_judged_like_its_answers() {
     }
 }
 
+/// A prompt asked again after a refused synthetic answer still shows the text that was typed.
+#[test]
+fn a_prompt_asked_again_keeps_the_typed_text() {
+    let ctx = egui::Context::default();
+    let log = Log::default();
+    let mut app = app(vec![vec![dialog(ScriptDialog::Prompt, json!(["Name?", "first", "Who"]))]], &log);
+    start_named(&mut app, "ask.jsx");
+    settle(&mut app);
+    let first = open_id(&app);
+    assert_eq!(call(&mut app, "ui.dialog.set", json!({"dialog": first.value(), "field": "text", "value": "typed"}))["ok"], true);
+    app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+    app.automation_input = true;
+    let _ = crate::dialogs::confirm(&mut app, &ctx, first);
+    app.automation_input = false;
+    assert!(log.answers.borrow().is_empty(), "the refused answer reached the script");
+    let again = waits_at(&app).expect("the run still waits at the prompt");
+    assert!(app.framework.dialogs.stack().ids().any(|id| id == again), "the prompt was asked again");
+    crate::dialogs::confirm(&mut app, &ctx, again).unwrap();
+    settle(&mut app);
+    assert_eq!(*log.answers.borrow(), [json!("typed")], "the typed text was kept");
+}
+
 /// File › Scripts › Browse… runs the JavaScript file picked; other files stay the engine's.
 #[test]
 fn browse_runs_the_picked_script() {
@@ -406,10 +440,11 @@ fn a_script_browse_runs_keeps_the_engine_gate_it_was_opened_under() {
     assert!(h.state().session.authorize.is_none(), "the gate is put back");
 }
 
-/// A pick answered under another engine gate than the one Browse was opened under runs under
-/// both: what either refuses is refused.
+/// A pick answered under another engine gate than the one Browse was opened under runs nothing,
+/// a script or an action file: one gate can't carry both policies into the commands the file
+/// runs inside others. Under the same gate it runs.
 #[test]
-fn a_script_browse_answered_under_another_gate_keeps_both() {
+fn a_script_browse_answered_under_another_gate_runs_nothing() {
     fn refuse_layers(id: &str, _: &Value) -> photocraft_engine::Result<()> {
         if id == "layer.new.layer" { Err(photocraft_engine::EngineError::Other("not under the opener's gate".into())) } else { Ok(()) }
     }
@@ -417,33 +452,39 @@ fn a_script_browse_answered_under_another_gate_keeps_both() {
         if id == "layer.new.group" { Err(photocraft_engine::EngineError::Other("not under the answerer's gate".into())) } else { Ok(()) }
     }
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("gated.jsx");
-    std::fs::write(&path, "1").unwrap();
-    let log = Log::default();
-    let program = vec![Act::Try("layer.new.layer", json!({"name": "layer"})), Act::Try("layer.new.group", json!({"name": "group"}))];
-    let files = Arc::new(ScriptedFiles::held());
-    let held = files.clone();
-    let scripts = service(vec![program], &log);
-    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::new(Session::new(), crate::Services { files: Some(files), scripts: Some(scripts), ..Default::default() })
-    });
-    let ctx = h.ctx.clone();
-    let app = h.state_mut();
-    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
-    app.session.authorize = Some(refuse_layers);
-    crate::menus::invoke(app, &ctx, "file.scripts.browse", json!({})).unwrap();
-    // Answered in a frame under another gate.
-    app.session.authorize = Some(refuse_groups);
-    held.answer(Picked::Paths(vec![path]));
-    h.run_steps(8);
-    h.state_mut().session.authorize = None;
-    h.run_steps(8);
-    assert_eq!(log.starts.borrow().len(), 1, "the picked script ran");
-    let names = layer_names(h.state());
-    assert!(!names.iter().any(|n| n == "layer" || n == "group"), "{names:?}");
-    let log_lines = &h.state().scripts.log;
-    assert!(log_lines.iter().any(|l| l.contains("opener's gate")) && log_lines.iter().any(|l| l.contains("answerer's gate")), "{log_lines:?}");
+    let script = dir.path().join("gated.jsx");
+    std::fs::write(&script, "1").unwrap();
+    // An action file whose step the opener's gate allows and the answerer's refuses.
+    let actions = dir.path().join("gated.json");
+    std::fs::write(&actions, r#"[["layer.new.group", {"name": "group"}]]"#).unwrap();
+    type G = fn(&str, &Value) -> photocraft_engine::Result<()>;
+    let cases: [(&std::path::PathBuf, G, bool); 3] = [(&script, refuse_groups, false), (&actions, refuse_groups, false), (&script, refuse_layers, true)];
+    for (path, answerer, runs) in cases {
+        let log = Log::default();
+        let files = Arc::new(ScriptedFiles::held());
+        let held = files.clone();
+        let scripts = service(vec![vec![]], &log);
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            PhotocraftApp::new(Session::new(), crate::Services { files: Some(files), scripts: Some(scripts), ..Default::default() })
+        });
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        app.session.authorize = Some(refuse_layers);
+        crate::menus::invoke(app, &ctx, "file.scripts.browse", json!({})).unwrap();
+        // Answered in a frame under the answerer's gate.
+        app.session.authorize = Some(answerer);
+        held.answer(Picked::Paths(vec![path.clone()]));
+        h.run_steps(8);
+        h.state_mut().session.authorize = None;
+        h.run_steps(8);
+        let label = path.file_name().unwrap().to_string_lossy();
+        assert_eq!(log.starts.borrow().len(), usize::from(runs && label.ends_with(".jsx")), "{label}: what ran");
+        assert!(!layer_names(h.state()).iter().any(|n| n == "group"), "{label}: {:?}", layer_names(h.state()));
+        let refused = h.state().scripts.log.iter().any(|l| l.contains("answered under another"));
+        assert_eq!(refused, !runs, "{label}: {:?}", h.state().scripts.log);
+    }
 }
 
 /// Browse that names a script runs it: judged as running one, whatever Browse itself may do.
@@ -568,6 +609,8 @@ fn a_picker_that_cant_open_answers_null_whatever_automations_policy() {
     settle(app);
     app.automation_input = false;
     assert_eq!(*log.answers.borrow(), [Value::Null]);
+    // Not a silent cancel: the user is told the dialog could not open.
+    assert!(app.scripts.log.iter().any(|l| l.contains("could not open")), "{:?}", app.scripts.log);
 }
 
 /// While a script waits at a file picker, which has no Stop Script, the Stop window stays: a
@@ -598,6 +641,33 @@ fn a_run_at_a_file_picker_can_be_stopped_and_a_late_answer_is_nobodys() {
     h.run_steps(4);
     assert_eq!(h.state().ui.status, ended, "the late answer is nobody's");
     assert!(log.answers.borrow().is_empty());
+}
+
+/// The system's file dialog can hold the whole window, so its Stop window can't be clicked: a
+/// script that asks for a file again after the user cancelled its picker asks first in the app's
+/// own dialog, which has Stop Script. Choose… shows the picker.
+#[test]
+fn a_picker_asked_again_after_a_cancel_offers_stop_script() {
+    let twice = || vec![vec![dialog(ScriptDialog::OpenFile, json!({})), dialog(ScriptDialog::OpenFile, json!({}))]];
+    let log = Log::default();
+    let mut h = harness(twice(), &log, vec![Picked::Cancelled]);
+    start_named(h.state_mut(), "nag.jsx");
+    h.run_steps(6);
+    assert_eq!(*log.answers.borrow(), [Value::Null], "the first picker was cancelled");
+    h.get_by_label("Stop Script").click();
+    h.run_steps(6);
+    assert_eq!(log.cancels.get(), 1, "the run was stopped");
+    assert_eq!(log.answers.borrow().len(), 1, "the second picker got no answer");
+    assert!(!h.state().scripts.running() && !h.state().dialog_open());
+
+    let log = Log::default();
+    let mut h = harness(twice(), &log, vec![Picked::Cancelled, Picked::Paths(vec!["/tmp/a.jpg".into()])]);
+    start_named(h.state_mut(), "pick.jsx");
+    h.run_steps(6);
+    h.get_by_label("Choose…").click();
+    h.run_steps(6);
+    assert_eq!(*log.answers.borrow(), [Value::Null, json!("/tmp/a.jpg")]);
+    assert!(!h.state().scripts.running());
 }
 
 /// `file.scripts.run` starts a run however it is reached: the menu, or `engine.execute`'s path
@@ -749,7 +819,7 @@ fn a_run_that_panics_while_pumping_leaves_scripts_usable() {
 
 /// [`AppCommands`] for a run the user started: no gate, the app's input provenance.
 fn commands<'a>(app: &'a mut PhotocraftApp, budget: &'a mut RunBudget) -> AppCommands<'a> {
-    AppCommands { app, automation: false, gate: None, second: None, budget }
+    AppCommands { app, automation: false, gate: None, budget }
 }
 
 /// A command naming its document runs there, whichever document is active when it arrives.
@@ -766,6 +836,10 @@ fn a_command_naming_its_document_runs_on_that_document() {
     assert_eq!(layer_names(&app)[0], "There");
     let gone = commands(&mut app, &mut budget).execute("layer.new.layer", json!({ON_DOCUMENT: 9999})).unwrap_err();
     assert!(gone.contains("no longer open"), "{gone}");
+    // A closed document makes nothing, so it takes nothing of the run's layers.
+    let mut budget = RunBudget { layers: MAX_RUN_LAYERS - 1, ..RunBudget::default() };
+    assert!(commands(&mut app, &mut budget).execute("layer.new.layer", json!({ON_DOCUMENT: 9999})).is_err());
+    commands(&mut app, &mut budget).execute("layer.new.layer", json!({"name": "Last", ON_DOCUMENT: first})).unwrap();
 }
 
 /// A document the policy won't switch to is refused with the policy's reason.
@@ -778,7 +852,7 @@ fn a_refused_switch_to_the_target_document_keeps_its_reason() {
     app.run("file.new", json!({"width": 16, "height": 16, "name": "Second"})).unwrap();
     app.services.automation_command = Some(Box::new(|id, _| if id == "document.activate" { Err("no switching".into()) } else { Ok(()) }));
     let mut budget = RunBudget::default();
-    let mut commands = AppCommands { app: &mut app, automation: true, gate: None, second: None, budget: &mut budget };
+    let mut commands = AppCommands { app: &mut app, automation: true, gate: None, budget: &mut budget };
     let err = commands.execute("layer.new.layer", json!({ON_DOCUMENT: first})).unwrap_err();
     assert!(err.contains("no switching"), "{err}");
 }
@@ -824,6 +898,10 @@ fn a_runs_work_in_the_app_is_bounded() {
     assert!(budget.charge("file.new", &Value::Null, 0).unwrap_err().contains("documents"));
     let mut budget = RunBudget { layers: MAX_RUN_LAYERS, ..RunBudget::default() };
     assert!(budget.charge("file.new", &Value::Null, 0).unwrap_err().contains("layers"));
+    // Text typed into a layer that is there already makes none.
+    assert_eq!(budget.charge("type.create", &json!({"layer": 5}), 0), Ok(()));
+    assert_eq!(budget.charge("type.create", &json!({"intoActive": true}), 0), Ok(()));
+    assert!(budget.charge("type.create", &json!({}), 0).is_err());
 }
 
 /// Duplicating a group or a document copies everything in it, and the run pays for each copy.

@@ -331,6 +331,9 @@ struct Watch {
     dead: bool,
     /// The host's own result was taken: a stop that comes after it does not replace it.
     settled: bool,
+    /// The watchdog gave the reader up as stalled after the host exited, and reports how the
+    /// run ended itself: a result the reader reads later is not reported.
+    abandoned: bool,
 }
 
 #[derive(Default)]
@@ -665,6 +668,7 @@ impl IsolatedJob {
                 peak: 0,
                 dead: false,
                 settled: false,
+                abandoned: false,
             }),
             child: Mutex::new(child),
             stderr: Mutex::default(),
@@ -854,18 +858,24 @@ fn watchdog(shared: &Shared, cancel: &AtomicBool, pid: u32, events: &SyncSender<
     let mut meter = Meter::new(pid);
     let mut metered: Option<Instant> = None;
     loop {
-        let status = shared.containment.try_wait(&mut lock(&shared.child));
-        let exit = match status {
-            Ok(None) => None,
-            Ok(Some(status)) => Some(Exit::of(status)),
-            Err(_) => Some(Exit { code: None, signal: None }),
-        };
-        if let Some(exit) = exit {
-            {
+        // The exit is recorded before the child is let go, so no thread sees the host reaped
+        // while it still counts as running. `Watch::stop` keeps a recorded exit, so a stop
+        // recorded from now on doesn't replace how the host ended; one recorded before wins.
+        let exited = {
+            let mut child = lock(&shared.child);
+            let exit = match shared.containment.try_wait(&mut child) {
+                Ok(None) => None,
+                Ok(Some(status)) => Some(Exit::of(status)),
+                Err(_) => Some(Exit { code: None, signal: None }),
+            };
+            if let Some(exit) = exit {
                 let mut w = lock(&shared.watch);
                 w.exit = Some(exit);
                 w.dead = true;
             }
+            exit.is_some()
+        };
+        if exited {
             report_if_reader_stalls(shared, events);
             return;
         }
@@ -932,6 +942,16 @@ fn report_if_reader_stalls(shared: &Shared, events: &SyncSender<Event>) {
                         drained = Instant::now();
                     }
                     std::thread::sleep(TICK);
+                }
+                // The reader settled the host's result meanwhile: it reports it. Otherwise the
+                // result is given up here, under the same lock, so a result the reader reads
+                // from now on is not reported after this one.
+                {
+                    let mut w = lock(&shared.watch);
+                    if w.settled {
+                        return;
+                    }
+                    w.abandoned = true;
                 }
                 let result = shared.stopped().unwrap_or_else(|| {
                     shared.wait_stderr();
@@ -1072,6 +1092,10 @@ fn read_host(mut output: ChildStdout, shared: &Shared, events: &SyncSender<Event
     {
         let mut w = lock(&shared.watch);
         w.dead = true;
+        // The watchdog gave the run up as stalled first: it reports how it ended.
+        if w.abandoned {
+            return;
+        }
         w.settled = reported.is_some();
     }
     let result = match (shared.stopped(), reported) {
@@ -1216,6 +1240,7 @@ mod tests {
             peak: 0,
             dead: false,
             settled: false,
+            abandoned: false,
         }
     }
 

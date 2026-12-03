@@ -196,9 +196,11 @@ impl Join {
             let s = r.to_string(ctx)?;
             return self.push(&s);
         }
-        // OrdinaryToPrimitive(o, string). An object met again while its own conversion runs
-        // is '', as the engine has it, before its methods are read again.
-        if self.path.iter().chain(&self.ordinary).any(|p| JsObject::equals(p, &o)) {
+        // OrdinaryToPrimitive(o, string). An object met again while its own ordinary conversion
+        // runs is '', as the engine has it, before its methods are read again. An array being
+        // joined but reached through `Symbol.toPrimitive` is not in one: it converts as the engine
+        // converts it (`array_with` keeps its own cycle check).
+        if self.ordinary.iter().any(|p| JsObject::equals(p, &o)) {
             return Ok(());
         }
         self.ordinary.push(o.clone());

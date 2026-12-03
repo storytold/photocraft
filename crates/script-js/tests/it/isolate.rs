@@ -146,12 +146,12 @@ fn a_dialog_too_large_to_send_stops_the_run_before_any_wait() {
 
 #[test]
 fn time_at_an_open_dialog_is_not_charged() {
-    let mut opts = options("slow-answer");
-    opts.time_limit = Duration::from_millis(800);
-    let mut job = IsolatedJob::spawn("alert('wait'); $.writeln('after');".into(), opts).unwrap();
+    // The usual limit leaves the host room to start on a slow machine; the answer alone
+    // takes longer than all of it.
+    let mut job = IsolatedJob::spawn("alert('wait'); $.writeln('after');".into(), options("slow-answer")).unwrap();
     let seen = drive(&mut job, None, &[], |_, e| {
         if matches!(e, Event::Dialog(_)) {
-            std::thread::sleep(Duration::from_millis(1500));
+            std::thread::sleep(LIMIT + Duration::from_secs(1));
         }
     });
     assert_eq!(seen.dialogs, [ModalKind::Alert], "the slow answer was given");
@@ -1012,18 +1012,17 @@ fn the_script_host_runs_nesting_the_in_process_guard_refuses() {
 /// The time the app takes to answer a command (a busy or minimized window) is not the script's.
 #[test]
 fn time_the_app_takes_to_answer_does_not_count_against_the_limit() {
-    let mut opts = options("slow-app");
-    opts.time_limit = Duration::from_millis(800);
-    let mut job = IsolatedJob::spawn("for (var i = 0; i < 6; i++) { app.documents.length; } $.writeln('done');".into(), opts).unwrap();
+    // As above: room to start, and the answers together take longer than the whole limit.
+    let mut job = IsolatedJob::spawn("for (var i = 0; i < 6; i++) { app.documents.length; } $.writeln('done');".into(), options("slow-app")).unwrap();
     let mut delayed = 0;
     let seen = drive(&mut job, None, &[], |_, e| {
         if matches!(e, Event::Execute { .. }) {
             delayed += 1;
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(LIMIT / 4);
         }
     });
     assert_eq!(delayed, 6, "every command was answered slowly");
-    assert_eq!(seen.result, Ok(()), "1.8 s of answering, 0.8 s limit: {:?}", seen.lines);
+    assert_eq!(seen.result, Ok(()), "answers took 1.5 times the limit: {:?}", seen.lines);
     assert_eq!(seen.lines, ["done"]);
 }
 

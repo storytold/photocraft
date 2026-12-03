@@ -1343,7 +1343,8 @@ fn dispatch(ctx: &mut Context, window: u32, answer: &Value) -> JsResult<()> {
                         set(&obj, "text", string(t), ctx)?;
                     }
                 }
-                Kind::Radio if clicked_radio.is_some_and(|(t, parent)| t == id || (parent.is_some() && element(ctx, id, |e| e.parent).ok() == Some(parent))) => {}
+                Kind::Radio
+                    if clicked_radio.is_some_and(|(t, parent)| t == id || (parent.is_some() && element(ctx, id, |e| e.parent).ok() == Some(parent))) => {}
                 Kind::Checkbox | Kind::Radio => {
                     if let Some(b) = value.as_bool() {
                         set(&obj, "value", b, ctx)?;

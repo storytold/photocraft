@@ -77,9 +77,11 @@ impl Before {
     }
 }
 
-/// Commands whose explicit `layer` names source content rather than a default target.
+/// Commands whose explicit `layer` names source content rather than a default target (for
+/// `type.create`, the empty layer that becomes the text; on the active layer it is recorded as
+/// `intoActive`, see [`portable`]).
 pub(crate) fn needs_source_layer(id: &str) -> bool {
-    matches!(id, "layer.new.frame" | "select.loadSelection" | "type.createSelection" | "edit.checkSpelling")
+    matches!(id, "layer.new.frame" | "select.loadSelection" | "type.createSelection" | "edit.checkSpelling" | "type.create")
 }
 
 /// `params` with its `layer` id made portable (see the module doc).
@@ -115,6 +117,13 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     let Some(target) = params.get("layer").and_then(Value::as_u64).map(LayerId) else { return params };
     let Some(obj) = params.as_object_mut() else { return params };
     let only_selected = before.selected.len() <= 1;
+    // Text typed into the active layer converts whichever layer is active when it replays (the
+    // one a recorded New Layer just made), not a layer found by a name that may be taken.
+    if id == "type.create" && before.active_layer == Some(target) && only_selected {
+        obj.remove("layer");
+        obj.insert("intoActive".into(), Value::Bool(true));
+        return params;
+    }
     if id != "layer.select" && !needs_source_layer(id) && before.active_layer == Some(target) && only_selected {
         obj.remove("layer");
         return params;

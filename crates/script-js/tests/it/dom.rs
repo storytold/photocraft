@@ -854,6 +854,47 @@ fn a_duplicate_that_cannot_be_placed_leaves_no_copy() {
     assert_eq!(lines, ["refused", "true"]);
 }
 
+/// Counts the ruler-unit reads a run asks of the host, and does what [`SessionHost`] does.
+struct CountingPrefs(SessionHost, Rc<std::cell::Cell<u32>>);
+
+impl photocraft_script_js::Host for CountingPrefs {
+    fn execute(&mut self, id: &str, params: Value) -> Result<Value, photocraft_script_js::HostError> {
+        if id == "prefs.get" {
+            self.1.set(self.1.get() + 1);
+        }
+        self.0.execute(id, params)
+    }
+    fn write_line(&mut self, line: &str) {
+        self.0.write_line(line);
+    }
+    fn modal(&mut self, kind: ModalKind, args: &Value) -> Result<Value, photocraft_script_js::HostError> {
+        self.0.modal(kind, args)
+    }
+}
+
+/// A polygon of plain numbers reads the ruler unit once, not twice a point; a point whose
+/// conversion runs script code that changes the unit is followed by points in the new unit.
+#[test]
+fn a_polygon_reads_the_ruler_unit_once_unless_a_point_may_change_it() {
+    let s = session(200, 200);
+    let reads = Rc::new(std::cell::Cell::new(0));
+    let host = CountingPrefs(SessionHost::new(s.clone()), reads.clone());
+    let src = "var p = []; for (var i = 0; i < 64; i++) p.push([i, i % 2 ? 0 : 10]); app.activeDocument.selection.select(p);";
+    Runner::new(src, Box::new(host), Box::new(Unlimited), RunOptions::default()).unwrap().run().unwrap();
+    assert!(reads.get() < 64, "{} reads for 64 points", reads.get());
+
+    let lines = run(
+        &s,
+        r#"
+        var inches = { valueOf: function () { app.preferences.rulerUnits = Units.INCHES; return 0; } };
+        app.activeDocument.selection.select([[0, 0], [inches, 0], [1, 1], [0, 1]]);
+        app.preferences.rulerUnits = Units.PIXELS;
+        $.writeln(app.activeDocument.selection.bounds[2].as('px') > 10);
+        "#,
+    );
+    assert_eq!(lines, ["true"], "the point after the change is in inches");
+}
+
 /// A run stopped while a duplicate's placement is read leaves no copy: the placement is read
 /// before anything is copied, and the copy is made where it goes in one command.
 #[test]
@@ -862,11 +903,13 @@ fn a_run_stopped_while_a_duplicate_is_placed_leaves_no_copy() {
     run(&s, "var l = app.activeDocument.artLayers.add(); l.name = 'Only';");
     let before = layer_names(&s);
     let host = SessionHost::new(s.clone());
-    let src = "var doc = app.activeDocument; doc.layers[0].duplicate(doc, { toString: function () { for (;;) { doc.name; } } });";
-    let budget = photocraft_script_js::WallClock::new(std::time::Duration::from_millis(200));
-    let r = Runner::new(src, Box::new(host), Box::new(budget), RunOptions::default()).unwrap();
-    let Err(m) = r.run() else { panic!("the run was stopped") };
-    assert!(m.contains("time limit"), "{m}");
+    let output = host.output();
+    // The placement's `toString` says it was reached, then never returns: a counted budget, so
+    // the stop always comes inside it, however fast or slow the machine.
+    let src = "var doc = app.activeDocument; doc.layers[0].duplicate(doc, { toString: function () { $.writeln('placing'); for (;;) { doc.name; } } });";
+    let r = Runner::new(src, Box::new(host), Box::new(crate::run::Countdown(100_000)), RunOptions::default()).unwrap();
+    assert!(r.run().is_err(), "the run was stopped");
+    assert_eq!(*output.borrow(), ["placing"], "it was stopped while the placement was read");
     assert_eq!(layer_names(&s), before);
 }
 

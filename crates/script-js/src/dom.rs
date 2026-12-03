@@ -337,6 +337,24 @@ pub(crate) fn live_collection(
     Ok(arr.into())
 }
 
+/// Own data element `i` of a plain array (not a proxy), read without running script code: `None`
+/// for anything a read could run code for (a getter, a hole that reads the prototype).
+fn own_element(obj: &JsObject, i: u64) -> Option<JsValue> {
+    if !obj.is_array() {
+        return None;
+    }
+    let d = obj.borrow().properties().get(&PropertyKey::from(u32::try_from(i).ok()?))?;
+    if d.is_data_descriptor() { d.value().cloned() } else { None }
+}
+
+/// Point `i` of a polygon when it is a plain array of two numbers, read without running script
+/// code; `None` otherwise.
+fn plain_point(region: &JsObject, i: u64) -> Option<(f64, f64)> {
+    let point = own_element(region, i)?;
+    let point = point.as_object()?;
+    Some((own_element(&point, 0)?.as_number()?, own_element(&point, 1)?.as_number()?))
+}
+
 /// Whether a held collection array can be emptied and refilled whole: each of its own elements
 /// can be deleted, and it takes new elements unless it is to stay empty. Read without running
 /// script code: an array's own properties have no getters to run here.
@@ -1147,7 +1165,19 @@ fn sel_select(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<J
     }
     // Every point converted before the resolution is read: a `valueOf` may change it.
     let mut points = Vec::with_capacity(len as usize);
+    // The ruler unit read for plain number points, until script code may have run: read once
+    // for a polygon of numbers, and again after a point that could change it.
+    let mut unit: Option<&'static str> = None;
     for i in 0..len {
+        if let Some((x, y)) = plain_point(&region, i) {
+            let typ = match unit {
+                Some(typ) => typ,
+                None => *unit.insert(unit_typ(ctx, RULERS)?),
+            };
+            points.push((Length(x, typ.to_owned()), Length(y, typ.to_owned())));
+            continue;
+        }
+        unit = None;
         let p = region.get(i, ctx)?;
         let p = p.as_object().ok_or_else(|| type_error("each point is [x, y]"))?;
         let (px, py) = (p.get(0, ctx)?, p.get(1, ctx)?);
@@ -1207,7 +1237,8 @@ fn doc_layer_sets(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 }
 
 /// `close(saveOptions)`: closes without saving when told not to save or when nothing changed.
-/// A changed document is never thrown away unasked: save it with `saveAs` first.
+/// A changed document is never thrown away unasked. `saveAs` writes a copy and leaves the
+/// document changed, so a script that saved one closes with `SaveOptions.DONOTSAVECHANGES`.
 fn doc_close(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let doc = doc_key(this)?;
     let opt = match arg(args, 0) {
@@ -1217,7 +1248,9 @@ fn doc_close(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     let discard = opt == "SaveOptions.DONOTSAVECHANGES";
     let (_, entry) = resolve(doc, ctx)?;
     if !discard && entry["dirty"].as_bool().unwrap_or(true) {
-        return Err(error("the document has unsaved changes: save it with saveAs() first, or close it with SaveOptions.DONOTSAVECHANGES"));
+        return Err(error(
+            "the document has unsaved changes: close it with SaveOptions.DONOTSAVECHANGES (saveAs() first to keep a copy: it leaves the document unsaved)",
+        ));
     }
     // "ask" again in the command: changes made since the check above are not thrown away.
     edit(ctx, doc, "file.close", json!({ "save": if discard { "discard" } else { "ask" } }))?;

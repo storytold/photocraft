@@ -138,6 +138,8 @@ impl RunBudget {
         self.open()?;
         let layers = match id {
             // A new document starts with a layer of its own.
+            // Text typed into an existing layer converts it: no new layer.
+            "type.create" if params.get("layer").is_some_and(|l| !l.is_null()) || params.get("intoActive") == Some(&Value::Bool(true)) => 0,
             "layer.new.layer" | "layer.new.group" | "type.create" | "file.new" => 1,
             "layer.duplicate" => copies.max(1),
             // A move with `copy` duplicates the layer where it goes.
@@ -166,23 +168,23 @@ fn copying(params: &Value) -> bool {
 /// The engine's command gate a run was started under, if any.
 type Gate = Option<crate::services::AutomationAuthorizeFn>;
 
-/// The opener's and the answerer's engine gates of a Browse pick answered under another gate
-/// than the one that opened it: the first is the engine's gate for what the pick runs, and the
-/// second is asked first for each command the app runs for it. `(a, None)` for one gate.
-fn joined(opener: Gate, answerer: Gate) -> (Gate, Gate) {
+/// Why a Browse pick answered under another gate than the one that opened it doesn't run.
+const TWO_GATES: &str =
+    "File › Scripts › Browse… was opened under one automation policy and answered under another, so it ran nothing. Open Browse again and pick the file there.";
+
+/// The engine gate a Browse pick runs under: the opener's or the answerer's, whichever there is.
+/// Two different ones are refused, as a paused action's are (`continuation_gate`): a gate is one
+/// function, and the commands a file runs inside others (an action's steps, a script's
+/// `actions.play`) are judged by the session's gate alone, so a second one could not follow them.
+fn joined(opener: Gate, answerer: Gate) -> Result<Gate, String> {
     match (opener, answerer) {
-        (Some(a), Some(b)) => (Some(a), Some(b)),
-        (a, b) => (a.or(b), None),
+        (Some(a), Some(b)) if !std::ptr::fn_addr_eq(a, b) => Err(tl!(TWO_GATES).into()),
+        (a, b) => Ok(a.or(b)),
     }
 }
 
-/// Run command `id` for the app, asked of `second` first (see [`joined`]).
-fn run_gated(app: &mut PhotocraftApp, second: Gate, id: &str, params: Value) -> Result<Value, String> {
-    if let Some(gate) = second {
-        gate(id, &params).map_err(|e| e.to_string())?;
-    }
-    app.run(id, params)
-}
+/// Why a command on a document the script holds fails once that document is closed.
+const CLOSED: &str = "The document is no longer open.";
 
 /// [`ScriptCommands`] through the app, as the run's own starter: a run started by automation
 /// keeps automation's gates (the app's and the engine's) for every command it runs. Either way its
@@ -191,8 +193,6 @@ struct AppCommands<'a> {
     app: &'a mut PhotocraftApp,
     automation: bool,
     gate: Gate,
-    /// A second engine gate its commands must pass too (see [`joined`]).
-    second: Gate,
     /// What the run's commands have taken of the app so far.
     budget: &'a mut RunBudget,
 }
@@ -228,6 +228,12 @@ impl AppCommands<'_> {
 impl ScriptCommands for AppCommands<'_> {
     fn execute(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         let target = params.as_object_mut().and_then(|m| m.remove(ON_DOCUMENT)).and_then(|v| v.as_u64());
+        // A closed document makes nothing: refused before anything is charged.
+        if let Some(serial) = target
+            && !self.app.session.documents().iter().any(|d| d.serial == serial)
+        {
+            return Err(tl!(CLOSED).to_owned());
+        }
         // Counting the copies walks the layers: checked first, and its time is the app's too.
         self.budget.open()?;
         let started = web_time::Instant::now();
@@ -247,18 +253,17 @@ impl ScriptCommands for AppCommands<'_> {
         }
         // A command that panics leaves the app's input provenance as it was, too: the panic goes
         // on to the run's guard once it is put back.
-        let second = self.second;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if let Some(serial) = target
                 && !self.app.session.active().is_some_and(|d| d.serial == serial)
             {
                 if !self.app.session.documents().iter().any(|d| d.serial == serial) {
-                    return Err(tl!("The document is no longer open.").to_owned());
+                    return Err(tl!(CLOSED).to_owned());
                 }
                 // Refused for another reason (automation's policy): that reason, not a closed document.
-                run_gated(self.app, second, "document.activate", json!({ "serial": serial }))?;
+                self.app.run("document.activate", json!({ "serial": serial }))?;
             }
-            run_gated(self.app, second, id, params)
+            self.app.run(id, params)
         }));
         self.app.automation_input = was;
         self.app.programmatic_playback = was_programmatic;
@@ -300,8 +305,6 @@ pub(crate) struct Runtime {
     output_open: bool,
     /// Numbers the dialogs, so each one's answer is kept apart from every other prompt's.
     dialogs: u64,
-    /// While a Browse pick runs under two gates: the second (see [`joined`]), for a run it starts.
-    second_gate: Gate,
 }
 
 struct Active {
@@ -316,9 +319,6 @@ struct Active {
     /// The engine's gate it was started under (the control channel's, an agent's): its commands
     /// run under it.
     gate: Gate,
-    /// A second engine gate its commands must pass too (a Browse pick answered under another
-    /// gate than the one that opened it; see [`joined`]).
-    second: Gate,
     /// What its commands have taken of the app.
     budget: RunBudget,
     started_ms: f64,
@@ -329,6 +329,9 @@ struct Active {
     windows: std::collections::BTreeMap<u32, DialogId>,
     /// Its shown palettes, by window id, with their controls.
     palettes: std::collections::BTreeMap<u32, Value>,
+    /// The user cancelled its last file picker: the next one asks first, in a dialog with Stop
+    /// Script (see [`ask_again`]).
+    cancelled_picker: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -348,7 +351,9 @@ impl Runtime {
 
     /// Keep `text`, one log row per line it holds: the output window lays out rows of one line.
     fn log_line(&mut self, text: &str) {
-        for line in text.lines() {
+        // An empty line is a row too: `lines` gives none for it.
+        let lines: Box<dyn Iterator<Item = &str>> = if text.is_empty() { Box::new(std::iter::once("")) } else { Box::new(text.lines()) };
+        for line in lines {
             let mut chars = line.chars();
             let mut line: String = chars.by_ref().take(LOG_LINE_CHARS).collect();
             if chars.next().is_some() {
@@ -378,8 +383,6 @@ pub(crate) fn start(app: &mut PhotocraftApp, start: ScriptStart) -> Result<Value
     // a run it starts is automation's all the same, and keeps the app's command policy too.
     let automation = app.automation_input || app.session.authorize.is_some();
     let gate = app.session.authorize.or(if automation { app.services.automation_authorize } else { None });
-    // Set only while a Browse pick runs under two gates.
-    let second = app.scripts.second_gate;
     app.scripts.run = Some(Active {
         run,
         name: name.clone(),
@@ -387,12 +390,12 @@ pub(crate) fn start(app: &mut PhotocraftApp, start: ScriptStart) -> Result<Value
         dialog_args: Value::Null,
         automation,
         gate,
-        second,
         budget: RunBudget::default(),
         started_ms: crate::gpu_canvas::now_ms(),
         wrote: false,
         windows: std::collections::BTreeMap::new(),
         palettes: std::collections::BTreeMap::new(),
+        cancelled_picker: false,
     });
     let template = "Running script {name}…";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
@@ -465,38 +468,34 @@ fn is_js(name: &str) -> bool {
 /// action scripts as before.
 fn browse(app: &mut PhotocraftApp) -> Result<Value, String> {
     let request = in_last_dir(app, PickRequest::open("script").filter(tl!("Scripts"), &["jsx", "js", "jsxbin", "psjs", "ccjs", "json", "txt", "pcdroplet"]));
-    // The pick is answered in a later frame: what it runs keeps the gates of the request that
-    // opened the picker, and gains those of the frame that answers it (an agent may answer a
+    // The pick is answered in a later frame: what it runs keeps the gate of the request that
+    // opened the picker, or takes the one of the frame that answers it (an agent may answer a
     // picker a person opened).
     let opened = (app.automation_input, app.session.authorize.or(if app.automation_input { app.services.automation_authorize } else { None }));
     app.ask_file(request, move |app, picked| {
         let automation = opened.0 || app.automation_input;
-        // Both gates must allow what it runs: the opener's and the answerer's.
         let answering = app.session.authorize.or(if app.automation_input { app.services.automation_authorize } else { None });
-        let (gate, second) = joined(opened.1, answering);
+        let gate = joined(opened.1, answering).inspect_err(|e| app.scripts.log_line(e))?;
         let was = (std::mem::replace(&mut app.automation_input, automation), std::mem::replace(&mut app.session.authorize, gate));
-        app.scripts.second_gate = second;
         // Put back on a panic too: a later frame must not keep this pick's gates.
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_picked(app, picked, second)));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_picked(app, picked)));
         (app.automation_input, app.session.authorize) = was;
-        app.scripts.second_gate = None;
         ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
 
 /// Run the file Browse picked: a JavaScript file as a script, anything else as an action script.
-/// `second`: a gate the command must pass too (see [`joined`]).
-fn run_picked(app: &mut PhotocraftApp, picked: Picked, second: Gate) -> Result<Value, String> {
+fn run_picked(app: &mut PhotocraftApp, picked: Picked) -> Result<Value, String> {
     match picked {
         Picked::Paths(paths) => {
             let Some(path) = paths.into_iter().next() else { return Err(crate::file_dialog::CANCELLED.into()) };
             let path = path.to_string_lossy().into_owned();
             if is_js(&path) {
-                run_gated(app, second, "file.scripts.run", json!({ "path": path }))
+                app.run("file.scripts.run", json!({ "path": path }))
             } else {
                 // An action script: the engine reads and runs it.
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
-                let ran = run_gated(app, second, "file.scripts.browse", json!({ "path": path }));
+                let ran = app.run("file.scripts.browse", json!({ "path": path }));
                 ran_action_script(app, &name, ran)
             }
         }
@@ -507,9 +506,9 @@ fn run_picked(app: &mut PhotocraftApp, picked: Picked, second: Gate) -> Result<V
                 photocraft_engine::script_cmds::runnable("file.scripts.run", &name).map_err(|e| e.to_string())?;
                 let template = "{name} is not UTF-8 text.";
                 let source = String::from_utf8(bytes).map_err(|_| crate::i18n::fmt(tl!(template), &[("name", &name)]))?;
-                run_gated(app, second, "file.scripts.run", json!({ "name": name, "source": source }))
+                app.run("file.scripts.run", json!({ "name": name, "source": source }))
             } else {
-                let ran = run_gated(app, second, "file.scripts.browse", json!({ "name": name, "script": String::from_utf8_lossy(&bytes) }));
+                let ran = app.run("file.scripts.browse", json!({ "name": name, "script": String::from_utf8_lossy(&bytes) }));
                 ran_action_script(app, &name, ran)
             }
         }
@@ -553,10 +552,10 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // so it is pumped all the same. The run is taken out while it pumps, so its commands can go
     // through the app.
     let Some(mut active) = app.scripts.run.take() else { return };
-    let (automation, gate, second) = (active.automation, active.gate, active.second);
+    let (automation, gate) = (active.automation, active.gate);
     app.scripts.pumping = true;
     let pumped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        active.run.pump(&mut AppCommands { app: &mut *app, automation, gate, second, budget: &mut active.budget }, PUMP_BUDGET)
+        active.run.pump(&mut AppCommands { app: &mut *app, automation, gate, budget: &mut active.budget }, PUMP_BUDGET)
     }));
     app.scripts.pumping = false;
     let events = match pumped {
@@ -662,7 +661,11 @@ fn reply(app: &mut PhotocraftApp, is: impl Fn(&Open) -> bool, value: Value) {
         // Asked again: a dialog the answer closed opens anew, and a ScriptUI window still open
         // waits again as the script left it (the event and the values sent with it dropped, so
         // an agent's edits don't ride on a later click of the user's).
-        if let Some((kind, args)) = app.scripts.run.as_ref().and_then(|a| Some((a.dialog?.kind, a.dialog_args.clone()))) {
+        if let Some((kind, mut args)) = app.scripts.run.as_ref().and_then(|a| Some((a.dialog?.kind, a.dialog_args.clone()))) {
+            // A prompt asked again keeps the text its refused answer gave, as the dialog showed it.
+            if let (ScriptDialog::Prompt, Value::String(text)) = (kind, &value) {
+                args = keep_text(args, text);
+            }
             open_dialog(app, kind, &args);
         }
         return;
@@ -681,6 +684,22 @@ fn deliver(app: &mut PhotocraftApp, is: impl Fn(&Open) -> bool, value: Value) {
         a.run.cancel();
         app.scripts.log_line(&e);
     }
+}
+
+/// A prompt's arguments (`[message, text, title]`) with `text` as its text.
+fn keep_text(args: Value, text: &str) -> Value {
+    let mut list = match args {
+        Value::Array(list) => list,
+        _ => Vec::new(),
+    };
+    if list.is_empty() {
+        list.push(Value::String(String::new()));
+    }
+    if list.len() < 2 {
+        list.push(Value::Null);
+    }
+    list[1] = Value::String(text.to_owned());
+    Value::Array(list)
 }
 
 // ---------- dialogs ----------
@@ -748,14 +767,19 @@ fn open_dialog(app: &mut PhotocraftApp, kind: ScriptDialog, args: &Value) {
     let arg = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or_default().to_owned();
     app.scripts.dialogs += 1;
     let token = app.scripts.dialogs;
+    let instance = ("script-dialog", token);
     if kind.picker() {
+        let again = app.scripts.run.as_ref().is_some_and(|a| a.cancelled_picker);
+        let id = again.then(|| app.framework.dialogs.open(ask_again(&name).instance(instance)));
         if let Some(a) = app.scripts.run.as_mut() {
-            a.dialog = Some(Open { kind, id: None, token });
+            a.dialog = Some(Open { kind, id, token });
             a.dialog_args = args.clone();
         }
-        return ask_picker(app, token, kind, args);
+        if !again {
+            ask_picker(app, token, kind, args);
+        }
+        return;
     }
-    let instance = ("script-dialog", token);
     let id = match kind {
         ScriptDialog::Alert => {
             // Escape is OK, as before Stop Script was offered: stopping is asked for by name.
@@ -883,6 +907,19 @@ fn picker_request(kind: ScriptDialog, args: &Value) -> PickRequest {
     }
 }
 
+/// What a script that asks for a file again after the user cancelled its picker shows first. The
+/// system's file dialog can hold the whole window (a sheet, an app-modal window) so the Stop
+/// window can't be clicked, and a script could open the next one at once: this dialog is the
+/// app's own, with Stop Script.
+fn ask_again(name: &str) -> StandardPrompt {
+    StandardPrompt::custom(tl!("The script asks for a file again."))
+        .title(title(name, ""))
+        .button(PromptChoice::Proceed, tl!("Choose…"))
+        .button(PromptChoice::Cancel, tl!("Cancel"))
+        .button(PromptChoice::Alternate, tl!(STOP_SCRIPT))
+        .alternate_role(DialogRole::Other)
+}
+
 /// Show the app's file dialog for picker `token`, and answer the run with what the user chose.
 fn ask_picker(app: &mut PhotocraftApp, token: u64, kind: ScriptDialog, args: &Value) {
     let multiple = args.get("multiple").and_then(Value::as_bool).unwrap_or(false);
@@ -895,6 +932,9 @@ fn ask_picker(app: &mut PhotocraftApp, token: u64, kind: ScriptDialog, args: &Va
             return Ok(Value::Null);
         }
         let text = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+        if let Some(a) = app.scripts.run.as_mut() {
+            a.cancelled_picker = matches!(chosen, Picked::Cancelled);
+        }
         let value = match chosen {
             Picked::Paths(paths) if multiple => json!(paths.into_iter().map(text).collect::<Vec<_>>()),
             Picked::Paths(paths) => json!(paths.into_iter().next().map(text)),
@@ -904,7 +944,11 @@ fn ask_picker(app: &mut PhotocraftApp, token: u64, kind: ScriptDialog, args: &Va
             Picked::Contents(files) if multiple => json!(files.into_iter().map(|(n, _)| n).collect::<Vec<_>>()),
             Picked::Contents(files) => json!(files.into_iter().next().map(|(n, _)| n)),
             Picked::Unavailable(why) | Picked::Failed(why) => {
-                app.ui.status = why;
+                let template = "The script's file dialog could not open: {error}";
+                let message = crate::i18n::fmt(tl!(template), &[("error", &why)]);
+                app.scripts.log_line(&message);
+                app.scripts.output_open = true;
+                app.ui.status = message;
                 app.ui.status_error = true;
                 Value::Null
             }
@@ -913,10 +957,16 @@ fn ask_picker(app: &mut PhotocraftApp, token: u64, kind: ScriptDialog, args: &Va
         reply(app, |open| open.token == token, value);
         Ok(Value::Null)
     });
-    if asked.is_err() {
-        // No file dialog here, or another is open: the script sees a cancelled picker. The app's
-        // own answer, not automation's, so it is not judged (judged, a refusal would ask again
-        // and fail the same way).
+    if let Err(why) = asked {
+        // No file dialog here, or another is open: the script sees a cancelled picker, and the
+        // user why. The app's own answer, not automation's, so it is not judged (judged, a
+        // refusal would ask again and fail the same way).
+        let template = "The script's file dialog could not open: {error}";
+        let message = crate::i18n::fmt(tl!(template), &[("error", &why)]);
+        app.scripts.log_line(&message);
+        app.scripts.output_open = true;
+        app.ui.status = message;
+        app.ui.status_error = true;
         deliver(app, |open| open.token == token, Value::Null);
     }
 }
@@ -946,12 +996,19 @@ pub(crate) fn waits_at(app: &PhotocraftApp) -> Option<DialogId> {
 /// through [`PROMPT_FAMILY`]). A dialog closed from outside answers as Escape would.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     take_windows(app);
-    let Some(Open { kind, id: Some(id), .. }) = app.scripts.run.as_ref().and_then(|a| a.dialog) else { return };
+    let Some(Open { kind, id: Some(id), token }) = app.scripts.run.as_ref().and_then(|a| a.dialog) else { return };
     if matches!(kind, ScriptDialog::Prompt | ScriptDialog::Window) {
         return;
     }
     let yes = match app.framework.dialogs.take_by_id::<StandardPrompt>(id) {
         Some(DialogResult::Ok(answer)) if answer.choice == PromptChoice::Alternate => return stop_at(app, id),
+        // Asked again for a file: Choose… shows the picker.
+        Some(DialogResult::Ok(answer)) if kind.picker() && answer.choice == PromptChoice::Proceed => {
+            let Some(a) = app.scripts.run.as_mut() else { return };
+            a.dialog = Some(Open { kind, id: None, token });
+            let args = a.dialog_args.clone();
+            return ask_picker(app, token, kind, &args);
+        }
         Some(DialogResult::Ok(answer)) => answer.choice == PromptChoice::Proceed,
         Some(_) => false,
         None if app.framework.dialogs.stack().ids().any(|d| d == id) => return,
