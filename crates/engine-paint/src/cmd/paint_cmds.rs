@@ -283,20 +283,20 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Measured Smooth black→white Y on a 32-bit Grayscale mask (#18672), at t = 0, 1/20, …, 1.
 const GRAY32_SMOOTH_Y: [f32; 21] = [
-    0.0000, 0.0000, 0.0005, 0.0021, 0.0057, 0.0125, 0.0235, 0.0397, 0.0618, 0.0903, 0.1250, 0.1676, 0.2211, 0.2860, 0.3635, 0.4532, 0.5543, 0.6650,
-    0.7810, 0.8968, 1.0000,
+    0.0000, 0.0000, 0.0005, 0.0021, 0.0057, 0.0125, 0.0235, 0.0397, 0.0618, 0.0903, 0.1250, 0.1676, 0.2211, 0.2860, 0.3635, 0.4532, 0.5543, 0.6650, 0.7810,
+    0.8968, 1.0000,
 ];
 
 /// Measured Perceptual black→white Y on a 32-bit Grayscale mask (#18672).
 const GRAY32_PERCEPTUAL_Y: [f32; 21] = [
-    0.0000, 0.0000, 0.0002, 0.0012, 0.0035, 0.0083, 0.0172, 0.0315, 0.0531, 0.0838, 0.1250, 0.1779, 0.2431, 0.3200, 0.4085, 0.5061, 0.6098, 0.7163,
-    0.8199, 0.9163, 1.0000,
+    0.0000, 0.0000, 0.0002, 0.0012, 0.0035, 0.0083, 0.0172, 0.0315, 0.0531, 0.0838, 0.1250, 0.1779, 0.2431, 0.3200, 0.4085, 0.5061, 0.6098, 0.7163, 0.8199,
+    0.9163, 1.0000,
 ];
 
 /// Measured Smooth opacity fade (0→1 toward the transparent end) on a Gray32 mask (#18672).
 const GRAY32_SMOOTH_OPACITY_FADE: [f32; 21] = [
-    0.000000, 0.103300, 0.219300, 0.335400, 0.446100, 0.547300, 0.637000, 0.714500, 0.779400, 0.832900, 0.875500, 0.909691, 0.938223, 0.960297,
-    0.976527, 0.987532, 0.994308, 0.997944, 0.999505, 0.999955, 1.000000,
+    0.000000, 0.103300, 0.219300, 0.335400, 0.446100, 0.547300, 0.637000, 0.714500, 0.779400, 0.832900, 0.875500, 0.909691, 0.938223, 0.960297, 0.976527,
+    0.987532, 0.994308, 0.997944, 0.999505, 0.999955, 1.000000,
 ];
 
 /// CIE Y of linearised sRGB for a 32-bit Grayscale mask stop (#18672).
@@ -319,13 +319,7 @@ fn gray32_mask_flat_stops(stops: Vec<(f32, [f32; 4])>) -> Vec<(f32, [f32; 4])> {
 
 /// Smooth / Perceptual on a Gray32 mask: endpoint CIE Y densified with a measured Y ease; opacity
 /// stays display-referred and may follow a measured fade (#18672).
-fn gray32_mask_eased_stops(
-    s: &Session,
-    p: &Value,
-    fg: [f32; 4],
-    y_table: &[f32; 21],
-    opacity_fade: Option<&[f32; 21]>,
-) -> Result<Vec<(f32, [f32; 4])>> {
+fn gray32_mask_eased_stops(s: &Session, p: &Value, fg: [f32; 4], y_table: &[f32; 21], opacity_fade: Option<&[f32; 21]>) -> Result<Vec<(f32, [f32; 4])>> {
     let (colors, opacity) = match split_stops(s, p, fg)? {
         Some((cs, os)) => {
             let colors: Vec<(f32, [f32; 4])> = cs
@@ -344,11 +338,7 @@ fn gray32_mask_eased_stops(
                     let colors: Vec<[f32; 4]> =
                         p.get("colors").and_then(Value::as_array).map(|a| a.iter().map(|v| color(Some(v), fg)).collect()).unwrap_or_else(|| vec![fg]);
                     let n = colors.len();
-                    colors
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, c)| (if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 }, c))
-                        .collect()
+                    colors.into_iter().enumerate().map(|(i, c)| (if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 }, c)).collect()
                 }
             };
             let opacity: Vec<(f32, f32)> = stops.iter().map(|(t, c)| (*t, c[3])).collect();
