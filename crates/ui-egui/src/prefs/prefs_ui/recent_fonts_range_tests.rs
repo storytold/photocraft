@@ -2,8 +2,10 @@ use std::sync::Arc;
 
 use craft::host::{AppInfo, Host};
 use craft::i18n::{Format, I18n, Lang};
-use craft::ui::runtime::env::{RootEnv, Word, Words};
+use craft::ui::runtime::env::{Env, RootEnv, Word, Words};
 use craft::ui::runtime::frame::{FrameInput, set_input};
+use craft::ui::runtime::words::CommonWords;
+use craft::ui::sections::SectionWords;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -71,7 +73,16 @@ fn dismiss_alert(h: &mut H, language: &str) {
     let alert = h.get_by_role(Role::AlertDialog);
     assert_eq!(alert.accesskit_node().label().as_deref(), Some(title.as_ref()));
     assert_eq!(alert.accesskit_node().description().as_deref(), Some(expected.as_str()));
-    assert_eq!(alert.query_all_by_role(Role::Button).count(), 1);
+    // The hosted alert resolves its buttons in the root scope, outside Preferences' draft locale scope.
+    let chrome = Env::of_root(h.state().ctx());
+    let ok = chrome.view().resolve(&chrome.words::<CommonWords>().ok);
+    let close = chrome.view().resolve(&chrome.words::<SectionWords>().close);
+    let buttons: Vec<_> = alert.query_all_by_role(Role::Button).map(|button| button.accesskit_node().label()).collect();
+    assert_eq!(buttons.iter().filter(|label| label.as_deref() == Some(ok.as_str())).count(), 1, "{buttons:?}");
+    assert!(
+        buttons.len() <= 2 && buttons.iter().all(|label| matches!(label.as_deref(), Some(name) if name == ok.as_str() || name == close.as_str())),
+        "the only optional control is the standard title-row Close button: {buttons:?}",
+    );
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
     assert_eq!(h.query_all_by_role(Role::AlertDialog).count(), 0);
