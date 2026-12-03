@@ -77,9 +77,10 @@ impl Before {
     }
 }
 
-/// Commands whose explicit `layer` names source content rather than a default target.
+/// Commands whose explicit `layer` names source content rather than a default target (for
+/// `type.create`, the empty layer that becomes the text).
 pub(crate) fn needs_source_layer(id: &str) -> bool {
-    matches!(id, "layer.new.frame" | "select.loadSelection" | "type.createSelection" | "edit.checkSpelling")
+    matches!(id, "layer.new.frame" | "select.loadSelection" | "type.createSelection" | "edit.checkSpelling" | "type.create")
 }
 
 /// `params` with its `layer` id made portable (see the module doc).

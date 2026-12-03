@@ -80,3 +80,25 @@ fn a_recording_replays_on_a_document_with_other_layer_ids() {
     assert_eq!(text.as_deref(), Some("Hi"), "the typed text replayed as one step");
     assert!(s.documents()[0].doc.layer(LayerId(bg)).is_some());
 }
+
+/// Type into the active empty layer names that layer: it becomes the text layer in place, so the
+/// recorded step keeps it and the replay types into the same layer instead of a new one.
+#[test]
+fn typing_into_the_active_empty_layer_replays_into_that_layer() {
+    let mut s = session();
+    let blank = new_layer(&mut s, "Caption");
+    s.execute("actions.record", json!({"name": "Caption"})).unwrap();
+    s.execute("type.create", json!({"x": 2, "y": 20, "text": "Hi", "size": 12, "layer": blank})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let steps = s.execute("actions.get", json!({"action": "Caption"})).unwrap()["steps"].clone();
+    assert_eq!(steps[0][1]["layer"], "Caption", "{steps}");
+
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    let caption = new_layer(&mut s, "Caption");
+    let layers = s.active().unwrap().doc.walk().len();
+    let played = s.execute("actions.play", json!({"action": "Caption"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let d = &s.active().unwrap().doc;
+    assert_eq!(d.walk().len(), layers, "no layer was added");
+    assert!(matches!(d.layer(LayerId(caption)).map(|l| &l.content), Some(photocraft_doc::LayerContent::Text(_))), "the layer became the text");
+}

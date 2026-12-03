@@ -145,3 +145,17 @@ fn a_merge_of_layers_far_apart_is_refused_rather_than_rendered_empty() {
     s.execute("layer.select", json!({"layer": ids[1].0})).unwrap();
     refused(&mut s, "layer.mergeDown", json!({"layer": ids[1].0}), "in bands past the limit of 1073741824 pixels");
 }
+
+/// Copy Merged composites only what the selection covers, so a small selection on the largest
+/// canvas copies its pixels instead of being refused for the whole canvas.
+#[test]
+fn copy_merged_of_a_small_selection_on_the_largest_canvas_copies() {
+    let (mut s, _) = huge("white");
+    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 20})).unwrap();
+    s.execute("edit.copyMerged", json!({})).unwrap();
+    let clip = s.clipboard.as_ref().expect("a clip");
+    assert!(clip.bounds.width() <= 20 && clip.bounds.height() <= 20, "{:?}", clip.bounds);
+    let (shape, paper) = (clip.surface.rgba(15, 15), clip.surface.rgba(6, 6));
+    assert!(shape[3] > 0.99 && paper[3] > 0.99, "both the shape and the background are copied");
+    assert!(shape[2] < paper[2], "the shape is over the background: {shape:?} {paper:?}");
+}

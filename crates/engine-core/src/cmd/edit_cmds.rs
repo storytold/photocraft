@@ -286,20 +286,24 @@ fn lift_region(src: &Surface, sel: Option<&Surface>, r: Rect, n: usize) -> Resul
     Ok(px)
 }
 
-/// Merged composite of the visible document as a surface in the document's format.
-fn merged_surface(doc: &Document, what: &str) -> Result<Surface> {
+/// Merged composite of the visible document over `area` as a surface in the document's format
+/// (the rest of the surface stays empty).
+fn merged_surface(doc: &Document, area: Rect, what: &str) -> Result<Surface> {
     let fmt = doc.pixel_format();
     let fmt = PixelFormat::new(fmt.mode, fmt.sample, true);
-    // The composite is a surface the size of the canvas: one past the budget can't be held.
-    crate::allocation::check_layer(doc.bounds(), fmt.bytes_per_pixel() as u64, what)?;
-    Ok(photocraft_compose::flatten_to_surface(doc, fmt, None))
+    // The composite holds all of `area`: one past the budget can't be held.
+    crate::allocation::check_layer(area, fmt.bytes_per_pixel() as u64, what)?;
+    Ok(photocraft_compose::composite_to_surface(doc, area, fmt, None))
 }
 
 fn copy(s: &mut Session, merged: bool, what: &str) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let clip = if merged {
-        lift(&merged_surface(&d.doc, what)?, d.doc.selection.as_ref(), canvas)?
+        // Only what the selection covers is composited, so a small selection on a huge canvas
+        // copies as cheaply as on a small one.
+        let area = d.doc.selection.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas));
+        lift(&merged_surface(&d.doc, area, what)?, d.doc.selection.as_ref(), canvas)?
     } else {
         let id = d.active_layer.ok_or(EngineError::Other("no active layer".into()))?;
         let several = multi_copy_ids(d);
@@ -318,7 +322,7 @@ fn copy(s: &mut Session, merged: bool, what: &str) -> Result<Value> {
                 for l in &mut shown.layers {
                     l.visible = true;
                 }
-                let clip = lift(&merged_surface(&shown, what)?, None, canvas)?;
+                let clip = lift(&merged_surface(&shown, shown.bounds(), what)?, None, canvas)?;
                 let bounds = if clip.bounds.is_empty() { canvas } else { clip.bounds };
                 Clip { components: None, layers, bounds, ..clip }
             }

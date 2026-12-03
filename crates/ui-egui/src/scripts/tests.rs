@@ -590,6 +590,8 @@ fn a_picker_that_cant_open_answers_null_whatever_automations_policy() {
     settle(app);
     app.automation_input = false;
     assert_eq!(*log.answers.borrow(), [Value::Null]);
+    // Not a silent cancel: the user is told the dialog could not open.
+    assert!(app.scripts.log.iter().any(|l| l.contains("could not open")), "{:?}", app.scripts.log);
 }
 
 /// While a script waits at a file picker, which has no Stop Script, the Stop window stays: a
@@ -620,6 +622,33 @@ fn a_run_at_a_file_picker_can_be_stopped_and_a_late_answer_is_nobodys() {
     h.run_steps(4);
     assert_eq!(h.state().ui.status, ended, "the late answer is nobody's");
     assert!(log.answers.borrow().is_empty());
+}
+
+/// The system's file dialog can hold the whole window, so its Stop window can't be clicked: a
+/// script that asks for a file again after the user cancelled its picker asks first in the app's
+/// own dialog, which has Stop Script. Choose… shows the picker.
+#[test]
+fn a_picker_asked_again_after_a_cancel_offers_stop_script() {
+    let twice = || vec![vec![dialog(ScriptDialog::OpenFile, json!({})), dialog(ScriptDialog::OpenFile, json!({}))]];
+    let log = Log::default();
+    let mut h = harness(twice(), &log, vec![Picked::Cancelled]);
+    start_named(h.state_mut(), "nag.jsx");
+    h.run_steps(6);
+    assert_eq!(*log.answers.borrow(), [Value::Null], "the first picker was cancelled");
+    h.get_by_label("Stop Script").click();
+    h.run_steps(6);
+    assert_eq!(log.cancels.get(), 1, "the run was stopped");
+    assert_eq!(log.answers.borrow().len(), 1, "the second picker got no answer");
+    assert!(!h.state().scripts.running() && !h.state().dialog_open());
+
+    let log = Log::default();
+    let mut h = harness(twice(), &log, vec![Picked::Cancelled, Picked::Paths(vec!["/tmp/a.jpg".into()])]);
+    start_named(h.state_mut(), "pick.jsx");
+    h.run_steps(6);
+    h.get_by_label("Choose…").click();
+    h.run_steps(6);
+    assert_eq!(*log.answers.borrow(), [Value::Null, json!("/tmp/a.jpg")]);
+    assert!(!h.state().scripts.running());
 }
 
 /// `file.scripts.run` starts a run however it is reached: the menu, or `engine.execute`'s path
@@ -788,6 +817,10 @@ fn a_command_naming_its_document_runs_on_that_document() {
     assert_eq!(layer_names(&app)[0], "There");
     let gone = commands(&mut app, &mut budget).execute("layer.new.layer", json!({ON_DOCUMENT: 9999})).unwrap_err();
     assert!(gone.contains("no longer open"), "{gone}");
+    // A closed document makes nothing, so it takes nothing of the run's layers.
+    let mut budget = RunBudget { layers: MAX_RUN_LAYERS - 1, ..RunBudget::default() };
+    assert!(commands(&mut app, &mut budget).execute("layer.new.layer", json!({ON_DOCUMENT: 9999})).is_err());
+    commands(&mut app, &mut budget).execute("layer.new.layer", json!({"name": "Last", ON_DOCUMENT: first})).unwrap();
 }
 
 /// A document the policy won't switch to is refused with the policy's reason.
