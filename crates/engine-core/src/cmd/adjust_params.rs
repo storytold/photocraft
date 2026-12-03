@@ -53,9 +53,10 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
         return s.edit(label, |doc, _| {
             let bounds = doc.bounds();
             let selection = doc.selection.clone();
+            let icc = doc.icc_profile.clone();
             let surf = paint_surface(doc, id, p)?;
             let extent = bounds.union(&surf.content_bounds());
-            crate::color_channels::adjust(surf, colors, &adj, selection.as_ref(), extent)?;
+            crate::color_channels::adjust(surf, colors, &adj, selection.as_ref(), extent, icc.as_ref())?;
             Ok(Value::Null)
         });
     }
@@ -156,9 +157,9 @@ mod tests {
     #[test]
     fn gray_gamma_22_exposure_command_and_layer_match() {
         let area = Rect::new(0, 0, 3, 1);
-        for depth in [8, 16] {
+        for (depth, sample) in [(8, photocraft_color::SampleType::U8), (16, photocraft_color::SampleType::U16)] {
             for (profile, want) in [("gray-gamma-2.2", 175.4), ("dot-gain-20-compat", 191.0), ("sgray", 191.0), ("none", 191.0)] {
-                let adjusted = |command: &str| {
+                let adjusted = |command: &str, params: Value| {
                     let mut s = Session::new();
                     s.execute("file.new", json!({"width": 3, "height": 1, "mode": "gray", "depth": depth, "background": "white"})).unwrap();
                     s.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
@@ -168,15 +169,17 @@ mod tests {
                         Ok(())
                     })
                     .unwrap();
-                    s.execute(command, json!({"exposure": 1.0})).unwrap();
+                    s.execute(command, params).unwrap();
                     photocraft_compose::render(&s.active().unwrap().doc, area).px
                 };
-                let pixels = adjusted("image.adjustments.exposure");
-                let layer = adjusted("layer.newAdjustmentLayer.exposure");
-                let quantum = if depth == 8 { 1.0 / 255.0 } else { 1.0 / 65535.0 };
+                let pixels = adjusted("image.adjustments.exposure", json!({"exposure": 1.0}));
+                let gray_channel = adjusted("image.adjustments.exposure", json!({"exposure": 1.0, "target": {"color": 0}}));
+                let layer = adjusted("layer.newAdjustmentLayer.exposure", json!({"exposure": 1.0}));
+                let quantum = 1.0 / photocraft_compose::adjustment_quantum(sample).unwrap();
                 for (a, b) in pixels.iter().zip(&layer) {
                     assert!((a[0] - b[0]).abs() < quantum + f32::EPSILON, "{profile} {depth}-bit: command {a:?}, layer {b:?}");
                 }
+                assert_eq!(gray_channel, pixels, "{profile} {depth}-bit: targeting the gray component uses the same transfer");
                 assert!((pixels[1][0] * 255.0 - want).abs() < 0.6, "{profile} {depth}-bit: {:?}", pixels[1]);
             }
         }
