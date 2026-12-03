@@ -44,6 +44,10 @@ mod count_readout_tests;
 mod note_show_on_new_tests;
 
 #[cfg(test)]
+#[path = "../notes_panel_layout_tests.rs"]
+mod notes_panel_layout_tests;
+
+#[cfg(test)]
 #[path = "../count_options_bar_tests.rs"]
 mod count_options_bar_tests;
 
@@ -137,7 +141,7 @@ pub(crate) fn enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
         "window.panel.measurementLog" => Some(crate::panel_docking::is_shown(app, MEASUREMENT_LOG)),
-        "window.panel.notes" => Some(crate::panel_docking::is_shown(app, NOTES)),
+        "window.panel.notes" => Some(crate::panel_docking::is_checked(app, NOTES)),
         "image.analysis.rulerTool" => Some(app.ui.tool == Tool::Ruler),
         "image.analysis.countTool" => Some(app.ui.tool == Tool::Count),
         // The data point set is always Custom until named presets are supported.

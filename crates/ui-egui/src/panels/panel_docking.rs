@@ -6,7 +6,7 @@
 //! The lock is `app.workspaces.set.locked`.
 
 use craft::behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, PanelPlace, PanelState, Permissions, SplitSize, Target};
-use craft::behavior::{DockSide, EditEvent, EditEvents, IconId};
+use craft::behavior::{DocKey, DockSide, EditEvent, EditEvents, IconId};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -18,6 +18,10 @@ use craft::ui::docking::{
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::{
+    focus::{self, FocusTarget},
+    measure, overlay,
+};
 use serde_json::{Map, Value, json};
 
 use super::registry::{self, CANVAS, CANVAS_MIN, LEGACY_GROUPS, TOOLBAR};
@@ -57,6 +61,19 @@ pub(crate) fn is_front(app: &PhotocraftApp, id: &str) -> bool {
     layout.panel_state(&panel) == PanelState::Front || (layout.opens_in_flyout(&panel) && app.ui.flyout.as_ref() == Some(&panel))
 }
 
+/// Focuses a rendered panel control. A flyout chooses its initial stop when its popup finishes opening,
+/// so the control's focus request goes after that step.
+pub(crate) fn focus_panel_body(app: &mut PhotocraftApp, ui: &egui::Ui, panel: &'static str, target: DocKey) -> bool {
+    if ui.is_sizing_pass() || measure::active(ui.ctx()) {
+        return false;
+    }
+    if app.ui.flyout.as_deref() == Some(panel) && overlay::drawing_parent(ui.ctx()).is_some() {
+        app.dock_model.flyout_focus = Some((panel, target));
+        return true;
+    }
+    focus::request(ui.ctx(), FocusTarget::Doc(target))
+}
+
 /// Shows or hides panel `id` (an id or a label). `Some(true)` opens a hidden panel at its place, and brings a shown
 /// one to the front, expanding its minimized group; `Some(false)` closes it; `None` shows a panel that is hidden,
 /// minimized or behind another tab and closes one that is in front. A panel in a column collapsed to icons opens and
@@ -66,18 +83,17 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
     let owned = panel.to_owned();
     let show = show.unwrap_or_else(|| !is_front(app, panel));
     if app.ui.docking.layout().opens_in_flyout(&owned) {
-        app.ui.flyout = show.then_some(owned);
+        if show || app.ui.flyout.as_deref() == Some(panel) {
+            app.ui.flyout = show.then_some(owned);
+            app.dock_model.flyout_requested = true;
+        }
         return Ok(show);
     }
     if !show && !is_shown(app, panel) {
         return Ok(false);
     }
-    let action = if show { Action::open(owned.clone(), None) } else { Action::close(owned.clone()) };
-    apply(app, vec![action])?;
-    // A panel that opened into a column of icons shows in its flyout.
-    if show && app.ui.docking.layout().opens_in_flyout(&owned) {
-        app.ui.flyout = Some(owned);
-    }
+    let (action, reveal) = if show { (Action::open(owned.clone(), None), Some(owned)) } else { (Action::close(owned), None) };
+    apply_during(app, vec![action], false, reveal)?;
     Ok(show)
 }
 
@@ -88,13 +104,19 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
 /// While the dock pass runs on the app's context, the workspace is on screen: actions that pass the checks go to the
 /// pass, which hands them back to [`show`] to apply here when it ends, in the same frame.
 pub(crate) fn apply(app: &mut PhotocraftApp, actions: Vec<Action<String>>) -> Result<Vec<String>, String> {
-    apply_during(app, actions, false)
+    apply_during(app, actions, false, None)
 }
 
 /// [`apply`], for the actions of a dock pass whose divider drag or window move is still `dragging`: the steps of a
 /// drag change the workspace, and the layout is remembered once, when the drag commits ([`show`]).
-fn apply_during(app: &mut PhotocraftApp, actions: Vec<Action<String>>, dragging: bool) -> Result<Vec<String>, String> {
+/// A newly opened panel can ask us to reveal it if its destination is a column of icons.
+fn apply_during(app: &mut PhotocraftApp, actions: Vec<Action<String>>, dragging: bool, reveal: Option<String>) -> Result<Vec<String>, String> {
     let (next, closed) = planned(app, &actions)?;
+    // The dock may still be drawing the previous layout while it collects the open action.
+    if let Some(panel) = reveal.filter(|panel| next.layout().opens_in_flyout(panel)) {
+        app.ui.flyout = Some(panel);
+        app.dock_model.flyout_requested = true;
+    }
     if request_actions(app.ctx(), actions).is_ok() {
         return Ok(closed);
     }
@@ -172,11 +194,19 @@ impl PanelSpecs<String> for DockSpecs {
 pub(crate) struct DockModel {
     specs: Arc<Tracked<DockSpecs>>,
     keeps_toolbar: Arc<Tracked<BTreeSet<PanelKey>>>,
+    /// A panel command changed the flyout while the dock was drawing. The same press can dismiss the old flyout.
+    flyout_requested: bool,
+    flyout_focus: Option<(&'static str, DocKey)>,
 }
 
 impl Default for DockModel {
     fn default() -> Self {
-        DockModel { specs: Arc::default(), keeps_toolbar: Arc::new(Tracked::new(BTreeSet::from([PanelKey::of(TOOLBAR)]))) }
+        DockModel {
+            specs: Arc::default(),
+            keeps_toolbar: Arc::new(Tracked::new(BTreeSet::from([PanelKey::of(TOOLBAR)]))),
+            flyout_requested: false,
+            flyout_focus: None,
+        }
     }
 }
 
@@ -299,6 +329,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         app.ui.flyout = None;
     }
     let flyout = app.ui.flyout.clone();
+    app.dock_model.flyout_requested = false;
     let specs = dock_specs(app);
     let keeps_toolbar = Arc::clone(&app.dock_model.keeps_toolbar);
     let config = DockConfig::default().group_order_items(true).native_windows(cfg!(not(target_arch = "wasm32")));
@@ -325,7 +356,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     let dragging = dragging(&edit);
     let changes: Vec<Action<String>> = actions.into_iter().chain(requested).collect();
     let applied = !changes.is_empty()
-        && match apply_during(app, changes, dragging) {
+        && match apply_during(app, changes, dragging, None) {
             Ok(_) => true,
             Err(error) => {
                 app.ui.status = error;
@@ -341,9 +372,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             DockEvent::ToggleAutoCollapse => {
                 app.session.prefs.edit(|prefs| prefs.workspace.auto_collapse_icon_panels = !prefs.workspace.auto_collapse_icon_panels);
             }
-            DockEvent::FlyoutChanged { panel } => app.ui.flyout = panel,
+            DockEvent::FlyoutChanged { panel } if !app.dock_model.flyout_requested => app.ui.flyout = panel,
             _ => {}
         }
+    }
+    if let Some((panel, target)) = app.dock_model.flyout_focus.take()
+        && app.ui.flyout.as_deref() == Some(panel)
+    {
+        let _ = focus::request(&ctx, FocusTarget::Doc(target));
     }
     // Files dropped on a floating panel's own window open as documents, and the main window comes forward.
     if !window_files.is_empty() {
