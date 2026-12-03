@@ -1377,7 +1377,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.analysis.recordMeasurements",
             "Record Measurements",
             ["Image", "Analysis"],
-            r##"{"source":"auto|selection|ruler|count"="auto"} → appended Measurement Log rows (selection: summary + one row per feature)"##,
+            r##"{"source":"auto|selection|ruler|count"="auto","dateTime":str? (defaults to the current time)} → appended Measurement Log rows (selection: summary + one row per feature)"##,
             has_doc,
             record,
             true
@@ -1435,7 +1435,15 @@ pub fn specs() -> Vec<CommandSpec> {
             true
         ),
         spec!("measurementLog.list", "Measurement Log", [], r##"{} → rows and columns"##, always, log_list, false),
-        spec!("measurementLog.delete", "Delete Measurements", [], r##"{"rows":[ids]}|{"all":true}"##, has_log, log_delete, true),
+        spec!(
+            "measurementLog.delete",
+            "Delete Measurements",
+            [],
+            r##"{"rows":[ids]?,"all":bool?} (give rows or all:true; a rows array takes precedence) → {deleted,remaining}"##,
+            has_log,
+            log_delete,
+            true
+        ),
         spec!(
             "measurementLog.export",
             "Export Measurements…",
