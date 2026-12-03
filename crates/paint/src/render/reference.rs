@@ -17,6 +17,7 @@ impl BrushContext {
         let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
         let aliased = b.aliased && !dual;
         let wet = b.wet_edges && !dual && depth.is_none();
+        let measured_wet_hard_tip = if wet { self.measured_wet_hard_tip() } else { None };
         let noise = b.noise && !dual;
         let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
         let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
@@ -110,15 +111,15 @@ impl BrushContext {
                     continue;
                 }
                 if noise && val < 1.0 {
-                    let n = hash2(x, y, NOISE_SALT);
+                    let n = hash2(x, y, NOISE_SALT ^ b.seed);
                     let hard = if n < val { 1.0 } else { 0.0 };
-                    val += (hard - val) * 0.7;
+                    val += (hard - val) * 0.15;
                 }
                 if tex_tip {
                     val = mask_combine(b.texture.mode, val, self.texture_at(x, y), d.depth);
                 }
                 if wet {
-                    val *= wet_factor(rn);
+                    val = wet_coverage(val, rn, measured_wet_hard_tip);
                 }
                 if let Some(slot) = depth.as_deref_mut().and_then(|dp| dp.get_mut(yy * w + xx)) {
                     *slot = (1.0 - rn).clamp(0.0, 1.0);
@@ -248,7 +249,7 @@ fn feature_and_exceptional_dabs_match_scalar_bits() {
                 b.aliased = true;
                 b.square = true;
             }
-            3 => b.tip = TipShape::Sampled(tip.clone()),
+            3 => b.tip = TipShape::Sampled(tip.clone()).into(),
             4 => {
                 b.texture.enabled = true;
                 b.texture.each_tip = true;
@@ -337,7 +338,7 @@ fn general_loop_cases() -> Vec<(&'static str, BrushContext, Dab, bool, bool)> {
     };
     let ctx = |b: BrushSettings| BrushContext::new(&b);
     vec![
-        ("sampled", ctx(BrushSettings { tip: TipShape::Sampled(tip.clone()), ..base() }), dab(0.4, 1.0, 1.0), false, false),
+        ("sampled", ctx(BrushSettings { tip: TipShape::Sampled(tip.clone()).into(), ..base() }), dab(0.4, 1.0, 1.0), false, false),
         (
             "per-tip texture",
             ctx({
@@ -439,7 +440,7 @@ fn parallel_general_loop_matches_the_frozen_reference() {
 fn general_loop_survives_empty_rects_and_nan_dabs() {
     let _restore = RestoreThreshold;
     let tip = GrayTile::from_fn(8, 5, |x, y| ((x + y) % 7) as f32 / 6.0);
-    let sampled = BrushContext::new(&BrushSettings { tip: TipShape::Sampled(tip), ..Default::default() });
+    let sampled = BrushContext::new(&BrushSettings { tip: TipShape::Sampled(tip).into(), ..Default::default() });
     let plain = BrushContext::new(&BrushSettings::default());
     for threshold in [0, usize::MAX] {
         set_parallel_min_pixels(threshold);
