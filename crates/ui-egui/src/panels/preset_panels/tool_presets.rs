@@ -10,6 +10,10 @@ use crate::state::Tool;
 /// Gradient / Classic gradient mode sits outside the reference application's tool presets (#17494).
 const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
 
+/// Resize Windows to Fit lives in Preferences › Zoom Resizes Windows, not in [`crate::state::ToolOptions`].
+/// A Zoom preset still stores and restores it under this key (#18192).
+const ZOOM_RESIZES_WINDOWS: &str = "zoom_resizes_windows";
+
 /// Apply a tool preset: the engine sets the brush/colour, the shell switches tool and options.
 pub fn select(app: &mut PhotocraftApp, name: &str) {
     // PLAN: assumes `ToolOptions::crop` is `Clone + PartialEq` (tools-w45).
@@ -29,9 +33,11 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
         let mut stored = stored.clone();
         // PLAN: `tool_memory::upgrade(&mut Value)` per cx.P6 (tools-w71) does not exist at the base.
         crate::tool_memory::upgrade(&mut stored);
+        // Resize Windows to Fit is the preference, not a ToolOptions field (#18192).
+        let zoom_resizes = stored.get(ZOOM_RESIZES_WINDOWS).and_then(Value::as_bool);
         let mut cur = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
         if let (Some(c), Some(o)) = (cur.as_object_mut(), stored.as_object()) {
-            for (k, v) in o.iter().filter(|(k, _)| !NOT_IN_PRESETS.contains(&k.as_str())) {
+            for (k, v) in o.iter().filter(|(k, _)| !NOT_IN_PRESETS.contains(&k.as_str()) && k.as_str() != ZOOM_RESIZES_WINDOWS) {
                 // An object option (`sample_all`, one per tool) takes only the entries the
                 // preset stored, so the other tools' keep theirs (#5524).
                 match (c.get_mut(k), v) {
@@ -44,6 +50,9 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
         }
         if let Ok(opts) = serde_json::from_value(cur) {
             *app.ui.tool_options = opts;
+        }
+        if let Some(on) = zoom_resizes {
+            app.session.prefs.edit(|p| p.general.zoom_resizes_windows = on);
         }
     }
     // As the options bar does: a crop preset's ratio (or W x H) fits the frame at once.
@@ -67,6 +76,10 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
         && let Some(v) = all.get("sample_all").and_then(|m| m.get(&k))
     {
         own.insert("sample_all".into(), json!({ k: v }));
+    }
+    // Resize Windows to Fit is Preferences › Zoom Resizes Windows (#18192).
+    if tool == Tool::Zoom {
+        own.insert(ZOOM_RESIZES_WINDOWS.into(), json!(app.session.prefs().general.zoom_resizes_windows));
     }
     json!({"name": tool.label(), "tool": tool.id(), "options": {"toolOptions": own}})
 }
