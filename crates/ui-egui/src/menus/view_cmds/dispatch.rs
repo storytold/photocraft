@@ -139,7 +139,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // since a dash mark is not yet drawable in craft-menu — and an off item keeps its
         // not-checked mark while Extras is on and shows nothing while Extras is off. The dash
         // state is exposed only in the automation listing (see `listing_checked`).
-        let Some(on) = show_slot(&mut s, k) else { return None };
+        let on = show_slot(&mut s, k)?;
         return if *on { Some(true) } else { o.extras.then_some(false) };
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
