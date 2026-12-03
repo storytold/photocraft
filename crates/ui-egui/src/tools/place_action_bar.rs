@@ -13,6 +13,7 @@
 //! - In Indexed Color, Remove background, Select Subject and Free Transform are greyed.
 //! - With two or more layers or a group selected, no bar is shown.
 //! - On the Background layer, Free Transform is greyed.
+//! - On a smart object or a locked layer, Remove background is greyed: it takes unlocked pixel layers.
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
@@ -25,15 +26,6 @@ use craft::ui::primitives::IconSpec;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-
-/// The placed layer that just had its Free Transform committed or is targeted by the bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlaceActionBar {
-    /// The placed layer's id.
-    pub layer: photocraft_doc::LayerId,
-    /// The document the layer belongs to.
-    pub doc: photocraft_doc::DocId,
-}
 
 // ── guards ──────────────────────────────────────────────────────────────────
 
@@ -79,14 +71,6 @@ fn wanted(app: &PhotocraftApp) -> bool {
         return false;
     }
 
-    if let Some(bar) = &app.place_action_bar
-        && bar.doc == st.doc.id
-        && bar.layer == active_id
-        && st.doc.layer(bar.layer).is_some()
-    {
-        return true;
-    }
-
     is_image_layer(st, active_id)
 }
 
@@ -94,6 +78,12 @@ fn wanted(app: &PhotocraftApp) -> bool {
 /// the next draw no longer reports last frame's rect.
 pub fn eligible(app: &PhotocraftApp) -> bool {
     wanted(app)
+}
+
+/// Whether Remove background can run: not in Indexed Color, nor on a layer the command refuses (a smart
+/// object, a locked layer).
+fn can_remove_background(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.mode != photocraft_doc::ColorMode::Indexed) && crate::menus::is_enabled(app, "layer.removeBackground")
 }
 
 // ── anchor ──────────────────────────────────────────────────────────────────
@@ -142,7 +132,6 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     app.ui.panels.task_bar = place;
 
     if shown.output.hide {
-        app.place_action_bar = None;
         app.ui.panels.context_task_bar = false;
         return;
     }
@@ -190,11 +179,12 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         // In Indexed Color, Remove background, Select Subject and Free Transform should be greyed.
         let not_indexed = st.doc.mode != photocraft_doc::ColorMode::Indexed;
         let can_cutout = not_indexed;
+        let can_remove = can_remove_background(app);
         // On Background, Free Transform is greyed.
         let can_transform = not_indexed && !st.doc.is_background(active_id);
 
         // 1. Remove background (text button)
-        if Button::new(tl!("Remove background")).icon(IconSpec::svg(IconId::new("scissors"))).enabled(can_cutout).show(ui).clicked() {
+        if Button::new(tl!("Remove background")).icon(IconSpec::svg(IconId::new("scissors"))).enabled(can_remove).show(ui).clicked() {
             set_active(app);
             if let Err(e) = app.run("layer.removeBackground", layer_param) {
                 crate::notices::error(app, e);
@@ -343,6 +333,20 @@ mod tests {
         let doc = std::sync::Arc::make_mut(d.doc_mut());
         doc.mode = photocraft_doc::ColorMode::Indexed;
         assert!(eligible(&app), "indexed color image layer is eligible for task bar");
+    }
+
+    /// Remove background is enabled only where the command runs: not on a smart object or a locked layer.
+    #[test]
+    fn remove_background_is_enabled_only_where_the_command_takes_the_layer() {
+        let mut app = app_with_doc();
+        assert!(can_remove_background(&app), "a pixel layer");
+        let layer = app.session.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        app.session.execute("layer.setProps", json!({"layer": layer, "locks": {"all": true}})).unwrap();
+        assert!(!can_remove_background(&app), "a locked layer");
+
+        let mut smart = app_with_image();
+        assert!(!can_remove_background(&smart), "a smart object");
+        assert!(smart.run("layer.removeBackground", json!({})).is_err(), "the command refuses it as well");
     }
 
     #[test]

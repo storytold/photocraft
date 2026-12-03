@@ -87,6 +87,23 @@ fn gradient_map_script_single_stop_is_editable_and_survives_a_psd_round_trip() {
     }
 }
 
+/// An unknown method draws Classic, and every command that takes one says so in its result.
+#[test]
+fn gradient_map_unknown_method_is_reported_in_the_result() {
+    let source = |method: serde_json::Value| json!({"source": {"stops": [[0, "#102030"], [1, "#ffcc33"]], "method": method}});
+    for (method, warned) in [(json!("wavy"), true), (json!(""), true), (json!(42), true), (json!("LINEAR"), false), (json!(null), false)] {
+        let mut s = colourful("rgb", 8);
+        let edited = s.execute(EDIT, source(method.clone())).unwrap();
+        let created = s.execute(CREATE, source(method.clone())).unwrap();
+        assert!(created["layer"].is_u64(), "{created}");
+        let set = s.execute("layer.setAdjustment", source(method.clone())).unwrap();
+        for r in [edited, created, set] {
+            let said = r["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w.as_str().unwrap().contains("source.method")));
+            assert_eq!(said, warned, "{method}: {r}");
+        }
+    }
+}
+
 #[test]
 fn gradient_map_script_rejects_invalid_stop_counts_and_values_without_an_edit() {
     let mut s = colourful("rgb", 8);

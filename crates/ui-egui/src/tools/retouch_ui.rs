@@ -231,10 +231,16 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     let (cmd, mut p): (&str, Value) = match tool {
         Tool::SpotHealing => ("paint.spotHealing", json!({"type": o.spot_type, "sampleAllLayers": o.sample_all.spot_healing})),
         Tool::Remove => {
-            if !o.remove_after_each_stroke {
-                // The bar's Subtract from brushed area, or Alt held during the drag (#12543), takes
-                // the stroke's footprint out of the pending area instead of adding to it.
-                remove_pending_stroke(app, points, o.remove_subtract || mods.alt);
+            // The bar's Subtract from brushed area, or Alt held during the drag (#12543), takes the
+            // stroke's footprint out of the pending area instead of adding to it. That holds with
+            // Remove after each stroke on too: such a stroke never removes pixels itself.
+            let subtract = o.remove_subtract || mods.alt;
+            if !o.remove_after_each_stroke || subtract {
+                remove_pending_stroke(app, points, subtract);
+                if subtract && o.remove_after_each_stroke && app.remove_pending.is_empty() {
+                    app.ui.status = tl!("No brushed area to subtract from. Turn off Remove after each stroke to brush one first.").into();
+                    app.ui.status_error = false;
+                }
                 return true;
             }
             ("paint.remove", remove_params(&o, crate::canvas::paint_target(app).as_str() == Some("pixels"), remove_edits))

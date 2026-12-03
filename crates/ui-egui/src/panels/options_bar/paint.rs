@@ -98,9 +98,9 @@ fn mode_entries(disabled: &[PaintMode], threshold: bool) -> Vec<Entry<PaintMode>
     })
 }
 
-/// The choices [`brush_mode_menu::PaintModes`] greys, as the Mode list's keys.
-/// The rows the Brush or Pencil can't paint with here: what the document and layer exclude, and on a Brush targeting
-/// a layer mask the modes that need colour or transparency (even on the Background, where the list keeps Behind and Clear).
+/// The rows the Brush or Pencil can't paint with here, as the Mode list's keys: what the document and layer exclude
+/// ([`brush_mode_menu::PaintModes`]), and on a Brush targeting a layer mask the modes that need colour or
+/// transparency. `PaintModes` greys Behind and Clear on the Background too.
 fn disabled_modes(modes: &brush_mode_menu::PaintModes, layer_mask: bool) -> Vec<PaintMode> {
     let as_mode = |choice: (Option<BlendMode>, bool)| match choice {
         (Some(m), _) => PaintMode::Blend(m),

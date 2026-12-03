@@ -1273,8 +1273,35 @@ pub fn source_params(src: &photocraft_doc::adjust::GradientSource) -> Value {
     })
 }
 
+/// What an adjustment command has to say about params [`from_params`] takes another way than they
+/// read: a Gradient Map `source.method` that names no method draws Classic, as in the reference
+/// application (#14704), and the command's result says so in `warnings`.
+pub fn warnings(kind: &str, p: &Value) -> Vec<String> {
+    if kind != "gradientMap" {
+        return Vec::new();
+    }
+    let method = p.get("source").and_then(|s| s.get("method")).filter(|m| !m.is_null());
+    method
+        .filter(|m| m.as_str().and_then(Method::from_name).is_none())
+        .map(|m| format!("unknown `source.method` {m}: the gradient uses classic (the methods are classic, perceptual, linear and smooth)"))
+        .into_iter()
+        .collect()
+}
+
+/// An adjustment command's `result` with its [`warnings`], unchanged when there are none.
+pub(crate) fn with_warnings(mut result: Value, warnings: Vec<String>) -> Value {
+    if !warnings.is_empty() {
+        if !result.is_object() {
+            result = json!({});
+        }
+        result["warnings"] = json!(warnings);
+    }
+    result
+}
+
 /// [`source_params`] read back, checked: 1..=64 stops (sorted), one midpoint (0.05..0.95) per
-/// segment (default halfway), Smoothness 0..1 (default 0), unknown or omitted methods use Classic.
+/// segment (default halfway), Smoothness 0..1 (default 0). Omitted methods use Classic, and so do
+/// unknown ones, which [`warnings`] reports.
 fn gradient_source(cmd: &str, v: &Value) -> Result<photocraft_doc::adjust::GradientSource> {
     let o = v.as_object().ok_or_else(|| bad(cmd, "`source` must be {stops, midpoints?, smoothness?, method?}"))?;
     let stops = gradient_stops(cmd, o.get("stops").ok_or_else(|| bad(cmd, "`source.stops` is missing"))?)?;

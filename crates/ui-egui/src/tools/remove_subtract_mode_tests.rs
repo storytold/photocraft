@@ -274,17 +274,29 @@ fn a_subtract_stroke_takes_its_reach_out_of_the_waiting_tint() {
     assert!(covered(&app, 350, 310), "the bottom stroke, 30 px below the cut, stays tinted");
 }
 
-/// Not measured: Subtract with Remove after each stroke on keeps today's per-stroke removal.
+/// With Remove after each stroke on there is no brushed area to take from: a Subtract stroke or an
+/// Alt-drag removes nothing and says so, and an Add stroke still removes on its own.
 #[test]
 fn subtract_with_remove_after_each_stroke_on_still_removes_every_stroke() {
+    // Every Add stroke, that is: the Subtract strokes before it run nothing.
     let mut app = app();
     app.ui.tool = Tool::Remove;
     app.ui.tool_options.remove_after_each_stroke = true;
-    app.ui.tool_options.remove_subtract = true;
     app.run("paint.pencil", json!({"points": [[0, 30], [100, 30]], "size": 200, "color": "#808080"})).unwrap();
     app.run("paint.pencil", json!({"points": [[30, 15], [30, 45]], "size": 4, "color": "#000000"})).unwrap();
     let (journal, steps) = (app.session.journal.len(), app.session.active().unwrap().history.past_len());
-    drag(&mut app, &[[30.0, 18.0], [30.0, 42.0]], egui::Modifiers::ALT);
+    for (picked, mods) in [(true, egui::Modifiers::NONE), (false, egui::Modifiers::ALT), (true, egui::Modifiers::ALT)] {
+        app.ui.tool_options.remove_subtract = picked;
+        app.ui.status.clear();
+        drag(&mut app, &[[30.0, 18.0], [30.0, 42.0]], mods);
+        assert_eq!((app.session.journal.len(), app.session.active().unwrap().history.past_len()), (journal, steps), "Subtract picked {picked}: nothing ran");
+        assert!(app.remove_pending.is_empty() && app.remove_trail.is_none(), "nothing waits");
+        assert!(px(&app, 30, 30).iter().all(|v| *v < 0.05), "the mark stays");
+        assert!(!app.ui.status.is_empty() && !app.ui.status_error, "the status bar says why");
+    }
+    app.ui.tool_options.remove_subtract = false;
+    let (journal, steps) = (app.session.journal.len(), app.session.active().unwrap().history.past_len());
+    drag(&mut app, &[[30.0, 18.0], [30.0, 42.0]], egui::Modifiers::NONE);
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert!(app.remove_pending.is_empty() && app.remove_trail.is_none(), "nothing waits");
     assert_eq!((app.session.journal.len() - journal, app.session.active().unwrap().history.past_len() - steps), (1, 1), "the stroke was removed on its own");

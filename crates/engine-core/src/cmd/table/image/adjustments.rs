@@ -108,7 +108,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     Some(adj) => adj,
                     None => crate::adjust_params::from_params(&kind, p, None, doc_mode(s))?,
                 };
-                new_adjustment(s, adj, p, &format!("layer.newAdjustmentLayer.{kind}"))
+                let warnings = crate::adjust_params::warnings(&kind, p);
+                let result = new_adjustment(s, adj, p, &format!("layer.newAdjustmentLayer.{kind}"))?;
+                Ok(crate::adjust_params::with_warnings(result, warnings))
             },
             journal: true,
         });
@@ -183,12 +185,13 @@ pub fn specs() -> Vec<CommandSpec> {
                     adj
                 };
                 let label = adj.label().to_string();
+                let warnings = crate::adjust_params::warnings(&kind, p);
                 // A smart object records the adjustment as a smart filter (Photoshop), which
                 // re-runs from the source instead of baking into a copy of the pixels.
                 if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, &label, recorded.as_ref().unwrap_or(p))? {
-                    return Ok(Value::Null);
+                    return Ok(crate::adjust_params::with_warnings(Value::Null, warnings));
                 }
-                destructive_adjust(s, &label, adj, p)
+                Ok(crate::adjust_params::with_warnings(destructive_adjust(s, &label, adj, p)?, warnings))
             },
             journal: true,
         });

@@ -54,6 +54,12 @@ impl PhotocraftApp {
         {
             crate::layer_filter_ui::find::apply(self, reply);
         }
+        // A Gradient Map whose method isn't known draws Classic; the reply says so and so does the window.
+        if matches!(id, "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" | "layer.setAdjustment")
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Gradient Map"));
+        }
         result
     }
 

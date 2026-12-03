@@ -23,7 +23,7 @@ use craft::draw::ui::{
 };
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
-use craft::ui::choice::{Checkbox, Segmented};
+use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
@@ -81,9 +81,6 @@ pub struct FrameToolUi {
     pub radius: f32,
     /// A Polygon frame's star ratio in whole percents, 100 for a plain polygon (#13876).
     pub star_ratio: f32,
-    /// Smooth Star Indents (#13876). Shown and kept; it doesn't change the outline yet (not
-    /// measured for frames).
-    pub smooth_indents: bool,
     /// The stroke new frames take: the options bar's, not the selected frame's (#13874).
     pub stroke: Option<photocraft_doc::ShapeStroke>,
     /// The options bar's stroke width, alignment and colour, kept while the stroke is off (No
@@ -108,7 +105,6 @@ impl Default for FrameToolUi {
             sides: 5,
             radius: 0.0,
             star_ratio: 100.0,
-            smooth_indents: false,
             stroke: None,
             stroke_style: default_stroke_style(),
             target: Target::Frame,
@@ -1029,20 +1025,13 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
         }
     }
     if app.ui.frame_tool.shape == "polygon" {
-        // The star ratio in whole percents, 1 to 100, and Smooth Star Indents (#13876).
+        // The star ratio in whole percents, 1 to 100 (#13876).
         let mut ratio = app.ui.frame_tool.star_ratio;
         let out = crate::option_cells::number(tl!("Star Ratio"), Bind::bound(&mut ratio), STAR_RATIO).unit("%").whole().show(ui);
         app.ui.frame_tool.star_ratio = ratio;
         if let Some(alert) = out.out_of_range {
             crate::option_cells::range_alert(app, ui, &alert);
         }
-        // Shown where the reference has it, but greyed: no frame outline rounds its indents yet, so a tick would
-        // change nothing.
-        Checkbox::new(Bind::given(app.ui.frame_tool.smooth_indents))
-            .label(tl!("Smooth Star Indents"))
-            .tooltip(tl!("Not available yet: frames keep sharp star indents"))
-            .enabled(false)
-            .show(ui);
     }
     if app.ui.frame_tool.shape == "custom" {
         crate::preset_panels::shape_picker(app, ui);

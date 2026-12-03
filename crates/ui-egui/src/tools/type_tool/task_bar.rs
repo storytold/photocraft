@@ -15,14 +15,15 @@
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
+use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
+use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
 use craft::ui::display::Divider;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Label;
 use craft::ui::text::NumberField;
-use egui::{Color32, Stroke};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -176,14 +177,8 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
             [v[0], v[1], v[2], 1.0]
         })
         .unwrap_or(app.session.tools.foreground);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(24.0, 18.0), egui::Sense::click());
-    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    ui.painter().rect_filled(rect, 2.0, Color32::from_rgb(q(c[0]), q(c[1]), q(c[2])));
-    let border_color = Color32::from_gray(100);
-    ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, border_color), egui::StrokeKind::Outside);
-    let resp = resp.on_hover_text(tl!("Set text color"));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Set the text color")));
-    if resp.clicked() {
+    let swatch = Swatch::new(label(tl!("Set the text color")), Srgba::from_rgb_array([c[0], c[1], c[2]])).tooltip(tl!("Set text color")).show(ui);
+    if swatch.clicked {
         super::defaults::open_color_picker(app, [c[0], c[1], c[2]]);
     }
 

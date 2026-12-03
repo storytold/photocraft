@@ -414,7 +414,7 @@ fn adjustments() -> Vec<CommandSpec> {
                 // Any other layer is refused below, so this name is never recorded.
                 _ => "Modify Adjustment".to_string(),
             };
-            s.edit(&label, |doc, _| {
+            let warnings = s.edit(&label, |doc, _| {
                 let mode = doc.mode;
                 let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                 let LayerContent::Adjustment(adj) = &mut l.content else { return Err(EngineError::Other("not an adjustment layer".into())) };
@@ -430,9 +430,9 @@ fn adjustments() -> Vec<CommandSpec> {
                 } else {
                     crate::adjust_params::from_params(kind, p, Some(adj), mode)?
                 };
-                Ok(())
+                Ok(crate::adjust_params::warnings(kind, p))
             })?;
-            Ok(Value::Null)
+            Ok(crate::adjust_params::with_warnings(Value::Null, warnings))
         }
     )]
 }

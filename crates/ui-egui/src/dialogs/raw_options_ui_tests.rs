@@ -89,8 +89,7 @@ fn open_as_raw_asks_with_the_measured_defaults_and_ok_opens_the_bytes() {
         [&json!(4), &json!(4), &json!(1), &json!("8"), &json!("mac"), &json!(true), &json!(0)]
     );
     assert!(h.query_by_label_contains("Describe \"notes.txt\": (16 bytes)").is_some(), "the title line names the file and its size");
-    // One channel: Interleaved and Last Channel is Transparency greyed out; 8 bits: Byte Order
-    // too; Retain When Saving always. Depth is free.
+    // The reader takes one channel at 8 bits: everything else is greyed out.
     for (label, off) in [
         ("Interleaved", true),
         ("Last Channel is Transparency", true),
@@ -98,8 +97,8 @@ fn open_as_raw_asks_with_the_measured_defaults_and_ok_opens_the_bytes() {
         ("IBM PC", true),
         ("Retain When Saving", true),
         ("8 Bits", false),
-        ("16 Bits", false),
-        ("32 Bits", false),
+        ("16 Bits", true),
+        ("32 Bits", true),
     ] {
         assert_eq!(greyed(&h, label), off, "{label}");
     }
@@ -115,17 +114,45 @@ fn open_as_raw_asks_with_the_measured_defaults_and_ok_opens_the_bytes() {
 
 #[test]
 fn byte_order_and_interleaved_open_up_with_their_depth_and_channels() {
+    // The reader takes one channel at 8 bits only, so Depth and Count offer nothing else, and Byte Order
+    // and Interleaved, which depend on them, stay closed.
     let path = notes_file("enable", NOTES);
     let mut h = harness();
     open_as_raw(&mut h, &path).unwrap();
-    set(&mut h, "depth", json!("16"));
-    assert!(!greyed(&h, "Mac"));
-    assert!(!greyed(&h, "IBM PC"));
-    set(&mut h, "byteOrder", json!("ibm"));
-    assert_eq!(fields(&h)["byteOrder"], json!("ibm"));
-    assert!(greyed(&h, "Interleaved"));
-    set(&mut h, "channels", json!(2));
-    assert!(!greyed(&h, "Interleaved"));
+    let (id, ctx) = (dialog(&h).expect("Raw Options is open"), h.ctx.clone());
+    for (key, value) in [("channels", json!(2)), ("depth", json!("16")), ("depth", json!("32")), ("byteOrder", json!("ibm")), ("interleaved", json!(false))] {
+        assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value.clone()).is_err(), "{key} {value} takes no input");
+    }
+    h.run_steps(3);
+    let f = fields(&h);
+    assert_eq!([&f["channels"], &f["depth"], &f["byteOrder"], &f["interleaved"]], [&json!(1), &json!("8"), &json!("mac"), &json!(true)]);
+}
+
+/// A TIFF structure longer than the bytes read up front is checked off the UI thread: nothing is open when
+/// the call returns, a second request is refused meanwhile, and the dialog opens with the file's whole size.
+#[test]
+fn a_long_tiff_is_checked_off_the_ui_thread_and_then_asked_about() {
+    // A little-endian TIFF header whose first IFD, an empty one, sits at the end of the file.
+    let len = HEAD as usize + 4096;
+    let mut bytes = vec![0u8; len];
+    bytes[..4].copy_from_slice(b"II*\0");
+    bytes[4..8].copy_from_slice(&((len - 6) as u32).to_le_bytes());
+    let path = notes_file("tiff", &bytes);
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let asked = crate::menus::invoke(h.state_mut(), &ctx, "file.openAs", json!({"path": path, "as": "raw"}));
+    assert_eq!(asked, Ok(json!({"rawOptions": true})));
+    assert!(dialog(&h).is_none() && h.state().raw_options_check.is_some(), "the check runs on its own thread");
+    assert!(crate::menus::invoke(h.state_mut(), &ctx, "file.openAs", json!({"path": path, "as": "raw"})).is_err());
+    for _ in 0..500 {
+        h.run_steps(1);
+        if dialog(&h).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(dialog(&h).is_some() && h.state().raw_options_check.is_none());
+    assert!(h.query_by_label_contains(&format!("({len} bytes)")).is_some(), "the title line names the whole size");
 }
 
 #[test]

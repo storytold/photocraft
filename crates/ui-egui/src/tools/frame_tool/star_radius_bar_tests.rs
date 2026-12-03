@@ -1,6 +1,5 @@
 //! #13875 and #13876: the Frame tool's options bar has a corner radius for Rectangle, Triangle and
-//! Polygon, and for Polygon the star ratio (whole percents 1 to 100) and Smooth Star Indents; the
-//! next frame drawn takes them.
+//! Polygon, and for Polygon the star ratio (whole percents 1 to 100); the next frame drawn takes them.
 use super::*;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::i18n::Lang;
@@ -74,7 +73,6 @@ fn the_radius_shows_for_the_shapes_with_corners_and_star_ratio_for_polygon_only(
         shape(&mut h, s);
         assert_eq!(has_field(&h, "Radius"), radius, "{s}: Radius");
         assert_eq!(has_field(&h, "Star Ratio"), star, "{s}: Star Ratio");
-        assert_eq!(h.query_by_role_and_label(Role::CheckBox, "Smooth Star Indents").is_some(), star, "{s}: Smooth Star Indents");
     }
 }
 
@@ -109,12 +107,13 @@ fn the_star_ratio_takes_whole_percents_and_clamps_past_its_range() {
 
 #[test]
 fn smooth_star_indents_is_off_and_greyed_until_frames_round_their_indents() {
+    // Until then the bar leaves the checkbox out altogether instead of showing it greyed.
     let mut h = bar();
-    shape(&mut h, "polygon");
-    assert!(!h.state().ui.frame_tool.smooth_indents);
-    let check = h.get_by_role_and_label(Role::CheckBox, "Smooth Star Indents");
-    assert!(check.accesskit_node().is_disabled(), "it would change nothing, so it can't be ticked");
-    check.click();
-    h.run_steps(3);
-    assert!(!h.state().ui.frame_tool.smooth_indents);
+    for s in ["rectangle", "ellipse", "triangle", "polygon", "custom"] {
+        shape(&mut h, s);
+        assert!(h.query_by_role_and_label(Role::CheckBox, "Smooth Star Indents").is_none(), "{s}: no frame outline rounds its indents, so nothing offers it");
+    }
+    // A state saved with the placeholder's field still loads.
+    let saved: FrameToolUi = serde_json::from_value(serde_json::json!({"shape": "polygon", "star_ratio": 50.0, "smooth_indents": true})).unwrap();
+    assert_eq!((saved.shape.as_str(), saved.star_ratio), ("polygon", 50.0));
 }
