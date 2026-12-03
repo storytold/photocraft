@@ -141,7 +141,7 @@ fn unmeasured_adjustment_kinds_and_missing_masks_get_no_new_eraser_content_alert
 
     let mut app = levels(false);
     let id = active(&app);
-    Arc::make_mut(&mut app.session.active_mut().unwrap().doc).layer_mut(id).unwrap().mask = None;
+    Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).layer_mut(id).unwrap().mask = None;
     app.run("channel.target.composite", json!({})).unwrap();
     assert!(alert(&app, Tool::Eraser, false).is_none());
 }

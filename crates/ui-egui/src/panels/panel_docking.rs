@@ -20,7 +20,7 @@ use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
 use craft::ui::primitives::IconSpec;
 use serde_json::{Map, Value, json};
 
-use super::registry::{self, CANVAS, CANVAS_MIN, LEGACY_GROUPS, TOOLBAR};
+use super::registry::{self, CANVAS, CANVAS_MIN, LEGACY_GROUPS, TOOL_PRESETS_FLOAT_WIDTH, TOOLBAR};
 use crate::PhotocraftApp;
 
 /// The saved arrangement: layout, hidden panels with their return places, and the floated panels' docked places.
@@ -148,13 +148,21 @@ pub(crate) struct DockSpecs {
     documents: String,
     /// The toolbar's cells ([`super::toolbar::cells`]).
     toolbar_cells: usize,
+    /// A standalone Tool Presets window can be narrower than a docked or shared group.
+    tool_presets_floating_alone: bool,
 }
 
 impl DockSpecs {
     /// The specs' model for the interface language and the toolbar now.
     fn of(app: &PhotocraftApp) -> Self {
         let labels = registry::PANELS.iter().map(|entry| (entry.id.to_owned(), (entry.label)())).collect();
-        DockSpecs { lang: crate::i18n::current().code().to_owned(), labels, documents: tl!("Documents").to_string(), toolbar_cells: super::toolbar::cells(app) }
+        DockSpecs {
+            lang: crate::i18n::current().code().to_owned(),
+            labels,
+            documents: tl!("Documents").to_string(),
+            toolbar_cells: super::toolbar::cells(app),
+            tool_presets_floating_alone: tool_presets_floating_alone(app),
+        }
     }
 }
 
@@ -180,12 +188,20 @@ impl Default for DockModel {
     }
 }
 
-/// The spec model for the interface language and the toolbar now: the held one while both are unchanged.
+fn tool_presets_floating_alone(app: &PhotocraftApp) -> bool {
+    app.ui.docking.layout().floating.iter().any(|window| window.contains("toolPresets") && window.panels().count() == 1)
+}
+
+/// Keep the specs while the language, toolbar shape and floating Tool Presets limit are unchanged.
 fn dock_specs(app: &mut PhotocraftApp) -> Arc<Tracked<DockSpecs>> {
     let lang = crate::i18n::current().code();
     let toolbar_cells = super::toolbar::cells(app);
     let held = &app.dock_model.specs;
-    if held.lang != lang || held.toolbar_cells != toolbar_cells || held.labels.is_empty() {
+    if held.lang != lang
+        || held.toolbar_cells != toolbar_cells
+        || held.tool_presets_floating_alone != tool_presets_floating_alone(app)
+        || held.labels.is_empty()
+    {
         app.dock_model.specs = Arc::new(Tracked::new(DockSpecs::of(app)));
     }
     Arc::clone(&app.dock_model.specs)
@@ -200,7 +216,8 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
     }
     let Some(entry) = registry::entry(panel) else { return PanelSpec::new(panel.to_owned()) };
     let label = specs.labels.iter().find(|(id, _)| id == panel).map_or_else(|| (entry.label)(), |(_, label)| label.clone());
-    let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(entry.icon))).limits(SizeLimits::at_least(egui::vec2(entry.min[0], entry.min[1])));
+    let least_width = if panel == "toolPresets" && specs.tool_presets_floating_alone { TOOL_PRESETS_FLOAT_WIDTH } else { entry.min[0] };
+    let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(entry.icon))).limits(SizeLimits::at_least(egui::vec2(least_width, entry.min[1])));
     if let Some(heights) = entry.heights {
         spec = spec.heights(heights);
     }
@@ -1078,6 +1095,10 @@ pub(crate) mod probe {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "tool_presets_default_width_tests.rs"]
+mod tool_presets_default_width_tests;
 
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
