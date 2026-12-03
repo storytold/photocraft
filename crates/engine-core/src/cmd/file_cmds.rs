@@ -54,6 +54,8 @@ use open::{approve_memory, close_all, close_others, open_as, place, revert};
 pub(crate) use open::{batch_open_notice, batch_open_params, remember_batch_open};
 pub use open_as_smart_object::admit_as_smart_object;
 use open_as_smart_object::open_as_smart_object;
+#[cfg(not(target_arch = "wasm32"))]
+pub use paths::destination_identity;
 use paths::is_file;
 pub use paths::join;
 pub(crate) use paths::openable_name;
@@ -140,6 +142,7 @@ impl crate::DocState {
             Arc::make_mut(self.doc_mut()).file_encoding.source_images = None;
         }
         self.path = Some(path);
+        self.opened_file = None;
         self.saved_revision = self.revision;
         renamed
     }

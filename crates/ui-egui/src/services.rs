@@ -291,6 +291,8 @@ pub type WriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
 pub struct FileStamp {
     pub len: u64,
     pub modified: Option<std::time::SystemTime>,
+    #[cfg(windows)]
+    pub windows_file_id: Option<(u64, u64)>,
 }
 
 /// The [`FileStamp`] of the file at a path, `None` when it can't be read.
@@ -445,8 +447,9 @@ pub type SaveTextFn = Box<dyn FnMut(&str) -> Result<(), String>>;
 /// Platform appearance when egui cannot detect it (for example, Wayland without a theme event).
 pub type SystemThemeFn = Box<dyn Fn(&egui::Context) -> Option<egui::Theme>>;
 
-/// Autosave a document snapshot for crash recovery: (snapshot, revision, original path).
-pub type AutosaveFn = Box<dyn FnMut(&std::sync::Arc<Document>, u64, Option<&str>) -> Result<(), String>>;
+/// Autosave a document snapshot with its revision, saved path and optional update file claim.
+pub type AutosaveFn =
+    Box<dyn FnMut(&std::sync::Arc<Document>, u64, Option<&str>, Option<photocraft_format::autosave::UpdateRecoveryFile>) -> Result<(), String>>;
 
 /// Poll successful or failed background writes: (document id, revision, result).
 pub type AutosaveResultsFn = Box<dyn FnMut() -> Vec<(u64, u64, Result<(), String>)>>;
@@ -473,6 +476,7 @@ pub struct Recoverable {
     pub name: String,
     /// Where the user last saved it, if anywhere.
     pub path: Option<String>,
+    pub update_file: Option<photocraft_format::autosave::UpdateRecoveryFile>,
     pub load: Box<dyn FnOnce() -> Result<Document, String> + Send + 'static>,
 }
 

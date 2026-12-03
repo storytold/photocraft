@@ -11,6 +11,167 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+#[cfg(windows)]
+#[test]
+fn a_background_claim_protects_the_file_until_its_tab_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("incoming.pcraft");
+    let source = Document::with_background("Incoming", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, photocraft_color::Color::WHITE);
+    std::fs::write(&path, photocraft_format::save_to_bytes(&source, &Default::default()).unwrap()).unwrap();
+    let separate = dir.path().join("separate.pcraft");
+    std::fs::copy(&path, &separate).unwrap();
+    let path = path.to_str().unwrap();
+    let coordination = tempfile::tempdir().unwrap();
+    let owning = crate::update_file_ownership::UpdateFileOwnership::new(coordination.path()).unwrap();
+    let other = crate::update_file_ownership::UpdateFileOwnership::new(coordination.path()).unwrap();
+    let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    editor.background_jobs = true;
+    editor.open_claimed_native_document(owning.claim_document(path).unwrap(), None).unwrap();
+    assert!(editor.session.documents().is_empty());
+    assert!(matches!(other.claim_document(path), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+    assert!(other.claim_document(separate.to_str().unwrap()).is_ok());
+    assert!(editor.open_claimed_native_document(owning.claim_document(path).unwrap(), None).is_err());
+
+    let ctx = editor.ctx().clone();
+    let start = std::time::Instant::now();
+    while !editor.jobs.opens.is_empty() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+        crate::jobs_ui::tick(&mut editor, &ctx);
+        std::thread::yield_now();
+    }
+    let opened = editor.session.active().unwrap();
+    assert_eq!(opened.doc.size, source.size);
+    assert_eq!(opened.path.as_deref(), Some(path));
+    assert_eq!(editor.session.documents().len(), 1);
+    editor.trim_update_file_claims();
+    assert!(matches!(other.claim_document(path), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+    editor.session.close(0).unwrap();
+    editor.trim_update_file_claims();
+    assert!(other.claim_document(path).is_ok());
+}
+
+#[cfg(windows)]
+#[test]
+fn saving_an_admitted_document_keeps_its_current_file_claim() {
+    let ordinary = tempfile::tempdir().unwrap();
+    let coordination = tempfile::tempdir().unwrap();
+    let path = ordinary.path().join("document.pcraft");
+    let source = Document::with_background("Document", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, photocraft_color::Color::WHITE);
+    std::fs::write(&path, photocraft_format::save_to_bytes(&source, &Default::default()).unwrap()).unwrap();
+    let path = path.to_str().unwrap();
+    let ownership = crate::update_file_ownership::UpdateFileOwnership::new(coordination.path()).unwrap();
+    let services = Services {
+        export: Some(Box::new(|document, path, settings| {
+            photocraft_io::export(document, path, &settings.io_options()).map(|export| (export.bytes, export.warnings)).map_err(|error| error.to_string())
+        })),
+        write: Some(Box::new(|_, _| Err("an admitted save must use its reservation".into()))),
+        ..Default::default()
+    };
+    let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    editor.open_claimed_native_document(ownership.claim_document(path).unwrap(), None).unwrap();
+
+    for layers_added in 1..=2 {
+        editor.session.execute("layer.new.layer", json!({})).unwrap();
+        editor.write_document(path.to_owned(), &crate::ExportSettings::default(), false).unwrap().unwrap();
+        let written = photocraft_format::load_from_bytes(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(written.layers.len(), source.layers.len() + layers_added);
+        let current = photocraft_io::FileIdentity::of_path(std::path::Path::new(path)).unwrap();
+        assert_eq!(editor.update_document_claims.get(path).unwrap().identity(), current);
+        assert!(!editor.session.active().unwrap().is_dirty());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn retained_source_claims_its_live_tab_and_keeps_ordinary_open_local() {
+    let ordinary = tempfile::tempdir().unwrap();
+    let coordination = tempfile::tempdir().unwrap();
+    let original = ordinary.path().join("original.pcraft");
+    let separate = ordinary.path().join("separate.pcraft");
+    let document = Document::with_background("Document", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, photocraft_color::Color::WHITE);
+    std::fs::write(&original, photocraft_format::save_to_bytes(&document, &Default::default()).unwrap()).unwrap();
+    std::fs::copy(&original, &separate).unwrap();
+    let (original, separate) = (original.to_str().unwrap(), separate.to_str().unwrap());
+    let owner = crate::update_file_ownership::UpdateFileOwnership::new(coordination.path()).unwrap();
+    let peer = crate::update_file_ownership::UpdateFileOwnership::new(coordination.path()).unwrap();
+    let services = Services {
+        file_stamp: Some(Box::new(|path| {
+            let identity = photocraft_io::FileIdentity::of_path(std::path::Path::new(path)).ok()?;
+            Some(crate::FileStamp { len: identity.len, modified: Some(identity.modified), windows_file_id: identity.windows_file_id })
+        })),
+        ..Default::default()
+    };
+    let mut source = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    source.background_jobs = true;
+    let ctx = source.ctx().clone();
+    let drain = |source: &mut PhotocraftApp| {
+        let start = std::time::Instant::now();
+        while !source.jobs.opens.is_empty() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(30));
+            crate::jobs_ui::tick(source, &ctx);
+            std::thread::yield_now();
+        }
+    };
+    source.open_path(original).unwrap();
+    drain(&mut source);
+    assert_eq!(source.session.active().unwrap().path.as_deref(), Some(original));
+
+    let definite_refusal: Result<(), _> = source.admit_update_file_ownership(owner.clone(), || Err("offer was not sent".into()));
+    assert!(definite_refusal.is_err());
+    assert!(source.update_file_ownership.is_none());
+    assert!(peer.claim_document(original).is_ok());
+
+    source.admit_update_file_ownership(owner, || Ok(())).unwrap();
+    assert!(matches!(peer.claim_document(original), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+    source.open_path(separate).unwrap();
+    drain(&mut source);
+    assert_eq!(source.session.active().unwrap().path.as_deref(), Some(separate));
+    assert_eq!(source.session.documents().len(), 2);
+    assert!(matches!(peer.claim_document(separate), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+}
+
+#[cfg(windows)]
+#[test]
+fn retained_source_refuses_a_path_changed_after_decode() {
+    let ordinary = tempfile::tempdir().unwrap();
+    let coordination = tempfile::tempdir().unwrap();
+    let path = ordinary.path().join("opened.pcraft");
+    let earlier = ordinary.path().join("earlier.pcraft");
+    let document = Document::with_background("Ordinary", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, photocraft_color::Color::WHITE);
+    let bytes = photocraft_format::save_to_bytes(&document, &Default::default()).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let decoded = photocraft_io::FileIdentity::of_path(&path).unwrap();
+    let services = Services {
+        file_stamp: Some(Box::new(|path| {
+            let identity = photocraft_io::FileIdentity::of_path(std::path::Path::new(path)).ok()?;
+            Some(crate::FileStamp { len: identity.len, modified: Some(identity.modified), windows_file_id: identity.windows_file_id })
+        })),
+        ..Default::default()
+    };
+    let mut source = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    source.background_jobs = true;
+    source.open_path(path.to_str().unwrap()).unwrap();
+    let tab = source.jobs.opens.pop().unwrap();
+    let result = source.session.wait_job(tab.job).unwrap();
+    let _ = source.session.poll_jobs();
+
+    std::fs::rename(&path, earlier).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let replacement = photocraft_io::FileIdentity::of_path(&path).unwrap();
+    assert_ne!(decoded.windows_file_id, replacement.windows_file_id);
+    crate::jobs_ui::finish_open_tab(&mut source, &tab, &result).unwrap();
+    let state = source.session.active().unwrap();
+    assert_eq!(state.path.as_deref(), path.to_str());
+    assert_eq!(state.opened_file.as_ref().unwrap().identity, decoded);
+    assert_eq!(source.disk_stamps.get(&state.doc.id).unwrap().1.windows_file_id, replacement.windows_file_id);
+
+    let owner = crate::update_file_ownership::UpdateFileOwnership::new(coordination.path()).unwrap();
+    let error = source.admit_update_file_ownership::<()>(owner.clone(), || panic!("a changed file reached the update offer")).unwrap_err();
+    assert!(error.contains("could not verify"), "{error}");
+    assert!(source.update_file_ownership.is_none());
+    assert!(owner.claim_document(path.to_str().unwrap()).is_ok());
+}
+
 /// Writes recorded by the fake writer: (path, bytes).
 type Written = Rc<RefCell<Vec<(String, Vec<u8>)>>>;
 

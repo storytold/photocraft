@@ -11,7 +11,7 @@ fn document(name: &str) -> Document {
 }
 
 fn entry(key: &str, doc: Document) -> Recoverable {
-    Recoverable { key: key.into(), name: doc.name.clone(), path: Some("original.psb".into()), load: Box::new(move || Ok(doc)) }
+    Recoverable { key: key.into(), name: doc.name.clone(), path: Some("original.psb".into()), update_file: None, load: Box::new(move || Ok(doc)) }
 }
 
 type RecoveryLog = Arc<Mutex<Vec<String>>>;
@@ -83,6 +83,47 @@ fn recovery_is_deferred_until_after_app_construction() {
     assert_eq!(calls.load(Ordering::SeqCst), 0, "recovery must not hold up creation of the application window");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_retained_editor_recovers_a_reserved_file_as_an_unsaved_copy() {
+    use crate::update_file_ownership::UpdateFileOwnership;
+    use photocraft_engine::automate_cmds::ScriptBinding;
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let original = directory.path().join("delegated.pcraft");
+    fs::write(&original, b"current contents").unwrap();
+    let path = original.to_string_lossy().into_owned();
+    let owner = UpdateFileOwnership::new(directory.path()).unwrap();
+    let target = UpdateFileOwnership::new(directory.path()).unwrap();
+    let claimed = target.claim_document(&path).unwrap();
+    owner.reserve_for_updated_editor(claimed.handoff_reservation().clone()).unwrap();
+    drop(claimed);
+
+    let mut autosave = entry("old autosave", document("Recovered draft"));
+    autosave.path = Some(path);
+    let (services, _) = services(vec![autosave]);
+    let mut session = Session::new();
+    session.edit_prefs(|prefs| {
+        prefs.script_events.enabled = true;
+        prefs.script_events.bindings = vec![ScriptBinding {
+            event: "startApplication".into(),
+            script: None,
+            steps: Some(json!([["file.new", {"width": 2, "height": 2}]])),
+            name: "Create a document".into(),
+        }];
+    });
+    let ctx = egui::Context::default();
+    PhotocraftApp::setup_context(&ctx, crate::theme::AppTheme::default());
+    let (mut app, ()) = PhotocraftApp::with_update_context(ctx.clone(), session, services, |app| app.restore_retained_update_scope(owner)).unwrap();
+    assert!(app.session.documents().is_empty(), "startup automation ran in the recovered writer scope");
+    settle(&mut app, &ctx);
+    let recovered = app.session.active().unwrap();
+    assert_eq!(recovered.doc.name, "Recovered draft");
+    assert!(recovered.path.is_none() && recovered.is_dirty());
+    assert_eq!(fs::read(original).unwrap(), b"current contents");
+}
+
 #[test]
 fn recovery_keeps_frames_and_editing_live_and_adopts_the_admitted_document() {
     let mut doc = document("Recovered");
@@ -140,6 +181,7 @@ fn cancelling_recovery_skips_the_queue_and_never_adopts_a_late_result() {
         key: "second".into(),
         name: "Second".into(),
         path: None,
+        update_file: None,
         load: Box::new(move || {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(document("Second"))
@@ -167,7 +209,7 @@ fn cancelling_recovery_skips_the_queue_and_never_adopts_a_late_result() {
 
 #[test]
 fn failed_recovery_reports_the_error_and_continues_to_the_next_entry() {
-    let broken = Recoverable { key: "broken".into(), name: "Broken".into(), path: None, load: Box::new(|| Err("corrupt tile".into())) };
+    let broken = Recoverable { key: "broken".into(), name: "Broken".into(), path: None, update_file: None, load: Box::new(|| Err("corrupt tile".into())) };
     let (services, log) = services(vec![broken, entry("good", document("Good"))]);
     let mut app = PhotocraftApp::new(Session::new(), services);
     let ctx = app.ctx().clone();

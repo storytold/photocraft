@@ -182,8 +182,11 @@ fn save_through(
 ) -> Result<Vec<String>, String> {
     ctl.progress(0.0, "Encoding");
     let opts = export_options(settings);
-    let cancelled = || ctl.check().is_err();
-    let progress = |f: f32| ctl.progress(f * ENCODE_SHARE, "");
+    // Encoders can share cancellation and progress. The save worker retains the destination
+    // reservation until publication.
+    let job = &ctl.job;
+    let cancelled = || job.cancelled();
+    let progress = |f: f32| job.progress(f * ENCODE_SHARE, "");
     let interrupt = photocraft_raster::Interrupt::new(&cancelled, &progress);
     let r = crate::crash_guard::guard("Save", || photocraft_io::encode_with(doc, path, &opts, &interrupt).map_err(|e| e.to_string()))?;
     ctl.commit()?;
@@ -200,7 +203,13 @@ fn save_file(
     settings: &photocraft_ui_egui::ExportSettings,
     ctl: &photocraft_ui_egui::jobs_ui::SaveCtl,
 ) -> Result<Vec<String>, String> {
-    save_through(doc, path, settings, ctl, |p, encoded, progress| write_encoded_atomic(Path::new(p), encoded, progress))
+    save_through(doc, path, settings, ctl, |p, encoded, progress| {
+        #[cfg(windows)]
+        if let Some(result) = ctl.write_guarded(encoded, progress) {
+            return result;
+        }
+        write_encoded_atomic(Path::new(p), encoded, progress)
+    })
 }
 
 type SharedRecovery = Rc<RefCell<Option<RecoveryStore>>>;
@@ -216,12 +225,17 @@ fn with_store<R>(store: &SharedRecovery, f: impl FnOnce(&mut RecoveryStore) -> R
 /// directory, so autosaves fail and nothing is recovered). Recovered documents keep their entries
 /// until a newer autosave replaces them or they're saved or closed (see [`RecoveryStore`]).
 fn recovery_services(dir: Option<PathBuf>) -> Services {
+    #[cfg(windows)]
+    let updated_profile = photocraft_ui_egui::os_window::identity() == photocraft_ui_egui::os_window::LaunchIdentity::UpdateReceiver;
+    #[cfg(not(windows))]
+    let updated_profile = false;
     let recover_dir = dir.clone();
-    let store: SharedRecovery = Rc::new(RefCell::new(dir.map(RecoveryStore::new)));
+    let store: SharedRecovery =
+        Rc::new(RefCell::new(dir.map(|path| if updated_profile { RecoveryStore::for_updated_profile(path) } else { RecoveryStore::new(path) })));
     let (s1, s2, s4, s5) = (store.clone(), store.clone(), store.clone(), store.clone());
     Services {
-        autosave: Some(Box::new(move |doc: &Arc<Document>, revision: u64, path: Option<&str>| {
-            with_store(&s1, |s| s.autosave_checked(doc, revision, path.map(str::to_string)))?
+        autosave: Some(Box::new(move |doc: &Arc<Document>, revision: u64, path: Option<&str>, update_file| {
+            with_store(&s1, |s| s.autosave_with_update_file(doc, revision, path.map(str::to_string), update_file))?
         })),
         autosave_results: Some(Box::new(move || with_store(&s4, |s| s.take_completed()).unwrap_or_default())),
         flush_autosaves: Some(Box::new(move || with_store(&s5, RecoveryStore::flush).unwrap_or_default())),
@@ -230,12 +244,14 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
         })),
         recover: Some(Box::new(move || {
             let Some(dir) = recover_dir.as_ref() else { return Vec::new() };
-            photocraft_format::list_recovery(dir)
+            let entries = if updated_profile { photocraft_format::autosave::list_updated_recovery(dir) } else { photocraft_format::list_recovery(dir) };
+            entries
                 .into_iter()
                 .map(|e| Recoverable {
                     key: e.info.key.clone(),
                     name: e.info.document_name.clone(),
                     path: e.info.original_path.clone(),
+                    update_file: e.info.update_file.clone(),
                     load: Box::new(move || photocraft_format::recover(&e).map_err(|e| e.to_string())),
                 })
                 .collect()
@@ -605,8 +621,16 @@ pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>, wa
         write_new: Some(Box::new(|path, bytes| photocraft_format::write_noreplace(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
         file_stamp: Some(Box::new(|path: &str| {
             // Follows a symlink, as Save writes through it to the file it points at.
-            let meta = std::fs::metadata(path).ok()?;
-            Some(photocraft_ui_egui::FileStamp { len: meta.len(), modified: meta.modified().ok() })
+            #[cfg(windows)]
+            {
+                let identity = photocraft_io::FileIdentity::of_path(Path::new(path)).ok()?;
+                Some(photocraft_ui_egui::FileStamp { len: identity.len, modified: Some(identity.modified), windows_file_id: identity.windows_file_id })
+            }
+            #[cfg(not(windows))]
+            {
+                let meta = std::fs::metadata(path).ok()?;
+                Some(photocraft_ui_egui::FileStamp { len: meta.len(), modified: meta.modified().ok() })
+            }
         })),
         same_file: Some(Box::new(|a: &str, b: &str| same_entry(Path::new(a), Path::new(b), same_file))),
         automation_read: automation.read,

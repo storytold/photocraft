@@ -12,6 +12,12 @@ use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use photocraft_doc::DocId;
 use photocraft_engine::file_cmds::{is_template, untitled_name};
 
+/// The existing open that was revealed instead of opening a second copy.
+pub(crate) enum ExistingOpen {
+    Document,
+    Pending,
+}
+
 /// A request from the operating system, delivered by the platform shell through
 /// [`Services::os_events`](crate::Services::os_events).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +27,13 @@ pub enum OsEvent {
     /// Quit (e.g. the Dock menu's Quit, log out): goes through the normal close path, which asks
     /// about unsaved changes.
     Quit,
+}
+
+#[cfg(windows)]
+/// Whether an explicit update offer names an absolute native document path.
+pub fn is_native_update_document_path(path: &str) -> bool {
+    let path = std::path::Path::new(path);
+    path.is_absolute() && path.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case(photocraft_format::EXTENSION))
 }
 
 /// Where files dropped on the window land, as in the reference app. The framework's drop targets
@@ -281,6 +294,14 @@ impl PhotocraftApp {
         slot: Option<usize>,
         order: Option<crate::jobs_ui::OpenOrder>,
     ) -> Result<Vec<String>, String> {
+        #[cfg(windows)]
+        if self.update_receiver_is_parked() {
+            return Err(crate::update_receiver::waiting_message().into());
+        }
+        #[cfg(windows)]
+        if self.update_file_ownership.is_some() {
+            return Err(tl!("Use File > Open while an application update is managing files.").into());
+        }
         // Brushes/gradients go to the preset libraries (no document, no Open Recent entry).
         if let Some(r) = crate::preset_files_ui::open(self, path, bytes) {
             return r.map(|()| Vec::new());
@@ -331,16 +352,78 @@ impl PhotocraftApp {
         self.open_path_placed(path, None, None)
     }
 
+    /// Accept one native file from the update host and retain its claim while the open or tab lives.
+    #[cfg(windows)]
+    pub(crate) fn open_claimed_native_document(
+        &mut self,
+        claim: crate::update_file_ownership::UpdateDocumentClaim,
+        order: Option<crate::jobs_ui::OpenOrder>,
+    ) -> Result<(), String> {
+        if self.update_receiver_is_parked() {
+            return Err(crate::update_receiver::waiting_message().into());
+        }
+        let path = claim.path().to_owned();
+        if self.update_file_ownership.as_ref().is_some_and(|owner| !owner.same_scope(claim.owner())) {
+            return Err(tl!("The document belongs to a different update session.").into());
+        }
+        if self.update_file_ownership.is_none() && !self.session.documents().is_empty() {
+            return Err(tl!("The updated editor must establish file ownership before opening documents.").into());
+        }
+        if !is_native_update_document_path(&path) {
+            return Err(tl!("Choose a PhotoCraft document (.pcraft) to open in the updated editor.").into());
+        }
+        if self.show_if_open(&path) {
+            return Err(tl!("That document is already open or opening in the updated editor.").into());
+        }
+        let previous = self.update_file_ownership.is_none().then(|| self.enable_update_file_protection(claim.owner().clone()));
+        let identity = claim.identity();
+        self.update_document_claims.insert(path.clone(), claim);
+        let result = crate::jobs_ui::start_claimed_native_open(self, &path, identity, order);
+        if result.is_err() {
+            self.update_document_claims.remove(&path);
+            if let Some(previous) = previous {
+                self.restore_update_file_protection(previous);
+            }
+        }
+        result
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn trim_update_file_claims(&mut self) {
+        self.recovered_update_copies.retain(|id| self.session.documents().iter().any(|doc| doc.doc.id == *id));
+        // The job can hand the open to a prompt before it becomes a live document.
+        self.update_document_claims.retain(|path, _| {
+            self.session.documents().iter().any(|doc| doc.path.as_ref() == Some(path))
+                || self.jobs.opens.iter().any(|open| open.path.as_ref() == Some(path))
+                || self.held_opens.iter().any(|open| open.path.as_ref() == Some(path))
+                || self.held_memory_prompts.iter().any(|open| open.path.as_ref() == Some(path))
+        });
+    }
+
     /// [`Self::open_path`] for a file dropped on a tab slot or opened as one of a set: the slot
     /// and order survive an inline memory/profile prompt and the document's final placement.
     #[cfg(not(target_arch = "wasm32"))]
     fn open_path_placed(&mut self, path: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
+        #[cfg(windows)]
+        if self.update_receiver_is_parked() {
+            return Err(crate::update_receiver::waiting_message().into());
+        }
         if self.show_if_open(path) {
             return Ok(Vec::new());
         }
         // Documents opening in the background are read on the worker too (a 2 GB PSB read
         // would block the window). Preset files (brushes, gradients) go the usual way.
         let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        #[cfg(windows)]
+        if let Some(owner) = &self.update_file_ownership {
+            if crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
+                return Err(tl!("Preset imports are unavailable while two application versions share file ownership.").into());
+            }
+            let claim = owner.claim_document(path).map_err(|error| error.to_string())?;
+            crate::jobs_ui::start_open_for_user_with_claim(self, path, claim.identity(), slot, order)?;
+            self.update_document_claims.insert(path.to_owned(), claim);
+            return Ok(Vec::new());
+        }
         if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
             crate::jobs_ui::start_open(
                 self,
@@ -403,31 +486,35 @@ impl PhotocraftApp {
         opened
     }
 
-    /// Show the document already open from the file at `path`, or its tab while it is still
-    /// opening in the background, as Photoshop does, rather than open a second copy bound to the
-    /// same file (#6598). True when there was one.
+    /// Show the existing open rather than open a second copy bound to the same file (#6598).
     pub(crate) fn show_if_open(&mut self, path: &str) -> bool {
+        self.reveal_existing_open(path).is_some()
+    }
+
+    /// Reveal the matching document or its pending open using the ordinary Open identity rules.
+    pub(crate) fn reveal_existing_open(&mut self, path: &str) -> Option<ExistingOpen> {
         let canon = canonical(path);
         let same = |p: &str| same_file(p, path, canon.as_deref());
-        if let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(same)) {
+        let existing = if let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(same)) {
             self.session.set_active(i);
             self.jobs.focus = None;
+            ExistingOpen::Document
         } else if let Some(o) = self.jobs.opens.iter().find(|o| o.path.as_deref().is_some_and(|p| !is_template(p) && same(p))) {
             // A template still loading opens as another Untitled, as it does once loaded.
             self.jobs.focus = Some(o.job);
+            ExistingOpen::Pending
         } else if self.held_memory_prompts.iter().any(|m| m.path.as_deref().is_some_and(|p| !is_template(p) && same(p))) {
             // The file's high-memory prompt is already waiting: show it, don't queue a second
             // prompt and a second open for the same file. A template still opens again as
             // another Untitled, like one that is still loading.
             crate::open_prompt::advance_memory(self);
-            self.ui.chrome.home = None;
-            return true;
+            ExistingOpen::Pending
         } else {
-            return false;
-        }
+            return None;
+        };
         // The document count didn't change, so the Home screen wouldn't give way by itself.
         self.ui.chrome.home = None;
-        true
+        Some(existing)
     }
 
     /// Report one failed open in an OK alert, naming its source file once. Pass the source path

@@ -38,6 +38,10 @@ pub mod file_open;
 pub mod frame_stages;
 pub mod gpu_memo;
 pub mod gpu_status;
+#[cfg(windows)]
+pub mod update_file_ownership;
+#[cfg(windows)]
+pub mod update_receiver;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod gpu_tests {
     mod full_res_preview;
@@ -707,6 +711,22 @@ pub struct PhotocraftApp {
     pub(crate) held_opens: std::collections::VecDeque<open_prompt::Held>,
     /// PSD files whose memory preflight requires user approval before pixel decoding (see `open_prompt`).
     pub(crate) held_memory_prompts: std::collections::VecDeque<open_prompt::MemoryPrompt>,
+    #[cfg(windows)]
+    update_document_claims: HashMap<String, update_file_ownership::UpdateDocumentClaim>,
+    #[cfg(windows)]
+    recovered_update_copies: std::collections::HashSet<DocId>,
+    #[cfg(windows)]
+    recovery_copy_destination: Option<(DocId, String)>,
+    #[cfg(windows)]
+    update_file_ownership: Option<update_file_ownership::UpdateFileOwnership>,
+    #[cfg(windows)]
+    retained_update_writers: Option<update_file_ownership::OriginalWriters>,
+    #[cfg(windows)]
+    update_close: Option<update_receiver::CloseApproval>,
+    #[cfg(windows)]
+    update_receiver: Option<update_receiver::ReceiverState>,
+    #[cfg(windows)]
+    update_open_completion: Option<update_receiver::UpdateOpenCompletion>,
     pub(crate) prompt_order: std::collections::VecDeque<open_prompt::PromptKind>,
     pub(crate) held_record_again: Option<actions::record_again::Held>,
     pub(crate) held_insert_menu: Option<actions::menu_item::Held>,

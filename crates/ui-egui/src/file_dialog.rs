@@ -223,6 +223,21 @@ impl PhotocraftApp {
         self.pick_save_in(suggested, false, None, then)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn pick_recovered_update_copy(&mut self, doc: DocId, name: &str) -> Result<Value, String> {
+        let extension = photocraft_format::EXTENSION;
+        let name = Path::new(name).file_stem().and_then(|stem| stem.to_str()).unwrap_or(tl!("Recovered document"));
+        let request = PickRequest::save("document")
+            .title(tl!("Save Recovered Copy with a New Name"))
+            .file_name(format!("{name}.{extension}"))
+            .suggested_extension(extension)
+            .filter("PhotoCraft", &[extension]);
+        self.ask_file(request, move |app, picked| {
+            let Some(path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
+            app.save_recovered_update_copy(doc, path)
+        })
+    }
+
     /// Save a Copy filters the picker by the copied document's mode and depth.
     pub(crate) fn pick_save_copy(
         &mut self,
@@ -361,6 +376,16 @@ impl PhotocraftApp {
         self.ask_file(request, move |app, picked| {
             let files = picked_files(picked)?;
             then(app, files)
+        })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn pick_update_document(&mut self) -> Result<Value, String> {
+        let request = self.open_file_request(PickKind::Open, Some(tl!("Open in Updated PhotoCraft").into()), &[photocraft_format::EXTENSION]);
+        self.ask_file(request, |app, picked| {
+            let paths = path_strings(&picked);
+            let [path] = paths.as_slice() else { return Err(tl!("Choose one PhotoCraft document to open in the updated editor.").into()) };
+            crate::updates_ui::start_explicit_open(app, path.clone())
         })
     }
 
