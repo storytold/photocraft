@@ -522,7 +522,15 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
 /// A recorded step's editor passes its `recorded` values: it opens even with no action selected (the step names
 /// its own), and carries the recorded keys that no row here owns through to confirmation.
 fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Option<(Vec<Param>, DialogFields)> {
-    let (mut names, sets) = crate::actions::action_form_choices(app);
+    let (mut names, mut sets) = crate::actions::action_form_choices(app);
+    // A recorded set can be unloaded while other sets still make the dropdown visible. Keep
+    // that exact original choice representable; unrelated injected choices remain invalid.
+    if !sets.is_empty()
+        && let Some(saved) = recorded.and_then(|values| values.get("set")).and_then(Value::as_str)
+        && !sets.iter().any(|set| set == saved)
+    {
+        sets.push(saved.to_owned());
+    }
     let (name, set) = match (crate::actions::selected_action(app), recorded) {
         (Some(action), _) => (action.name.clone(), action.set.clone()),
         (None, Some(values)) => {
