@@ -1,0 +1,200 @@
+//! #18091: authored synthetic scenes; Image Size is a repository oracle, not a proprietary capture.
+use super::*;
+use photocraft_algo::resample::{Resample, resize_surface_in_canvas};
+use photocraft_color::SampleType;
+use photocraft_doc::Color;
+
+fn scene(depth: SampleType, impulse: bool) -> Session {
+    let mut doc = Document::with_background("synthetic crop", Size::new(64, 64), ColorMode::Rgb, depth, Color::WHITE);
+    let fmt = doc.pixel_format();
+    let mut pixels = Vec::new();
+    for y in 0..64 {
+        for x in 0..64 {
+            let level = if x == 17 && (!impulse || y == 16) { 0.85 } else { 0.2 };
+            pixels.extend(photocraft_raster::from_rgba(&fmt, [level, level, level, 1.0]));
+        }
+    }
+    doc.layers[0].surface_mut().unwrap().write_region(Rect::new(0, 0, 64, 64), &pixels);
+    let mut session = crate::session();
+    session.add_document(doc, None);
+    session
+}
+
+fn pixels(s: &Session) -> Vec<f32> {
+    let doc = &s.active().unwrap().doc;
+    doc.layers[0].surface().unwrap().read_region(Rect::from_xywh(0, 0, doc.size.width, doc.size.height))
+}
+
+fn params(size: u32) -> Value {
+    json!({"corners":[[12,12],[20,12],[20,20],[12,20]],"width":size,"height":size})
+}
+
+#[test]
+fn new_crop_methods_follow_the_existing_image_size_kernels_on_an_authored_line() {
+    for (name, method) in [("bicubicSmoother", Resample::BicubicSmoother), ("bicubicSharper", Resample::BicubicSharper)] {
+        for size in [4, 64] {
+            let mut s = scene(SampleType::U8, false);
+            let source = s.active().unwrap().doc.layers[0].surface().unwrap();
+            let scale = f64::from(size) / 8.0;
+            let oracle = resize_surface_in_canvas(source, scale, scale, method, Rect::new(0, 0, 64, 64));
+            let mut p = params(size);
+            p["interpolation"] = json!(name);
+            s.execute(CMD, p).unwrap();
+            let actual = s.active().unwrap().doc.layers[0].surface().unwrap();
+            let origin = (12.0 * scale) as i32;
+            for x in 0..size as i32 {
+                let a = actual.rgba(x, size as i32 / 2)[0];
+                let e = oracle.rgba(origin + x, origin + size as i32 / 2)[0];
+                assert!((a - e).abs() <= 1.0 / 255.0 + 1e-6, "{name} {size} column{x}: {a} vs Image Size{e}");
+            }
+        }
+    }
+}
+
+#[test]
+fn automatic_uses_area_and_keeps_sharper_for_a_same_size_subcrop() {
+    for size in [4, 8, 64] {
+        let mut auto = scene(SampleType::U8, true);
+        let mut explicit = scene(SampleType::U8, true);
+        let mut p = params(size);
+        p["interpolation"] = json!("bicubicAutomatic");
+        auto.execute(CMD, p.clone()).unwrap();
+        p["interpolation"] = json!(if size > 8 { "bicubicSmoother" } else { "bicubicSharper" });
+        explicit.execute(CMD, p).unwrap();
+        assert_eq!(pixels(&auto), pixels(&explicit), "output size{size}");
+        if size == 8 {
+            let surf = auto.active().unwrap().doc.layers[0].surface().unwrap();
+            assert!(surf.rgba(5, 4)[0] < 0.85);
+            for (x, y) in [(4, 4), (6, 4), (5, 3), (5, 5)] {
+                assert!(surf.rgba(x, y)[0] > 0.2, "neighbor{x},{y}");
+            }
+        }
+    }
+    // Area, rather than the larger side, chooses Sharper for this anisotropic equal-area crop.
+    let mut auto = scene(SampleType::U8, true);
+    let mut explicit = scene(SampleType::U8, true);
+    let mut p = params(8);
+    p["width"] = json!(16);
+    p["height"] = json!(4);
+    p["interpolation"] = json!("bicubicAutomatic");
+    auto.execute(CMD, p.clone()).unwrap();
+    p["interpolation"] = json!("bicubicSharper");
+    explicit.execute(CMD, p).unwrap();
+    assert_eq!(pixels(&auto), pixels(&explicit));
+}
+
+#[test]
+fn omitted_interpolation_and_null_use_the_preference_while_an_override_wins() {
+    use crate::prefs::Interpolation;
+    for pref in [
+        Interpolation::Nearest,
+        Interpolation::Bilinear,
+        Interpolation::Bicubic,
+        Interpolation::BicubicSmoother,
+        Interpolation::BicubicSharper,
+        Interpolation::BicubicAutomatic,
+    ] {
+        for null in [false, true] {
+            let mut s = scene(SampleType::U8, true);
+            let mut explicit = scene(SampleType::U8, true);
+            s.edit_prefs(|p| p.general.image_interpolation = pref);
+            let mut p = params(64);
+            if null {
+                p["interpolation"] = Value::Null;
+            }
+            s.execute(CMD, p.clone()).unwrap();
+            p["interpolation"] = json!(pref.name());
+            explicit.execute(CMD, p).unwrap();
+            assert_eq!(pixels(&s), pixels(&explicit), "{} null{null}", pref.name());
+        }
+    }
+    let mut a = scene(SampleType::U8, true);
+    a.edit_prefs(|p| p.general.image_interpolation = Interpolation::Nearest);
+    let mut b = scene(SampleType::U8, true);
+    let mut p = params(64);
+    p["interpolation"] = json!("bicubicSmoother");
+    a.execute(CMD, p.clone()).unwrap();
+    b.execute(CMD, p).unwrap();
+    assert_eq!(pixels(&a), pixels(&b));
+}
+
+#[test]
+fn empty_size_fields_keep_the_whole_canvas_identical_for_every_method() {
+    for name in ["nearestNeighbor", "bilinear", "bicubic", "bicubicSmoother", "bicubicSharper", "bicubicAutomatic"] {
+        let mut s = scene(SampleType::U8, true);
+        let before = pixels(&s);
+        s.execute(CMD, json!({"corners":[[0,0],[64,0],[64,64],[0,64]],"interpolation":name})).unwrap();
+        assert_eq!(pixels(&s), before, "{name}");
+    }
+}
+
+#[test]
+fn higher_depth_skew_and_preserve_details_keep_the_existing_bicubic_result() {
+    for (depth, skew) in [(SampleType::U16, false), (SampleType::F32, false), (SampleType::U8, true)] {
+        for method in ["bicubicSmoother", "bicubicSharper", "bicubicAutomatic"] {
+            let mut actual = scene(depth, true);
+            let mut old = scene(depth, true);
+            let mut p = params(64);
+            if skew {
+                p["corners"] = json!([[12, 12], [20, 13], [20, 20], [12, 20]]);
+            }
+            p["interpolation"] = json!(method);
+            actual.execute(CMD, p.clone()).unwrap();
+            p["interpolation"] = json!("bicubic");
+            old.execute(CMD, p).unwrap();
+            assert_eq!(pixels(&actual), pixels(&old), "{depth:?} skew{skew} {method}");
+        }
+    }
+    let mut a = scene(SampleType::U8, true);
+    let mut b = scene(SampleType::U8, true);
+    a.edit_prefs(|p| p.general.image_interpolation = crate::prefs::Interpolation::PreserveDetails);
+    a.execute(CMD, params(64)).unwrap();
+    let mut p = params(64);
+    p["interpolation"] = json!("bicubic");
+    b.execute(CMD, p).unwrap();
+    assert_eq!(pixels(&a), pixels(&b));
+}
+
+#[test]
+fn invalid_interpolation_is_rejected_before_document_or_history_mutation() {
+    for value in [json!(17), json!("preserveDetails"), json!("unrecognized")] {
+        let mut s = scene(SampleType::U8, true);
+        let before = s.active().unwrap().doc.clone();
+        let history = s.active().unwrap().history.past_len();
+        let mut p = params(8);
+        p["interpolation"] = value;
+        assert!(s.execute(CMD, p).is_err());
+        assert_eq!(s.active().unwrap().doc, before);
+        assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+}
+
+#[test]
+fn an_excessive_new_filter_footprint_is_refused_without_committing_the_crop() {
+    let mut s = scene(SampleType::U8, true);
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.past_len();
+    let result =
+        s.execute(CMD, json!({"corners":[[-65536,-65536],[65536,-65536],[65536,65536],[-65536,65536]],"width":1,"height":1,"interpolation":"bicubicSharper"}));
+    assert!(result.is_err());
+    assert_eq!(s.active().unwrap().doc, before);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+}
+
+#[test]
+fn a_deep_whole_image_reduction_folds_duplicate_boxes_and_matches_image_size() {
+    let mut doc = Document::with_background("authored deep crop", Size::new(2048, 2048), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let rect = Rect::new(1000, 0, 1048, 2048);
+    let format = doc.layers[0].surface().unwrap().format();
+    let black = photocraft_raster::from_rgba(&format, [0.0, 0.0, 0.0, 1.0]);
+    let stripe = black.repeat(rect.width() as usize * rect.height() as usize);
+    doc.layers[0].surface_mut().unwrap().write_region(rect, &stripe);
+    let oracle = resize_surface_in_canvas(doc.layers[0].surface().unwrap(), 1.0 / 2048.0, 1.0 / 2048.0, Resample::BicubicSharper, Rect::new(0, 0, 2048, 2048));
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    s.execute(CMD, json!({"corners":[[0,0],[2048,0],[2048,2048],[0,2048]],"width":1,"height":1,"interpolation":"bicubicSharper"})).unwrap();
+    let actual = s.active().unwrap().doc.layers[0].surface().unwrap().rgba(0, 0);
+    let expected = oracle.rgba(0, 0);
+    assert!((actual[0] - expected[0]).abs() <= 1.0 / 255.0 + 1e-6, "{actual:?} vs Image Size{expected:?}");
+    assert!(actual[0] < 1.0 && actual[0] > 0.5);
+}
