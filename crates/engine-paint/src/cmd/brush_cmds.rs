@@ -296,7 +296,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     // instead of rendering the whole stroke again (the hitch at pen-up).
     let live = s.live_commit.take().filter(|l| l.matches(s, cmd, p, &pts));
     let from_live = live.is_some();
-    let auto_erase_bg = if auto_erase { pencil_bitmap_color(s, brush.mode, raw_bg) } else { raw_bg };
+    let auto_erase_bg = if auto_erase && !pencil_gray_plane(p) { pencil_bitmap_color(s, brush.mode, raw_bg) } else { raw_bg };
     let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit(label, |doc, _| {
             if let Some(l) = live {
@@ -389,7 +389,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     use photocraft_color::{ColorMode, SampleType, convert::rgb_to_gray};
 
     let mut brush = pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)?;
-    if is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
+    if pencil_gray_plane(p) {
         return Ok(brush);
     }
     let colors = crate::color_channels::target(s, p)?;
@@ -408,6 +408,12 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
         brush.color = [gray, gray, gray, alpha];
     }
     Ok(brush)
+}
+
+/// The Pencil paints a layer mask, an alpha channel or the Quick Mask: its colours (foreground
+/// and Auto Erase background) stay as they are, not mapped to the document's mode.
+fn pencil_gray_plane(p: &Value) -> bool {
+    is_mask_target(p) || crate::channel_cmds::is_channel_target(p)
 }
 
 /// The Pencil's colour (straight RGB in the RGB working space) as a Grayscale document takes it
@@ -766,7 +772,7 @@ impl LiveStroke {
         erase_locked(&mut brush, lock, bg, bg_inks);
         if pencil && flag(p, "autoErase", false) {
             let fg = table.as_ref().map_or(fg, |t| table_color(t, fg));
-            let auto_bg = pencil_bitmap_color(s, brush.mode, s.tools.background);
+            let auto_bg = if pencil_gray_plane(p) { s.tools.background } else { pencil_bitmap_color(s, brush.mode, s.tools.background) };
             apply_auto_erase(&mut brush, surf, pts.first(), fg, auto_bg, bg_inks);
         }
         let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip);
