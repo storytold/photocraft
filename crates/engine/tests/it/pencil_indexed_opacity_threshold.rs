@@ -169,3 +169,21 @@ fn bitmap_darken_and_lighten_keep_their_blended_opacity() {
         assert!(v != solid && v != base, "Bitmap {mode} at 75 % blends: got {v:?}");
     }
 }
+
+#[test]
+fn a_feathered_selection_paints_the_same_at_fifty_as_at_one_hundred_percent() {
+    // The switch decides on the Pencil's opacity, not on the selection's coverage: inside a
+    // partly selected area the 50 % dab is the 100 % dab, and below 50 % still paints nothing.
+    let in_feather = |percent: i32| {
+        let mut s = indexed_doc();
+        let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        doc.selection = Some(photocraft_raster::Surface::with_default(photocraft_doc::PixelFormat::GRAY8, &[0.75]));
+        s.execute("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+        click_at(&mut s, percent);
+        pixels(&s)
+    };
+    let full = in_feather(100);
+    assert!(full.iter().any(|&p| p != WHITE), "100 % paints inside a 75 % selection");
+    assert_eq!(in_feather(50), full, "50 % paints the same as 100 % inside a 75 % selection");
+    assert!(in_feather(49).iter().all(|&p| p == WHITE), "49 % paints nothing inside a 75 % selection");
+}
