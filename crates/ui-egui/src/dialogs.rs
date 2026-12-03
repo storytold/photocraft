@@ -463,6 +463,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     live_shape_prompt::answer,
     replace_layer_mask_prompt::answer,
     assign_profile_layers_alert::answer,
+    convert_profile_adjustment_alert::answer,
     preset_group_prompt::answer,
     open_prompt::answer_prompt,
     alerts::answer,
@@ -531,6 +532,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::crop_presets::take,
     crate::panels::apply_data_set_ui::take,
     crate::variables_ui::take,
+    convert_profile_adjustment_alert::take_host_closes,
     crate::actions::dialogs::take_stops,
 ];
 
@@ -918,3 +920,7 @@ pub(crate) mod testing {
         crate::testing::run_ui(&ctx, Default::default(), |ui| super::run(app, ui));
     }
 }
+
+mod convert_profile_adjustment_alert;
+#[cfg(test)]
+mod convert_profile_adjustment_alert_tests;
