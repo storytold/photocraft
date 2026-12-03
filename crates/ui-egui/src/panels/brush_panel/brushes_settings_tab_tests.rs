@@ -4,8 +4,8 @@ use craft::behavior::dock::{Action, DockPlacement};
 use craft::draw::ui::brush_presets::BrushPick;
 use serde_json::json;
 
-use crate::PhotocraftApp;
 use crate::panels::panel_docking::{self, is_front, is_shown, probe, show_panel};
+use crate::PhotocraftApp;
 
 fn app() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), Default::default())
@@ -19,7 +19,8 @@ fn invoke(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) {
 #[test]
 fn default_workspace_puts_brush_settings_with_brushes() {
     let mut app = app();
-    assert!(is_shown(&app, "brushes") && is_front(&app, "brushes"), "Brushes starts in front");
+    // Brushes starts as an icon in the Essentials column: shown, not front until its flyout opens.
+    assert!(is_shown(&app, "brushes"), "Brushes starts in the default workspace");
     assert!(!is_shown(&app, "brushSettings"), "Brush Settings starts closed");
 
     show_panel(&mut app, "brushSettings", Some(true)).unwrap();
@@ -43,6 +44,7 @@ fn window_menu_brings_the_matching_tab_forward() {
 #[test]
 fn open_settings_pick_switches_to_brush_settings() {
     let mut app = app();
+    invoke(&mut app, "window.panel.brushes", json!({}));
     assert!(is_front(&app, "brushes"));
 
     super::run_picks(&mut app, vec![BrushPick::OpenSettings], &[]);
