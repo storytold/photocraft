@@ -12,8 +12,8 @@ use crate::canvas::testing;
 use crate::state::Tool;
 
 /// An 800 × 600 document with a red block (x 100..300, y 100..300) on layer "Paint" and Free
-/// Transform open on it.
-fn app() -> Box<PhotocraftApp> {
+/// Transform controls enabled.
+fn move_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     app.sync_views();
@@ -25,6 +25,12 @@ fn app() -> Box<PhotocraftApp> {
     app.run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 200})).unwrap();
     app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
+    app.ui.tool_options.move_show_transform = true;
+    app
+}
+
+fn app() -> Box<PhotocraftApp> {
+    let mut app = move_app();
     let app_ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &app_ctx, "edit.freeTransform", json!({})).unwrap();
     testing::frame(&mut app);
@@ -74,4 +80,56 @@ fn a_double_click_on_the_box_still_commits() {
     testing::frame(&mut app);
     assert!(app.ui.transform.is_none(), "committed");
     assert_eq!(steps(&app), before + 1);
+}
+
+#[test]
+fn move_controls_follow_the_first_pixel_and_keep_the_grip_when_the_preview_arrives() {
+    let mut app = move_app();
+    app.session.set_cooperative_jobs(true);
+    let before = steps(&app);
+    testing::press(&mut app, [300.0, 300.0], Modifiers::NONE);
+    testing::move_to(&mut app, [301.0, 301.0], Modifiers::NONE);
+    let first = quad(&app)[2];
+    assert!((first[0] - 301.0).abs() < 0.5 && (first[1] - 301.0).abs() < 0.5, "{first:?}");
+    testing::frame(&mut app);
+    assert_eq!(quad(&app)[2], first, "publishing the preview preserves the gesture");
+    assert_eq!(crate::transform_tool::moving_texel(&app, [150, 150]).0, Some(egui::Color32::RED));
+    testing::move_to(&mut app, [315.0, 315.0], Modifiers::NONE);
+    testing::release(&mut app, [315.0, 315.0], Modifiers::NONE);
+    let last = quad(&app)[2];
+    assert!((last[0] - 315.0).abs() < 0.5 && (last[1] - 315.0).abs() < 0.5, "{last:?}");
+    assert_eq!(steps(&app), before);
+    crate::transform_tool::commit(&mut app);
+    assert_eq!(steps(&app), before + 1);
+}
+
+#[test]
+fn a_pending_controls_preview_keeps_the_source_visible_and_can_be_canceled_or_committed() {
+    for commit in [false, true] {
+        let mut app = move_app();
+        let first = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.duplicate", json!({"inPlace": true})).unwrap();
+        app.run("layer.select", json!({"layer": first.0, "mode": "add"})).unwrap();
+        app.session.set_cooperative_jobs(true);
+        let original = app.session.active().unwrap().doc.clone();
+        let before = steps(&app);
+        let ctx = app.ctx().clone();
+        crate::transform_tool::begin_from_controls(&mut app, &ctx).unwrap();
+        let t = app.ui.transform.as_mut().expect("the session can already receive the gesture");
+        assert_eq!(t.layers.len(), 2);
+        t.edit_box(|b| *b = b.moved((8.0, 0.0).into()));
+        let (shown, key) = crate::canvas::display_doc(&mut app, 0);
+        assert!(std::sync::Arc::ptr_eq(&shown, &original) && key == 0, "show the original until the moving pixels can replace it");
+        if commit {
+            crate::transform_tool::commit(&mut app);
+        } else {
+            crate::transform_tool::cancel(&mut app);
+        }
+        testing::frame(&mut app);
+        assert!(app.ui.transform.is_none() && app.transform_preview.is_none());
+        assert_eq!(steps(&app), before + usize::from(commit));
+        let doc = &app.session.active().unwrap().doc;
+        let bounds = photocraft_engine::transform_cmds::transform_frame(doc, doc.layer(first).unwrap());
+        assert_eq!(bounds.x0, if commit { 108 } else { 100 });
+    }
 }

@@ -29,13 +29,13 @@ mod options_bar;
 mod preview;
 mod warp;
 
-pub(crate) use begin::begin_content_aware;
 pub(crate) use begin::moving_layers;
 #[cfg(test)]
 pub(crate) use begin::moving_texel;
 pub use begin::{
     WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_warp, enter_warp, leave_warp, warps_active_layer, warps_type,
 };
+pub(crate) use begin::{begin_content_aware, begin_from_controls, poll_preview};
 pub(crate) use commit::{SAVE_FOR_WEB, committing};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
@@ -115,6 +115,7 @@ pub struct OpenPreview {
     pub doc: Arc<Document>,
     pub textures: PreviewTextures,
     pub opacity: f32,
+    pending: Option<begin::PendingPreview>,
     /// The layers stacked over the moving one, drawn over its pixels ([`Above`]).
     above: Option<Above>,
     /// A layer with a style: its pixels composited with the style as the box has them now,
@@ -149,6 +150,10 @@ pub struct OpenPreview {
 }
 
 impl OpenPreview {
+    pub(crate) fn ready(&self) -> bool {
+        self.pending.is_none()
+    }
+
     /// A preview of `doc` with `textures` as the moving pixels, with nothing else shown or running.
     fn new(session: u64, doc: Arc<Document>, textures: PreviewTextures, tool: Tool) -> Self {
         Self {
@@ -156,6 +161,7 @@ impl OpenPreview {
             doc,
             textures,
             opacity: 1.0,
+            pending: None,
             above: None,
             styled: None,
             split: None,
@@ -220,9 +226,13 @@ impl Several {
 
     /// Composite the moving layers over their frame and their styles' reach.
     fn render(&mut self, serials: &mut craft::ui::primitives::Serials) -> PreviewTextures {
+        PreviewTextures::new(serials, self.name.clone(), self.pixels())
+    }
+
+    fn pixels(&mut self) -> PreviewPixels {
         self.rect = self.frame.inflate(style_reach(&self.moving, &self.ids));
         let (image, uv) = composite_image(&self.moving, self.rect, self.max_side);
-        PreviewTextures::new(serials, self.name.clone(), PreviewPixels::new(image, uv))
+        PreviewPixels::new(image, uv)
     }
 }
 

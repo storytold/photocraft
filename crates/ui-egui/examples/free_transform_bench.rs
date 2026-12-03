@@ -106,6 +106,30 @@ fn main() {
         h.step();
     }
 
+    // Put a real Move control in the viewport at 100 %. The first move on the grip emits Begin.
+    h.state_mut().ui.tool = photocraft_ui_egui::Tool::Move;
+    h.state_mut().ui.tool_options.move_show_transform = true;
+    h.state_mut().ui.views[0].center = [0.0, 0.0];
+    h.step();
+    let mut controls = Vec::new();
+    for _ in 0..reps {
+        move_to(&mut h, [0.0, 0.0]);
+        h.step();
+        button(&mut h, [0.0, 0.0], true);
+        h.step();
+        move_to(&mut h, [1.0, 1.0]);
+        controls.push(frame(&mut h));
+        let t = h.state().ui.transform.as_ref().expect("the Move grip opened Free Transform");
+        assert!(t.quad_array()[0][0] > 0.0, "the first move resized the box");
+        button(&mut h, [1.0, 1.0], false);
+        h.step();
+        transform_tool::cancel(h.state_mut());
+        h.step();
+    }
+    println!("Move control, first drag frame: median {:.2} ms, worst {:.2} ms", median(&controls), worst(&controls));
+    h.state_mut().ui.views[0].center = [doc_w as f32 / 2.0, doc_h as f32 / 2.0];
+    h.step();
+
     // Ctrl+T and its first frame.
     let (mut begin, mut first, mut begin_total) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..reps {
@@ -160,6 +184,7 @@ fn main() {
         use photocraft_testkit::perf::{process_peak_rss_bytes, report, row, write_report};
         let rss = photocraft_testkit::perf::current_rss_bytes().max(process_peak_rss_bytes());
         let rows = vec![
+            row("Move transform controls, 2 layers on 24 MP: first drag frame", &controls, rss, None),
             row("Free Transform begin, 2 layers on 24 MP: Ctrl+T + first frame", &begin_total, rss, None),
             row("Free Transform begin, 2 layers on 24 MP: Ctrl+T", &begin, rss, None),
             row("Free Transform begin, 2 layers on 24 MP: first frame", &first, rss, None),
