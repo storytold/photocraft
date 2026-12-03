@@ -24,6 +24,7 @@ struct CasPlan {
 
 fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
     let cmd = "edit.contentAwareScale";
+    crate::distort_cmds::one_layer_distort(s).map_err(EngineError::Other)?;
     let id = pixel_layer(s).map_err(EngineError::Other)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
