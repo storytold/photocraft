@@ -8,7 +8,7 @@ use craft::host::Host;
 use craft::settings::Remembered;
 use craft::ui::dialog::{DialogId, DialogResult, HeldOk, PromptAnswer, StandardPrompt};
 use photocraft_doc::DocId;
-use photocraft_engine::prefs::Preferences;
+use photocraft_engine::prefs::{Preferences, WARNING_DIALOG_KEYS};
 use serde_json::Value;
 
 use crate::PhotocraftApp;
@@ -40,8 +40,8 @@ pub(crate) mod params {
 
     use super::{
         PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, contact_sheet_ui, count_group_name_ui,
-        duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui, image_processor_ui, merge_channels_ui,
-        new_group_ui, new_layer_ui, paragraph_text_size, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
+        duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui, image_processor_ui, layer_from_background_ui,
+        merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
     };
     use crate::canvas::document_display::CanvasHost;
 
@@ -104,6 +104,7 @@ pub(crate) mod params {
             ..ParamFamily::new(smart_filter_dialog::owns, smart_filter_dialog::run)
         },
         ParamFamily::new(new_layer_ui::owns, new_layer_ui::run),
+        ParamFamily { cancel: Some(layer_from_background_ui::cancel), ..ParamFamily::new(layer_from_background_ui::owns, layer_from_background_ui::run) },
         ParamFamily::new(new_group_ui::owns, new_group_ui::run),
         ParamFamily { check: Some(count_group_name_ui::check), ..ParamFamily::new(count_group_name_ui::owns, count_group_name_ui::run) },
         ParamFamily { check: Some(duplicate_layer_ui::check), ..ParamFamily::new(duplicate_layer_ui::owns, duplicate_layer_ui::run) },
@@ -347,6 +348,9 @@ pub(crate) mod params {
                     dialog.answer_listing(request.key, files);
                 }
             }
+            if key.as_deref() == Some(super::lens_batch_ui::COMMAND) && footer.as_deref() == Some("lensProfile") {
+                super::lens_batch_ui::choose(app, id);
+            }
             if let (Some(action), Some(footer)) = (footer, family.and_then(|family| family.footer)) {
                 footer(app, ctx, id, &action);
             }
@@ -559,6 +563,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::filter_dialog::reconcile_match_color(app);
     filter_preview_ui::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
+    alerts::feed_restored_warning(app, ui.ctx());
     app.framework.dialogs.run(ui);
     take_results(app, &ui.ctx().clone());
 }
@@ -693,23 +698,10 @@ const ENGINE_READ: &[&str] =
 /// copied there only while it holds none. An empty recorded Content-Aware Fill step plays with the engine's copy (#14254).
 const ENGINE_READ_SHARED: &[&str] = &[photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS];
 
-/// The "Don't show again" entries (`{"skip": true}`), by key, as their prompt modules read them. Told apart by key, not
-/// by the shape of the value.
-fn dont_show_again_keys() -> [&'static str; 6] {
-    [
-        delete_layer_prompt::PREF,
-        live_shape_prompt::PREF,
-        assign_profile_layers_alert::PREF,
-        crate::analysis::note_alerts::DELETE_NOTE_PREF,
-        crate::retouch_ui::CAM_NO_PIXELS_PREF,
-        replace_layer_mask_prompt::PREF,
-    ]
-}
-
 /// Where the remembered value of the preference entry `key` goes: `None` keeps it in `Preferences.dialogs`, else the
 /// scope it moves to. Order: keep, then route, then the generic `photocraft.<key>`.
 fn memory_destination(key: &str) -> Option<String> {
-    if ENGINE_READ.contains(&key) || dont_show_again_keys().contains(&key) {
+    if ENGINE_READ.contains(&key) || WARNING_DIALOG_KEYS.contains(&key) {
         return None;
     }
     // The keys the app passes to a workspace or dialog (`select.refineEdge.workspace`, `edit.contentAwareFill.workspace`,
@@ -859,6 +851,7 @@ pub mod guide_layout_ui;
 pub mod history_options_ui;
 pub(crate) mod image_processor_ui;
 pub mod jpeg_options_ui;
+pub mod layer_from_background_ui;
 pub mod layer_picker;
 pub mod layer_style;
 pub(crate) mod lens_batch_ui;
@@ -901,6 +894,8 @@ pub mod targa_options_ui;
 #[cfg(test)]
 mod tests;
 pub mod tiff_options_ui;
+#[cfg(test)]
+mod vector_mask_trash_skip_tests;
 pub mod vp_ui;
 pub mod wide_angle_ui;
 

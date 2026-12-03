@@ -111,6 +111,7 @@ choice!(
 choice!(OtherCursor { Standard = "standard", Precise = "precise" } default Standard);
 choice!(CheckerSize { None = "none", Small = "small", Medium = "medium", Large = "large" } default Medium);
 choice!(CheckerColors { Light = "light", Medium = "medium", Dark = "dark", Red = "red", Orange = "orange", Green = "green", Blue = "blue", Purple = "purple", Custom = "custom" } default Light);
+choice!(GuideLineStyle { Lines = "lines", Dashed = "dashedLines" } default Lines);
 choice!(LineStyle { Lines = "lines", Dashed = "dashedLines", Dots = "dots" } default Lines);
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
 choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
@@ -508,11 +509,14 @@ pub struct Tools {
     pub zoom_clicked_point_to_center: bool,
     pub enable_flick_panning: bool,
     pub vary_round_brush_hardness_on_hud: bool,
+    pub disable_brush_opacity_on_hud: bool,
     /// Round snapped vector and transform coordinates to whole pixels.
     pub snap_vector_tools_and_transforms_to_pixel_grid: bool,
     /// The size and angle readouts beside the pointer while a marquee or crop frame is drawn,
     /// resized or turned (off: none).
     pub show_transformation_values: bool,
+    /// Show the transform box's reference point, also controlled by its options-bar checkbox.
+    pub show_reference_point: bool,
     /// Move tool with Auto-Select: outline the layer a click would pick under the pointer.
     pub show_highlight_on_rollover: bool,
     pub overscroll: bool,
@@ -544,8 +548,10 @@ impl Default for Tools {
             zoom_clicked_point_to_center: false,
             enable_flick_panning: true,
             vary_round_brush_hardness_on_hud: true,
+            disable_brush_opacity_on_hud: false,
             snap_vector_tools_and_transforms_to_pixel_grid: true,
             show_transformation_values: true,
+            show_reference_point: false,
             show_highlight_on_rollover: true,
             overscroll: true,
             double_click_layer_mask_launches_select_and_mask: true,
@@ -574,7 +580,7 @@ mod shortcuts;
 mod store;
 mod validate;
 
-pub use cmds::specs;
+pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, specs};
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
 pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs, parse_legacy_slots, parse_prefs_json, reset_value};
@@ -586,7 +592,7 @@ pub use shortcuts::{
 };
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
-pub use validate::{HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, is_color, is_hidden, parse_hex, range};
+pub use validate::{HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, parse_hex, range};
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
 use validate::{check_value, get_path, keyed, set_path};
@@ -1054,6 +1060,13 @@ impl UnitsAndRulers {
 pub struct GuidesGridAndSlices {
     pub guide_color: String,
     pub guide_style: LineStyle,
+    #[serde(deserialize_with = "artboard_guide_color")]
+    pub artboard_guide_color: String,
+    pub artboard_guide_style: GuideLineStyle,
+    pub show_inactive_artboard_guides: bool,
+    #[serde(deserialize_with = "artboard_guide_color")]
+    pub inactive_artboard_guide_color: String,
+    pub inactive_artboard_guide_style: GuideLineStyle,
     pub smart_guide_color: String,
     pub grid_color: String,
     pub grid_style: LineStyle,
@@ -1065,11 +1078,22 @@ pub struct GuidesGridAndSlices {
     pub show_slice_numbers: bool,
 }
 
+fn artboard_guide_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    parse_hex(&value).ok_or_else(|| serde::de::Error::custom("expected an RGB hex colour"))?;
+    Ok(value)
+}
+
 impl Default for GuidesGridAndSlices {
     fn default() -> Self {
         Self {
             guide_color: "#4affff".into(),
             guide_style: LineStyle::Lines,
+            artboard_guide_color: "#4a84ff".into(),
+            artboard_guide_style: GuideLineStyle::Lines,
+            show_inactive_artboard_guides: false,
+            inactive_artboard_guide_color: "#4a84ff".into(),
+            inactive_artboard_guide_style: GuideLineStyle::Dashed,
             smart_guide_color: "#ff00ff".into(),
             grid_color: "#8c8c8c".into(),
             grid_style: LineStyle::Lines,
@@ -1189,8 +1213,12 @@ pub struct RawDefaults {
     pub demosaic: RawDemosaic,
     /// Keep a raw file's develop settings in a sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`),
     /// as Camera Raw's "Save image settings in: Sidecar .xmp files"; the sidecar is read again
-    /// when the file is next opened. Off reads sidecars but never writes one.
+    /// when the file is next opened. Off disables automatic writes.
     pub write_xmp_sidecars: bool,
+    /// Ignore adjacent XMP sidecars when opening raws. Kept separate from
+    /// `write_xmp_sidecars` so older clients can continue to use that preference: setting it
+    /// selects the historical sidecar/read-only behavior and clears this flag.
+    pub ignore_xmp_sidecars: bool,
 }
 
 impl RawDefaults {
@@ -1276,6 +1304,7 @@ impl Default for RawDefaults {
             open_in_camera_raw: true,
             demosaic: RawDemosaic::Ahd,
             write_xmp_sidecars: true,
+            ignore_xmp_sidecars: false,
         }
     }
 }
@@ -1710,6 +1739,8 @@ pub struct Preferences {
     /// targets that differ from their defaults, saved as the user toggles them and restored at
     /// launch, as Photoshop keeps them between sessions (#3762). JSON owned by the shell.
     pub view_extras: Value,
+    /// View › Show › Artboard Names, remembered across documents and sessions.
+    pub artboard_names_hidden: bool,
     /// Recently Used Colors (`"#rrggbb"`, newest first), shown by the shape Fill and Stroke
     /// popovers and kept between sessions as in Photoshop. Owned by the shell.
     pub recent_colors: Vec<String>,
@@ -1732,6 +1763,11 @@ impl Preferences {
 
     /// Set a value by dotted path, validating it. Unknown paths and wrong types are errors.
     pub fn set(&mut self, path: &str, value: Value) -> std::result::Result<(), String> {
+        self.set_inner(path, value, false)
+    }
+
+    /// The preferences command validates grid spacing after applying the whole batch.
+    fn set_inner(&mut self, path: &str, value: Value, defer_gridline_range: bool) -> std::result::Result<(), String> {
         // `set_path` skips empty segments, so `.alternateShortcuts.x` would reach the typed state
         // below the per-path validators above; refuse such paths instead.
         if path.split('.').any(str::is_empty) {
@@ -1784,6 +1820,12 @@ impl Preferences {
         if let Some(theme) = legacy_theme {
             next.interface.set_legacy_theme(&theme)?;
         }
+        if !defer_gridline_range
+            && (matches!(path, validate::GRIDLINE_EVERY | "guidesGridAndSlices")
+                || self.guides_grid_and_slices.grid_unit != next.guides_grid_and_slices.grid_unit)
+        {
+            validate::check_gridline_range(&next.guides_grid_and_slices)?;
+        }
         *self = next;
         Ok(())
     }
@@ -1826,6 +1868,12 @@ impl Preferences {
         let mut root = self.to_json();
         set_path(&mut root, path, def)?;
         *self = serde_json::from_value(root).map_err(|e| e.to_string())?;
+        if matches!(path, validate::GRIDLINE_EVERY | validate::GRID_UNIT) {
+            // Resetting just one field can pair its default with a unit or spacing outside that unit's range.
+            let grid = &mut self.guides_grid_and_slices;
+            let (lo, hi) = gridline_range(grid.grid_unit);
+            grid.gridline_every = grid.gridline_every.clamp(lo, hi);
+        }
         if let Some(favorites) = favorites {
             self.type_.favorite_fonts = favorites;
         }
@@ -1969,6 +2017,10 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "prefs/artboard_guides_prefs_tests.rs"]
+mod artboard_guides_prefs_tests;
 
 #[cfg(test)]
 #[path = "prefs/raw_defaults_resolution_tests.rs"]
