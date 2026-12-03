@@ -15,6 +15,7 @@ use photocraft_ui_egui::{FileDialogAnswer, FileDialogRequest, PhotocraftApp, Ser
 use wasm_bindgen::JsCast as _;
 
 use crate::preset_bridge::{ActionRecovery, SaveWarning};
+use crate::web_keys::{FindBindings, active_find_bindings};
 
 type Inbox = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 type PlaceInbox = photocraft_ui_egui::PlaceInbox;
@@ -108,6 +109,8 @@ pub fn start() {
                     let mut initial = Some(load_initial_preferences(&presets, database.is_some() && !session.actions().list.actions().is_empty()));
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
                     let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
+                    let find_bindings = Rc::new(Cell::new(active_find_bindings(&app)));
+                    listen_for_search(&pen_target, find_bindings.clone());
                     if !preset_warnings.is_empty() {
                         photocraft_ui_egui::notices::post(
                             &mut app,
@@ -138,6 +141,7 @@ pub fn start() {
                         ui_language: "",
                         actions_revision,
                         prefs_revision: None,
+                        find_bindings,
                     }))
                 }),
             )
@@ -149,6 +153,24 @@ pub fn start() {
             }
         }
     });
+}
+
+/// eframe forwards the Search shortcut to the app, but leaves the browser's Find action enabled.
+/// Cancel that action on the canvas and let the original event reach eframe.
+fn listen_for_search(target: &web_sys::HtmlCanvasElement, bindings: Rc<Cell<FindBindings>>) {
+    use wasm_bindgen::closure::Closure;
+    let cb = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
+        if STOPPED.load(Ordering::Relaxed) {
+            return;
+        }
+        let modifiers = egui::Modifiers { alt: event.alt_key(), ctrl: event.ctrl_key(), shift: event.shift_key(), mac_cmd: event.meta_key(), command: false };
+        if bindings.get().matches(&event.key(), modifiers, event.is_composing()) {
+            event.prevent_default();
+        }
+    });
+    if target.add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref()).is_ok() {
+        cb.forget();
+    }
 }
 
 /// Pen pressure, tilt, twist and the eraser button from Pointer Events (eframe forwards none of them for pens) into
@@ -375,6 +397,7 @@ struct WebShell {
     presets: crate::preset_bridge::Bridge,
     actions_revision: u64,
     prefs_revision: Option<u64>,
+    find_bindings: Rc<Cell<FindBindings>>,
     /// The interface language whose served script font was last asked for.
     ui_language: &'static str,
 }
@@ -389,10 +412,15 @@ impl WebShell {
             self.actions_revision = session.actions().list.revision();
         }
         let prefs_revision = session.prefs.rev();
-        if self.prefs_revision != Some(prefs_revision) {
+        let find_bindings = if self.prefs_revision != Some(prefs_revision) {
             self.presets.stage_action_keys(crate::preset_bridge::ActionKeys::from_preferences(session.prefs()));
             self.prefs_revision = Some(prefs_revision);
-        }
+            active_find_bindings(&self.app)
+        } else {
+            // A dialog can change command availability without editing preferences.
+            self.find_bindings.get().with_current_availability(&self.app)
+        };
+        self.find_bindings.set(find_bindings);
         if let Some(db) = self.database.clone()
             && let Some(batch) = self.presets.begin()
         {
