@@ -118,7 +118,10 @@ fn a_missing_mask_layer_opens_one_inspectable_ok_alert_without_painting() {
     assert_eq!(dialogs.len(), 1, "one refusal alert: {inspected}");
     assert_eq!(dialogs[0]["fields"]["message"], MESSAGE);
     let alert = h.get_by_role(Role::AlertDialog);
-    assert_eq!(alert.query_all_by_role(Role::Button).count(), 1, "the alert has only OK");
+    // The title bar's Close control is window chrome. OK is the only answer.
+    let answers: Vec<_> =
+        alert.query_all_by_role(Role::Button).map(|button| button.accesskit_node().label()).filter(|label| label.as_deref() != Some("Close")).collect();
+    assert_eq!(answers, [Some("OK".to_owned())]);
     alert.get_by_label("OK").click();
     h.run_steps(4);
     assert!(inspect(&mut h)["dialogs"].as_array().unwrap().is_empty());
