@@ -24,12 +24,7 @@ pub(super) fn document(captured: &Value) -> Option<DocId> {
 }
 
 pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
-    if app.automation_input
-        || app.programmatic_playback
-        || app.session.authorize.is_some()
-        || app.ui.transform.is_some()
-        || !app.framework.dialogs.is_empty()
-    {
+    if app.automation_input || app.programmatic_playback || app.session.authorize.is_some() || app.ui.transform.is_some() || !app.framework.dialogs.is_empty() {
         return None;
     }
     let st = app.session.active()?;
