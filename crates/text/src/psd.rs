@@ -293,7 +293,7 @@ mod paragraph_run_tests {
         assert_eq!(lens.len(), sheets.len());
         assert!(lens.iter().all(|&n| n > 0), "{lens:?}");
         assert_eq!(lens.iter().sum::<i64>(), l.text.encode_utf16().count() as i64 + 1);
-        let back = text_layer_from_tysh(&build_tysh(l, 72.0, None), 72.0).unwrap();
+        let back = text_layer_from_tysh(&build_tysh(l, 72.0, None).unwrap(), 72.0).unwrap();
         assert_eq!(back.text.replace('\r', "\n"), l.text.replace('\r', "\n"));
         lens
     }
@@ -315,7 +315,7 @@ mod paragraph_run_tests {
     }
 
     fn read_back_aligns(l: &TextLayer) -> Vec<TextAlign> {
-        model_aligns(&text_layer_from_tysh(&build_tysh(l, 72.0, None), 72.0).unwrap())
+        model_aligns(&text_layer_from_tysh(&build_tysh(l, 72.0, None).unwrap(), 72.0).unwrap())
     }
 
     /// #12420: a run spanning several paragraphs is written as one paragraph run per paragraph,
@@ -331,7 +331,7 @@ mod paragraph_run_tests {
                 assert_eq!(sheets.len(), 3);
                 assert!(sheets.iter().all(|s| s.get("ParagraphSheet").is_some() && *s == sheets[0]), "{sheets:?}");
                 // Read back: same text, every paragraph keeps its style.
-                let back = text_layer_from_tysh(&build_tysh(&l, 72.0, None), 72.0).unwrap();
+                let back = text_layer_from_tysh(&build_tysh(&l, 72.0, None).unwrap(), 72.0).unwrap();
                 assert_eq!(back.text.replace('\r', "\n"), text.replace('\r', "\n"));
                 assert_eq!(back.paragraphs.len(), 3);
                 assert!(back.paragraphs.iter().all(|p| p.style.align == TextAlign::Center));
@@ -349,7 +349,7 @@ mod paragraph_run_tests {
         let (lens, sheets) = paragraph_runs(&l);
         assert_eq!(lens, [2 * MAX_ENGINE_RUNS as i64, 5]);
         assert_eq!(sheets.len(), 2);
-        let back = text_layer_from_tysh(&build_tysh(&l, 72.0, None), 72.0).unwrap();
+        let back = text_layer_from_tysh(&build_tysh(&l, 72.0, None).unwrap(), 72.0).unwrap();
         assert_eq!(back.paragraphs.len(), 2);
         assert_eq!(back.paragraphs.first().map(|p| p.style.align), Some(TextAlign::Center));
         assert_eq!(back.paragraphs.last().map(|p| p.style.align), Some(TextAlign::Right));
@@ -366,7 +366,7 @@ mod paragraph_run_tests {
         assert!(lens[..MAX_ENGINE_RUNS - 1].iter().all(|&n| n == 2));
         assert_eq!(lens.last(), Some(&5));
         assert_eq!(sheets.len(), MAX_ENGINE_RUNS);
-        let back = text_layer_from_tysh(&build_tysh(&l, 72.0, None), 72.0).unwrap();
+        let back = text_layer_from_tysh(&build_tysh(&l, 72.0, None).unwrap(), 72.0).unwrap();
         assert_eq!(back.paragraphs.len(), MAX_ENGINE_RUNS);
         assert_eq!(back.paragraphs.first().map(|p| p.style.align), Some(TextAlign::Center));
         assert_eq!(back.paragraphs.last().map(|p| p.style.align), Some(TextAlign::Right));
