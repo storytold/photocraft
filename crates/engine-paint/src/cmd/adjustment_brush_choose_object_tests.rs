@@ -124,7 +124,7 @@ fn a_point_on_an_object_makes_a_layer_whose_mask_is_the_object() {
 #[test]
 fn the_object_is_found_on_the_composite_and_the_layer_lands_above_the_active_one() {
     let mut s = doc();
-    let bg = crate::background_cmds::background_id(&s.active().unwrap().doc).expect("a Background").0;
+    let bg = s.active().unwrap().doc.layers.iter().find(|l| l.name != "Scene").expect("the Background").id.0;
     let scene = scene_id(&s);
     let (n, before) = (layer_count(&s), past(&s));
     // Background active and empty of any shape: the disc lives on the layer above it.
