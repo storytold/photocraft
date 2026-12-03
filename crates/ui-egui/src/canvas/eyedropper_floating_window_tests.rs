@@ -286,3 +286,84 @@ fn a_press_after_an_eyedropper_sample_in_the_focused_window_edits_that_windows_d
     assert_eq!(samplers, [0, 1], "the colour sampler lands in B, never in A");
     assert_eq!(app.session.active_index(), Some(1), "the focused window's document is active for its next press");
 }
+
+#[test]
+fn delete_after_sampling_a_floating_window_edits_and_undoes_only_its_document() {
+    let mut desktop = Desktop::new();
+    desktop.click(true, [150.0, 150.0], Modifiers::NONE);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "sampling B preserves A as the active document");
+    let before: Vec<_> = desktop.h.state().session.documents().iter().map(|state| (state.doc.clone(), state.history.past_len())).collect();
+    desktop.event(true, Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    desktop.event(true, Event::Key { key: egui::Key::Delete, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+    desktop.steps(3);
+    let app = desktop.h.state_mut();
+    let a = &app.session.documents()[0];
+    assert!(std::sync::Arc::ptr_eq(&a.doc, &before[0].0), "Delete in B must never edit A's pixels or layers");
+    assert_eq!(a.history.past_len(), before[0].1, "Delete in B must never add History to A");
+    let b = &app.session.documents()[1];
+    let after = b.doc.clone();
+    assert_ne!(b.doc.layers.len(), before[1].0.layers.len(), "the actual key deletes B's active layer");
+    assert_eq!(b.history.past_len(), before[1].1 + 1, "one edit in B's History");
+    assert_eq!(app.session.active_index(), Some(1), "the focused window is active before the edit is dispatched");
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[1].doc, &before[1].0), "Undo restores B's layer");
+    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[0].doc, &before[0].0), "Undo still leaves A untouched");
+    app.run("edit.redo", json!({})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[1].doc, &after), "Redo edits B again");
+}
+
+#[test]
+fn idle_hover_and_release_only_in_the_sampled_window_preserve_activation() {
+    let mut desktop = Desktop::new();
+    desktop.click(true, [150.0, 150.0], Modifiers::NONE);
+    let before = saved(desktop.h.state());
+    let colors = (desktop.h.state().session.tools.foreground, desktop.h.state().session.tools.background);
+    desktop.steps(3);
+    desktop.event(true, Event::PointerMoved(desktop.at(true, [250.0, 200.0])));
+    desktop.event(true, Event::Key { key: egui::Key::Delete, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+    desktop.steps(3);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "no genuine keyboard input occurred in B");
+    assert_eq!(saved(desktop.h.state()), before, "idle/hover/release adds no History or document revision");
+    assert_eq!((desktop.h.state().session.tools.foreground, desktop.h.state().session.tools.background), colors, "no new sample");
+}
+
+#[test]
+fn a_key_after_focus_returns_to_a_does_not_promote_or_edit_b() {
+    let mut desktop = Desktop::new();
+    desktop.click(true, [150.0, 150.0], Modifiers::NONE);
+    let before: Vec<_> = desktop.h.state().session.documents().iter().map(|state| (state.doc.clone(), state.history.past_len())).collect();
+    let a = desktop.viewport(false);
+    desktop.host.borrow_mut().focused = Some(a);
+    desktop.steps(2);
+    desktop.event(false, Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    desktop.event(false, Event::Key { key: egui::Key::Delete, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+    desktop.steps(3);
+    let app = desktop.h.state_mut();
+    assert_eq!(app.session.active_index(), Some(0), "A owns its key; the pending marker must not promote B");
+    assert_eq!(app.session.documents()[0].history.past_len(), before[0].1 + 1);
+    assert_ne!(app.session.documents()[0].doc.layers.len(), before[0].0.layers.len(), "the real key edits A");
+    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[1].doc, &before[1].0), "B remains untouched");
+    assert_eq!(app.session.documents()[1].history.past_len(), before[1].1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[0].doc, &before[0].0));
+    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[1].doc, &before[1].0));
+}
+
+#[test]
+fn a_key_from_b_keeps_its_document_when_focus_changes_before_the_drain() {
+    let mut desktop = Desktop::new();
+    desktop.click(true, [150.0, 150.0], Modifiers::NONE);
+    let before: Vec<_> = desktop.h.state().session.documents().iter().map(|state| (state.doc.clone(), state.history.past_len())).collect();
+    // This pass queues the real key in B. Return OS focus to A before the next root logic pass
+    // drains it: routing based on the later focused window would incorrectly edit A.
+    desktop.event(true, Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    assert_eq!(desktop.h.state().session.active_index(), Some(1), "the key's input pass promotes B, before dispatch");
+    let a = desktop.viewport(false);
+    desktop.host.borrow_mut().focused = Some(a);
+    desktop.steps(3);
+    let app = desktop.h.state();
+    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[0].doc, &before[0].0), "later focus must not retarget B's queued key to A");
+    assert_eq!(app.session.documents()[0].history.past_len(), before[0].1);
+    assert_ne!(app.session.documents()[1].doc.layers.len(), before[1].0.layers.len(), "B's queued edit still applies to B");
+    assert_eq!(app.session.documents()[1].history.past_len(), before[1].1 + 1);
+}

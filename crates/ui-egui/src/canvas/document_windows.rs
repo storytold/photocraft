@@ -102,6 +102,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut dock = false;
         let mut bar_rect = None;
         let mut sampling_press = false;
+        let mut sampling_viewport = egui::ViewportId::ROOT;
         let inner = DocumentWindow::new(title).first_placed(rect).overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
             if let Some(bar) = window_title_bar(ui, bar_title.clone()) {
                 if bar.close {
@@ -128,6 +129,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // compares with the view the window started the pass with, so both runs file the same ask.
             let (after, canvas, sampled) = document_window_canvas(app, ui, id, doc, view.clone(), focused);
             sampling_press |= sampled;
+            if sampled {
+                sampling_viewport = ui.ctx().viewport_id();
+            }
             // The view the window's canvas showed this pass, kept by the tool host that ran in it.
             if wants_wrap(preference, &start, &after)
                 && let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)
@@ -157,12 +161,12 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         if output.focus_gained && app.session.active_index() != Some(doc) {
             if sampling_press {
-                // The window has the OS focus but its document stays inactive for the Eyedropper sample; the next pass
-                // of its canvas that is not such a sample activates it ([`document_window_canvas`]).
-                ui.ctx().data_mut(|d| d.insert_temp(deferred_activation_key(), id));
+                // Sampling keeps the session's active document. Its next non-sampling gesture or genuine keyboard
+                // interaction promotes the sampled window in its own input pass, before commands can edit a document.
+                ui.ctx().data_mut(|d| d.insert_temp(deferred_activation_key(), DeferredActivation { window: id, viewport: sampling_viewport }));
             } else {
                 app.session.set_active(doc);
-                ui.ctx().data_mut(|d| d.remove_temp::<u64>(deferred_activation_key()));
+                ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
             }
         }
         // A window that took the wanted size shows the whole image: centre it. One the work area capped
@@ -295,8 +299,14 @@ struct ShownBar {
     close: bool,
 }
 
-/// The key of the id of the floating window that has the OS focus while its document's activation waits for the
-/// next canvas pass that is not an Eyedropper sample. Only the window that gained the focus last waits.
+/// The floating window and actual viewport whose Eyedropper sample deferred session activation.
+#[derive(Clone, Copy)]
+struct DeferredActivation {
+    window: u64,
+    viewport: egui::ViewportId,
+}
+
+/// Only the window that last gained OS focus through sampling has a deferred activation.
 fn deferred_activation_key() -> egui::Id {
     egui::Id::unique("floating document window activation deferred")
 }
@@ -322,18 +332,27 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
             && !mods.shift
             && !mods.cmd
             && !mods.ctrl;
-        // A window that took the OS focus with an Eyedropper sample left its document inactive: the first pass that is
-        // not such a sample (a Shift press, a tool switched by shortcut, a modifier held) activates it before the
-        // canvas runs, so its tools act on this document and not on the active one.
+        // The runtime strips shortcut keys before this body. `keyed` retains real press/text/clipboard input for
+        // this viewport (not release-only passes), so promotion happens at the input's origin, not a later drain
+        // whose current OS focus might belong to a different window.
+        let deferred = ui.ctx().data(|d| d.get_temp::<DeferredActivation>(deferred_activation_key()));
+        let keyed = deferred.is_some_and(|pending| {
+            pending.window == window
+                && pending.viewport == ui.ctx().viewport_id()
+                && pending.viewport != egui::ViewportId::ROOT
+                && ui.input(|i| i.viewport().focused) == Some(true)
+                && WindowHost::of(ui.ctx()).facts(pending.viewport).is_some_and(|facts| facts.focused)
+                && craft::ui::runtime::keys::keyed(ui.ctx())
+        });
         let mut focused = focused;
-        if !scoped
+        if (!scoped || keyed)
             && app.session.active_index() != Some(doc)
             && !app.dialog_open()
-            && ui.ctx().data(|d| d.get_temp::<u64>(deferred_activation_key())) == Some(window)
+            && deferred.is_some_and(|pending| pending.window == window)
             && ui.input(|i| i.viewport().focused) != Some(false)
         {
             app.session.set_active(doc);
-            ui.ctx().data_mut(|d| d.remove_temp::<u64>(deferred_activation_key()));
+            ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
             focused = true;
         }
         let document = app.session.documents().get(doc).map(|state| state.doc.id);
