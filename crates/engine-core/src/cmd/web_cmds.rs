@@ -27,6 +27,7 @@ mod optimizer;
 mod quick;
 mod save_web;
 mod settings;
+mod share;
 
 use assets::image_assets;
 pub use assets::{AssetDefault, AssetSpec, assets_dir, generate_assets, parse_asset_name, parse_defaults};
@@ -36,6 +37,7 @@ pub use quick::{quick_export_target, quick_export_target_is_own_file};
 use save_web::save_for_web;
 pub use save_web::save_for_web_with_writer;
 pub use settings::{PRESETS, WebFormat, WebMetadata, WebSettings, preset_settings, rgb_hex};
+use share::share_export;
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
@@ -111,6 +113,7 @@ pub fn specs() -> Vec<CommandSpec> {
             native_doc,
             quick_export
         ),
+        spec!("file.export.share", "Share", &[], None, r##"{"path":str (a .jpg file)} → {path, format, bytes, warnings}"##, native_doc, share_export),
         spec!(
             "file.generate.imageAssets",
             "Image Assets",

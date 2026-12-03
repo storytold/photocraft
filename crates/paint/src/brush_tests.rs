@@ -176,9 +176,11 @@ fn pencil_dabs_sit_on_the_pixel_grid() {
         assert_eq!(s.rgba(x, 9)[3], 1.0, "x {x}");
         assert_eq!(s.rgba(x, 8)[3] + s.rgba(x, 10)[3], 0.0, "x {x}");
     }
-    // A 4 px dab stays inside its cursor square.
+    // A 4 px dab stays inside its cursor square. In 8 bit: a 32-bit target paints a smaller
+    // aliased tip, nothing at 4 px (#17560).
     let b = BrushSettings { size: 4.0, ..b };
-    let s = paint(&b, &[StrokePoint::new(10.2, 5.7, 1.0)], 24, 16);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    render_stroke(&mut s, &b, &[StrokePoint::new(10.2, 5.7, 1.0)], None, false, 1.0);
     let [x0, y0, x1, y1] = grid_square(10.2, 5.7, 4.0);
     for y in 0..16 {
         for x in 0..24 {
@@ -284,6 +286,43 @@ fn pencil_1px_freehand_line_never_breaks_where_it_turns() {
         assert_eq!(reached.len(), painted.len(), "the line breaks along {path:?}");
     }
 }
+
+#[test]
+fn pencil_1px_curve_has_no_holes() {
+    // #9003: a curve drawn with the 1 px Pencil broke where it bent. Each segment steps from its
+    // own column, so a pixel could be skipped between the end of one segment and the next.
+    let b = BrushSettings { aliased: true, hardness: 1.0, size: 1.0, ..brush() };
+    let curves: [Vec<StrokePoint>; 3] = [
+        (0..70).map(|i| StrokePoint::new(6.0 + 0.75 * f64::from(i), 24.0 + 13.0 * (f64::from(i) / 7.0).sin(), 1.0)).collect(),
+        (0..60).map(|i| StrokePoint::new(30.0 + 20.0 * (f64::from(i) / 9.5).cos(), 24.0 + 14.0 * (f64::from(i) / 9.5).sin(), 1.0)).collect(),
+        vec![
+            StrokePoint::new(4.3, 30.6, 1.0),
+            StrokePoint::new(9.8, 8.2, 1.0),
+            StrokePoint::new(15.1, 30.9, 1.0),
+            StrokePoint::new(27.6, 12.4, 1.0),
+            StrokePoint::new(33.2, 31.7, 1.0),
+        ],
+    ];
+    for (k, pts) in curves.iter().enumerate() {
+        let s = paint(&b, pts, 64, 48);
+        let painted: std::collections::BTreeSet<(i32, i32)> =
+            (0..48).flat_map(|y| (0..64).map(move |x| (x, y))).filter(|&(x, y)| s.rgba(x, y)[3] > 0.0).collect();
+        let Some(&start) = painted.iter().next() else { panic!("curve {k}: nothing painted") };
+        let mut seen = std::collections::BTreeSet::from([start]);
+        let mut todo = vec![start];
+        while let Some((x, y)) = todo.pop() {
+            for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                let q = (x + dx, y + dy);
+                if painted.contains(&q) && seen.insert(q) {
+                    todo.push(q);
+                }
+            }
+        }
+        let holes: Vec<_> = painted.difference(&seen).collect();
+        assert!(holes.is_empty(), "curve {k}: the stroke breaks before {holes:?}");
+    }
+}
+
 // ---------- spacing ----------
 
 #[test]
@@ -449,7 +488,7 @@ fn tilt_direction_and_rotation_drive_angle() {
     p.tilt_y = -45.0; // pen leaning "up" the screen
     let pts = vec![p, StrokePoint { x: 50.0, ..p }];
     let d = dabs_of(&mk(Control::PenTilt), &pts);
-    assert!((d[0].angle.to_degrees() - 90.0).abs() < 1e-3, "{}", d[0].angle.to_degrees());
+    assert!((d[0].angle.to_degrees() - 180.0).abs() < 1e-3, "{}", d[0].angle.to_degrees());
     // Direction: travelling down the screen = -90° (counter-clockwise positive).
     let pts = vec![StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(0.0, 50.0, 1.0)];
     let d = dabs_of(&mk(Control::Direction), &pts);

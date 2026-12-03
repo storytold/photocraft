@@ -87,6 +87,8 @@ pub mod layer_label_cmds;
 pub mod layer_list_cmds;
 pub mod layer_mask_props_cmds;
 pub mod layer_menu_cmds;
+#[cfg(test)]
+mod layer_merge_clipping_mask_tests;
 pub mod layer_multi_cmds;
 pub mod layer_nav_cmds;
 mod layer_params;
@@ -135,6 +137,8 @@ pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;
 pub mod type_cmds;
+#[cfg(test)]
+mod type_create_special_modes_refused_tests;
 pub mod type_extra_cmds;
 #[cfg(test)]
 mod type_indexed_mode_tests;

@@ -96,6 +96,9 @@ pub struct AnalysisUi {
     pub note_color: [f32; 3],
     /// Ruler options bar: show values in the measurement scale's units.
     pub use_measurement_scale: bool,
+    /// The Info panel and canvas hide sampler readouts and marks for this app session.
+    #[serde(skip)]
+    pub(crate) hide_color_samplers: bool,
 }
 
 impl Default for AnalysisUi {
@@ -107,6 +110,7 @@ impl Default for AnalysisUi {
             note_author: String::new(),
             note_color: photocraft_engine::notes_cmds::DEFAULT_NOTE_COLOR,
             use_measurement_scale: false,
+            hide_color_samplers: false,
         }
     }
 }
