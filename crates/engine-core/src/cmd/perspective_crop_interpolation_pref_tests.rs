@@ -198,3 +198,48 @@ fn a_deep_whole_image_reduction_folds_duplicate_boxes_and_matches_image_size() {
     assert!((actual[0] - expected[0]).abs() <= 1.0 / 255.0 + 1e-6, "{actual:?} vs Image Size{expected:?}");
     assert!(actual[0] < 1.0 && actual[0] > 0.5);
 }
+
+#[test]
+fn high_depth_documents_keep_gray8_masks_and_channels_on_the_legacy_filter() {
+    let masked_scene = |depth| {
+        let mut s = scene(depth, true);
+        s.edit("authored gray8 auxiliaries", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::hide_all();
+            let mut values = vec![0.2; 64 * 64];
+            values[16 * 64 + 17] = 0.85;
+            mask.surface.write_region(Rect::new(0, 0, 64, 64), &values);
+            doc.channels.push(photocraft_doc::AlphaChannel::new("authored gray8 alpha", mask.surface.clone()));
+            doc.quick_mask = Some(photocraft_doc::AlphaChannel::new("authored gray8 quick mask", mask.surface.clone()));
+            doc.layers[0].mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+        s
+    };
+    for depth in [SampleType::U16, SampleType::F32] {
+        for method in ["bicubicSmoother", "bicubicSharper", "bicubicAutomatic"] {
+            let mut actual = masked_scene(depth);
+            let mut legacy = masked_scene(depth);
+            let mut p = params(64);
+            p["interpolation"] = json!(method);
+            actual.execute(CMD, p.clone()).unwrap();
+            p["interpolation"] = json!("bicubic");
+            legacy.execute(CMD, p).unwrap();
+            assert_eq!(pixels(&actual), pixels(&legacy), "{depth:?} {method} raster");
+            let a = &actual.active().unwrap().doc;
+            let b = &legacy.active().unwrap().doc;
+            let rect = Rect::new(0, 0, 64, 64);
+            assert_eq!(
+                a.layers[0].mask.as_ref().unwrap().surface.read_region(rect),
+                b.layers[0].mask.as_ref().unwrap().surface.read_region(rect),
+                "{depth:?} {method} mask"
+            );
+            assert_eq!(a.channels[0].surface.read_region(rect), b.channels[0].surface.read_region(rect), "{depth:?} {method} alpha");
+            assert_eq!(
+                a.quick_mask.as_ref().unwrap().surface.read_region(rect),
+                b.quick_mask.as_ref().unwrap().surface.read_region(rect),
+                "{depth:?} {method} quick mask"
+            );
+        }
+    }
+}

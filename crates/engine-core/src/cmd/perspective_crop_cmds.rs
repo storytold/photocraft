@@ -339,6 +339,13 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
     let interp = interpolation(p, s.prefs().general.image_interpolation.name())?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let interp = crop_method(interp, &q, w, h, d.doc.size, p);
+    // Auxiliary masks may be Gray8 even in a higher-depth document. Gate the new filters
+    // by the document, so its layers, masks and channels all retain the same legacy policy.
+    let interp = if d.doc.depth != photocraft_color::SampleType::U8 && matches!(interp, Resample::BicubicSmoother | Resample::BicubicSharper) {
+        Resample::Bicubic
+    } else {
+        interp
+    };
     // #11799: what the reference answers with an alert, it answers before it touches anything: no
     // rasterization, no warp, no history step. The tool shows the same text on the press.
     if let Some(msg) = refusal(&d.doc) {
