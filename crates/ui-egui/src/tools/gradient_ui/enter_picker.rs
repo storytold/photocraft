@@ -1,5 +1,7 @@
 //! #17545: Enter with the Gradient tool opens the gradient preset picker at the pointer; Enter again closes it.
 
+use egui::{Key, Modifiers};
+
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -19,6 +21,12 @@ pub(crate) fn toggle(app: &mut PhotocraftApp, ctx: &egui::Context) {
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(at) = app.gradient.enter_picker else { return };
     if app.ui.tool != Tool::Gradient {
+        app.gradient.enter_picker = None;
+        return;
+    }
+    // Enter closes without selecting a preset (same-frame open already consumed Enter in `handle`).
+    if ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Enter)) {
+        let _ = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         app.gradient.enter_picker = None;
         return;
     }
