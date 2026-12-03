@@ -114,6 +114,8 @@ pub mod photo_cmds;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
+#[cfg(test)]
+mod remove_background_mask_target_tests;
 pub mod render_cmds;
 #[cfg(test)]
 mod rotate_canvas_bitmap_tests;

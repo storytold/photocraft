@@ -37,6 +37,7 @@ mod atn_video_frames;
 mod auto_blend_layer_kinds;
 mod average_smart;
 mod background_and_mask_depth;
+mod background_from_layer_blend_mode;
 mod background_from_layer_clip_base;
 mod background_from_layer_grayscale;
 mod background_from_layer_history_name;

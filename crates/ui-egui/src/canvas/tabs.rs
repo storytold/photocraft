@@ -249,8 +249,12 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     // colour names ("Red", "Cyan", "Lightness") or the alpha channel's own name. Two colour
     // channels together, and the Background active, are not measured: they keep the mode's name.
     let alone = |k: usize| st.channel_view.selected_colors.iter().all(|&c| c == k);
+    // A Multichannel document is its inks on a Background: the composite target means every ink
+    // is active, and the tab names the first one, "(Cyan/8)" (#19854).
+    let multichannel = st.doc.mode == photocraft_doc::ColorMode::Multichannel;
     let channel = match st.channel_view.target {
-        _ if active_layer.is_none() => None,
+        ChannelTarget::Composite if multichannel => st.doc.channels.iter().find(|c| c.spot.is_some()).map(|c| c.name.clone()),
+        _ if active_layer.is_none() && !multichannel => None,
         ChannelTarget::Alpha(k) => st.doc.channels.get(k).map(|c| c.name.clone()),
         ChannelTarget::Color(k) if alone(k) => channel_cmds::color_names(st.doc.mode).get(k).map(|name| (*name).to_string()),
         _ => None,
@@ -339,3 +343,7 @@ mod tab_title_channel_target_tests;
 #[cfg(test)]
 #[path = "convert_profile_preview_title_tests.rs"]
 mod convert_profile_preview_title_tests;
+
+#[cfg(test)]
+#[path = "tab_title_multichannel_tests.rs"]
+mod tab_title_multichannel_tests;
