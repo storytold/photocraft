@@ -183,11 +183,13 @@ fn sixteen_bit_layered(doc: &photocraft_doc::Document) -> bool {
 /// The command's precondition: a pixel layer, as the other retouching tools, with the alert text
 /// when a group is active (the 16-bit text in a layered 16-bit document, #18505).
 pub(super) fn enabled(s: &Session) -> std::result::Result<(), String> {
-    let group = crate::active_layer_of(s).is_ok_and(|l| l.is_group());
-    if group && s.active().is_some_and(|st| sixteen_bit_layered(&st.doc)) {
-        return Err(BITS16.into());
-    }
-    super::has_pixel_layer(s).map_err(|why| if group { GROUP.into() } else { why })
+    super::has_pixel_layer(s).map_err(|why| {
+        if crate::active_layer_of(s).is_ok_and(|l| l.is_group()) {
+            if s.active().is_some_and(|st| sixteen_bit_layered(&st.doc)) { BITS16.into() } else { GROUP.into() }
+        } else {
+            why
+        }
+    })
 }
 
 /// The targeted layer's pixels can't be painted: a group's (also one with a mask, which the

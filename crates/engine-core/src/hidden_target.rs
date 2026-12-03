@@ -86,11 +86,7 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     // document the 16-bit alert outranks the hidden alert (#18505).
     let pixels = crate::channel_cmds::target_of(&params) == crate::channel_cmds::Target::Pixels;
     let why = if id == "paint.artHistoryBrush" && pixels {
-        if st.doc.depth == photocraft_color::SampleType::U16 && st.doc.layer_count() > 1 {
-            ART_HISTORY_BITS16
-        } else {
-            ART_HISTORY_HIDDEN
-        }
+        if st.doc.depth == photocraft_color::SampleType::U16 && st.doc.layer_count() > 1 { ART_HISTORY_BITS16 } else { ART_HISTORY_HIDDEN }
     } else {
         HIDDEN
     };
