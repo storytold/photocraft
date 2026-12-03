@@ -271,13 +271,34 @@ fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Val
         Some(n) if !n.trim().is_empty() => n.to_string(),
         _ => default_name(s),
     };
-    // An Indexed document's colour table goes with it, so a Pattern Stamp stroke can tell its own
-    // table from another document's (#16726).
-    let source_table = if doc.mode == ColorMode::Indexed { doc.color_table.clone() } else { None };
-    let pat = Pattern { source_mode: Some(doc.mode), source_table, ..Pattern::new(name, surf, r.width(), r.height()) };
+    let mut pat = Pattern { source_mode: Some(doc.mode), ..Pattern::new(name, surf, r.width(), r.height()) };
+    let mut table_id = false;
+    if doc.mode == ColorMode::Indexed
+        && let Some(table) = doc.color_table.clone()
+    {
+        // Retain an existing legacy ID only when it is already valid for these Indexed colors.
+        let matching_legacy = s.patterns.items.iter().any(|entry| {
+            entry.id == pat.id
+                && entry.source_mode == Some(ColorMode::Indexed)
+                && entry.source_table.as_ref().is_some_and(|source| source.colors == table.colors)
+        });
+        if matching_legacy {
+            pat.source_table = Some(table);
+        } else {
+            pat = pat.with_indexed_source(table);
+            table_id = true;
+        }
+    }
     let id = pat.id.clone();
     let out = info(&pat, (pat.width, pat.height), false, true);
-    if !s.patterns.items.iter().any(|q| q.id == id) {
+    if let Some(existing) = s.patterns.items.iter_mut().find(|q| q.id == id) {
+        // A .pat round trip retains the ID but drops the source metadata. Explicitly defining
+        // this palette-scoped content again supplies its provenance.
+        if table_id && existing.source_table.is_none() {
+            *existing = pat;
+            s.patterns.stored.remove(&id);
+        }
+    } else {
         s.patterns.items.push(pat);
     }
     Ok(json!({"pattern": id, "info": out}))
