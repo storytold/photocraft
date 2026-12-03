@@ -1158,6 +1158,35 @@ fn a_layer_centred_just_left_of_a_board_at_negative_coordinates_stays_off_it() {
 }
 
 #[test]
+fn artboard_edit_rejects_typos_and_keeps_imported_background_actions() {
+    let mut s = session(8);
+    let artboard = s.execute("layer.new.artboard", json!({"rect": [0, 0, 50, 50], "name": "Board A"})).unwrap();
+    let id = LayerId(artboard["layer"].as_u64().unwrap());
+    let before = doc(&s).layer(id).unwrap().artboard().unwrap();
+    let original_rect = before.rect;
+    let original_background = before.background;
+    let history = s.active().unwrap().history.entries().len();
+
+    let err = s.execute("layer.artboard.set", json!({"layer": id.0, "name": "Renamed", "widht": 100})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `widht`"), "{err}");
+    assert_eq!(doc(&s).layer(id).unwrap().name, "Board A");
+    assert_eq!(s.active().unwrap().history.entries().len(), history);
+
+    s.execute(
+        "layer.artboard.set",
+        json!({
+            "background": "custom", "color": [0.25, 0.5, 0.75], "recordedColor": [63.75, 127.5, 191.25],
+            "recordedPreset": "", "recordedRect": [2, 2, 6, 6], "guideIDs": [], "changeSizes": 8, "changeBackground": 1
+        }),
+    )
+    .unwrap();
+    let after = doc(&s).layer(id).unwrap().artboard().unwrap();
+    assert_eq!(after.rect, original_rect);
+    assert_ne!(after.background, original_background);
+    assert_eq!(s.active().unwrap().history.entries().len(), history + 1);
+}
+
+#[test]
 fn a_layers_array_sets_every_listed_boards_background_in_one_step() {
     let mut s = session(8);
     let a = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 50, 50]})).unwrap()["layer"].as_u64().unwrap());
