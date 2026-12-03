@@ -109,16 +109,16 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(ending) = &ending {
         bar = bar.commit_cancel(ending.commit.clone(), ending.cancel.clone());
     }
-    // Share sits in the bar's end group, next to Search and the workspace switcher. The group never touches
+    // Share sits in the bar's end group, left of Search and the workspace switcher. The group never touches
     // `app`; it only records the click, which is handled after the bar is shown.
     // Systems where Share can't work don't get the button.
     let share_enabled = app.session.active().is_some();
     let mut share_clicked = false;
     bar = bar.trailing(|ui, _| {
-        right_end(ui, searching, &workspaces, &mut ends);
         if crate::export_dialog::share_supported() {
             share_button(ui, share_enabled, &mut share_clicked);
         }
+        right_end(ui, searching, &workspaces, &mut ends);
     });
     // A value control of the bar takes the wheel without a click, as the Mode dropdown and the fields did.
     let shown = bar.show(ui, |ui, _| with_env(ui, |set| set.wheel = Some(WheelScope::Free), |ui| body(app, ui)));
