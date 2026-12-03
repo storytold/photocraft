@@ -179,7 +179,16 @@ impl CanvasTool for GradientTool<'_> {
         if screen(from).distance(screen(to)) < MIN_DRAG {
             return;
         }
-        self.scope.with_app(|app| commit(app, from, to, redraw));
+        self.scope.with_app(|app| {
+            if !app.ui.tool_options.gradient_classic
+                && crate::canvas::paint_target(app).as_str() == Some("pixels")
+                && let Some(message) = app.session.active().and_then(|state| cmds::create_mode_refusal(state.doc.mode))
+            {
+                let _ = crate::dialogs::alerts::alert(app, tl!(message));
+                return;
+            }
+            commit(app, from, to, redraw);
+        });
     }
 
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
