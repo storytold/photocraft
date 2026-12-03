@@ -5,7 +5,7 @@
 //! Applied on top of `menus::is_enabled`, so menus, shortcuts and the Layers context menu grey the
 //! same items Photoshop greys.
 
-use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{ColorMode, Document, Fill, Layer, LayerContent, LayerId};
 
 /// Commands Photoshop greys while the Background layer is the active layer.
 fn background_blocks(id: &str, has_selection: bool) -> bool {
@@ -214,6 +214,23 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
                 _ => false,
             };
         }
+        // A pixel selection on a standalone Pattern fill has no transformable content (#19712).
+        if app.ui.transform.is_none()
+            && target == "pixels"
+            && st.doc.mode == ColorMode::Rgb
+            && st.doc.selection.is_some()
+            && active.is_some_and(|layer| {
+                if layer.clipped || !matches!(layer.content, LayerContent::Fill(Fill::Pattern { .. })) {
+                    return false;
+                }
+                match st.doc.layers.index().path(layer.id) {
+                    Some([index]) => !st.doc.layers.get(*index + 1).is_some_and(|above| above.clipped),
+                    _ => false,
+                }
+            })
+        {
+            return true;
+        }
         // Before a box opens, Warp already refuses an ordinary group. A separately targeted mask
         // still follows its own rule, and artboards keep the existing menu state.
         if id == "edit.transform.warp"
@@ -249,6 +266,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     }
     disabled_for(&st.doc, active, id)
 }
+
+#[cfg(test)]
+#[path = "fill_layer_transform_greying_tests.rs"]
+mod fill_layer_transform_greying_tests;
 
 #[cfg(test)]
 mod tests {
