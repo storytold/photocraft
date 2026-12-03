@@ -290,10 +290,6 @@ fn cmd_test() -> Result<(), String> {
     run(c, &format!("cargo {tool} {}", TEST_TARGETS.join(" ")))
 }
 
-/// What the CI gate adds to every build: `--locked`, and the optional craft-heif decoder that
-/// official builds open HEIC photos with.
-const GATE_ARGS: [&str; 4] = ["--workspace", "--locked", "--features", "heif"];
-
 /// Where a `ci` step runs when the gate splits the work over its jobs. `cargo xtask ci` alone runs
 /// every step, in the order of [`CI_STEPS`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -375,13 +371,13 @@ fn step_fmt(_: &CiOptions) -> Result<(), String> {
 
 fn step_clippy(_: &CiOptions) -> Result<(), String> {
     let mut c = cargo();
-    c.arg("clippy").args(GATE_ARGS).args(["--all-targets", "--keep-going", "--", "-D", "warnings"]);
+    c.arg("clippy").args(gate_args(&[], false)).args(["--all-targets", "--keep-going", "--", "-D", "warnings"]);
     run(c, "cargo clippy --workspace --locked --features heif --all-targets --keep-going -- -D warnings")
 }
 
 fn step_doctest(o: &CiOptions) -> Result<(), String> {
     let mut c = cargo();
-    c.arg("test").args(gate_args(&o.exclude)).arg("--doc");
+    c.arg("test").args(gate_args(&o.exclude, false)).arg("--doc");
     if cache_units::file().is_some() {
         c.args(["--message-format", "json-render-diagnostics"]);
     }
@@ -397,9 +393,26 @@ fn step_i18n(_: &CiOptions) -> Result<(), String> {
     Ok(())
 }
 
-/// GATE_ARGS without the excluded packages.
-fn gate_args(exclude: &[String]) -> Vec<String> {
-    let mut args: Vec<String> = GATE_ARGS.iter().map(|a| a.to_string()).collect();
+/// Workspace packages that expose the optional decoder used by official builds.
+const HEIF_PACKAGES: [&str; 4] = ["photocraft", "photocraft-cli", "photocraft-io", "photocraft-web"];
+
+/// The archive's real-file tests require the corpus fetched by scripts/ci-test-shard.sh.
+const CORPUS_FEATURES: [(&str, &str); 2] = [("photocraft-io", "photocraft-io/corpus"), ("photocraft-engine", "photocraft-engine/corpus")];
+
+fn gate_args(exclude: &[String], corpus: bool) -> Vec<String> {
+    let selected = |package: &str| !exclude.iter().any(|excluded| excluded == package);
+    let mut features = Vec::new();
+    // Cargo rejects --features heif when all packages exposing it are excluded.
+    if HEIF_PACKAGES.into_iter().any(selected) {
+        features.push("heif");
+    }
+    if corpus {
+        features.extend(CORPUS_FEATURES.into_iter().filter_map(|(package, feature)| selected(package).then_some(feature)));
+    }
+    let mut args = vec!["--workspace".to_string(), "--locked".to_string()];
+    if !features.is_empty() {
+        args.extend(["--features".to_string(), features.join(",")]);
+    }
     for package in exclude {
         args.extend(["--exclude".to_string(), package.clone()]);
     }
@@ -407,22 +420,8 @@ fn gate_args(exclude: &[String]) -> Vec<String> {
 }
 
 /// The test build every test step shares: the gate's packages and features, TEST_TARGETS.
-/// Packages whose real-file corpus tests (`feature = "corpus"`) the gate builds in with
-/// PHOTOCRAFT_CORPUS_TESTS=1. Those tests fail when the corpus is missing, so the gate's shards
-/// fetch it first (scripts/ci-test-shard.sh); a local `ci tests` leaves them out.
-const CORPUS_FEATURES: [&str; 2] = ["photocraft-io/corpus", "photocraft-engine/corpus"];
-
 fn test_build_args(exclude: &[String], corpus: bool) -> Vec<String> {
-    let mut args = gate_args(exclude);
-    if corpus {
-        // `--features pkg/feature` names a package `--exclude` removed from the build: leave it out.
-        let extra: Vec<&str> = CORPUS_FEATURES.iter().copied().filter(|f| !exclude.iter().any(|e| f.split('/').next() == Some(e.as_str()))).collect();
-        if let Some(i) = args.iter().position(|a| a == "--features")
-            && !extra.is_empty()
-        {
-            args[i + 1] = format!("{},{}", args[i + 1], extra.join(","));
-        }
-    }
+    let mut args = gate_args(exclude, corpus);
     args.extend(TEST_TARGETS[1..].iter().map(|a| a.to_string()));
     args
 }
@@ -885,6 +884,18 @@ mod ci_tests {
         // A package the build leaves out cannot get a feature.
         let args = test_build_args(&["photocraft-io".to_string()], true).join(" ");
         assert!(args.contains("--features heif,photocraft-engine/corpus ") && !args.contains("photocraft-io/corpus"), "{args}");
+    }
+
+    #[test]
+    fn reduced_test_builds_only_request_features_of_selected_packages() {
+        let mut excluded = ["photocraft", "photocraft-cli", "photocraft-io", "photocraft-web", "photocraft-engine"].map(String::from).to_vec();
+        for args in [test_build_args(&excluded, true), gate_args(&excluded, false)] {
+            assert!(!args.iter().any(|arg| arg == "--features"), "{args:?}");
+            assert!(args.iter().any(|arg| arg == "--locked"), "{args:?}");
+        }
+        excluded.pop();
+        let args = test_build_args(&excluded, true).join(" ");
+        assert!(args.contains("--features photocraft-engine/corpus "), "{args}");
     }
 
     #[test]
