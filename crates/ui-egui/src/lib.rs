@@ -1111,6 +1111,8 @@ mod polygon_lasso_ctrl_click_close_tests;
 #[cfg(test)]
 mod polygon_lasso_point_on_release_tests;
 #[cfg(test)]
+mod polygon_lasso_shift_axis_snap_tests;
+#[cfg(test)]
 mod polygon_lasso_tests;
 
 #[cfg(test)]
