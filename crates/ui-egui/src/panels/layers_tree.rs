@@ -178,6 +178,9 @@ pub(crate) struct PhotoLayers {
     target: LayerPart,
     mask_target: bool,
     vector_mask_target: bool,
+    /// The active layer's mask is shown alone in black and white (`view.layerMask {mode:"gray"}`):
+    /// the panel's blend mode, Opacity and Fill are greyed, as in Photoshop (#19801).
+    mask_shown_alone: bool,
     link_enabled: bool,
     hovered: Option<LayerId>,
     /// A Type Mask session's working text, which the panel never lists.
@@ -211,6 +214,8 @@ impl PhotoLayers {
             target,
             mask_target: ui.mask_target,
             vector_mask_target: ui.vector_mask_target,
+            mask_shown_alone: photocraft_engine::mask_view_cmds::current(st)
+                .is_some_and(|v| !v.filter && v.mode == photocraft_engine::mask_view_cmds::MaskViewMode::Gray),
             link_enabled: app.session.is_enabled("layer.linkLayers"),
             hovered: app.canvas_hover_layer,
             working_text: working_text(app),
@@ -469,7 +474,10 @@ impl LayerTree for PhotoLayers {
         p.opacity = f64::from(l.opacity) * 100.0;
         p.fill = f64::from(l.fill_opacity) * 100.0;
         p.locks = self.info(&l.id).locks;
-        p.editable = !self.doc().is_background(l.id);
+        // A Background's blend and opacity are fixed; while its mask is shown alone in black and
+        // white the three fields are not editable either (Photoshop, #19801). The overlay view and
+        // a filter mask's view leave them live.
+        p.editable = !self.doc().is_background(l.id) && !self.mask_shown_alone;
         Some(p)
     }
 
