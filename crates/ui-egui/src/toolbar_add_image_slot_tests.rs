@@ -63,11 +63,13 @@ fn click_right(h: &mut Harness<'static, Box<PhotocraftApp>>, at: Pos2) {
     click_at(h, at, PointerButton::Secondary);
 }
 
-/// Every row of the open flyout: menu entries as the framework reports them, below the top menu bar.
-fn flyout_rows(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<(String, Rect, bool)> {
+/// Every row of the open flyout: menu entries as the framework reports them, scoped to the popover hung from the
+/// button's own rect (a wider window also holds the app's menu bar and other popovers).
+fn flyout_rows(h: &Harness<'static, Box<PhotocraftApp>>, anchor: Rect) -> Vec<(String, Rect, bool)> {
+    let reach = anchor.expand(240.0);
     h.query_all_by_role(Role::MenuItemCheckBox)
         .chain(h.query_all_by_role(Role::MenuItem))
-        .filter(|row| row.rect().min.y > 100.0)
+        .filter(|row| reach.intersects(row.rect()))
         .map(|row| (row.accesskit_node().label().unwrap_or_default(), row.rect(), row.accesskit_node().is_disabled()))
         .collect()
 }
@@ -83,8 +85,13 @@ fn screen_rect(h: &Harness<'static, Box<PhotocraftApp>>) -> Rect {
 
 /// The flyout's "Add from device" row, or panic: the flyout is not open without it.
 fn entry_row(h: &Harness<'static, Box<PhotocraftApp>>) -> (String, Rect, bool) {
-    let found = flyout_rows(h).into_iter().find(|(name, ..)| name == ENTRY);
+    let found = flyout_rows(h, add_button_rect(h)).into_iter().find(|(name, ..)| name == ENTRY);
     found.expect("the flyout shows an \"Add from device\" entry")
+}
+
+/// The rows of the flyout hung from the new button.
+fn rows_open(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<(String, Rect, bool)> {
+    flyout_rows(h, add_button_rect(h))
 }
 
 /// PNG bytes of a white `w`x`h` image, as place tests feed the scripted picker.
@@ -128,7 +135,7 @@ fn footer_harness(columns: usize) -> Harness<'static, Box<PhotocraftApp>> {
     app.run("file.new", json!({"width": 64, "height": 64})).expect("new document");
     let mut h = Harness::builder().with_size(Vec2::new(260.0, 220.0)).with_max_steps(32).build_app(
         move |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
-            footer_now(app, ui, columns);
+            footer_now(app, ui, columns, false);
         },
         app,
     );
@@ -212,22 +219,12 @@ fn the_button_is_the_footer_s_last_item_in_both_column_layouts() {
         let add = add_button_rect(&h);
         let screen = screen_rect(&h);
         let mask = h.get_by_role_and_label(Role::Button, "Edit in Quick Mask Mode").rect();
-        if columns == 1 {
-            assert!(add.center().y > screen.center().y, "{columns} column: the button is below Screen Mode");
-        } else {
-            assert!(add.center().x > screen.center().x, "{columns} columns: the button is right of Screen Mode");
-        }
-        // Last in reading order for its layout: bottom-most in one column, right-most in two.
-        if columns == 1 {
-            assert!(
-                add.center().y > mask.center().y && add.center().y > screen.center().y,
-                "{columns}: it is the footer's last item: add {add:?}, mask {mask:?}, screen {screen:?}"
-            );
-        } else {
-            assert!(
-                add.center().x > mask.center().x && add.center().x > screen.center().x,
-                "{columns}: it is the footer's last item: add {add:?}, mask {mask:?}, screen {screen:?}"
-            );
+        // The footer wraps to the rail's columns, so the new button is the last row in one column and the odd one
+        // out on its own row below the pair in two columns; either way it is below Screen Mode.
+        assert!(add.center().y > screen.center().y, "{columns} columns: the button is below Screen Mode: add {add:?}, screen {screen:?}");
+        assert!(add.center().y > mask.center().y, "{columns} columns: it is the footer's last item: add {add:?}, mask {mask:?}, screen {screen:?}");
+        if columns > 1 {
+            assert_eq!(mask.center().y, screen.center().y, "{columns} columns: the first two buttons share a row: mask {mask:?}, screen {screen:?}");
         }
     }
 }
@@ -237,7 +234,7 @@ fn a_left_click_opens_a_flyout_of_one_current_entry_to_the_right() {
     let mut h = harness();
     let at = add_button_at(&h);
     click_left(&mut h, at);
-    let rows = flyout_rows(&h);
+    let rows = rows_open(&h);
     assert_eq!(rows.iter().map(|(name, ..)| name.as_str()).collect::<Vec<_>>(), [ENTRY], "one entry, no stock or generation rows: {rows:?}");
     let (_, row, _) = entry_row(&h);
     let add = add_button_rect(&h);
@@ -252,7 +249,7 @@ fn a_right_click_opens_the_same_flyout() {
     let mut h = harness();
     let at = add_button_at(&h);
     click_right(&mut h, at);
-    let rows = flyout_rows(&h);
+    let rows = rows_open(&h);
     assert_eq!(rows.iter().map(|(name, ..)| name.as_str()).collect::<Vec<_>>(), [ENTRY], "the right click opens the same one-entry flyout: {rows:?}");
 }
 
@@ -263,19 +260,19 @@ fn escape_or_an_outside_click_closes_the_flyout_and_changes_nothing() {
     let tool = h.state().ui.tool;
     let at = add_button_at(&h);
     click_left(&mut h, at);
-    assert!(!flyout_rows(&h).is_empty(), "the flyout is open");
+    assert!(!rows_open(&h).is_empty(), "the flyout is open");
     h.key_press(egui::Key::Escape);
     h.run_steps(4);
-    assert!(flyout_rows(&h).is_empty(), "Escape closes it");
+    assert!(rows_open(&h).is_empty(), "Escape closes it");
     assert_eq!(doc_state(&h), (layers, steps), "and changes no document or history");
     assert_eq!(h.state().ui.tool, tool, "and no tool");
 
     let at = add_button_at(&h);
     click_left(&mut h, at);
-    assert!(!flyout_rows(&h).is_empty(), "it opens again");
+    assert!(!rows_open(&h).is_empty(), "it opens again");
     click_left(&mut h, egui::pos2(700.0, 500.0));
     h.run_steps(4);
-    assert!(flyout_rows(&h).is_empty(), "a click outside closes it");
+    assert!(rows_open(&h).is_empty(), "a click outside closes it");
     assert_eq!(doc_state(&h), (layers, steps), "and changes nothing else");
 }
 
@@ -355,8 +352,10 @@ fn no_document_no_toolbar_and_no_add_image_button() {
     assert!(h.query_all_by_label(LABEL).next().is_none(), "the toolbar is not drawn without a document, and neither is the button");
 }
 
+/// The Toolbar panel's own Show toggle: the button is drawn only where the toolbar is drawn. No per-item Show row
+/// exists for a footer item, so this is the only switch that hides it.
 #[test]
-fn the_show_toggle_hides_the_new_button_with_the_toolbar() {
+fn the_toolbar_panel_show_toggle_hides_the_button_with_the_panel() {
     let mut h = harness();
     h.state_mut().run("window.toggle.toolbar", json!({})).expect("the panel toggle runs");
     h.run_steps(4);
@@ -364,6 +363,32 @@ fn the_show_toggle_hides_the_new_button_with_the_toolbar() {
     h.state_mut().run("window.toggle.toolbar", json!({})).expect("the panel toggle runs again");
     h.run_steps(4);
     let _ = add_button_rect(&h);
+}
+
+/// Edit > Toolbar's hidden list names tools only: no footer item can be taken away through it, so the new button and
+/// the Quick Mask and Screen Mode buttons stay drawn whatever it holds (#16880).
+#[test]
+fn no_show_row_of_the_toolbar_preferences_takes_a_footer_button_away() {
+    let mut h = harness();
+    h.state_mut().session.edit_prefs(|prefs| prefs.toolbar.hidden = vec![PLACE_IMAGE.to_owned(), QUICK_MASK.to_owned(), "screenMode".to_owned()]);
+    h.run_steps(4);
+    for name in ["Edit in Quick Mask Mode", LABEL] {
+        assert!(h.query_all_by_role(Role::Button).any(|n| n.accesskit_node().label().as_deref() == Some(name)), "the footer still draws {name}");
+    }
+    let _ = screen_rect(&h);
+}
+
+#[test]
+fn the_footer_buttons_keep_their_own_rects_beside_the_rail() {
+    // Neighbor of the icon-reading tests: at a normal panel size the rail's last row and the footer's buttons do not
+    // share rect space, so a glyph read inside a button rect is that button's own.
+    let h = harness();
+    let rect_of = |name: &str| h.query_all_by_role(Role::Button).find(|n| n.accesskit_node().label().as_deref() == Some(name)).expect(name).rect();
+    let (edit, mask, screen, add) = (rect_of("Edit Toolbar…"), rect_of("Edit in Quick Mask Mode"), screen_rect(&h), add_button_rect(&h));
+    for (name, other) in [("Quick Mask", &mask), ("Screen Mode", &screen), ("Add or generate images", &add)] {
+        assert!(!edit.intersects(*other), "the rail's Edit Toolbar row keeps its rect from the {name} button: {edit:?} vs {other:?}");
+    }
+    assert!(!mask.intersects(screen) && !screen.intersects(add) && !mask.intersects(add), "the footer's buttons do not overlap: {mask:?} {screen:?} {add:?}");
 }
 
 #[test]
@@ -374,4 +399,117 @@ fn the_screen_mode_flyout_still_opens_beside_the_new_button() {
     click_right(&mut h, screen.center());
     let modes = h.query_all_by_role(Role::MenuItemCheckBox).map(|row| row.accesskit_node().label().unwrap_or_default()).collect::<Vec<_>>();
     assert!(modes.iter().any(|name| name == "Standard Screen Mode"), "the Screen Mode flyout lists its modes: {modes:?}");
+}
+
+/// The whole app with the Tools palette floating: the dock measures the rail's height on every frame before it shows
+/// it, so the footer runs twice in a frame and both runs see the same frame's pointer. One click opens the flyout
+/// once, and one row click places one layer in one history state (#16880).
+fn measuring_harness(answers: impl IntoIterator<Item = Picked>) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = harness_with(answers).0;
+    h.state_mut().run("window.panel.float", json!({"panel": "toolbar", "column": true, "x": 350.0, "y": 90.0})).expect("the Tools palette floats");
+    h.run_steps(4);
+    h
+}
+
+#[test]
+fn one_click_opens_the_flyout_once_even_when_the_dock_measures_the_rail() {
+    let mut h = measuring_harness([]);
+    let at = add_button_at(&h);
+    click_left(&mut h, at);
+    assert_eq!(rows_open(&h).len(), 1, "one click opens the flyout once in the real rail too");
+}
+
+#[test]
+fn one_row_click_places_one_layer_even_when_the_dock_measures_the_rail() {
+    let mut h = measuring_harness([Picked::Contents(vec![("one.png".into(), png(8, 6))])]);
+    let (layers, steps) = doc_state(&h);
+    let at = add_button_at(&h);
+    click_left(&mut h, at);
+    let (_, row, _) = entry_row(&h);
+    click_left(&mut h, row.center());
+    h.state_mut().poll_file_dialog();
+    h.run_steps(20);
+    let (new_layers, new_steps) = doc_state(&h);
+    assert_eq!((new_layers, new_steps), (layers + 1, steps + 1), "and places exactly one layer in one history state");
+}
+
+#[test]
+fn a_second_click_on_the_button_closes_the_flyout() {
+    let mut h = harness();
+    let at = add_button_at(&h);
+    click_left(&mut h, at);
+    assert_eq!(rows_open(&h).len(), 1, "the first click opens it");
+    click_left(&mut h, at);
+    assert!(rows_open(&h).is_empty(), "the second click closes it");
+}
+
+#[test]
+fn the_flyout_flips_to_the_left_when_the_toolbar_sits_at_the_window_s_right_edge() {
+    let mut h = harness();
+    h.state_mut()
+        .run("window.panel.float", json!({"panel": "toolbar", "column": true, "x": 1150.0, "y": 90.0}))
+        .expect("the Tools palette floats at the right edge");
+    h.run_steps(4);
+    let at = add_button_at(&h);
+    click_left(&mut h, at);
+    let (name, row, _) = entry_row(&h);
+    let add = add_button_rect(&h);
+    assert!(row.max.x <= add.min.x + 1.0, "the flyout hangs to the button's left so it stays in the window: {name} {row:?} vs {add:?}");
+}
+
+/// The rect the rail's own buttons were laid out in: the framework's TOOLBAR node. (The dock probe's
+/// [`group_rect`](crate::panel_docking::probe::group_rect) names a tab group's panel node, which a floating palette of
+/// one panel does not draw.)
+fn rail_rect(h: &Harness<'static, Box<PhotocraftApp>>) -> Rect {
+    h.get_by_role_and_label(Role::Toolbar, "Tools").rect()
+}
+
+#[test]
+fn the_two_column_rail_footer_wraps_its_buttons_into_the_panel() {
+    let mut h = harness();
+    h.state_mut().run("window.panel.float", json!({"panel": "toolbar", "column": true, "x": 350.0, "y": 90.0})).expect("the Tools palette floats");
+    h.run_steps(4);
+    h.query_by_label("Show in two columns").expect("the floating palette's column button").click();
+    h.run_steps(4);
+    let rail = rail_rect(&h);
+    let steps =
+        h.state().ui.docking.layout().floating.iter().find(|window| window.panels().any(|panel| panel == "toolbar")).and_then(|window| window.column.steps);
+    assert_eq!(steps, Some(2), "the palette really shows two columns");
+    let (add, screen) = (add_button_rect(&h), screen_rect(&h));
+    let mask = h.get_by_role_and_label(Role::Button, "Edit in Quick Mask Mode").rect();
+    for (name, button) in [("Quick Mask", mask), ("Screen Mode", screen), ("Add or generate images", add)] {
+        assert!(rail.contains(button.center()) && button.max.x <= rail.max.x + 0.5, "{name} stays inside the two-column rail: {button:?} in {rail:?}");
+    }
+    assert_eq!(mask.center().y, screen.center().y, "the first two buttons share the wrapped row: {mask:?} {screen:?}");
+    assert!(add.center().y > screen.center().y, "the new button is the odd one out below them: {add:?} vs {screen:?}");
+}
+
+#[test]
+fn the_open_flyout_greys_its_row_the_frame_the_file_menu_row_does() {
+    let mut h = harness();
+    let at = add_button_at(&h);
+    click_left(&mut h, at);
+    let (_, _, disabled) = entry_row(&h);
+    assert!(!disabled, "the row is live while the File menu row is");
+    h.state_mut().services.files = None;
+    h.run_steps(4);
+    let (_, _, disabled) = entry_row(&h);
+    assert!(disabled, "and grey the very frame it goes grey, without closing and reopening the flyout");
+}
+
+#[test]
+fn escape_closes_the_flyout_and_keeps_the_selection() {
+    let mut h = harness();
+    h.state_mut().run("select.all", json!({})).expect("a selection exists");
+    h.run_steps(2);
+    let (layers, steps) = doc_state(&h);
+    assert!(h.state().session.active().expect("the document").doc.selection.is_some(), "Select All made a selection");
+    let at = add_button_at(&h);
+    click_left(&mut h, at);
+    assert_eq!(rows_open(&h).len(), 1, "the flyout is open");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(rows_open(&h).is_empty(), "Escape closes it");
+    assert!(h.state().session.active().expect("the document").doc.selection.is_some(), "and the selection survives it: Escape runs no second deselect");
+    assert_eq!(doc_state(&h), (layers, steps), "and nothing else changed");
 }

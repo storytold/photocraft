@@ -227,7 +227,11 @@ fn quick_mask_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
 /// single current entry "Add from device", which runs [`PLACE_IMAGE`] exactly as File > Place Embedded... does;
 /// Escape or a click outside closes the flyout and changes nothing. The entry is disabled while the File menu's
 /// row is. The ticket marks a shortcut not measured, so the button has none.
-fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+///
+/// `measuring` is the dock's measuring run of the rail. The framework skips sensing there, so the run's button reports
+/// no click; keeping the open flag and the entry out of the run makes that a rule of this view and not an accident of
+/// the pass, so one frame's click opens the flyout once and runs [`PLACE_IMAGE`] once (#16880).
+fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool) {
     let tip = tl!("Add or generate images");
     let button = IconButton::new(IconSpec::svg(IconId::new("image-plus")))
         .label(tip.to_owned())
@@ -236,6 +240,10 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .popup_mark(PopupMark::ToolGroup)
         .show(ui)
         .response;
+    if measuring {
+        // The measuring pass drew its button; the flyout and its entry stay out of a run that only wants a height.
+        return;
+    }
     let key = button.id.with("add-image-flyout");
     let mut open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
     // The button only senses the primary button; the right click reads the frame's pointer.
@@ -283,43 +291,51 @@ fn rail<'a>(
     if editing { rail.editing() } else { rail }
 }
 
-/// The footer's view: the app it reads, which its version stands for, and the rail's columns, which lay its buttons
-/// out side by side or stacked.
+/// The footer's view: the app it reads, which its version stands for, the rail's columns, which lay its buttons
+/// out side by side or stacked, and whether this is the dock's measuring run, which draws the footer inert.
 #[derive(MemoProps)]
 struct FooterProps<'a> {
     version: u64,
     columns: usize,
+    measuring: bool,
     #[memo_props(covered_by = "version", reason = "the footer's version holds everything the footer shows of the app")]
     app: &'a mut PhotocraftApp,
 }
 
 /// The rail's footer, a memoized view: it replays while [`region_versions::toolbar_footer`](super::region_versions::toolbar_footer)
 /// holds and no input reaches it. The rail replays its tool buttons but calls its footer every pass, and running the
-/// chips and the two buttons was more than half of the toolbar's time in a frame whose pointer only moved over the
+/// chips and the buttons was more than half of the toolbar's time in a frame whose pointer only moved over the
 /// canvas (#15493).
-fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail: RailFooter) {
+fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail: RailFooter, measuring: bool) {
     let version = super::region_versions::toolbar_footer(app);
-    let props = FooterProps { version, columns: rail.columns, app };
-    let _ =
-        MemoView::new("photocraft.toolbar_footer", props, |props: &mut FooterProps<'_>, ui: &mut egui::Ui| footer_now(props.app, ui, props.columns)).show(ui);
+    let props = FooterProps { version, columns: rail.columns, measuring, app };
+    let _ = MemoView::new("photocraft.toolbar_footer", props, |props: &mut FooterProps<'_>, ui: &mut egui::Ui| {
+        footer_now(props.app, ui, props.columns, props.measuring)
+    })
+    .show(ui);
 }
 
 /// The footer's content: the colour chips, then the Quick Mask, Screen Mode and Add or generate images buttons.
-fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize) {
+fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measuring: bool) {
     color_chips(app, ui);
-    let modes = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
-        quick_mask_button(app, ui);
-        ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
-        add_image_button(app, ui);
-    };
-    // The buttons sit centred in the rail's columns, side by side in two columns.
-    Row::new().fill_width().align(RowAlign::Center).gap(Gap::Tight).show(ui, |ui, _| {
-        if columns > 1 {
-            modes(ui, app);
-        } else {
-            Stack::new().gap(Gap::Tight).show(ui, |ui, _| modes(ui, app));
-        }
-    });
+    // The buttons sit centred in the rail's columns, side by side in two columns. A two-column rail is two cells wide,
+    // so its three footer buttons wrap 2 + 1: all three in one row would hang past the panel's right edge (#16880).
+    let row = || Row::new().fill_width().align(RowAlign::Center).gap(Gap::Tight);
+    if columns > 1 {
+        row().show(ui, |ui, _| {
+            quick_mask_button(app, ui);
+            ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+        });
+        row().show(ui, |ui, _| add_image_button(app, ui, measuring));
+    } else {
+        row().show(ui, |ui, _| {
+            Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                quick_mask_button(app, ui);
+                ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+                add_image_button(app, ui, measuring);
+            });
+        });
+    }
 }
 
 /// What the rail's measured height depends on: the width and room it is laid out in, the slots (the same `Arc` while
@@ -384,7 +400,7 @@ fn measure_now(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32 {
     let remembered = app.toolbar_slots.remembered(last_used(&slots, &app.ui.group_tools));
     let current = app.ui.tool;
     let (opens, editing) = (FLYOUTS_OPEN, app.ui.toolbar_drawer);
-    rail(&slots, &current, &remembered, opens, editing).measure_rail(ui, width, |ui, at| footer(app, ui, at)).y
+    rail(&slots, &current, &remembered, opens, editing).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
 }
 
 /// The tool palette: a `ToolRail` over the slots, with the colour chips and then the Quick Mask, Screen Mode and
@@ -400,7 +416,7 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let remembered = app.toolbar_slots.remembered(last_used(&slots, &app.ui.group_tools));
     let current = app.ui.tool;
     let (opens, editing) = (FLYOUTS_OPEN, app.ui.toolbar_drawer);
-    let out = rail(&slots, &current, &remembered, opens, editing).show_rail(ui, |ui, at| footer(app, ui, at));
+    let out = rail(&slots, &current, &remembered, opens, editing).show_rail(ui, |ui, at| footer(app, ui, at, false));
 
     if let Some(tool) = out.select {
         crate::tool_memory::select(app, tool);
