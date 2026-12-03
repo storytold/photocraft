@@ -321,3 +321,7 @@ mod art_history_mode_cursor_tests;
 #[cfg(test)]
 #[path = "background_eraser_target_cursor_tests.rs"]
 mod background_eraser_target_cursor_tests;
+
+#[cfg(test)]
+#[path = "marquee_outline_drag_cursor_tests.rs"]
+mod marquee_outline_drag_cursor_tests;
