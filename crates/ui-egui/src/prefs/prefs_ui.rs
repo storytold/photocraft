@@ -66,7 +66,7 @@ pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_them
 #[cfg(test)]
 pub(crate) use dialogs::set_draft;
 pub use dialogs::{apply_window, invoke, open_preferences, window_open};
-pub(crate) use dialogs::{feed, take as take_window};
+pub(crate) use dialogs::{feed, overlay_preview, overlay_preview_key, take as take_window};
 pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
 pub(crate) use save::save_preferences;
 pub use save::{autosave_now, tick};
@@ -92,3 +92,6 @@ mod shortcut_undo_tests;
 mod tests;
 #[cfg(test)]
 mod tooltips_off_tests;
+
+#[cfg(test)]
+mod grid_unit_conversion_tests;
