@@ -42,6 +42,10 @@ tiles high), premultiplied instead of straight alpha, 16-bit half instead of 32-
 samples, the chromaticities of the stored linear sRGB primaries, and layers: each layer with
 pixels of its own, drawn alone as it shows, is written as a channel group named after it under
 its groups' names (`G1.Inner.R`) instead of the composite, and a band then holds that band of
-every layer. The defaults write the composite as ZIP scanlines with straight alpha in float; the composite
+every layer. Characters beyond Latin-1 in a name become `_`; dots are kept, so a layer named
+`v1.2` reopens as layer `2` in group `v1`; a name taken twice gets ` 2` on the upper layer.
+Adjustment layers, group opacity, masks, blend modes and effects, and clipping masks are not
+written, and the save says so in its warnings. Band height follows the tile size only for a tiled
+file. The writer takes at most 64 MiB of uncompressed samples per block, all channels together. The defaults write the composite as ZIP scanlines with straight alpha in float; the composite
 always has its A channel, also when every pixel is opaque. Everything else is written only on this banded path; the
 whole-image encoder refuses it.

@@ -228,7 +228,8 @@ pub struct SaveParams {
     /// OpenEXR: write tiles instead of scanlines. RGB 32-bit documents only.
     #[serde(default, rename = "exrTiles")]
     pub exr_tiles: Option<bool>,
-    /// OpenEXR: the tile edge in pixels, 16, 32, 64 (the default), 128, 256, 512, 1024, 2048 or 4096.
+    /// OpenEXR: the tile edge in pixels, 16, 32, 64 (the default), 128, 256, 512, 1024, 2048 or
+    /// 4096; only with `exrTiles: true`.
     #[serde(default, rename = "exrTileSize")]
     pub exr_tile_size: Option<u32>,
     /// OpenEXR: write each layer as a channel group named after it under its groups' names

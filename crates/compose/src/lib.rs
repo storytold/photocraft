@@ -91,7 +91,7 @@ use render::render_tiled_with;
 pub(crate) use render::visible_layers;
 pub use render::{
     BAND_PIXELS, MAX_RENDER_PIXELS, RenderBandsError, band_rows_for, cmyk_space, composite_to_surface, composite_to_surface_with_interrupt, flatten,
-    flatten_to_surface, render, render_bands, render_layer, render_layer_in, render_tiled, try_render_bands,
+    flatten_to_surface, render, render_bands, render_layer, render_layer_in, render_layers_in, render_tiled, try_render_bands,
 };
 
 /// Straight-alpha RGBA float buffer covering a rectangle.

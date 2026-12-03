@@ -2357,6 +2357,20 @@ fn with_alpha_channel(doc: &Document, img: Image, channel: &AlphaChannel, what: 
 /// every flat export, and of a layered TIFF (whose composite is a flat image to other readers),
 /// so export-wide policies on the image's metadata apply to both.
 pub(crate) fn encode_image(img: &Image, format: Format, opts: &ExportOptions, mut warnings: Vec<String>) -> Result<ExportResult, IoError> {
+    // An OpenEXR always carries its A channel, also for an opaque image, as the banded writer
+    // writes it.
+    let widened;
+    let img = match (format, img.layout()) {
+        (Format::OpenExr, ChannelLayout::Rgb) => {
+            widened = img.convert(ChannelLayout::Rgba, img.sample_type());
+            &widened
+        }
+        (Format::OpenExr, ChannelLayout::Gray) => {
+            widened = img.convert(ChannelLayout::GrayA, img.sample_type());
+            &widened
+        }
+        _ => img,
+    };
     let exr;
     let encode = if format == Format::OpenExr {
         // Tiles, premultiplied alpha, half samples, layers and PXR24, B44 or DWA compression are
@@ -3357,6 +3371,12 @@ mod fused_tile_tests {
 }
 
 mod exr_stream;
+
+/// The channels an OpenEXR save of `doc` writes: R, G, B and A of the composite, or with
+/// `layers` of each layer with pixels of its own (see [`crate::ExrOptions::block_fits`]).
+pub fn exr_channel_count(doc: &Document, layers: bool) -> usize {
+    exr_stream::channel_count(doc, layers)
+}
 
 #[cfg(test)]
 mod png_stream_tests;

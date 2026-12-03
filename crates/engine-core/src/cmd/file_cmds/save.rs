@@ -264,7 +264,8 @@ pub fn dds_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DdsOption
 
 /// The OpenEXR options in `p` (`"exrCompression"`: one of `none`, `rle`, `zips`, `zip`, `piz`,
 /// `pxr24`, `b44`, `b44a`, `dwaa` or `dwab`; `"exrTileSize"`: 16, 32, ... 4096; `"exrTiles"`,
-/// `"exrPremultiplied"`, `"exrHalf"`, `"exrLayers"` and `"exrMetadata"` as booleans); `None` when
+/// `"exrPremultiplied"`, `"exrHalf"`, `"exrLayers"` and `"exrMetadata"` as booleans; a tile size
+/// only with `"exrTiles": true`); `None` when
 /// none is given, and the default for each one left out. Anything else is a bad parameter of
 /// command `cmd`.
 pub fn exr_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::ExrOptions>> {
@@ -291,6 +292,9 @@ pub fn exr_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::ExrOption
     };
     let (tiles, premultiplied, half) = (flag("exrTiles")?, flag("exrPremultiplied")?, flag("exrHalf")?);
     let (layers, metadata) = (flag("exrLayers")?, flag("exrMetadata")?);
+    if tile_size.is_some() && tiles != Some(true) {
+        return Err(bad("`exrTileSize` needs `\"exrTiles\": true`".into()));
+    }
     if compression.is_none() && tile_size.is_none() && [tiles, premultiplied, half, layers, metadata].iter().all(Option::is_none) {
         return Ok(None);
     }
@@ -403,9 +407,9 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let mut save = SaveOpts::from_params(s, p, "file.saveACopy")?;
     // An OpenEXR copy of an RGB 32-bit document with Layers writes each layer as its own channel
     // group, as Save a Copy's Layers option does; without it, and for other documents, the
-    // composite. `exrLayers` decides instead when given.
+    // composite. An explicit `exrLayers` wins.
     let rgb32 = doc.mode == photocraft_color::ColorMode::Rgb && doc.depth == photocraft_color::SampleType::F32;
-    save.exr.layers = layers && p.get("exrLayers").and_then(Value::as_bool).unwrap_or(rgb32);
+    save.exr.layers = p.get("exrLayers").and_then(Value::as_bool).unwrap_or(layers && rgb32);
     let warnings = save_doc(&doc, &path, save)?;
     Ok(json!({"path": path, "warnings": warnings}))
 }

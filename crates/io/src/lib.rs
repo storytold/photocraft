@@ -99,7 +99,7 @@ use photocraft_doc::{Adjustment, Document, Layer, LayerContent};
 pub use adjust_map::ADJUSTMENT_KEYS;
 pub use flat::{
     DEFAULT_LOSSY_WEBP_QUALITY, FramesImport, apply_file_encoding, document_to_image, document_to_image_with_renderer, export_flat, export_flat_with_renderer,
-    export_png_streamed_with_renderer, export_preview_png_with_renderer, file_encoding, import_gif_frames, import_tiff_page, import_tiff_page_with_options,
+    export_png_streamed_with_renderer, exr_channel_count, export_preview_png_with_renderer, file_encoding, import_gif_frames, import_tiff_page, import_tiff_page_with_options,
     import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
 };
 pub use png_steps::PngImport;
@@ -517,6 +517,33 @@ impl ExrOptions {
     /// The name of `c` in [`Self::COMPRESSIONS`].
     pub fn compression_name(c: ExrCompression) -> &'static str {
         Self::COMPRESSIONS.iter().find(|(_, x)| *x == c).map_or("zip", |&(n, _)| n)
+    }
+
+    /// The most uncompressed bytes the shared writer takes in one block, a group of scanlines or
+    /// a tile, for all its channels together.
+    pub const MAX_BLOCK_BYTES: u64 = 64 << 20;
+
+    /// The scanlines one block of compression `c` holds.
+    pub fn scanlines_per_block(c: ExrCompression) -> u32 {
+        match c {
+            ExrCompression::None | ExrCompression::Rle | ExrCompression::Zip1 => 1,
+            ExrCompression::Zip16 | ExrCompression::Pxr24 => 16,
+            ExrCompression::Piz | ExrCompression::B44 | ExrCompression::B44a | ExrCompression::Dwaa => 32,
+            ExrCompression::Dwab => 256,
+        }
+    }
+
+    /// Whether one block of these options, for an image `width` × `height` of `channels`
+    /// channels ([`exr_channel_count`]), fits [`Self::MAX_BLOCK_BYTES`]: a tile, or a group of
+    /// scanlines of the compression.
+    pub fn block_fits(&self, width: u32, height: u32, channels: usize) -> bool {
+        let bytes = if self.half { 2 } else { 4 } * channels as u64;
+        let (w, h) = if self.tiles {
+            (u64::from(self.tile_size), u64::from(self.tile_size))
+        } else {
+            (u64::from(width), u64::from(Self::scanlines_per_block(self.compression).min(height)))
+        };
+        w.saturating_mul(h).saturating_mul(bytes) <= Self::MAX_BLOCK_BYTES
     }
 
     /// The compression of the whole-image encoder (any mode and depth) these options ask for;

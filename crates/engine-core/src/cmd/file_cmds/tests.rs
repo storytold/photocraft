@@ -1768,8 +1768,8 @@ fn save_a_copy_writes_the_dpx_bits_asked_for() {
 
 /// The OpenEXR options reach the file: `exrTiles` writes a tiled file (its header describes the
 /// tiles) and unset options write scanlines. Save a Copy's Layers option writes the layer as its
-/// own channel group and `"layers": false` the composite. A bad value is refused before anything
-/// is written.
+/// own channel group and `"layers": false` the composite, unless `exrLayers` says otherwise. A
+/// bad value, or a tile size without tiles, is refused before anything is written.
 #[test]
 fn save_a_copy_writes_the_exr_options_asked_for() {
     let dir = tmp("exr-options");
@@ -1787,8 +1787,10 @@ fn save_a_copy_writes_the_exr_options_asked_for() {
     };
     assert_eq!(saved(json!({})), (false, true));
     assert_eq!(saved(json!({"layers": false})), (false, false));
+    // An explicit `exrLayers` wins over `layers`.
+    assert_eq!(saved(json!({"layers": false, "exrLayers": true})), (false, true));
     assert_eq!(saved(json!({"exrTiles": true, "exrTileSize": 256, "exrCompression": "dwab", "exrPremultiplied": true, "exrHalf": true})), (true, true));
-    for bad in [json!({"exrCompression": "htj2k"}), json!({"exrTiles": "yes"}), json!({"exrTileSize": 100})] {
+    for bad in [json!({"exrCompression": "htj2k"}), json!({"exrTiles": "yes"}), json!({"exrTileSize": 100}), json!({"exrTileSize": 256})] {
         let out = join(&dir, "bad.exr");
         let mut p = bad.clone();
         p["path"] = json!(out);

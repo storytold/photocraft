@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use craft_exr::decode::{Error as ExrError, SampleType as ExrSample, Window, f16};
 use craft_exr::write::{Channel, Metadata, Part, RowSamples, TilePart, write_scanlines_with_metadata, write_tiles};
 use photocraft_codecs::{self as codecs, ChannelLayout, Format, Image, SampleType as CSample};
-use photocraft_color::{ColorMode, SampleType};
+use photocraft_color::{BlendMode, ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent};
 use photocraft_geom::{Rect, TILE_SIZE};
 use photocraft_raster::Interrupt;
@@ -57,8 +57,9 @@ pub(super) fn export(doc: &Document, opts: &ExportOptions, ctl: &Interrupt, rows
     if opts.exr.layers {
         // Each layer is written, so nothing is flattened.
         let src = FlatSource::new(doc, &mut Vec::new(), false, false)?;
-        let layers = layer_sources(doc);
+        let (layers, left_out) = layer_sources(doc);
         if !layers.is_empty() {
+            warnings.extend(left_out);
             return write(doc, &src, &layers, opts, ctl, rows, &mut warnings);
         }
     }
@@ -68,20 +69,44 @@ pub(super) fn export(doc: &Document, opts: &ExportOptions, ctl: &Interrupt, rows
     write(doc, &src, &composite, opts, ctl, rows, &mut warnings)
 }
 
+/// The channels a save of `doc` writes: four per layer with `layers` (when it has any layer
+/// with pixels), else the composite's four.
+pub(super) fn channel_count(doc: &Document, layers: bool) -> usize {
+    let n = if layers { layer_sources(doc).0.len() } else { 0 };
+    NAMES.len() * n.max(1)
+}
+
 /// The layers with pixels of their own, each named after itself under its groups' names
-/// (`G1.Inner`). Adjustment layers have no pixels and groups are only names. A name another layer
-/// already has gets a number (`Layer 1 2`), as channel names must differ; characters an OpenEXR
-/// name can't hold (beyond Latin-1) become `_`. A hidden layer is written as it would show.
-fn layer_sources(doc: &Document) -> Vec<Source<'_>> {
+/// (`G1.Inner`), and warnings for what the file leaves out. Adjustment layers have no pixels and
+/// are left out; groups are only names, so their opacity, mask, blend mode and effects are not
+/// applied, nor is a clipping mask. A name another layer already has gets a number (`Layer 1 2`),
+/// as channel names must differ; characters an OpenEXR name can't hold (beyond Latin-1) become
+/// `_`; dots are kept. A hidden layer is written as it would show.
+fn layer_sources(doc: &Document) -> (Vec<Source<'_>>, Vec<String>) {
     let label = |name: &str| -> String {
         let label: String = name.chars().map(|c| if c != '\0' && u32::from(c) <= 0xFF { c } else { '_' }).collect();
         if label.is_empty() { "Layer".into() } else { label }
     };
     let mut taken = HashSet::new();
     let mut sources = Vec::new();
+    let (mut adjustments, mut groups_with_effects, mut clipped) = (0, 0, 0);
     for (path, _, layer) in doc.walk() {
-        if matches!(layer.content, LayerContent::Group(_) | LayerContent::Adjustment(_)) {
-            continue;
+        match layer.content {
+            LayerContent::Adjustment(_) => {
+                adjustments += 1;
+                continue;
+            }
+            LayerContent::Group(_) => {
+                let plain = layer.opacity >= 1.0
+                    && layer.fill_opacity >= 1.0
+                    && layer.mask.is_none()
+                    && layer.vector_mask.is_none()
+                    && layer.effects.items.is_empty()
+                    && matches!(layer.blend, BlendMode::PassThrough | BlendMode::Normal);
+                groups_with_effects += usize::from(!plain);
+                continue;
+            }
+            _ => clipped += usize::from(layer.clipped),
         }
         let groups = (1..path.len()).filter_map(|n| doc.layer_at(&path[..n]));
         let name = groups.map(|g| label(&g.name)).chain([label(&layer.name)]).collect::<Vec<_>>().join(".");
@@ -100,7 +125,17 @@ fn layer_sources(doc: &Document) -> Vec<Source<'_>> {
         };
         sources.push(Source { name: unique, pixels: Pixels::Layer(layer) });
     }
-    sources
+    let mut warnings = Vec::new();
+    if adjustments > 0 {
+        warnings.push(format!("{adjustments} adjustment layer(s) not written: an OpenEXR layer holds pixels only"));
+    }
+    if groups_with_effects > 0 {
+        warnings.push(format!("{groups_with_effects} group(s) written without their opacity, mask, blend mode or effects"));
+    }
+    if clipped > 0 {
+        warnings.push(format!("{clipped} clipped layer(s) written without their clipping mask"));
+    }
+    (sources, warnings)
 }
 
 /// `sources` as the channel groups of one part.
@@ -134,7 +169,7 @@ fn write(
     let metadata = Metadata { chromaticities, text_attributes: &[] };
     // Whole tiles of rows, so the compositor's bands and every OpenEXR block (at most 256 rows,
     // or one tile) line up with ours. Tile edges and the compositor's tile are powers of two.
-    let edge = opts.exr.tile_size.max(1) as usize;
+    let edge = if opts.exr.tiles { opts.exr.tile_size.max(1) as usize } else { 1 };
     let unit = (TILE_SIZE as usize).max(edge);
     let row_bytes = w as usize * 16 * sources.len();
     let band_rows = if rows > 0 { (rows as usize).next_multiple_of(edge) } else { (BAND_BYTES / row_bytes.max(1) / unit).max(1) * unit };
@@ -216,9 +251,17 @@ impl Bands<'_, '_, '_> {
             let h = self.doc.size.height as usize;
             let y0 = row - row % self.band_rows;
             let y1 = (y0 + self.band_rows).min(h);
+            let rect = Rect::new(0, y0 as i32, self.doc.size.width as i32, y1 as i32);
+            // Every layer of the band is drawn with one rendering context.
+            let layers: Vec<&Layer> = self.sources.iter().filter_map(|s| if let Pixels::Layer(l) = &s.pixels { Some(&**l) } else { None }).collect();
+            let mut drawn = if layers.is_empty() { Vec::new() } else { photocraft_compose::render_layers_in(self.doc, &layers, rect) }.into_iter();
             let mut samples = Vec::with_capacity(self.sources.len());
             for source in self.sources {
-                samples.push(render(self.doc, self.src, &source.pixels, y0, y1, &mut self.fidelity, self.opts)?);
+                let (layout, data) = match source.pixels {
+                    Pixels::Composite => composite_rows(self.doc, self.src, rect)?,
+                    Pixels::Layer(_) => (ChannelLayout::Rgba, layer_rows(drawn.next(), rect)?),
+                };
+                samples.push(finish(self.doc, self.src, layout, data, (y0, y1), &mut self.fidelity, self.opts)?);
             }
             self.band = Band { y0, y1, samples };
             self.ctl.progress(0.99 * self.band.y1 as f32 / h.max(1) as f32);
@@ -234,61 +277,61 @@ struct Band {
     samples: Vec<Vec<f32>>,
 }
 
-/// Rows `y0..y1` of `pixels` as interleaved R, G, B and A, converted for OpenEXR.
-fn render(
+/// The pixels of a layer drawn alone, as it shows (its opacity, mask and effects), over
+/// transparency: interleaved native-endian RGBA floats.
+fn layer_rows(drawn: Option<photocraft_compose::Buffer>, rect: Rect) -> Result<Vec<u8>, IoError> {
+    let buffer = drawn.filter(|b| b.px.len() == rect.width() as usize * rect.height() as usize);
+    let buffer = buffer.ok_or_else(|| IoError::Unsupported("a layer could not be rendered for OpenEXR".into()))?;
+    let mut data = Vec::with_capacity(buffer.px.len() * 16);
+    for v in buffer.px.as_flattened() {
+        data.extend_from_slice(&(if v.is_nan() { 0.0 } else { *v }).to_ne_bytes());
+    }
+    Ok(data)
+}
+
+/// The composite (or the single layer) over `rect`: its layout and interleaved float samples.
+fn composite_rows(doc: &Document, src: &FlatSource<'_>, rect: Rect) -> Result<(ChannelLayout, Vec<u8>), IoError> {
+    let layout = src.layout(true);
+    let mut data = Vec::new();
+    if let Some(s) = src.native {
+        // The layer's own RGBA float samples.
+        data = s.to_interleaved(rect);
+    } else {
+        let channels = layout.channels();
+        photocraft_compose::render_bands(doc, rect, rect.height() as i32, |band| -> Result<(), IoError> {
+            let px = band.into_px();
+            let parts = crate::pixels::par_map(crate::pixels::bands(px.len()), |range| {
+                let mut out = Vec::with_capacity(range.len() * channels * 4);
+                for p in px.get(range).unwrap_or_default() {
+                    for v in &p[..channels] {
+                        // As the whole-image composite stores it.
+                        out.extend_from_slice(&(if v.is_nan() { 0.0 } else { *v }).to_ne_bytes());
+                    }
+                }
+                out
+            });
+            data.reserve(parts.iter().map(Vec::len).sum());
+            for part in parts {
+                data.extend_from_slice(&part);
+            }
+            Ok(())
+        })?;
+    }
+    Ok((layout, data))
+}
+
+/// `rows` (`y0..y1`) of `layout` samples converted for OpenEXR: linear light, premultiplied when
+/// asked, as interleaved floats.
+fn finish(
     doc: &Document,
     src: &FlatSource<'_>,
-    pixels: &Pixels<'_>,
-    y0: usize,
-    y1: usize,
+    layout: ChannelLayout,
+    data: Vec<u8>,
+    (y0, y1): (usize, usize),
     fidelity: &mut Vec<String>,
     opts: &ExportOptions,
 ) -> Result<Vec<f32>, IoError> {
     let w = doc.size.width;
-    let rect = Rect::new(0, y0 as i32, w as i32, y1 as i32);
-    let (layout, data) = match pixels {
-        Pixels::Layer(layer) => {
-            // The layer alone, as it shows (its opacity, mask and effects), over transparency.
-            let buffer = photocraft_compose::render_layer_in(doc, layer, rect);
-            if buffer.px.len() != rect.width() as usize * rect.height() as usize {
-                return Err(IoError::Unsupported("a layer could not be rendered for OpenEXR".into()));
-            }
-            let mut data = Vec::with_capacity(buffer.px.len() * 16);
-            for v in buffer.px.as_flattened() {
-                data.extend_from_slice(&(if v.is_nan() { 0.0 } else { *v }).to_ne_bytes());
-            }
-            (ChannelLayout::Rgba, data)
-        }
-        Pixels::Composite => {
-            let layout = src.layout(true);
-            let mut data = Vec::new();
-            if let Some(s) = src.native {
-                // The layer's own RGBA float samples.
-                data = s.to_interleaved(rect);
-            } else {
-                let channels = layout.channels();
-                photocraft_compose::render_bands(doc, rect, rect.height() as i32, |band| -> Result<(), IoError> {
-                    let px = band.into_px();
-                    let parts = crate::pixels::par_map(crate::pixels::bands(px.len()), |range| {
-                        let mut out = Vec::with_capacity(range.len() * channels * 4);
-                        for p in px.get(range).unwrap_or_default() {
-                            for v in &p[..channels] {
-                                // As the whole-image composite stores it.
-                                out.extend_from_slice(&(if v.is_nan() { 0.0 } else { *v }).to_ne_bytes());
-                            }
-                        }
-                        out
-                    });
-                    data.reserve(parts.iter().map(Vec::len).sum());
-                    for part in parts {
-                        data.extend_from_slice(&part);
-                    }
-                    Ok(())
-                })?;
-            }
-            (layout, data)
-        }
-    };
     let mut band_warnings = Vec::new();
     let img = Image::from_raw(w, (y1 - y0) as u32, layout, CSample::F32, data)?.with_icc(src.icc.clone());
     let img = prepare_flat(img, Format::OpenExr, &mut band_warnings)?;
@@ -476,5 +519,46 @@ mod tests {
             assert_eq!(group.len(), flat.len());
             assert!(group.iter().zip(&flat).all(|(a, b)| (a - b).abs() < 1e-5), "{name}");
         }
+    }
+
+    /// Every OpenEXR export of an opaque image carries its A channel: a custom renderer's
+    /// whole-image encode, and a document that isn't RGB 32-bit, as the banded writer does.
+    #[test]
+    fn opaque_exports_on_the_renderer_and_whole_image_paths_carry_alpha() {
+        let mut doc = Document::new("Opaque", Size::new(8, 8), ColorMode::Rgb, SampleType::F32);
+        let detail = layer(&[(Rect::from_xywh(2, 2, 4, 4), [0.9, 0.5, 0.1, 0.5])]);
+        doc.layers = vec![layer(&[(Rect::from_xywh(0, 0, 8, 8), [0.2, 0.3, 0.45, 1.0])]), detail].into();
+        let renderer = super::super::export_flat_with_renderer(&doc, Format::OpenExr, &ExportOptions::default(), &Interrupt::NONE, Some(&mut crate::CpuRenderer));
+        let mut eight = Document::new("Eight", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        let fmt = eight.pixel_format();
+        let mut background = Layer::raster("Background", fmt);
+        background.surface_mut().unwrap().fill_rect(eight.bounds(), &photocraft_raster::from_rgba(&fmt, [0.5, 0.5, 0.5, 1.0]));
+        eight.layers = vec![background].into();
+        let whole = crate::export(&eight, "exr", &ExportOptions::default());
+        for (path, result) in [("renderer", renderer), ("8-bit", whole)] {
+            let bytes = result.unwrap().bytes;
+            let part = craft_exr::decode::decode_part(&bytes, 0, &|_| true, &Default::default()).unwrap();
+            let alpha = part.channel("A").unwrap_or_else(|| panic!("{path}: no A channel")).samples.to_f32();
+            assert!(alpha.iter().all(|&a| a == 1.0), "{path}");
+        }
+    }
+
+    /// A layered save says what it leaves out: adjustment layers, a group's opacity and a
+    /// clipping mask.
+    #[test]
+    fn a_layered_save_warns_about_what_it_leaves_out() {
+        let mut group = Layer::group("G", vec![layer(&[(Rect::from_xywh(0, 0, 4, 4), [0.5, 0.5, 0.5, 1.0])])]);
+        group.opacity = 0.5;
+        let mut clipped = layer(&[(Rect::from_xywh(0, 0, 4, 4), [1.0, 0.0, 0.0, 1.0])]);
+        clipped.clipped = true;
+        let adjustment = Layer::new("Invert", photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Invert));
+        let mut doc = Document::new("Left out", Size::new(4, 4), ColorMode::Rgb, SampleType::F32);
+        doc.layers = vec![group, clipped, adjustment].into();
+        let layered = crate::ExrOptions { layers: true, ..Default::default() };
+        let warnings = export(&doc, &ExportOptions { exr: layered, ..Default::default() }, &Interrupt::NONE, 0).unwrap().warnings;
+        for what in ["adjustment layer", "group(s) written without", "clipped layer"] {
+            assert!(warnings.iter().any(|w| w.contains(what)), "{what}: {warnings:?}");
+        }
+        assert!(export(&doc, &ExportOptions::default(), &Interrupt::NONE, 0).unwrap().warnings.iter().all(|w| !w.contains("clipped layer")));
     }
 }

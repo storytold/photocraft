@@ -87,7 +87,7 @@ pub(crate) struct ExportArgs {
     pub(crate) exr_tiles: bool,
     /// The edge of an OpenEXR tile in pixels: 16, 32, 64 (the default), 128, 256, 512, 1024, 2048
     /// or 4096
-    #[arg(long, value_name = "PIXELS", value_parser = exr_tile_size)]
+    #[arg(long, value_name = "PIXELS", value_parser = exr_tile_size, requires = "exr_tiles")]
     pub(crate) exr_tile_size: Option<u32>,
     /// Write an OpenEXR's chromaticities (the linear sRGB primaries it stores)
     #[arg(long)]

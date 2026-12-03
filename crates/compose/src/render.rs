@@ -412,6 +412,32 @@ pub fn render_layer_in(doc: &Document, layer: &Layer, rect: Rect) -> Buffer {
     })
 }
 
+/// [`render_layer_in`] for each of `layers` over the same `rect`, in order, building the
+/// document's patterns and rendering context once instead of once per layer (an OpenEXR save
+/// with its layers draws every layer of a band). Each buffer is the one [`render_layer_in`] gives.
+pub fn render_layers_in(doc: &Document, layers: &[&Layer], rect: Rect) -> Vec<Buffer> {
+    if rect.is_empty() || u64::from(rect.width()) * u64::from(rect.height()) > MAX_RENDER_PIXELS {
+        let empty = if rect.is_empty() { rect } else { Rect::EMPTY };
+        return layers.iter().map(|_| Buffer::transparent(empty)).collect();
+    }
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    // A lone layer: a deep knockout reveals transparency, not the document's Background.
+    let cx = Ctx { doc: None, ..Ctx::for_doc(doc, &patterns) };
+    let lab = doc.mode == photocraft_color::ColorMode::Lab;
+    let hdr = doc.depth == photocraft_color::SampleType::F32;
+    let cmyk = cmyk_space(doc);
+    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+        layers
+            .iter()
+            .map(|layer| {
+                let mut buf = Buffer::transparent(rect);
+                in_blend_space(lab, hdr, || composite_stack_at(std::slice::from_ref(*layer), &mut buf, &cx, advanced::Scope::ROOT));
+                buf
+            })
+            .collect()
+    })
+}
+
 /// Composite in bounded bands, retaining native colour-model paths, with cancellation.
 pub fn composite_to_surface_with_interrupt(
     doc: &Document,
