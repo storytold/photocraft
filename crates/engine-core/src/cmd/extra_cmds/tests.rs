@@ -684,6 +684,12 @@ fn equalize_entire_image_based_on_the_selected_area() {
             assert!(outside.iter().zip([0.4, 0.5, 0.3]).all(|(v, want)| (v - want).abs() < 0.01), "{depth} {params}: outside {outside:?}");
         }
         let mut s = setup(depth);
+        let before = s.active().unwrap().doc.clone();
+        let past = s.active().unwrap().history.past_len();
+        let err = s.execute("image.adjustments.equalize", json!({"selectedAreaOnyl": false})).unwrap_err().to_string();
+        assert!(err.contains("unknown parameter `selectedAreaOnyl`"), "{depth}: {err}");
+        assert!(s.active().unwrap().doc == before, "{depth}: unchanged document and selection");
+        assert_eq!(s.active().unwrap().history.past_len(), past, "{depth}: unchanged History");
         s.execute("image.adjustments.equalize", json!({"selectedAreaOnly": false})).unwrap();
         for (x, y, want_light) in [(1, 1, false), (1, 20, true), (25, 1, false), (25, 20, true), (35, 1, false), (35, 20, false)] {
             let v = pixel(&s, x, y)[0];
