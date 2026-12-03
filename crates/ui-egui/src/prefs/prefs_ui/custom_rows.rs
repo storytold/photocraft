@@ -29,6 +29,8 @@ use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, SettingsDraft};
 use photocraft_engine::prefs::{RawSharpen, RawSharpenAmount};
 
+pub(super) mod artboard_guides;
+
 const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 const MEMORY_MB: &str = "performance.memoryUsageMb";
 const RENDERING_MODE: &str = "performance.renderingMode";
@@ -59,7 +61,7 @@ pub(super) struct PrefsCustom {
     suite: SuiteView,
     picker_open: bool,
     // Shared only by clones for this Preferences pass; never a global pending picker request.
-    cursor_color: Arc<Mutex<Option<ColorRequest>>>,
+    pending_color: Arc<Mutex<Option<ColorRequest>>>,
     lang: crate::i18n::Lang,
     gpu_info: Vec<String>,
     adapters: Vec<String>,
@@ -73,8 +75,8 @@ pub(super) struct PrefsCustom {
 }
 
 impl PrefsCustom {
-    pub(super) fn take_cursor_color(&self) -> Option<ColorRequest> {
-        self.cursor_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    pub(super) fn take_pending_color(&self) -> Option<ColorRequest> {
+        self.pending_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
 
     /// The rows for the next pass. `picker_open` is the dialog host's answer: whether a Color Picker opened from the
@@ -85,7 +87,7 @@ impl PrefsCustom {
         PrefsCustom {
             suite: app.framework.suite().view(),
             picker_open,
-            cursor_color: Arc::default(),
+            pending_color: Arc::default(),
             lang: crate::i18n::Lang::from_pref(&app.session.prefs().interface.language),
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
@@ -107,6 +109,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
                     ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
                 }
             }
+            artboard_guides::SHOW_INACTIVE => artboard_guides::rows(ui, draft, &self.pending_color),
             MEMORY_PERCENT => memory_percent_row(ui, draft),
             MEMORY_MB => self.memory_mb_row(ui, draft),
             RENDERING_MODE => rendering_mode_row(ui, draft),
@@ -127,7 +130,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
 
     fn page(&mut self, ui: &mut egui::Ui, page: &str, draft: &mut SettingsDraft) -> bool {
         if page == "cursors" {
-            cursors_rows(ui, draft, &self.cursor_color);
+            cursors_rows(ui, draft, &self.pending_color);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if page == AGENTS_PAGE {

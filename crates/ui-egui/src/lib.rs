@@ -1169,6 +1169,8 @@ mod rotate_steps_tests;
 #[cfg(test)]
 mod window_options_toggle_tests;
 #[cfg(test)]
+mod zoom_keys_floating_active_document_tests;
+#[cfg(test)]
 mod zoom_mode_tests;
 
 #[cfg(test)]
@@ -1182,6 +1184,9 @@ mod edit_presets_submenu_tests;
 
 #[cfg(test)]
 mod place_visible_centre_tests;
+
+#[cfg(test)]
+mod screen_mode_tab_standard_tests;
 
 #[cfg(test)]
 mod file_info_categories_tests;

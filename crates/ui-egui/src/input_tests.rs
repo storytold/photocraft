@@ -512,7 +512,7 @@ fn global_cmd_shift_keys_still_work_outside_type_editing() {
     let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
     h.key_press_modifiers(cmd_shift, Key::I);
     h.run_steps(2);
-    assert_eq!(history(&h).last().map(String::as_str), Some("Inverse"));
+    assert_eq!(history(&h).last().map(String::as_str), Some("Select Inverse"));
     h.key_press_modifiers(cmd_shift, Key::K);
     h.run_steps(3);
     assert!(h.state().dialog_open(), "Color Settings opens");
