@@ -1,6 +1,6 @@
 //! #18106: only a successful Elliptical Marquee gesture whose final result is empty warns.
-//! Standalone empty-result fixtures use positive-size ellipses clipped entirely off-canvas.
-//! On-canvas one-pixel acceptance remains a combined #19212/#19221 verification requirement.
+//! Most fixtures use positive-size ellipses clipped entirely off-canvas, so they hold whatever the
+//! tiny-ellipse geometry does; `on_canvas_one_pixel_drags_warn` covers the measured 1-px drags (#18105).
 
 use craft::behavior::geometry::SelectionOperation;
 use craft::behavior::kurbo::{Point, Rect};
@@ -93,6 +93,25 @@ fn empty_ellipse_drags_warn_once_and_keep_one_history_state() {
                     assert_eq!(alerts(&app), 1, "another frame does not reopen it");
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn on_canvas_one_pixel_drags_warn() {
+    for anti_alias in [false, true] {
+        for (width, height) in [(0.8, 0.8), (0.8, 3.0), (3.0, 0.8)] {
+            let mut app = app(8);
+            app.ui.tool_options.anti_alias = anti_alias;
+            let before = history(&app).0;
+            drag(&mut app, width, height, Modifiers::NONE);
+            let (command, params) = app.session.journal.last().unwrap();
+            assert_eq!(command, "select.rect");
+            assert!(params["x"].as_i64().is_some_and(|x| x < 64), "the ellipse lies on the canvas");
+            assert!(params["width"] == 1 || params["height"] == 1, "a 1-px ellipse: {params}");
+            assert!(no_selection(&app), "{width}x{height}, AA={anti_alias}");
+            assert_eq!(alerts(&app), 1, "{width}x{height}, AA={anti_alias}");
+            assert_eq!(history(&app), (before + 1, Some("Elliptical Marquee".into())));
         }
     }
 }
