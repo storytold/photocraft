@@ -457,7 +457,12 @@ pub fn rotate_panorama(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let q = panorama_rotation(num("yaw")?, num("pitch")?, num("roll")?);
     let inv = transpose(&q);
-    s.active().ok_or(EngineError::NoDocument)?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    // A vector mask is a path, not pixels: it can't be turned on the sphere, and leaving it would clip the turned
+    // layer with the old outline.
+    if let Some((_, _, l)) = st.doc.walk().into_iter().find(|(_, _, l)| l.vector_mask.as_ref().is_some_and(|v| v.enabled)) {
+        return Err(bad(CMD, format!("layer `{}` has a vector mask, which can't be rotated; disable or delete it first", l.name)));
+    }
     s.edit("Rotate Panorama", |doc, _| {
         let (iw, ih) = (doc.size.width as i32, doc.size.height as i32);
         let trig = Trig::new(iw, ih);
@@ -1110,6 +1115,26 @@ mod tests {
         assert_eq!(a.iter().filter(|v| !v.is_finite()).count(), b.iter().filter(|v| !v.is_finite()).count());
     }
 
+    /// A Move on a named raster layer works while another kind of layer (a group) is the active one: the guard
+    /// checks the layer it is given, not the active one.
+    #[test]
+    fn move_on_a_named_layer_while_a_group_is_active() {
+        let mut s = doc();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let named = s.active().unwrap().active_layer.unwrap();
+        s.execute("select.rect", json!({"x": 1000, "y": 500, "width": 40, "height": 40})).unwrap();
+        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        s.execute("layer.new.group", json!({})).unwrap();
+        let q = rotation_between(equirect_to_dir(1020.0, 520.0, 2048.0, 1024.0), equirect_to_dir(1300.0, 520.0, 2048.0, 1024.0));
+        s.execute("layer.projectedRotate", json!({"rotation": q.concat()})).expect_err("the active group has no pixels");
+        s.execute("layer.projectedRotate", json!({"rotation": q.concat(), "layer": named.0})).unwrap();
+        let surf = s.active().unwrap().doc.layer(named).unwrap().surface().unwrap().clone();
+        let mut c = vec![0f32; surf.channels()];
+        surf.read_pixel(1300, 520, &mut c);
+        assert!(c[0] > 0.5, "the named layer's square arrived: {c:?}");
+    }
+
     #[test]
     fn move_on_the_opaque_background_leaves_the_background_colour() {
         let mut s = doc();
@@ -1326,5 +1351,29 @@ mod rotate_panorama_tests {
         };
         assert!(px(u, v)[1] < 0.2, "the red is where it was sent: {:?}", px(u, v));
         assert!(px(ahead[0], ahead[1])[1] > 0.5, "and gone from where it was");
+    }
+
+    /// A layer with an enabled vector mask can't be turned, so the rotation is refused with nothing changed; with the
+    /// mask disabled it goes through.
+    #[test]
+    fn rotate_panorama_refuses_a_layer_with_a_vector_mask() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 512, "height": 256})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let mask = |enabled| photocraft_doc::VectorMask { enabled, ..photocraft_doc::VectorMask::new(photocraft_doc::Path::default()) };
+        s.edit("mask", |doc, _| {
+            doc.layer_mut(id).unwrap().vector_mask = Some(mask(true));
+            Ok(())
+        })
+        .unwrap();
+        let steps = s.active().unwrap().history.past_len();
+        assert!(s.execute("image.rotatePanorama", json!({"yaw": 40})).is_err());
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "nothing changed");
+        s.edit("mask", |doc, _| {
+            doc.layer_mut(id).unwrap().vector_mask = Some(mask(false));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("image.rotatePanorama", json!({"yaw": 40})).unwrap();
     }
 }

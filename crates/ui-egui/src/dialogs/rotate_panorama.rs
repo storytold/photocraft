@@ -103,17 +103,26 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     let doc = app.framework.dialogs.get::<RotatePanoramaDialog>().map(|d| d.doc);
     let Some(result) = app.framework.dialogs.take::<RotatePanoramaDialog>() else { return };
-    if let DialogResult::Ok(turn) = result
-        && turn.degrees() != [0.0; 3]
-    {
-        // The document the dialog was opened for, even if another was picked while it was up.
-        if let Some(i) = doc.and_then(|d| app.session.documents().iter().position(|st| st.doc.id == d)) {
-            app.session.set_active(i);
-        }
-        if let Err(e) = app.run(COMMAND, turn.params()) {
-            app.ui.status = e;
-            app.ui.status_error = true;
-        }
+    if let (DialogResult::Ok(turn), Some(doc)) = (result, doc) {
+        apply(app, doc, turn);
+    }
+}
+
+/// Turns document `doc`, the one the dialog was opened for even if another was picked while it was up. A document
+/// closed meanwhile is reported, not replaced by whichever is active now.
+fn apply(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, turn: Turn) {
+    if turn.degrees() == [0.0; 3] {
+        return;
+    }
+    let Some(i) = app.session.documents().iter().position(|st| st.doc.id == doc) else {
+        app.ui.status = tl!("The document was closed, so nothing was rotated.").to_string();
+        app.ui.status_error = true;
+        return;
+    };
+    app.session.set_active(i);
+    if let Err(e) = app.run(COMMAND, turn.params()) {
+        app.ui.status = e;
+        app.ui.status_error = true;
     }
 }
 
@@ -164,5 +173,20 @@ mod tests {
         let second = app.session.active().unwrap().doc.id;
         app.framework.dialogs.get_mut::<RotatePanoramaDialog>().expect("the dialog is open").turn.yaw = Some(30.0);
         assert!(super::preview(&app, first).is_some() && super::preview(&app, second).is_none());
+    }
+
+    /// OK on a dialog whose document was closed in the meantime rotates nothing, rather than the document that is
+    /// active now.
+    #[test]
+    fn a_closed_document_is_not_replaced_by_the_active_one() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
+        let closed = app.session.documents()[0].doc.id;
+        app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
+        let steps = app.session.documents()[1].history.past_len();
+        app.run("file.close", json!({"document": 0, "force": true})).unwrap();
+        super::apply(&mut app, closed, super::Turn { yaw: Some(30.0), ..super::Turn::default() });
+        assert_eq!(app.session.documents()[0].history.past_len(), steps, "the open document was left alone");
+        assert!(app.ui.status_error);
     }
 }
