@@ -271,7 +271,7 @@ fn original_texture(ctx: &egui::Context, doc: &photocraft_doc::Document) -> Size
     let resample = web_preview::proxy_resample(&params, k);
     let size = json!({"width": (w * k).round().max(1.0), "height": (h * k).round().max(1.0), "resample": resample});
     let settings = WebSettings::default();
-    let image = web_cmds::web_document(doc, &size, &settings)
+    let image = web_cmds::save_for_web_document(doc, &size, &settings)
         .map(|(proxy, _, _)| {
             let (pw, ph) = (proxy.size.width as usize, proxy.size.height as usize);
             let rgba: Vec<u8> =
@@ -366,7 +366,7 @@ fn encode(ctx: &egui::Context, app: &PhotocraftApp, wanted: &WantedVariant, fram
     let source = |settings: &WebSettings| {
         let doc = web_frame_document(&doc, frame).map_err(|e| e.to_string())?;
         let size = json!({"width": (fw * k).round().max(1.0), "height": (fh * k).round().max(1.0), "resample": web_preview::proxy_resample(&p, k)});
-        let (proxy, _, _) = web_cmds::web_document(&doc, &size, settings).map_err(|e| e.to_string())?;
+        let (proxy, _, _) = web_cmds::save_for_web_document(&doc, &size, settings).map_err(|e| e.to_string())?;
         let (w, h) = (proxy.size.width, proxy.size.height);
         Ok((photocraft_compose::flatten(&proxy).into_px(), w, h))
     };

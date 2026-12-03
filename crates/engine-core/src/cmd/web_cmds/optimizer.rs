@@ -1,21 +1,21 @@
+use photocraft_doc::Layer;
+
 use super::settings::{WebFormat, WebMetadata, WebSettings};
-use super::{Dither, Document, EngineError, Forced, PaletteKind, Rect, Result, Session, Value, json, other, quantize};
+use super::{ColorMode, Dither, Document, EngineError, Forced, LayerContent, PaletteKind, Rect, Result, SampleType, Session, Value, json, other, quantize};
 
 // ---------- the image ----------
 
-/// The document as Save for Web sees it: RGB (converted to sRGB unless told otherwise), resized
-/// by `"width"`/`"height"`/`"percent"`, flattened. Returns the document and the scale factors.
+/// Prepares a web image, retaining layers so callers can resize vector content at the target size.
 pub fn web_document(doc: &Document, p: &Value, st: &WebSettings) -> Result<(Document, f64, f64)> {
-    let mut tmp = Session::new();
-    tmp.add_document(doc.clone(), None);
-    let mode = doc.mode;
-    if mode != photocraft_color::ColorMode::Rgb {
-        tmp.execute("image.mode.rgb", json!({}))?;
-    }
-    if st.convert_to_srgb && doc.icc_profile.is_some() {
-        // Documents without a profile are treated as sRGB already.
-        tmp.execute("edit.convertToProfile", json!({"profile": "srgb", "intent": "perceptual"}))?;
-    }
+    prepare_web_document(doc, p, st, false)
+}
+
+/// Prepares the pixels for Save for Web and its preview using the same compositing order.
+pub fn save_for_web_document(doc: &Document, p: &Value, st: &WebSettings) -> Result<(Document, f64, f64)> {
+    prepare_web_document(doc, p, st, true)
+}
+
+fn prepare_web_document(doc: &Document, p: &Value, st: &WebSettings, bake_raster_masks: bool) -> Result<(Document, f64, f64)> {
     let (w0, h0) = (f64::from(doc.size.width), f64::from(doc.size.height));
     let pct = p.get("percent").and_then(Value::as_f64).filter(|v| *v > 0.0);
     let w = p.get("width").and_then(Value::as_f64).filter(|v| *v > 0.0);
@@ -28,12 +28,52 @@ pub fn web_document(doc: &Document, p: &Value, st: &WebSettings) -> Result<(Docu
         _ => (w0, h0),
     };
     let (nw, nh) = (nw.round().max(1.0), nh.round().max(1.0));
-    if (nw - w0).abs() >= 1.0 || (nh - h0).abs() >= 1.0 {
+    let resize = (nw - w0).abs() >= 1.0 || (nh - h0).abs() >= 1.0;
+    let mut source = doc.clone();
+    let convert = st.convert_to_srgb && doc.icc_profile.is_some();
+    if bake_raster_masks
+        && bake_masked_raster(doc)
+        && (resize || convert && !crate::color_cmds::document_profile(doc).same_colors(craft_cms::Builtin::Srgb.profile()))
+    {
+        let format = doc.pixel_format();
+        let bytes = u64::from(doc.size.width) * u64::from(doc.size.height) * format.bytes_per_pixel() as u64;
+        crate::memory_gate::ensure_for_save("composite the layered image for Save for Web", bytes)?;
+        let pixels = crate::file_cmds::flattened(doc, format);
+        source.layers = vec![Layer::new("Composite", LayerContent::Raster(pixels))].into();
+    }
+    let mut tmp = Session::new();
+    tmp.add_document(source, None);
+    if doc.mode != ColorMode::Rgb {
+        tmp.execute("image.mode.rgb", json!({}))?;
+    }
+    if convert {
+        // Documents without a profile are treated as sRGB already.
+        tmp.execute("edit.convertToProfile", json!({"profile": "srgb", "intent": "perceptual"}))?;
+    }
+    if resize {
         let resample = p.get("resample").and_then(Value::as_str).unwrap_or("bicubic");
         tmp.execute("image.imageSize", json!({"width": nw, "height": nh, "resample": resample}))?;
     }
     let out = (*tmp.active().ok_or(EngineError::NoDocument)?.doc).clone();
     Ok((out, nw / w0, nh / h0))
+}
+
+/// In 16-bit RGB retouching stacks, bake the masks in the source space. Converting each
+/// layer can change the blend, and independently resampling layer pixels and their masks
+/// can expose hidden color. Vectors and layer styles still render at the requested size.
+fn bake_masked_raster(doc: &Document) -> bool {
+    let visible = || doc.layers.iter().filter(|layer| layer.visible);
+    doc.mode == ColorMode::Rgb
+        && doc.depth == SampleType::U16
+        && u64::from(doc.size.width) * u64::from(doc.size.height) <= photocraft_compose::MAX_RENDER_PIXELS
+        && visible().any(|layer| layer.mask.as_ref().is_some_and(|mask| mask.enabled))
+        && visible().all(|layer| {
+            matches!(layer.content, LayerContent::Raster(_))
+                && layer.vector_mask.is_none()
+                && (!layer.effects.enabled || layer.effects.items.is_empty())
+                && layer.frame.is_none()
+                && layer.video.is_none()
+        })
 }
 
 /// An optimised image.
