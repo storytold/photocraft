@@ -669,13 +669,12 @@ pub(crate) enum MovedPath {
     Work,
     /// The saved path selected in the Paths panel.
     Saved,
+    /// The path of the shape layer being dragged.
+    Shape(u64),
 }
 
-/// The work path or selected saved path of a Path Selection drag in progress, moved where its
-/// release puts it ([`path_selection_finish`]: the same offset, only the selected components when
-/// some but not all are), so the outline follows the pointer instead of jumping on release.
-/// `None` without a live drag on `doc`, for a click, and for a shape layer's or vector mask's
-/// path, whose pixels move only on release.
+/// The outline of a Path Selection drag, moved to the offset used by [`path_selection_finish`].
+/// The preview never edits the document. A vector mask keeps its ordinary outline during a drag.
 pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Option<(MovedPath, Path)> {
     let d = app.canvas_tools.vector.path_selection.drag().filter(|d| d.owner.as_ref().is_some_and(|o| o.valid(app)))?;
     if app.session.active().is_none_or(|st| st.doc.id != doc.id) {
@@ -683,19 +682,34 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
     }
     let [dx, dy] = path_selection_offset(d.start, d.last).filter(|o| o.iter().all(|v| v.is_finite()))?;
     if let Some((r, path)) = crate::path_components::moved_selected(app, [dx, dy]) {
-        return match r {
-            crate::direct_select::PathRef::Work => Some((MovedPath::Work, path)),
-            crate::direct_select::PathRef::Saved(_) => Some((MovedPath::Saved, path)),
-            _ => None,
-        };
+        return Some((preview_kind(app, doc, r, &path)?, path));
     }
     let (target, path) = target_path(app)?;
-    let moved = match target {
-        PathRef::Work => MovedPath::Work,
-        PathRef::Saved(_) => MovedPath::Saved,
-        _ => return None,
-    };
+    let moved = preview_kind(app, doc, target, &path)?;
     Some((moved, path.transform(&Affine::translate(dx, dy))))
+}
+
+fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Path) -> Option<MovedPath> {
+    match target {
+        PathRef::Work => Some(MovedPath::Work),
+        PathRef::Saved(_) => Some(MovedPath::Saved),
+        PathRef::Layer(id) => {
+            let layer = doc.layer(photocraft_doc::LayerId(id))?;
+            if !matches!(&layer.content, LayerContent::Shape(_)) || !crate::direct_select::writable(app, &target) {
+                return None;
+            }
+            let selection = &app.ui.direct_selection;
+            if selection.target == Some(target) && path.subpaths.len() > 1 {
+                let components = path.components();
+                let mut selected = components.iter().filter(|component| selection.anchors.iter().any(|[subpath, _]| component.contains(subpath)));
+                if selected.nth(1).is_some() {
+                    return None;
+                }
+            }
+            Some(MovedPath::Shape(id))
+        }
+        PathRef::Pen | PathRef::TypePath(_) => None,
+    }
 }
 
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
