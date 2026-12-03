@@ -294,7 +294,9 @@ fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Val
     let out = info(&pat, (pat.width, pat.height), embedded.is_some(), true);
     // Painting resolves the document's pattern before the library's. Repair its source metadata
     // as an undoable edit, keeping the embedded pixels and name as they are.
-    if embedded.is_some_and(|entry| entry.source_table.is_none()) && let Some(table) = &pat.source_table {
+    if embedded.is_some_and(|entry| entry.source_table.is_none())
+        && let Some(table) = &pat.source_table
+    {
         s.edit("Define Pattern", |doc, _| {
             for entry in doc.patterns.iter_mut().filter(|entry| entry.id == id && entry.source_table.is_none()) {
                 entry.source_mode = pat.source_mode;
