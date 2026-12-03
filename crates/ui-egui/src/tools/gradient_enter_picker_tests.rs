@@ -66,13 +66,7 @@ fn a_second_enter_closes_the_picker() {
     // inject path that can drop a press while the preset popup holds focus.
     let ctx = app.ctx().clone();
     ctx.input_mut(|i| {
-        i.events.push(egui::Event::Key {
-            key: Key::Enter,
-            physical_key: Some(Key::Enter),
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        });
+        i.events.push(egui::Event::Key { key: Key::Enter, physical_key: Some(Key::Enter), pressed: true, repeat: false, modifiers: Modifiers::NONE });
     });
     crate::input::gradient_enter::handle(&mut app, &ctx);
     assert!(picker_at(&app).is_none(), "Enter closed it");
