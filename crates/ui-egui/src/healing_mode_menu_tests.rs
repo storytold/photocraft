@@ -51,11 +51,14 @@ fn both_healing_mode_lists_show_replace_and_the_two_separators() {
         ["Normal", "Replace", "Multiply", "Screen", "Darken", "Lighten", "Color", "Luminosity"],
         "the labels, separators left out"
     );
-    let entries = mode_entries(Tool::Healing, true, false);
+    let entries = mode_entries(Tool::Healing, true, Some(photocraft_doc::ColorMode::Rgb));
     let values: Vec<Option<PaintMode>> = entries.iter().map(|e| e.value().cloned()).collect();
     assert_eq!(values, BAR_ROWS, "the options bar dropdown");
     // Another tool's list is untouched by this: the Clone Stamp keeps the layer modes.
-    assert!(!mode_entries(Tool::CloneStamp, true, false).iter().any(|e| e.value() == Some(&PaintMode::HealingReplace)), "no Replace on the Clone Stamp");
+    assert!(
+        !mode_entries(Tool::CloneStamp, true, Some(photocraft_doc::ColorMode::Rgb)).iter().any(|e| e.value() == Some(&PaintMode::HealingReplace)),
+        "no Replace on the Clone Stamp"
+    );
     assert!(items(Tool::CloneStamp).iter().all(|i| *i != Item::HealingReplace), "no Replace row on the Clone Stamp menu");
 }
 

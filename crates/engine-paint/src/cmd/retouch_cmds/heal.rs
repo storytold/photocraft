@@ -181,7 +181,8 @@ pub fn history_brush_greyed_modes(mode: photocraft_color::ColorMode) -> &'static
 pub(super) fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
     const CMD: &str = "paint.historyBrush";
     let mode = blend_param(p, CMD)?;
-    if let Some(st) = s.active()
+    if !flag(p, "eraseToHistory", false)
+        && let Some(st) = s.active()
         && history_brush_greyed_modes(st.doc.mode).contains(&mode)
     {
         return Err(bad(CMD, format!("{} is unavailable for the History Brush in this color mode", mode.label())));

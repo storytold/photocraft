@@ -91,6 +91,10 @@ fn history_brush_refuses_disabled_modes_for_commands_and_live_strokes_without_an
             assert!(doc == st.doc);
             assert_eq!(steps, st.history.past_len());
         }
+        let mut eraser = stroke("multiply");
+        eraser["eraseToHistory"] = json!(true);
+        assert!(photocraft_engine::retouch_cmds::LiveRetouch::begin(&s, "paint.historyBrush", &eraser).is_ok());
+        s.execute("paint.historyBrush", eraser).unwrap();
         for blend in ["normal", "dissolve", "darken", "lighten"] {
             if mode == ColorMode::Indexed && matches!(blend, "darken" | "lighten") {
                 continue;
