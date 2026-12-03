@@ -421,6 +421,9 @@ fn has_pixels(s: &Session) -> std::result::Result<(), String> {
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
     }
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
+    }
     let d = s.active().ok_or("no document open")?;
     let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
     if matches!(l.content, LayerContent::Raster(_)) {
@@ -435,6 +438,9 @@ fn has_pixels(s: &Session) -> std::result::Result<(), String> {
 pub(crate) fn has_adjustable(s: &Session) -> std::result::Result<(), String> {
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
+    }
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
     }
     let d = s.active().ok_or("no document open")?;
     let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
@@ -535,6 +541,33 @@ pub(crate) fn adjust_as_smart_filter(s: &mut Session, kind: &str, label: &str, p
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
+}
+
+/// HDR Toning is greyed with an active selection and in CMYK, Lab and Indexed Color documents
+/// (#14735). RGB and Grayscale keep it; Duotone and Multichannel were not measured and keep
+/// today's behaviour (`Session::precondition` refuses Bitmap for every adjustment but Invert).
+fn hdr_toning_enabled(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    // The mode comes first: deselecting can't fix it.
+    if let Some(reason) = hdr_toning_mode_refusal(d.doc.mode) {
+        return Err(reason);
+    }
+    if d.doc.selection.is_some() {
+        return Err("HDR Toning works on the whole image: deselect first".into());
+    }
+    Ok(())
+}
+
+/// A document mode that excludes HDR Toning even when the composite channel is targeted.
+pub(crate) fn hdr_toning_mode_refusal(mode: photocraft_color::ColorMode) -> Option<String> {
+    use photocraft_color::ColorMode;
+    let label = match mode {
+        ColorMode::Cmyk => "CMYK Color",
+        ColorMode::Lab => "Lab Color",
+        ColorMode::Indexed => "Indexed Color",
+        _ => return None,
+    };
+    Some(format!("HDR Toning needs an RGB or Grayscale document (this one is {label})"))
 }
 
 // ---------- commands ----------
@@ -861,7 +894,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "HDR Toning…",
             ["Image", "Adjustments"],
             r##"{"radius":1..500=30,"strength":0.1..4=0.5,"gamma":0.1..2=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[in,out],…] 0..255} (flattens the image)"##,
-            has_doc,
+            hdr_toning_enabled,
             hdr_toning
         ),
         CommandSpec {
@@ -1011,6 +1044,8 @@ fn black_white_auto(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Object(crate::adjust_params::HUE_RANGES.iter().zip(w).map(|(k, v)| ((*k).to_string(), json!(v))).collect()))
 }
 
+#[cfg(test)]
+mod hdr_toning_enabled_tests;
 #[cfg(test)]
 mod tests;
 

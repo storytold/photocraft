@@ -31,10 +31,10 @@ pub(crate) use invoke::{invoke_unguarded, panel_alias};
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
-pub(crate) use state::reveal_label;
 #[cfg(test)]
 use state::translated_menu_label;
 pub use state::{fade_label, is_enabled};
+pub(crate) use state::{retain_transform_modes, reveal_label};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
 /// rules (a full-window workspace, a pending crop). Both bars, the runtime's command gate and
@@ -132,6 +132,9 @@ mod export_submenu_separator_tests;
 
 #[cfg(test)]
 mod arrange_menu_order_tests;
+
+#[cfg(test)]
+mod view_show_guides_master_tests;
 
 #[cfg(test)]
 mod arrange_menu_icons_tests;

@@ -86,6 +86,13 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         convertible(l).map_err(EngineError::Other)?;
+        // Keep the one measured clipped sibling with its top-level base. Leave nested
+        // targets and stacks with several clipped layers on the existing path.
+        let mut above = doc.layers.iter().skip_while(|layer| layer.id != id).skip(1);
+        let clipped = match (above.next(), above.next()) {
+            (Some(layer), next) if !l.clipped && layer.clipped && !next.is_some_and(|layer| layer.clipped) => Some(layer.id),
+            _ => None,
+        };
         // Render the layer alone, as it looks (mask, opacity and effects applied), over the
         // background colour: the Background is opaque and plain.
         let mut only = l.clone();
@@ -104,6 +111,10 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         *crate::pixels_mut(&mut out)? = pixels;
         doc.remove(id).ok_or(EngineError::NoLayer(id))?;
         doc.layers.insert(0, out);
+        if let Some(clipped) = clipped {
+            let layer = doc.remove(clipped).ok_or(EngineError::NoLayer(clipped))?;
+            doc.layers.insert(1, layer);
+        }
         *active = Some(id);
         Ok(())
     })?;
