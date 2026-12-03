@@ -616,7 +616,8 @@ fn upgrade_transform(o: &mut Map<String, Value>) {
 /// The values Width and Height take under a marquee or Slice tool Style: a size in px for Fixed
 /// Size, else a ratio.
 pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
-    if style == "fixedSize" { 1.0..=ConstraintFields::SIZE_MAX as f32 } else { 0.001..=999.0 }
+    let ratio = ConstraintFields::RATIO_RANGE;
+    if style == "fixedSize" { 1.0..=ConstraintFields::SIZE_MAX as f32 } else { *ratio.start() as f32..=*ratio.end() as f32 }
 }
 
 /// Bring remembered options into the ranges their options-bar fields allow, so a hand-edited or

@@ -622,10 +622,13 @@ fn marquee_params(app: &PhotocraftApp, p: &Value) -> std::result::Result<(Option
             let Some([w, h]) = numbers.filter(|n| n.iter().all(f32_range)) else {
                 return Err("marqueeSize must be [width, height] of two finite numbers".into());
             };
-            let range = crate::tool_memory::style_range(style.as_deref().unwrap_or(&app.ui.tool_options.marquee_style));
+            let style_now = style.as_deref().unwrap_or(&app.ui.tool_options.marquee_style);
+            let range = crate::tool_memory::style_range(style_now);
             if ![w, h].iter().all(|n| range.contains(&(*n as f32))) {
                 return Err(format!("marqueeSize must be within {} and {} for this style", range.start(), range.end()));
             }
+            // A ratio keeps 3 decimals, as the options bar's fields do.
+            let [w, h] = if style_now == "fixedSize" { [w, h] } else { [w, h].map(craft::ui::bars::ConstraintFields::ratio) };
             Some([w as f32, h as f32])
         }
     };
