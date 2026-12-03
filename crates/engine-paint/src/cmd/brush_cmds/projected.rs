@@ -43,15 +43,37 @@ fn sample_wrapped(s: &Surface, x: f64, y: f64, w: i32, h: i32, out: &mut [f32], 
     let (tx, ty) = ((fx - x0) as f32, (fy - y0) as f32);
     let (x0, y0) = (x0 as i64, y0 as i64);
     out.iter_mut().for_each(|o| *o = 0.0);
+    // With alpha the colour is weighted by it, so a transparent neighbour (whose colour means nothing) doesn't darken
+    // the sample: [1, 0, 0, 1] and a clear pixel make [1, 0, 0, 0.5], not [0.5, 0, 0, 0.5].
+    let n = out.len();
+    let alpha = s.format().alpha;
+    let mut plain = [0f32; 8];
     for (dy, wy) in [(0, 1.0 - ty), (1, ty)] {
         let yy = (y0 + dy).clamp(0, i64::from(h) - 1) as i32;
         for (dx, wx) in [(0, 1.0 - tx), (1, tx)] {
             let xx = (x0 + dx).rem_euclid(i64::from(w)) as i32;
             s.read_pixel(xx, yy, tmp);
             let k = wx * wy;
-            for (o, v) in out.iter_mut().zip(tmp.iter()) {
-                *o += v * k;
+            let a = if alpha { tmp[n - 1] } else { 1.0 };
+            for (c, (o, v)) in out.iter_mut().zip(tmp.iter()).enumerate() {
+                *o += v * k * if alpha && c + 1 < n { a } else { 1.0 };
+                if alpha && c + 1 < n && c < plain.len() {
+                    plain[c] += v * k;
+                }
             }
+        }
+    }
+    if alpha {
+        let a = out[n - 1];
+        for (c, o) in out[..n - 1].iter_mut().enumerate() {
+            // Nothing opaque to weigh by: the plain average (fully transparent pixels hold no colour of their own).
+            *o = if a > 0.0 {
+                *o / a
+            } else if c < plain.len() {
+                plain[c]
+            } else {
+                0.0
+            };
         }
     }
 }
@@ -575,6 +597,38 @@ pub(crate) mod tests {
         s.execute("paint.projectedStroke", p).unwrap();
         let px = s.active().unwrap().doc.layer(raster).unwrap().surface().unwrap().rgba(720, 360);
         assert!(px[3] > 0.9, "painted: {px:?}");
+    }
+
+    /// Red stripes between clear ones read as half-opaque red in a coarse view, not as dark red.
+    #[test]
+    fn a_coarse_view_weights_colour_by_alpha() {
+        let s = {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 1440, "height": 720, "background": "transparent"})).unwrap();
+            let id = s.active().unwrap().active_layer.unwrap();
+            s.edit("stripes", |doc, _| {
+                let rect = doc.bounds();
+                let surf = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+                let fmt = surf.format();
+                let mut data = Vec::new();
+                for _ in 0..720 {
+                    for x in 0..1440 {
+                        let c = if x % 2 == 0 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 0.0, 0.0] };
+                        data.extend(photocraft_raster::from_rgba(&fmt, c));
+                    }
+                }
+                surf.write_region(rect, &data);
+                Ok(())
+            })
+            .unwrap();
+            s
+        };
+        let d = s.active().unwrap();
+        let surf = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
+        let proj = projection(&json!({"projection": {"yaw": 0.0, "pitch": 0.0, "fov": 90.0, "width": 160, "height": 120}})).unwrap();
+        let view = to_view(surf, &proj, Rect::new(0, 0, 160, 120), 1440, 720).rgba(80, 60);
+        assert!(view[3] > 0.2 && view[3] < 0.8, "partly opaque: {view:?}");
+        assert!(view[0] > 0.9, "and still red: {view:?}");
     }
 
     #[test]
