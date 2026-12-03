@@ -32,15 +32,9 @@ const COLOUR_MODES: [BlendMode; 6] =
 /// after Normal and Dissolve, and greyed where `behind_enabled` is false (the Background, as the
 /// Paint Bucket's). The list has no Clear (#12011). With `on_mask` (a layer mask targeted) the
 /// [`COLOUR_MODES`] are greyed too.
-fn blend_modes(behind_enabled: bool, on_mask: bool, bitmap: bool) -> Vec<Entry<Option<BlendMode>>> {
-    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-    struct Key {
-        behind: bool,
-        on_mask: bool,
-        bitmap: bool,
-    }
-    static CACHE: crate::i18n::LangCache<Key, Vec<Entry<Option<BlendMode>>>> = crate::i18n::LangCache::new();
-    CACHE.get_or_build(Key { behind: behind_enabled, on_mask, bitmap }, || {
+fn blend_modes(behind_enabled: bool, on_mask: bool) -> Vec<Entry<Option<BlendMode>>> {
+    static CACHE: crate::i18n::LangCache<(bool, bool), Vec<Entry<Option<BlendMode>>>> = crate::i18n::LangCache::new();
+    CACHE.get_or_build((behind_enabled, on_mask), || {
         let mut keys: Vec<BlendKeyEntry<Option<BlendMode>>> = crate::blend_keys::tool_modes(Tool::Gradient)
             .unwrap_or_default()
             .into_iter()
@@ -49,21 +43,14 @@ fn blend_modes(behind_enabled: bool, on_mask: bool, bitmap: bool) -> Vec<Entry<O
             .collect();
         let at = keys.iter().position(|k| k.key == Some(BlendMode::Dissolve)).map_or(keys.len(), |i| i + 1);
         keys.insert(at, BlendKeyEntry::behind(None));
-        blend_entries(&keys, |entry| {
-            let text = match entry.key {
-                None => "Behind",
-                Some(BlendMode::Normal) if bitmap => "Threshold",
-                Some(mode) => mode.label(),
-            };
-            Label::from(tl!(text).to_string())
-        })
-        .into_iter()
-        .map(|entry| match entry.value().copied() {
-            Some(None) => entry.enabled(behind_enabled),
-            Some(Some(mode)) if on_mask && COLOUR_MODES.contains(&mode) => entry.enabled(false),
-            _ => entry,
-        })
-        .collect()
+        blend_entries(&keys, |entry| Label::from(tl!(entry.key.map_or("Behind", BlendMode::label)).to_string()))
+            .into_iter()
+            .map(|entry| match entry.value().copied() {
+                Some(None) => entry.enabled(behind_enabled),
+                Some(Some(mode)) if on_mask && COLOUR_MODES.contains(&mode) => entry.enabled(false),
+                _ => entry,
+            })
+            .collect()
     })
 }
 
@@ -72,8 +59,7 @@ pub(crate) fn mode_entries(app: &PhotocraftApp) -> Vec<Entry<Option<BlendMode>>>
     // Behind paints under a layer's pixels: greyed on a mask, a channel or Quick Mask, as the engine refuses it there.
     let target = crate::canvas::paint_target(app);
     let pixels = target == serde_json::json!("pixels");
-    let bitmap = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap);
-    blend_modes(pixels && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), target == serde_json::json!("mask"), bitmap)
+    blend_modes(pixels && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), target == serde_json::json!("mask"))
 }
 
 /// `add` captioned `label` as a field of the bar.
@@ -130,9 +116,10 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             {
                 let bitmap = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap);
                 let o = &app.ui.tool_options;
-                // #17540: in a Bitmap document the Mode field reads Threshold without altering the stored mode.
+                // #17540: in a Bitmap document the Mode field reads Threshold without altering the stored mode or the
+                // list. Pass Through is never a gradient entry, so the field shows its unlisted label.
                 let shown = if bitmap {
-                    Some(BlendMode::Normal)
+                    Some(BlendMode::PassThrough)
                 } else if o.gradient_behind && pixels {
                     None
                 } else {
@@ -140,7 +127,9 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 };
                 let mut mode = shown;
                 labelled(ui, tl!("Mode"), |ui| {
-                    Select::new(tl!("Blend Mode").to_owned(), Bind::bound(&mut mode), &blends).show(ui);
+                    let select = Select::new(tl!("Blend Mode").to_owned(), Bind::bound(&mut mode), &blends);
+                    let select = if bitmap { select.unlisted_label(Label::from(tl!("Threshold").to_string())) } else { select };
+                    select.show(ui);
                 });
                 if !bitmap && mode != shown {
                     let o = &mut app.ui.tool_options;
@@ -300,5 +289,8 @@ mod bitmap_threshold_label_tests {
         let values: Vec<String> = h.query_all_by_role(Role::ComboBox).filter_map(|n| n.accesskit_node().value()).collect();
         assert!(values.iter().any(|v| v == "Threshold"), "Bitmap Classic gradient Mode field reads Threshold: {values:?}");
         assert_eq!(h.state().ui.tool_options.gradient_blend_mode, BlendMode::Multiply, "stored mode stays unchanged");
+        let entries = super::mode_entries(h.state());
+        assert!(entries.iter().any(|e| e.value() == Some(&Some(BlendMode::Normal))), "the list keeps its Normal entry");
+        assert!(!entries.iter().any(|e| e.label().as_str() == "Threshold"), "the list gains no Threshold entry");
     }
 }
