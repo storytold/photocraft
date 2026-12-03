@@ -109,6 +109,11 @@ choice!(
     TabletInput { WindowsInk = "windowsInk", WinTab = "winTab" } default WindowsInk
 );
 choice!(OtherCursor { Standard = "standard", Precise = "precise" } default Standard);
+choice!(
+    /// How thick the brush tip's outline is drawn: 1, 2, 2 (heavier on the diagonals) and 3 px at 100 % display
+    /// scale, the outer edge the same for all four.
+    BrushTipOutlineWeight { Thin = "thin", Normal = "normal", Bold = "bold", ExtraBold = "extraBold" } default Bold
+);
 choice!(CheckerSize { None = "none", Small = "small", Medium = "medium", Large = "large" } default Medium);
 choice!(CheckerColors { Light = "light", Medium = "medium", Dark = "dark", Red = "red", Orange = "orange", Green = "green", Blue = "blue", Purple = "purple", Custom = "custom" } default Light);
 choice!(GuideLineStyle { Lines = "lines", Dashed = "dashedLines" } default Lines);
@@ -926,6 +931,8 @@ impl Default for ScratchDisks {
 #[serde(default, rename_all = "camelCase")]
 pub struct Cursors {
     pub painting: PaintingCursor,
+    /// Brush Tip Outline.
+    pub brush_tip_outline: BrushTipOutlineWeight,
     pub show_crosshair_in_brush_tip: bool,
     pub show_only_crosshair_while_painting: bool,
     pub other: OtherCursor,
@@ -937,6 +944,7 @@ impl Default for Cursors {
     fn default() -> Self {
         Self {
             painting: PaintingCursor::NormalTip,
+            brush_tip_outline: BrushTipOutlineWeight::Bold,
             show_crosshair_in_brush_tip: false,
             show_only_crosshair_while_painting: false,
             other: OtherCursor::Standard,
