@@ -138,7 +138,9 @@ fn set_view(s: &mut Session, p: &Value) -> Result<Value> {
         "gray" => Some(MaskViewMode::Gray),
         "overlay" => Some(MaskViewMode::Overlay),
         "toggleGray" => (shown != Some(MaskViewMode::Gray)).then_some(MaskViewMode::Gray),
-        "toggleOverlay" => (shown != Some(MaskViewMode::Overlay)).then_some(MaskViewMode::Overlay),
+        // `\` cycles normal > overlay > normal, so from the black and white view it goes back to
+        // the normal composite first (#19800): a second `\` shows the overlay.
+        "toggleOverlay" => shown.is_none().then_some(MaskViewMode::Overlay),
         other => return Err(bad(format!("unknown mode `{other}` (off|gray|overlay|toggleGray|toggleOverlay)"))),
     };
     if want.is_some() && !has_mask {
