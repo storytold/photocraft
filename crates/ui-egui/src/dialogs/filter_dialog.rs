@@ -327,6 +327,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
                 p = Param::new(p.key, p.label, kind);
             }
+            // Add Frame to Layer uses plain pixel fields without sliders (#17323).
+            if command == "layer.frame.convert" && matches!(p.key.as_str(), "width" | "height") {
+                p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
+            }
             // Artboard from Layers' Width and Height take 4 to 32000 px; a value typed outside is
             // clamped when the field is left (#14577).
             if command == "layer.new.artboardFromLayers" && matches!(p.key.as_str(), "width" | "height") {
@@ -794,6 +798,10 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
                 map.insert(key, json!(index));
             }
         }
+    }
+    // An empty Convert to Frame name uses the command's existing layer-name default.
+    if command == "layer.frame.convert" && map.get("name").and_then(Value::as_str) == Some("") {
+        map.remove("name");
     }
     // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy).
     if matches!(command, "file.export.layersToFiles" | "file.export.layerCompsToFiles") && map.get("format").and_then(Value::as_str) != Some("jpg") {
