@@ -236,7 +236,7 @@ fn run_at_point(s: &mut Session, kind: &str, subtract: bool, at: (f32, f32)) -> 
             let id = (*active).ok_or(EngineError::NoDocument)?;
             let canvas = doc.bounds();
             let mask = doc.layer_mut(id).and_then(|l| l.mask.as_mut()).ok_or_else(|| bad("the active layer has no mask to add the object to"))?;
-            paint_object_mask(mask, &region, subtract, canvas);
+            paint_object_mask(mask, region, subtract, canvas);
             return Ok((Some(id), covered));
         }
         let adj = starting_adjustment(kind, mode)?;
@@ -245,7 +245,7 @@ fn run_at_point(s: &mut Session, kind: &str, subtract: bool, at: (f32, f32)) -> 
         // A live selection is left where it is: the issue measured the object's mask, not a merge
         // with a selection, and consuming it here would change what the user sees for nothing.
         let mut mask = mask_at_depth(LayerMask::hide_all(), depth)?;
-        paint_object_mask(&mut mask, &region, subtract, doc.bounds());
+        paint_object_mask(&mut mask, region, subtract, doc.bounds());
         l.mask = Some(mask);
         // Directly above the active layer: with the Background active, above it and below the layer
         // over it, as the reference application puts it (#17619).
