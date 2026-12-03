@@ -31,18 +31,28 @@ fn answer_dialog(app: &mut PhotocraftApp, method: &str, dialog: &str) -> Value {
     out
 }
 
+/// The tools used last as saved for the next launch.
+fn saved(app: &PhotocraftApp) -> Vec<Value> {
+    app.session.prefs().group_tools.as_array().cloned().unwrap_or_default()
+}
+
 #[test]
 fn reset_all_tools_clears_toolbar_slot_memory() {
     let mut app = app();
+    let ctx = app.ctx().clone();
+    // Picked as a frame does, so the slot memory is saved for the next launch too.
     app.ui.tool = Tool::PaintBucket;
-    app.ui.remember_group_tool(Tool::PaintBucket);
+    crate::tool_memory::persist(&mut app, &ctx);
     app.ui.tool = Tool::Zoom;
-    app.ui.remember_group_tool(Tool::Zoom);
+    crate::tool_memory::persist(&mut app, &ctx);
+    let bucket = serde_json::to_value(Tool::PaintBucket).unwrap();
     assert!(app.ui.group_tools.contains(&Tool::PaintBucket), "Paint Bucket was remembered for its slot");
+    assert!(saved(&app).contains(&bucket), "and saved for the next launch");
 
     invoke(&mut app, "tool.resetAll", json!({"confirmed": true}));
 
     assert!(!app.ui.group_tools.contains(&Tool::PaintBucket), "the Paint Bucket slot goes back to Gradient");
+    assert!(!saved(&app).contains(&bucket), "the next launch shows the default slots too");
     assert_eq!(app.ui.tool, Tool::Zoom, "the current tool stays current");
 }
 
@@ -68,7 +78,9 @@ fn reset_all_tools_cancel_and_reset_tool_leave_slots_alone() {
 #[test]
 fn reset_all_tools_keeps_toolbar_customization() {
     let mut app = app();
+    app.session.edit_prefs(|prefs| prefs.toolbar.hidden = vec!["MagicWand".to_owned()]);
     let custom = app.session.prefs().toolbar.clone();
+    assert_ne!(custom, Default::default(), "the test starts from a custom layout");
     app.ui.remember_group_tool(Tool::PaintBucket);
     invoke(&mut app, "tool.resetAll", json!({"confirmed": true}));
     assert_eq!(app.session.prefs().toolbar, custom, "a custom toolbar layout stays as it is");
