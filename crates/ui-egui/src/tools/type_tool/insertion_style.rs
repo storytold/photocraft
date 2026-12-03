@@ -31,8 +31,8 @@ pub(super) fn shown(app: &PhotocraftApp, c: &mut photocraft_doc::text::CharStyle
     }
 }
 
-pub(super) fn set_font(app: &mut PhotocraftApp, props: &serde_json::Value) -> bool {
-    if app.ui.text_edit.as_ref().is_none_or(|ed| ed.caret != ed.anchor) || (props.get("font").is_none() && props.get("fontStyle").is_none()) {
+fn update_caret_style(app: &mut PhotocraftApp, update: impl FnOnce(&mut photocraft_doc::text::CharStyle, &photocraft_doc::TextLayer)) -> bool {
+    if app.ui.text_edit.as_ref().is_none_or(|ed| ed.caret != ed.anchor) {
         return false;
     }
     crate::type_transform::finish(app);
@@ -43,15 +43,45 @@ pub(super) fn set_font(app: &mut PhotocraftApp, props: &serde_json::Value) -> bo
     }
     let Some((mut style, _)) = styles_at(app) else { return false };
     let Some(st) = app.session.active() else { return false };
-    photocraft_engine::type_cmds::apply_char_props(&mut style, props);
+    let Some(t) = text_layer(&st.doc, LayerId(ed.layer)) else { return false };
+    update(&mut style, t);
     app.ui.type_insertion_style =
         Some(TypeInsertionStyle { document: st.doc.id.0, layer: ed.layer, session: ed.session.clone(), revision: st.revision, caret: ed.caret, style });
     true
 }
 
-/// Keeps the caret's pending font `kept` after another character change at the same caret: the style the command
-/// stored there (in the layer's own units) with the chosen font on it, for the new revision, so the next typed text
-/// still takes the chosen font and the change.
+pub(super) fn set_font(app: &mut PhotocraftApp, props: &serde_json::Value) -> bool {
+    if props.get("font").is_none() && props.get("fontStyle").is_none() {
+        return false;
+    }
+    update_caret_style(app, |style, _| {
+        photocraft_engine::type_cmds::apply_char_props(style, props);
+    })
+}
+
+/// ⇧⌘> / ⇧⌘< (with or without ⌥) at a bare caret in non-empty text (#17903): steps only the pending
+/// typing size in layer-shown points, leaving existing characters untouched.
+pub(super) fn step_size(app: &mut PhotocraftApp, by: f32) -> bool {
+    update_caret_style(app, |style, t| {
+        let m = t.transform.m;
+        let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt() as f32;
+        let scale = if scale.is_finite() && scale > 1e-3 { scale } else { 1.0 };
+        style.size_pt =
+            (style.size_pt + by / scale).clamp(photocraft_engine::type_cmds::TYPE_SIZE_MIN_PT as f32, photocraft_engine::type_cmds::TYPE_SIZE_MAX_PT as f32);
+    })
+}
+
+/// ⇧⌥↑ / ⇧⌥↓ at a bare caret in non-empty text (#17903): steps only the pending baseline shift.
+pub(super) fn step_baseline_shift(app: &mut PhotocraftApp, by: f32) -> bool {
+    update_caret_style(app, |style, _| {
+        let base = if style.baseline_shift_pt.is_finite() { style.baseline_shift_pt } else { 0.0 };
+        style.baseline_shift_pt = (base + by).clamp(-photocraft_engine::type_cmds::BASELINE_SHIFT_MAX_PT, photocraft_engine::type_cmds::BASELINE_SHIFT_MAX_PT);
+    })
+}
+
+/// Keeps the caret's pending style `kept` after another character change at the same caret: the style the command
+/// stored there (in the layer's own units) with the chosen font, size and baseline shift on it, for the new revision,
+/// so the next typed text still takes them and the change.
 pub(super) fn rebase(app: &mut PhotocraftApp, mut kept: TypeInsertionStyle, props: &serde_json::Value) {
     let Some((mut style, _)) = styles_at(app) else { return };
     let Some(st) = app.session.active() else { return };
@@ -61,6 +91,12 @@ pub(super) fn rebase(app: &mut PhotocraftApp, mut kept: TypeInsertionStyle, prop
     style.italic = chosen.italic;
     style.postscript_name.clone_from(&chosen.postscript_name);
     style.variations.clone_from(&chosen.variations);
+    if props.get("size").is_none() {
+        style.size_pt = chosen.size_pt;
+    }
+    if props.get("baselineShift").is_none() && props.get("baselineShiftBy").is_none() {
+        style.baseline_shift_pt = chosen.baseline_shift_pt;
+    }
     // An axis the change set itself wins over the chosen font's saved value; the others stay as chosen.
     if let Some(axes) = props.get("variations").and_then(serde_json::Value::as_object) {
         for (axis, value) in axes {
@@ -91,7 +127,15 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
     if let Some(p) = &pending
         && !text.is_empty()
     {
-        let mut run = json!({"start": start, "end": caret, "font": p.style.font_family, "weight": p.style.weight, "italic": p.style.italic});
+        let mut run = json!({
+            "start": start,
+            "end": caret,
+            "font": p.style.font_family,
+            "weight": p.style.weight,
+            "italic": p.style.italic,
+            "size": p.style.size_pt,
+            "baselineShift": p.style.baseline_shift_pt,
+        });
         // Setting weight clears an inherited wght axis; restore the chosen font's axes last.
         run["variations"] = p.style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>().into();
         if let Some(face) = &p.style.postscript_name {
