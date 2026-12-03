@@ -35,7 +35,7 @@ pub(crate) use begin::moving_texel;
 pub use begin::{
     WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_warp, enter_warp, leave_warp, warps_active_layer, warps_type,
 };
-pub(crate) use begin::{begin_content_aware, begin_from_controls, poll_preview};
+pub(crate) use begin::{begin_content_aware, begin_from_controls};
 pub(crate) use commit::{SAVE_FOR_WEB, committing};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
@@ -44,20 +44,20 @@ pub use draw::{SessionShown, show_in_canvas};
 pub(crate) use draw::{moves_selection, selection_map};
 pub(crate) use options_bar::bar_key;
 pub use options_bar::{options_bar, reset_warp};
-pub(crate) use preview::read_surface;
 pub(crate) use preview::solo_layer;
 use preview::{Above, composite_image, show_only};
 #[cfg(test)]
 use preview::{covering, preview_image};
+pub(crate) use preview::{poll_preview, read_surface};
 pub use warp::{edit_session_warp, picked_inner_anchor, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
-type FinishPrepared = Box<dyn FnOnce(&mut PhotocraftApp, begin::Prepared) -> Result<(), String>>;
+type FinishPrepared = Box<dyn FnOnce(&mut PhotocraftApp, preview::Prepared) -> Result<(), String>>;
 
 /// A large layer's box being prepared as a job (`begin::on_prepared` opens it when it lands).
 pub(crate) struct Preparing {
     job: JobId,
-    out: Arc<std::sync::Mutex<Option<begin::Prepared>>>,
+    out: Arc<std::sync::Mutex<Option<preview::Prepared>>>,
     finish: FinishPrepared,
     /// The document and layer the box is for.
     layer: (DocId, LayerId),
@@ -115,7 +115,7 @@ pub struct OpenPreview {
     pub doc: Arc<Document>,
     pub textures: PreviewTextures,
     pub opacity: f32,
-    pending: Option<begin::PendingPreview>,
+    pending: Option<preview::PendingPreview>,
     /// The layers stacked over the moving one, drawn over its pixels ([`Above`]).
     above: Option<Above>,
     /// A layer with a style: its pixels composited with the style as the box has them now,
@@ -147,6 +147,11 @@ pub struct OpenPreview {
     other_texels: Option<OtherTexels>,
     /// A box over several layers (#6501): their composite, which `textures` holds.
     several: Option<Several>,
+}
+
+/// Whether the open box can draw its moving pixels and the document underneath them.
+pub fn preview_ready(app: &PhotocraftApp) -> bool {
+    app.transform_preview.as_ref().is_some_and(OpenPreview::ready)
 }
 
 impl OpenPreview {

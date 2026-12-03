@@ -133,3 +133,34 @@ fn a_pending_controls_preview_keeps_the_source_visible_and_can_be_canceled_or_co
         assert_eq!(bounds.x0, if commit { 108 } else { 100 });
     }
 }
+
+#[test]
+fn a_large_layer_opens_on_the_same_gesture_as_a_small_one() {
+    // Two small painted patches give the layer a >16 MP frame without a full-size fixture.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4608, "height": 4608, "background": "transparent"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    for at in [100, 4500] {
+        app.run("select.rect", json!({"x": at, "y": at, "width": 1, "height": 1})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    }
+    app.run("select.deselect", json!({})).unwrap();
+    app.sync_views();
+    let view = &mut app.ui.views[0];
+    view.center = [200.0, 200.0];
+    view.zoom = 1.0;
+    view.clear_pending();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    app.ui.extras.snap = false;
+    app.background_jobs = true;
+    let before = steps(&app);
+    testing::press(&mut app, [100.0, 100.0], Modifiers::NONE);
+    testing::move_to(&mut app, [101.0, 101.0], Modifiers::NONE);
+    let corner = quad(&app)[0];
+    assert!((corner[0] - 101.0).abs() < 0.5 && (corner[1] - 101.0).abs() < 0.5, "{corner:?}");
+    crate::transform_tool::cancel(&mut app);
+    testing::release(&mut app, [101.0, 101.0], Modifiers::NONE);
+    assert!(app.ui.transform.is_none());
+    assert_eq!(steps(&app), before);
+}

@@ -121,6 +121,13 @@ fn main() {
         controls.push(frame(&mut h));
         let t = h.state().ui.transform.as_ref().expect("the Move grip opened Free Transform");
         assert!(t.quad_array()[0][0] > 0.0, "the first move resized the box");
+        // Let this preview land before starting another sample, outside the measured frame.
+        let started = Instant::now();
+        while !transform_tool::preview_ready(h.state()) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(60), "the Move preview never arrived");
+            std::thread::yield_now();
+            h.step();
+        }
         button(&mut h, [1.0, 1.0], false);
         h.step();
         transform_tool::cancel(h.state_mut());
