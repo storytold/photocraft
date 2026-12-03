@@ -124,17 +124,18 @@ fn with_preview_off_the_canvas_shows_the_documents_table() {
     assert!(previewed(&mut app).is_some(), "on again, the pending table shows again");
 }
 
-/// Cancel leaves the pixels, the table and the history as they were, with a preview computed.
+/// Opening the dialog, computing a preview and Cancel leave the pixels, the table and the history as
+/// they were before the dialog opened.
 #[test]
 fn cancel_leaves_the_document_and_its_history_unchanged() {
     let mut app = bars_app();
-    let id = open(&mut app);
-    set_field(&mut app, id, "table", json!("spectrum"));
-    assert!(previewed(&mut app).is_some(), "a preview was computed before Cancel");
     let (pixels_before, table, history, revision) = {
         let st = app.session.active().expect("a document");
         (pixels(&st.doc), st.doc.color_table.clone(), st.history.entries(), st.revision)
     };
+    let id = open(&mut app);
+    set_field(&mut app, id, "table", json!("spectrum"));
+    assert!(previewed(&mut app).is_some(), "a preview was computed before Cancel");
     crate::dialogs::testing::cancel(&mut app, id).expect("Cancel answers the dialog");
     let st = app.session.active().expect("the document is still open");
     assert_eq!(pixels(&st.doc), pixels_before, "the pixels are unchanged");
