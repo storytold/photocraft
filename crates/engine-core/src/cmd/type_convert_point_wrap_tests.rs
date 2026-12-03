@@ -18,9 +18,7 @@ fn wrap_at_a_space_replaces_the_space_and_keeps_the_length() {
     s.execute("file.new", json!({"width": 640, "height": 480, "resolution": 72})).unwrap();
     // Measured case: 300×150 box, 24 pt, wrap after "wraps".
     let source = "Paragraph text that wraps over several lines in a box.";
-    let r = s
-        .execute("type.create", json!({"box": [100, 280, 300, 150], "text": source, "font": "Arial", "size": 24}))
-        .unwrap();
+    let r = s.execute("type.create", json!({"box": [100, 280, 300, 150], "text": source, "font": "Arial", "size": 24})).unwrap();
     let id = LayerId(r["layer"].as_u64().unwrap());
     let before = text_layer(&s, id);
     assert!(matches!(before.shape, TextShape::Box { .. }));
@@ -52,10 +50,7 @@ fn wrap_without_a_space_still_inserts_a_return() {
     let id = LayerId(r["layer"].as_u64().unwrap());
     let before = text_layer(&s, id);
     let soft = super::layout_at(72.0, before).lines.len();
-    if soft < 2 {
-        // Fallback fonts may not wrap this fixture; the space-wrap case still covers the fix.
-        return;
-    }
+    assert!(soft >= 2, "the fixture must wrap: {soft} lines");
     let before_len = before.text.len();
     let r = s.execute("type.convertToPointText", json!({})).unwrap();
     assert_eq!(r["inserted"], soft - 1);
