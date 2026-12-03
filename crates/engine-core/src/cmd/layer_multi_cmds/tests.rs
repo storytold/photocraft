@@ -781,7 +781,7 @@ fn align_single_layer_to_selection() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);
         let a = rect_layer(&mut s, Rect::new(10, 10, 20, 20));
-        assert!(s.is_enabled("layer.align.leftEdges"), "one layer aligns to the canvas");
+        assert!(!s.is_enabled("layer.align.leftEdges"), "one layer, no selection: greyed (#18442)");
         s.execute("select.rect", json!({"x": 50, "y": 40, "width": 30, "height": 30})).unwrap();
         assert!(s.is_enabled("layer.align.leftEdges"));
         s.execute("layer.align.rightEdges", json!({})).unwrap();
@@ -795,15 +795,19 @@ fn align_single_layer_to_selection() {
 
 #[test]
 fn align_single_layer_to_canvas() {
-    // Photoshop: a single selected layer with no active selection aligns to the canvas.
+    // #18442: a single selected layer with no active selection is greyed (it no longer quietly
+    // aligns to the canvas); an explicit `to: "canvas"` still aligns it to the canvas.
     let mut s = session(8); // 100 x 80
     let a = rect_layer(&mut s, Rect::new(10, 10, 20, 20)); // 10 x 10
-    assert!(s.is_enabled("layer.align.horizontalCenters"));
-    s.execute("layer.align.horizontalCenters", json!({})).unwrap();
+    assert!(!s.is_enabled("layer.align.horizontalCenters"), "one layer, no selection: greyed (#18442)");
+    // `to: auto` is refused with one layer outside an artboard and no selection.
+    assert!(s.execute("layer.align.horizontalCenters", json!({})).is_err());
+    // An explicit `to: "canvas"` still aligns one layer to the canvas.
+    s.execute("layer.align.horizontalCenters", json!({"to": "canvas"})).unwrap();
     assert_eq!(bounds(&s, a), Rect::new(45, 10, 55, 20), "centred on the 100px-wide canvas");
-    s.execute("layer.align.verticalCenters", json!({})).unwrap();
+    s.execute("layer.align.verticalCenters", json!({"to": "canvas"})).unwrap();
     assert_eq!(bounds(&s, a), Rect::new(45, 35, 55, 45), "centred on the 80px-tall canvas");
-    s.execute("layer.align.leftEdges", json!({})).unwrap();
+    s.execute("layer.align.leftEdges", json!({"to": "canvas"})).unwrap();
     assert_eq!(bounds(&s, a), Rect::new(0, 35, 10, 45), "left edge to the canvas");
 }
 
