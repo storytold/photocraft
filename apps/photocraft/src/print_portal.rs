@@ -115,7 +115,16 @@ fn response(
             return Err("the print portal did not respond within 10 minutes".into());
         }
     };
-    let (code, results) = message.body().deserialize().map_err(|e| format!("odd portal reply: {e}"))?;
+    let (code, results): (u32, std::collections::HashMap<String, zbus::zvariant::OwnedValue>) =
+        message.body().deserialize().map_err(|e| format!("odd portal reply: {e}"))?;
+    interpret_response(code, results)
+}
+
+#[cfg(target_os = "linux")]
+fn interpret_response(
+    code: u32,
+    results: std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+) -> Result<Option<std::collections::HashMap<String, zbus::zvariant::OwnedValue>>, String> {
     match code {
         0 => Ok(Some(results)),
         1 => Ok(None),
@@ -258,7 +267,23 @@ fn page_setup_for(paper_pt: (f64, f64), landscape: bool) -> Vec<(String, Seed)> 
 #[cfg(target_os = "linux")]
 /// Converts an engine print job into the portal's initial GtkPrintSettings values.
 fn settings(job: &PrintJob) -> Vec<(String, Seed)> {
-    settings_for(job.copies, job.paper, job.landscape)
+    let mut values = settings_for(job.copies, job.paper, job.landscape);
+    values.push(("collate".into(), text(if job.collate { "true" } else { "false" })));
+    if let Some(duplex) = job.duplex {
+        let value = match duplex {
+            craft_print::Duplex::Off => "simplex",
+            craft_print::Duplex::LongEdge => "horizontal",
+            craft_print::Duplex::ShortEdge => "vertical",
+        };
+        values.push(("duplex".into(), text(value)));
+    }
+    values.extend(
+        job.options
+            .iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "media" | "orientation-requested"))
+            .map(|(key, value)| (format!("cups-{key}"), text(value))),
+    );
+    values
 }
 
 #[cfg(target_os = "linux")]
@@ -349,5 +374,34 @@ mod tests {
         let mut short_edge = settings;
         short_edge.duplex = Some(SystemPrintDuplex::ShortEdge);
         assert!(system_settings(&short_edge).contains(&("duplex".into(), text("vertical"))));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn portal_response_codes_are_unsigned_and_cancellation_is_preserved() {
+        assert!(interpret_response(0, std::collections::HashMap::new()).unwrap().is_some());
+        assert!(interpret_response(1, std::collections::HashMap::new()).unwrap().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn app_spooler_settings_keep_job_controls() {
+        let job = PrintJob {
+            pdf: Vec::new(),
+            printer: Some("Studio".into()),
+            copies: 2,
+            title: "proof".into(),
+            server: None,
+            paper: (841.89, 595.28),
+            landscape: true,
+            collate: false,
+            duplex: Some(craft_print::Duplex::ShortEdge),
+            options: vec![("InputSlot".into(), "Tray2".into()), ("media".into(), "ignored".into())],
+        };
+        let values = settings(&job);
+        assert!(values.contains(&("collate".into(), text("false"))));
+        assert!(values.contains(&("duplex".into(), text("vertical"))));
+        assert!(values.contains(&("cups-InputSlot".into(), text("Tray2"))));
+        assert!(!values.iter().any(|(key, _)| key == "cups-media"));
     }
 }

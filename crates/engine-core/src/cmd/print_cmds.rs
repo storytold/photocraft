@@ -9,7 +9,7 @@
 //! explicit output path. Shared spooler transport files are private and automatically removed.
 //!
 //! Where `lp` is not on the path (a Flatpak has none), the job goes to CUPS over IPP in-process
-//! (`photocraft-ipp`, through the sandbox's `--socket=cups`), and when no print server or no
+//! through `craft-print`, and when no print server or no
 //! printer is reachable, to the app's spooler, the XDG Print portal (`PrintExt::print_spooler`;
 //! `PHOTOCRAFT_PRINT_PORTAL=1` prefers it, `=0` removes it). `"printServer"` names a server for
 //! one job and always takes the IPP route; `file.printers` lists the queues (#2728).
@@ -93,6 +93,9 @@ pub struct PrintJob {
     /// The page size in points, as laid out (landscape already applied).
     pub paper: (f64, f64),
     pub landscape: bool,
+    pub collate: bool,
+    pub duplex: Option<craft_print::Duplex>,
+    pub options: Vec<(String, String)>,
 }
 
 /// A spooler's work: the job in, where it went out.
@@ -338,6 +341,10 @@ enum SpoolError {
     Failed(String),
 }
 
+fn ipp_has_unsupported_controls(job: &PrintJob) -> bool {
+    job.options.iter().any(|(key, _)| !matches!(key.as_str(), "media" | "orientation-requested")) || job.duplex.is_some() || !job.collate
+}
+
 /// Sends the job and says where it went and through what. A named print server takes the IPP
 /// route. Otherwise: the app's spooler when it is preferred; else `craft-print` (`lp`, or the
 /// Windows spooler) when it is there, or the app's spooler when CUPS lists no printer for `lp`;
@@ -364,6 +371,13 @@ fn spool_job(spooler: Option<&Spooler>, job: &PrintJob, lp: &craft_print::Job) -
                 (None, Some(sp)) => app(sp),
                 (None, None) => Err(other("no printers found; set one up in the system's printer settings, or print to PDF")),
             };
+        }
+    }
+    // The raw IPP fallback has no option-bearing job API. If the app spooler is available,
+    // use it for jobs whose controls would otherwise be silently dropped by IPP.
+    if job.server.is_none() && ipp_has_unsupported_controls(job) {
+        if let Some(sp) = spooler {
+            return app(sp);
         }
     }
     match cups_spool(job) {
@@ -436,7 +450,7 @@ fn output_by(mut command: std::process::Command, deadline: std::time::Instant) -
 /// nowhere to send it, and the portal still may (a Flatpak bundles `lp`). A printer asked for by
 /// name always goes to `lp`, which knows it even where CUPS won't list it, and the portal could
 /// not honour the name. With no printer asked for, no default and one printer, that printer, as
-/// `resolve_printer` picks for IPP.
+/// `resolve_destination` picks for IPP.
 fn lp_route(lp: &craft_print::Job, printers: &[craft_print::Printer]) -> Option<craft_print::Job> {
     let mut lp = lp.clone();
     if lp.printer.is_none()
@@ -464,18 +478,45 @@ fn system_spooler() -> Option<&'static str> {
 /// The printer a job goes to: the one asked for when the server knows it, else the default,
 /// else the only one; otherwise an error that names what there is.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
-fn resolve_printer(requested: Option<&str>, default: Option<&str>, printers: &[photocraft_ipp::Printer]) -> std::result::Result<String, SpoolError> {
+fn resolve_destination(
+    requested: Option<&str>,
+    default: Option<&str>,
+    printers: &[craft_print::cups::Queue],
+) -> std::result::Result<craft_print::cups::Destination, SpoolError> {
     let names: Vec<&str> = printers.iter().map(|p| p.name.as_str()).collect();
     let known = |n: &str| names.iter().find(|k| k.eq_ignore_ascii_case(n)).map(|k| (*k).to_string());
     if let Some(r) = requested {
         let choices = if names.is_empty() { "none".to_string() } else { names.join(", ") };
-        return known(r).ok_or_else(|| SpoolError::Failed(format!("no printer called `{r}`; the print server knows: {choices}")));
+        let name = known(r).ok_or_else(|| SpoolError::Failed(format!("no printer called `{r}`; the print server knows: {choices}")))?;
+        let is_class = printers.iter().any(|printer| printer.name == name && printer.is_class);
+        return Ok(craft_print::cups::Destination { name, is_class });
     }
     if printers.is_empty() {
         return Err(SpoolError::NoRoute("no printer is set up on this computer; add one in the system settings, or print to PDF".into()));
     }
-    if let Some(d) = default.and_then(known) {
-        return Ok(d);
+    if let Some(name) = default.and_then(known) {
+        let is_class = printers.iter().any(|printer| printer.name == name && printer.is_class);
+        return Ok(craft_print::cups::Destination { name, is_class });
+    }
+    match names.as_slice() {
+        [only] => Ok(craft_print::cups::Destination { name: (*only).to_string(), is_class: printers[0].is_class }),
+        _ => Err(SpoolError::Failed(format!("no default printer; choose one in the Printer field: {}", names.join(", ")))),
+    }
+}
+
+#[cfg(test)]
+fn resolve_printer(requested: Option<&str>, default: Option<&str>, printers: &[photocraft_ipp::Printer]) -> std::result::Result<String, SpoolError> {
+    let names: Vec<&str> = printers.iter().map(|printer| printer.name.as_str()).collect();
+    let known = |name: &str| names.iter().find(|candidate| candidate.eq_ignore_ascii_case(name)).map(|candidate| (*candidate).to_string());
+    if let Some(requested) = requested {
+        let choices = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+        return known(requested).ok_or_else(|| SpoolError::Failed(format!("no printer called `{requested}`; the print server knows: {choices}")));
+    }
+    if printers.is_empty() {
+        return Err(SpoolError::NoRoute("no printer is set up on this computer; add one in the system settings, or print to PDF".into()));
+    }
+    if let Some(default) = default.and_then(known) {
+        return Ok(default);
     }
     match names.as_slice() {
         [only] => Ok((*only).to_string()),
@@ -484,36 +525,46 @@ fn resolve_printer(requested: Option<&str>, default: Option<&str>, printers: &[p
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
-fn cups_server(named: Option<&str>) -> std::result::Result<photocraft_ipp::Endpoint, SpoolError> {
+fn cups_servers(named: Option<&str>) -> std::result::Result<Vec<craft_print::cups::Server>, SpoolError> {
     match named {
         Some(server) => {
-            let ep = photocraft_ipp::Endpoint::parse(server);
-            if !ep.reachable() {
-                return Err(SpoolError::Failed(format!("no print server at {ep}")));
+            let endpoint = craft_print::cups::Server::parse(server).map_err(|error| SpoolError::Failed(error.to_string()))?;
+            if !craft_print::cups::reachable(&endpoint) {
+                return Err(SpoolError::Failed(format!("no print server at {server}")));
             }
-            Ok(ep)
+            Ok(vec![endpoint])
         }
-        None => photocraft_ipp::Endpoint::detect()
-            .ok_or_else(|| SpoolError::NoRoute("no print server: CUPS is not running, or not reachable from this sandbox; print to PDF instead".into())),
+        None => {
+            let endpoints = craft_print::cups::configured_servers().map_err(|error| SpoolError::Failed(error.to_string()))?;
+            let reachable: Vec<_> = endpoints.into_iter().filter(craft_print::cups::reachable).collect();
+            if reachable.is_empty() {
+                Err(SpoolError::NoRoute("no print server: CUPS is not running, or not reachable from this sandbox; print to PDF instead".into()))
+            } else {
+                Ok(reachable)
+            }
+        }
     }
 }
 
 /// The IPP route: the job to the system's (or the named) CUPS server.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 fn cups_spool(job: &PrintJob) -> std::result::Result<String, SpoolError> {
-    let failed = |e: photocraft_ipp::Error| SpoolError::Failed(e.to_string());
-    let ep = cups_server(job.server.as_deref())?;
-    let printers = photocraft_ipp::printers(&ep).map_err(failed)?;
-    let default = printers.iter().find(|p| p.is_default).map(|p| p.name.clone());
-    let printer = resolve_printer(job.printer.as_deref(), default.as_deref(), &printers)?;
-    let is_class = printers.iter().any(|p| p.name == printer && p.is_class);
+    if ipp_has_unsupported_controls(job) {
+        return Err(SpoolError::Failed(
+            "the IPP fallback cannot apply driver options, duplex, or collation; use the system print dialog or the local print queue".into(),
+        ));
+    }
+    let endpoints = cups_servers(job.server.as_deref())?;
+    let printers = craft_print::cups::destinations_at(&endpoints).map_err(|error| SpoolError::Failed(error.to_string()))?;
+    let default = printers.iter().find(|printer| printer.is_default).map(|printer| printer.name.clone());
+    let destination = resolve_destination(job.printer.as_deref(), default.as_deref(), &printers)?;
     let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "photocraft".into());
-    let id = photocraft_ipp::print_job(
-        &ep,
-        &photocraft_ipp::Job { printer: &printer, is_class, title: &job.title, user: &user, copies: job.copies, document: &job.pdf, format: "application/pdf" },
-    )
-    .map_err(failed)?;
-    Ok(format!("job {id} on {printer}"))
+    let mut print_job =
+        craft_print::Job { printer: Some(destination.name.clone()), title: job.title.clone(), copies: job.copies, ..craft_print::Job::default() };
+    print_job.collate = job.collate;
+    print_job.duplex = job.duplex;
+    let id = craft_print::cups::submit_as_at(&endpoints, &destination, &job.pdf, &print_job, &user).map_err(|error| SpoolError::Failed(error.to_string()))?;
+    Ok(format!("job {id} on {}", destination.name))
 }
 
 /// No IPP route here: a named server is a failure, the system's a missing route (the app's
@@ -541,13 +592,13 @@ fn system_printers(s: &mut Session, p: &Value) -> Result<Value> {
     }
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
     {
-        let ep = match cups_server(named) {
-            Ok(ep) => ep,
+        let endpoints = match cups_servers(named) {
+            Ok(endpoints) => endpoints,
             Err(SpoolError::NoRoute(why) | SpoolError::Failed(why)) => {
                 return Ok(json!({"server": Value::Null, "default": Value::Null, "printers": [], "note": why}));
             }
         };
-        let list = photocraft_ipp::printers(&ep).map_err(other)?;
+        let list = craft_print::cups::destinations_at(&endpoints).map_err(other)?;
         let default = list.iter().find(|p| p.is_default).map(|p| p.name.clone());
         let printers: Vec<Value> = list
             .iter()
@@ -555,7 +606,7 @@ fn system_printers(s: &mut Session, p: &Value) -> Result<Value> {
                 json!({"name": p.name, "info": p.info, "state": match p.state { 4 => "printing", 5 => "stopped", _ => "idle" }, "acceptingJobs": p.accepting_jobs, "default": p.is_default, "class": p.is_class})
             })
             .collect();
-        Ok(json!({"server": ep.to_string(), "default": default, "printers": printers}))
+        Ok(json!({"server": named.unwrap_or("CUPS"), "default": default, "printers": printers}))
     }
     #[cfg(not(all(not(target_arch = "wasm32"), not(target_os = "windows"))))]
     {
@@ -1451,6 +1502,9 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
                         server: p.get("printServer").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string),
                         paper: (pw, ph),
                         landscape: p.get("orientation").and_then(Value::as_str) == Some("landscape"),
+                        collate: job.collate,
+                        duplex: job.duplex,
+                        options: job.options.clone(),
                         pdf: pdf.clone(),
                     };
                     let (where_, via) = spool_job(spooler, &print_job, &job)?;
@@ -1469,6 +1523,9 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
                 server: p.get("printServer").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string),
                 paper: (pw, ph),
                 landscape: p.get("orientation").and_then(Value::as_str) == Some("landscape"),
+                collate: job.collate,
+                duplex: job.duplex,
+                options: job.options.clone(),
                 pdf,
             };
             let (where_, via) = spool_job(spooler, &print_job, &job)?;
