@@ -101,6 +101,10 @@ pub struct FreeTransform {
     /// Edit › Content-Aware Scale (#3096): the box only scales and moves, and OK runs
     /// `edit.contentAwareScale` with these options instead of `edit.transform`.
     pub content_aware: Option<ContentAwareOptions>,
+    /// Warp mode was entered with the warp toggle of an untouched Free Transform box, not with
+    /// Edit › Transform › Warp: on a pixel layer the commit is one "Free Transform" History step,
+    /// as in the reference (#17579).
+    pub free_transform_warp: bool,
 }
 
 impl FreeTransform {

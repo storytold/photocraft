@@ -89,9 +89,7 @@ impl PhotocraftApp {
         if self.ui.mask_target || layer_mask || adjustment_layer_active(st) {
             return true;
         }
-        let colors_off = st.channel_view.visible_colors(photocraft_engine::channel_cmds::color_count(&st.doc)) == 0;
-        let alpha_on = (0..st.doc.channels.len()).any(|i| st.channel_view.alpha_shown(i));
-        colors_off && !alpha_on
+        st.channel_view.fallback_layer_mask(&st.doc, st.active_layer).is_some()
     }
 
     /// Targeting the pixels, the layer mask or the vector mask ends a shown filter mask (⌥-click
@@ -192,6 +190,19 @@ impl PhotocraftApp {
                     self.ui.vector_mask_target = true;
                     self.ui.mask_target = false;
                 }
+                // Quick Mask takes over from the pixel layer's mask. Drop the previous thumbnail
+                // target as its swatches are put away, so it can't take over again on exit.
+                None if self.ui.mask_target
+                    && self.session.tools.mask_targeted
+                    && channel == ChannelTarget::Composite
+                    && st.doc.quick_mask.is_some()
+                    && st
+                        .active_layer
+                        .and_then(|id| st.doc.layer(id))
+                        .is_some_and(|layer| matches!(layer.content, photocraft_doc::LayerContent::Raster(_))) =>
+                {
+                    self.ui.mask_target = false;
+                }
                 None => {}
             }
             if self.ui.mask_target || self.ui.vector_mask_target {
@@ -216,5 +227,6 @@ impl PhotocraftApp {
         }
         let mask = self.layer_mask_targeted() || self.filter_mask_targeted();
         self.session.tools.target_mask(mask);
+        self.session.sync_tools_quick_mask();
     }
 }

@@ -325,7 +325,7 @@ fn render_with_source(
     r: Rect,
     factor: u32,
     look: Look,
-    _active: Option<photocraft_doc::LayerId>,
+    active: Option<photocraft_doc::LayerId>,
     source: CompositeSource<'_>,
 ) -> Option<Vec<Color32>> {
     if v.is_plain(doc) || r.is_empty() {
@@ -405,6 +405,9 @@ fn render_with_source(
         } else if let Some((m, _)) = shown_mask {
             solo_mask = true;
             gray(m)
+        } else if let Some(m) = v.fallback_layer_mask(doc, active) {
+            solo_mask = true;
+            gray(&m.surface)
         } else {
             // Every eye may be off during a channel transform and after commit/cancel.
             // Cover the composite so hidden channels never leak through.

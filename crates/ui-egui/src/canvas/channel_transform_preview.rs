@@ -1264,6 +1264,43 @@ mod tests {
     }
 
     #[test]
+    fn hiding_the_last_mask_eye_keeps_the_canvas_empty_after_transform() {
+        for commit in [false, true] {
+            let mut a = app();
+            a.run("layer.layerMask.revealAll", json!({})).unwrap();
+            a.run("channel.target", json!({"channel":"composite"})).unwrap();
+            a.session
+                .edit("Mask fixture", |doc, active| {
+                    doc.layer_mut(active.unwrap()).unwrap().mask.as_mut().unwrap().surface.fill_rect(Rect::new(4, 4, 16, 16), &[0.0]);
+                    Ok(())
+                })
+                .unwrap();
+            a.run("channel.setVisible", json!({"channel":"composite","visible":false})).unwrap();
+            a.run("view.layerMask", json!({"mode":"gray"})).unwrap();
+            let ctx = egui::Context::default();
+            crate::transform_tool::begin(&mut a, &ctx).unwrap();
+            edit(&mut a, |t| t.quad = t.quad.map(|[x, y]| [x + 1.0, y]));
+            a.run("view.layerMask", json!({"mode":"off"})).unwrap();
+            let assert_hidden = |a: &PhotocraftApp| {
+                let st = a.session.active().unwrap();
+                assert_eq!(st.channel_view.visible_colors(3), 0);
+                let pixels =
+                    crate::channel_view::render(&st.doc, &st.channel_view, st.doc.bounds(), 1, crate::channel_view::Look::default(), st.active_layer).unwrap();
+                assert!(pixels.iter().all(|pixel| *pixel == Color32::WHITE));
+            };
+            assert_hidden(&a);
+            assert!(a.ui.transform.is_some());
+            if commit {
+                crate::transform_tool::commit(&mut a);
+            } else {
+                crate::transform_tool::cancel(&mut a);
+            }
+            assert!(a.ui.transform.is_none());
+            assert_hidden(&a);
+        }
+    }
+
+    #[test]
     fn targeted_mask_can_hide_reappear_and_warp_without_retargeting() {
         let mut a = app();
         a.session

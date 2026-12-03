@@ -33,6 +33,8 @@ pub struct ChannelView {
     /// Visible alpha channels (missing entries are hidden).
     pub alpha_visible: Vec<bool>,
     pub quick_mask_hidden: bool,
+    /// During a transform, turning off the last eye is allowed to leave the canvas empty.
+    pub suppress_mask_fallback: bool,
     /// ⌥-click view of the active layer's mask (#196); see [`crate::mask_view_cmds`].
     pub layer_mask: Option<crate::mask_view_cmds::LayerMaskView>,
 }
@@ -75,6 +77,19 @@ impl ChannelView {
     pub fn shown_layer_mask<'a>(&self, doc: &'a Document) -> Option<(&'a photocraft_doc::LayerMask, crate::mask_view_cmds::MaskViewMode)> {
         let v = self.layer_mask?;
         Some((crate::mask_view_cmds::viewed_mask(doc.layer(v.layer)?, v.filter)?, v.mode))
+    }
+
+    /// With the composite targeted, its active mask can be the picture when the colour and alpha eyes are off.
+    pub fn fallback_layer_mask<'a>(&self, doc: &'a Document, active: Option<photocraft_doc::LayerId>) -> Option<&'a photocraft_doc::LayerMask> {
+        if self.suppress_mask_fallback
+            || self.target != ChannelTarget::Composite
+            || doc.quick_mask.is_some()
+            || self.visible_colors(color_count(doc)) != 0
+            || (0..doc.channels.len()).any(|i| self.alpha_shown(i))
+        {
+            return None;
+        }
+        doc.layer(active?)?.mask.as_ref()
     }
 }
 
@@ -134,12 +149,19 @@ pub(super) fn touch(st: &mut DocState) {
 // ---------------------------------------------------------------------------------------------
 // Channel names and formats
 
+/// The mode used to label channel rows. Indexed documents expose one palette index
+/// channel even though their editable pixel surfaces are stored as RGB.
+pub fn display_mode(doc: &Document) -> ColorMode {
+    if doc.mode == ColorMode::Indexed { ColorMode::Indexed } else { doc.pixel_format().mode }
+}
+
 /// Colour channel names of a document mode (the rows under the composite).
 pub fn color_names(mode: ColorMode) -> &'static [&'static str] {
     match mode {
         ColorMode::Cmyk => &["Cyan", "Magenta", "Yellow", "Black"],
         ColorMode::Lab => &["Lightness", "a", "b"],
         ColorMode::Grayscale => &["Gray"],
+        ColorMode::Indexed => &["Index"],
         _ => &["Red", "Green", "Blue"],
     }
 }
@@ -150,6 +172,7 @@ pub fn composite_name(mode: ColorMode) -> &'static str {
         ColorMode::Cmyk => "CMYK",
         ColorMode::Lab => "Lab",
         ColorMode::Grayscale => "Gray",
+        ColorMode::Indexed => "Index",
         _ => "RGB",
     }
 }
@@ -159,7 +182,7 @@ pub fn composite_name(mode: ColorMode) -> &'static str {
 
 /// Before New Channel or Calculations (Result: New Channel), which target the channel they make:
 /// the history state the step starts from and the channel view then.
-pub(super) fn view_before_step(s: &Session) -> Option<(u64, ChannelView)> {
+pub(crate) fn view_before_step(s: &Session) -> Option<(u64, ChannelView)> {
     let st = s.active()?;
     Some((st.history.row_id(st.history.past_len())?, st.channel_view.clone()))
 }
@@ -167,7 +190,7 @@ pub(super) fn view_before_step(s: &Session) -> Option<(u64, ChannelView)> {
 /// After that step: undoing it (leaving the state it made for the one it started from) brings
 /// `before`'s view back (#14683). Kept for the step, so undo after redo brings it back again. The
 /// views of steps history no longer holds are dropped.
-pub(super) fn keep_view_for_undo(s: &mut Session, before: Option<(u64, ChannelView)>) {
+pub(crate) fn keep_view_for_undo(s: &mut Session, before: Option<(u64, ChannelView)>) {
     let (Some(st), Some((from, view))) = (s.active_mut(), before) else { return };
     let Some(to) = st.history.row_id(st.history.past_len()) else { return };
     let history = &st.history;

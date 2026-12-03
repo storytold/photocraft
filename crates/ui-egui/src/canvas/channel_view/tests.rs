@@ -286,14 +286,9 @@ fn rgb_off_shows_alpha_quick_mask_or_the_layer_mask() {
     m.execute("layer.layerMask.hideAll", json!({})).unwrap();
     m.execute("channel.setVisible", json!({"channel":"composite","visible":false})).unwrap();
     let st = m.active().unwrap();
-    assert_eq!(st.channel_view.visible_colors(3), 3, "an undisplayed mask cannot prevent empty-view recovery");
-    assert!(render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).is_none(), "the plain composite needs no mask overlay");
-    m.execute("view.layerMask", json!({"mode":"overlay"})).unwrap();
-    m.execute("channel.setVisible", json!({"channel":"composite","visible":false})).unwrap();
-    let st = m.active().unwrap();
     assert_eq!(st.channel_view.visible_colors(3), 0);
     let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
-    assert_eq!(px[0], Color32::BLACK, "a mask with its eye on can be shown alone");
+    assert_eq!(px[0], Color32::BLACK, "all RGB off shows the active layer's mask");
 }
 
 /// A CMYK channel shows the document's ink, not the composite separated again from RGB: rich

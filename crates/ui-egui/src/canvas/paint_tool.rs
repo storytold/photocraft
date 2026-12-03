@@ -69,6 +69,11 @@ impl PaintStroke {
         Self { tool, history_params: None, start, points, modifiers, live: modifiers, released: Mods::NONE, erase, clear: false, constrain: None, line: false }
     }
 
+    /// Where the Background Eraser was pressed, including when a ⇧-click line has an earlier point.
+    fn constraint_start(&self) -> [f64; 2] {
+        if self.tool == Tool::BackgroundEraser && self.line { self.points.get(1).map_or(self.start, |p| [p[0], p[1]]) } else { self.start }
+    }
+
     /// Records the modifiers of a pointer of the gesture.
     pub(crate) fn track(&mut self, mods: Mods) {
         self.live = mods;
@@ -82,6 +87,24 @@ impl PaintStroke {
 pub(crate) struct PaintState {
     /// The stroke being drawn, from the press to the release.
     pub(crate) stroke: Option<PaintStroke>,
+    /// Where the Paint Bucket was pressed: it fills there on the release (#17744).
+    pub(crate) bucket: Option<[f64; 2]>,
+    /// The previous stroke's end, held outside the Background Eraser's live stroke until a ⇧-click is confirmed.
+    background_connection: Option<BackgroundConnection>,
+}
+
+#[derive(Debug)]
+struct BackgroundConnection {
+    press: egui::Pos2,
+    from: [f64; 3],
+}
+
+impl PaintState {
+    fn discard_background_connection_on_drag(&mut self, pos: egui::Pos2, slop: f32) {
+        if self.background_connection.as_ref().is_some_and(|line| line.press.distance(pos) > slop) {
+            self.background_connection = None;
+        }
+    }
 }
 
 /// The paint tool for one pass.
@@ -128,6 +151,7 @@ fn doc_point(cx: &ToolContext<'_>, pos: egui::Pos2) -> Option<[f64; 2]> {
 /// Ends the running stroke without a commit.
 fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
     state.stroke = None;
+    state.background_connection = None;
     app.live_stroke = None;
     app.session.clear_live_stroke();
     app.trail = None;
@@ -162,6 +186,11 @@ fn clear_off_on_background(app: &mut PhotocraftApp, tool: Tool) {
     if tool == Tool::Brush && app.ui.tool_options.brush_clear && !app.held_erase && on_background && paint_target(app) == json!("pixels") {
         app.ui.tool_options.brush_clear = false;
     }
+    // The Paint Bucket's Behind is greyed on the Background (#12531), so a bucket click there
+    // turns it off the same way and the fill goes with the bucket's blend mode.
+    if tool == Tool::PaintBucket && app.ui.tool_options.bucket_behind && on_background && paint_target(app) == json!("pixels") {
+        app.ui.tool_options.bucket_behind = false;
+    }
 }
 
 /// Reports why a Mixer Brush press could not start: the two refusals every press would meet get
@@ -187,13 +216,23 @@ fn with_resize<R>(app: &mut PhotocraftApp, f: impl FnOnce(&mut crate::brush_resi
 
 /// A press the paint tool takes: the resize chord, the HUD Color Picker, a Mixer Brush load (a click
 /// that is done at once), or a stroke.
-/// A Paint Bucket or Magic Eraser press: the fill or the erase runs at the clicked pixel. Returns false for any other tool.
+/// A Paint Bucket click (run on its release, #17744) or a Magic Eraser press: the fill or the erase runs at the clicked
+/// pixel. Returns false for any other tool.
 fn click_tool(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2]) -> bool {
     match tool {
         Tool::PaintBucket => {
+            // The press path returns before the stroke paths clear-off call, so the buckets
+            // own clear-off on the Background (#12531) happens here, before the options are read.
+            clear_off_on_background(app, Tool::PaintBucket);
             let o = app.ui.tool_options.clone();
             let contents = if o.bucket_fill_pattern { "pattern" } else { "foreground" };
-            let mode = if o.bucket_clear { "clear" } else { o.bucket_blend_mode.label() };
+            let mode = if o.bucket_clear {
+                "clear"
+            } else if o.bucket_behind {
+                "behind"
+            } else {
+                o.bucket_blend_mode.label()
+            };
             let params = json!({
                 "x": at[0].floor(),
                 "y": at[1].floor(),
@@ -283,7 +322,13 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
         }
         return ToolAction::Done;
     }
-    // The Paint Bucket and the Magic Eraser act on the click: no stroke, no drag.
+    // The Paint Bucket fills on the release, at the press point (#17744): nothing changes while
+    // the button is held, and the drag is ignored.
+    if button == PointerButton::Primary && tool == Tool::PaintBucket {
+        state.bucket = Some(at);
+        return ToolAction::Claimed;
+    }
+    // The Magic Eraser acts on the press: no stroke, no drag.
     if button == PointerButton::Primary && click_tool(app, tool, at) {
         return ToolAction::Done;
     }
@@ -302,6 +347,14 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
         let (sx, sy) = snap_aliased_tip(app, tool, p[0], p[1]);
         [sx, sy, p[2]]
     });
+    // A Background Eraser drag starts at its own press. Only a confirmed ⇧-click connects to the
+    // previous stroke, so the live stroke never paints a tentative connecting segment.
+    let from = if tool == Tool::BackgroundEraser {
+        state.background_connection = from.map(|from| BackgroundConnection { press: pointer.pos, from });
+        None
+    } else {
+        from
+    };
     let mut points = vec![[x, y, f64::from(app.stylus.pressure())]];
     if let Some(p) = from {
         points.insert(0, p);
@@ -350,7 +403,7 @@ impl CanvasTool for PaintTool<'_> {
         scope.with_app(|app| {
             crate::brush_cursor::sync_tip(app);
             // The readout request lasts one pass: a pass without pointer input repeats it.
-            app.brush_resize.hud(cx);
+            app.brush_resize.hud(app, cx);
             let Some(stroke) = state.stroke.as_ref() else { return };
             let stale_mixer =
                 stroke.tool == Tool::MixerBrush && app.live_stroke.is_some() && app.session.active_index().is_none_or(|idx| live_stroke(app, idx).is_none());
@@ -385,15 +438,17 @@ impl CanvasTool for PaintTool<'_> {
             }) {
                 return;
             }
+            state.discard_background_connection_on_drag(pointer.pos, cx.slop);
             let Some(at) = doc_point(cx, pointer.pos) else { return };
             let Some(stroke) = state.stroke.as_mut() else { return };
             let now_ms = pointer.time * 1000.0;
             app.stylus.record_pointer(now_ms, Some(pointer.sample));
             stroke.track(pointer.mods);
-            // ⇧: straight 0/45/90° strokes (stroke_constraint.rs).
+            // ⇧ constrains the stroke (stroke_constraint.rs).
             let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
             let zoom = app.point_zoom();
-            let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, stroke.start, last, at, pointer.mods.shift, zoom);
+            let start = stroke.constraint_start();
+            let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
             let moved = stroke.points.last().is_none_or(|p| (p[0] - x).abs() + (p[1] - y).abs() > 0.25);
             if moved || hold_due(app, now_ms) {
                 push_point(app, stroke, [x, y]);
@@ -419,6 +474,12 @@ impl CanvasTool for PaintTool<'_> {
             }) {
                 return;
             }
+            if let Some(at) = state.bucket.take() {
+                click_tool(app, Tool::PaintBucket, at);
+                return;
+            }
+            state.discard_background_connection_on_drag(pointer.pos, cx.slop);
+            let background_connection = state.background_connection.take();
             let Some(mut stroke) = state.stroke.take() else {
                 // The HUD Color Picker gesture: a control-channel one closes here.
                 crate::color_hud::release(&mut app.ui);
@@ -427,11 +488,14 @@ impl CanvasTool for PaintTool<'_> {
             app.stylus.record_pointer(pointer.time * 1000.0, Some(pointer.sample));
             stroke.track(pointer.mods);
             // A pen tap paints at its peak pressure; a mouse is unchanged.
-            tap_at_peak_pressure(app, &mut stroke);
+            if background_connection.is_none() {
+                tap_at_peak_pressure(app, &mut stroke);
+            }
             if let Some(at) = at {
                 let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
                 let zoom = app.point_zoom();
-                let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, stroke.start, last, at, pointer.mods.shift, zoom);
+                let start = stroke.constraint_start();
+                let [x, y] = crate::stroke_constraint::constrain(stroke.tool, &mut stroke.constrain, start, last, at, pointer.mods.shift, zoom);
                 // The release point snaps like the press did, so a click that never moved adds no
                 // second point: it paints its one dab.
                 let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
@@ -440,6 +504,10 @@ impl CanvasTool for PaintTool<'_> {
                     stroke.points.push([x, y, pressure]);
                     app.stylus.record_point();
                 }
+            }
+            if let Some(line) = background_connection {
+                stroke.points.insert(0, line.from);
+                stroke.line = true;
             }
             super::strokes::finish(app, stroke);
             app.trail = None;
@@ -450,6 +518,7 @@ impl CanvasTool for PaintTool<'_> {
         let Self { scope, state } = self;
         scope.with_app(|app| {
             drop_stroke(app, state);
+            state.bucket = None;
             with_resize(app, |r, app| r.cancel(app, cx));
             // A cancelled right-press (Escape) ends the HUD whoever opened it; the held button's release is then no gesture.
             crate::color_hud::close(&mut app.ui);
@@ -539,3 +608,11 @@ impl CanvasTool for PaintTool<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "paint_bucket_release_tests.rs"]
+mod paint_bucket_release_tests;
+
+#[cfg(test)]
+#[path = "paint_tool_shift_drag_no_connect_tests.rs"]
+mod paint_tool_shift_drag_no_connect_tests;

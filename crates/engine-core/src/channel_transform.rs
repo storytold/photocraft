@@ -217,6 +217,10 @@ pub(crate) struct Plane {
 }
 
 impl Plane {
+    pub(crate) fn target(&self) -> crate::channel_cmds::Target {
+        crate::channel_cmds::target_of(&self.params)
+    }
+
     pub(crate) fn original_area(&self) -> Option<Rect> {
         self.area
     }
