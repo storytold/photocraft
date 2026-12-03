@@ -931,6 +931,7 @@ view.clearSlices
 file.export.saveForWebLegacy
 file.export.exportPreferences
 file.export.quickExport
+file.export.share
 file.generate.imageAssets
 file.automate.contactSheetII
 file.automate.createDroplet
