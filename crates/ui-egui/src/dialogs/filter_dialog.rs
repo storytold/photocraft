@@ -389,6 +389,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == "image.mode.colorTable" {
         list.extend(crate::color_table_ui::rows(app));
     }
+    // Convert to Shape offers only Tolerance; the remaining options are for command callers.
+    if command == "select.convertToShape" {
+        list.retain(|p| p.key == "tolerance");
+    }
     // Rotate Canvas: one row of its own, without the Interpolation row (#14462).
     if command == super::rotate_canvas_ui::COMMAND {
         list = super::rotate_canvas_ui::params();
