@@ -69,3 +69,23 @@ fn the_properties_panel_stop_picker_keeps_its_title() {
     let texts = painted(&mut app);
     assert!(texts.iter().any(|t| t == "Color Picker (Stop Color)"), "the Properties panel's picker keeps its title: {texts:?}");
 }
+
+#[test]
+fn gradient_stop_picker_titles_are_translated_in_french() {
+    use crate::i18n::{Lang, needs_catalogs, with_language};
+
+    if !needs_catalogs() {
+        return;
+    }
+    let fr = Lang::from_code("fr").unwrap();
+    let cases: [(fn(&mut PhotocraftApp, LayerId, usize), &str); 2] =
+        [(super::edit_canvas_stop_color, "Sélecteur de couleurs"), (super::edit_stop_color, "Sélecteur de couleurs (Couleur du point)")];
+    for (open, title) in cases {
+        let (mut app, _) = app_with_three_stops();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        with_language(fr, || open(&mut app, layer, 0));
+        assert!(crate::color_picker_ui::top(&app).is_some(), "the stop opens the picker");
+        let texts = painted(&mut app);
+        assert!(texts.iter().any(|t| t == title), "expected the translated title {title:?}: {texts:?}");
+    }
+}
