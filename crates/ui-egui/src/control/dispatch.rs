@@ -169,11 +169,17 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     // result). `ui.menu.invoke` behaves like a menu click, so it may open the dialog.
     if req.method == "engine.execute" && photocraft_engine::commands::find(id).is_some() {
         return run_waiting(app, wait, |app| {
-            // These bypass `menus::invoke`: a Type box drag in progress applies its box first.
-            crate::type_box_preview::end_drag(app);
+            // These bypass `menus::invoke`: apply a live Type box first unless only its view changes.
+            if id != photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND {
+                crate::type_box_preview::end_drag(app);
+            }
+            let revealed = (id == "layer.select").then(|| crate::layer_reveal::mark(app));
             let previous = std::mem::replace(&mut app.programmatic_playback, true);
             let result = app.run(id, params);
             app.programmatic_playback = previous;
+            if let Some(revealed) = revealed {
+                crate::layer_reveal::file(app, revealed);
+            }
             result
         });
     }
@@ -541,6 +547,7 @@ impl ToolSet {
         let gradient_before = app.ui.tool_options.clone();
         if let Some(mode) = self.gradient_blend {
             app.ui.tool_options.gradient_blend_mode = mode;
+            app.ui.tool_options.gradient_behind = false;
         }
         if let Some(v) = &self.stroke_trace {
             app.stroke_trace.set(v);
