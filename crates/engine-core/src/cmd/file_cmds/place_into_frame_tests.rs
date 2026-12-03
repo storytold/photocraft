@@ -1,8 +1,9 @@
 //! #19680: importing or replacing a frame image through Place Embedded.
 
 use photocraft_codecs::{ChannelLayout, Format, Image, encode};
+use photocraft_doc::SmartSource;
 
-use super::{LayerContent, LayerId, Session, SmartSource, Value, json, place_bytes};
+use super::{LayerContent, LayerId, Session, Value, json, place_bytes};
 use crate::jobs::{JobOutcome, Started};
 
 fn png(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
