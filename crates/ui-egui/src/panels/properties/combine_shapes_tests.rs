@@ -157,18 +157,63 @@ fn properties_combine_keeps_unsupported_background_and_mask_contexts_safe() {
 }
 
 #[test]
-fn properties_combine_rejects_locked_shapes_without_an_edit() {
-    let mut app = fixture();
-    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+fn properties_combine_follows_the_menu_lock_policy() {
+    let locked = || {
+        let mut app = fixture();
+        app.run("layer.lockLayers", json!({"all": true})).unwrap();
+        app
+    };
+    let (merge, ordinary) = OPERATIONS.split_last().unwrap();
+    // The four Boolean operations can combine locked shapes (issue #18452). The top layer
+    // keeps its own lock, and one Undo restores both original locked layers.
+    for &(command, label) in ordinary {
+        let app = locked();
+        let state = app.session.active().unwrap();
+        let selected = state.selected_layers();
+        assert_eq!(selected.len(), 2);
+        let mut layers = state.doc.layers.iter().filter(|layer| selected.contains(&layer.id));
+        let bottom = layers.next().unwrap();
+        let top = layers.next().unwrap();
+        assert!(bottom.locks.all && top.locks.all, "both shape layers start locked");
+        let (bottom, top, top_locks) = (bottom.id, top.id, top.locks);
+        let before = state.doc.clone();
+        let history = state.history.past_len();
+        let mut reference = photocraft_engine::Session::new();
+        reference.add_document((*before).clone(), None);
+        reference.restore_layer_selection(state.active_layer, selected, state.layer_anchor).unwrap();
+        let mut reference = PhotocraftApp::new(reference, crate::Services::default());
+        assert!(crate::menus::is_enabled(&reference, command), "{command}: menu accepts locked shapes");
+        let ctx = reference.ctx().clone();
+        crate::menus::invoke(&mut reference, &ctx, command, json!({})).unwrap();
+
+        let mut h = harness(app, 1200.0, 1.0);
+        assert!(!h.get_by_label(label).accesskit_node().is_disabled(), "{command}: Properties matches the menu");
+        h.get_by_label(label).click();
+        h.run_steps(4);
+        let state = h.state().session.active().unwrap();
+        let expected = reference.session.active().unwrap();
+        assert_eq!(state.doc, expected.doc, "{command}: full menu result");
+        assert_eq!(state.selected_layers(), expected.selected_layers(), "{command}: menu selection");
+        assert!(state.doc.layer(bottom).is_none(), "{command}: the lower layer was combined");
+        assert_eq!(state.doc.layer(top).unwrap().locks, top_locks, "{command}: keep the result layer's locks");
+        assert_eq!(state.history.past_len(), history + 1, "{command}: one edit");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(3);
+        assert_eq!(h.state().session.active().unwrap().doc, before, "{command}: Undo restores both shapes and locks");
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), history);
+    }
+
+    // Merge Shape Components is not covered by that exception and still refuses a locked shape.
+    let app = locked();
     let before = app.session.active().unwrap().doc.clone();
     let history = app.session.active().unwrap().history.past_len();
     let mut h = harness(app, 1200.0, 1.0);
-    for (_, label) in OPERATIONS {
-        h.get_by_label(label).click();
-        h.run_steps(3);
-        assert_eq!(h.state().session.active().unwrap().doc, before);
-        assert_eq!(h.state().session.active().unwrap().history.past_len(), history);
-    }
+    let enabled = crate::menus::is_enabled(h.state(), merge.0);
+    assert_eq!(!h.get_by_label(merge.1).accesskit_node().is_disabled(), enabled);
+    h.get_by_label(merge.1).click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.active().unwrap().doc, before);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), history);
 }
 
 #[test]
