@@ -41,7 +41,7 @@ fn creation() -> Vec<CommandSpec> {
                 let id = s.edit("New Group", |doc, active| {
                     let name = opts.name.clone().unwrap_or_else(|| doc.next_layer_name("Group"));
                     let mut group = Layer::group(name, vec![]);
-                    opts.apply(&mut group);
+                    opts.apply(&mut group, false);
                     let bg = crate::background_cmds::background_id(doc);
                     let id = crate::layer_place::insert_new(doc, *active, group, place);
                     crate::background_cmds::keep_background_at_bottom(bg, doc)?;
@@ -306,6 +306,9 @@ fn merging() -> Vec<CommandSpec> {
                 let mut bg = Layer::raster("Background", fmt);
                 bg.locks.transparency = true;
                 bg.locks.position = true;
+                if let Some(background) = doc.background().filter(|layer| layer.visible) {
+                    bg.id = background.id;
+                }
                 *crate::pixels_mut(&mut bg)? = photocraft_compose::flatten_to_surface(doc, fmt, Some([1.0, 1.0, 1.0]));
                 *active = Some(bg.id);
                 doc.layers = vec![bg].into();
@@ -487,7 +490,7 @@ fn props_label(p: &Value) -> &'static str {
         p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "layers" | "coalesce")).collect()).unwrap_or_default();
     match changed.as_slice() {
         ["visible"] => "Layer Visibility",
-        ["opacity"] => "Opacity Change",
+        ["opacity"] => "Master Opacity Change",
         ["fill"] => "Fill Opacity Change",
         ["blend"] => "Blending Change",
         ["name"] => "Rename Layer",

@@ -5,7 +5,20 @@
 //! layer (or group) between a base and its clipped layers never becomes their (empty) base.
 //! Artboards are never nested or clipped: a new one goes to the top level.
 
+use std::collections::HashSet;
+
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerPath, MAX_GROUP_DEPTH};
+
+/// Topmost of several selected root layers when none of them is a group.
+pub(crate) fn topmost_ungrouped_selection(doc: &Document, selected: &[LayerId]) -> Option<LayerId> {
+    if selected.len() < 2 {
+        return None;
+    }
+    let ids: HashSet<LayerId> = selected.iter().copied().collect();
+    let mut root = doc.layers.iter().rev().filter(|layer| layer.children().is_none() && ids.contains(&layer.id));
+    let top = root.next()?;
+    (root.count() + 1 == ids.len()).then_some(top.id)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {

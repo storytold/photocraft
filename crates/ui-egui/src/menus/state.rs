@@ -5,6 +5,14 @@ use photocraft_engine::color_cmds::ColorExt;
 use super::invoke::{panel_alias, proof_preset, workspace_id};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 
+#[cfg(test)]
+#[path = "type_paste_lorem_greyed_tests.rs"]
+mod type_paste_lorem_greyed_tests;
+
+#[cfg(test)]
+#[path = "../stack_mode_check_mark_tests.rs"]
+mod stack_mode_check_mark_tests;
+
 /// Whether View › Zoom Out has stopped at a document-specific minimum.
 pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
     let Some(document) = app.session.active() else { return false };
@@ -14,6 +22,25 @@ pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
     // The lowest ladder stop stays available. Compare other minima in the view's precision:
     // 20% stored in the view is slightly above 20% stored in the scheme.
     minimum > scheme.rungs[0] && app.current_zoom() <= minimum as f32
+}
+
+/// The layer-opacity History name belongs in Edit > Undo only when Undo reaches that document step.
+pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
+    if crate::vector_ui::pen_can_undo(app)
+        || crate::transform_tool::is_enabled(app, "edit.undo").is_some()
+        || crate::crop_ui::is_enabled(app, "edit.undo").is_some()
+        || crate::caf_ui::owns_history_shortcuts(app)
+        || (app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty())
+    {
+        return None;
+    }
+    if let Some(label) = crate::actions::library::edit_undo_label(app) {
+        return Some(label);
+    }
+    match app.session.active()?.history.undo_label()? {
+        "Master Opacity Change" => Some("Undo Master Opacity Change"),
+        _ => None,
+    }
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
@@ -58,8 +85,12 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if let Some(e) = crate::workspace_ui::is_enabled(app, id) {
         return e;
     }
-    if crate::analysis::handles(id) {
-        return true;
+    if let Some(enabled) = crate::analysis::enabled(app, id) {
+        return enabled;
+    }
+    // The view command wrapper otherwise uses the engine's document-level availability.
+    if id == "type.pasteLoremIpsum" {
+        return app.ui.text_edit.is_some() && app.session.is_enabled(id);
     }
     if let Some(e) = crate::view_cmds::is_enabled(app, id) {
         return e;
@@ -100,6 +131,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "window.togglePanels" => true,
         // With one document open the key stays quiet, as in Photoshop, rather than reporting why.
         "window.nextDocument" | "window.previousDocument" => app.session.active().is_some(),
+        // Home over the open documents, or back to them (the Home rail's Home row fires it, #16802). With no document
+        // open there is nothing behind Home.
+        "window.home" => !app.session.documents().is_empty(),
         i if panel_alias(i).is_some() || workspace_id(i).is_some() => true,
         i if proof_preset(i).is_some() => app.session.active().is_some(),
         // "Custom…" is the full Proof Setup dialog.
@@ -160,7 +194,7 @@ fn panel_of(id: &str) -> Option<&str> {
 
 /// Is a UI-level toggle currently on (for checkmarks)?
 pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    use photocraft_doc::{ColorMode, SampleType};
+    use photocraft_doc::{ColorMode, LayerContent, SampleType, StackMode};
     if let Some(c) = crate::view_cmds::checked(app, id) {
         return Some(c);
     }
@@ -180,6 +214,10 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     // that warp (#9798).
     if id == "edit.transform.warp" {
         return Some(crate::transform_tool::warps_active_layer(app));
+    }
+    if let Some(mode) = id.strip_prefix("layer.smartObjects.stackMode.").and_then(StackMode::from_id) {
+        let active_layer = app.session.active().and_then(|d| d.doc.layer(d.active_layer?));
+        return Some(matches!(active_layer.map(|layer| &layer.content), Some(LayerContent::Smart(smart)) if smart.stack_mode == Some(mode)));
     }
     if id == "view.proofColors" || id == "view.gamutWarning" {
         let Some(d) = app.session.active() else { return Some(false) };
@@ -259,6 +297,11 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     }
     if id == "edit.fade" {
         return translated_fade_label(lang, label);
+    }
+    if id == "edit.undo"
+        && let Some(step) = label.strip_prefix("Undo ").filter(|step| *step == "Master Opacity Change")
+    {
+        return format!("{} {}", crate::i18n::tr_id(lang, id, "Undo"), crate::i18n::tr(lang, step));
     }
     crate::i18n::tr_id(lang, id, label).to_string()
 }

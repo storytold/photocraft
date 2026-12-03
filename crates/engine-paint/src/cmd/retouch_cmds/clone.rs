@@ -359,8 +359,12 @@ impl LiveRetouch {
         let sel = doc.selection.clone();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, id, p)?;
         let pre_surf = surf.clone();
-        // As `stroke_coverage`, which the commit uses.
-        let renderer = photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0);
+        // Use the same coverage policy as the command's replay path.
+        let renderer = if cmd == "paint.historyBrush" && !flag(p, "eraseToHistory", false) {
+            photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush)
+        } else {
+            photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0)
+        };
         let opacity = stroke.brush.opacity;
         let brush = Box::new(stroke.brush.clone());
         let paint = match paint {
