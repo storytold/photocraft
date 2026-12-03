@@ -149,6 +149,9 @@ struct Join {
     slots: usize,
     /// The arrays being joined, outermost first.
     path: Vec<JsObject>,
+    /// The objects whose `toString` or `valueOf` is being looked up or run (OrdinaryToPrimitive),
+    /// outermost first.
+    ordinary: Vec<JsObject>,
 }
 
 /// What calling a `toString` or `valueOf` gave.
@@ -193,11 +196,23 @@ impl Join {
             let s = r.to_string(ctx)?;
             return self.push(&s);
         }
-        // OrdinaryToPrimitive(o, string).
+        // OrdinaryToPrimitive(o, string). An object met again while its own conversion runs
+        // is '', as the engine has it, before its methods are read again.
+        if self.path.iter().chain(&self.ordinary).any(|p| JsObject::equals(p, &o)) {
+            return Ok(());
+        }
+        self.ordinary.push(o.clone());
+        let result = self.ordinary_to_string(&o, ctx);
+        self.ordinary.pop();
+        result
+    }
+
+    /// Append OrdinaryToPrimitive(`o`, string): `toString`, then `valueOf`.
+    fn ordinary_to_string(&mut self, o: &JsObject, ctx: &mut Context) -> JsResult<()> {
         for name in ["toString", "valueOf"] {
             let method = o.get(JsString::from(name), ctx)?;
             let Some(f) = method.as_callable() else { continue };
-            match self.call(&o, &f, ctx)? {
+            match self.call(o, &f, ctx)? {
                 Converted::Appended => return Ok(()),
                 Converted::Value(r) if !r.is_object() => {
                     let s = r.to_string(ctx)?;
@@ -456,10 +471,14 @@ mod tests {
         for _ in 0..200_000 {
             deep = Value::Array(vec![deep]);
         }
-        let err = from_json(&deep, &mut ctx).unwrap_err();
-        assert!(err.to_string().contains("nested too deeply"), "{err}");
-        // serde_json's own drop recursion is not ours to fix: leak the test value.
-        std::mem::forget(deep);
+        let result = from_json(&deep, &mut ctx).map(|_| ()).map_err(|e| e.to_string());
+        // serde_json drops a nested value recursively: take the chain apart one level at a time
+        // first, so a failed assertion below unwinds without overflowing the stack.
+        while let Value::Array(mut items) = deep {
+            deep = items.pop().unwrap_or(Value::Null);
+        }
+        let err = result.unwrap_err();
+        assert!(err.contains("nested too deeply"), "{err}");
         let mut ok = json_of_depth(MAX_DEPTH - 1);
         assert!(from_json(&ok, &mut ctx).is_ok());
         ok = json_of_depth(MAX_DEPTH + 1);

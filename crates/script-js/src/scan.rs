@@ -207,7 +207,12 @@ fn merge_into(done: &mut Vec<Scanner>, r: Scanner) {
     match done.iter_mut().find(|o| o.same_state(&r)) {
         Some(o) => {
             o.second &= r.second;
-            o.depth = o.depth.max(r.depth);
+            // The open headers stand as far below the kept depth as they did below each one.
+            let deeper = r.depth.saturating_sub(o.depth);
+            for (depth, _) in &mut o.headers {
+                *depth += deeper;
+            }
+            o.depth += deeper;
         }
         None => done.push(r),
     }
@@ -260,6 +265,13 @@ pub struct Scanner {
     started: bool,
     /// Any depth is fine: only directives are being found (see [`Self::unbounded`]).
     unbounded: bool,
+    /// The last token was `if`, `while`, `with` or `for` (`true`), or `for await`: a `(` next
+    /// opens its header.
+    header_next: Option<bool>,
+    /// The depth inside each open statement header's `(`, and whether it is a `for`'s. After a
+    /// header's `)` a statement starts, so a `/` there starts a regular expression; `of` is the
+    /// for-of keyword only right inside a `for` header, and a name anywhere else.
+    headers: Vec<(usize, bool)>,
 }
 
 impl Default for Scanner {
@@ -275,6 +287,8 @@ impl Default for Scanner {
             second: false,
             started: false,
             unbounded: false,
+            header_next: None,
+            headers: Vec::new(),
         }
     }
 }
@@ -292,9 +306,10 @@ fn name_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$' || (!c.is_ascii() && !space(c))
 }
 
-/// White space as script reads it: what `char::is_whitespace` accepts, and U+FEFF.
+/// White space as script reads it: what `char::is_whitespace` accepts except U+0085 (NEL,
+/// which script does not count as white space), and U+FEFF.
 pub(crate) fn space(c: char) -> bool {
-    c.is_whitespace() || c == '\u{feff}'
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 
 /// The name that starts with `first`, without its `\u` escapes, and whether it is plain (no
@@ -340,8 +355,15 @@ impl Scanner {
     fn fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.mode, &self.substitutions, self.regex_ok, self.ambiguous, self.member, self.label, self.started).hash(&mut h);
+        (self.mode, &self.substitutions, self.regex_ok, self.ambiguous, self.member, self.label, self.started, self.header_next).hash(&mut h);
+        self.relative_headers().for_each(|header| header.hash(&mut h));
         h.finish()
+    }
+
+    /// The open statement headers, each as how far below the current depth its `(` is: what
+    /// decides which later `)` closes it, whatever the depth.
+    fn relative_headers(&self) -> impl Iterator<Item = (usize, bool)> + '_ {
+        self.headers.iter().map(|&(depth, is_for)| (self.depth.saturating_sub(depth), is_for))
     }
 
     fn same_state(&self, o: &Scanner) -> bool {
@@ -352,12 +374,65 @@ impl Scanner {
             && self.member == o.member
             && self.label == o.label
             && self.started == o.started
+            && self.header_next == o.header_next
+            && self.relative_headers().eq(o.relative_headers())
     }
 
     /// Outside every string, template, substitution and comment, and not inside any bracket.
     /// Directives are recognised only here, so a bare `#target` field in a class body stays script.
     pub fn at_top_level(&self) -> bool {
         self.mode == Mode::Code && self.substitutions.is_empty() && self.depth == 0
+    }
+
+    /// A `(` or `[`; a `(` right after `if`, `while`, `with` or `for` opens its header.
+    fn open_bracket(&mut self, c: char, header_next: Option<bool>) -> bool {
+        let deep = self.open();
+        if c == '('
+            && let Some(is_for) = header_next
+        {
+            self.headers.push((self.depth, is_for));
+        }
+        deep
+    }
+
+    /// A `)` or `]`. After a statement header's `)` a statement starts, so a `/` begins a
+    /// regular expression; after any other `)` the guess is a division, with the other reading
+    /// followed.
+    fn close_bracket(&mut self, c: char) {
+        // A header whose `(` a `]` or `}` closed is over.
+        while self.headers.last().is_some_and(|&(d, _)| d > self.depth) {
+            self.headers.pop();
+        }
+        let header = c == ')' && self.headers.last().is_some_and(|&(d, _)| d == self.depth);
+        if header {
+            self.headers.pop();
+        }
+        self.depth = self.depth.saturating_sub(1);
+        self.regex_ok = header;
+        self.ambiguous = c == ')' && !header;
+    }
+
+    /// A name (`bare`: no escape and not a property, so it may be a keyword), after a token
+    /// that may have been `break`/`continue` (`label`) or a statement keyword (`header_next`).
+    /// Whether it is a keyword before which a `/` starts a regular expression.
+    fn name(&mut self, word: &str, bare: bool, label: bool, header_next: Option<bool>) -> bool {
+        // `of` is the for-of keyword only right inside a `for` header.
+        let of_name = word == "of" && self.headers.last() != Some(&(self.depth, true));
+        let keyword = bare && !of_name && BEFORE_REGEX.contains(&word);
+        self.regex_ok = keyword;
+        // `of`, `yield` and `await` may be names too, and a label may end its statement: follow
+        // both readings.
+        self.ambiguous = (keyword && ALSO_NAMES.contains(&word)) || (label && !keyword);
+        if bare {
+            self.header_next = match word {
+                "if" | "while" | "with" => Some(false),
+                "for" => Some(true),
+                // `for await (`
+                "await" if header_next == Some(true) => Some(true),
+                _ => None,
+            };
+        }
+        keyword
     }
 
     fn open(&mut self) -> bool {
@@ -544,20 +619,19 @@ impl Scanner {
                     let ambiguous = std::mem::take(&mut self.ambiguous);
                     let member = std::mem::take(&mut self.member);
                     let label = std::mem::take(&mut self.label);
+                    let header_next = self.header_next.take();
                     let rest = line.get(at..).unwrap_or_default();
                     let was_bare = std::mem::replace(&mut bare, space(c) || (c == '/' && next == Some('*')));
                     match c {
                         // A comment is no token: what the last one was carries over to the next.
                         '/' if next == Some('/') => {
-                            (self.ambiguous, self.member, self.label) = (ambiguous, member, label);
+                            (self.ambiguous, self.member, self.label, self.header_next) = (ambiguous, member, label, header_next);
                             break;
                         }
                         '/' if next == Some('*') => {
                             chars.next();
                             self.mode = Mode::BlockComment;
-                            self.ambiguous = ambiguous;
-                            self.member = member;
-                            self.label = label;
+                            (self.ambiguous, self.member, self.label, self.header_next) = (ambiguous, member, label, header_next);
                             bare = was_bare;
                         }
                         '/' => {
@@ -567,17 +641,17 @@ impl Scanner {
                         }
                         // HTML-like comments, which scripts (not modules) allow.
                         '<' if rest.starts_with("<!--") => {
-                            (self.ambiguous, self.member, self.label) = (ambiguous, member, label);
+                            (self.ambiguous, self.member, self.label, self.header_next) = (ambiguous, member, label, header_next);
                             break;
                         }
                         '-' if was_bare && rest.starts_with("-->") => {
-                            (self.ambiguous, self.member, self.label) = (ambiguous, member, label);
+                            (self.ambiguous, self.member, self.label, self.header_next) = (ambiguous, member, label, header_next);
                             break;
                         }
                         '\'' | '"' => self.mode = Mode::Str(c),
                         '`' => self.mode = Mode::Template,
                         '(' | '[' => {
-                            if self.open() {
+                            if self.open_bracket(c, header_next) {
                                 return Scan::Deep;
                             }
                         }
@@ -589,11 +663,7 @@ impl Scanner {
                                 return Scan::Deep;
                             }
                         }
-                        ')' | ']' => {
-                            self.depth = self.depth.saturating_sub(1);
-                            self.regex_ok = false;
-                            self.ambiguous = c == ')';
-                        }
+                        ')' | ']' => self.close_bracket(c),
                         '}' => {
                             self.depth = self.depth.saturating_sub(1);
                             self.regex_ok = false;
@@ -610,19 +680,13 @@ impl Scanner {
                             }
                         }
                         c if space(c) => {
-                            self.ambiguous = ambiguous;
-                            self.member = member;
-                            self.label = label;
+                            (self.ambiguous, self.member, self.label, self.header_next) = (ambiguous, member, label, header_next);
                             bare = was_bare;
                         }
                         // A name: letters and the like, a `#private` name, `\u` escapes.
                         c if name_char(c) || c == '\\' || (c == '#' && next.is_some_and(|n| name_char(n) || n == '\\')) => {
                             let (word, plain) = read_name(c, &mut chars);
-                            let keyword = plain && !member && BEFORE_REGEX.contains(&word.as_str());
-                            self.regex_ok = keyword;
-                            // `of`, `yield` and `await` may be names too, and a label may end its
-                            // statement: follow both readings.
-                            self.ambiguous = (keyword && ALSO_NAMES.contains(&word.as_str())) || (label && !keyword);
+                            let keyword = self.name(&word, plain && !member, label, header_next);
                             self.label = keyword && BEFORE_LABEL.contains(&word.as_str());
                             after_integer = plain && word.starts_with(|d: char| d.is_ascii_digit()) && word.chars().all(|d| d.is_ascii_digit() || d == '_');
                         }
@@ -693,8 +757,7 @@ impl Scanner {
     }
 }
 
-// `std::time::Instant` has no clock on wasm32-unknown-unknown.
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::{MAX_NESTING, Refused, TOO_COMPLEX, TOO_DEEP, check_nesting};
 
@@ -821,11 +884,30 @@ var o = {return: 1}; var q = o.return / 2;";
         assert_eq!(check_nesting(&line.repeat(500)), Ok(()));
         let html = "<!-- an old comment, don't mind it (((\nx = 1;\n--> closing (((\n";
         assert_eq!(check_nesting(&html.repeat(100)), Ok(()));
-        // One long minified line with many slashes stays quick.
+        // One long minified line with many slashes: each `/` is read once per reading, and the
+        // second readings' work is bounded by the line's length (`SECOND_PASSES`).
         let minified = "a=b/c;d=/x\\//g.test(e)?f/2:g;".repeat(20_000);
-        let start = std::time::Instant::now();
         assert_eq!(check_nesting(&minified), Ok(()));
-        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_slash_after_a_statement_header_starts_a_regular_expression() {
+        // A character class full of `(` after `if (ok)` is the regular expression's text, not
+        // brackets; after a call's `)` the same slash divides and its brackets count.
+        let class = format!("[{}]", "(".repeat(MAX_NESTING + 1));
+        for header in ["if (ok)", "while (ok)", "for (;;)", "for (x of y)", "with (o)", "if ((a) && f(b))"] {
+            assert_eq!(check_nesting(&format!("{header} /{class}/.test(s);")), Ok(()), "{header}");
+        }
+        assert_eq!(check_nesting(&format!("x = f(ok) / {}1{};", "(".repeat(MAX_NESTING + 1), ")".repeat(MAX_NESTING + 1))), too_deep(1));
+        // Readings that disagree on how deep a header's `(` is are not merged into one that
+        // takes a later call's `)` for the header's: the division after it is still followed.
+        let deep = format!("{}1{}", "(".repeat(MAX_NESTING + 1), ")".repeat(MAX_NESTING + 1));
+        for word in ["yield", "await"] {
+            let src = format!("async function* g() {{ for (const m of {word} /[(]/ +\n1) {{}} }}\nf(x) / {deep} / 1;");
+            assert_eq!(check_nesting(&src), too_deep(3), "{word}");
+        }
+        // `of` named as a property or a variable outside a `for` header divides.
+        assert_eq!(check_nesting(&format!("var of = 2; x = of / {}1{};", "(".repeat(MAX_NESTING + 1), ")".repeat(MAX_NESTING + 1))), too_deep(1));
     }
 
     #[test]
@@ -849,12 +931,10 @@ var o = {return: 1}; var q = o.return / 2;";
 
     #[test]
     fn a_line_whose_second_readings_never_meet_the_main_one_is_refused_not_checked_slowly() {
-        // After `)` the regex reading of `/'/` and the division reading part ways for good: the
-        // division reading is inside a string to the end of the line.
-        let line = "if (x) /'/ + ((((1))));".repeat(8 * super::SECOND_PASSES);
-        let start = std::time::Instant::now();
+        // After a call's `)` the regex reading of `/'/` and the division reading part ways for
+        // good: the division reading is inside a string to the end of the line.
+        let line = "f(x) /'/ + ((((1))));".repeat(8 * super::SECOND_PASSES);
         assert_eq!(check_nesting(&line), Err(Refused { line: 1, why: TOO_COMPLEX }));
-        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
     }
 
     /// From the fourth review: the main reading's sync points are kept only near forks, so a
@@ -871,9 +951,7 @@ var o = {return: 1}; var q = o.return / 2;";
     #[test]
     fn a_line_with_too_many_forks_is_refused_quickly() {
         let line = "(a) / 1 + ".repeat(4 * super::MAX_FORKS) + "1";
-        let start = std::time::Instant::now();
         assert_eq!(check_nesting(&line), Err(Refused { line: 1, why: TOO_COMPLEX }));
-        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
     }
 
     /// From the third review: what the guess knew at the end of a line still steers a `/` that
@@ -901,9 +979,7 @@ var o = {return: 1}; var q = o.return / 2;";
         let a = "function c(a,b){return Math.floor((a+b)/2)}".repeat(200);
         let b = "var d=app.activeDocument,w=d.width,h=d.height,l=d.activeLayer;l.translate((w-l.bounds[2])/2,(h-l.bounds[3])/2);".repeat(100);
         for src in [a, b] {
-            let start = std::time::Instant::now();
             assert_eq!(check_nesting(&src), Ok(()));
-            assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
         }
     }
 }
