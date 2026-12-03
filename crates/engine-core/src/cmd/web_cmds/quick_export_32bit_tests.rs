@@ -7,7 +7,7 @@ use crate::Session;
 
 fn document(depth: u32, background: &str, alpha: f32) -> Session {
     let mut session = crate::session();
-    session.execute("file.new", json!({"width": 4, "height": 1, "depth": depth, "background": background})).unwrap();
+    session.execute("file.new", json!({"width": 4, "height": 1, "depth": depth, "background": background, "profile": "none"})).unwrap();
     session
         .edit("Paint samples", |doc, _| {
             let fmt = doc.pixel_format();

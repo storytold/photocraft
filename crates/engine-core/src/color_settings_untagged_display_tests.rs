@@ -384,7 +384,7 @@ fn converting_an_untagged_document_to_working_leaves_its_samples() {
 #[test]
 fn an_untagged_indexed_document_follows_the_mode_default_until_it_becomes_rgb() {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 8, "height": 8, "background": "#ff0000"})).unwrap();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "#ff0000", "profile": "none"})).unwrap();
     s.execute("edit.colorSettings", json!({"workingRgb": "prophoto-compat"})).unwrap();
     s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "colors": 8})).unwrap();
     // Indexed is not one of the two modes the item measures: it keeps the mode's built-in default.
