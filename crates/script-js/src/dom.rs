@@ -856,8 +856,9 @@ fn layer_translate(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
 /// Move layer `id` relative to `rel` (a layer, or the document) by `placement`.
 fn move_layer(ctx: &mut Context, doc: DocKey, id: u64, rel: &JsValue, placement: Option<&JsValue>) -> JsResult<()> {
     let (target, position) = destination(ctx, doc, rel, placement)?;
+    // Beside itself it stays where it is; into itself it can't go, which says so.
     if target == id {
-        return Ok(());
+        return if position == "into" { Err(error("a layer can't be moved into itself")) } else { Ok(()) };
     }
     edit(ctx, doc, "layer.moveTo", json!({ "layer": id, "target": target, "position": position }))?;
     Ok(())

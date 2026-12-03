@@ -487,6 +487,10 @@ fn a_layer_moves_to_the_beginning_or_the_end_of_a_group() {
     let first = lines[0].split(',').next_back().map(str::to_owned);
     assert_eq!(first.as_deref(), Some("X"), "{lines:?}");
     assert_eq!(lines[1].split(',').next(), Some("X"), "{lines:?}");
+    // A group can't go into itself: refused, not a silent success.
+    let lines =
+        run(&s, "var g = app.activeDocument.layerSets[0]; try { g.move(g, ElementPlacement.INSIDE); $.writeln('moved'); } catch (e) { $.writeln('refused'); }");
+    assert_eq!(lines, ["refused"]);
 }
 
 /// A stop that lands on a document read inside `try` is not caught: every budget that stops
