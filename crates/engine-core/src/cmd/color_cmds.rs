@@ -1364,16 +1364,26 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     // An untagged document starts in Color Settings' working space, the space the canvas shows it
     // in, not in the mode's built-in default (#14224).
     let untagged = s.color().untagged_profile(doc);
-    if preserve_indexed_rgb {
-        s.edit("Mode Change", |doc, _| {
+    s.edit("Mode Change", |doc, _| {
+        // The transparent Exact Index's locks belong only to Indexed mode.
+        if doc.mode == ColorMode::Indexed
+            && mode != ColorMode::Indexed
+            && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+            && let Some(layer) = doc.background_mut()
+        {
+            layer.locks.transparency = false;
+            layer.locks.position = false;
+            layer.locks.artboard = false;
+        }
+        if preserve_indexed_rgb {
             doc.mode = ColorMode::Rgb;
             doc.color_table = None;
             doc.duotone = None;
             Ok(())
-        })?;
-    } else {
-        s.edit("Mode Change", |doc, _| convert_document_from(doc, &untagged, &dst, intent, bpc))?;
-    }
+        } else {
+            convert_document_from(doc, &untagged, &dst, intent, bpc)
+        }
+    })?;
     Ok(json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc }))
 }
 

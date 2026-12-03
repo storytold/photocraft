@@ -441,6 +441,13 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         let num = |k: &str| p.get(k).and_then(Value::as_f64).is_some_and(|v| v < 1.0);
         let blends = p.get("blend").and_then(Value::as_str).and_then(parse_blend).is_some_and(|b| b != photocraft_color::BlendMode::Normal);
         for &id in &ids {
+            if doc.mode == photocraft_color::ColorMode::Indexed
+                && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+                && doc.is_background(id)
+                && p.get("visible").and_then(Value::as_bool) == Some(false)
+            {
+                return Err(bad("layer.setProps", "the Index layer cannot be hidden"));
+            }
             if num("opacity") || num("fill") || blends {
                 crate::extra_cmds::background_to_layer(doc, id);
             }

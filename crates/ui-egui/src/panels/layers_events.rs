@@ -101,6 +101,12 @@ fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, 
     for row in &toggle.rows {
         match (toggle.column, row) {
             (LayerColumn::Visibility, LayerRowKey::Layer(id)) => {
+                if doc.mode == photocraft_color::ColorMode::Indexed
+                    && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+                    && doc.is_background(*id)
+                {
+                    continue;
+                }
                 if layer(id).is_some_and(|l| l.visible != on) {
                     let mut p = json!({"layer": id.0, "visible": on});
                     if let Some(key) = &coalesce {
@@ -382,6 +388,9 @@ fn activate(
         LayerRowKey::Layer(id) => {
             let Some(l) = doc.layer(id) else { return };
             if doc.is_background(id) {
+                if doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some()) {
+                    return;
+                }
                 // A plain double-click asks with the New Layer dialog, as the menu entry does (null params); ⌥ converts
                 // at once with the defaults (#14819). The event carries no modifiers, so they are read here.
                 let at_once = ctx.input(|i| i.modifiers.alt);
