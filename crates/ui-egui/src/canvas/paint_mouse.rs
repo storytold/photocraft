@@ -74,6 +74,9 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
         // The Eraser starts with its Reset Tool tip and no smoothing (#11936), keeping the outgoing
         // opacity and flow as before (a first use's are not measured).
         None if tool == Tool::Eraser => BrushSettings { opacity: current.opacity, flow: current.flow, ..fresh_brush(tool, &current) },
+        // Quick Selection starts with its compact picker's measured tip (#12928); its size stays the
+        // outgoing brush's (the first-use size is #12929's).
+        None if tool == Tool::QuickSelection => BrushSettings { size: current.size, ..fresh_brush(tool, &current) },
         None => {
             let fresh = BrushSettings::default();
             let (opacity, flow) = match tool {
@@ -143,6 +146,9 @@ const COLOR_REPLACEMENT_TIP: (f32, f32, f32) = (13.0, 1.0, 0.25);
 /// The Adjustment Brush's starting tip (#12519): a 100 px soft round (hardness 0 %). Its spacing
 /// was not measured, so it stays the default brush's.
 const ADJUSTMENT_BRUSH_TIP: (f32, f32) = (100.0, 0.0);
+/// Quick Selection's tip in its compact picker (#12928): hardness 100 % and spacing 25 %. Its size
+/// is a separate item and stays the default brush's.
+const QUICK_SELECTION_TIP: (f32, f32) = (1.0, 0.25);
 
 /// `tool`'s brush as it starts out (Reset Tool, #2825): the default brush at Photoshop's
 /// smoothing, with the session's own fields of `current`. The Brush tool's tip is
@@ -151,8 +157,9 @@ const ADJUSTMENT_BRUSH_TIP: (f32, f32) = (100.0, 0.0);
 /// [`HEALING_BRUSH_TIP`], the Burn, Dodge and Sponge tools' [`TONING_TOOL_TIP`], the Clone Stamp's
 /// [`CLONE_STAMP_TIP`] and the Art History Brush's [`ART_HISTORY_BRUSH_TIP`], both with no
 /// smoothing, the Remove tool's size [`REMOVE_TOOL_SIZE`], the Smudge tool's [`SMUDGE_TOOL_TIP`],
-/// the Color Replacement tool's [`COLOR_REPLACEMENT_TIP`] and the Pencil's [`PENCIL_TOOL_TIP`];
-/// the other tools keep the default tip.
+/// the Color Replacement tool's [`COLOR_REPLACEMENT_TIP`], Quick Selection's hardness and spacing
+/// [`QUICK_SELECTION_TIP`] and the Pencil's [`PENCIL_TOOL_TIP`]; the other tools keep the default
+/// tip.
 pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings {
     let mut brush = BrushSettings { smoothing: first_smoothing(), ..BrushSettings::default() };
     match tool {
@@ -191,6 +198,7 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
         }
         Tool::Remove => brush.size = REMOVE_TOOL_SIZE,
         Tool::AdjustmentBrush => (brush.size, brush.hardness) = ADJUSTMENT_BRUSH_TIP,
+        Tool::QuickSelection => (brush.hardness, brush.spacing) = QUICK_SELECTION_TIP,
         _ => {}
     }
     session_fields(current, &brush)

@@ -6,6 +6,8 @@
 //!
 //! The Color Replacement tool's popup (#11931) is the same compact form: [`color_replacement_rows`]
 //! adds the Angle and Roundness fields after Spacing and alerts on a Spacing typed out of range.
+//! Quick Selection's popup (#12928) is the same without the "Tolerance:" select, which belongs to the
+//! erasing and replacing tools: [`quick_selection_rows`].
 //!
 //! The rows edit the caller's copy of the brush; the Tolerance control is a tool option
 //! (`ToolOptions::bg_tolerance_control`, `ToolOptions::cr_tolerance_control`).
@@ -80,7 +82,7 @@ fn warning(ui: &mut egui::Ui) {
 /// key of a Spacing edit, so the caller commits a scrub as one history step.
 pub fn rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> Option<String> {
     let (key, _) = spacing_row(ui, brush);
-    pen_rows(ui, brush, tolerance_control);
+    pen_rows(ui, brush, Some(tolerance_control));
     key
 }
 
@@ -97,6 +99,17 @@ pub struct RowsOutput {
 /// Roundness fields, then the "Size:" and "Tolerance:" selects with their tablet warnings. The Angle
 /// is the brush's own, so it is the value the options bar and the Brush Settings panel show.
 pub fn color_replacement_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> RowsOutput {
+    tip_rows(ui, brush, Some(tolerance_control))
+}
+
+/// Quick Selection's rows under the compact picker's head (#12928): the Color Replacement rows without
+/// the "Tolerance:" select, so Spacing, Angle, Roundness and "Size:".
+pub fn quick_selection_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) -> RowsOutput {
+    tip_rows(ui, brush, None)
+}
+
+/// Spacing, Angle, Roundness and the pen selects; the "Tolerance:" select only with a `tolerance_control`.
+fn tip_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: Option<&mut String>) -> RowsOutput {
     let (spacing_key, spacing_alert) = spacing_row(ui, brush);
     let mut out = RowsOutput { key: spacing_key, out_of_range: spacing_alert };
     let angle = crate::tools::option_cells::number(tl!("Angle"), Bind::bound(&mut brush.angle), -180.0..=180.0).whole().unit("°").show(ui);
@@ -128,8 +141,9 @@ fn spacing_row(ui: &mut egui::Ui, brush: &mut BrushSettings) -> (Option<String>,
     (key, out.out_of_range)
 }
 
-/// The "Size:" and "Tolerance:" pen selects, each with its tablet warning while set to a pen control.
-fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) {
+/// The "Size:" and, with a `tolerance_control`, "Tolerance:" pen selects, each with its tablet warning
+/// while set to a pen control.
+fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: Option<&mut String>) {
     let entries = pen_entries();
     let size = Row::new().show(ui, |ui, _| {
         let control = size_control(brush);
@@ -142,6 +156,7 @@ fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mu
     if let Some(Some(control)) = size.inner {
         set_size_control(brush, &control);
     }
+    let Some(tolerance_control) = tolerance_control else { return };
     Row::new().show(ui, |ui, _| {
         let picked = Select::new(tl!("Tolerance:"), Bind::given(tolerance_control.clone()), &entries).show(ui).events.committed().cloned();
         if warns(tolerance_control) {
