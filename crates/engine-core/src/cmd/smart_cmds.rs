@@ -297,7 +297,7 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         spec!("layer.smartObjects.updateModifiedContent", "Update Modified Content", SO, r##"{"layer":id?}"##, has_linked, |s, p| {
             let id = layer_param(s, p)?;
-            s.edit("Update Modified Content", |doc, _| refresh_link_or_fail(doc, id, true))?;
+            s.edit("Update Modified Smart Object", |doc, _| refresh_link_or_fail(doc, id, true))?;
             Ok(json!({"layer": id.0}))
         }),
         spec!(

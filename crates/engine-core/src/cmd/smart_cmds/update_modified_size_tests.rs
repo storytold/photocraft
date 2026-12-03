@@ -196,3 +196,25 @@ fn a_copy_that_embeds_its_source_keeps_link_size_only_on_the_original() {
     assert_eq!(copy.source_size, None);
     assert_eq!(smart(&session, id).source_size, Some(size));
 }
+
+#[test]
+fn resetting_transform_records_the_size_it_rerendered_before_the_next_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.png");
+    let original = Size::new(100, 60);
+    write_png(&path, original, Rect::from_size(original), [1.0, 0.0, 0.0, 1.0]);
+    let (mut session, id) = place(&path, 50);
+
+    let changed = Size::new(80, 84);
+    write_png(&path, changed, Rect::from_size(changed), [0.0, 0.0, 1.0, 1.0]);
+    session.execute("layer.smartObjects.resetTransform", json!({"layer": id.0})).unwrap();
+    let reset = smart(&session, id);
+    assert_eq!(reset.source_size, Some(changed));
+    let bounds = reset.cache.as_ref().unwrap().content_bounds();
+    let transform = reset.transform;
+
+    session.execute(UPDATE, json!({"layer": id.0})).unwrap();
+    let updated = smart(&session, id);
+    assert_eq!(updated.transform, transform);
+    assert_eq!(updated.cache.as_ref().unwrap().content_bounds(), bounds);
+}
