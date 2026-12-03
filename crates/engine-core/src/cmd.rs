@@ -124,6 +124,8 @@ pub mod sample_cmds;
 
 pub mod select_extra_cmds;
 pub mod selection_cmds;
+#[cfg(test)]
+mod set_colors_range_tests;
 pub mod slice_cmds;
 pub mod smart_cmds;
 pub mod smartselect_cmds;

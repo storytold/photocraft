@@ -8,13 +8,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Colors",
             [],
             None,
-            r##"{"foreground":"#rrggbb"|[r,g,b,a?]?,"background":same?,"foregroundCmyk":[c,m,y,k]? (inks 0..1 the foreground was picked as: a CMYK document is filled with exactly these),"backgroundCmyk":same?}"##,
+            r##"{"foreground":"#rrggbb"|[r,g,b,a?]? (components 0..1; values outside are clamped to 0..1),"background":same?,"foregroundCmyk":[c,m,y,k]? (inks 0..1 the foreground was picked as: a CMYK document is filled with exactly these),"backgroundCmyk":same?}"##,
             always,
             |s, p| {
                 let cmyk = |key: &str| cmyk_param("tools.setColors", p, key);
                 let (fg_cmyk, bg_cmyk) = (cmyk("foregroundCmyk")?, cmyk("backgroundCmyk")?);
-                let foreground = color_param("tools.setColors", p, "foreground", s.tools.foreground)?;
-                let background = color_param("tools.setColors", p, "background", s.tools.background)?;
+                // Components are clamped to 0..1, so no stored colour is out of range (#19691).
+                let unit = |key: &str, current: [f32; 4]| color_param("tools.setColors", p, key, current).map(|c| c.map(|v| v.clamp(0.0, 1.0)));
+                let foreground = unit("foreground", s.tools.foreground)?;
+                let background = unit("background", s.tools.background)?;
                 s.tools.foreground = foreground;
                 s.tools.background = background;
                 if p.get("foreground").is_some_and(|v| !v.is_null()) || fg_cmyk.is_some() {
