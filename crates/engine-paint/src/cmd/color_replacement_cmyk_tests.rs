@@ -302,7 +302,7 @@ fn a_tagged_cmyk_16_bit_document_blends_through_its_own_profile_too() {
 /// run each value came from: a run of `upstream/main`, or a run of this change.
 fn assert_inks_pinned(what: &str, got: &[f32; 4], want: [f32; 4], quantum: f32) {
     for i in 0..4 {
-        assert!((got[i] - want[i]).abs() < quantum, "{what}: ink {i} is {}, want {}", got[i], want[i]);
+        assert!((got[i] - want[i]).abs() < quantum, "{what}: ink {i} is {}, want {}; inks {got:?}, want {want:?}", got[i], want[i]);
     }
 }
 
