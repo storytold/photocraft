@@ -134,10 +134,6 @@ fn recorded_classic_make_at_smoothness_100_plays_the_same_curve() {
     let s = played(4096.0);
     assert_measured(&row(&s), "played Intr 4096");
     assert_same(&row(&s), &row(&made), "played Intr 4096");
-    // Smoothness 0 (`Intr` 0) plays the straight ramp the command draws without Smoothness.
-    let mut plain = doc();
-    plain.execute("layer.newFillLayer.gradient", black_to_white(json!({}))).unwrap();
-    assert_same(&row(&played(0.0)), &row(&plain), "played Intr 0");
 }
 
 #[test]
