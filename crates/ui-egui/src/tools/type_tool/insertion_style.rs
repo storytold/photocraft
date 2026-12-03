@@ -115,3 +115,63 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
     });
     true
 }
+
+/// The explicit plain-paste action uses the editor's range and the engine's normal insertion rule.
+pub(crate) const PASTE_PLAIN: &str = "edit.pasteSpecial.pasteWithoutFormatting";
+
+#[derive(Clone)]
+struct PlainPasteLabel {
+    document: u64,
+    revision: u64,
+    layer: u64,
+    session: String,
+}
+
+pub(crate) fn plain_paste_enabled(app: &PhotocraftApp) -> bool {
+    use craft::ui::runtime::commands::ClipboardHandle;
+    let editing = app.ui.text_edit.is_some();
+    if let Some(has_text) = &app.services.clipboard_has_text {
+        has_text(editing) && editing
+    } else {
+        editing && ClipboardHandle::of(app.ctx()).has(&["text/plain"])
+    }
+}
+
+pub(crate) fn plain_paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, String> {
+    use craft::ui::runtime::commands::ClipboardHandle;
+    let ed = app.ui.text_edit.clone().ok_or("no text is being edited")?;
+    let text = match app.services.clipboard_get_text.as_mut() {
+        Some(read) => read()?,
+        None => ClipboardHandle::of(app.ctx()).read_text().map_err(|error| error.to_string())?,
+    }
+    .filter(|text| !text.is_empty())
+    .ok_or("the clipboard holds no text")?;
+    crate::type_transform::finish(app);
+    let reply = app
+        .run(PASTE_PLAIN, json!({"layer": ed.layer, "start": ed.caret.min(ed.anchor), "end": ed.caret.max(ed.anchor), "text": text, "coalesce": ed.session}))?;
+    if let Some(caret) = reply["caret"].as_u64().and_then(|n| usize::try_from(n).ok())
+        && let Some(edit) = app.ui.text_edit.as_mut()
+    {
+        edit.caret = caret;
+        edit.anchor = caret;
+    }
+    app.ui.type_insertion_style = None;
+    if let Some(st) = app.session.active() {
+        let label = PlainPasteLabel { document: st.doc.id.0, revision: st.revision, layer: ed.layer, session: ed.session };
+        app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(PASTE_PLAIN), label));
+    }
+    super::focus_editor(app.ctx());
+    Ok(reply)
+}
+
+pub(crate) fn plain_paste_undo_label(app: &PhotocraftApp) -> Option<&'static str> {
+    let ed = app.ui.text_edit.as_ref()?;
+    let st = app.session.active()?;
+    let label = app.ctx().data(|data| data.get_temp::<PlainPasteLabel>(egui::Id::unique(PASTE_PLAIN)))?;
+    (label.document == st.doc.id.0 && label.revision == st.revision && label.layer == ed.layer && label.session == ed.session)
+        .then_some("Undo Paste Text with no Formatting")
+}
+
+#[cfg(test)]
+#[path = "paste_without_formatting_tests.rs"]
+mod paste_without_formatting_tests;

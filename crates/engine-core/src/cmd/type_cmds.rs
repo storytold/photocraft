@@ -1081,6 +1081,35 @@ pub fn specs() -> Vec<CommandSpec> {
             },
         },
         CommandSpec {
+            id: "edit.pasteSpecial.pasteWithoutFormatting",
+            label: "Paste without Formatting",
+            menu: &["Edit", "Paste Special"],
+            shortcut: None,
+            params: r#"{"layer":id?,"start":char,"end":char,"text":str,"coalesce":str? (active text-edit session)}"#,
+            enabled: has_doc,
+            journal: true,
+            run: |s, p| {
+                let command = "edit.pasteSpecial.pasteWithoutFormatting";
+                let text = p.get("text").and_then(Value::as_str).ok_or_else(|| bad(command, "text is required"))?;
+                if text.is_empty() { return Err(bad(command, "text is empty")); }
+                let offset = |key| p.get(key).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(command, "start and end must be character offsets"));
+                let (start, end) = (offset("start")?, offset("end")?);
+                if start > end {
+                    return Err(bad(command, "end is before start"));
+                }
+                let label = if p.get("coalesce").and_then(Value::as_str).is_some() { "Edit Type Layer" } else { "Paste Text with no Formatting" };
+                let caret = with_text_layer(s, p, label, |t, _, _| {
+                    if end > t.text.chars().count() {
+                        return Err(bad(command, "the selection is outside the text"));
+                    }
+                    let (a, b) = (byte_at(&t.text, start), byte_at(&t.text, end));
+                    replace_text(t, a, b, text);
+                    Ok(start.saturating_add(norm_text(text).chars().count()))
+                })?;
+                Ok(json!({"caret": caret}))
+            },
+        },
+        CommandSpec {
             id: "type.edit",
             label: "Edit Type",
             menu: &[],
