@@ -258,3 +258,63 @@ fn unmeasured_adjustment_kinds_still_do_not_warn_or_discard() {
         assert!(s.active().unwrap().doc.layer(id).is_some(), "{kind}");
     }
 }
+
+#[test]
+fn discarding_a_sole_measured_adjustment_converts_with_one_empty_raster_and_one_history_step() {
+    for kind in ["hueSaturation", "colorBalance", "vibrance", "blackWhite"] {
+        let (mut s, id) = gray_kind_fixture(kind, 8);
+        s.edit("sole adjustment fixture", |doc, active| {
+            let layer = doc.remove(id).unwrap();
+            doc.layers.clear();
+            doc.layers.push(layer);
+            *active = Some(id);
+            Ok(())
+        })
+        .unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let history = s.active().unwrap().history.past_len();
+        let result = s.execute("edit.convertToProfile", json!({"profile":"gray-gamma-2.2","adjustmentLayers":"discard"})).unwrap();
+        let st = s.active().unwrap();
+        assert_eq!(result["converted"], true);
+        assert_eq!(st.doc.mode, ColorMode::Grayscale);
+        assert_eq!(st.doc.depth, SampleType::U8);
+        assert_eq!(st.doc.layers.len(), 1);
+        let layer = &st.doc.layers[0];
+        assert!(matches!(layer.content, LayerContent::Raster(_)), "{kind}");
+        assert!(!layer.has_background_traits());
+        assert_eq!(layer.locks, Default::default());
+        assert_eq!(st.active_layer, Some(layer.id));
+        assert_eq!(st.selected_layers.as_slice(), &[layer.id]);
+        assert_eq!(layer.surface().unwrap().format(), st.doc.pixel_format());
+        assert_eq!(layer.surface().unwrap().rgba(0, 0), [0.0; 4]);
+        assert_eq!(layer.surface().unwrap().tiles().count(), 0);
+        assert_eq!(st.history.past_len(), history + 1);
+        assert_eq!(st.history.undo_label(), Some("Convert to Profile"));
+        let converted = st.doc.clone();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(*s.active().unwrap().doc, *before);
+        assert_eq!(s.active().unwrap().active_layer, Some(id));
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(*s.active().unwrap().doc, *converted);
+    }
+}
+
+#[test]
+fn discard_keeps_remaining_empty_groups_instead_of_adding_a_raster() {
+    let (mut s, id) = gray_kind_fixture("colorBalance", 8);
+    s.edit("only the nested group", |doc, _| {
+        doc.layers.retain(|layer| matches!(layer.content, LayerContent::Group(_)));
+        Ok(())
+    })
+    .unwrap();
+    let group = s.active().unwrap().doc.layers[0].id;
+    let child_group = s.active().unwrap().doc.layers[0].children().unwrap()[0].id;
+    s.execute("edit.convertToProfile", json!({"profile":"gray-gamma-2.2","adjustmentLayers":"discard"})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.mode, ColorMode::Grayscale);
+    assert!(st.doc.layer(id).is_none());
+    assert_eq!(st.doc.layers.len(), 1);
+    assert_eq!(st.doc.layers[0].id, group);
+    assert!(st.doc.layer(child_group).unwrap().children().unwrap().is_empty());
+    assert_eq!(st.active_layer, Some(group));
+}

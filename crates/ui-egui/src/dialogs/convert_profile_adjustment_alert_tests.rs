@@ -413,3 +413,45 @@ fn delayed_host_close_does_not_abandon_a_new_playback_at_the_same_dialog_id() {
     assert_eq!(app.session.active().unwrap().doc.mode, photocraft_color::ColorMode::Grayscale);
     assert!(app.session.active().unwrap().doc.layers.iter().any(|layer| layer.name == "Must not run"), "the new playback still resumes its own tail");
 }
+
+#[test]
+fn an_adjustment_only_document_can_cancel_or_proceed_to_an_empty_gray_raster() {
+    for kind in ADDED_GRAY_DISCARD_KINDS {
+        for choice in ["cancel", "proceed"] {
+            let (mut app, id) = added_kind_fixture(kind, 8);
+            app.session
+                .edit("sole adjustment fixture", |doc, active| {
+                    let layer = doc.remove(id).unwrap();
+                    doc.layers.clear();
+                    doc.layers.push(layer);
+                    *active = Some(id);
+                    Ok(())
+                })
+                .unwrap();
+            let before = app.session.active().unwrap().doc.clone();
+            let history = app.session.active().unwrap().history.past_len();
+            let dialog = form(&mut app, "gray-gamma-2.2", false);
+            confirm(&mut app, dialog);
+            assert!(question(&app).is_some(), "{kind}");
+            assert_eq!(*app.session.active().unwrap().doc, *before);
+            answer(&mut app, choice);
+            assert!(question(&app).is_none());
+            let st = app.session.active().unwrap();
+            if choice == "cancel" {
+                assert_eq!(*st.doc, *before);
+                assert_eq!(st.history.past_len(), history);
+            } else {
+                assert_eq!(st.doc.mode, photocraft_color::ColorMode::Grayscale);
+                assert_eq!(st.doc.layers.len(), 1);
+                let layer = &st.doc.layers[0];
+                assert!(matches!(layer.content, LayerContent::Raster(_)));
+                assert!(!layer.has_background_traits());
+                assert_eq!(layer.surface().unwrap().rgba(0, 0), [0.0; 4]);
+                assert_eq!(st.active_layer, Some(layer.id));
+                assert_eq!(st.history.past_len(), history + 1);
+                app.run("edit.undo", json!({})).unwrap();
+                assert_eq!(*app.session.active().unwrap().doc, *before);
+            }
+        }
+    }
+}

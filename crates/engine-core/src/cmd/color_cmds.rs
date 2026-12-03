@@ -1624,7 +1624,11 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     crate::clip_group::settle(doc, &[], &clips, false);
                     if doc.layers.is_empty() {
-                        return Err(EngineError::Other("a document must keep at least one layer".into()));
+                        // Discard still converts an adjustment-only document; keep its required layer
+                        // as transparent pixels, in this same edit, rather than cancelling conversion.
+                        let layer = Layer::raster("Layer 1", doc.pixel_format());
+                        *active = Some(layer.id);
+                        doc.layers.push(layer);
                     }
                 }
                 if active.is_some_and(|id| doc.layer(id).is_none()) {
