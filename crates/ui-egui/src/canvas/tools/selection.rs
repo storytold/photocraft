@@ -604,13 +604,33 @@ fn wand_click(app: &mut PhotocraftApp, click: &WandClick) {
         return;
     }
     let o = app.ui.tool_options.clone();
-    let mode = crate::tool_feedback::mode_name(click.operation);
-    run(
-        app,
-        "select.magicWand",
-        json!({"x": x, "y": y, "tolerance": o.tolerance, "contiguous": o.contiguous, "antiAlias": o.anti_alias, "sampleAllLayers": o.sample_all.magic_wand, "sampleSize": o.magic_wand_sample_size, "mode": mode}),
-    );
+    // With nothing selected, a Subtract or Intersect click makes a new selection, as the reference's does (measured).
+    let selected = app.session.active().and_then(|st| st.doc.selection.as_ref()).is_some_and(|s| !s.content_bounds().is_empty());
+    let operation = match click.operation {
+        SelectionOperation::Subtract | SelectionOperation::Intersect if !selected => SelectionOperation::New,
+        op => op,
+    };
+    let mode = crate::tool_feedback::mode_name(operation);
+    let params = json!({"x": x, "y": y, "tolerance": o.tolerance, "contiguous": o.contiguous, "antiAlias": o.anti_alias, "sampleAllLayers": o.sample_all.magic_wand, "sampleSize": o.magic_wand_sample_size, "mode": mode});
+    match app.run("select.magicWand", params) {
+        // A click that leaves nothing selected says so, as the reference does (#11781); the command itself only reports it.
+        Ok(r) if r["selected"] == json!(false) => {
+            let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), WAND_NO_PIXELS_PREF);
+        }
+        Ok(_) => {}
+        Err(e) if e == photocraft_engine::selection_cmds::WAND_GROUP_TARGET_ERROR => {
+            // The reference answers a group target with Sample All Layers off with an alert and an OK
+            // button, not the status line (#11784). The engine ran nothing, so the selection and the
+            // History are already as they were.
+            let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::selection_cmds::WAND_GROUP_TARGET_ERROR));
+        }
+        // Every other answer, and every other tool's error, stays on the status line (`run`).
+        Err(e) => crate::dialogs::alerts::report_error(app, e),
+    }
 }
+
+/// The "Don't show again" key of the Magic Wand's "No pixels are selected." alert.
+pub(crate) const WAND_NO_PIXELS_PREF: &str = "magicWand.noPixelsSelected";
 
 fn drag_event(app: &mut PhotocraftApp, prompted: &mut bool, edit: EditEvent<SelectionDrag>) {
     match edit {
@@ -954,3 +974,7 @@ mod tests {
         assert!(app.session.active().unwrap().doc.selection.is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "wand_group_dialog_tests.rs"]
+mod wand_group_dialog_tests;

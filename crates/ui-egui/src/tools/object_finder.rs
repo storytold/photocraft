@@ -24,13 +24,15 @@ use std::sync::Arc;
 use craft::behavior::kurbo::{Point, Rect};
 use craft::ui::canvas_controls::{HoverMask, HoverOutline, HoverShape};
 use craft::ui::contract::Show as _;
+use craft::ui::style::DataColor;
+use egui::Color32;
 use photocraft_algo::selection::Region;
 use photocraft_doc::{DocId, Document, LayerId};
-use photocraft_engine::smartselect_cmds::{empty_sampled_area, find_object, sampled_target};
+use photocraft_engine::smartselect_cmds::{find_object, plain_group_active, point_reports_sampled_pixels_error, sampled_target};
 
 use crate::PhotocraftApp;
 use crate::canvas::tools::in_gesture;
-use crate::state::{ObjectFinderMode, Tool};
+use crate::state::{ObjectFinderMode, OverlayShow, Tool, ToolOptions};
 
 /// Seconds the pointer must rest before an object is looked up.
 pub const DEBOUNCE: f64 = 0.12;
@@ -77,7 +79,7 @@ pub(crate) struct Update {
     pub hint: Option<&'static str>,
 }
 
-/// The status-bar hint while hovering where the sampled layer has no pixels (the click reports the same as an error).
+/// The status-bar hint while hovering where the click answers #5246's error ([`point_reports_sampled_pixels_error`]).
 fn empty_layer_hint() -> &'static str {
     tl!("The active layer has no pixels here — turn on Sample All Layers or select a layer with pixels")
 }
@@ -90,6 +92,72 @@ fn active(app: &PhotocraftApp, pressed: bool) -> bool {
         && !in_gesture(app)
         && app.ui.transform.is_none()
         && app.session.active().is_some()
+}
+
+/// The colour a hand-written or stale setting that names no colour in the list tints with: the
+/// measured default.
+const DEFAULT_OVERLAY_RGB: [u8; 3] = [0xCC, 0x1A, 0x7E];
+
+/// The gear popup's Overlay Options › Color list (#12860), in the reference application's order and
+/// wording: `(id, label, swatch rgb)`. The names, their order and the Magenta default are measured;
+/// what each name is worth in RGB is not (#12860 measured no tint on its screen at all), so the
+/// nine names the app already draws as a layer label keep that swatch
+/// (`theme::AppTheme::layer_label_colors`) and the four it has no label for take the same
+/// lightness at their own hue.
+pub(crate) const OVERLAY_COLORS: [(&str, &str, [u8; 3]); 13] = [
+    ("blue", "Blue", [0x78, 0xAD, 0xF6]),
+    ("green", "Green", [0x85, 0xDC, 0x6A]),
+    ("chartreuse", "Chartreuse", [0xB5, 0xDC, 0x6A]),
+    ("yellow", "Yellow", [0xDC, 0xD6, 0x4B]),
+    ("orange", "Orange", [0xF7, 0x97, 0x44]),
+    ("red", "Red", [0xFC, 0x5D, 0x5B]),
+    ("magenta", "Magenta", DEFAULT_OVERLAY_RGB),
+    ("purple", "Purple", [0xA9, 0x6A, 0xDC]),
+    ("indigo", "Indigo", [0x54, 0x4B, 0xE7]),
+    ("fuchsia", "Fuchsia", [0xB0, 0x14, 0xC0]),
+    ("seafoam", "Seafoam", [0x1C, 0x84, 0x88]),
+    ("white", "White", [0xF2, 0xF2, 0xF2]),
+    ("black", "Black", [0x1A, 0x1A, 0x1A]),
+];
+
+/// The Opacity field's measured range, in percents (#12860).
+pub(crate) const OVERLAY_OPACITY_RANGE: std::ops::RangeInclusive<f32> = 0.0..=100.0;
+
+/// The Outline field's measured range, in px (#12860): document pixels of edge along the mask.
+pub(crate) const OVERLAY_OUTLINE_RANGE: std::ops::RangeInclusive<f32> = 0.0..=50.0;
+
+/// What the gear's Overlay Options ask the hover tint to look like (#12860): the colour of the
+/// chosen name, the opacity as a share 0..=1 and the outline width in document pixels (0: none).
+/// `None` draws nothing, which is what Never Show Overlay means; Always keeps today's preview, as
+/// the issue leaves it.
+pub(crate) struct OverlayLook {
+    pub color: Color32,
+    pub opacity: f32,
+    pub outline: f32,
+}
+
+/// A remembered number that the options bar never showed: a hand-edited preference can hold a
+/// number outside the field's range or not a number at all (`tool_memory::sanitize` does not know
+/// these fields), and the tint must not go invisible or infinite. `def` is the measured default.
+fn overlay_fit(value: f32, range: std::ops::RangeInclusive<f32>, def: f32) -> f32 {
+    if value.is_finite() { value.clamp(*range.start(), *range.end()) } else { def }
+}
+
+/// The look [`show`] draws for `options`, or `None` when nothing is drawn.
+pub(crate) fn overlay_look(options: &ToolOptions) -> Option<OverlayLook> {
+    if options.object_overlay_show == OverlayShow::Never {
+        return None;
+    }
+    let rgb = OVERLAY_COLORS.iter().find(|(id, ..)| *id == options.object_overlay_color).map_or(DEFAULT_OVERLAY_RGB, |(.., rgb)| *rgb);
+    let opacity = overlay_fit(options.object_overlay_opacity, OVERLAY_OPACITY_RANGE, 32.0) / *OVERLAY_OPACITY_RANGE.end();
+    let outline = overlay_fit(options.object_overlay_outline, OVERLAY_OUTLINE_RANGE, 0.0);
+    Some(OverlayLook { color: Color32::from_rgb(rgb[0], rgb[1], rgb[2]), opacity, outline })
+}
+
+/// Whether `look` draws anything on the canvas: at 0 % Opacity with no outline there is nothing to
+/// draw, like Never Show Overlay (which leaves no look at all); an outline still draws at 0 %.
+pub(crate) fn overlay_draws(look: &OverlayLook) -> bool {
+    look.opacity > 0.0 || look.outline > 0.0
 }
 
 /// The hover mask of an object: the one place a region becomes the tint the outline shows.
@@ -116,6 +184,17 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
     let px = [at[0].floor() as i32, at[1].floor() as i32];
     let fresh = app.object_finder.as_ref().is_some_and(|f| f.doc == doc && f.revision == revision && f.target == target && f.all_layers == all_layers);
     let doc_arc = Arc::clone(&st.doc);
+    // A plain group's click commits the whole canvas (#12863): a settled highlight on a
+    // composite object under the pointer would name an object the click does not select, so
+    // hover shows nothing in exactly that state (#15472 review).
+    if plain_group_active(&app.session, all_layers) {
+        return Update {
+            shown: None,
+            #[cfg(test)]
+            busy: false,
+            hint: None,
+        };
+    }
     if !fresh {
         let manual = app.ui.tool_options.object_finder_mode == ObjectFinderMode::Manual;
         match app.object_finder.as_mut() {
@@ -133,9 +212,10 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
             _ => app.object_finder = start(app),
         }
     }
-    // The click reports an empty sampled layer; the hover says so too instead of showing nothing.
+    // The click answers #5246's error at exactly the points the shared predicate names; the
+    // hover hints there, and nowhere else on the canvas (#15472 review).
     let here = photocraft_geom::Rect::from_xywh(px[0], px[1], 1, 1);
-    if doc_arc.bounds().contains(px[0], px[1]) && empty_sampled_area(&doc_arc, layer, all_layers, here).is_some() {
+    if doc_arc.bounds().contains(px[0], px[1]) && point_reports_sampled_pixels_error(&doc_arc, layer, all_layers, here) {
         return Update {
             shown: None,
             #[cfg(test)]
@@ -266,9 +346,9 @@ fn start(app: &PhotocraftApp) -> Option<Finder> {
     })
 }
 
-/// Updates the preview for this frame and shows the highlight. `at` is the pointer in document
-/// units on the active document's canvas, `None` anywhere else.
-pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: Option<Point>) {
+/// Updates the preview for this frame and shows the highlight over `rect`, the canvas body. `at` is
+/// the pointer in document units on the active document's canvas, `None` anywhere else.
+pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect, at: Option<Point>) {
     let ctx = ui.ctx().clone();
     let (pressed, now) = ctx.input(|i| (i.pointer.any_down(), i.time));
     let up = update(app, at.map(|p| [p.x, p.y]), pressed, now, &ctx);
@@ -284,8 +364,18 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: Option<Point>
     if up.shown.is_none() {
         return;
     }
+    let Some(look) = overlay_look(&app.ui.tool_options) else { return };
+    if !overlay_draws(&look) {
+        return;
+    }
     let Some((_, mask)) = app.object_finder.as_ref().and_then(|f| f.mask.as_ref()) else { return };
-    HoverOutline::new(tl!("Object Finder"), Some(HoverShape::Mask(mask.clone()))).show(ui);
+    // Shown at the body's rect: the control measures no size of its own, so `show` would place it
+    // at an empty rect and the tint would never paint.
+    HoverOutline::new(tl!("Object Finder"), Some(HoverShape::Mask(mask.clone())))
+        .color(DataColor::new(look.color))
+        .tint_opacity(look.opacity)
+        .edge_width(look.outline)
+        .show_at(ui, rect);
 }
 
 #[cfg(test)]
@@ -361,6 +451,62 @@ mod tests {
         app.ui.tool_options.sample_all.object_selection = true;
         assert!(update(&mut app, Some([100.0, 80.0]), false, 100.0, &ctx).hint.is_none());
         assert!(hover(&mut app, [100.0, 80.0]).shown.is_some());
+    }
+
+    /// #15472 review round 2 (smartselect_cmds.rs:535): with a plain group active and Sample
+    /// All Layers off, the click commits the whole canvas (#12863). Hovering the composite's
+    /// object inside that group would name an object the click does not select - so hover
+    /// stays silent in exactly that state.
+    #[test]
+    fn hovering_a_plain_group_highlights_nothing_the_click_would_not_select() {
+        let mut app = disc_app();
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+        app.session
+            .edit("paint", |doc, a| {
+                let s = doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap();
+                for y in 0..160 {
+                    for x in 0..200 {
+                        let (dx, dy) = (x as f32 + 0.5 - 100.0, y as f32 + 0.5 - 80.0);
+                        if dx * dx + dy * dy <= 45.0 * 45.0 {
+                            s.fill_rect(photocraft_geom::Rect::new(x, y, x + 1, y + 1), &[0.9, 0.2, 0.1, 1.0]);
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        let card = app.session.active().unwrap().active_layer.unwrap();
+        app.session.execute("layer.groupLayers", json!({"layer": card, "name": "Group"})).unwrap();
+        let group = app.session.active().unwrap().doc.layers.iter().find(|l| l.name == "Group").unwrap().id;
+        app.session.execute("layer.select", json!({"layer": group})).unwrap();
+        let u = hover(&mut app, [100.0, 80.0]);
+        assert!(u.shown.is_none(), "the group's click commits the whole canvas - hover names no composite object");
+        assert!(u.hint.is_none(), "and the click gives no #5246 error - hover hints nothing");
+        assert_eq!(app.session.object_finder().len(), 0, "the composite fallback never enters the cache");
+    }
+
+    /// #15472 review round 2 (retouch_ui.rs:612): the "no pixels" hint belongs where the click
+    /// answers #5246's error - an empty sampled layer, on the canvas. Over the empty spot of a
+    /// layer that has pixels elsewhere the click answers silently or with an area (#12863),
+    /// so hover says nothing either.
+    #[test]
+    fn hovering_transparency_on_a_layer_with_pixels_elsewhere_stays_silent() {
+        let mut app = disc_app();
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+        app.session
+            .edit("paint", |doc, a| {
+                let s = doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap();
+                for y in 40..120 {
+                    for x in 60..140 {
+                        s.fill_rect(photocraft_geom::Rect::new(x, y, x + 1, y + 1), &[0.9, 0.2, 0.1, 1.0]);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        let u = hover(&mut app, [4.0, 4.0]);
+        assert!(u.hint.is_none(), "pixels elsewhere on the layer: no #5246 error at the spot, so no hint");
+        assert!(u.shown.is_none(), "and nothing is highlighted there");
     }
 
     #[test]

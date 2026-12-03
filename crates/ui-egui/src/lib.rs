@@ -777,6 +777,8 @@ mod paths_scroll_tests;
 mod pencil_pressure_toggles_tests;
 #[cfg(test)]
 mod smudge_alt_finger_tests;
+#[cfg(test)]
+mod wand_no_pixels_warning_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
