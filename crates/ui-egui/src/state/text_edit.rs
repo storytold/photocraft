@@ -1,6 +1,39 @@
 //! The Type tool's session state: the open text edit, the pending insertion style and the temporary transform.
 
+use std::sync::Mutex;
+
 use serde::{Deserialize, Serialize};
+
+/// Character runs copied (or cut) while editing type, kept beside the plain text on the system clipboard (#18251).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyledTextClipboard {
+    /// The plain characters that were copied, after the engine's line-break normalisation (`\n`).
+    pub text: String,
+    /// Contiguous character runs of `text`, each `(char_len, style)` in order.
+    pub runs: Vec<(usize, photocraft_doc::text::CharStyle)>,
+}
+
+static STYLED_CLIPBOARD: Mutex<Option<StyledTextClipboard>> = Mutex::new(None);
+
+/// Stores the styled copy from a type-edit Copy or Cut.
+pub fn store_styled_clipboard(clip: StyledTextClipboard) {
+    if let Ok(mut slot) = STYLED_CLIPBOARD.lock() {
+        *slot = Some(clip);
+    }
+}
+
+/// The styled copy, when one is held.
+pub fn styled_clipboard() -> Option<StyledTextClipboard> {
+    STYLED_CLIPBOARD.lock().ok().and_then(|slot| slot.clone())
+}
+
+/// Clears the styled copy (tests).
+#[cfg(test)]
+pub fn clear_styled_clipboard() {
+    if let Ok(mut slot) = STYLED_CLIPBOARD.lock() {
+        *slot = None;
+    }
+}
 
 /// A font choice for subsequent typing, invalidated by navigation or a document edit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
