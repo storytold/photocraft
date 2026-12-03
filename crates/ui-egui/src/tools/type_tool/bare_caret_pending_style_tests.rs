@@ -53,8 +53,8 @@ fn runs(h: &Harness<'static, Box<PhotocraftApp>>, id: u64) -> Vec<(String, f32, 
 #[test]
 fn bare_caret_size_keys_apply_only_to_newly_typed_characters() {
     let cases = [
-        ("Cmd+Shift+.", Modifiers::COMMAND | Modifiers::SHIFT, Key::Period, 50.0f32),
-        ("Cmd+Shift+,", Modifiers::COMMAND | Modifiers::SHIFT, Key::Comma, 46.0f32),
+        ("Cmd+Shift+.", Modifiers::COMMAND | Modifiers::SHIFT, Key::Period, 49.0f32),
+        ("Cmd+Shift+,", Modifiers::COMMAND | Modifiers::SHIFT, Key::Comma, 47.0f32),
         ("Cmd+Alt+Shift+.", Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::Period, 58.0f32),
         ("Cmd+Alt+Shift+,", Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::Comma, 38.0f32),
     ];
@@ -89,7 +89,7 @@ fn bare_caret_baseline_shift_keys_apply_only_to_newly_typed_characters() {
     assert_eq!(after_x[0].0, "ABCD");
     assert_eq!(after_x[0].2, 0.0);
     assert_eq!(after_x[1].0, "X");
-    assert!(after_x[1].2 > 0.0, "X shifted up: {:?}", after_x[1]);
+    assert_eq!(after_x[1].2, 1.0, "one press shifts X up by 1 pt, as measured");
     let up = after_x[1].2;
     assert_eq!(after_x[2].0, "EFGH\nIJKLMNOP");
     assert_eq!(after_x[2].2, 0.0);
@@ -103,7 +103,7 @@ fn bare_caret_baseline_shift_keys_apply_only_to_newly_typed_characters() {
     assert_eq!(after_y.len(), 4, "X and Y each have their own shift: {after_y:?}");
     assert_eq!(after_y[1].2, up, "X keeps its shift");
     assert_eq!(after_y[2].0, "Y");
-    assert!(after_y[2].2 < 0.0, "Y shifted down below zero: {:?}", after_y[2]);
+    assert_eq!(after_y[2].2, -1.0, "two presses down from +1 give Y -1 pt");
     assert_eq!(after_y[3].2, 0.0, "rest of the text stays at zero");
 }
 

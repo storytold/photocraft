@@ -196,7 +196,7 @@ pub(crate) fn step_char_metric(app: &mut PhotocraftApp, key: &str, by: f32) {
     let Some(ed) = app.ui.text_edit.clone() else { return };
     let Some(range) = format_range(app, &ed) else {
         if key == "baselineShiftBy" {
-            super::insertion_style::step_baseline_shift(app, by);
+            super::insertion_style::step_baseline_shift(app, bare_caret_baseline_step(by));
         }
         return;
     };
@@ -204,13 +204,24 @@ pub(crate) fn step_char_metric(app: &mut PhotocraftApp, key: &str, by: f32) {
     set_style(app, &ed, range, json!({ key: by, "metricsAsShown": key == "leadingBy" }));
 }
 
+/// The plain ⇧⌥↑/↓ step the editor sends for a selection, in points.
+const SELECTION_BASELINE_STEP: f32 = 2.0;
+
+/// ⇧⌥↑/↓ at a bare caret steps the pending baseline shift by 1 pt, as measured in the reference
+/// application (#17903); the ⌘ variant was not measured and keeps the editor's step.
+fn bare_caret_baseline_step(by: f32) -> f32 {
+    if by.abs() <= SELECTION_BASELINE_STEP { by.signum() } else { by }
+}
+
 /// ⇧⌘> / ⇧⌘< (with or without ⌥) while editing non-empty text with a bare caret (#17903): steps
 /// only the caret's pending typing size so existing characters stay unchanged. Returns `false` when
 /// the command should run on the selection, empty layer or whole layer as usual.
 pub(crate) fn step_bare_caret_size(app: &mut PhotocraftApp, id: &str) -> bool {
     let by = match id {
-        "type.increaseSize" => 2.0,
-        "type.decreaseSize" => -2.0,
+        // The plain key steps a bare caret's size by 1 pt, as measured (#17903); the ⌥ variant was
+        // not measured and keeps its 10 pt step.
+        "type.increaseSize" => 1.0,
+        "type.decreaseSize" => -1.0,
         "type.increaseSizeMore" => 10.0,
         "type.decreaseSizeMore" => -10.0,
         _ => return false,
