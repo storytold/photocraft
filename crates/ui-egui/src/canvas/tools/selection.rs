@@ -557,6 +557,13 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             }
         }
         SelectionShape::Polygon(points) => {
+            // Enter or a double-click on two Polygonal Lasso points closes a line that selects nothing (#18113): New
+            // records the step with no selection and warns, Add records it and keeps the selection, as the reference
+            // does. Subtract and Intersect (not measured) commit nothing, as before.
+            let line = tool == Tool::PolygonLasso && points.len() == 2;
+            if line && !matches!(op, SelectionOperation::New | SelectionOperation::Add) {
+                return;
+            }
             let points: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
             // The Patch and Content-Aware Move tools have no Feather in their options bar.
             let feather = if matches!(tool, Tool::Patch | Tool::ContentAwareMove) { 0.0 } else { feather };
@@ -567,7 +574,9 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             if tool == Tool::Patch {
                 params["historyName"] = json!("Patch Tool");
             }
-            run(app, "select.lasso", params);
+            if run(app, "select.lasso", params) && line && op == SelectionOperation::New {
+                let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), POLYGON_LASSO_NO_PIXELS_PREF);
+            }
         }
         // `SelectionShape` is `#[non_exhaustive]`: a shape the app has no engine command for commits nothing.
         _ => {}
@@ -581,6 +590,13 @@ mod marquee_half_selected_warning_tests;
 #[cfg(test)]
 #[path = "../../marquee_no_pixels_warning_tests.rs"]
 mod marquee_no_pixels_warning_tests;
+
+/// The "Don't show again" key of the Polygonal Lasso's "No pixels are selected." alert (#18113).
+pub(crate) const POLYGON_LASSO_NO_PIXELS_PREF: &str = "polygonLasso.noPixelsSelected";
+
+#[cfg(test)]
+#[path = "../../polygon_lasso_two_point_close_tests.rs"]
+mod polygon_lasso_two_point_close_tests;
 
 /// Turns what the selection tools reported during the run into engine commands, in order. Each tool's events are
 /// taken once, so a second pass in the same frame finds nothing left to run.
