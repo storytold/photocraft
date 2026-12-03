@@ -275,7 +275,12 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     };
     // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
-    format!("{} @ {}% ({layer}{mode}){saving}", titled_name(app, st), fmt_zoom(zoom))
+    let preview = if app.session.active_index() == Some(i) && crate::filter_dialog::convert_profile_previewing(app) {
+        format!("/{}", tl!("Preview"))
+    } else {
+        String::new()
+    };
+    format!("{} @ {}% ({layer}{mode}{preview}){saving}", titled_name(app, st), fmt_zoom(zoom))
 }
 
 /// The document's name as its tab and window title show it: "© name" when File Info marks it
@@ -330,3 +335,7 @@ mod tabs_perspective_crop_close_tests;
 #[cfg(test)]
 #[path = "../tab_title_channel_target_tests.rs"]
 mod tab_title_channel_target_tests;
+
+#[cfg(test)]
+#[path = "convert_profile_preview_title_tests.rs"]
+mod convert_profile_preview_title_tests;

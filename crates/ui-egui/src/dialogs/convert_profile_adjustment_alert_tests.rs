@@ -31,13 +31,18 @@ fn fixture(depth: u32) -> Box<PhotocraftApp> {
     app
 }
 
-fn form(app: &mut PhotocraftApp, profile: &str, flatten: bool) -> DialogId {
+fn open_profile_form(app: &mut PhotocraftApp, profile: &str) -> DialogId {
     crate::filter_dialog::open(app, "edit.convertToProfile").unwrap();
     let id = app.framework.dialogs.get::<HostedParamDialog>().unwrap().id();
     let ctx = app.ctx().clone();
-    for (key, value) in [("profile", json!(profile)), ("flatten", json!(flatten))] {
-        app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
-    }
+    app.framework.dialogs.set_json_field(&ctx, id, "profile", json!(profile)).unwrap();
+    id
+}
+
+fn form(app: &mut PhotocraftApp, profile: &str, flatten: bool) -> DialogId {
+    let id = open_profile_form(app, profile);
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "flatten", json!(flatten)).unwrap();
     id
 }
 
@@ -430,7 +435,8 @@ fn an_adjustment_only_document_can_cancel_or_proceed_to_an_empty_gray_raster() {
                 .unwrap();
             let before = app.session.active().unwrap().doc.clone();
             let history = app.session.active().unwrap().history.past_len();
-            let dialog = form(&mut app, "gray-gamma-2.2", false);
+            // Flatten is disabled on the adjustment-only document and stays off.
+            let dialog = open_profile_form(&mut app, "gray-gamma-2.2");
             confirm(&mut app, dialog);
             assert!(question(&app).is_some(), "{kind}");
             assert_eq!(*app.session.active().unwrap().doc, *before);

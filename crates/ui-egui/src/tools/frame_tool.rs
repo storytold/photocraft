@@ -378,7 +378,7 @@ fn press_rule(app: &mut PhotocraftApp, at: KPoint, clicks: u32, reach: f64, styl
     let active = selected(app).map(|l| (l.id, target(app, l)));
     // A handle of the selected image's bounds reaches outside the frame.
     let content_control = active.is_some_and(|(id, t)| {
-        let reference_point = app.ui.tool_options.transform.show_reference_point;
+        let reference_point = app.session.prefs().tools.show_reference_point;
         t == Target::Content
             && child_box(app, id).is_some_and(|b| matches!(content_part(&b, at, reach, reference_point), BoxPart::Corner(_) | BoxPart::Edge(_)))
     });

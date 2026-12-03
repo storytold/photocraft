@@ -622,7 +622,9 @@ fn canvas_controls(
     let live = crate::gradient_ui::live_overlay::show(app, ui, rect);
     crate::slice_ui::canvas_controls(ui, app, rect);
     crate::symmetry_ui::canvas_controls(ui, app, rect);
-    crate::perspective_crop_ui::body(app, ui, rect);
+    if primary && app.session.active_index() == Some(host.idx) {
+        crate::perspective_crop_ui::body(app, ui, rect);
+    }
     crate::analysis::canvas::body(app, ui, rect, host);
     // The frame is the active document's: another document on screen shows none (#18368).
     if primary && app.session.active_index() == Some(host.idx) {
@@ -668,6 +670,10 @@ fn canvas_controls(
     }
     live
 }
+
+#[cfg(test)]
+#[path = "../tools/perspective_crop_tiled_panes_tests.rs"]
+mod perspective_crop_tiled_panes_tests;
 
 /// How the document's picture sits on the canvas: the transparency checkerboard under it, its edge, where a reduced or
 /// size-changing picture lies, the pixels past it Crop previews, and View › Pattern Preview's copies around it.
