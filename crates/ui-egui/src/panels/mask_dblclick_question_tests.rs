@@ -15,6 +15,7 @@ use crate::PhotocraftApp;
 const ENTER: &str = "Enter Select and Mask";
 const PROPERTIES: &str = "View Mask Properties";
 const PREF: &str = "tools.doubleClickLayerMaskLaunchesSelectAndMask";
+const ANSWERED: &str = "tools.layerMaskDoubleClickAnswered";
 const WORKSPACE: &str = "select.selectAndMask";
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
@@ -54,6 +55,7 @@ fn choosing_properties_is_remembered_when_the_setting_is_reenabled_after_restart
     double_click(&mut h, layer, LayerPart::LayerMask);
     assert!(!workspace(&h), "the first double-click waits for the answer");
     assert!(h.query_by_role_and_label(Role::Button, ENTER).is_some());
+    assert_eq!(h.state_mut().run("prefs.get", json!({"path": ANSWERED})).unwrap(), false);
     h.get_by_role_and_label(Role::Button, PROPERTIES).click();
     h.run_steps(4);
     assert!(!workspace(&h));
@@ -64,6 +66,8 @@ fn choosing_properties_is_remembered_when_the_setting_is_reenabled_after_restart
 
     let (mut h, layer) = harness(&files);
     assert!(!h.state().session.prefs().tools.double_click_layer_mask_launches_select_and_mask);
+    h.state_mut().run("prefs.resetWarningDialogs", json!({})).unwrap();
+    assert_eq!(h.state_mut().run("prefs.get", json!({"path": ANSWERED})).unwrap(), true);
     h.state_mut().run("prefs.set", json!({"path": PREF, "value": true})).unwrap();
     double_click(&mut h, layer, LayerPart::LayerMask);
     assert!(workspace(&h), "the stored answer prevents another question");

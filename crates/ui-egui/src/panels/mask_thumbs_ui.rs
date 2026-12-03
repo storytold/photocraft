@@ -10,8 +10,6 @@ use serde_json::{Value, json};
 
 use crate::{PhotocraftApp, dialogs::alerts};
 
-pub(crate) const DOUBLE_CLICK_QUESTION: &str = "layer.layerMask.doubleClick";
-
 /// Which of a layer's masks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaskKind {
@@ -90,7 +88,7 @@ pub(crate) fn activate_pixel(app: &mut PhotocraftApp, ctx: &egui::Context, layer
         show_properties(app);
         return;
     };
-    if alerts::dismissed(app, DOUBLE_CLICK_QUESTION) {
+    if app.session.prefs().tools.layer_mask_double_click_answered {
         let result = crate::menus::invoke(app, ctx, command, json!({}));
         alerts::report(app, result);
         return;
@@ -151,7 +149,10 @@ pub(crate) fn take_double_click_answer(app: &mut PhotocraftApp, ctx: &egui::Cont
         return;
     }
     let enter_workspace = choice == PromptChoice::Proceed;
-    let prefs = json!({"path": "tools.doubleClickLayerMaskLaunchesSelectAndMask", "value": enter_workspace});
+    let prefs = json!({"values": {
+        "tools.doubleClickLayerMaskLaunchesSelectAndMask": enter_workspace,
+        "tools.layerMaskDoubleClickAnswered": true,
+    }});
     if let Err(error) = app.run("prefs.set", prefs) {
         alerts::report_error(app, error);
         return;
@@ -162,7 +163,6 @@ pub(crate) fn take_double_click_answer(app: &mut PhotocraftApp, ctx: &egui::Cont
     } else {
         show_properties(app);
     }
-    alerts::remember_skip(app, DOUBLE_CLICK_QUESTION);
 }
 
 /// The active layer of `st` has a vector mask (shape layers' paths are content, not masks).
