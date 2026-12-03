@@ -96,12 +96,104 @@ pub(crate) fn drop_action(from: u64, filter: Option<usize>, target: LayerId, cop
     ("layer.smartFilter.transfer".into(), payload)
 }
 
+/// What a Smart Filter row menu runs. `index` on [`row_menu_action`] is the engine index (0 = bottom);
+/// `None` is the Smart Filters header or the filter mask, which name no single filter.
+pub(crate) enum RowMenuPick {
+    /// `layer.smartFilter.setVisible` to `visible`.
+    SetVisible(bool),
+    /// `layer.smartFilter.delete` at `index`.
+    Delete,
+    /// `layer.smartFilter.disableSmartFilters` to `enabled`.
+    DisableFilters(bool),
+    /// `layer.smartFilter.clearSmartFilters`.
+    Clear,
+    /// `layer.smartFilter.disableFilterMask` to `enabled`.
+    DisableMask(bool),
+    /// `layer.smartFilter.deleteFilterMask`.
+    DeleteMask,
+}
+
+/// The `(command, params)` a Smart Filter or filter-mask menu row runs on `layer`. The trash button
+/// and the menu share this, so a filter row and a drop on Delete name the same index.
+pub(crate) fn row_menu_action(layer: u64, index: Option<usize>, pick: RowMenuPick) -> (String, Value) {
+    let with_index = |mut params: Value| {
+        if let (Some(index), Some(object)) = (index, params.as_object_mut()) {
+            object.insert("index".into(), json!(index));
+        }
+        params
+    };
+    match pick {
+        RowMenuPick::SetVisible(visible) => ("layer.smartFilter.setVisible".into(), with_index(json!({"layer": layer, "visible": visible}))),
+        RowMenuPick::Delete => ("layer.smartFilter.delete".into(), with_index(json!({"layer": layer}))),
+        RowMenuPick::DisableFilters(enabled) => ("layer.smartFilter.disableSmartFilters".into(), json!({"layer": layer, "enabled": enabled})),
+        RowMenuPick::Clear => ("layer.smartFilter.clearSmartFilters".into(), json!({"layer": layer})),
+        RowMenuPick::DisableMask(enabled) => ("layer.smartFilter.disableFilterMask".into(), json!({"layer": layer, "enabled": enabled})),
+        RowMenuPick::DeleteMask => ("layer.smartFilter.deleteFilterMask".into(), json!({"layer": layer})),
+    }
+}
+
+/// Whether a Smart Filter row menu shows `command` enabled on `layer`, and whether its pick runs:
+/// the engine's own admission of the command on the active layer ([`photocraft_engine::Session::is_enabled`]).
+/// The right-click that opens the menu makes `layer` active ([`menu_opened`]), so a row on any
+/// other layer is a stale one and stays greyed.
+pub(crate) fn menu_admits(app: &PhotocraftApp, layer: u64, command: &str) -> bool {
+    app.session.active().is_some_and(|st| st.active_layer == Some(LayerId(layer))) && app.session.is_enabled(command)
+}
+
+/// Where a Smart Filter row menu is open: a filter row (`Some` engine index), the Smart Filters
+/// header (`None`), or the filter mask thumbnail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuOn {
+    /// A filter row or the header.
+    Filter(Option<usize>),
+    /// The filter mask thumbnail.
+    Mask,
+}
+
+/// What the Layers panel's open row menu targets, recorded while the panel builds it.
+pub(crate) type MenuOpen = std::cell::Cell<Option<(LayerId, MenuOn)>>;
+
+/// The end of a Layers panel pass. The panel builds its row menu on every pass for the last target
+/// it was opened on, open or closed, so only the pass of the right-click that opened it
+/// (`right_clicked`) acts on where it is open ([`menu_opened`]). Every other pass drops the record:
+/// a closed menu never reselects its smart object, and a pick that forgot its row (a delete, a
+/// clear) stays forgotten.
+pub(crate) fn after_pass(app: &mut PhotocraftApp, ctx: &egui::Context, right_clicked: bool) {
+    let Some((layer, on)) = app.smart_menu_open.take() else { return };
+    if right_clicked {
+        menu_opened(app, ctx, layer, on);
+    }
+}
+
+/// A Smart Filter row menu is open on `layer`: as a right-click on a layer row does, it makes that
+/// smart object the active layer (`layer.select`, the same step the panel's own right-click select
+/// takes), and a filter row or the header becomes the picked row (the filter mask leaves none picked). The panel selects a right-clicked
+/// layer only when it isn't selected yet, so this covers a smart object that is selected but not
+/// active, and another row of the active one. Once both hold, it runs nothing.
+pub(crate) fn menu_opened(app: &mut PhotocraftApp, ctx: &egui::Context, layer: LayerId, on: MenuOn) {
+    let Some(st) = app.session.active() else { return };
+    let doc = st.doc.id;
+    if st.doc.layer(layer).is_none() {
+        return;
+    }
+    if st.active_layer != Some(layer) {
+        let mut actions = Vec::new();
+        crate::panels::layers_events::selection_actions(craft::behavior::SelectionChange::Set(vec![layer]), st.selected_layers(), &mut actions);
+        crate::panels::layers_events::run_actions(app, ctx, actions);
+    }
+    match on {
+        MenuOn::Filter(index) => pick(&mut app.smart_filter_picks, doc, (layer.0, index)),
+        // The mask is no filter row: Delete would otherwise clear every filter through the header.
+        MenuOn::Mask => deselect(&mut app.smart_filter_picks, doc),
+    }
+}
+
 /// Smart filters dropped on the footer's Delete button: a filter's row deletes that filter, the
 /// Smart Filters row clears them all.
 pub(crate) fn trash_action((layer, filter): FilterDrag) -> (String, Value) {
     match filter {
-        Some(i) => ("layer.smartFilter.delete".into(), json!({"layer": layer, "index": i})),
-        None => ("layer.smartFilter.clearSmartFilters".into(), json!({"layer": layer})),
+        Some(index) => row_menu_action(layer, Some(index), RowMenuPick::Delete),
+        None => row_menu_action(layer, None, RowMenuPick::Clear),
     }
 }
 

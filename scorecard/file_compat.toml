@@ -38,7 +38,7 @@ id = "FILE-215-5"
 target = "Smart Filter rows: collapse, mask thumb, blend icon, drag reorder, context menu, live preview"
 status = "partial"
 issue = 215
-note = "smart_ui.rs:31 rows + visibility + editor; no collapse, drag or context menu"
+note = "layers_tree.rs smart_filter_menu and filter_mask_menu, dispatched in layers_events.rs through smart_ui.rs row_menu_action: a filter row offers Edit Smart Filter, Smart Filter Blending Options, Disable/Enable (checked while visible) and Delete; the Smart Filters header disables or clears the stack; the filter mask thumbnail disables or deletes the mask. The layer disclosure collapses Smart Filters with effects; the header shows the filter mask thumbnail; each filter has a blending-options icon; rows drag to reorder or move onto another smart object; editors preview through the filter dialog. Still missing: Add/Subtract/Intersect Filter Mask with Selection, which need select.loadSelection to accept a filterMask channel"
 
 [[item]]
 id = "FILE-215-6"

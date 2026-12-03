@@ -623,6 +623,9 @@ pub struct PhotocraftApp {
     pub(crate) layers_rename: Option<photocraft_doc::LayerId>,
     /// The Smart Filter row selected on its own, per document ([`crate::smart_ui::selected`]).
     pub(crate) smart_filter_picks: crate::smart_ui::FilterPicks,
+    /// The smart object and row a Layers panel Smart Filter menu is open on, recorded while the panel
+    /// builds the menu and taken after its pass ([`crate::smart_ui::after_pass`]).
+    pub(crate) smart_menu_open: crate::smart_ui::MenuOpen,
     /// Select › Find Layers: the Layers panel's Name filter takes the focus in its next pass.
     pub(crate) find_layers_focus: bool,
     /// Layer hovered on the canvas, highlighted in the Layers panel.

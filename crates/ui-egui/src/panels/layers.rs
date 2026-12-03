@@ -78,5 +78,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Some(mv) => crate::layers_panel_ui::preview_reorder(app, &super::layers_events::move_params(mv)),
         None => app.reorder_preview = None,
     }
+    // The right-click that opens a row menu lands on this pass; later passes rebuild the same menu.
+    let right_clicked = ctx.input(|i| i.pointer.secondary_clicked() && i.pointer.interact_pos().is_some_and(|p| out.response.rect.contains(p)));
     super::layers_events::apply_layers_events(app, &ctx, out.events);
+    crate::smart_ui::after_pass(app, &ctx, right_clicked);
 }
