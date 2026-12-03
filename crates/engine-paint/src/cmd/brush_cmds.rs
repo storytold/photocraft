@@ -1856,3 +1856,6 @@ mod define_brush_size_limit_tests;
 
 #[cfg(test)]
 mod define_brush_mask_target_tests;
+
+#[cfg(test)]
+mod define_brush_adjustment_icon_tests;
