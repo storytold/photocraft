@@ -17,6 +17,7 @@ struct Desktop {
     minimized: Option<ViewportId>,
     reject_focus: bool,
     pointer_press: Option<ViewportId>,
+    pointer_keeps_native_focus: bool,
     time: f64,
 }
 
@@ -75,7 +76,9 @@ impl Desktop {
             let pressed = desktop.pointer_press == Some(id);
             if pressed {
                 desktop.pointer_press = None;
-                desktop.keyboard = Some(id);
+                if !desktop.pointer_keeps_native_focus {
+                    desktop.keyboard = Some(id);
+                }
             }
             pressed
         };
@@ -304,9 +307,14 @@ fn denied_focus_falls_back_once_and_a_late_native_focus_event_keeps_session_in_s
     for activate in [false, true] {
         let (mut h, desktop) = floating_pair();
         let mut requested = start_unacknowledged_return(&mut h, &desktop, 0);
+        let original_window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown == Some(requested)).unwrap().0.id;
+        let mut expected_requests = vec![original_window];
         if activate {
             h.state_mut().run("document.activate", json!({"offset":1})).unwrap();
             requested = h.state().session.active().unwrap().doc.id;
+            let new_window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown == Some(requested)).unwrap().0.id;
+            assert_ne!(new_window, original_window);
+            expected_requests.push(new_window);
             // Hold physical focus on the other window while the newly selected document's request is denied.
             let other = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown != Some(requested)).unwrap().0.id;
             let viewport = desktop.borrow().windows.iter().find(|(_, id, _)| *id == other).unwrap().0;
@@ -314,7 +322,7 @@ fn denied_focus_falls_back_once_and_a_late_native_focus_event_keeps_session_in_s
         }
         steps(&mut h, &desktop, 4);
         assert!(h.ctx.data(|data| data.get_temp::<ScreenModeReturn>(egui::Id::unique("screen mode floating document return"))).is_none());
-        assert_eq!(desktop.borrow().raised.len(), if activate { 2 } else { 1 }, "each explicit target gets at most one native request");
+        assert_eq!(desktop.borrow().raised, expected_requests, "the denied requests must name the original target, then the newly activated target");
         let focused = keyboard_document(&h, &desktop.borrow()).unwrap();
         assert_ne!(focused, requested, "this fixture leaves another reopened window focused");
         assert_eq!(h.state().session.active().unwrap().doc.id, focused, "release follows actual focus even without a new gained edge");
@@ -335,15 +343,24 @@ fn denied_focus_falls_back_once_and_a_late_native_focus_event_keeps_session_in_s
 #[test]
 fn a_pointer_selection_cancels_an_unacknowledged_return() {
     let (mut h, desktop) = floating_pair();
-    start_unacknowledged_return(&mut h, &desktop, 0);
-    let chosen = h.state().session.documents()[1].doc.id;
+    let requested = start_unacknowledged_return(&mut h, &desktop, 0);
+    let physical = keyboard_document(&h, &desktop.borrow()).unwrap();
+    let chosen = h.state().session.documents().iter().find(|state| state.doc.id != physical).unwrap().doc.id;
+    assert_eq!(chosen, requested, "the pointer chooses the document that a denied-request timeout would not select");
     let window = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.shown == Some(chosen)).unwrap().0.id;
     let viewport = desktop.borrow().windows.iter().find(|(_, id, _)| *id == window).unwrap().0;
+    desktop.borrow_mut().pointer_keeps_native_focus = true;
     desktop.borrow_mut().pointer_press = Some(viewport);
     desktop.borrow_mut().raised.clear();
-    steps(&mut h, &desktop, 4);
-    assert_eq!(h.state().session.active().unwrap().doc.id, chosen);
-    assert_eq!(keyboard_document(&h, &desktop.borrow()), Some(chosen));
-    assert!(h.ctx.data(|data| data.get_temp::<ScreenModeReturn>(egui::Id::unique("screen mode floating document return"))).is_none());
+    steps(&mut h, &desktop, 1);
+    assert_eq!(h.state().session.active().unwrap().doc.id, chosen, "pointer intent wins over the other window's existing physical focus");
+    assert_eq!(keyboard_document(&h, &desktop.borrow()), Some(physical), "delivering the press does not implicitly focus its window");
+    assert!(
+        h.ctx.data(|data| data.get_temp::<ScreenModeReturn>(egui::Id::unique("screen mode floating document return"))).is_none(),
+        "the press clears the guard immediately"
+    );
     assert!(desktop.borrow().raised.is_empty(), "the cancelled return sends no further request for its old target");
+    steps(&mut h, &desktop, 8);
+    assert_eq!(h.state().session.active().unwrap().doc.id, chosen, "a later timeout cannot choose the physically focused document");
+    assert!(desktop.borrow().raised.is_empty());
 }
