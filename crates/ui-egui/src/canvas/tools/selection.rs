@@ -538,10 +538,22 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 Tool::SingleColumnMarquee => (params["line"], params["antiAlias"]) = (json!("column"), json!(false)),
                 _ => {}
             }
-            if run(app, "select.rect", params) && ellipse && app.session.active().is_some_and(|st| st.doc.selection.is_none()) {
-                // Only a completed tool gesture warns. The engine keeps its one History state;
-                // scripted select.rect and the other selection tools remain non-modal.
-                let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "ellipseMarquee.noPixelsSelected");
+            match app.run("select.rect", params) {
+                Ok(reply) if ellipse && reply.get("noPixels").and_then(Value::as_bool) == Some(true) => {
+                    // Only a completed tool gesture warns. The engine keeps its one History state;
+                    // scripted select.rect and the other selection tools remain non-modal.
+                    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "ellipseMarquee.noPixelsSelected");
+                }
+                Ok(reply) if ellipse && reply.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true) => {
+                    // The engine checks the final combined mask once; the warning keeps both
+                    // that selection and its already committed History state.
+                    crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
+                }
+                Err(error) => {
+                    app.ui.status = error;
+                    app.ui.status_error = true;
+                }
+                _ => {}
             }
         }
         SelectionShape::Polygon(points) => {
@@ -561,6 +573,10 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "../../marquee_half_selected_warning_tests.rs"]
+mod marquee_half_selected_warning_tests;
 
 #[cfg(test)]
 #[path = "../../marquee_no_pixels_warning_tests.rs"]
