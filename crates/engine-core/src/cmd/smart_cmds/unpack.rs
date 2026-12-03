@@ -146,8 +146,11 @@ fn foldable(so: &Layer, c: &Layer) -> bool {
         && so.excluded_channels == 0
         && !c.clipped
         // Normal/PassThrough fold under the smart layer's blend; matching blend (#18463 keeps the
-        // source blend on the contents) folds the same way since assigning `so.blend` is a no-op.
-        && (matches!(c.blend, BlendMode::Normal | BlendMode::PassThrough) || c.blend == so.blend)
+        // source blend on the contents) folds the same way since assigning `so.blend` is a no-op,
+        // unless `c` has effects: inside the smart object they land on transparency, folded they
+        // would blend with the layers beneath under their own modes.
+        && (matches!(c.blend, BlendMode::Normal | BlendMode::PassThrough)
+            || (c.blend == so.blend && (!c.effects.enabled || c.effects.items.is_empty())))
         && c.blend_if.is_default()
         && c.excluded_channels == 0
         && c.advanced.knockout == Knockout::None

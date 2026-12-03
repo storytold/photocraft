@@ -104,3 +104,57 @@ fn full_opacity_layer_stays_at_full_opacity_inside_and_out() {
     let inner = inner_doc(&s, so);
     assert!((inner.layers[0].opacity - 1.0).abs() < 1e-6);
 }
+
+#[test]
+fn zero_opacity_layer_still_converts_and_keeps_its_opacity_inside() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint_active(&mut s, [0.8, 0.2, 0.1, 1.0]);
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setProps", json!({"layer": id, "opacity": 0.0})).unwrap();
+    let so = convert_one(&mut s);
+    let inner = inner_doc(&s, so);
+    assert!(inner.layers[0].opacity.abs() < 1e-6, "contents keep 0 % opacity");
+    assert!(inner.size.width < 64 && inner.size.height < 48, "contents are cropped to the painted pixels");
+}
+
+#[test]
+fn a_comp_saved_before_conversion_keeps_its_effective_opacity() {
+    use photocraft_doc::{CompAppearance, CompLayerState, LayerComp};
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint_active(&mut s, [0.8, 0.2, 0.1, 1.0]);
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setProps", json!({"layer": id, "opacity": 0.6})).unwrap();
+    s.edit("comps", |doc, _| {
+        let l = doc.layer(id).unwrap();
+        let state = |opacity| CompLayerState {
+            layer: id,
+            visible: Some(true),
+            position: None,
+            appearance: Some(CompAppearance { blend: l.blend, opacity, fill_opacity: l.fill_opacity, effects: l.effects.clone() }),
+        };
+        let comp = |cid, opacity| LayerComp {
+            id: cid,
+            name: format!("Comp {cid}"),
+            comment: String::new(),
+            apply_visibility: true,
+            apply_position: false,
+            apply_appearance: true,
+            states: vec![state(opacity)],
+        };
+        doc.layer_comps = vec![comp(1, 0.6), comp(2, 0.3)];
+        Ok(())
+    })
+    .unwrap();
+    let so = convert_one(&mut s);
+    let doc = &s.active().unwrap().doc;
+    let inside = inner_doc(&s, so).layers[0].opacity;
+    for (comp, saved) in doc.layer_comps.iter().zip([0.6, 0.3]) {
+        let a = comp.states[0].appearance.as_ref().unwrap();
+        assert_eq!(comp.states[0].layer, so, "the comp follows the smart object");
+        assert!((a.opacity * inside - saved).abs() < 1e-5, "{}: {} x {inside} should stay {saved}", comp.name, a.opacity);
+    }
+}
