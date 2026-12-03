@@ -233,3 +233,37 @@ fn flip_jitter_keeps_the_geometric_anchor_for_both_generated_flip_states() {
         assert_eq!(raster(&renderer.ctx, d, false, rect), raster(&old, d, false, rect), "flip_x={flipped}");
     }
 }
+
+#[test]
+fn enlarged_odd_tips_keep_the_geometric_bound_and_real_stroke_output() {
+    // Original solid masks generated here; the oracle is PhotoCraft's unchanged formatless mapping.
+    let region = Rect::new(0, 0, 260, 260);
+    for (w, h) in [(1, 1), (1, 3), (3, 1), (3, 3), (9, 9)] {
+        let b = brush(w, h, 128.0);
+        let d = Dab::round(Point::new(128.5, 128.5), 64.0, 1.0);
+        let old = BrushContext::new(&b);
+        for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
+            let actual = old.clone().for_format(Some(format));
+            if w == 1 && h == 1 {
+                let full = raster(&actual, &d, false, region);
+                // The source's bilinear kernel does reach this pixel. The old admitted dab
+                // rectangle excludes it, so enabling an unchanged anchor must not paint it.
+                near(full[128 * region.width() as usize + 34], 1.0 - 94.0 / 128.0);
+            }
+            assert_eq!(actual.dab_rect(&d, false), old.dab_rect(&d, false), "{w}×{h} {format:?}");
+            let points = [StrokePoint::new(128.5, 128.5, 1.0)];
+            let mut expected = StrokeRenderer::new(&b, Some(format), 1.0);
+            expected.ctx = old.clone();
+            expected.push(&points);
+            expected.finish();
+            let pre = Surface::with_default(format, &[1.0, 1.0, 1.0, 1.0]);
+            let mut expected_surface = pre.clone();
+            expected.composite(&pre, &mut expected_surface, None, false, true);
+            let surface = paint(&b, 128.5, 128.5, format);
+            assert_eq!(surface.read_region(region), expected_surface.read_region(region), "{w}×{h} {format:?}");
+            assert_eq!(coverage(&surface, 34, 128), 0.0);
+            assert_eq!(coverage(&surface, 128, 34), 0.0);
+            assert!(coverage(&surface, 128, 128) > 0.9);
+        }
+    }
+}

@@ -388,8 +388,14 @@ impl BrushContext {
             let (w, h, _) = &m.levels[0];
             let (w, h) = (*w as f32, *h as f32);
             let (hx, hy) = self.sampled_hotspot(m, d, dual);
-            let source_reach = hx.max(w - hx).max(hy.max(h - hy)) + 0.5;
-            reach.max(source_reach * (2.0 * d.radius / w.max(h)))
+            if hx != w * 0.5 || hy != h * 0.5 {
+                let source_reach = hx.max(w - hx).max(hy.max(h - hy)) + 0.5;
+                reach.max(source_reach * (2.0 * d.radius / w.max(h)))
+            } else {
+                // Odd axes keep the geometric anchor. Expanding their old bounds would
+                // expose previously clipped bilinear support (notably an enlarged 1×1 tip).
+                reach
+            }
         } else {
             reach
         };

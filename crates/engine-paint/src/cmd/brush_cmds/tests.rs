@@ -1850,3 +1850,32 @@ fn sampled_even_tip_symmetry_preserves_mirrored_geometry_in_live_and_committed_s
         }
     }
 }
+
+#[test]
+fn enlarged_odd_tip_fringe_stays_clipped_while_shifted_even_tip_survives_live_and_commit() {
+    // Original solid sampled masks; odd output preserves the geometric-anchor crop while
+    // the even source retains the earlier shifted-hotspot fringe fix.
+    for depth in [8, 16] {
+        for source in [1, 4] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width":260,"height":260,"depth":depth,"background":"transparent"})).unwrap();
+            let brush = BrushSettings { size: 128.0, tip: TipShape::Sampled(GrayTile::from_fn(source, source, |_, _| 1.0)).into(), ..Default::default() };
+            let params = json!({"points":[[128.5,128.5]],"brush":brush,"color":"#000000","seed":7});
+            let live = LiveStroke::begin(&s, &params).unwrap();
+            s.execute("paint.stroke", params).unwrap();
+            let actual = surface(&s);
+            let st = s.active().unwrap();
+            let preview = live.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+            assert!(same_pixels(&actual, preview, Rect::new(0, 0, 260, 260)), "live/commit {source}×{source} depth{depth}");
+            for (x, y) in [(34, 128), (128, 34)] {
+                let fringe = actual.rgba(x, y)[3];
+                if source == 1 {
+                    assert_eq!(fringe, 0.0, "an unchanged odd hotspot keeps the original crop");
+                } else {
+                    assert!(fringe > 0.0, "the shifted even hotspot keeps its bilinear fringe");
+                }
+            }
+            assert!(actual.rgba(128, 128)[3] > 0.9);
+        }
+    }
+}
