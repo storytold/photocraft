@@ -3,14 +3,14 @@
 use std::ops::RangeInclusive;
 
 use craft::behavior::nav::{StepResult, ValueAxes, ValueSteps};
-use craft::behavior::{CancelReason, Codec, EditEvent, EditEvents, Input, Intent, NavMove, NotAValue, PartKey, Reader, Sense, ValueDrag, wheel_step};
+use craft::behavior::{Codec, EditEvent, EditEvents, Input, NavMove, NotAValue, PartKey, Reader, Sense, ValueDrag, wheel_step};
 use craft::ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Numeric, OverlayUi, Overlays as _, PartsCx,
     Pointer as _, Props as _, Role, Scrub, Show as _, ShowContainer as _, SideLabel, Trigger,
 };
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::menu::{EditMenu, Menu};
-use craft::ui::primitives::{TabKey, TextKey, TextOptions, TextRun};
+use craft::ui::primitives::{TextKey, TextOptions, TextRun};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::focus::{self, FocusTarget, KeyUse};
 use craft::ui::style::StyleCx;
@@ -55,7 +55,6 @@ struct GrainNumber<'a> {
     #[common]
     common: Common,
     value: Bind<'a, f64>,
-    tab: Option<bool>,
 }
 
 impl Component for GrainNumber<'_> {
@@ -83,15 +82,7 @@ impl Component for GrainNumber<'_> {
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let codec = GrainCodec(cx.env.units().reader(Some(UnitKind::Percent)));
-        let options = TextOptions {
-            live: true,
-            tab: TabKey::Reports,
-            centred: true,
-            steps_value: true,
-            select_on_focus: true,
-            limit: Some(128),
-            ..TextOptions::default()
-        };
+        let options = TextOptions { live: true, centred: true, steps_value: true, select_on_focus: true, limit: Some(128), ..TextOptions::default() };
         cx.text(TEXT, cx.content_rect, &codec, &cx.value().copied().unwrap_or_default(), &options);
     }
 
@@ -101,17 +92,6 @@ impl Component for GrainNumber<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        self.tab = cx.edit_response().tab.or_else(|| cx.intents().take(Intent::Tab).then_some(true));
-        if self.tab.is_some()
-            && let Some(text) = cx.text(&TEXT).filter(|text| text.draft.is_some())
-        {
-            // The editor moves focus after all rows have drawn. Finish the preview in this pass, before that move.
-            if text.invalid {
-                cx.cancel(CancelReason::Blur);
-            } else {
-                cx.commit();
-            }
-        }
         while let Some((movement, modifiers)) = cx.intents().take_move() {
             let direction = match movement {
                 NavMove::Up | NavMove::Forward => 1.0,
@@ -149,9 +129,7 @@ impl Component for GrainNumber<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<f64> {
-        let mut edit = cx.edit_response();
-        edit.tab = self.tab;
-        edit
+        cx.edit_response()
     }
 }
 
@@ -183,40 +161,28 @@ pub(super) fn show(ui: &mut Ui, values: &mut [f64]) -> EditEvents<Vec<f64>> {
     let mut events = EditEvents::new();
     FieldGroup::new(tl!("Grain")).show(ui, |ui, _| {
         let mut fields = [None; 3];
-        let mut last_slider = None;
-        let mut tab = None;
+        let mut next_field = None;
         for (index, ((label, default), key)) in rows.into_iter().zip(GRAIN_KEYS).enumerate() {
             let Some(&value) = values.get(index) else { break };
             let label = Label::from(label);
             let field = Field::new(label.clone())
                 .id_salt(key)
                 .side(SideLabel::new().layout(FieldLayout::Line).scrub(true))
-                .show(ui, |ui, _| GrainNumber { common: Common::new(), value: Bind::given(value).reset(default), tab: None }.label(label.clone()).show(ui));
+                .show(ui, |ui, _| GrainNumber { common: Common::new(), value: Bind::given(value).reset(default) }.label(label.clone()).show(ui));
             if let Some(field) = field.inner {
                 fields[index] = Some(field.response.id);
-                if let Some(forward) = field.tab {
-                    tab = Some((index, forward));
+                if field.left_by_tab == Some(true) {
+                    next_field = Some((index + 1) % fields.len());
                 }
                 lift_row(values, index, field.events, &mut events);
             }
             let slider = Slider::new(Bind::given(values[index]).reset(default), RANGE).id_salt((key, "slider")).label(label).step(1.0).show(ui);
-            last_slider = Some(slider.response.id);
             lift_row(values, index, slider.events, &mut events);
         }
-        if let Some((index, forward)) = tab {
-            // A forward Tab stays with the number fields. Shift+Tab from Amount reaches the last slider,
-            // whose regular Tab stop lets keyboard users continue beyond the Grain rows.
-            let target = if forward {
-                fields[(index + 1) % fields.len()]
-            } else if index == 0 {
-                last_slider
-            } else {
-                fields[index - 1]
-            };
-            if let Some(id) = target {
-                focus::request(ui.ctx(), FocusTarget::Id(id));
-                ui.ctx().request_repaint();
-            }
+        // Let the framework commit as Tab leaves the field, then skip the intervening slider on forward Tab.
+        if let Some(id) = next_field.and_then(|index| fields[index]) {
+            focus::request(ui.ctx(), FocusTarget::Id(id));
+            ui.ctx().request_repaint();
         }
     });
     events
