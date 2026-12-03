@@ -388,6 +388,7 @@ impl PhotocraftApp {
         // A pen path under construction belongs to the document it was started on too.
         vector_ui::cancel_stale(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
+        crate::menus::retain_transform_modes(self);
         // Where the document of view `i` is now. Views not tracked yet keep their index.
         let now = |i: usize| match self.view_docs.get(i) {
             Some(id) => ids.iter().position(|d| d == id),

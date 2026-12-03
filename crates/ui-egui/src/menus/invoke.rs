@@ -588,6 +588,16 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         }
         // Layer › New › Layer… (⇧⌘N) asks first, as in Photoshop; with params it runs as is.
         crate::new_layer_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => Ok(dialog_reply(crate::new_layer_ui::open(app)?)),
+        // Layer › New › Layer from Background… asks with the New Layer dialog too (#14819); with params it runs as is.
+        crate::dialogs::layer_from_background_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => {
+            Ok(dialog_reply(crate::dialogs::layer_from_background_ui::open(app)?))
+        }
+        // A mode greyed in the document asks with that dialog too, Mode Normal and the other values kept (#18167).
+        crate::dialogs::layer_from_background_ui::COMMAND if crate::dialogs::layer_from_background_ui::asks_about(app, &params).is_some() => {
+            let mut reply = dialog_reply(crate::dialogs::layer_from_background_ui::open_for_greyed_mode(app, &params)?);
+            reply["greyedMode"] = params["mode"].clone();
+            Ok(reply)
+        }
         // Layer › Layer Style › <effect>… opens the Layer Style dialog on that effect.
         ls if params.as_object().is_none_or(|o| o.is_empty())
             && ls.strip_prefix("layer.layerStyle.").is_some_and(|k| crate::layer_style::KINDS.iter().any(|(kind, _)| *kind == k)) =>
@@ -670,6 +680,9 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             if params.as_object().is_none_or(|object| object.is_empty()) =>
         {
             Some((|| {
+                if crate::type_tool::step_bare_caret_size(app, id) {
+                    return Ok(Value::Null);
+                }
                 let target = type_command_target(app).ok_or("the active layer is not a type layer")?;
                 app.run(id, target)
             })())
@@ -736,12 +749,11 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         "view.clearSelectedGuides" => {
             Some(crate::guide_select::delete_selected(app).and_then(|done| if done { Ok(Value::Null) } else { Err("No guide is selected".to_string()) }))
         }
-        "view.rulers" | "view.show.grid" | "view.show.guides" | "view.snap" | "view.lockGuides" => {
+        "view.rulers" | "view.show.grid" | "view.snap" | "view.lockGuides" => {
             let extras = &mut app.ui.extras;
             let slot = match id {
                 "view.rulers" => &mut extras.rulers,
                 "view.show.grid" => &mut extras.grid,
-                "view.show.guides" => &mut extras.guides,
                 "view.snap" => &mut extras.snap,
                 _ => &mut extras.lock_guides,
             };
@@ -751,6 +763,24 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 crate::prefs_ui::remember_rulers(app, enabled);
             }
             Some(Ok(json!(enabled)))
+        }
+        // View › Show › Guides masters Canvas Guides and Artboard Guides (#18533).
+        "view.show.guides" => {
+            let show = &mut app.ui.view.show;
+            let (canvas, artboard) = (show.canvas_guides, show.artboard_guides);
+            let (next_canvas, next_artboard) = match (canvas, artboard) {
+                (true, true) => (false, false),
+                (false, false) => (true, false),
+                (true, false) => (true, true),
+                (false, true) => (true, false),
+            };
+            show.canvas_guides = next_canvas;
+            show.artboard_guides = next_artboard;
+            app.ui.extras.guides = next_canvas || next_artboard;
+            if next_canvas || next_artboard {
+                app.ui.view.extras = true;
+            }
+            Some(Ok(json!(next_canvas || next_artboard)))
         }
         "edit.freeTransform"
         | "edit.transform.scale"
@@ -768,6 +798,7 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             if let Some(transform) = app.ui.transform.as_mut() {
                 let _ = transform.session.apply(craft::draw::ui::transform::TransformEdit::Mode(crate::transform_tool::mode_for_command(id)), now);
             }
+            super::state::remember_transform_mode(app, ctx, id);
             Ok(transform_reply(app))
         })()),
         "edit.freeTransformCopy" => Some(crate::transform_tool::begin_copy(app, ctx).map(|_| transform_reply(app))),

@@ -187,6 +187,16 @@ pub fn pixels_mut(l: &mut photocraft_doc::Layer) -> Result<&mut photocraft_raste
 }
 
 /// The active document's active layer, for `enabled` predicates.
+/// Why a pixel edit is refused when the active layer is the empty Background row of a Multichannel
+/// document ([`photocraft_doc::Document::is_multichannel_inks_only`]): the image lives in the ink
+/// channels, and that row never shows a pixel, so an edit of it would report success and change
+/// nothing (#18164). A targeted channel is edited instead.
+pub fn ink_background_refusal(s: &Session) -> Option<&'static str> {
+    let d = s.active()?;
+    (d.doc.is_multichannel_inks_only() && d.active_layer.is_some_and(|id| d.doc.is_background(id)))
+        .then_some("the image of a Multichannel document is in its channels; target a channel to edit it")
+}
+
 pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Layer, String> {
     let d = s.active().ok_or("no document open")?;
     d.active_layer.and_then(|id| d.doc.layer(id)).ok_or_else(|| "no active layer".into())
