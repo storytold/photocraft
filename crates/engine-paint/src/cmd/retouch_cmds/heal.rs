@@ -284,6 +284,9 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
         };
         let paint = Region::read(&src, bounds);
+        let scatter = mode == BlendMode::Dissolve
+            && super::targets_pixels(p)
+            && matches!(pre.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap);
         if threshold {
             let mut before = surf.clone();
             let mix =
@@ -314,6 +317,10 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
                 set_alpha(surf, dmg, Some(kept));
             }
             Ok(dmg)
+        } else if scatter {
+            let mix =
+                photocraft_paint::retouch::CoverageMix { rect: bounds, cov: &cov, opacity: stroke.brush.opacity, selection: sel, lock_transparency: lock };
+            Ok(photocraft_paint::retouch::restore_coverage_dissolve(surf, &mix, &paint, stroke.brush.seed))
         } else {
             Ok(restore_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
         }
@@ -485,6 +492,10 @@ pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "heal_indexed_tests.rs"]
 mod heal_indexed_tests;
+
+#[cfg(test)]
+#[path = "history_brush_dissolve_tests.rs"]
+mod history_brush_dissolve_tests;
 
 #[cfg(test)]
 #[path = "history_brush_transparency_tests.rs"]
