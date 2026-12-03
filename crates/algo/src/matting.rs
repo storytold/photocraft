@@ -197,29 +197,36 @@ pub fn gaussian_blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     let k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
     let s: f32 = k.iter().sum();
     let k: Vec<f32> = k.iter().map(|v| v / s).collect();
-    let mut tmp = vec![0.0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let mut a = 0.0;
-            for (i, kv) in k.iter().enumerate() {
-                let xx = (x as i64 + i as i64 - r).clamp(0, w as i64 - 1) as usize;
-                a += src[y * w + xx] * kv;
-            }
-            tmp[y * w + x] = a;
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    let radius = k.len() / 2;
+    let mut tmp = vec![0.0; w * h];
+    let mut padded = vec![0.0; w + 2 * radius];
+    for (src, dst) in src.chunks_exact(w).zip(tmp.chunks_exact_mut(w)) {
+        padded[..radius].fill(src[0]);
+        padded[radius..radius + w].copy_from_slice(src);
+        padded[radius + w..].fill(src[w - 1]);
+        for (tap, &weight) in k.iter().enumerate() {
+            add_weighted_row(dst, &padded[tap..tap + w], weight);
         }
     }
-    let mut out = vec![0.0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let mut a = 0.0;
-            for (i, kv) in k.iter().enumerate() {
-                let yy = (y as i64 + i as i64 - r).clamp(0, h as i64 - 1) as usize;
-                a += tmp[yy * w + x] * kv;
-            }
-            out[y * w + x] = a;
+    let mut out = vec![0.0; w * h];
+    for (y, dst) in out.chunks_exact_mut(w).enumerate() {
+        for (tap, &weight) in k.iter().enumerate() {
+            let yy = (y + tap).saturating_sub(radius).min(h - 1);
+            add_weighted_row(dst, &tmp[yy * w..(yy + 1) * w], weight);
         }
     }
     out
+}
+
+/// Adjacent pixels have independent accumulators. Visiting a whole row per tap lets the
+/// compiler vectorize both passes while keeping each pixel's sum in kernel order.
+fn add_weighted_row(dst: &mut [f32], src: &[f32], weight: f32) {
+    for (out, &sample) in dst.iter_mut().zip(src) {
+        *out += sample * weight;
+    }
 }
 
 /// Grey dilation (`grow`) or erosion with the octagonal element of `r` alternating
@@ -1120,6 +1127,31 @@ mod tests {
     use super::*;
     use crate::segment::ImageSampler;
     use photocraft_color::SampleType;
+
+    #[test]
+    fn feather_keeps_the_scalar_kernel_order_and_repeats_edge_pixels() {
+        for (w, h) in [(1, 1), (1, 19), (17, 1), (5, 9), (35, 12)] {
+            let src: Vec<_> = (0..w * h).map(|i| ((i * 17 + i / w * 29) % 67) as f32 / 66.0).collect();
+            for sigma in [0.25, 1.0, 4.5, 50.0, 150.0] {
+                let kernel = crate::blur::gaussian_kernel(sigma);
+                let radius = (kernel.len() / 2) as isize;
+                let pass = |pixels: &[f32], horizontal: bool| -> Vec<f32> {
+                    (0..w * h)
+                        .map(|i| {
+                            let (x, y) = ((i % w) as isize, (i / w) as isize);
+                            kernel.iter().enumerate().fold(0.0, |sum, (tap, weight)| {
+                                let delta = tap as isize - radius;
+                                let (sx, sy) = if horizontal { ((x + delta).clamp(0, w as isize - 1), y) } else { (x, (y + delta).clamp(0, h as isize - 1)) };
+                                sum + pixels[sy as usize * w + sx as usize] * weight
+                            })
+                        })
+                        .collect()
+                };
+                let expected = pass(&pass(&src, true), false);
+                assert_eq!(gaussian_blur(&src, w, h, sigma), expected, "{w}×{h}, sigma {sigma}");
+            }
+        }
+    }
 
     #[test]
     fn sparse_refine_matches_dense_at_unaligned_origins() {
