@@ -465,6 +465,8 @@ fn mask_rgb_gray(c: [f32; 4]) -> [f32; 4] {
 ///   writes 153 with the default Dot Gain 20 % profile).
 /// - In an 8- or 16-bit RGB document (#17637), a non-group layer mask (pixel or adjustment layer),
 ///   an alpha channel, or Quick Mask takes the flat reference grey level ([`mask_rgb_gray`]).
+/// - A single native RGB8 colour channel (#17643) takes that same grey; channel writeback
+///   preserves every other component and alpha. Composite and multiple-component targets keep RGB.
 ///
 /// The Eraser (it paints the background colour), smart filter masks, group masks, 32-bit
 /// documents and CMYK/Lab modes (not measured) keep the colour.
@@ -488,7 +490,13 @@ fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSe
             Target::QuickMask => true,
             Target::Alpha(i) => st.doc.channels.get(i).is_some_and(|c| c.spot.is_none()),
             Target::Mask => layer_id(s, p).ok().and_then(|lid| st.doc.layer(lid)).is_some_and(|l| !matches!(l.content, LayerContent::Group(_))),
-            Target::Pixels | Target::FilterMask => false,
+            // Scripted polygon fills use a separate renderer and retain their existing colour.
+            Target::Pixels => {
+                st.doc.depth == SampleType::U8
+                    && !flag(p, "fill", false)
+                    && crate::color_channels::target(s, p).ok().flatten().is_some_and(|colors| colors.len() == 1)
+            }
+            Target::FilterMask => false,
         };
         if measured {
             brush.color = mask_rgb_gray(brush.color);
@@ -1822,6 +1830,10 @@ mod eraser_block_smoothing_tests;
 #[cfg(test)]
 #[path = "../brush_mask_gray_level_tests.rs"]
 mod brush_mask_gray_level_tests;
+
+#[cfg(test)]
+#[path = "../brush_color_channel_tests.rs"]
+mod brush_color_channel_tests;
 
 #[cfg(test)]
 #[path = "color_replacement_modes_tests.rs"]
