@@ -314,8 +314,12 @@ fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) 
             _ => ("normal", 1.0, 1.0),
         };
         let o = &mut app.ui.tool_options;
-        o.marquee_style = style.into();
-        (o.marquee_width, o.marquee_height) = (w as f32, h as f32);
+        if style == o.marquee_style {
+            (o.marquee_width, o.marquee_height) = (w as f32, h as f32);
+        } else {
+            // A Style pick: the cells start from 1 : 1 or 64 x 64, but each Style shows the pair it kept.
+            o.set_marquee_style(style);
+        }
     }
     if let Some(picked) = out.unit_picked
         && let Some((unit, _)) = FIXED_SIZE_UNITS.iter().find(|(_, k)| *k == picked)
@@ -493,3 +497,7 @@ mod marquee_held_shift_mode_tests;
 #[cfg(test)]
 #[path = "marquee_size_unit_label_tests.rs"]
 mod marquee_size_unit_label_tests;
+
+#[cfg(test)]
+#[path = "marquee_style_pairs_tests.rs"]
+mod marquee_style_pairs_tests;
