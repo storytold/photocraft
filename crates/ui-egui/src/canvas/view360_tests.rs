@@ -611,6 +611,32 @@ fn shift_at_the_press_decides_the_mode() {
     assert!(selected(&app, latlong_at(pos2(80.0, 150.0))) && selected(&app, latlong_at(pos2(320.0, 150.0))), "both marquees");
 }
 
+/// A marquee drag ends without a selection when the tool is switched or the pane is resized under it: its points are
+/// in the view and the tool it began with.
+#[test]
+fn a_marquee_drag_ends_when_its_tool_or_pane_changes() {
+    let (a, b) = (pos2(150.0, 100.0), pos2(250.0, 200.0));
+    let mid = pos2(300.0, 150.0);
+    let mut app = app(800, 400, Tool::RectMarquee);
+    pass(&mut app, vec![Event::PointerMoved(a)]);
+    pass(&mut app, vec![button(a, true)]);
+    pass(&mut app, vec![Event::PointerMoved(a + vec2(30.0, 30.0))]);
+    app.ui.tool = Tool::EllipseMarquee;
+    pass(&mut app, vec![Event::PointerMoved(b)]);
+    pass(&mut app, vec![button(b, false)]);
+    pass(&mut app, vec![]);
+    assert!(!selected(&app, latlong_at(pos2(200.0, 150.0))), "a tool switch made no selection");
+
+    let mut app = self::app(800, 400, Tool::RectMarquee);
+    pass(&mut app, vec![Event::PointerMoved(a)]);
+    pass(&mut app, vec![button(a, true)]);
+    pass(&mut app, vec![Event::PointerMoved(a + vec2(30.0, 30.0))]);
+    pass_in(&mut app, Rect::from_min_max(Pos2::ZERO, pos2(300.0, 300.0)), vec![Event::PointerMoved(mid)]);
+    pass(&mut app, vec![button(mid, false)]);
+    pass(&mut app, vec![]);
+    assert!(app.session.documents()[0].doc.selection.is_none(), "a resize made no selection");
+}
+
 /// A marquee being drawn holds the camera, as a stroke does: it is committed in the view it was drawn in.
 #[test]
 fn a_marquee_being_drawn_holds_the_camera() {

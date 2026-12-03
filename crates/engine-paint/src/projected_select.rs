@@ -184,7 +184,7 @@ fn mask_bounds(m: &[f32], view: Rect) -> Rect {
 
 /// The view mask reprojected onto the equirect: one 8-bit region per equirect rectangle it
 /// reaches (disjoint: the seam splits them).
-fn reproject(mask: &[f32], view: Rect, proj: &ViewProjection, iw: i32, ih: i32) -> Vec<Region> {
+fn reproject(mask: &[f32], view: Rect, proj: &ViewProjection, iw: i32, ih: i32, hard: bool) -> Vec<Region> {
     use rayon::prelude::*;
     let reach = mask_bounds(mask, view);
     if reach.is_empty() {
@@ -193,6 +193,11 @@ fn reproject(mask: &[f32], view: Rect, proj: &ViewProjection, iw: i32, ih: i32) 
     let vw = view.width() as i64;
     let vh = view.height() as i64;
     let sample = |x: f64, y: f64| -> f32 {
+        if hard {
+            // No anti-aliasing and no feather: the edge stays one step, so a pixel is in or out.
+            let (xx, yy) = ((x - f64::from(view.x0)).floor() as i64, (y - f64::from(view.y0)).floor() as i64);
+            return if xx >= 0 && yy >= 0 && xx < vw && yy < vh && mask[(yy * vw + xx) as usize] >= 0.5 { 1.0 } else { 0.0 };
+        }
         // Bilinear, zero outside the view.
         let (fx, fy) = (x - 0.5 - f64::from(view.x0), y - 0.5 - f64::from(view.y0));
         let (x0, y0) = (fx.floor(), fy.floor());
@@ -279,7 +284,9 @@ pub fn select_projected(s: &mut Session, p: &Value) -> Result<Value> {
     if iw < 2 || ih < 1 {
         return Err(EngineError::Other("document too small for a projected selection".into()));
     }
-    let regions = reproject(&mask, view, &proj, iw, ih);
+    // With neither anti-aliasing nor a feather the edge stays hard through the reprojection.
+    let hard = !b(p, "antiAlias", true) && feather <= 0.0;
+    let regions = reproject(&mask, view, &proj, iw, ih, hard);
     let label = if regions.is_empty() && mode == SelectionMode::Replace { "Deselect" } else { label };
     let selected = s.edit(label, |doc, _| {
         doc.selection = combine(doc.selection.as_ref(), &regions, mode);
@@ -436,6 +443,18 @@ mod tests {
         // A white canvas: the wand takes the whole view's worth.
         s.execute(CMD, json!({"kind": "wand", "points": [[100, 100]], "projection": view(90.0)})).unwrap();
         assert!(cov(&s, 270, 90) > 0.99 && cov(&s, 180, 90) < 0.01, "replaced by the wand");
+    }
+
+    /// Without anti-aliasing or a feather, no document pixel is partly selected.
+    #[test]
+    fn a_hard_selection_has_no_partial_pixels() {
+        let partial = |aa: bool| {
+            let mut s = doc();
+            s.execute(CMD, json!({"kind": "lasso", "points": [[60, 60], [140, 70], [130, 140], [60, 130]], "antiAlias": aa, "projection": view(0.0)})).unwrap();
+            (0..360).flat_map(|x| (0..180).map(move |y| (x, y))).filter(|(x, y)| (0.02..0.98).contains(&cov(&s, *x, *y))).count()
+        };
+        assert_eq!(partial(false), 0, "a hard edge");
+        assert!(partial(true) > 0, "an anti-aliased edge has partial pixels");
     }
 
     #[test]

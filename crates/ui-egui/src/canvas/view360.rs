@@ -329,6 +329,20 @@ pub(crate) fn colors(ctx: &egui::Context) -> Colors {
     })
 }
 
+/// Whether the stroke being drawn on this canvas goes on this pass. It ends when the pane changed size or scale since
+/// it began (its projection no longer matches), on Escape, and when its release was never seen (the window lost the
+/// pointer; another window's pass has its own pointer and leaves the stroke alone).
+fn keep_stroke(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response, size: [f64; 2]) -> bool {
+    let resized = app.view360_stroke.as_ref().is_some_and(|s| !s.projected_at(size[0], size[1]));
+    let escaped = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let lost = !ctx.input(|i| i.pointer.any_down()) && !response.drag_stopped();
+    if resized || escaped || lost {
+        app.view360_stroke = None;
+        return false;
+    }
+    true
+}
+
 /// The view commands asked of a 360° View (a menu row, a shortcut, the Navigator's zoom row) on its field of view: Zoom
 /// In and Zoom Out narrow and widen it, Fit on Screen and Fill Screen go back to the default, 100% shows one image
 /// pixel per device pixel at the centre. The others have no meaning here. A placement (a new document's first fit)
@@ -445,20 +459,12 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
 
     let tool = app.ui.tool;
     let space = ctx.input(|i| i.key_down(egui::Key::Space));
+    // A selection drag follows its own tool through to the release (even with Space down); switch to another kind of
+    // tool and it ends.
+    let selecting = super::view360_select::following(&ctx, owner, gesture(tool, false) == Gesture::Select);
     let gesture = gesture(tool, space);
-    // A pane that changed size or scale since the stroke began no longer matches the projection it will commit with.
-    if stroking && app.view360_stroke.as_ref().is_some_and(|s| !s.projected_at(w_px, h_px)) {
-        app.view360_stroke = None;
-        stroking = false;
-    }
-    // Escape drops a stroke being drawn.
-    if stroking && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        app.view360_stroke = None;
-    }
-    // A stroke whose release its own view never saw (the window lost the pointer) ends without painting. Another
-    // window's pass has its own pointer, so it leaves the stroke alone.
-    if stroking && !ctx.input(|i| i.pointer.any_down()) && !response.drag_stopped() {
-        app.view360_stroke = None;
+    if stroking {
+        stroking = keep_stroke(app, &ctx, &response, [w_px, h_px]);
     }
     let to_view = |p: Pos2| -> [f64; 2] { [f64::from((p.x - rect.min.x) * ppp), f64::from((p.y - rect.min.y) * ppp)] };
     let size = [w_px, h_px];
@@ -560,7 +566,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     }
     let pass = super::view360_select::Pass { rect, ppp, look: &look, vp: &vp };
     super::view360_select::ants(app, &ctx, &painter, host.canvas_id(), idx, &pass);
-    if painting && !blind && gesture == Gesture::Select {
+    if painting && !blind && (gesture == Gesture::Select || selecting) {
         super::view360_select::tool(app, &ctx, &response, &painter, host.canvas_id(), &pass);
     } else if painting && !blind {
         look = paint(app, &ctx, &response, &painter, &Frame { rect, look, vp, doc: doc.id, owner });
