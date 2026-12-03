@@ -35,12 +35,14 @@ fn tip(app: &mut PhotocraftApp) -> [f64; 4] {
     ["size", "hardness", "spacing", "angle"].map(|k| (b[k].as_f64().unwrap() * 1e4).round() / 1e4)
 }
 
-const RESET: [f64; 4] = [30.0, 0.0, 0.01, 180.0];
+/// Hardness, spacing and angle a reset must keep: the measured case (0 %, 1 %, 180°) and another, so
+/// a reset can't pass by giving one fixed tip.
+const GEOMETRIES: [(f32, f32, f32); 2] = [(0.0, 0.01, 180.0), (0.65, 0.2, 47.0)];
 
 /// A tip that makes a reset or a first pick observable, and non-default Quick Selection options.
-fn scramble(app: &mut PhotocraftApp) {
+fn scramble(app: &mut PhotocraftApp, (hardness, spacing, angle): (f32, f32, f32)) {
     let b = &mut app.session.tools.brush;
-    (b.size, b.hardness, b.spacing, b.angle) = (57.0, 0.0, 0.01, 180.0);
+    (b.size, b.hardness, b.spacing, b.angle) = (57.0, hardness, spacing, angle);
     b.opacity = 0.4;
     b.flow = 0.6;
     app.ui.selection_mode = 2;
@@ -49,8 +51,9 @@ fn scramble(app: &mut PhotocraftApp) {
 }
 
 /// The measured tip geometry survives; Opacity and Flow keep the reset defaults from main.
-fn assert_reset(app: &mut PhotocraftApp) {
-    assert_eq!(tip(app), RESET);
+fn assert_reset(app: &mut PhotocraftApp, (hardness, spacing, angle): (f32, f32, f32)) {
+    let kept = [30.0, f64::from(hardness), f64::from(spacing), f64::from(angle)].map(|v| (v * 1e4).round() / 1e4);
+    assert_eq!(tip(app), kept, "only the size changes");
     assert_eq!(app.ui.selection_mode, 0, "New selection");
     assert!(!app.ui.tool_options.sample_all.quick_selection, "Sample All Layers is off");
     assert!(!app.ui.tool_options.enhance_edge, "Enhance Edge is off");
@@ -66,7 +69,7 @@ const FIRST: [f64; 4] = [30.0, 1.0, 0.25, 0.0];
 fn first_pick_starts_at_30_px_with_its_own_tip() {
     let mut app = app();
     pick(&mut app, Tool::Pencil);
-    scramble(&mut app);
+    scramble(&mut app, GEOMETRIES[0]);
     pick(&mut app, Tool::QuickSelection);
     assert_eq!(tip(&mut app), FIRST, "not the outgoing tool's tip");
     // It is a starting size, not an override on every subsequent switch to the tool.
@@ -80,7 +83,7 @@ fn first_pick_starts_at_30_px_with_its_own_tip() {
 fn reset_all_before_quick_selection_was_used_gives_it_its_first_use_tip() {
     let mut app = app();
     pick(&mut app, Tool::Pencil);
-    scramble(&mut app);
+    scramble(&mut app, GEOMETRIES[0]);
     invoke(&mut app, "tool.resetAll", json!({"confirmed": true}));
     pick(&mut app, Tool::QuickSelection);
     assert_eq!(tip(&mut app), FIRST, "not the Pencil's tip");
@@ -90,35 +93,41 @@ fn reset_all_before_quick_selection_was_used_gives_it_its_first_use_tip() {
 fn reset_tool_and_reset_all_keep_the_active_quick_selection_geometry() {
     let mut app = app();
     pick(&mut app, Tool::QuickSelection);
-    for command in ["tool.reset", "tool.resetAll"] {
-        scramble(&mut app);
-        invoke(&mut app, command, json!({"confirmed": true}));
-        assert_reset(&mut app);
+    for geometry in GEOMETRIES {
+        for command in ["tool.reset", "tool.resetAll"] {
+            scramble(&mut app, geometry);
+            invoke(&mut app, command, json!({"confirmed": true}));
+            assert_reset(&mut app, geometry);
+        }
     }
 }
 
 #[test]
 fn reset_all_then_a_later_pick_keeps_the_reset_quick_selection_geometry() {
-    let mut app = app();
-    pick(&mut app, Tool::QuickSelection);
-    scramble(&mut app);
-    pick(&mut app, Tool::Pencil);
-    invoke(&mut app, "tool.resetAll", json!({"confirmed": true}));
-    pick(&mut app, Tool::QuickSelection);
-    assert_reset(&mut app);
+    for geometry in GEOMETRIES {
+        let mut app = app();
+        pick(&mut app, Tool::QuickSelection);
+        scramble(&mut app, geometry);
+        pick(&mut app, Tool::Pencil);
+        invoke(&mut app, "tool.resetAll", json!({"confirmed": true}));
+        pick(&mut app, Tool::QuickSelection);
+        assert_reset(&mut app, geometry);
+    }
 }
 
 #[test]
 fn reset_all_with_another_tool_active_keeps_the_remembered_quick_selection_geometry() {
-    let mut app = app();
-    pick(&mut app, Tool::QuickSelection);
-    scramble(&mut app);
-    pick(&mut app, Tool::Pencil);
-    let b = &mut app.session.tools.brush;
-    (b.size, b.hardness, b.spacing, b.angle) = (17.0, 0.7, 0.8, 35.0);
-    invoke(&mut app, "tool.resetAll", json!({"confirmed": true}));
-    pick(&mut app, Tool::QuickSelection);
-    assert_reset(&mut app);
+    for geometry in GEOMETRIES {
+        let mut app = app();
+        pick(&mut app, Tool::QuickSelection);
+        scramble(&mut app, geometry);
+        pick(&mut app, Tool::Pencil);
+        let b = &mut app.session.tools.brush;
+        (b.size, b.hardness, b.spacing, b.angle) = (17.0, 0.7, 0.8, 35.0);
+        invoke(&mut app, "tool.resetAll", json!({"confirmed": true}));
+        pick(&mut app, Tool::QuickSelection);
+        assert_reset(&mut app, geometry);
+    }
 }
 
 #[test]
