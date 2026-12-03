@@ -306,15 +306,21 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
 }
 
 /// The Mode, Opacity and Flow of the stamp tools, Healing and Art History: the tool's own brush's, kept per tool like its
-/// size. Art History has no Mode (the engine paints Normal) and no Flow.
+/// size. Art History has Mode (Threshold in Indexed Color and Bitmap, #18509) and no Flow.
 fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     let brush = (*app.session.tools.brush).clone();
     // An Indexed Color document names the Clone Stamp's and the Pattern Stamp's Normal "Threshold"
-    // (#12613, #12887); the other entries weren't measured there.
-    let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed);
+    // (#12613, #12887); the other entries weren't measured there. Art History also uses Threshold in
+    // Bitmap (#18509), with its own enabled rows.
+    let doc_mode = app.session.active().map(|st| st.doc.mode);
+    let indexed = doc_mode == Some(photocraft_doc::ColorMode::Indexed);
     let threshold = crate::retouch_ui::clone_stamp_indexed(app) || (tool == Tool::PatternStamp && indexed);
-    // Pattern Stamp's list has Behind, greyed on the Background.
-    let entries = fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), threshold);
+    // Pattern Stamp's list has Behind, greyed on the Background. Art History uses its measured list.
+    let entries = if tool == Tool::ArtHistoryBrush {
+        fill::art_history_mode_entries(doc_mode)
+    } else {
+        fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), threshold)
+    };
     if !entries.is_empty() {
         let current = if tool == Tool::Healing && app.ui.tool_options.healing_replace {
             PaintMode::HealingReplace
@@ -487,6 +493,10 @@ mod clone_stamp_fields_tests;
 #[cfg(test)]
 #[path = "art_history_bar_controls_tests.rs"]
 mod art_history_bar_controls_tests;
+
+#[cfg(test)]
+#[path = "art_history_mode_threshold_tests.rs"]
+mod art_history_mode_threshold_tests;
 
 #[cfg(test)]
 #[path = "../healing_mode_menu_tests.rs"]
