@@ -366,7 +366,20 @@ fn render_with_source(
     let mut out: Vec<[f32; 4]> = if vis == 0 {
         if !overlays.is_empty() {
             let first = overlays.remove(0);
-            gray(&doc.channels.get(first)?.surface)
+            let ch = doc.channels.get(first)?;
+            if ch.spot.is_none() && ch.indicates == photocraft_doc::ColorIndicates::SelectedAreas {
+                // The plane remains selection strength. Show its displayed gray with the same
+                // polarity as its overlay, without changing storage or Load Selection (#17641).
+                sample(&ch.surface, r, factor)
+                    .into_iter()
+                    .map(|g| {
+                        let gray = 1.0 - ch.overlay_coverage(g);
+                        [gray, gray, gray, 1.0]
+                    })
+                    .collect()
+            } else {
+                gray(&ch.surface)
+            }
         } else if let Some(q) = doc.quick_mask.as_ref().filter(|_| !v.quick_mask_hidden) {
             solo_quick = true;
             gray(&q.surface)

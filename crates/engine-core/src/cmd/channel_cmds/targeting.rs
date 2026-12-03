@@ -26,6 +26,19 @@ pub enum Target {
 }
 
 impl Target {
+    /// Ordinary Brush colour on an alpha channel stores selection strength, so Selected Areas
+    /// reverses the displayed foreground gray. Other tools/targets keep their own colour rules.
+    pub fn brush_with_foreground(self, s: &Session, mut brush: BrushSettings) -> BrushSettings {
+        if !brush.erase
+            && let Self::Alpha(i) = self
+            && s.active().and_then(|st| st.doc.channels.get(i)).is_some_and(|c| c.spot.is_none() && c.indicates == ColorIndicates::SelectedAreas)
+        {
+            let gray = 1.0 - photocraft_color::convert::rgb_to_gray([brush.color[0], brush.color[1], brush.color[2]]);
+            brush.color[..3].fill(gray);
+        }
+        brush
+    }
+
     /// A gray target takes the Eraser's background as paint. For Selected Areas alpha, reverse
     /// its displayed gray before storing it as selection strength.
     pub fn erase_with_background(self, s: &Session, brush: BrushSettings, eraser_tool: bool) -> BrushSettings {

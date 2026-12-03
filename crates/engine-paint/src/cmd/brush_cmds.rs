@@ -453,13 +453,15 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
 /// paints it (RGB 0,200,0 writes 153 with the default Dot Gain 20 % profile), not its luma. The
 /// Eraser (it paints the background colour), other targets, 32-bit documents and other modes
 /// (not measured) keep the colour.
+/// Ordinary Brush on Selected Areas alpha channels separately reverses foreground gray into
+/// selection strength; this helper is shared by its command and live preview, not the Pencil.
 fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSettings {
     let on_mask = p.get("target").and_then(Value::as_str) == Some("mask");
     let depth_measured = s.active().is_some_and(|st| st.doc.depth != photocraft_color::SampleType::F32);
     if on_mask && !brush.erase && depth_measured {
         brush.color = pencil_gray_in_doc(s, brush.color);
     }
-    brush
+    crate::channel_cmds::target_of(p).brush_with_foreground(s, brush)
 }
 
 /// `brush` with the Pencil's hard, aliased tip, or the Eraser's Block (`"block": true`).
