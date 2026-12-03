@@ -40,11 +40,17 @@ fn scramble(app: &mut PhotocraftApp) {
     (b.pressure_size, b.pressure_opacity) = (true, true);
 }
 
-/// Asserts that `brush.get` reports the Pencil's 1 px hard round default tip.
-fn assert_pencil_tip(app: &mut PhotocraftApp) {
+/// Asserts that `brush.get` reports the Pencil's 1 px hard round default tip geometry.
+fn assert_pencil_tip_geometry(app: &mut PhotocraftApp) -> Value {
     let b = app.run("brush.get", json!({})).unwrap();
     let tip = ["size", "hardness", "angle", "roundness", "spacing"].map(|k| (b[k].as_f64().unwrap() * 1e4).round() / 1e4);
     assert_eq!(tip, [1.0, 1.0, 0.0, 1.0, 0.25], "{b}");
+    b
+}
+
+/// Asserts that `brush.get` reports the Pencil's 1 px hard round default tip with both pressure overrides off.
+fn assert_pencil_tip(app: &mut PhotocraftApp) {
+    let b = assert_pencil_tip_geometry(app);
     assert_eq!(b["pressureSize"], json!(false), "{b}");
     assert_eq!(b["pressureOpacity"], json!(false), "{b}");
 }
@@ -62,7 +68,10 @@ fn reset_tool_and_reset_all_give_the_pencil_a_one_pixel_hard_tip() {
     scramble(&mut a);
     a.session.tools.brush.opacity = 0.4;
     control(&mut a, "ui.menu.invoke", json!({"id": "tool.reset"}));
-    assert_pencil_tip(&mut a);
+    // Reset Tool resets the tip and opacity while keeping the Pencil's pressure toggles (#17768).
+    let b = assert_pencil_tip_geometry(&mut a);
+    assert_eq!(b["pressureSize"], json!(true), "{b}");
+    assert_eq!(b["pressureOpacity"], json!(true), "{b}");
     assert_eq!(a.session.tools.brush.opacity, 1.0);
     assert!(chip_shows_one(&a));
 
