@@ -352,7 +352,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         item.enabled = is_enabled(app, "layer.releaseClippingMask");
     }
     // Edit › Undo names the most recent change, a document's or the Actions library's.
-    if let Some(label) = crate::actions::library::edit_undo_label(app)
+    if let Some(label) = super::state::undo_menu_label(app)
         && let Some(row) = rows.iter_mut().find(|row| row.command.id == "edit.undo")
     {
         row.label = label.into();

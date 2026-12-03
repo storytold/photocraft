@@ -490,7 +490,7 @@ fn props_label(p: &Value) -> &'static str {
         p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "layers" | "coalesce")).collect()).unwrap_or_default();
     match changed.as_slice() {
         ["visible"] => "Layer Visibility",
-        ["opacity"] => "Opacity Change",
+        ["opacity"] => "Master Opacity Change",
         ["fill"] => "Fill Opacity Change",
         ["blend"] => "Blending Change",
         ["name"] => "Rename Layer",
