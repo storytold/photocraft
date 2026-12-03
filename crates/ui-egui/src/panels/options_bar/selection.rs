@@ -139,14 +139,15 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 .step(0.1)
                 .commit_decimals(1)
                 .unit_kind(UnitKind::Pixels)
-                .codec(NumberCodec::new(reader.clone(), 1).fixed())
+                .codec(NumberCodec::new(reader.clone(), 1).fixed().or_parse(feather_fallback(reader.clone())))
                 .scrub_by_label()
                 .show(ui)
         })
         .inner;
     let Some(shown) = shown else { return };
-    if let Some(next) = shown.value().copied().flatten() {
-        app.ui.tool_options.feather = next as f32;
+    // An emptied field commits no number; the reference application reads it as 0.
+    if let Some(next) = shown.value().copied() {
+        app.ui.tool_options.feather = next.unwrap_or(0.0) as f32;
     }
     if let Some(mut range) = shown.out_of_range.clone() {
         range.decimals = 1..=1;
@@ -167,6 +168,23 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             &[("low", low.as_str()), ("high", high.as_str())],
         );
         crate::dialogs::alerts::alert(app, message);
+    }
+}
+
+/// What the Feather field reads when `reader` refuses the text, as the reference application does: a number with an
+/// exponent (`1e2` is 100) and, where the decimal separator is a comma, a number written with a period, which is 0.
+fn feather_fallback(reader: Reader) -> impl Fn(&str) -> Option<f64> + Send + Sync + 'static {
+    move |text| {
+        let decimal = reader.decimal_separator();
+        let digits = |part: &str| part.chars().any(|c| c.is_ascii_digit()) && part.chars().all(|c| c.is_ascii_digit() || c == decimal);
+        if let Some((mantissa, exponent)) = text.split_once(['e', 'E']) {
+            if !digits(mantissa) {
+                return None;
+            }
+            let value = reader.read(mantissa, None).ok()? * 10f64.powi(exponent.parse().ok()?);
+            return value.is_finite().then_some(value);
+        }
+        (decimal == ',' && text.matches('.').count() == 1 && digits(&text.replace('.', ""))).then_some(0.0)
     }
 }
 
@@ -387,6 +405,10 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
 #[cfg(test)]
 #[path = "../../marquee_feather_field_tests.rs"]
 mod feather_tests;
+
+#[cfg(test)]
+#[path = "../../marquee_feather_text_entry_tests.rs"]
+mod feather_text_entry_tests;
 
 #[cfg(test)]
 #[path = "marquee_held_shift_mode_tests.rs"]
