@@ -1060,18 +1060,7 @@ fn metadata_modes_control_flat_exports() {
         let default = decoded(&converted_files[0]);
         let none = decoded(&converted_files[2]);
         let scrub = decoded(&converted_files[3]);
-        assert_eq!(default.icc.as_deref(), Some(&p3[..]), "{ext}: the default export keeps the input's Display P3 profile");
-        for img in [&none, &scrub] {
-            assert_eq!(img.data(), default.data(), "{ext}: pixels");
-            assert_eq!(img.icc, default.icc, "{ext}: ICC profile");
-        }
-        assert_eq!(none.meta.dpi, default.meta.dpi, "{ext}: resolution");
-        assert!(none.meta.dpi.is_some_and(|(x, y)| (x - 300.0).abs() < 0.5 && (y - 300.0).abs() < 0.5), "{ext}: {:?}", none.meta.dpi);
-        if ext == "webp" {
-            assert!(scrub.meta.dpi.is_none_or(|dpi| dpi == (72.0, 72.0)), "{ext}: {:?}", scrub.meta.dpi);
-        } else {
-            assert_eq!(scrub.meta.dpi, default.meta.dpi, "{ext}: scrubbed resolution");
-        }
+        assert_flat_export_image(ext, &default, &none, &scrub, &p3);
     }
     // A layered save keeps the document's XMP whatever the option.
     for ext in ["psd", "pcraft"] {
@@ -1101,6 +1090,27 @@ fn metadata_modes_control_flat_exports() {
         let o = batch_with(&d, &input, "bad-batch", invert, &["--metadata", bad]);
         assert_eq!(o.status.code(), Some(2), "batch --metadata {bad}");
         assert!(!d.join("bad-batch").exists(), "batch --metadata {bad} wrote a folder");
+    }
+}
+
+fn assert_flat_export_image(
+    ext: &str,
+    default: &photocraft_codecs::Image,
+    none: &photocraft_codecs::Image,
+    scrub: &photocraft_codecs::Image,
+    p3: &[u8],
+) {
+    assert_eq!(default.icc.as_deref(), Some(p3), "{ext}: the default export keeps the input's Display P3 profile");
+    for img in [none, scrub] {
+        assert_eq!(img.data(), default.data(), "{ext}: pixels");
+        assert_eq!(img.icc, default.icc, "{ext}: ICC profile");
+    }
+    assert_eq!(none.meta.dpi, default.meta.dpi, "{ext}: resolution");
+    assert!(none.meta.dpi.is_some_and(|(x, y)| (x - 300.0).abs() < 0.5 && (y - 300.0).abs() < 0.5), "{ext}: {:?}", none.meta.dpi);
+    if ext == "webp" {
+        assert!(scrub.meta.dpi.is_none_or(|dpi| dpi == (72.0, 72.0)), "{ext}: {:?}", scrub.meta.dpi);
+    } else {
+        assert_eq!(scrub.meta.dpi, default.meta.dpi, "{ext}: scrubbed resolution");
     }
 }
 
