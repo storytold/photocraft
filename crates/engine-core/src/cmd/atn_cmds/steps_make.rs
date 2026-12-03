@@ -221,8 +221,9 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
     };
     // Smoothness as the import reads it back. On a Linear gradient 100 % is `Intr` 4096 and 0 %
     // is `Intr` 0, both Classic; a Make without it draws its stops as they are, which is 0 %. A
-    // Set without it keeps the layer's own, which the event (it replaces the whole gradient)
-    // cannot say. Other shapes import `Intr` 4096 as their stops as they are.
+    // Set without it, or without `method` classic, keeps the layer's own, which the event (it
+    // replaces the whole gradient) cannot say. Other shapes import `Intr` 4096 as their stops as
+    // they are.
     let linear = p.get("style").filter(|v| !v.is_null()).is_none_or(|s| s == "linear");
     if p.get("method").is_some_and(|m| !m.is_null() && m != "classic") {
         return None;
@@ -234,7 +235,8 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
         Some(Some(s)) if linear && (s == 0.0 || s == 100.0) => s * 40.96,
         Some(_) => return None,
     };
-    if !linear && p.get("method").is_some_and(|m| !m.is_null()) {
+    let method = p.get("method").filter(|m| !m.is_null());
+    if (!linear && method.is_some()) || (linear && set && method.is_none()) {
         return None;
     }
     let stops = p.get("stops")?.as_array().filter(|s| (2..=1024).contains(&s.len()))?;
