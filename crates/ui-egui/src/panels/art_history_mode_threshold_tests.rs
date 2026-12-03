@@ -26,7 +26,7 @@ fn convert(app: &mut PhotocraftApp, mode: ColorMode) {
     }
 }
 
-fn option<'a>(h: &'a egui_kittest::Harness<'_, Box<PhotocraftApp>>, label: &str) -> egui_kittest::Node<'a> {
+fn option<'a>(h: &'a egui_kittest::Harness<'_, Box<PhotocraftApp>>, label: &'a str) -> egui_kittest::Node<'a> {
     h.get_by_role_and_label(Role::ListBoxOption, label)
 }
 
