@@ -90,6 +90,15 @@ pub(crate) struct Ctx<'a> {
 /// size decode in one band, larger ones in bands of whole tile rows.
 const BAND_BYTES: usize = 32 << 20;
 
+/// Maps the few channels of one layer or band in file order. Small reads run on the
+/// importing thread to avoid starting workers for each layer.
+fn map_channels<T: Sync, R: Send>(channels: &[T], decoded_bytes: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if decoded_bytes <= crate::pixels::INLINE_PIXEL_BYTES {
+        return channels.iter().map(f).collect();
+    }
+    crate::pixels::par_map(channels.iter().collect(), f)
+}
+
 /// Row ranges (`0..h`, relative to a layer whose first row is at document row `top`) to decode a
 /// layer in: each ends on a tile row boundary, so no tile is written by two bands, and holds
 /// about [`BAND_BYTES`] of `row_bytes`-byte rows.
@@ -273,10 +282,9 @@ impl Ctx<'_> {
         // A decoder per channel present (a ZIP channel is inflated here, the channels side by
         // side); the rows are then decoded and interleaved a band at a time straight into the
         // tiles, so no buffer of the whole layer (planes or interleaved) is ever held.
-        // par_map reuses the crate's worker pool (one OS thread per channel per layer would
-        // spawn thousands on a file with many layers).
+        let row_bytes = w * (self.cc + 1) * s.bytes();
         let decoders: Vec<Option<craft_psd::Result<craft_psd::RowDecoder<'_>>>> =
-            crate::pixels::par_map(ids.to_vec(), |id| rec.channel(id).map(|ch| ch.row_decoder(w, h, depth, version)));
+            map_channels(&ids, h.saturating_mul(row_bytes), |&id| rec.channel(id).map(|ch| ch.row_decoder(w, h, depth, version)));
         let mut failed = false;
         for (&id, d) in ids.iter().zip(&decoders) {
             if let Some(Err(e)) = d {
@@ -300,9 +308,9 @@ impl Ctx<'_> {
         let mut invert = vec![self.cmyk; self.cc];
         invert.push(false);
         let mut surf = Surface::new(self.fmt);
-        for (b0, b1) in band_rows(r.top, h, w * (self.cc + 1) * s.bytes()) {
+        for (b0, b1) in band_rows(r.top, h, row_bytes) {
             let planes: Vec<Option<craft_psd::Result<Vec<u8>>>> =
-                crate::pixels::par_map(decoders.iter().collect(), |d| d.as_ref().and_then(|d| d.as_ref().ok()).map(|d| d.rows(b0, b1)));
+                map_channels(&decoders, (b1 - b0).saturating_mul(row_bytes), |d| d.as_ref().and_then(|d| d.as_ref().ok()).map(|d| d.rows(b0, b1)));
             let mut refs: Vec<Option<&[u8]>> = Vec::with_capacity(planes.len());
             for (&id, p) in ids.iter().zip(&planes) {
                 match p {

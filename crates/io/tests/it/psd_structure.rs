@@ -835,3 +835,36 @@ fn layer_bounds_without_channel_data_allocate_nothing() {
     assert!(matches!(&l.content, LayerContent::Raster(s) if s.tile_count() == 0));
     assert!(warnings.iter().any(|w| w.contains("\"huge\"")), "{warnings:?}");
 }
+
+#[test]
+fn small_layer_channel_reads_stay_on_the_importing_thread() {
+    use craft_psd::{ReadAt, Source};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread::{self, ThreadId};
+
+    struct TrackedSource {
+        bytes: Vec<u8>,
+        caller: ThreadId,
+        read_on_worker: Arc<AtomicBool>,
+    }
+    impl ReadAt for TrackedSource {
+        fn len(&self) -> u64 {
+            self.bytes.len() as u64
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> craft_psd::Result<()> {
+            if thread::current().id() != self.caller {
+                self.read_on_worker.store(true, Ordering::Relaxed);
+            }
+            self.bytes.as_slice().read_at(offset, buf)
+        }
+    }
+    for compression in Compression::ALL {
+        let bytes = testgen::layered(Version::Psd, ColorMode::Rgb, 8, compression).to_bytes().unwrap();
+        let read_on_worker = Arc::new(AtomicBool::new(false));
+        let source = TrackedSource { bytes, caller: thread::current().id(), read_on_worker: read_on_worker.clone() };
+        let (result, damaged) = photocraft_io::import_source_for_open_with("small.psd", Source::new(source), &photocraft_raster::Interrupt::NONE).unwrap();
+        assert!(!damaged && !result.document.layers.is_empty());
+        assert!(!read_on_worker.load(Ordering::Relaxed), "{compression:?} dispatched a small channel read to a worker");
+    }
+}
