@@ -51,9 +51,12 @@ pub fn chord(app: &PhotocraftApp, command: &str) -> Option<craft::keymap::Chord>
     effective_shortcut(app, command, default_shortcut(command).as_deref()).and_then(|s| craft::keymap::Chord::parse(&s).ok())
 }
 
-/// Whether the command gate lets the app receive this shortcut now.
-pub fn command_allowed(app: &PhotocraftApp, command: &str) -> bool {
-    crate::menus::allows(app, &craft::keymap::CommandRef::new(command))
+/// The command for Edit > Search.
+pub const SEARCH_COMMAND: &str = "edit.search";
+
+/// Whether the command gate lets the app receive Search now.
+pub fn search_allowed(app: &PhotocraftApp) -> bool {
+    crate::menus::search_allowed(app)
 }
 
 /// `label` (English, shown in the UI language) followed by the command's effective shortcut

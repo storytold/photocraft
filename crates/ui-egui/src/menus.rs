@@ -6,6 +6,7 @@ use craft::keymap::CommandRef;
 use craft::menu::{Gate, ModalRules, PendingRule};
 use craft::ui::contract::MemoProps;
 use craft::ui::runtime::commands::CommandGate;
+use craft::ui::runtime::derived::derived;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -40,14 +41,41 @@ pub use state::{fade_label, is_enabled};
 /// rules (a full-window workspace, a pending crop). Both bars, the runtime's command gate and
 /// [`allows`] read this one function.
 pub(crate) fn menu_gate(app: &PhotocraftApp) -> (Gate, ModalRules) {
-    let gate = Gate::default().modal(app.dialog_open() || crate::prefs_ui::shortcuts_open(app)).recording_shortcut(crate::prefs_ui::recording(app));
-    let workspace = app.smart_svg.modal_open() || crate::distort_ui::modal_workspace(app).is_some();
-    let pending = crate::crop_ui::pending(app);
-    let rule = pending.then(|| Arc::new(|c: &CommandRef| crate::crop_ui::available_while_pending(&c.id)) as PendingRule);
-    // The revision is the exact value of the rules' variable parts; a new variable part joins it.
-    let revision = u64::from(workspace) | u64::from(pending) << 1;
-    let rules = ModalRules::default().in_dialogs(crate::shortcuts::NAV_COMMANDS.iter().copied()).workspace(workspace).pending(rule).with_revision(revision);
-    (gate, rules)
+    let inputs = MenuGateInputs::of(app);
+    (inputs.gate, inputs.rules())
+}
+
+/// The modal state shared by the command gate and the browser's Search shortcut.
+#[derive(MemoProps)]
+struct MenuGateInputs {
+    gate: Gate,
+    workspace: bool,
+    pending_crop: bool,
+}
+
+impl MenuGateInputs {
+    fn of(app: &PhotocraftApp) -> Self {
+        Self {
+            gate: Gate::default().modal(app.dialog_open() || crate::prefs_ui::shortcuts_open(app)).recording_shortcut(crate::prefs_ui::recording(app)),
+            workspace: app.smart_svg.modal_open() || crate::distort_ui::modal_workspace(app).is_some(),
+            pending_crop: crate::crop_ui::pending(app),
+        }
+    }
+
+    fn rules(&self) -> ModalRules {
+        let rule = self.pending_crop.then(|| Arc::new(|c: &CommandRef| crate::crop_ui::available_while_pending(&c.id)) as PendingRule);
+        // The revision is the exact value of the rules' variable parts; a new variable part joins it.
+        let revision = u64::from(self.workspace) | u64::from(self.pending_crop) << 1;
+        ModalRules::default().in_dialogs(crate::shortcuts::NAV_COMMANDS.iter().copied()).workspace(self.workspace).pending(rule).with_revision(revision)
+    }
+}
+
+pub(crate) fn search_allowed(app: &PhotocraftApp) -> bool {
+    let inputs = MenuGateInputs::of(app);
+    *derived(app.ctx(), egui::Id::unique("photocraft-search-allowed"), &inputs, || {
+        // Search is an app command. The screen-mode aliases and framework refusals in `gated` do not apply.
+        inputs.gate.allows_under(&inputs.rules(), &CommandRef::new(crate::shortcuts::SEARCH_COMMAND))
+    })
 }
 
 /// The runtime's gate over commands. Only PhotoCraft's catalogue commands are gated here: framework
@@ -57,7 +85,7 @@ pub(crate) fn menu_gate(app: &PhotocraftApp) -> (Gate, ModalRules) {
 pub(crate) fn command_gate(app: &PhotocraftApp) -> CommandGate {
     let (gate, rules) = menu_gate(app);
     // The refusals follow the rows' rules, so they are derived from the facts the menu model is built from.
-    let refused = craft::ui::runtime::derived::derived(app.ctx(), egui::Id::unique("photocraft-refused-commands"), &facts::MenuFacts::of(app), || refused(app));
+    let refused = derived(app.ctx(), egui::Id::unique("photocraft-refused-commands"), &facts::MenuFacts::of(app), || refused(app));
     let fill_history = crate::caf_ui::owns_history_shortcuts(app) && !crate::prefs_ui::recording(app);
     CommandGate::new(GateProps { gate, rules, refused, fill_history }, |props, command| {
         // The workspace declares these same IDs. Let the runtime route them to its history while the app menu stays blocked.

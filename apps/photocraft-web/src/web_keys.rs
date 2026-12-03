@@ -1,9 +1,8 @@
 //! Canvas key combinations also reserved by the browser.
 
 use egui::{Key, KeyboardShortcut, Modifiers};
-use photocraft_ui_egui::{PhotocraftApp, shortcuts};
-
-const SEARCH: &str = "edit.search";
+use photocraft_ui_egui::PhotocraftApp;
+use photocraft_ui_egui::shortcuts::{self, SEARCH_COMMAND};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FindBindings {
@@ -14,7 +13,7 @@ pub(crate) struct FindBindings {
 
 impl FindBindings {
     pub(crate) fn with_current_availability(self, app: &PhotocraftApp) -> Self {
-        Self { allowed: (self.ctrl || self.meta) && shortcuts::command_allowed(app, SEARCH), ..self }
+        Self { allowed: (self.ctrl || self.meta) && shortcuts::search_allowed(app), ..self }
     }
 
     pub(crate) fn matches(self, key: &str, mods: Modifiers, composing: bool) -> bool {
@@ -28,8 +27,8 @@ impl FindBindings {
 }
 
 pub(crate) fn active_find_bindings(app: &PhotocraftApp) -> FindBindings {
-    let primary = shortcuts::chord(app, SEARCH).map(|chord| chord.to_egui_shortcut());
-    let alternates = shortcuts::effective_alternates(app, SEARCH);
+    let primary = shortcuts::chord(app, SEARCH_COMMAND).map(|chord| chord.to_egui_shortcut());
+    let alternates = shortcuts::effective_alternates(app, SEARCH_COMMAND);
     search_find_bindings(primary.into_iter().chain(alternates.iter().filter_map(|key| shortcuts::parse(key)))).with_current_availability(app)
 }
 
@@ -71,15 +70,15 @@ mod tests {
 
         assert!(ctrl_f(&app));
         app.session.prefs.edit(|prefs| {
-            prefs.shortcuts.insert(SEARCH.into(), "Cmd+Alt+Shift+F".into());
+            prefs.shortcuts.insert(SEARCH_COMMAND.into(), "Cmd+Alt+Shift+F".into());
         });
         assert!(!ctrl_f(&app), "rebinding Search keeps browser Find available");
         app.session.prefs.edit(|prefs| {
-            prefs.shortcuts.insert(SEARCH.into(), String::new());
+            prefs.shortcuts.insert(SEARCH_COMMAND.into(), String::new());
         });
         assert!(!ctrl_f(&app), "unbinding Search keeps browser Find available");
         app.session.prefs.edit(|prefs| {
-            prefs.alternate_shortcuts.insert(SEARCH.into(), vec!["Cmd+F".into()]);
+            prefs.alternate_shortcuts.insert(SEARCH_COMMAND.into(), vec!["Cmd+F".into()]);
         });
         assert!(ctrl_f(&app), "an alternate Search shortcut can own the canvas chord");
     }
@@ -88,6 +87,11 @@ mod tests {
     fn browser_find_stays_available_while_about_blocks_canvas_search() -> Result<(), String> {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
         let ctx = app.ctx().clone();
+        app.session.prefs.edit(|prefs| {
+            prefs.shortcuts.insert(SEARCH_COMMAND.into(), "Cmd+Alt+Shift+F".into());
+            prefs.alternate_shortcuts.insert(SEARCH_COMMAND.into(), vec!["Cmd+F".into()]);
+        });
+        let prefs_revision = app.session.prefs.rev();
         let bindings = active_find_bindings(&app);
         let canvas_owns_find = |bindings: FindBindings| bindings.matches("f", Modifiers::CTRL, false);
         assert!(canvas_owns_find(bindings));
@@ -96,9 +100,11 @@ mod tests {
         let about = app.top_dialog().ok_or("About dialog did not open")?;
         let blocked = bindings.with_current_availability(&app);
         assert!(!canvas_owns_find(blocked));
+        assert!(!canvas_owns_find(blocked.with_current_availability(&app)));
 
         photocraft_ui_egui::dialogs::cancel(&mut app, &ctx, about)?;
         assert!(canvas_owns_find(blocked.with_current_availability(&app)));
+        assert_eq!(app.session.prefs.rev(), prefs_revision, "the same binding is blocked only while About is open");
         Ok(())
     }
 }
