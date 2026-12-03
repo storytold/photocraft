@@ -159,9 +159,9 @@ fn pointer_cmyk(
     cmyk_space: Option<&std::sync::Arc<photocraft_color::convert::CmykSpace>>,
 ) -> [u8; 4] {
     let native = pointer.and_then(|point| pointer_cmyk_sample(app, point));
-    let cmyk = native.map(|inks| inks.map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as i32)).unwrap_or_else(|| {
-        photocraft_color::convert::with_cmyk_space(cmyk_space, || photocraft_engine::sampler_cmds::device_cmyk(c[0], c[1], c[2]))
-    });
+    let cmyk = native
+        .map(|inks| inks.map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as i32))
+        .unwrap_or_else(|| photocraft_color::convert::with_cmyk_space(cmyk_space, || photocraft_engine::sampler_cmds::device_cmyk(c[0], c[1], c[2])));
     cmyk.map(|v| v.clamp(0, 100) as u8)
 }
 
