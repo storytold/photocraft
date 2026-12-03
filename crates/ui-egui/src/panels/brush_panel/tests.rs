@@ -710,6 +710,53 @@ fn f5_edits_the_default_brush_with_every_section() {
 }
 
 #[test]
+fn eraser_flow_jitter_follows_the_mode() {
+    use egui::accesskit::Role;
+
+    let mut h = app_harness();
+    let app = h.state_mut();
+    app.ui.tool = crate::state::Tool::Eraser;
+    crate::paint_mouse::sync_tool_brush(app);
+    let before = (*app.session.tools.brush).clone();
+    let mut brush = before.clone();
+    edit_section(6, &mut brush);
+    brush.transfer.flow.fade_steps = 229;
+    commit(app, &before, &brush);
+    let saved = brush.transfer.flow;
+
+    h.key_press(egui::Key::F5);
+    h.run_steps(3);
+    h.get_all_by_label("Transfer").next().unwrap().click();
+    h.run_steps(3);
+
+    for (mode, label, erase_to_history) in [("pencil", "Pencil", false), ("pencil", "Pencil", true), ("block", "Block", false), ("brush", "Brush", false)] {
+        h.state_mut().ui.tool_options.erase_to_history = erase_to_history;
+        let disabled = mode != "brush";
+        h.get_by_role_and_label(Role::ComboBox, "Mode").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::ListBoxOption, label).click();
+        h.run_steps(3);
+        assert_eq!(h.state().ui.tool_options.eraser_mode, mode);
+        for value in [25.0, 30.0, 229.0] {
+            let field = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(value)).unwrap();
+            assert_eq!(field.accesskit_node().is_disabled(), disabled, "{mode}: Flow Jitter field showing {value}");
+        }
+        let control = h
+            .query_all_by_role(Role::ComboBox)
+            .filter(|n| n.accesskit_node().label().is_some_and(|name| name.trim_end_matches(':') == "Control"))
+            .nth(1)
+            .expect("the Flow Jitter controller");
+        assert_eq!(control.accesskit_node().is_disabled(), disabled, "{mode}: Flow Jitter controller");
+        assert_eq!(h.state().session.tools.brush.transfer.flow, saved, "{mode}: saved Flow Jitter settings");
+    }
+
+    h.get_by_role_and_label(Role::SpinButton, "Flow Jitter").click();
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(2);
+    assert!(h.state().session.tools.brush.transfer.flow.jitter > saved.jitter, "Brush mode can edit the saved Flow Jitter");
+}
+
+#[test]
 fn update_current_brush_button_overwrites_the_picked_preset_in_place() {
     let mut h = harness("brushSettings", 0);
     // Nothing picked yet: the button is disabled and clicking it does nothing.

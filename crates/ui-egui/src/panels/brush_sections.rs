@@ -23,6 +23,7 @@ use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SI
 use super::brush_panel::brushes::{BrushKey, brush_source};
 use super::preset_browser::pattern_picker;
 use crate::PhotocraftApp;
+use crate::eraser_ui;
 use crate::history_keys;
 use crate::pressure_curve_ui;
 use crate::state::Tool;
@@ -490,7 +491,8 @@ impl Pane<'_> {
         let (tr, dd) = (&mut b.transfer, &d.transfer);
         let minimum = Some(tl!("Minimum"));
         self.dynamic(ui, DynamicRow { id: "brush-opacity-ctl", label: tl!("Opacity Jitter"), angle: false, minimum }, &mut tr.opacity, &dd.opacity);
-        Stack::new().enabled(tool != Tool::Pencil).show(ui, |ui, _| {
+        let flow_enabled = tool != Tool::Pencil && !eraser_ui::pencil_mode(self.app, tool) && !eraser_ui::block_mode(self.app, tool);
+        Stack::new().enabled(flow_enabled).show(ui, |ui, _| {
             self.dynamic(ui, DynamicRow { id: "brush-flow-ctl", label: tl!("Flow Jitter"), angle: false, minimum }, &mut tr.flow, &dd.flow);
         });
         // Wetness and mix only affect the Mixer Brush. Keep their settings visible and saved for other tools, but
