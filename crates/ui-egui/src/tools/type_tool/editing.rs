@@ -509,6 +509,10 @@ mod indexed_commit_tests {
                 app.run("image.mode.bitmap", json!({"method": "threshold", "frequency": 12, "shape": "diamond"})).unwrap();
                 assert_eq!(doc_mode(&app), ColorMode::Bitmap, "the document is Bitmap");
             }
+            "multichannel" => {
+                app.run("image.mode.multichannel", json!({})).unwrap();
+                assert_eq!(doc_mode(&app), ColorMode::Multichannel, "the document is Multichannel");
+            }
             _ => assert_eq!(doc_mode(&app), ColorMode::Rgb, "the document is RGB"),
         }
         app.sync_views();
@@ -591,6 +595,29 @@ mod indexed_commit_tests {
             app.run("edit.undo", json!({})).unwrap();
             assert!(selection(&app).is_none(), "{mode}: one undo takes the selection");
             assert_eq!(layers(&app), layers_before, "{mode}: and the whole session");
+        }
+    }
+
+    /// #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
+    /// Type tool still clicks, types and shows its text on a working layer there; the commit then
+    /// does what it did before (a selection in Indexed Color and Bitmap, today's type layer in
+    /// Multichannel, whose commit was not part of that issue).
+    #[test]
+    fn the_type_tool_still_types_where_new_type_layer_is_refused() {
+        for (mode, keeps_layer) in [("indexed", 0), ("bitmap", 0), ("multichannel", 1)] {
+            let mut app = app(mode);
+            assert!(app.run("type.create", json!({"x": 80, "y": 120, "text": "Hi"})).is_err(), "{mode}: New Type Layer is refused");
+            assert_eq!(text_layers(&app), 0, "{mode}: and made nothing");
+
+            open(&mut app, (80.0, 120.0), (80.0, 120.0));
+            type_text(&mut app, "Hi");
+            let ed = app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer));
+            assert!(ed.is_some_and(|id| text_of(&app, id).is_some_and(|t| t.text == "Hi")), "{mode}: the tool types on its working layer");
+            assert!(!app.session.type_tool_working_layer, "{mode}: the tool's exception ends with its click");
+
+            commit(&mut app);
+            assert!(app.ui.text_edit.is_none(), "{mode}: the commit ends the session");
+            assert_eq!(text_layers(&app), keeps_layer, "{mode}: the commit does what it did before");
         }
     }
 
