@@ -1158,6 +1158,25 @@ fn a_layer_centred_just_left_of_a_board_at_negative_coordinates_stays_off_it() {
 }
 
 #[test]
+fn artboard_edit_accepts_rect_and_individual_geometry() {
+    let mut s = session(8);
+    let artboard = s.execute("layer.new.artboard", json!({"rect": [0, 0, 50, 50]})).unwrap();
+    let id = LayerId(artboard["layer"].as_u64().unwrap());
+
+    // The canvas resize sends a rect without moving contents.
+    let resized = s.execute("layer.artboard.set", json!({"layer": id.0, "rect": [0, 0, 60, 55], "moveContents": false})).unwrap();
+    assert_eq!(resized["rect"], json!([0, 0, 60, 55]));
+    assert_eq!(doc(&s).layer(id).unwrap().artboard().unwrap().rect, Rect::from_xywh(0, 0, 60, 55));
+
+    let edited = s.execute("layer.artboard.set", json!({"layer": id.0, "x": 10, "y": 15, "width": 70, "height": 60})).unwrap();
+    assert_eq!(edited["rect"], json!([10, 15, 70, 60]));
+    assert_eq!(doc(&s).layer(id).unwrap().artboard().unwrap().rect, Rect::from_xywh(10, 15, 70, 60));
+
+    let resized = s.execute("layer.artboard.set", json!({"layer": id.0, "rect": [10, 15, 65, 60], "width": 20})).unwrap();
+    assert_eq!(resized["rect"], json!([10, 15, 65, 60]), "rect takes precedence over width");
+}
+
+#[test]
 fn artboard_edit_rejects_typos_and_keeps_imported_background_actions() {
     let mut s = session(8);
     let artboard = s.execute("layer.new.artboard", json!({"rect": [0, 0, 50, 50], "name": "Board A"})).unwrap();
