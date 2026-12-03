@@ -63,5 +63,5 @@ fn enter_resets_every_tool_and_escape_resets_none() {
     h.key_press(Key::Enter);
     h.run_steps(4);
     assert!(!h.state().dialog_open(), "Enter answers the question");
-    assert_eq!(h.state().ui.tool_options, ToolOptions::default(), "Enter is OK: every tool is reset");
+    assert_eq!(*h.state().ui.tool_options, ToolOptions::default(), "Enter is OK: every tool is reset");
 }
