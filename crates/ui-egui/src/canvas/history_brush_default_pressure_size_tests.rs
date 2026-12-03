@@ -111,3 +111,23 @@ fn a_lighter_pen_restores_fewer_rows_with_a_history_brush_tip() {
     // Pressure changes the size only: the dab's centre is the source's pixel, not a blend with it.
     assert!(centre[3] > 0.99 && centre[0] > 0.99, "the stroke's centre: {centre:?}");
 }
+
+/// The outgoing brush's switched-off Shape Dynamics keep their jitter. Turning the dynamics on for
+/// the History Brush's pressure-sized tip must not bring that jitter back: its first use gets the
+/// same Shape Dynamics as Reset Tool gives it.
+#[test]
+fn a_first_use_does_not_turn_on_the_outgoing_brushs_retained_jitter() {
+    let mut app = app();
+    app.run("tools.setBrush", json!({"brush": {"shapeDynamics": {"enabled": false, "size": {"jitter": 0.8}, "angle": {"jitter": 0.5}}}})).unwrap();
+    let outgoing = brush(&mut app)["shapeDynamics"].clone();
+    assert_eq!(outgoing["enabled"], false);
+    assert!(outgoing["size"]["jitter"].as_f64().unwrap_or(0.0) > 0.0, "the outgoing brush keeps its jitter: {outgoing}");
+
+    pick(&mut app, Tool::HistoryBrush);
+    assert!(pressure_sized(&mut app), "first use: {}", brush(&mut app));
+    let first_use = brush(&mut app)["shapeDynamics"].clone();
+
+    invoke(&mut app, "tool.reset", json!({}));
+    let reset = brush(&mut app)["shapeDynamics"].clone();
+    assert_eq!(first_use, reset, "first use against Reset Tool");
+}

@@ -121,6 +121,11 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             // Color Replacement's size follows pen pressure from its first use, as after Reset Tool (#17785),
             // and so does the History Brush's (#17824).
             if matches!(tool, Tool::ColorReplacement | Tool::HistoryBrush) {
+                // Switching the History Brush's dynamics on must not bring back the jitter the outgoing
+                // brush keeps while its dynamics are off: start from Reset Tool's dynamics instead.
+                if tool == Tool::HistoryBrush && !b.shape_dynamics.enabled {
+                    b.shape_dynamics = BrushSettings::default().shape_dynamics;
+                }
                 crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
             }
             b
