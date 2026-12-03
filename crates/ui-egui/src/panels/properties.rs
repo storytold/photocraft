@@ -116,7 +116,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
 /// The document's properties, with Align and Distribute above them while several layers are selected.
 fn document_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: usize) {
     if selected > 1 {
-        crate::layer_props_ui::selection_align(ui);
+        crate::layer_props_ui::selection_align(app, ui);
     }
     crate::doc_props_ui::properties(app, ui);
 }
@@ -159,6 +159,9 @@ fn adjustment_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, 
         let params = crate::adjust_editors::layer_reset(app, id, adj);
         let _ = app.run("layer.setAdjustment", params);
         app.live_adjust = None;
+        if matches!(adj, photocraft_doc::Adjustment::BlackWhite { .. }) {
+            crate::adjust_editors::black_white_presets::clear_custom(ui);
+        }
     }
 }
 
