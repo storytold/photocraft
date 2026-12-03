@@ -1457,6 +1457,10 @@ fn alloc_error(e: AllocationError, w: u32, h: u32) -> IoError {
 /// normal, fully opaque raster layer: its pixels can be written natively
 /// (keeping CMYK / depth exactly) instead of going through the compositor.
 pub(crate) fn single_layer(doc: &Document) -> Option<&Surface> {
+    // An empty Multichannel Background is a panel row, not the ink-channel composite.
+    if doc.is_multichannel_inks_only() {
+        return None;
+    }
     let [l] = &doc.layers[..] else { return None };
     match &l.content {
         LayerContent::Raster(s) if plain_layer(l, doc.mode) && s.format() == doc.pixel_format() => Some(s),

@@ -189,12 +189,44 @@ pub(crate) fn toggle_char_style(app: &mut PhotocraftApp, which: CharToggle) {
 }
 
 /// ⌥↑/↓ leading, ⇧⌥↑/↓ baseline shift and ⌥←/→ tracking: steps every selected character from its
-/// own value (`key` is `leadingBy`, `baselineShiftBy` or `trackingBy`).
+/// own value (`key` is `leadingBy`, `baselineShiftBy` or `trackingBy`). With a bare caret in
+/// non-empty text, baseline shift sets the caret's pending typing style (#17903); leading keeps
+/// doing nothing.
 pub(crate) fn step_char_metric(app: &mut PhotocraftApp, key: &str, by: f32) {
     let Some(ed) = app.ui.text_edit.clone() else { return };
-    let Some(range) = format_range(app, &ed) else { return };
+    let Some(range) = format_range(app, &ed) else {
+        if key == "baselineShiftBy" {
+            super::insertion_style::step_baseline_shift(app, bare_caret_baseline_step(by));
+        }
+        return;
+    };
     // Leading steps in the points the Character panel shows for a scaled layer.
     set_style(app, &ed, range, json!({ key: by, "metricsAsShown": key == "leadingBy" }));
+}
+
+/// The plain ⇧⌥↑/↓ step the editor sends for a selection, in points.
+const SELECTION_BASELINE_STEP: f32 = 2.0;
+
+/// ⇧⌥↑/↓ at a bare caret steps the pending baseline shift by 1 pt, as measured in the reference
+/// application (#17903); the ⌘ variant was not measured and keeps the editor's step.
+fn bare_caret_baseline_step(by: f32) -> f32 {
+    if by.abs() <= SELECTION_BASELINE_STEP { by.signum() } else { by }
+}
+
+/// ⇧⌘> / ⇧⌘< (with or without ⌥) while editing non-empty text with a bare caret (#17903): steps
+/// only the caret's pending typing size so existing characters stay unchanged. Returns `false` when
+/// the command should run on the selection, empty layer or whole layer as usual.
+pub(crate) fn step_bare_caret_size(app: &mut PhotocraftApp, id: &str) -> bool {
+    let by = match id {
+        // The plain key steps a bare caret's size by 1 pt, as measured (#17903); the ⌥ variant was
+        // not measured and keeps its 10 pt step.
+        "type.increaseSize" => 1.0,
+        "type.decreaseSize" => -1.0,
+        "type.increaseSizeMore" => 10.0,
+        "type.decreaseSizeMore" => -10.0,
+        _ => return false,
+    };
+    super::insertion_style::step_size(app, by)
 }
 
 /// ⌥⇧⌘H: flips Hyphenate for the paragraphs the selection (or the caret) is in: off when all of
@@ -442,6 +474,10 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     }
 }
 
+#[cfg(test)]
+#[path = "bare_caret_pending_style_tests.rs"]
+mod bare_caret_pending_style_tests;
+
 /// #12041: what the Type tool's commit does in a document whose colour mode has no type layers to
 /// keep. The engine side - the mode check, the conversion it reuses and the step's name - is pinned
 /// in `photocraft-engine`'s `cmd::type_indexed_mode_tests`; this is the tool's own commit, which is
@@ -472,6 +508,10 @@ mod indexed_commit_tests {
                 app.run("image.mode.grayscale", json!({})).unwrap();
                 app.run("image.mode.bitmap", json!({"method": "threshold", "frequency": 12, "shape": "diamond"})).unwrap();
                 assert_eq!(doc_mode(&app), ColorMode::Bitmap, "the document is Bitmap");
+            }
+            "multichannel" => {
+                app.run("image.mode.multichannel", json!({})).unwrap();
+                assert_eq!(doc_mode(&app), ColorMode::Multichannel, "the document is Multichannel");
             }
             _ => assert_eq!(doc_mode(&app), ColorMode::Rgb, "the document is RGB"),
         }
@@ -555,6 +595,29 @@ mod indexed_commit_tests {
             app.run("edit.undo", json!({})).unwrap();
             assert!(selection(&app).is_none(), "{mode}: one undo takes the selection");
             assert_eq!(layers(&app), layers_before, "{mode}: and the whole session");
+        }
+    }
+
+    /// #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
+    /// Type tool still clicks, types and shows its text on a working layer there; the commit then
+    /// does what it did before (a selection in Indexed Color and Bitmap, today's type layer in
+    /// Multichannel, whose commit was not part of that issue).
+    #[test]
+    fn the_type_tool_still_types_where_new_type_layer_is_refused() {
+        for (mode, keeps_layer) in [("indexed", 0), ("bitmap", 0), ("multichannel", 1)] {
+            let mut app = app(mode);
+            assert!(app.run("type.create", json!({"x": 80, "y": 120, "text": "Hi"})).is_err(), "{mode}: New Type Layer is refused");
+            assert_eq!(text_layers(&app), 0, "{mode}: and made nothing");
+
+            open(&mut app, (80.0, 120.0), (80.0, 120.0));
+            type_text(&mut app, "Hi");
+            let ed = app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer));
+            assert!(ed.is_some_and(|id| text_of(&app, id).is_some_and(|t| t.text == "Hi")), "{mode}: the tool types on its working layer");
+            assert!(!app.session.type_tool_working_layer, "{mode}: the tool's exception ends with its click");
+
+            commit(&mut app);
+            assert!(app.ui.text_edit.is_none(), "{mode}: the commit ends the session");
+            assert_eq!(text_layers(&app), keeps_layer, "{mode}: the commit does what it did before");
         }
     }
 

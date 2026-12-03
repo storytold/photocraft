@@ -137,6 +137,8 @@ pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;
 pub mod type_cmds;
+#[cfg(test)]
+mod type_create_special_modes_refused_tests;
 pub mod type_extra_cmds;
 #[cfg(test)]
 mod type_indexed_mode_tests;

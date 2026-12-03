@@ -152,6 +152,16 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
+    // The artboard controls share two rows, with the inactive row gated by the checkbox in between.
+    use super::custom_rows::artboard_guides;
+    for key in ["guidesGridAndSlices.guideColor", "guidesGridAndSlices.guideStyle"] {
+        tweak(&mut rules, key, |r| r.group("Guides"));
+    }
+    tweak(&mut rules, artboard_guides::SHOW_INACTIVE, |r| r.group("Guides").custom_rows());
+    for key in [artboard_guides::ACTIVE_COLOR, artboard_guides::INACTIVE_COLOR, artboard_guides::ACTIVE_STYLE, artboard_guides::INACTIVE_STYLE] {
+        tweak(&mut rules, key, |r| r.hidden());
+    }
+
     // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers, and the
     // GPU row draws the adapter, backend and GPU switch together.
     for path in [
@@ -249,6 +259,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "webpQuality" => "Quality",
         "notificationAutoHide" => "Auto Hide Notifications",
         "notificationDurationSeconds" => "Notification Duration (seconds)",
+        "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
         "bundleNudges" => "Bundle Arrow-Key Nudges",
         "nudgeBundlePauseMs" => "Nudge Bundle Pause (ms)",
         "showReferencePoint" => "Show Reference Point when using Transform",

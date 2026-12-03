@@ -130,10 +130,15 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<Surface> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let source_doc = crate::history_source::paint_source(st, p, cmd)?;
-    // Here, so the live preview refuses too. Only the History Brush: the Art History Brush and
-    // Erase to History were not measured and keep converting.
-    if cmd == "paint.historyBrush" && !flag(p, "eraseToHistory", false) {
-        crate::history_source::refuse_other_format(st, &source_doc)?;
+    // Check before looking up the layer: an Indexed conversion can replace it.
+    if cmd == "paint.historyBrush" {
+        if flag(p, "eraseToHistory", false) {
+            if source_doc.mode != st.doc.mode {
+                return Err(EngineError::Other(crate::history_source::ERASER_MODE_MISMATCH.into()));
+            }
+        } else {
+            crate::history_source::refuse_other_format(st, &source_doc)?;
+        }
     }
     let missing = || EngineError::Other("the target did not exist (as pixels, a mask or a channel) in that history state".into());
     match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
@@ -169,12 +174,33 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
     }
 }
 
+/// The History Brush has the same restricted blend modes as Fill in Indexed and Bitmap documents.
+pub fn history_brush_greyed_modes(mode: photocraft_color::ColorMode) -> &'static [BlendMode] {
+    use photocraft_color::{ColorMode, SampleType};
+    match mode {
+        ColorMode::Indexed | ColorMode::Bitmap => crate::pixel_fill::greyed_modes(mode, SampleType::U8),
+        _ => &[],
+    }
+}
+
+pub(super) fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
+    const CMD: &str = "paint.historyBrush";
+    let mode = blend_param(p, CMD)?;
+    if !flag(p, "eraseToHistory", false)
+        && let Some(st) = s.active()
+        && history_brush_greyed_modes(st.doc.mode).contains(&mode)
+    {
+        return Err(bad(CMD, format!("{} is unavailable for the History Brush in this color mode", mode.label())));
+    }
+    Ok(mode)
+}
+
 /// `paint.historyBrush`: paints the stroke from the `history_source` surface. With `eraseToHistory`
 /// it is the Eraser's Erase to History, and its History row says History Eraser.
 pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "paint.historyBrush";
     let (stroke, id) = parse_brush(s, p, CMD)?;
-    let mode = blend_param(p, CMD)?;
+    let mode = history_mode(s, p)?;
     // The coverage and the source region below are both dense over the stroke's bounds, so a
     // thin stroke across a large canvas would still ask for the whole box. Refuse it from the
     // points and brush size, before the source surface is cloned or anything is rendered (#4961).
