@@ -13,6 +13,7 @@ Usage:
 
 import argparse
 import json
+import math
 import os
 import sys
 import xml.etree.ElementTree as ET
@@ -36,11 +37,16 @@ class TestCase:
 
 
 def _seconds(raw) -> tuple[float, bool]:
-    """Return (duration, timing_available); a missing or unparsable duration measures as 0."""
+    """Return (duration, timing_available); missing, invalid, non-finite, or negative values measure as 0."""
+    if isinstance(raw, bool):
+        return 0.0, False
     try:
-        return float(raw), True
+        val = float(raw)
     except (TypeError, ValueError):
         return 0.0, False
+    if not math.isfinite(val) or val < 0.0:
+        return 0.0, False
+    return val, True
 
 
 def parse_junit_xml(text: str) -> list[TestCase]:
@@ -123,8 +129,8 @@ def evaluate_budget(
     unmeasured = [c for c in ordered if not c.timing]
     total_exceeded = max_total_secs is not None and total_secs > max_total_secs
     per_test_failed = enforce and bool(over_fail)
-    # An enforced budget that cannot be measured must not read as a pass.
-    incomplete = enforce and bool(unmeasured)
+    # An enforced budget (per-test or --max-total-secs) that cannot be measured must not read as a pass.
+    incomplete = (enforce or max_total_secs is not None) and bool(unmeasured)
     failed = per_test_failed or total_exceeded or incomplete
     return {
         "count": len(cases),

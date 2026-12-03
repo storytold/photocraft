@@ -181,6 +181,47 @@ class TestCiTestBudget(unittest.TestCase):
         self.assertFalse(res["incomplete"])
         self.assertFalse(res["failed"])
 
+    def test_non_finite_and_negative_durations_count_as_unmeasured(self):
+        xml = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="suite" tests="4" failures="0" errors="0">
+    <testcase name="nan_time" classname="suite" time="NaN"/>
+    <testcase name="inf_time" classname="suite" time="inf"/>
+    <testcase name="neg_time" classname="suite" time="-1.5"/>
+    <testcase name="ok_time" classname="suite" time="2.0"/>
+  </testsuite>
+</testsuites>
+"""
+        cases = budget.parse_report(xml)
+        res = budget.evaluate_budget(cases, enforce=True)
+        self.assertEqual([c.name for c in res["unmeasured"]], ["inf_time", "nan_time", "neg_time"])
+        self.assertAlmostEqual(res["total_secs"], 2.0)
+        self.assertTrue(res["incomplete"])
+        self.assertTrue(res["failed"])
+
+        # Reporting-only runs stay nonblocking even when durations are invalid.
+        report_only = budget.evaluate_budget(cases)
+        self.assertFalse(report_only["incomplete"])
+        self.assertFalse(report_only["failed"])
+
+    def test_max_total_secs_fails_on_incomplete_durations_without_enforce(self):
+        xml = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="suite" tests="2" failures="0" errors="0">
+    <testcase name="missing_time" classname="suite"/>
+    <testcase name="ok_time" classname="suite" time="1.0"/>
+  </testsuite>
+</testsuites>
+"""
+        cases = budget.parse_report(xml)
+        res = budget.evaluate_budget(cases, max_total_secs=60.0, enforce=False)
+        self.assertEqual([c.name for c in res["unmeasured"]], ["missing_time"])
+        self.assertTrue(res["incomplete"])
+        self.assertFalse(res["total_exceeded"])
+        self.assertTrue(res["failed"])
+
 
 if __name__ == "__main__":
     unittest.main()
