@@ -73,6 +73,15 @@ platform = 'cfg(target_os = "windows")'
 filter = '(package(photocraft-engine-core) | package(photocraft-engine-paint) | package(photocraft-engine)) & test(/content_aware_move/)'
 threads-required = "num-test-threads"
 
+# The agent link tests start a link over a fresh folder, so it creates its token file. On Windows
+# craft-libs makes that file through whoami and PowerShell and gives up after 10 s, and on a
+# loaded runner PowerShell alone took longer: nothing listened and all three failed (#19378).
+# Each runs alone there; no case or limit changes.
+[[profile.ci.overrides]]
+platform = 'cfg(target_os = "windows")'
+filter = 'package(photocraft-ui-egui) & test(/^prefs::prefs_ui::agents_tests::/)'
+threads-required = "num-test-threads"
+
 # Keep phase timings for the remaining expensive Windows GPU regressions visible. This does
 # not relax their timeout, isolate failures differently or remove any test cases.
 # Page eviction and budget borrowing redraw multi-effect documents. On the Windows
