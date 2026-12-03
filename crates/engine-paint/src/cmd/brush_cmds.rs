@@ -260,14 +260,14 @@ fn mask_rgb_gray(c: [f32; 4]) -> [f32; 4] {
 
 /// Whether `target` on `id` is a measured RGB 8- or 16-bit mask/channel target for the Eraser
 /// (#17704): a non-group layer mask (pixel or adjustment layer), a Masked Areas alpha channel, or
-/// Quick Mask. Smart filter masks, group masks, Selected Areas alpha channels, and non-RGB or
-/// 32-bit documents keep their existing conversion.
+/// Quick Mask. Smart filter masks, group masks, Selected Areas alpha channels, non-RGB or 32-bit
+/// documents, and a stroke a selection limits (not measured) keep their existing conversion.
 fn is_measured_rgb_mask_erase_target(s: &Session, target: crate::channel_cmds::Target, id: Option<photocraft_doc::LayerId>) -> bool {
     use crate::channel_cmds::Target;
     use photocraft_color::{ColorMode, SampleType};
     use photocraft_doc::{ColorIndicates, LayerContent};
     let Some(st) = s.active() else { return false };
-    if st.doc.mode != ColorMode::Rgb || !matches!(st.doc.depth, SampleType::U8 | SampleType::U16) {
+    if st.doc.mode != ColorMode::Rgb || !matches!(st.doc.depth, SampleType::U8 | SampleType::U16) || st.doc.selection.is_some() {
         return false;
     }
     match target {
