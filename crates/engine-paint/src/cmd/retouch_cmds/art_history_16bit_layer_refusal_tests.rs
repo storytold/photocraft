@@ -55,6 +55,11 @@ fn layered_sixteen_bit_lock_all_hidden_and_group_use_the_16_bit_text() {
     assert!(e.contains(BITS16), "{e}");
     assert!(!s.is_enabled("paint.artHistoryBrush"));
     assert_eq!(s.disabled_reason("paint.artHistoryBrush").as_deref(), Some(BITS16));
+
+    // A group with a mask stays admitted by `enabled` for its mask, while its pixels still refuse with BITS16.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    assert!(s.is_enabled("paint.artHistoryBrush"));
+    assert_eq!(refused(&mut s, json!({}), "masked group pixels"), BITS16);
 }
 
 #[test]
