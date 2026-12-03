@@ -21,8 +21,7 @@ fn harness() -> H {
         for index in 1..=40 {
             app.run("layerComp.new", json!({"name": format!("Height test comp {index:02}")})).unwrap();
         }
-        crate::panel_docking::apply(&mut app, vec![Action::set_iconic(PANEL.to_owned(), false), Action::resize_column(PANEL.to_owned(), 380.0)])
-            .unwrap();
+        crate::panel_docking::apply(&mut app, vec![Action::set_iconic(PANEL.to_owned(), false), Action::resize_column(PANEL.to_owned(), 380.0)]).unwrap();
         crate::panel_docking::show_panel(&mut app, PANEL, Some(true)).unwrap();
         app
     });
