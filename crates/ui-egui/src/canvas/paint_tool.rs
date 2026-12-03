@@ -553,6 +553,7 @@ impl CanvasTool for PaintTool<'_> {
     fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        let stroking = self.state.stroke.is_some();
         self.scope.with_app(|app| {
             if app.brush_resize.active() {
                 return Cursor::Painted(PaintedCursor::Hidden);
@@ -572,7 +573,7 @@ impl CanvasTool for PaintTool<'_> {
             if let Some(cursor) = click_tool_cursor(tool, cx.precise()) {
                 return cursor;
             }
-            crate::brush_cursor::cursor(app, cx)
+            crate::brush_cursor::cursor(app, cx, stroking)
         })
     }
 
