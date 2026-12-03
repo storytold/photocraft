@@ -17,6 +17,7 @@ use photocraft_color::PixelFormat;
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 
 use crate::segment::{RgbImage, Sampler};
 use crate::selection::{Region, edt};
@@ -193,29 +194,45 @@ pub fn gaussian_blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     if sigma < 0.1 {
         return src.to_vec();
     }
+    gaussian_window(src, w, h, sigma, (0..w, 0..h))
+}
+
+/// Only columns in the output need a horizontal convolution. For the vertical pass those
+/// columns are needed above and below the output too, up to the kernel's radius.
+fn gaussian_window(src: &[f32], w: usize, h: usize, sigma: f32, (cols, rows): (Range<usize>, Range<usize>)) -> Vec<f32> {
+    if cols.is_empty() || rows.is_empty() {
+        return Vec::new();
+    }
+    let width = cols.len();
+    let mut out = Vec::with_capacity(width * rows.len());
+    if sigma < 0.1 {
+        for y in rows {
+            out.extend_from_slice(&src[y * w + cols.start..y * w + cols.end]);
+        }
+        return out;
+    }
     let r = (sigma * 3.0).ceil() as i64;
     let k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
     let s: f32 = k.iter().sum();
     let k: Vec<f32> = k.iter().map(|v| v / s).collect();
-    if w == 0 || h == 0 {
-        return Vec::new();
-    }
     let radius = k.len() / 2;
-    let mut tmp = vec![0.0; w * h];
+    let first = rows.start.saturating_sub(radius);
+    let last = rows.end.saturating_add(radius).min(h);
+    let mut tmp = vec![0.0; width * (last - first)];
     let mut padded = vec![0.0; w + 2 * radius];
-    for (src, dst) in src.chunks_exact(w).zip(tmp.chunks_exact_mut(w)) {
+    for (src, dst) in src[first * w..last * w].chunks_exact(w).zip(tmp.chunks_exact_mut(width)) {
         padded[..radius].fill(src[0]);
         padded[radius..radius + w].copy_from_slice(src);
         padded[radius + w..].fill(src[w - 1]);
         for (tap, &weight) in k.iter().enumerate() {
-            add_weighted_row(dst, &padded[tap..tap + w], weight);
+            add_weighted_row(dst, &padded[tap + cols.start..tap + cols.end], weight);
         }
     }
-    let mut out = vec![0.0; w * h];
-    for (y, dst) in out.chunks_exact_mut(w).enumerate() {
+    out.resize(width * rows.len(), 0.0);
+    for (y, dst) in rows.zip(out.chunks_exact_mut(width)) {
         for (tap, &weight) in k.iter().enumerate() {
-            let yy = (y + tap).saturating_sub(radius).min(h - 1);
-            add_weighted_row(dst, &tmp[yy * w..(yy + 1) * w], weight);
+            let yy = (y + tap).saturating_sub(radius).min(h - 1) - first;
+            add_weighted_row(dst, &tmp[yy * width..(yy + 1) * width], weight);
         }
     }
     out
@@ -308,7 +325,7 @@ pub fn edge_width(img: &RgbImage, r: usize) -> Vec<f32> {
 
 /// Refines a soft mask buffer `m` (`w × h`) with `img` as guide (required when `radius > 0`).
 pub fn refine_buffer(img: Option<&RgbImage>, m: &[f32], w: usize, h: usize, p: &RefineParams) -> Vec<f32> {
-    refine_buffer_with(img, m, w, h, p, None)
+    refine_buffer_with(img, m, w, h, p, None, (0..w, 0..h))
 }
 
 /// The Refine Edge Brush over one buffer: signed coverage (`w × h`, see [`EdgeBrush`]) and the
@@ -319,7 +336,15 @@ struct BrushBuf<'a> {
     window: usize,
 }
 
-fn refine_buffer_with(img: Option<&RgbImage>, m: &[f32], w: usize, h: usize, p: &RefineParams, brush: Option<BrushBuf>) -> Vec<f32> {
+fn refine_buffer_with(
+    img: Option<&RgbImage>,
+    m: &[f32],
+    w: usize,
+    h: usize,
+    p: &RefineParams,
+    brush: Option<BrushBuf>,
+    output: (Range<usize>, Range<usize>),
+) -> Vec<f32> {
     let mut a = m.to_vec();
     if let (true, Some(img)) = (p.uses_image(), img) {
         let bin: Vec<bool> = m.iter().map(|v| *v >= 0.5).collect();
@@ -372,7 +397,7 @@ fn refine_buffer_with(img: Option<&RgbImage>, m: &[f32], w: usize, h: usize, p: 
             *v = ((*v - 0.5) * gain + 0.5).clamp(0.0, 1.0);
         }
     }
-    a = gaussian_blur(&a, w, h, p.feather_sigma());
+    a = gaussian_window(&a, w, h, p.feather_sigma(), output);
     if p.contrast > 0.0 {
         let gain = 1.0 / (1.0 - 0.99 * p.contrast.clamp(0.0, 100.0) / 100.0);
         for v in &mut a {
@@ -479,7 +504,7 @@ fn refine_mask_with(
             (Some(v), Some(b)) => Some(BrushBuf { v, window: b.window() }),
             _ => None,
         };
-        let out = refine_buffer_with(img.as_ref(), &m, rw, rh, p, bb);
+        let out = refine_buffer_with(img.as_ref(), &m, rw, rh, p, bb, (0..rw, 0..rh));
         (*t, core(&out))
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -609,15 +634,10 @@ pub fn refine_surface_with_interrupt(
             (Some(v), Some(b)) => Some(BrushBuf { v, window: b.window() }),
             _ => None,
         };
-        let refined = refine_buffer_with(img.as_ref(), &m, rw, rh, p, bb);
-        let mut data = Vec::with_capacity(t.width() as usize * t.height() as usize);
-        for yy in t.y0..t.y1 {
-            let start = (yy - r.y0) as usize * rw + (t.x0 - r.x0) as usize;
-            let end = start + t.width() as usize;
-            if let Some(row) = refined.get(start..end) {
-                data.extend(row.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
-            }
-        }
+        let cols = (t.x0 - r.x0) as usize..(t.x1 - r.x0) as usize;
+        let rows = (t.y0 - r.y0) as usize..(t.y1 - r.y0) as usize;
+        let refined = refine_buffer_with(img.as_ref(), &m, rw, rh, p, bb, (cols, rows));
+        let data = refined.into_iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
         (t, data)
     };
     let flush = |pending: &mut Vec<Work>, output: &mut Surface| -> Result<(), photocraft_raster::AllocationError> {
@@ -1149,6 +1169,10 @@ mod tests {
                 };
                 let expected = pass(&pass(&src, true), false);
                 assert_eq!(gaussian_blur(&src, w, h, sigma), expected, "{w}×{h}, sigma {sigma}");
+                let cols = w / 3..w.saturating_sub(w / 4);
+                let rows = h / 3..h.saturating_sub(h / 4);
+                let wanted: Vec<_> = rows.clone().flat_map(|y| expected[y * w + cols.start..y * w + cols.end].iter().copied()).collect();
+                assert_eq!(gaussian_window(&src, w, h, sigma, (cols, rows)), wanted);
             }
         }
     }
