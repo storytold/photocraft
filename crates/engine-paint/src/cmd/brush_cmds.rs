@@ -303,6 +303,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let bitmap_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, bg));
     let bitmap_raw_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, raw_bg));
     let threshold = cmd == "paint.stroke" && threshold_mode(s, p).is_some();
+    let auto_erase_bg = if auto_erase { pencil_bitmap_color(s, brush.mode, raw_bg) } else { raw_bg };
     let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit(label, |doc, _| {
             if let Some(l) = live {
@@ -435,7 +436,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     }
     let colors = crate::color_channels::target(s, p)?;
     if colors.is_none() {
-        brush.color = pencil_bitmap_color(s, pencil_gray_in_doc(s, brush.color));
+        brush.color = pencil_bitmap_color(s, brush.mode, pencil_gray_in_doc(s, brush.color));
     } else if colors.is_some_and(|set| set.len() == 1)
         && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::U8)
         && !brush.erase
@@ -487,6 +488,31 @@ fn mask_rgb_gray(c: [f32; 4]) -> [f32; 4] {
     let level = ((0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])) * 255.0).round_ties_even();
     let g = (level / 255.0).clamp(0.0, 1.0) as f32;
     [g, g, g, c[3]]
+}
+
+/// The Pencil's colour in a Bitmap document (#17558): pure black when its Grayscale-document ink is
+/// 50 % or more, pure white otherwise. For the default Dot Gain 20 % working gray, 50 % ink gains
+/// 20 % to 70 % ink (linear reflectance Y = 0.30); other gray working spaces threshold at 50 % gray.
+/// The Dissolve, Darken and Lighten modes were not measured and keep the colour.
+fn pencil_bitmap_color(s: &Session, mode: photocraft_color::BlendMode, c: [f32; 4]) -> [f32; 4] {
+    use crate::color_cmds::ColorExt;
+    use photocraft_color::{BlendMode, ColorMode};
+    if !s.active().is_some_and(|st| st.doc.mode == ColorMode::Bitmap) || matches!(mode, BlendMode::Dissolve | BlendMode::Darken | BlendMode::Lighten) {
+        return c;
+    }
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let dot_gain_20 = s.color().settings.working_gray == craft_cms::Builtin::DotGain20Compat.id();
+    let (dst, cutoff) =
+        if dot_gain_20 { (std::sync::Arc::new(craft_cms::builtin::linear_gray().clone()), 0.30) } else { (s.color().working(ColorMode::Grayscale), 0.5) };
+    let gray = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts)
+        .ok()
+        .and_then(|t| {
+            let mut out = [0.0f32; 16];
+            (t.eval(&[c[0], c[1], c[2]], &mut out).is_ok() && out[0].is_finite()).then(|| out[0].clamp(0.0, 1.0))
+        })
+        .unwrap_or_else(|| photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]));
+    let bw = if gray <= cutoff { 0.0 } else { 1.0 };
+    [bw, bw, bw, c[3]]
 }
 
 /// The Brush's colour on a mask or channel target:
@@ -893,10 +919,8 @@ impl LiveStroke {
         if !pencil && threshold_mode(s, p).is_some() {
             threshold_indexed_bitmap(&mut brush);
         }
-        }
         let bitmap_fg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, fg));
         let bitmap_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, bg));
-        let bitmap_raw_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, s.tools.background));
         if let Some(c) = bitmap_fg {
             brush.color = c;
         }
@@ -908,7 +932,7 @@ impl LiveStroke {
                 surf,
                 pts.first(),
                 fg,
-                bitmap_raw_bg.unwrap_or(s.tools.background),
+                pencil_bitmap_color(s, brush.mode, s.tools.background),
                 bg_inks,
                 p.get("autoEraseBackground").and_then(Value::as_bool),
             ))
