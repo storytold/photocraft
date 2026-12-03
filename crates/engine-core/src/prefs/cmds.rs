@@ -14,6 +14,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "contentAwareFill.customSampling",
     "quickMask.noPixelsSelected",
     "ellipseMarquee.noPixelsSelected",
+    "rectMarquee.noPixelsSelected",
     "objectSelection.notFound",
     "layer.layerMask.replace",
 ];

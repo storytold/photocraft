@@ -538,11 +538,18 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 Tool::SingleColumnMarquee => (params["line"], params["antiAlias"]) = (json!("column"), json!(false)),
                 _ => {}
             }
+            // A Rectangular Marquee intersect drag that leaves nothing of a selection warns (#18125); with no
+            // selection to intersect (not measured) it stays quiet, as before.
+            let rect_intersect =
+                tool == Tool::RectMarquee && op == SelectionOperation::Intersect && app.session.active().is_some_and(|state| state.doc.selection.is_some());
             match app.run("select.rect", params) {
                 Ok(reply) if ellipse && reply.get("noPixels").and_then(Value::as_bool) == Some(true) => {
                     // Only a completed tool gesture warns. The engine keeps its one History state;
                     // scripted select.rect and the other selection tools remain non-modal.
                     let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "ellipseMarquee.noPixelsSelected");
+                }
+                Ok(reply) if rect_intersect && reply.get("noPixels").and_then(Value::as_bool) == Some(true) => {
+                    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), RECT_MARQUEE_NO_PIXELS_PREF);
                 }
                 Ok(reply) if ellipse && reply.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true) => {
                     // The engine checks the final combined mask once; the warning keeps both
@@ -591,6 +598,13 @@ mod marquee_half_selected_warning_tests;
 #[path = "../../marquee_no_pixels_warning_tests.rs"]
 mod marquee_no_pixels_warning_tests;
 
+#[cfg(test)]
+#[path = "../../marquee_intersect_empty_alert_tests.rs"]
+mod marquee_intersect_empty_alert_tests;
+
+/// The "Don't show again" key of the Rectangular Marquee's "No pixels are selected." alert (#18125).
+pub(crate) const RECT_MARQUEE_NO_PIXELS_PREF: &str = "rectMarquee.noPixelsSelected";
+
 /// The "Don't show again" key of the Polygonal Lasso's "No pixels are selected." alert (#18113).
 pub(crate) const POLYGON_LASSO_NO_PIXELS_PREF: &str = "polygonLasso.noPixelsSelected";
 
@@ -601,6 +615,10 @@ mod polygon_lasso_two_point_close_tests;
 #[cfg(test)]
 #[path = "../../polygon_lasso_click_inside_selection_tests.rs"]
 mod polygon_lasso_click_inside_selection_tests;
+
+#[cfg(test)]
+#[path = "lasso_backspace_drag_tests.rs"]
+mod lasso_backspace_drag_tests;
 
 /// Turns what the selection tools reported during the run into engine commands, in order. Each tool's events are
 /// taken once, so a second pass in the same frame finds nothing left to run.
