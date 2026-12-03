@@ -2079,11 +2079,9 @@ fn lock_layers_rejects_unknown_params_without_changing_locks_or_history() {
     let history = s.active().unwrap().history.entries();
     let history_rows: Vec<_> = s.active().unwrap().history.row_ids().collect();
 
-    for (key, params) in [
-        ("positon", json!({"positon": true})),
-        ("positon", json!({"positon": true, "pixels": true})),
-        ("layer", json!({"layer": other.0, "position": true})),
-    ] {
+    for (key, params) in
+        [("positon", json!({"positon": true})), ("positon", json!({"positon": true, "pixels": true})), ("layer", json!({"layer": other.0, "position": true}))]
+    {
         let err = s.execute("layer.lockLayers", params).unwrap_err().to_string();
         assert!(err.contains(&format!("unknown parameter `{key}`")), "{err}");
         assert_eq!(locks(&s), original);
