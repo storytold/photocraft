@@ -15,6 +15,11 @@ const COMMAND: &str = "layer.frame.convert";
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn dialog(text: bool) -> (H, DialogId, LayerId) {
+    dialog_with(text, false)
+}
+
+/// `selected`: a selection smaller than the layer is active, which narrows its transform box.
+fn dialog_with(text: bool, selected: bool) -> (H, DialogId, LayerId) {
     let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
@@ -26,6 +31,9 @@ fn dialog(text: bool) -> (H, DialogId, LayerId) {
         } else {
             app.run("shape.create", json!({"kind": "rect", "rect": [200, 60, 80, 60], "fill": "#e07020"})).unwrap();
             app.run("layer.setProps", json!({"name": "Rect"})).unwrap();
+        }
+        if selected {
+            app.run("select.rect", json!({"x": 210, "y": 70, "width": 30, "height": 20})).unwrap();
         }
         app
     });
@@ -62,13 +70,30 @@ fn rect_dialog_opens_with_its_name_size_and_plain_fields() {
 }
 
 #[test]
-fn text_dialog_uses_the_existing_transform_bounds() {
+fn text_dialog_uses_the_outline_the_frame_is_sized_from() {
     let (h, id, layer) = dialog(true);
     let st = h.state().session.active().unwrap();
-    let bounds = photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(layer).unwrap());
+    let (w, h_) = photocraft_engine::frame_cmds::convert_size(&st.doc, st.doc.layer(layer).unwrap()).unwrap();
     assert_eq!(fields(h.state(), id).text("name"), Some("Text"));
-    assert_eq!(fields(h.state(), id).number("width"), Some(f64::from(bounds.width().max(1))));
-    assert_eq!(fields(h.state(), id).number("height"), Some(f64::from(bounds.height().max(1))));
+    assert_eq!(fields(h.state(), id).number("width"), Some(w.round().max(1.0)));
+    assert_eq!(fields(h.state(), id).number("height"), Some(h_.round().max(1.0)));
+}
+
+/// #19453: OK with the opening Width and Height converts exactly as no size does, with a selection
+/// narrowing the layer's transform box and for type, whose glyph outline is not whole pixels.
+#[test]
+fn ok_with_the_defaults_converts_as_no_size_does() {
+    for (text, selected) in [(false, true), (true, false), (true, true)] {
+        let (mut h, _, layer) = dialog_with(text, selected);
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert!(h.state().framework.dialogs.is_empty());
+        let from_dialog = frame(h.state(), layer).frame.as_ref().expect("converted").transform.m;
+        h.state_mut().session.undo();
+        h.state_mut().run(COMMAND, json!({"layer": layer.0})).unwrap();
+        let no_size = frame(h.state(), layer).frame.as_ref().unwrap().transform.m;
+        assert_eq!(from_dialog, no_size, "text {text}, selection {selected}");
+    }
 }
 
 #[test]

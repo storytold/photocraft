@@ -108,16 +108,46 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     Ok(r)
 }
 
+/// The Width and Height Add Frame to Layer opens with: the whole pixels of the outline the engine
+/// sizes the frame from, not the layer's content bounds (#19453), which a selection or stroke widens.
+fn frame_convert_size(doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> (i64, i64) {
+    let (w, h) = photocraft_engine::frame_cmds::convert_size(doc, layer).unwrap_or_else(|| {
+        let b = photocraft_engine::transform_cmds::transform_frame(doc, layer);
+        (f64::from(b.width()), f64::from(b.height()))
+    });
+    // The fields take whole pixels from 1 to 300000; a float would not seed them.
+    let whole = |v: f64| v.round().clamp(1.0, 300_000.0) as i64;
+    (whole(w), whole(h))
+}
+
+/// OK in Add Frame to Layer sends a Width or Height only when it differs from the one the dialog
+/// opened with, so OK with the defaults converts exactly as no size would (#19453): the fields hold
+/// whole pixels, and the outline need not.
+pub(crate) fn drop_unchanged_frame_size(app: &PhotocraftApp, command: &str, params: &mut Value) {
+    if command != "layer.frame.convert" {
+        return;
+    }
+    let Some(st) = app.session.active() else { return };
+    let Some(layer) = params.get("layer").and_then(Value::as_u64).and_then(|id| st.doc.layer(photocraft_doc::LayerId(id))) else { return };
+    let (width, height) = frame_convert_size(&st.doc, layer);
+    let Some(map) = params.as_object_mut() else { return };
+    for (key, default) in [("width", width), ("height", height)] {
+        if map.get(key).and_then(Value::as_f64) == Some(default as f64) {
+            map.remove(key);
+        }
+    }
+}
+
 /// Layer › New › Convert to Frame without params: asks for the frame's name and size first.
 fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or("select a shape or type layer")?;
-    let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, layer);
+    let (width, height) = frame_convert_size(&st.doc, layer);
     let mut fixed = serde_json::Map::new();
     fixed.insert("layer".into(), json!(layer.id.0));
     fixed.insert("name".into(), json!(layer.name));
-    fixed.insert("width".into(), json!(b.width().max(1)));
-    fixed.insert("height".into(), json!(b.height().max(1)));
+    fixed.insert("width".into(), json!(width));
+    fixed.insert("height".into(), json!(height));
     // This command has no preview row. Seed the supported fields before opening so a
     // failed write to a shell-only field cannot leave the visible defaults in place.
     let dialog =
