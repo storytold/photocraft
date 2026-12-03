@@ -76,9 +76,10 @@ fn float_rgb_free_transform_smooth_choices_match_bilinear_on_pixels_masks_and_ch
             }
             if target == "pixels" {
                 let values = bilinear.read_region(bilinear.content_bounds());
-                let mut pixels = values.chunks_exact(4);
-                assert!(pixels.clone().all(|p| (0.0..=4.0).contains(&p[0]) && (-2.0..=0.0).contains(&p[1])));
-                assert!(pixels.any(|p| p[0] == 4.0 && p[1] == -2.0), "source HDR and signed colour survive");
+                let (pixels, remainder) = values.as_chunks::<4>();
+                assert!(remainder.is_empty());
+                assert!(pixels.iter().all(|p| (0.0..=4.0).contains(&p[0]) && (-2.0..=0.0).contains(&p[1])));
+                assert!(pixels.iter().any(|p| p[0] == 4.0 && p[1] == -2.0), "source HDR and signed colour survive");
             }
         }
     }
