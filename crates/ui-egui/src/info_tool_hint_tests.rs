@@ -34,13 +34,14 @@ fn info_gradient_hint_tracks_modifiers_and_leaves_other_tools_alone() {
     assert!(h.query_by_label(GRADIENT).is_some());
 
     for mods in [Modifiers::SHIFT, Modifiers::ALT] {
-        h.input_mut().modifiers = mods;
+        h.event(Event::ModifiersChanged(mods));
         h.run_steps(4);
         assert!(h.query_by_label(GRADIENT).is_none());
         assert!(h.query_by_label(MOVE).is_none());
     }
 
-    h.input_mut().modifiers = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::default() };
+    let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::default() };
+    h.event(Event::ModifiersChanged(command));
     h.run_steps(4);
     assert!(h.query_by_label(GRADIENT).is_none());
     let move_line = h.get_by_label(MOVE).rect();
@@ -51,7 +52,7 @@ fn info_gradient_hint_tracks_modifiers_and_leaves_other_tools_alone() {
     h.run_steps(4);
     assert!(!take_output(&h.ctx).announcements.contains(&announcement), "holding the modifier does not repeat the hint");
 
-    h.input_mut().modifiers = Modifiers::NONE;
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(4);
     assert!(h.query_by_label(GRADIENT).is_some());
     assert!(h.query_by_label(MOVE).is_none());
