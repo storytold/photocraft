@@ -6,10 +6,11 @@
 //! A press that reaches the tool with a session open is therefore not the tool's, and the tool does nothing
 //! with it.
 
+use craft::behavior::geometry::SnapLine;
 use craft::behavior::kurbo;
-use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor};
+use craft::behavior::{Axis, CancelReason, Cursor, CursorIcon, PaintedCursor};
 use craft::keymap::Mods;
-use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolHostResponse, ToolPath, ToolPointer, ToolRegion};
+use craft::ui::canvas::{CanvasTool, GestureSnap, Snap, ToolAction, ToolContext, ToolHostResponse, ToolPath, ToolPointer, ToolRegion};
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
 use craft::ui::style::DataColor;
 
@@ -18,8 +19,11 @@ use super::editing::begin_edit;
 use super::layout::{hit_layer, offset_at};
 
 use super::{LayerId, PLACEHOLDER, PhotocraftApp, Point, TextEdit, active_doc_id, json, session_key, text_layer};
-use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::{FamilyTool, ToolScope};
+
+#[cfg(test)]
+#[path = "box_drag_snap_tests.rs"]
+mod box_drag_snap_tests;
 
 pub(crate) fn box_shape(app: &PhotocraftApp, id: LayerId) -> Option<(f32, f32, f32, f32)> {
     match app.session.active().and_then(|s| text_layer(&s.doc, id).map(|t| t.shape.clone()))? {
@@ -39,6 +43,8 @@ pub(crate) struct TypeState {
     pub(super) press_alt: bool,
     /// A Shift-only press can place new point text above the selection.
     press_shift: bool,
+    /// Only the new paragraph drag reads the snap-suspend modifiers from its press.
+    press_snap_mods: Mods,
     /// The press of this pass ended an open session (the editor commits on a background press): it starts no new
     /// text, as in Photoshop. Set by the canvas controls before the tool runs, taken by the press, cleared by `drain`.
     pub(super) began_with_session: bool,
@@ -54,8 +60,8 @@ impl TypeState {
 }
 
 /// The Type tool for a pass (`tools::run`), for the four type tools.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut TypeState, _host: CanvasHost) -> FamilyTool<'a> {
-    Box::new(TypeTool { scope, state })
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut TypeState, snap: Option<Snap>) -> FamilyTool<'a> {
+    Box::new(TypeTool { scope, state, snap })
 }
 
 /// Clears what no gesture is left to take: the press of a gesture that ended some other way, and the flag of a
@@ -66,6 +72,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut TypeState, _response: &
         state.press = None;
         state.press_alt = false;
         state.press_shift = false;
+        state.press_snap_mods = Mods::NONE;
     }
 }
 
@@ -73,6 +80,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut TypeState, _response: &
 pub(crate) struct TypeTool<'a> {
     scope: &'a ToolScope<'a>,
     state: &'a mut TypeState,
+    snap: Option<Snap>,
 }
 
 /// What a Type tool click on a path does, like Photoshop: inside a closed path, area type;
@@ -175,6 +183,36 @@ fn makes_box(app: &PhotocraftApp, start: [f64; 2], end: [f64; 2]) -> bool {
     let (w, h) = ((end[0] - start[0]).abs(), (end[1] - start[1]).abs());
     let min = 4.0 / app.point_zoom().max(0.01) as f64;
     w >= min && h >= min
+}
+
+struct BoxDrag {
+    corners: [kurbo::Point; 2],
+    params: [f64; 4],
+    lines: Vec<SnapLine>,
+}
+
+/// The raw motion decides if there is a box. Snap only its moving corner, using the modifiers
+/// held at press. Each snapped axis keeps the exact target and the existing rounded anchor.
+fn box_drag(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, alt: bool, mods: Mods, snap: Option<&Snap>) -> Option<BoxDrag> {
+    if !makes_box(app, [start.x, start.y], [end.x, end.y]) {
+        return None;
+    }
+    let (target, mut lines) = snap
+        .filter(|_| !alt && app.ui.tool == crate::state::Tool::Type)
+        .map_or_else(|| (end, Vec::new()), |snap| snap.point(end, mods, GestureSnap::default()));
+    // A target at the anchor (or beyond it) must not collapse or reverse an otherwise valid drag.
+    let accepted =
+        |axis, anchor: f64, raw: f64, target: f64| lines.iter().any(|line| line.along == axis) && (target - anchor.round()) * (raw - anchor).signum() >= 1.0;
+    let x = accepted(Axis::Y, start.x, end.x, target.x);
+    let y = accepted(Axis::X, start.y, end.y, target.y);
+    lines.retain(|line| if line.along == Axis::Y { x } else { y });
+    let anchor = |value: f64, snapped| if snapped { value.round() } else { value };
+    let start = kurbo::Point::new(anchor(start.x, x), anchor(start.y, y));
+    let end = kurbo::Point::new(if x { target.x } else { end.x }, if y { target.y } else { end.y });
+    let outline = kurbo::Rect::from_points(start, end);
+    let saved = |value: f64, snapped| if snapped { value } else { value.round() };
+    let params = [saved(outline.x0, x), saved(outline.y0, y), saved(outline.width(), x), saved(outline.height(), y)];
+    Some(BoxDrag { corners: [start, end], params, lines })
 }
 
 /// A press at document `(x, y)`: edits the type under it, or answers `Claimed` for a press that makes new text on
@@ -324,9 +362,9 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
 /// A release that makes new text: from `start` to `end` in document units. A drag of at least 4 screen pixels both
 /// ways makes a paragraph box; anything less is a click, which makes point text, or text on or in the path under it.
 /// `alt_at_press` is ⌥ held at the press of the gesture.
-fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], alt_at_press: bool, shift_at_press: bool) {
+fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: Option<[f64; 4]>, alt_at_press: bool, shift_at_press: bool) {
     let (w, h) = ((end[0] - start[0]).abs(), (end[1] - start[1]).abs());
-    let is_box = makes_box(app, start, end);
+    let is_box = bounds.is_some();
     // Photoshop (#12044): Alt+drag with the Type tool sizes the new paragraph box in the
     // Paragraph Text Size dialog instead of committing the drag, and its OK creates the text.
     // Measured for the horizontal Type tool, so the vertical Type tool and the Horizontal Type
@@ -356,8 +394,8 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], alt_at_p
     // stand at its release, as they always have (#12044).
     let snapshot = TypeSnapshot::live(app);
     let mut p = create_params(app, is_box, &snapshot);
-    if is_box {
-        p["box"] = json!([start[0].min(end[0]).round(), start[1].min(end[1]).round(), w.round(), h.round()]);
+    if let Some(bounds) = bounds {
+        p["box"] = json!(bounds);
     } else {
         p["x"] = json!(start[0].round());
         p["y"] = json!(start[1].round());
@@ -366,6 +404,14 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], alt_at_p
         }
     }
     let _ = create_layer(app, p, target, &snapshot);
+}
+
+impl TypeTool<'_> {
+    fn current_box(&self, cx: &ToolContext<'_>) -> Option<BoxDrag> {
+        let start = self.state.press?;
+        let end = cx.space()?.view.to_doc(cx.pointer?.pos);
+        self.scope.with_app(|app| box_drag(app, start, end, self.state.press_alt, self.state.press_snap_mods, self.snap.as_ref()))
+    }
 }
 
 impl CanvasTool for TypeTool<'_> {
@@ -381,6 +427,7 @@ impl CanvasTool for TypeTool<'_> {
         self.state.press = (action == ToolAction::Claimed).then_some(at);
         self.state.press_alt = action == ToolAction::Claimed && pointer.mods.alt;
         self.state.press_shift = action == ToolAction::Claimed && pointer.mods.shift && !pointer.mods.alt && !pointer.mods.cmd && !pointer.mods.ctrl;
+        self.state.press_snap_mods = if action == ToolAction::Claimed { pointer.mods } else { Mods::NONE };
         action
     }
 
@@ -398,17 +445,28 @@ impl CanvasTool for TypeTool<'_> {
         regions.into_iter().map(ToolRegion::polygon).collect()
     }
 
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        if self.snap.is_none() {
+            return;
+        }
+        if let Some(drag) = self.current_box(cx) {
+            cx.add_snapped(drag.lines);
+        }
+    }
+
     fn drag(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {}
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(start) = self.state.press.take() else { return };
         let alt = std::mem::take(&mut self.state.press_alt);
         let shift = std::mem::take(&mut self.state.press_shift);
+        let mods = std::mem::take(&mut self.state.press_snap_mods);
         let Some(space) = cx.space() else { return };
         let end = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
         self.scope.with_app(|app| {
-            create_text(app, [start.x, start.y], [end.x, end.y], alt, shift);
+            let bounds = box_drag(app, start, end, alt, mods, self.snap.as_ref()).map(|drag| drag.params);
+            create_text(app, [start.x, start.y], [end.x, end.y], bounds, alt, shift);
             // The new session's editor takes the keyboard from the pass it opens, as an edit of existing text does.
             if app.ui.text_edit.is_some() {
                 super::editing::focus_editor(&ctx);
@@ -420,17 +478,15 @@ impl CanvasTool for TypeTool<'_> {
         self.state.press = None;
         self.state.press_alt = false;
         self.state.press_shift = false;
+        self.state.press_snap_mods = Mods::NONE;
         self.state.began_with_session = false;
     }
 
     /// The box a drag makes, in document axes (#7063): a white line under a black dashed one, so it reads on any
     /// image. Nothing paints without a drag, and a drag too small to make a box makes none.
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        let (Some(start), Some(pointer), Some(space)) = (self.state.press, cx.pointer, cx.space()) else { return };
-        let end = space.view.to_doc(pointer.pos);
-        if !self.scope.with_app(|app| makes_box(app, [start.x, start.y], [end.x, end.y])) {
-            return;
-        }
+        let (Some(drag), Some(space)) = (self.current_box(cx), cx.space()) else { return };
+        let [start, end] = drag.corners;
         let corner = |x: f64, y: f64| space.view.to_screen(kurbo::Point::new(x, y));
         let ring = [corner(start.x, start.y), corner(end.x, start.y), corner(end.x, end.y), corner(start.x, end.y)];
         draw.stroke(&PaintShape::Polygon(ring.to_vec()), StrokeWidth::Thin, StrokeColor::Data(DataColor::new(egui::Color32::WHITE)));
