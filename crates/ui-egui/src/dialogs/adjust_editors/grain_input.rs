@@ -2,7 +2,8 @@
 
 use std::ops::RangeInclusive;
 
-use craft::behavior::{Codec, EditEvents, Input, NavMove, NotAValue, PartKey, Reader, Sense, ValueDrag};
+use craft::behavior::nav::{StepResult, ValueAxes, ValueSteps};
+use craft::behavior::{Codec, EditEvent, EditEvents, Input, NavMove, NotAValue, PartKey, Reader, Sense, ValueDrag, wheel_step};
 use craft::ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Numeric, OverlayUi, Overlays as _, PartsCx,
     Pointer as _, Props as _, Role, Scrub, Show as _, ShowContainer as _, SideLabel, Trigger,
@@ -72,7 +73,7 @@ impl Component for GrainNumber<'_> {
     }
 
     fn sense(&self) -> Sense {
-        Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS
+        Sense::CLICK | Sense::DRAG | Sense::FOCUS | Sense::TAKE_FOCUS | Sense::WHEEL_Y
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, f64>> {
@@ -94,7 +95,8 @@ impl Component for GrainNumber<'_> {
     }
 
     fn scrub(&self) -> Option<Scrub<f64>> {
-        Some(Scrub::new(ValueDrag::relative(1.0, RANGE).coarse(10.0).fine(0.1), |value| *value, whole).by_label())
+        let travel = ValueDrag::relative(1.0, RANGE).coarse(10.0).fine(0.1).warp(true).hide_cursor(true);
+        Some(Scrub::new(travel, |value| *value, whole).by_label().on_field())
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -109,6 +111,15 @@ impl Component for GrainNumber<'_> {
         }
         if let Some(value) = cx.intents().take_set_value().filter(|value| value.is_finite()) {
             cx.set(whole(value));
+        }
+        if let Some(wheel) = cx.take_wheel() {
+            let from = cx.value().copied().unwrap_or_default();
+            let steps = ValueSteps::new(from, *RANGE.start(), *RANGE.end(), 1.0, 10.0).fine(0.1);
+            let next = match wheel_step(&steps, ValueAxes::Both, &wheel, cx.env.direction().is_rtl()) {
+                StepResult::Set(value) if value != from => Some(value),
+                _ => None,
+            };
+            cx.wheel_run(wheel.phase, next);
         }
     }
 
@@ -131,10 +142,18 @@ impl Component for GrainNumber<'_> {
 }
 
 fn lift_row(values: &mut [f64], index: usize, row: EditEvents<f64>, events: &mut EditEvents<Vec<f64>>) {
-    for event in row {
+    let commits = |event: &EditEvent<f64>| matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. });
+    let last_commit = row.iter().rposition(commits);
+    for (position, event) in row.into_iter().enumerate() {
+        let commit = commits(&event);
+        // A step can apply the text draft and then nudge it in the same pass. Send the final value once so the
+        // Properties host compares it with the committed layer, even if the nudge returns to that same value.
+        if commit && Some(position) != last_commit {
+            continue;
+        }
         let lifted = event.map(|value| {
             let mut next = values.to_vec();
-            next[index] = value;
+            next[index] = if commit { whole(value) } else { value };
             next
         });
         if let Some(next) = lifted.landed() {

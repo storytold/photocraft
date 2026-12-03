@@ -96,6 +96,13 @@ fn arrow_steps_use_shift_only_and_stop_at_the_bounds() {
     assert_eq!(stored(&h)[2], 100.0);
     key(&mut h, Key::ArrowUp, Modifiers::NONE);
     assert_eq!(stored(&h)[2], 100.0);
+
+    let history = history_len(&h);
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    type_text(&mut h, "99");
+    key(&mut h, Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(stored(&h)[2], 100.0, "stepping a draft back to the stored value keeps it there");
+    assert_eq!(history_len(&h), history);
 }
 
 fn scrub(h: &mut AppHarness, label: &str, distance: f32, modifiers: Modifiers) {
