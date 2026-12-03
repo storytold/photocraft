@@ -82,21 +82,11 @@ fn bitmap_export_labels_follow_changed_and_removed_shortcuts() {
     assert_eq!(entries[1].label().as_str(), "Export As…");
 }
 
-/// Main's conversion still has no row until #18164/#19029 lands. This explicit UI fixture
-/// mirrors that PR's sparse structural Background without depending on its conversion change.
+/// Image › Mode › Multichannel keeps the Background row (#18164).
 fn multichannel_background() -> Box<PhotocraftApp> {
-    let mut app = app("rgb");
-    app.session
-        .edit("Multichannel Background fixture", |doc, active| {
-            doc.mode = ColorMode::Multichannel;
-            let mut row = Layer::raster("Background", doc.pixel_format());
-            row.locks.transparency = true;
-            row.locks.position = true;
-            *active = Some(row.id);
-            doc.layers = vec![row].into();
-            Ok(())
-        })
-        .unwrap();
+    let mut app = app("cmyk");
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.mode, ColorMode::Multichannel);
     app
 }
 

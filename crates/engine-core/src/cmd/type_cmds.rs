@@ -984,6 +984,24 @@ pub fn new_text_layer(s: &Session, p: &Value, cmd: &str) -> Result<TextLayer> {
     Ok(t)
 }
 
+/// Whether `type.create` can run: a document is open, and its colour mode keeps type layers
+/// (#17921). The reference application makes no type layer in Indexed Color, Bitmap and
+/// Multichannel documents by any route it was measured with, so the command (and its menu entry,
+/// action steps and MCP calls) is refused there with the mode's name, as Layer › New's other
+/// entries are ([`crate::edit_cmds::layer_new_mode_enabled`]). Duotone was not measured and keeps
+/// today's behaviour.
+///
+/// The Type tools are the exception: they edit and show their text on a working layer in these
+/// modes too, and their commit decides what it becomes ([`commits_as_selection`]). They set
+/// [`Session::type_tool_working_layer`] while their gesture makes that layer, which nothing a
+/// command, action or automation request sends can do.
+fn type_create_enabled(s: &Session) -> std::result::Result<(), String> {
+    if s.type_tool_working_layer {
+        return has_doc(s);
+    }
+    crate::edit_cmds::layer_new_mode_enabled(s)
+}
+
 /// The name of the history state a new horizontal type layer makes: what `type.create` records
 /// (vertical text is "New Vertical Type Layer", #12058), and what the
 /// Type tool's commit keeps in the modes [`commits_as_selection`] names (#12041).
@@ -1004,16 +1022,11 @@ pub const NEW_TYPE_LAYER_LABEL: &str = "New Type Layer";
 ///   both into the selection, as they do today: there the user asked for one.
 ///
 /// The check belongs to the Type tool's commit (the Type Mask tools' `type.createSelection` with
-/// `removeLayer`, which it already runs for `ed.mask`) and *not* to the `type.create` command, even
-/// though a colour-mode check there is what looks simplest:
-/// - `type.create` is the primitive the tools build the layer they edit and show on canvas with
-///   (`pointer_up` in `ui-egui`), and Preferences > Type > "Fill new type layers with placeholder
-///   text" (on by default) already gives that first call non-empty text. Branching there would make
-///   the click produce a selection and no layer, so there would be nothing to type into - while the
-///   reference application still lets you click and type in these modes and shows the text while
-///   editing. Only its commit differs.
-/// - `type.create` is also what automation, actions and a script's new text layer go through, and
-///   the measured difference is the tool's.
+/// `removeLayer`, which it already runs for `ed.mask`): the tools make the layer they edit and show
+/// on canvas when the click lands (`pointer_up` in `ui-egui`), and the reference application still
+/// lets you click and type in these modes and shows the text while editing; only its commit
+/// differs. `type.create` itself is refused in these modes (#17921); the tools make their working
+/// layer past that refusal with [`Session::type_tool_working_layer`].
 pub fn commits_as_selection(mode: ColorMode, t: &TextLayer) -> bool {
     let measured = matches!(t.shape, TextShape::Point) && t.orientation == Orientation::Horizontal;
     measured && matches!(mode, ColorMode::Indexed | ColorMode::Bitmap)
@@ -1046,7 +1059,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Layer", "New"],
             shortcut: None,
             params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
-            enabled: has_doc,
+            enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
                 let mut t = new_text_layer(s, p, "type.create")?;
