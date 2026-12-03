@@ -91,9 +91,11 @@ const GRADIENT_DESCRIPTOR: &str = "__atnDescriptor";
 
 /// A `gradientLayer` descriptor as the params of `layer.newFillLayer.gradient` /
 /// `gradient.fill.set`. Midpoint k belongs to the segment that ends at stop k + 1, as the PSD
-/// reader reads it; all-default midpoints give `[]`, which clears custom ones on a Set. None for
-/// what the fill does not play: a Noise gradient, a smoothness below 100 %, a non-classic
-/// interpolation, a transparency midpoint, stops out of order or values out of range.
+/// reader reads it; all-default midpoints give `[]`, which clears custom ones on a Set. `Intr`
+/// 4096 (Smoothness 100 %) plays as `smoothness` 100, Classic's eased ramp (#19911), and `Intr` 0
+/// as `smoothness` 0. None for what the fill does not play: a Noise gradient, any other
+/// smoothness, a non-classic interpolation, a transparency midpoint, stops out of order or values
+/// out of range.
 fn gradient_params(t: &Descriptor) -> Option<Map<String, Value>> {
     if t.items.iter().any(|(k, _)| !GRADIENT_LAYER_KEYS.iter().any(|g| k.is(g))) {
         return None;
@@ -121,8 +123,16 @@ fn gradient_params(t: &Descriptor) -> Option<Map<String, Value>> {
         return None;
     }
     let g = get_obj(t, "Grad")?;
-    if get_enum(g, "GrdF").as_deref() != Some("CstS") || g.get("Intr").is_some_and(|i| num(i) != Some(4096.0)) {
+    if get_enum(g, "GrdF").as_deref() != Some("CstS") {
         return None;
+    }
+    // Smoothness 0 or 100 % (`Intr` 0 or 4096); a Set replaces the layer's own.
+    match g.get("Intr").map(num) {
+        None => {}
+        Some(Some(i)) if i == 0.0 || i == 4096.0 => {
+            p.insert("smoothness".into(), json!(if i == 0.0 { 0 } else { 100 }));
+        }
+        Some(_) => return None,
     }
     let (mut stops, mut mids, mut previous) = (Vec::new(), Vec::new(), 0.0);
     for (i, s) in get_list(g, "Clrs").filter(|c| (2..=1024).contains(&c.len()))?.iter().enumerate() {
@@ -195,13 +205,21 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
             return Some(t);
         }
     }
-    const KEYS: &[&str] = &["style", "angle", "reverse", "dither", "align", "scale", "offset", "stops", "transparency", "midpoints", GRADIENT_DESCRIPTOR];
+    const KEYS: &[&str] =
+        &["style", "angle", "reverse", "dither", "align", "scale", "offset", "stops", "transparency", "midpoints", "smoothness", GRADIENT_DESCRIPTOR];
     if p.as_object()?.iter().any(|(k, v)| !v.is_null() && !KEYS.contains(&k.as_str())) || (set && p.get("transparency").is_none()) {
         return None;
     }
     let location = |v: &Value| {
         let t = v.as_f64()? * 4096.0;
         ((0.0..=4096.0).contains(&t) && t.fract() == 0.0).then(|| long(t))
+    };
+    // Smoothness as the import reads it back: 100 % is `Intr` 4096, 0 % (or none: the stops
+    // play as they are) is `Intr` 0.
+    let intr = match p.get("smoothness").filter(|v| !v.is_null()).map(Value::as_f64) {
+        None => 0.0,
+        Some(Some(s)) if s == 0.0 || s == 100.0 => s * 40.96,
+        Some(_) => return None,
     };
     let stops = p.get("stops")?.as_array().filter(|s| (2..=1024).contains(&s.len()))?;
     let mids: Vec<f64> = match p.get("midpoints") {
@@ -242,7 +260,7 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
     let grad = desc("Grdn")
         .with("Nm  ", text("Custom"))
         .with("GrdF", enm("GrdF", "CstS"))
-        .with("Intr", D::Double(4096.0))
+        .with("Intr", D::Double(intr))
         .with("Clrs", D::List(clrs))
         .with("Trns", D::List(trns?));
     let mut t = desc("gradientLayer");

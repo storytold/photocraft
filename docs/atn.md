@@ -844,8 +844,9 @@ differences that do not change what a step does.
 - A loaded Gradient Fill Make or Set (`gradientLayer`) saves back as the recorded descriptor until
   it is edited. Otherwise it is written from the params: `#rrggbb` stops on 1/4096 locations and
   whole-percent midpoints; a Set also needs its transparency stops, as the event replaces the whole
-  gradient. Midpoint k is the `Mdpn` of stop k + 1 (the first stop's is 50). A Noise gradient,
-  smoothness below 100 %, a non-classic interpolation, a transparency midpoint, a midpoint outside
+  gradient. Midpoint k is the `Mdpn` of stop k + 1 (the first stop's is 50). `Intr` 4096 and 0 load
+  as `smoothness` 100 and 0, and are written from it (none writes 0). A Noise gradient, any other
+  smoothness, a non-classic interpolation, a transparency midpoint, a midpoint outside
   5..95 %, transparency stops out of range or out of order, and a Set without transparency stops stay
   Photoshop steps.
 - Blend If (`Blnd` in a layer Set) loads as `layer.layerStyle.blendingOptions`. With only the

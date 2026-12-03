@@ -82,6 +82,7 @@ mod flatten_background;
 mod gallery_colours;
 mod gauss_small_sigma;
 mod gaussian_edge_profile;
+mod gradient_fill_layer_classic_smoothness;
 mod gradient_overlay_strokes;
 mod guide_layout_limit;
 mod guide_layout_preview;
