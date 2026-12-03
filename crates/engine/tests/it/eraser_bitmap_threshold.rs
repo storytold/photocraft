@@ -5,6 +5,7 @@
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Size};
 use photocraft_engine::Session;
+use photocraft_engine::brush_cmds::LiveStrokeExt;
 use photocraft_raster::Surface;
 use serde_json::json;
 
@@ -144,4 +145,22 @@ fn other_colour_modes_keep_blending() {
         let v = gray8(&s, 32, 32);
         assert!(v > 20 && v < 235, "{mode:?} must keep blending at 40 % opacity: got {v}");
     }
+}
+
+#[test]
+fn bitmap_eraser_low_flow_click_keeps_todays_blend() {
+    // A single-point click below 50 % flow was not measured (#17703): it keeps today's blended
+    // erase instead of the switch, so the covered pixels do not turn fully white.
+    let click = json!({"points": [[50, 50]], "erase": true, "size": 13, "hardness": 1.0, "opacity": 1.0, "flow": 0.01, "seed": 7});
+    let mut s = black_bitmap(100, 100);
+    s.execute("paint.stroke", click.clone()).unwrap();
+    let headless = gray8(&s, 50, 50);
+    assert!(headless < 128, "a 1 % flow click blends instead of switching to white: got {headless}");
+
+    // The same click drawn live first: the commit renders it as above, not the preview's switch.
+    let mut s = black_bitmap(100, 100);
+    let live = photocraft_engine::brush_cmds::LiveStroke::begin(&s, &click).unwrap();
+    s.offer_live_stroke(live).unwrap();
+    s.execute("paint.stroke", click).unwrap();
+    assert_eq!(gray8(&s, 50, 50), headless, "a live low-flow click commits as the headless one");
 }

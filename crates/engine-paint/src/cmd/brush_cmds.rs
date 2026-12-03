@@ -266,6 +266,12 @@ fn is_bitmap_eraser(doc: &photocraft_doc::Document, p: &Value, brush: &BrushSett
     doc.mode == photocraft_color::ColorMode::Bitmap && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && brush.erase && !clear_mode(p)
 }
 
+/// A single-point Eraser stroke (a click) below 50 % flow: #17703 did not measure whether flow
+/// builds up past the switch in so short a stroke, so it keeps today's blended erase.
+fn is_short_low_flow(brush: &BrushSettings, pts: &[StrokePoint]) -> bool {
+    pts.len() == 1 && brush.flow < 0.5
+}
+
 /// Erasing a layer with locked transparency (e.g. the Background) can't remove opacity, so it
 /// paints the background colour instead (Photoshop).
 fn erase_locked(brush: &mut BrushSettings, lock: bool, bg: [f32; 4], bg_inks: Option<[f32; 4]>) {
@@ -301,7 +307,14 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let mut auto_erase_background = None;
     // The live stroke the canvas already rendered for exactly these params: take its pixels
     // instead of rendering the whole stroke again (the hitch at pen-up).
-    let live = s.live_commit.take().filter(|l| l.matches(s, cmd, p, &pts));
+    // The live preview always uses the Bitmap switch; a short low-flow click does not (see
+    // `is_short_low_flow`), so it renders again instead of taking those pixels.
+    let short_low_flow = is_short_low_flow(&brush, &pts);
+    let live = s
+        .live_commit
+        .take()
+        .filter(|l| l.matches(s, cmd, p, &pts))
+        .filter(|_| !(short_low_flow && s.active().is_some_and(|st| is_bitmap_eraser(&st.doc, p, &brush))));
     let from_live = live.is_some();
     let is_bitmap_pixels = s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap)
         && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
@@ -318,7 +331,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             }
             let sel = doc.selection.clone();
             let table = paint_color_table(doc, p);
-            let bitmap_eraser = is_bitmap_eraser(doc, p, &brush);
+            let bitmap_eraser = is_bitmap_eraser(doc, p, &brush) && !short_low_flow;
             let canvas = doc.bounds();
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
