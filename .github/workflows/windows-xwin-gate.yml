@@ -4,6 +4,9 @@ name: "Windows Gate (xwin cross-compile)"
 # + `lld-link`), then executes the 6 test shards on `windows-latest` with zero Windows compile time.
 # Job display names intentionally match craft-common-actions `gate.yml` so
 # `.github/nightly-signing-policy.json` required check names stay unchanged.
+# Doctests (`cargo xtask-gate doctest`) cannot be packed into a cross-compiled nextest archive and
+# are covered on every PR/push run by the Linux `gate` job (`after-archive-command`); an audit of
+# `crates/` and `apps/` shows 0 `#[cfg(windows)]`-guarded doctests.
 on:
   workflow_call:
     inputs:
@@ -336,7 +339,7 @@ jobs:
           fi
 
   gate:
-    needs: [build, test]
+    needs: [lint, build, test]
     if: always()
     name: gate (windows-latest)
     runs-on: ubuntu-24.04
@@ -344,8 +347,9 @@ jobs:
     steps:
       - name: Check Windows gate result
         env:
+          LINT_RESULT: ${{ needs.lint.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           TEST_RESULT: ${{ needs.test.result }}
         run: |
-          echo "build=$BUILD_RESULT test=$TEST_RESULT"
-          [ "$BUILD_RESULT" = "success" ] && [ "$TEST_RESULT" = "success" ]
+          echo "lint=$LINT_RESULT build=$BUILD_RESULT test=$TEST_RESULT"
+          [ "$LINT_RESULT" = "success" ] && [ "$BUILD_RESULT" = "success" ] && [ "$TEST_RESULT" = "success" ]
