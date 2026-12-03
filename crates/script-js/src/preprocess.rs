@@ -249,6 +249,13 @@ mod tests {
     }
 
     #[test]
+    fn a_regular_expression_after_a_statement_block_hides_no_directive() {
+        // After a block's `}` the `/` starts a regular expression, whose backtick opens nothing.
+        let src = "if (ok) { x(); } /`/.test(s);\n#target x\nvar a;";
+        assert_eq!(preprocess(src).unwrap(), "if (ok) { x(); } /`/.test(s);\n\nvar a;");
+    }
+
+    #[test]
     fn a_next_line_after_u0085_in_a_comment_is_not_white_space() {
         // U+0085 is white space to Rust, not to script: `//@include\u{85}note` is an ordinary
         // comment, not an include.
