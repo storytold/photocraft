@@ -52,9 +52,8 @@ fn moves_as_move_tool(app: &PhotocraftApp) -> bool {
 }
 
 fn moving_pixels(app: &PhotocraftApp) -> Option<bool> {
-    moves_as_move_tool(app).then(|| {
-        app.canvas_tools.mover.drag_moves_selection().unwrap_or_else(|| crate::move_ui::moves_selected_pixels_with(app, Tool::Move))
-    })
+    moves_as_move_tool(app)
+        .then(|| app.canvas_tools.mover.drag_moves_selection().unwrap_or_else(|| crate::move_ui::moves_selected_pixels_with(app, Tool::Move)))
 }
 
 /// The selected pixels move with the drag, so the selection is not a place to snap to (#6290).
@@ -152,9 +151,8 @@ fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[Lay
     t
 }
 
-/// The targets of document `idx` without the layers in `exclude`: the one target builder. The same
-/// `Arc` comes back while the document revision, the Snap To options, the grid and `exclude` stay.
-pub(crate) fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> Arc<SnapTargets> {
+#[cfg(test)]
+fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> Arc<SnapTargets> {
     targets_with_options(app, idx, exclude, options(app))
 }
 
@@ -165,6 +163,7 @@ pub(crate) fn move_guide_targets(app: &PhotocraftApp, idx: usize, mut options: S
     targets_with_options(app, idx, &exclude, options)
 }
 
+/// Build or reuse the snap targets for a document revision, options, grid and excluded layers.
 fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], options: SnapOptions) -> Arc<SnapTargets> {
     let Some(st) = app.session.documents().get(idx) else { return Arc::new(SnapTargets::new()) };
     let grid = grid(app, st);
