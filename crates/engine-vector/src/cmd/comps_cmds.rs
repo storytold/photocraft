@@ -205,14 +205,36 @@ fn matches_last_comp(doc: &Document, now: &[CompLayerState]) -> bool {
         // A layer missing from the backup, or moved or restyled since, is a new edit.
         (!comp.apply_visibility || live.visible == Some(false))
             && doc.last_document_state.as_ref().is_some_and(|backup| {
-                backup_layers
-                    .get_or_insert_with(|| backup.states.iter().map(|st| (st.layer, st)).collect::<std::collections::HashMap<_, _>>())
-                    .get(&live.layer)
-                    .is_some_and(|kept| {
-                        (!comp.apply_position || kept.position == live.position) && (!comp.apply_appearance || kept.appearance == live.appearance)
-                    })
+                let backups: &std::collections::HashMap<_, _> = backup_layers.get_or_insert_with(|| backup.states.iter().map(|st| (st.layer, st)).collect());
+                backups.get(&live.layer).is_some_and(|kept| {
+                    (!comp.apply_position || carried_position(doc, &saved, backups, live.layer, kept.position) == live.position)
+                        && (!comp.apply_appearance || kept.appearance == live.appearance)
+                })
             })
     })
+}
+
+/// Where applying the comp leaves a layer it has no state for, from its backup position: `apply_comp` places the
+/// nearest ancestor with a recorded position there, and the layer moves with it (an artboard carries its children).
+fn carried_position(
+    doc: &Document,
+    saved: &std::collections::HashMap<LayerId, &CompLayerState>,
+    backup: &std::collections::HashMap<LayerId, &CompLayerState>,
+    layer: LayerId,
+    kept: Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    let (x, y) = kept?;
+    let index = doc.layers.index();
+    let mut up = index.parent(layer);
+    while let Some(parent) = up {
+        let to = saved.get(&parent).and_then(|st| st.position);
+        let from = backup.get(&parent).and_then(|st| st.position);
+        if let (Some((tx, ty)), Some((fx, fy))) = (to, from) {
+            return Some((x.checked_add(tx.checked_sub(fx)?)?, y.checked_add(ty.checked_sub(fy)?)?));
+        }
+        up = index.parent(parent);
+    }
+    Some((x, y))
 }
 
 fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {

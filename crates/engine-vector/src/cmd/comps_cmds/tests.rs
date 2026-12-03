@@ -73,6 +73,47 @@ fn reapplying_after_moving_an_uncaptured_layer_refreshes_the_backup() {
     assert_eq!(pos(&s, added), moved, "the backup keeps the layer where it was moved");
 }
 
+/// A comp that moves an artboard carries the children it has no state for; reapplying it must not take that carried
+/// move for a user edit and replace the backup that knows where they were and that they were shown.
+#[test]
+fn reapplying_a_comp_that_moves_an_artboard_keeps_the_backup_of_its_new_child() {
+    let (mut s, _, _) = session(8);
+    let board = s
+        .edit("board", |doc, _| {
+            let fmt = doc.pixel_format();
+            let mut child = Layer::raster("in", fmt);
+            child.surface_mut().unwrap().fill_rect(Rect::new(2, 2, 6, 6), &photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 0.0, 1.0]));
+            let mut g = Layer::group("Artboard 1", vec![child]);
+            if let photocraft_doc::LayerContent::Group(gr) = &mut g.content {
+                gr.artboard = Some(photocraft_doc::Artboard::new(Rect::new(0, 0, 24, 24)));
+            }
+            let id = g.id;
+            doc.layers.push(g);
+            Ok(id)
+        })
+        .unwrap();
+    let comp = s.execute("layerComp.new", json!({"visibility": true, "position": true, "appearance": false})).unwrap()["comp"].clone();
+    s.execute("layer.translate", json!({"layer": board.0, "dx": 10, "dy": 6})).unwrap();
+    let added = s
+        .edit("add", |doc, _| {
+            let fmt = doc.pixel_format();
+            let mut c = Layer::raster("C", fmt);
+            c.surface_mut().unwrap().fill_rect(Rect::new(20, 14, 26, 20), &photocraft_raster::from_rgba(&fmt, [0.0, 1.0, 0.0, 1.0]));
+            let id = c.id;
+            doc.layer_mut(board).unwrap().children_mut().unwrap().push(c);
+            Ok(id)
+        })
+        .unwrap();
+    let (board_at, child_at) = (pos(&s, board), pos(&s, added));
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    assert_ne!(pos(&s, added), child_at, "the comp carries the new child with its artboard");
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+    assert_eq!(pos(&s, board), board_at);
+    assert_eq!(pos(&s, added), child_at, "the backup keeps the child where it was");
+    assert!(doc(&s).layer(added).unwrap().visible, "the backup keeps the child shown");
+}
+
 #[test]
 fn capture_apply_visibility_position_appearance_independently() {
     for depth in [8, 16, 32] {
