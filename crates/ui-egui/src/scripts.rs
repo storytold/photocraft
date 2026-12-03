@@ -88,22 +88,18 @@ const MAX_RUN_APP_TIME: Duration = Duration::from_secs(30 * 60);
 /// The engine's command gate a run was started under, if any.
 type Gate = Option<crate::services::AutomationAuthorizeFn>;
 
-/// The opener's and the answerer's engine gates of a Browse pick answered under another gate
-/// than the one that opened it: the first is the engine's gate for what the pick runs, and the
-/// second is asked first for each command the app runs for it. `(a, None)` for one gate.
-fn joined(opener: Gate, answerer: Gate) -> (Gate, Gate) {
-    match (opener, answerer) {
-        (Some(a), Some(b)) => (Some(a), Some(b)),
-        (a, b) => (a.or(b), None),
-    }
-}
+/// Why a Browse pick answered under another gate than the one that opened it doesn't run.
+const TWO_GATES: &str = "File › Scripts › Browse… was opened under one automation policy and answered under another. PhotoCraft can't run the file under both, so it ran nothing; answer it under the policy that opened it.";
 
-/// Run command `id` for the app, asked of `second` first (see [`joined`]).
-fn run_gated(app: &mut PhotocraftApp, second: Gate, id: &str, params: Value) -> Result<Value, String> {
-    if let Some(gate) = second {
-        gate(id, &params).map_err(|e| e.to_string())?;
+/// The engine gate a Browse pick runs under: the opener's or the answerer's, whichever there is.
+/// Two different ones are refused, as a paused action's are (`continuation_gate`): a gate is one
+/// function, and the commands a file runs inside others (an action's steps, a script's
+/// `actions.play`) are judged by the session's gate alone, so a second one could not follow them.
+fn joined(opener: Gate, answerer: Gate) -> Result<Gate, String> {
+    match (opener, answerer) {
+        (Some(a), Some(b)) if !std::ptr::fn_addr_eq(a, b) => Err(tl!(TWO_GATES).into()),
+        (a, b) => Ok(a.or(b)),
     }
-    app.run(id, params)
 }
 
 /// [`ScriptCommands`] through the app, as the run's own starter: a run started by automation
@@ -113,8 +109,6 @@ struct AppCommands<'a> {
     app: &'a mut PhotocraftApp,
     automation: bool,
     gate: Gate,
-    /// A second engine gate its commands must pass too (see [`joined`]).
-    second: Gate,
     /// The app's time the run's commands have taken so far.
     app_time: &'a mut Duration,
 }
@@ -130,8 +124,7 @@ impl ScriptCommands for AppCommands<'_> {
         let was_gate = std::mem::replace(&mut self.app.session.authorize, self.gate);
         // A command that panics leaves the app's input provenance as it was, too: the panic goes
         // on to the run's guard once it is put back.
-        let second = self.second;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_gated(self.app, second, id, params)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.app.run(id, params)));
         self.app.automation_input = was;
         self.app.programmatic_playback = was_programmatic;
         self.app.session.authorize = was_gate;
@@ -168,8 +161,6 @@ pub(crate) struct Runtime {
     output_open: bool,
     /// Numbers the dialogs, so each one's answer is kept apart from every other prompt's.
     dialogs: u64,
-    /// While a Browse pick runs under two gates: the second (see [`joined`]), for a run it starts.
-    second_gate: Gate,
 }
 
 struct Active {
@@ -184,9 +175,6 @@ struct Active {
     /// The engine's gate it was started under (the control channel's, an agent's): its commands
     /// run under it.
     gate: Gate,
-    /// A second engine gate its commands must pass too (a Browse pick answered under another
-    /// gate than the one that opened it; see [`joined`]).
-    second: Gate,
     /// The app's time its commands have taken.
     app_time: Duration,
     started_ms: f64,
@@ -238,8 +226,6 @@ pub(crate) fn start(app: &mut PhotocraftApp, start: ScriptStart) -> Result<Value
     // a run it starts is automation's all the same, and keeps the app's command policy too.
     let automation = app.automation_input || app.session.authorize.is_some();
     let gate = app.session.authorize.or(if automation { app.services.automation_authorize } else { None });
-    // Set only while a Browse pick runs under two gates.
-    let second = app.scripts.second_gate;
     app.scripts.run = Some(Active {
         run,
         name: name.clone(),
@@ -247,7 +233,6 @@ pub(crate) fn start(app: &mut PhotocraftApp, start: ScriptStart) -> Result<Value
         dialog_args: Value::Null,
         automation,
         gate,
-        second,
         app_time: Duration::ZERO,
         started_ms: crate::gpu_canvas::now_ms(),
         wrote: false,
@@ -323,38 +308,34 @@ fn is_js(name: &str) -> bool {
 /// action scripts as before.
 fn browse(app: &mut PhotocraftApp) -> Result<Value, String> {
     let request = in_last_dir(app, PickRequest::open("script").filter(tl!("Scripts"), &["jsx", "js", "jsxbin", "psjs", "ccjs", "json", "txt", "pcdroplet"]));
-    // The pick is answered in a later frame: what it runs keeps the gates of the request that
-    // opened the picker, and gains those of the frame that answers it (an agent may answer a
+    // The pick is answered in a later frame: what it runs keeps the gate of the request that
+    // opened the picker, or takes the one of the frame that answers it (an agent may answer a
     // picker a person opened).
     let opened = (app.automation_input, app.session.authorize.or(if app.automation_input { app.services.automation_authorize } else { None }));
     app.ask_file(request, move |app, picked| {
         let automation = opened.0 || app.automation_input;
-        // Both gates must allow what it runs: the opener's and the answerer's.
         let answering = app.session.authorize.or(if app.automation_input { app.services.automation_authorize } else { None });
-        let (gate, second) = joined(opened.1, answering);
+        let gate = joined(opened.1, answering).inspect_err(|e| app.scripts.log_line(e))?;
         let was = (std::mem::replace(&mut app.automation_input, automation), std::mem::replace(&mut app.session.authorize, gate));
-        app.scripts.second_gate = second;
         // Put back on a panic too: a later frame must not keep this pick's gates.
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_picked(app, picked, second)));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_picked(app, picked)));
         (app.automation_input, app.session.authorize) = was;
-        app.scripts.second_gate = None;
         ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
 
 /// Run the file Browse picked: a JavaScript file as a script, anything else as an action script.
-/// `second`: a gate the command must pass too (see [`joined`]).
-fn run_picked(app: &mut PhotocraftApp, picked: Picked, second: Gate) -> Result<Value, String> {
+fn run_picked(app: &mut PhotocraftApp, picked: Picked) -> Result<Value, String> {
     match picked {
         Picked::Paths(paths) => {
             let Some(path) = paths.into_iter().next() else { return Err(crate::file_dialog::CANCELLED.into()) };
             let path = path.to_string_lossy().into_owned();
             if is_js(&path) {
-                run_gated(app, second, "file.scripts.run", json!({ "path": path }))
+                app.run("file.scripts.run", json!({ "path": path }))
             } else {
                 // An action script: the engine reads and runs it.
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
-                let ran = run_gated(app, second, "file.scripts.browse", json!({ "path": path }));
+                let ran = app.run("file.scripts.browse", json!({ "path": path }));
                 ran_action_script(app, &name, ran)
             }
         }
@@ -365,9 +346,9 @@ fn run_picked(app: &mut PhotocraftApp, picked: Picked, second: Gate) -> Result<V
                 photocraft_engine::script_cmds::runnable("file.scripts.run", &name).map_err(|e| e.to_string())?;
                 let template = "{name} is not UTF-8 text.";
                 let source = String::from_utf8(bytes).map_err(|_| crate::i18n::fmt(tl!(template), &[("name", &name)]))?;
-                run_gated(app, second, "file.scripts.run", json!({ "name": name, "source": source }))
+                app.run("file.scripts.run", json!({ "name": name, "source": source }))
             } else {
-                let ran = run_gated(app, second, "file.scripts.browse", json!({ "name": name, "script": String::from_utf8_lossy(&bytes) }));
+                let ran = app.run("file.scripts.browse", json!({ "name": name, "script": String::from_utf8_lossy(&bytes) }));
                 ran_action_script(app, &name, ran)
             }
         }
@@ -411,10 +392,10 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // so it is pumped all the same. The run is taken out while it pumps, so its commands can go
     // through the app.
     let Some(mut active) = app.scripts.run.take() else { return };
-    let (automation, gate, second) = (active.automation, active.gate, active.second);
+    let (automation, gate) = (active.automation, active.gate);
     app.scripts.pumping = true;
     let pumped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        active.run.pump(&mut AppCommands { app: &mut *app, automation, gate, second, app_time: &mut active.app_time }, PUMP_BUDGET)
+        active.run.pump(&mut AppCommands { app: &mut *app, automation, gate, app_time: &mut active.app_time }, PUMP_BUDGET)
     }));
     app.scripts.pumping = false;
     let events = match pumped {

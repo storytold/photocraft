@@ -428,10 +428,11 @@ fn a_script_browse_runs_keeps_the_engine_gate_it_was_opened_under() {
     assert!(h.state().session.authorize.is_none(), "the gate is put back");
 }
 
-/// A pick answered under another engine gate than the one Browse was opened under runs under
-/// both: what either refuses is refused.
+/// A pick answered under another engine gate than the one Browse was opened under runs nothing,
+/// a script or an action file: one gate can't carry both policies into the commands the file
+/// runs inside others. Under the same gate it runs.
 #[test]
-fn a_script_browse_answered_under_another_gate_keeps_both() {
+fn a_script_browse_answered_under_another_gate_runs_nothing() {
     fn refuse_layers(id: &str, _: &Value) -> photocraft_engine::Result<()> {
         if id == "layer.new.layer" { Err(photocraft_engine::EngineError::Other("not under the opener's gate".into())) } else { Ok(()) }
     }
@@ -439,33 +440,39 @@ fn a_script_browse_answered_under_another_gate_keeps_both() {
         if id == "layer.new.group" { Err(photocraft_engine::EngineError::Other("not under the answerer's gate".into())) } else { Ok(()) }
     }
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("gated.jsx");
-    std::fs::write(&path, "1").unwrap();
-    let log = Log::default();
-    let program = vec![Act::Try("layer.new.layer", json!({"name": "layer"})), Act::Try("layer.new.group", json!({"name": "group"}))];
-    let files = Arc::new(ScriptedFiles::held());
-    let held = files.clone();
-    let scripts = service(vec![program], &log);
-    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::new(Session::new(), crate::Services { files: Some(files), scripts: Some(scripts), ..Default::default() })
-    });
-    let ctx = h.ctx.clone();
-    let app = h.state_mut();
-    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
-    app.session.authorize = Some(refuse_layers);
-    crate::menus::invoke(app, &ctx, "file.scripts.browse", json!({})).unwrap();
-    // Answered in a frame under another gate.
-    app.session.authorize = Some(refuse_groups);
-    held.answer(Picked::Paths(vec![path]));
-    h.run_steps(8);
-    h.state_mut().session.authorize = None;
-    h.run_steps(8);
-    assert_eq!(log.starts.borrow().len(), 1, "the picked script ran");
-    let names = layer_names(h.state());
-    assert!(!names.iter().any(|n| n == "layer" || n == "group"), "{names:?}");
-    let log_lines = &h.state().scripts.log;
-    assert!(log_lines.iter().any(|l| l.contains("opener's gate")) && log_lines.iter().any(|l| l.contains("answerer's gate")), "{log_lines:?}");
+    let script = dir.path().join("gated.jsx");
+    std::fs::write(&script, "1").unwrap();
+    // An action file whose step the opener's gate allows and the answerer's refuses.
+    let actions = dir.path().join("gated.json");
+    std::fs::write(&actions, r#"[["layer.new.group", {"name": "group"}]]"#).unwrap();
+    type G = fn(&str, &Value) -> photocraft_engine::Result<()>;
+    let cases: [(&std::path::PathBuf, G, bool); 3] = [(&script, refuse_groups, false), (&actions, refuse_groups, false), (&script, refuse_layers, true)];
+    for (path, answerer, runs) in cases {
+        let log = Log::default();
+        let files = Arc::new(ScriptedFiles::held());
+        let held = files.clone();
+        let scripts = service(vec![vec![]], &log);
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            PhotocraftApp::new(Session::new(), crate::Services { files: Some(files), scripts: Some(scripts), ..Default::default() })
+        });
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        app.session.authorize = Some(refuse_layers);
+        crate::menus::invoke(app, &ctx, "file.scripts.browse", json!({})).unwrap();
+        // Answered in a frame under the answerer's gate.
+        app.session.authorize = Some(answerer);
+        held.answer(Picked::Paths(vec![path.clone()]));
+        h.run_steps(8);
+        h.state_mut().session.authorize = None;
+        h.run_steps(8);
+        let label = path.file_name().unwrap().to_string_lossy();
+        assert_eq!(log.starts.borrow().len(), usize::from(runs && label.ends_with(".jsx")), "{label}: what ran");
+        assert!(!layer_names(h.state()).iter().any(|n| n == "group"), "{label}: {:?}", layer_names(h.state()));
+        let refused = h.state().scripts.log.iter().any(|l| l.contains("answered under another"));
+        assert_eq!(refused, !runs, "{label}: {:?}", h.state().scripts.log);
+    }
 }
 
 /// Browse that names a script runs it: judged as running one, whatever Browse itself may do.
