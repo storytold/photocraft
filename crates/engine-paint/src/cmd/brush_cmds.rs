@@ -260,6 +260,30 @@ fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
 }
 
+/// The Eraser's background colour in a Bitmap document (#17702): pure black when its
+/// Grayscale-document ink is 50 % or more, pure white otherwise.
+fn bitmap_erase_bg(s: &Session, c: [f32; 4]) -> [f32; 4] {
+    use crate::color_cmds::ColorExt;
+    use photocraft_color::ColorMode;
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let dot_gain_20 = s.color().settings.working_gray == craft_cms::Builtin::DotGain20Compat.id();
+    let (dst, cutoff) =
+        if dot_gain_20 { (std::sync::Arc::new(craft_cms::builtin::linear_gray().clone()), 0.30) } else { (s.color().working(ColorMode::Grayscale), 0.5) };
+    let gray = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts)
+        .ok()
+        .and_then(|t| {
+            let mut out = [0.0f32; 16];
+            (t.eval(&[c[0], c[1], c[2]], &mut out).is_ok() && out[0].is_finite()).then(|| out[0].clamp(0.0, 1.0))
+        })
+        .unwrap_or_else(|| photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]));
+    let bw = if gray <= cutoff { 0.0 } else { 1.0 };
+    [bw, bw, bw, c[3]]
+}
+
+fn bitmap_bw_table() -> photocraft_doc::ColorTable {
+    photocraft_doc::ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None }
+}
+
 /// Erasing a layer with locked transparency (e.g. the Background) can't remove opacity, so it
 /// paints the background colour instead (Photoshop).
 fn erase_locked(brush: &mut BrushSettings, lock: bool, bg: [f32; 4], bg_inks: Option<[f32; 4]>) {
@@ -303,6 +327,10 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let bitmap_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, bg));
     let bitmap_raw_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, raw_bg));
     let threshold = cmd == "paint.stroke" && threshold_mode(s, p).is_some();
+    let bitmap_erase = brush.erase
+        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap)
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    let erase_bg = if bitmap_erase { bitmap_erase_bg(s, raw_bg) } else { bg };
     let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit(label, |doc, _| {
             if let Some(l) = live {
@@ -311,7 +339,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                 return Ok(l.bounds);
             }
             let sel = doc.selection.clone();
-            let table = paint_color_table(doc, p);
+            let mut table = paint_color_table(doc, p);
             let canvas = doc.bounds();
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
@@ -322,7 +350,10 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             if let Some(c) = bitmap_fg {
                 brush.color = c;
             }
-            erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
+            if bitmap_erase && lock {
+                table.get_or_insert_with(bitmap_bw_table);
+            }
+            erase_locked(&mut brush, lock, if bitmap_erase { erase_bg } else { bitmap_bg.unwrap_or(bg) }, bg_inks);
             if auto_erase {
                 // A stroke in the table's colour starts on what the foreground painted as.
                 let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
@@ -885,10 +916,12 @@ impl LiveStroke {
         let sel = doc.selection.clone();
         let table = paint_color_table(&doc, p);
         let is_bitmap_pixels = doc.mode == photocraft_color::ColorMode::Bitmap && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+        let bitmap_erase =
+            brush.erase && doc.mode == photocraft_color::ColorMode::Bitmap && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
         let canvas = doc.bounds();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let clip = paintable_area(canvas, surf);
-        let bg = crate::color_cmds::swatch_in_doc(s, s.tools.background);
+        let bg = if bitmap_erase { bitmap_erase_bg(s, s.tools.background) } else { crate::color_cmds::swatch_in_doc(s, s.tools.background) };
         let bg_inks = s.tools.picked_role_cmyk(1);
         if !pencil && threshold_mode(s, p).is_some() {
             threshold_indexed_bitmap(&mut brush);
@@ -1039,7 +1072,13 @@ impl LiveStroke {
             Ok(dmg)
         })?;
         // The preview shows the pixels the commit keeps (see `stroke_with`).
-        if let Some(table) = paint_color_table(&self.doc, &self.params) {
+        let table = paint_color_table(&self.doc, &self.params).or_else(|| {
+            (self.doc.mode == photocraft_color::ColorMode::Bitmap
+                && flag(&self.params, "erase", false)
+                && crate::channel_cmds::target_of(&self.params) == crate::channel_cmds::Target::Pixels)
+                .then(bitmap_bw_table)
+        });
+        if let Some(table) = table {
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
             keep_in_color_table(&table, &self.pre, surf, dmg);
         }
