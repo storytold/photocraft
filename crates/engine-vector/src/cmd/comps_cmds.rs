@@ -237,13 +237,20 @@ fn carried_position(
     Some((x, y))
 }
 
+/// The history label of a comp application.
+const APPLY_LABEL: &str = "Apply Layer Comp";
+
 fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
+    // The current document is what applying a comp left: nothing was edited since, so the backup still holds
+    // the layout before the comps. The layout alone cannot always tell: a layer the last comp has no state for
+    // stays where an earlier comp put it, which the backup does not predict.
+    let just_applied = s.active().is_some_and(|d| d.history.undo_label() == Some(APPLY_LABEL));
     s.edit(label, |doc, _| {
         let comp = doc.comp(id).cloned().ok_or_else(|| EngineError::Other(format!("no layer comp with id {id}")))?;
         // Ordinary edits can leave last_applied_comp pointing at an outdated layout (#919).
         // Preserve the edited layout, but keep the original backup while cycling unedited comps.
         let states = capture_states(doc);
-        if !matches_last_comp(doc, &states) {
+        if !(just_applied && doc.last_document_state.is_some()) && !matches_last_comp(doc, &states) {
             doc.last_document_state = Some(LayerComp {
                 id: 0,
                 name: "Last Document State".into(),
@@ -294,10 +301,10 @@ fn apply_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     if let Some(selector @ Value::Object(_)) = p.get("comp") {
         let Some(id) = recorded_comp(&d.doc, selector)? else { return Ok(json!({"comp": null, "unchanged": true})) };
-        return apply(s, id, "Apply Layer Comp");
+        return apply(s, id, APPLY_LABEL);
     }
     let id = comp_param(&d.doc, p, "layerComp.apply")?;
-    apply(s, id, "Apply Layer Comp")
+    apply(s, id, APPLY_LABEL)
 }
 
 /// How an action records Apply Layer Comp: by the comp's name, as Photoshop does. Comp ids are
@@ -330,7 +337,7 @@ fn step(s: &mut Session, delta: i64) -> Result<Value> {
         None => n - 1,
     };
     let id = d.doc.layer_comps[next as usize].id;
-    apply(s, id, "Apply Layer Comp")
+    apply(s, id, APPLY_LABEL)
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
@@ -545,7 +552,7 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     // A run that fails while writing returns before this point and leaves the document and its history as they were.
     let ids: Vec<u32> = matching.iter().map(|(_, c)| c.id).collect();
     for id in ids {
-        apply(s, id, "Apply Layer Comp")?;
+        apply(s, id, APPLY_LABEL)?;
     }
     Ok(json!({"files": files}))
 }
