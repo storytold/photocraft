@@ -55,9 +55,14 @@ fn edited(s: &Session, base: &Fill, p: &Value, anchor: impl Fn(bool) -> (i32, i3
         None | Some(Value::Null) => {}
         Some(v) => {
             let a = v.as_array().filter(|a| a.len() == 2).ok_or_else(|| bad("`phase` is [x, y]"))?;
-            let c = |i: usize| a.get(i).and_then(Value::as_f64).filter(|v| v.is_finite() && v.abs() <= MAX_PHASE).map(|v| v as f32);
-            let (Some(x), Some(y)) = (c(0), c(1)) else { return Err(bad(format!("`phase` needs finite coordinates within ±{MAX_PHASE}"))) };
-            phase = crate::pattern_cmds::shift_phase((x, y), anchor(link), -1);
+            // Within ±MAX_PHASE from the document origin or, so a phase this command reported can be
+            // sent back, from the anchor: a stored phase near the limit is reported past it.
+            let to = anchor(link);
+            let c = |i: usize, by: i32| {
+                a.get(i).and_then(Value::as_f64).filter(|v| v.is_finite() && (v.abs() <= MAX_PHASE || (v - f64::from(by)).abs() <= MAX_PHASE)).map(|v| v as f32)
+            };
+            let (Some(x), Some(y)) = (c(0, to.0), c(1, to.1)) else { return Err(bad(format!("`phase` needs finite coordinates within ±{MAX_PHASE}"))) };
+            phase = crate::pattern_cmds::shift_phase((x, y), to, -1);
         }
     }
     let (name, id) = match &pat {
@@ -373,6 +378,21 @@ mod tests {
         assert!(s.execute(SET, json!({"scale": 50})).is_err(), "a Solid Color Fill is not a Pattern Fill");
         assert_eq!(s.active().unwrap().doc.layer(id), before.layer(id));
         assert!(crate::session().execute(SET, json!({})).is_err(), "no document");
+    }
+
+    /// A phase the command reports for a stored phase at the limit (a fill made with a selection
+    /// reports it from the document origin, past the stored value) is accepted back unchanged.
+    #[test]
+    fn a_reported_phase_near_the_limit_can_be_sent_back() {
+        let (mut s, id) = session(8);
+        let doc = Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        let LayerContent::Fill(Fill::Pattern { phase, .. }) = &mut doc.layer_mut(id).unwrap().content else { panic!() };
+        *phase = (MAX_PHASE as f32, 0.0);
+        let before = fill(&s, id);
+        let reported = s.execute(SET, json!({"layer": id.0})).unwrap()["phase"].clone();
+        assert!(reported[0].as_f64().unwrap() > MAX_PHASE, "the selection's corner is past the origin: {reported}");
+        s.execute(SET, json!({"layer": id.0, "phase": reported})).unwrap();
+        assert_eq!(fill(&s, id), before);
     }
 
     #[test]
