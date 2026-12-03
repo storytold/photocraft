@@ -48,12 +48,21 @@ pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
 
 /// Is the preference at `path` (`"section.key"`) hidden from the Preferences dialog?
 pub fn is_hidden(path: &str) -> bool {
-    HIDDEN_UNTIL_IMPLEMENTED.contains(&path) || (!cfg!(target_os = "linux") && LINUX_ONLY.contains(&path))
+    hidden_on(path, cfg!(target_os = "linux"), cfg!(target_arch = "wasm32"))
+}
+
+/// [`is_hidden`] for a platform: Linux or not, the web build or not (the tests ask for the ones this build is not).
+pub(crate) fn hidden_on(path: &str, linux: bool, web: bool) -> bool {
+    HIDDEN_UNTIL_IMPLEMENTED.contains(&path) || (!linux && LINUX_ONLY.contains(&path)) || (web && NOT_ON_THE_WEB.contains(&path))
 }
 
 /// Preferences that only do something on Linux; the dialog doesn't show them elsewhere. They
 /// still load, save and round-trip on every platform.
 pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance.gpuAdapter"];
+
+/// Preferences that do nothing in the web build: the update check and plug-in folders exist only on the desktop. The dialog doesn't show
+/// them there. They still load, save and round-trip on every platform.
+pub const NOT_ON_THE_WEB: &[&str] = &["general.automaticallyCheckUpdates", "plugIns.useAdditionalPluginsFolder", "plugIns.additionalPluginsFolder"];
 
 pub(super) const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 pub(super) const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";

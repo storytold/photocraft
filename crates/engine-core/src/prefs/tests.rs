@@ -667,6 +667,23 @@ fn linux_only_preferences_show_only_on_linux() {
 }
 
 #[test]
+fn preferences_that_do_nothing_on_the_web_are_hidden_only_there() {
+    for path in NOT_ON_THE_WEB {
+        assert!(validate::hidden_on(path, true, true), "{path} is hidden in the web build");
+        assert!(!validate::hidden_on(path, true, false), "{path} stays in the desktop dialog");
+        assert_eq!(is_hidden(path), cfg!(target_arch = "wasm32"), "{path}");
+    }
+    assert!(!validate::hidden_on("performance.gpuBackend", true, true), "a preference that works on the web stays in the dialog");
+    // hidden is not removed: the value still loads, saves and round-trips
+    let mut u = crate::session();
+    u.load_prefs_json(r#"{"general": {"automaticallyCheckUpdates": false}}"#).unwrap();
+    assert!(!u.prefs().general.automatically_check_updates);
+    let mut t = crate::session();
+    t.load_prefs_json(&u.prefs_to_json()).unwrap();
+    assert!(!t.prefs().general.automatically_check_updates);
+}
+
+#[test]
 fn the_default_pressure_curve_is_linear() {
     let c = PressureCurve::new(&Preferences::default().tools.pressure_curve);
     assert!(c.is_linear());
