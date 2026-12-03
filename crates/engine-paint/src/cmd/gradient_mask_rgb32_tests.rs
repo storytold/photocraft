@@ -39,12 +39,7 @@ fn flat(s: &mut crate::Session, hex: &str, classic: bool) -> f32 {
 
 #[test]
 fn classic_flat_greys_and_colours_match_oracles() {
-    let cases = [
-        ("#808080", 0.6725),
-        ("#404040", 0.4512),
-        ("#ff0000", 0.4210),
-        ("#0000ff", 0.1991),
-    ];
+    let cases = [("#808080", 0.6725), ("#404040", 0.4512), ("#ff0000", 0.4210), ("#0000ff", 0.1991)];
     for (hex, want) in cases {
         let mut s = mask_doc("rgb", 32);
         let got = flat(&mut s, hex, true);
