@@ -169,7 +169,7 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &str, from: usize, id: &str,
 /// command opens on `values`; the other editors take theirs from [`open_recorded_editor`].
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
     if command == "file.automate.batch" {
-        crate::menus::view_cmds::dialogs::batch_recorded_editor(app, &label_of(command))
+        crate::menus::view_cmds::dialogs::batch_recorded_editor(app, &label_of(command), values)
     } else if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
     } else if crate::filter_dialog::has_dialog(command)

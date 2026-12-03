@@ -365,3 +365,30 @@ fn record_again_of_a_logging_batch_keeps_all_three_stored_fields_without_an_erro
     assert!(log.exists());
     assert!(log_text(&log).contains("notes.txt"));
 }
+
+#[test]
+fn a_recorded_batch_keeps_the_settings_its_form_has_no_row_for() {
+    let mut h = harness(None);
+    let stored = json!({
+        "action": "Invert", "input": "in", "destination": "saveAndClose", "overrideOpen": true, "suppressWarnings": false,
+        "suppressOpenOptions": true, "flatOutput": true, "overrideSaveAs": false,
+        "namingComponents": [{"component": "serial1"}, {"text": "-x"}], "stopOnError": true, "includeNonImages": true,
+    });
+    let id = recorded_editor(&mut h, &stored);
+    let sent = params(&h, id);
+    for key in ["destination", "overrideOpen", "suppressWarnings", "suppressOpenOptions", "flatOutput", "overrideSaveAs", "namingComponents"] {
+        assert_eq!(sent.get(key), stored.get(key), "recorded {key}");
+    }
+    assert!(sent.get("output").is_none(), "Save and Close takes no output folder");
+}
+
+#[test]
+fn a_recorded_batch_opens_when_no_action_is_selected() {
+    let mut h = harness(None);
+    h.state_mut().session.actions_mut().list = Default::default();
+    h.state_mut().ui.actions.panel.selected = None;
+    let id = recorded_editor(&mut h, &json!({"action": "Gone", "input": "in", "output": "out", "overrideOpen": true}));
+    let sent = params(&h, id);
+    assert_eq!(sent["action"], "Gone");
+    assert_eq!(sent["overrideOpen"], true);
+}
