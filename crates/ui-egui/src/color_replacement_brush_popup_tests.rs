@@ -84,18 +84,40 @@ fn number(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> f64 {
 
 /// Types `text` into the spin field named `label`, then Tab.
 fn type_into(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str, text: &str) {
+    type_into_then(h, label, text, egui::Key::Tab);
+}
+
+fn type_into_then(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str, text: &str, key: egui::Key) {
     let field = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().as_deref() == Some(label));
     field.unwrap_or_else(|| panic!("the {label} field")).click();
     h.run_steps(1);
     h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
     h.event(Event::Text(text.into()));
     h.run_steps(1);
-    h.key_press(egui::Key::Tab);
+    h.key_press(key);
     h.run_steps(3);
 }
 
 fn alerts(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
     h.state().framework.dialogs.open_dialogs().len()
+}
+
+#[test]
+fn enter_applies_the_value_and_closes_both_brush_picker_forms() {
+    for how in [Opened::Canvas, Opened::Field] {
+        for (tool, label) in [(Tool::Brush, "Size"), (Tool::ColorReplacement, "Spacing")] {
+            let mut h = opened(tool, how);
+            type_into_then(&mut h, label, "40", egui::Key::Enter);
+            let brush = &h.state().session.tools.brush;
+            if tool == Tool::Brush {
+                assert_eq!(brush.size, 40.0, "{how:?}: Size commits");
+            } else {
+                assert!((brush.spacing - 0.4).abs() < 1e-4, "{how:?}: Spacing commits");
+            }
+            let picker_open = h.query_all_by_role(Role::SpinButton).any(|node| node.accesskit_node().label().as_deref() == Some(label));
+            assert!(!picker_open, "{how:?}: {label} closes");
+        }
+    }
 }
 
 #[test]

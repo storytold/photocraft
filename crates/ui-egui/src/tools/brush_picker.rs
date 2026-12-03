@@ -79,6 +79,7 @@ impl<'a> PickerInput<'a> {
     pub(crate) fn picker<'p>(&'p mut self, state: Bind<'p, BrushPickerState<BrushKey>>) -> BrushPresetPicker<'p, BrushKey> {
         BrushPresetPicker::new(tl!("Brush Preset"), Bind::bound(&mut self.current), &self.source, state, self.values)
             .max_diameter(f64::from(MAX_BRUSH_SIZE))
+            .close_on_enter(true)
             .import()
             .gear_rows(gear_rows)
             .resizable(SaveKey::new("photocraft.brush_picker"))
