@@ -57,7 +57,7 @@ fn layer_from_background_stays_visible_around_the_artboard() {
 fn a_canvas_wide_fill_keeps_the_pasteboard_over_canvas_wide_pixels() {
     let mut session = Session::new();
     session.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
-    session.execute("layer.new.artboard", json!({"rect": [200, 100, 300, 200]})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 200, 200]})).unwrap();
     let mut doc = (*session.active().unwrap().doc).clone();
     let mut pixels = Layer::raster("Pixels", doc.pixel_format());
     pixels.surface_mut().unwrap().fill_rect(doc.bounds(), &[1.0, 0.0, 0.0, 1.0]);
@@ -78,7 +78,7 @@ fn a_canvas_wide_fill_keeps_the_pasteboard_over_canvas_wide_pixels() {
 fn an_adjustment_layer_leaves_the_view_as_it_is() {
     let mut session = Session::new();
     session.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
-    session.execute("layer.new.artboard", json!({"rect": [200, 100, 300, 200]})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 200, 200]})).unwrap();
     let mut doc = (*session.active().unwrap().doc).clone();
     doc.layers.push(Layer::new("Invert", LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)));
     let around = Point::new(100.0, 100.0);
@@ -138,7 +138,7 @@ fn grouped_full_canvas_pixels_and_smart_objects_open_the_canvas() {
 fn stacking_order_decides_between_fill_and_full_canvas_pixels() {
     let mut session = Session::new();
     session.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
-    session.execute("layer.new.artboard", json!({"rect": [200, 100, 300, 200]})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 200, 200]})).unwrap();
     let base_doc = (*session.active().unwrap().doc).clone();
     let around = Point::new(100.0, 100.0);
 
@@ -163,4 +163,45 @@ fn stacking_order_decides_between_fill_and_full_canvas_pixels() {
     let mut in_group_fill_on_top = base_doc;
     in_group_fill_on_top.layers.push(Layer::group("Stacked", vec![pixels, fill]));
     assert!(in_pasteboard(&in_group_fill_on_top, around), "a fill above pixels inside a group keeps the pasteboard");
+}
+
+#[test]
+fn nested_and_grouped_loose_pixels_stay_uncovered_under_closing_fill() {
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 200, 200]})).unwrap();
+    let base_doc = (*session.active().unwrap().doc).clone();
+
+    let fill = Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::rgb(0.0, 1.0, 0.0))));
+    let mut small = Layer::raster("Small", base_doc.pixel_format());
+    small.surface_mut().unwrap().fill_rect(PixelRect::new(20, 20, 120, 120), &[1.0, 0.0, 0.0, 1.0]);
+    let inside_small = Point::new(70.0, 70.0);
+    let empty_canvas = Point::new(160.0, 220.0);
+
+    // 1. Loose raster followed by a canvas-wide Fill in the same group keeps the loose region open.
+    let mut loose_then_fill = base_doc.clone();
+    loose_then_fill.layers.push(Layer::group("Grouped", vec![small.clone(), fill.clone()]));
+    assert!(!in_pasteboard(&loose_then_fill, inside_small), "loose raster under fill in group stays uncovered");
+    assert!(in_pasteboard(&loose_then_fill, empty_canvas), "fill still keeps uncovered area pasteboard");
+
+    // 2. Inner group returning Some(false) preserves bounded child regions in an outer group.
+    let mut nested = base_doc.clone();
+    let inner = Layer::group("Inner", vec![fill.clone(), small]);
+    nested.layers.push(Layer::group("Outer", vec![inner]));
+    assert!(!in_pasteboard(&nested, inside_small), "nested group retains inner child fallback region");
+    assert!(in_pasteboard(&nested, empty_canvas), "nested group fill keeps rest of canvas pasteboard");
+
+    // 3. Full-canvas pixels below a diagonal group and a closing fill above preserve the group's quadrants.
+    let mut full = Layer::raster("Full", base_doc.pixel_format());
+    full.surface_mut().unwrap().fill_rect(base_doc.bounds(), &[0.2, 0.4, 0.8, 1.0]);
+    let mut q1 = Layer::raster("TopLeft", base_doc.pixel_format());
+    q1.surface_mut().unwrap().fill_rect(PixelRect::new(0, 0, 200, 150), &[1.0, 0.0, 0.0, 1.0]);
+    let mut q4 = Layer::raster("BottomRight", base_doc.pixel_format());
+    q4.surface_mut().unwrap().fill_rect(PixelRect::new(200, 150, 400, 300), &[0.0, 1.0, 0.0, 1.0]);
+    let mut sandwiched = base_doc;
+    sandwiched.layers.push(full);
+    sandwiched.layers.push(Layer::group("Diagonal", vec![q1, q4]));
+    sandwiched.layers.push(fill);
+    assert!(!in_pasteboard(&sandwiched, Point::new(100.0, 75.0)), "group quadrant remains uncovered under closing fill");
+    assert!(in_pasteboard(&sandwiched, Point::new(100.0, 225.0)), "empty quadrant remains pasteboard under closing fill");
 }

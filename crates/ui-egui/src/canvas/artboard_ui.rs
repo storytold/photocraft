@@ -106,7 +106,7 @@ fn canvas_wide_layer_state(layer: &Layer, canvas: photocraft_geom::Rect, fallbac
                 if let Some(child_state) = canvas_wide_layer_state(child, canvas, &mut child_regions) {
                     state = Some(child_state);
                     pixel_rects.clear();
-                    local_regions.clear();
+                    local_regions.extend(child_regions);
                     if child_state {
                         pixel_rects.push(canvas);
                     }
@@ -127,9 +127,7 @@ fn canvas_wide_layer_state(layer: &Layer, canvas: photocraft_geom::Rect, fallbac
             if state != Some(true) && covers_rect(canvas, &pixel_rects) {
                 state = Some(true);
             }
-            if state != Some(true) {
-                fallback_regions.extend(local_regions);
-            }
+            fallback_regions.extend(local_regions);
             state
         }
         _ => None,
@@ -163,9 +161,7 @@ pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
                 has_canvas_wide_layer = true;
                 show_canvas_wide_pixels = open;
             }
-            if !show_canvas_wide_pixels {
-                regions.extend(fallback_regions);
-            }
+            regions.extend(fallback_regions);
         } else {
             regions.push(doc_rect(bounds));
         }
