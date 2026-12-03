@@ -492,6 +492,12 @@ fn mask_gray_input(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSet
         };
         if measured {
             brush.color = mask_rgb_gray(brush.color);
+            if brush.color_dynamics.enabled
+                && matches!(target, Target::Alpha(i) if st.doc.channels.get(i).is_some_and(|c| c.indicates == photocraft_doc::ColorIndicates::SelectedAreas))
+            {
+                // The Selected Areas projection also uses the dynamics' background endpoint.
+                brush.background = mask_rgb_gray(brush.background);
+            }
         }
     }
     brush

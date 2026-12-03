@@ -44,6 +44,69 @@ fn ordinary_brush_and_live_preview_follow_the_alpha_display_polarity() {
     assert_eq!(paint_and_load("masked", "paint.stroke", &json!({})), [0.0, 1.0, 0.0], "Masked Areas retains white selection strength");
 }
 
+/// Drive the real per-dab renderer, not just the transformed BrushSettings endpoints.
+fn dynamics_stroke(depth: u32, fg: [f32; 4], bg: [f32; 4], pressure: f32, enabled: bool, per_tip: bool) -> f32 {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 32, "mode": "rgb", "depth": depth})).unwrap();
+    s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    s.execute("channel.options", json!({"channel": "Alpha 1", "indicates": "selected"})).unwrap();
+    s.tools.foreground = fg;
+    s.tools.background = bg;
+    let p = params(
+        12.5,
+        &json!({
+            "points": [[12.5, 12.5, pressure]], "size": 21, "seed": 5,
+            "brush": {"shapeDynamics": {"enabled": false}, "pressureSize": false, "pressureOpacity": false,
+                "transfer": {"enabled": false}, "colorDynamics": {"enabled": enabled, "perTip": per_tip, "fgBg": {"control": "penPressure"}}}
+        }),
+    );
+    let live = crate::brush_cmds::LiveStroke::begin(&s, &p).unwrap();
+    s.execute("paint.stroke", p).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(live.doc.channels[0].surface.read_region(doc.bounds()), doc.channels[0].surface.read_region(doc.bounds()));
+    let raw = doc.channels[0].surface.sample_channel(12, 12, 0);
+    s.execute("select.loadSelection", json!({"channel": "Alpha 1"})).unwrap();
+    let loaded = s.active().unwrap().doc.selection.as_ref().map_or(0.0, |selection| selection.sample_channel(12, 12, 0));
+    assert!((loaded - raw).abs() <= 0.5 / 255.0 + 8.0 * f32::EPSILON, "Load Selection preserves the painted strength");
+    raw
+}
+
+#[test]
+fn selected_alpha_color_dynamics_preserves_equal_black_and_white_endpoints() {
+    for depth in [8, 16, 32] {
+        for per_tip in [false, true] {
+            for gray in [0.0, 1.0] {
+                let color = [gray, gray, gray, 1.0];
+                let actual = dynamics_stroke(depth, color, color, 0.5, true, per_tip);
+                assert_eq!(actual, 1.0 - gray, "equal swatches stay equal: {depth}, {per_tip}, {gray}");
+            }
+        }
+    }
+}
+
+#[test]
+fn selected_alpha_color_dynamics_mixes_consistently_converted_endpoints() {
+    for depth in [8, 16, 32] {
+        for (fg, bg) in [([0.2, 0.2, 0.2, 1.0], [0.8, 0.8, 0.8, 1.0]), ([0.2, 0.7, 0.4, 1.0], [0.8, 0.15, 0.65, 1.0])] {
+            // Disabled dynamics is the upstream measured RGB gray input oracle for each swatch.
+            let foreground = dynamics_stroke(depth, fg, bg, 0.5, false, true);
+            let background = dynamics_stroke(depth, bg, fg, 0.5, false, true);
+            let tolerance = match depth {
+                8 => 2.0 / 255.0,
+                16 => 2.0 / 65535.0,
+                _ => 16.0 * f32::EPSILON,
+            };
+            for per_tip in [false, true] {
+                for pressure in [0.25, 0.5, 0.75] {
+                    let actual = dynamics_stroke(depth, fg, bg, pressure, true, per_tip);
+                    let expected = foreground * pressure + background * (1.0 - pressure);
+                    assert!((actual - expected).abs() <= tolerance, "mix endpoint strengths once: {depth}, {per_tip}, {pressure}, {actual}, {expected}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn selected_colour_paint_complements_masked_gray_after_input_conversion() {
     for depth in [8, 16, 32] {

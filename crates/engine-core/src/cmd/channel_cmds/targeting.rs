@@ -35,6 +35,11 @@ impl Target {
         {
             let gray = 1.0 - photocraft_color::convert::rgb_to_gray([brush.color[0], brush.color[1], brush.color[2]]);
             brush.color[..3].fill(gray);
+            if brush.color_dynamics.enabled {
+                // Color Dynamics mixes both displayed swatches; keep both in selection strength.
+                let gray = 1.0 - photocraft_color::convert::rgb_to_gray([brush.background[0], brush.background[1], brush.background[2]]);
+                brush.background[..3].fill(gray);
+            }
         }
         brush
     }
