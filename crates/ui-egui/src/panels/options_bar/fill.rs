@@ -26,11 +26,7 @@ fn label_of(mode: PaintMode) -> String {
 /// "Threshold" when `threshold` is set. Separators match the measured list.
 fn art_history_blend_entries(threshold: bool) -> Vec<Entry<PaintMode>> {
     let blend = |b: BlendMode| {
-        let label = if b == BlendMode::Normal && threshold {
-            tl!("Threshold").to_owned()
-        } else {
-            label_of(PaintMode::Blend(b))
-        };
+        let label = if b == BlendMode::Normal && threshold { tl!("Threshold").to_owned() } else { label_of(PaintMode::Blend(b)) };
         Entry::new(PaintMode::Blend(b), label)
     };
     vec![

@@ -52,10 +52,7 @@ fn indexed_and_bitmap_lists_read_threshold_with_the_measured_enabled_rows() {
         bitmap.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(),
         ["Threshold", "|", "Darken", "Lighten", "|", "Hue", "Saturation", "Color", "Luminosity"]
     );
-    assert_eq!(
-        bitmap.iter().filter(|(_, on)| *on).map(|(l, _)| l.as_str()).collect::<Vec<_>>(),
-        ["Threshold", "Darken", "Lighten"]
-    );
+    assert_eq!(bitmap.iter().filter(|(_, on)| *on).map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["Threshold", "Darken", "Lighten"]);
     assert!(art_history_mode_entries(Some(ColorMode::Indexed)).iter().any(|e| e.value() == Some(&PaintMode::Blend(BlendMode::Normal))));
 }
 
