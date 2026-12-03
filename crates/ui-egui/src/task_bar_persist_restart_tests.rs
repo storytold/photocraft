@@ -96,3 +96,19 @@ fn quitting_saves_only_the_bar_not_the_other_chrome() {
     assert_eq!(panels["context_task_bar"], json!(false), "the bar's state is saved");
     assert_eq!(panels["options_bar"], saved_options_bar, "the options bar's saved flag is unchanged");
 }
+
+#[test]
+fn quitting_with_no_layout_remembered_and_an_untouched_bar_remembers_nothing() {
+    // Remembering the whole layout here would keep today's default workspace on every later launch.
+    let mut a = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    a.session.prefs.edit(|p| p.workspace.remember_workspace_changes = true);
+    let before = a.session.prefs().panel_layout.clone();
+    assert!(before.get("panels").is_none(), "no layout is remembered yet");
+    crate::tool_memory::save_on_exit(&mut a).unwrap();
+    assert_eq!(a.session.prefs().panel_layout, before, "nothing about the layout is remembered");
+
+    // A hidden bar is remembered all the same.
+    hide_bar(&mut a);
+    let b = restart(a);
+    assert!(!b.ui.panels.context_task_bar, "the hidden bar is remembered");
+}

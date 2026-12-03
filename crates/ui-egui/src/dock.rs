@@ -31,7 +31,9 @@ pub fn persist(app: &mut PhotocraftApp) {
 /// while Remember Workspace Changes is on, as [`persist`] does for the rest of the layout (#19762). Hiding, pinning
 /// and resetting the bar change no dock layout, so nothing saved them; the app calls this when it quits. Only those
 /// two fields change: the rest of the remembered layout stays as its own saves left it. With no layout remembered
-/// yet, the whole layout is remembered, since a launch reads the chrome flags only as a whole.
+/// yet, a bar that is shown at automatic placement needs nothing saved, and nothing is: remembering the whole layout
+/// then would keep the default workspace as it is now. Otherwise the whole layout is remembered, since a launch reads
+/// the chrome flags only as a whole.
 pub fn persist_task_bar(app: &mut PhotocraftApp) {
     if !app.session.prefs().workspace.remember_workspace_changes {
         return;
@@ -47,6 +49,7 @@ pub fn persist_task_bar(app: &mut PhotocraftApp) {
                 Err(err) => log::warn!("Preferences: could not save the task bar's place: {err}"),
             }
         }
+        None if app.ui.panels.context_task_bar && app.ui.panels.task_bar == crate::state::TaskBarPlace::default() => return,
         None => saved = snapshot(app),
     }
     if app.session.prefs().panel_layout != saved {
