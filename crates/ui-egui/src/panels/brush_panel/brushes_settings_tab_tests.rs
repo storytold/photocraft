@@ -4,8 +4,8 @@ use craft::behavior::dock::{Action, DockPlacement};
 use craft::draw::ui::brush_presets::BrushPick;
 use serde_json::json;
 
-use crate::panels::panel_docking::{self, is_front, is_shown, probe, show_panel};
 use crate::PhotocraftApp;
+use crate::panels::panel_docking::{self, is_front, is_shown, probe, show_panel};
 
 fn app() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), Default::default())

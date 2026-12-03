@@ -707,8 +707,7 @@ fn f5_edits_the_default_brush_with_every_section() {
     h.key_press(egui::Key::F5);
     h.run_steps(2);
     assert!(
-        crate::panels::panel_docking::is_shown(h.state(), "brushSettings")
-            && !crate::panels::panel_docking::is_front(h.state(), "brushSettings"),
+        crate::panels::panel_docking::is_shown(h.state(), "brushSettings") && !crate::panels::panel_docking::is_front(h.state(), "brushSettings"),
         "F5 closes the flyout without removing Brush Settings from the iconic Brushes group"
     );
 }
