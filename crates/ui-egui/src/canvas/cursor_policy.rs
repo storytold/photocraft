@@ -321,3 +321,7 @@ mod art_history_mode_cursor_tests;
 #[cfg(test)]
 #[path = "background_eraser_target_cursor_tests.rs"]
 mod background_eraser_target_cursor_tests;
+
+#[cfg(test)]
+#[path = "selection_badge_no_selection_tests.rs"]
+mod selection_badge_no_selection_tests;
