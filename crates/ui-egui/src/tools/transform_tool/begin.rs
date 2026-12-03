@@ -495,6 +495,9 @@ fn begin_lone(
     if b.is_empty() {
         return Err("Could not transform: nothing is selected".into());
     }
+    if surf.format().alpha || surf.channels() != 1 {
+        return Err("this channel can't be transformed".into());
+    }
     crate::type_tool::commit(app);
     let layer = app.session.active().and_then(|st| st.active_layer).map_or(0, |l| l.0);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
@@ -514,7 +517,7 @@ fn begin_lone(
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
-    open_preview(app, ctx, entry, transform, doc, move |_| prepare_lone(&source, &surf, &target, LayerId(layer), b, max_side))
+    open_preview(app, ctx, entry, transform, doc, move |canceled| prepare_lone(&source, &surf, &target, LayerId(layer), b, max_side, canceled))
 }
 
 /// Edit › Free Transform Path: the box frames the path's anchors and handles and draws the
@@ -659,7 +662,6 @@ pub fn begin_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
 /// gets its own Warp Text style instead ([`enter_type_warp`]). This answers
 /// `TransformRequest::NeedWarp` of the session's `WarpRequested`.
 pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    finish_preview(app, ctx, true);
     let Some(t) = app.ui.transform.as_ref() else { return };
     // Warp moves layers and paths (#3027): a lone mask or channel keeps the box, and so do
     // several layers (#6501) and Content-Aware Scale; their content allows no warp.
@@ -668,9 +670,13 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     let (layer, untouched) = (t.layer, t.session.is_untouched() && !t.selection && t.path.is_none());
     if warps_type(app) {
+        finish_preview(app, ctx, true);
         return enter_type_warp(app, ctx);
     }
     let existing = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space));
+    if untouched && existing.is_some() {
+        finish_preview(app, ctx, true);
+    }
     // Back into Warp mode after leaving it: the texels it showed are kept.
     if untouched
         && let Some(w) = &existing

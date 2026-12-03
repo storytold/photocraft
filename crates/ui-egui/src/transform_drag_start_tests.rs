@@ -116,7 +116,8 @@ fn a_pending_controls_preview_keeps_the_source_visible_and_can_be_canceled_or_co
         let ctx = app.ctx().clone();
         crate::transform_tool::begin_from_controls(&mut app, &ctx).unwrap();
         let t = app.ui.transform.as_mut().expect("the session can already receive the gesture");
-        assert_eq!(t.layers.len(), 2);
+        let layers = t.layers.clone();
+        assert_eq!(layers.len(), 2);
         t.edit_box(|b| *b = b.moved((8.0, 0.0).into()));
         let (shown, key) = crate::canvas::display_doc(&mut app, 0);
         assert!(std::sync::Arc::ptr_eq(&shown, &original) && key == 0, "show the original until the moving pixels can replace it");
@@ -129,8 +130,10 @@ fn a_pending_controls_preview_keeps_the_source_visible_and_can_be_canceled_or_co
         assert!(app.ui.transform.is_none() && app.transform_preview.is_none());
         assert_eq!(steps(&app), before + usize::from(commit));
         let doc = &app.session.active().unwrap().doc;
-        let bounds = photocraft_engine::transform_cmds::transform_frame(doc, doc.layer(first).unwrap());
-        assert_eq!(bounds.x0, if commit { 108 } else { 100 });
+        for id in layers {
+            let bounds = photocraft_engine::transform_cmds::transform_frame(doc, doc.layer(LayerId(id)).unwrap());
+            assert_eq!(bounds.x0, if commit { 108 } else { 100 });
+        }
     }
 }
 
@@ -163,4 +166,27 @@ fn a_large_layer_opens_on_the_same_gesture_as_a_small_one() {
     testing::release(&mut app, [101.0, 101.0], Modifiers::NONE);
     assert!(app.ui.transform.is_none());
     assert_eq!(steps(&app), before);
+}
+
+#[test]
+fn edits_while_preparing_are_visible_when_selected_pixels_land() {
+    let mut app = move_app();
+    app.session.set_cooperative_jobs(true);
+    let st = app.session.active().unwrap();
+    let paint = st.active_layer.unwrap();
+    let background = st.doc.layers[0].id;
+    app.run("select.rect", json!({"x": 150, "y": 150, "width": 50, "height": 50})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin_from_controls(&mut app, &ctx).unwrap();
+    app.run("layer.setProps", json!({"layer": paint.0, "opacity": 0.5})).unwrap();
+    app.run("layer.setProps", json!({"layer": background.0, "visible": false})).unwrap();
+    testing::frame(&mut app);
+    testing::frame(&mut app);
+    let (shown, _) = crate::canvas::display_doc(&mut app, 0);
+    assert!(!shown.layer(background).unwrap().visible);
+    let under = shown.layer(paint).unwrap().surface().unwrap();
+    assert!(under.sample_channel(160, 160, 3) < 0.01, "the lifted part is absent from the background");
+    assert!(under.sample_channel(110, 110, 3) > 0.99, "unselected pixels stay in place");
+    assert_eq!(crate::transform_tool::moving_texel(&app, [160, 160]).0, Some(egui::Color32::RED));
+    assert_eq!(app.transform_preview.as_ref().unwrap().opacity, 0.5);
 }

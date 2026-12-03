@@ -96,6 +96,7 @@ fn main() {
         v.clear_pending();
     }
     let ctx = app.ctx().clone();
+    app.ui.extras.snap = false;
     let (doc_w, doc_h) = (w, h);
     let mut h: H = egui_kittest::Harness::builder()
         .with_context(ctx.clone())
@@ -125,7 +126,7 @@ fn main() {
         let started = Instant::now();
         while !transform_tool::preview_ready(h.state()) {
             assert!(started.elapsed() < std::time::Duration::from_secs(60), "the Move preview never arrived");
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(16));
             h.step();
         }
         button(&mut h, [1.0, 1.0], false);
@@ -161,9 +162,13 @@ fn main() {
             let (a, c) = (q[0], q[2]);
             (c, [a[0] + 0.2 * (c[0] - a[0]), a[1] + 0.2 * (c[1] - a[1])])
         } else {
-            let m = [(q[0][0] + q[2][0]) / 2.0, (q[0][1] + q[2][1]) / 2.0];
+            let m = [q[0][0] + (q[2][0] - q[0][0]) / 3.0, q[0][1] + (q[2][1] - q[0][1]) / 3.0];
             (m, [m[0] + 400.0, m[1] + 250.0])
         };
+        // The 24 MP box is larger than the viewport at 100 %. Start over a visible
+        // handle so this measures actual mip-level transitions during a captured drag.
+        h.state_mut().ui.views[0].center = [from[0] as f32, from[1] as f32];
+        h.step();
         move_to(&mut h, from);
         h.step();
         button(&mut h, from, true);
@@ -173,6 +178,12 @@ fn main() {
             let k = s as f64 / steps as f64;
             move_to(&mut h, [from[0] + k * (to[0] - from[0]), from[1] + k * (to[1] - from[1])]);
             times.push(frame(&mut h));
+        }
+        let end = h.state().ui.transform.as_ref().expect("the drag kept its session").quad_array();
+        if kind == "scale" {
+            assert!((end[2][0] - end[0][0]).abs() < 0.26 * (q[2][0] - q[0][0]).abs(), "the drag crossed the quarter-size mip level");
+        } else {
+            assert!(end[0][0] > q[0][0] + 300.0, "the Move drag translated the box");
         }
         button(&mut h, to, false);
         h.step();
