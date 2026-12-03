@@ -592,7 +592,7 @@ pub use shortcuts::{
 };
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
-pub use validate::{HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, is_color, is_hidden, parse_hex, range};
+pub use validate::{HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, parse_hex, range};
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
 use validate::{check_value, get_path, keyed, set_path};
@@ -1763,6 +1763,11 @@ impl Preferences {
 
     /// Set a value by dotted path, validating it. Unknown paths and wrong types are errors.
     pub fn set(&mut self, path: &str, value: Value) -> std::result::Result<(), String> {
+        self.set_inner(path, value, false)
+    }
+
+    /// The preferences command validates grid spacing after applying the whole batch.
+    fn set_inner(&mut self, path: &str, value: Value, defer_gridline_range: bool) -> std::result::Result<(), String> {
         // `set_path` skips empty segments, so `.alternateShortcuts.x` would reach the typed state
         // below the per-path validators above; refuse such paths instead.
         if path.split('.').any(str::is_empty) {
@@ -1815,6 +1820,12 @@ impl Preferences {
         if let Some(theme) = legacy_theme {
             next.interface.set_legacy_theme(&theme)?;
         }
+        if !defer_gridline_range
+            && (matches!(path, validate::GRIDLINE_EVERY | "guidesGridAndSlices")
+                || self.guides_grid_and_slices.grid_unit != next.guides_grid_and_slices.grid_unit)
+        {
+            validate::check_gridline_range(&next.guides_grid_and_slices)?;
+        }
         *self = next;
         Ok(())
     }
@@ -1857,6 +1868,12 @@ impl Preferences {
         let mut root = self.to_json();
         set_path(&mut root, path, def)?;
         *self = serde_json::from_value(root).map_err(|e| e.to_string())?;
+        if matches!(path, validate::GRIDLINE_EVERY | validate::GRID_UNIT) {
+            // Resetting just one field can pair its default with a unit or spacing outside that unit's range.
+            let grid = &mut self.guides_grid_and_slices;
+            let (lo, hi) = gridline_range(grid.grid_unit);
+            grid.gridline_every = grid.gridline_every.clamp(lo, hi);
+        }
         if let Some(favorites) = favorites {
             self.type_.favorite_fonts = favorites;
         }

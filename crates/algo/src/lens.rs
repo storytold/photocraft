@@ -54,6 +54,9 @@ pub struct LensProfile {
     /// Radial scale of red / blue relative to green (`1 + ca`).
     pub ca_red: f64,
     pub ca_blue: f64,
+    /// An LCP camera model keeps its focal-length coordinate system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lcp: Option<crate::lcp::Profile>,
 }
 
 /// Generic profile for a 35 mm-equivalent focal length (typical zoom-lens behaviour: barrel
@@ -147,6 +150,9 @@ pub struct Sample {
 
 /// The inverse map of a [`LensCorrection`] over a frame.
 pub struct LensMap {
+    lcp: Option<crate::lcp::Profile>,
+    frame: Rect,
+    corrections: [bool; 3],
     c: [f64; 2],
     /// Half diagonal (radius normaliser).
     r: f64,
@@ -178,6 +184,9 @@ impl LensMap {
         let hinv = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -h, -g, 1.0];
         let a = lc.angle.to_radians();
         LensMap {
+            lcp: prof.lcp,
+            frame,
+            corrections: [lc.correct_distortion, lc.correct_ca, lc.correct_vignette],
             c,
             r,
             k1: pk1 - lc.distortion / 100.0 * 0.25,
@@ -223,7 +232,11 @@ impl LensMap {
         let t = ((rs2.sqrt() - start) / (1.0 - start + 1e-9)).clamp(0.0, 1.0);
         let ramp = t * t * (3.0 - 2.0 * t);
         let gain = 2f64.powf(self.vig_amount * 1.5 * ramp) / falloff;
-        Some(Sample { p: to_px(1.0), pr: to_px(1.0 + self.ca_r), pb: to_px(1.0 + self.ca_b), gain: gain as f32 })
+        let sample = Sample { p: to_px(1.0), pr: to_px(1.0 + self.ca_r), pb: to_px(1.0 + self.ca_b), gain: gain as f32 };
+        match &self.lcp {
+            Some(profile) => profile.sample(sample, self.frame, self.corrections[0], self.corrections[1], self.corrections[2]),
+            None => Some(sample),
+        }
     }
 }
 

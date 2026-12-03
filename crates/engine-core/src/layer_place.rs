@@ -41,6 +41,21 @@ pub enum Place {
     Below,
 }
 
+/// Placement only for the canonical New Layer command. Its measured collapsed-artboard rule
+/// must not change shared Auto callers, or the unmeasured locked/hidden and Alt-footer cases.
+pub(crate) fn new_plain_layer(doc: &Document, anchor: Option<LayerId>, below: bool, from_footer: bool) -> Place {
+    if below {
+        return Place::Below;
+    }
+    if from_footer {
+        return Place::Auto;
+    }
+    let collapsed_board = anchor.and_then(|id| doc.layers.iter().find(|layer| layer.id == id)).is_some_and(|layer| {
+        layer.visible && !layer.locks.any() && matches!(&layer.content, LayerContent::Group(group) if group.artboard.is_some() && !group.expanded)
+    });
+    if collapsed_board { Place::Above } else { Place::Auto }
+}
+
 /// The slot `layer` would take: its parent's path (empty for the root) and its index among the
 /// parent's children (bottom to top). A missing or stale `anchor` means the top of the stack.
 pub fn insertion_point(doc: &Document, anchor: Option<LayerId>, layer: &Layer, place: Place) -> (LayerPath, usize) {
