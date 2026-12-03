@@ -241,6 +241,19 @@ fn selection_from(doc: &Document, ch: &AlphaChannel) -> Option<Surface> {
     sel::combine(None, &vals, area, SelectionMode::Replace)
 }
 
+/// Before Enter Quick Mask: whether the active pixel layer's mask is the target (its thumbnail or
+/// its Channels row). The Layers panel's thumbnail target leaves the channel target on the
+/// composite, so the view kept for undo names the mask. A mask shown with Alt+click keeps today's
+/// behaviour (not measured), as do the pixels.
+fn mask_targeted_before_quick_mask(s: &Session) -> bool {
+    let Some(st) = s.active() else { return false };
+    let target = st.channel_view.target;
+    let mask = target == ChannelTarget::LayerMask || (target == ChannelTarget::Composite && s.tools.mask_targeted);
+    let raster_with_mask =
+        st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some() && matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
+    mask && raster_with_mask && crate::mask_view_cmds::current(st).is_none()
+}
+
 pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     let on = s.active().ok_or(EngineError::NoDocument)?.doc.quick_mask.is_some();
     let want = p.get("on").and_then(Value::as_bool).unwrap_or(!on);
@@ -249,7 +262,11 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let opts = s.quick_mask_options;
     if want {
-        let before = super::view_before_step(s);
+        let mut before = super::view_before_step(s);
+        let mask = mask_targeted_before_quick_mask(s);
+        if mask && let Some((_, view)) = before.as_mut() {
+            view.target = ChannelTarget::LayerMask;
+        }
         s.edit("Enter Quick Mask", |doc, _| {
             doc.quick_mask = Some(quick_mask_from(doc, &opts));
             doc.quick_mask_unselected = doc.selection.is_none();
@@ -266,7 +283,9 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             v.target = ChannelTarget::Composite;
             v.quick_mask_hidden = false;
         }
-        if changed {
+        // Undoing the step targets the layer mask again; redoing it targets the Quick Mask, as
+        // entering does (#19872). Neither adds a history state.
+        if changed || mask {
             super::keep_view_for_undo_and_redo(s, before);
         }
     } else {
