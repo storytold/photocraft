@@ -3,7 +3,7 @@
 use std::ops::RangeInclusive;
 
 use craft::behavior::nav::{StepResult, ValueAxes, ValueSteps};
-use craft::behavior::{Codec, EditEvent, EditEvents, Input, NavMove, NotAValue, PartKey, Reader, Sense, ValueDrag, wheel_step};
+use craft::behavior::{CancelReason, Codec, EditEvent, EditEvents, Input, Intent, NavMove, NotAValue, PartKey, Reader, Sense, ValueDrag, wheel_step};
 use craft::ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Numeric, OverlayUi, Overlays as _, PartsCx,
     Pointer as _, Props as _, Role, Scrub, Show as _, ShowContainer as _, SideLabel, Trigger,
@@ -55,6 +55,7 @@ struct GrainNumber<'a> {
     #[common]
     common: Common,
     value: Bind<'a, f64>,
+    tab: Option<bool>,
 }
 
 impl Component for GrainNumber<'_> {
@@ -100,6 +101,17 @@ impl Component for GrainNumber<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        self.tab = cx.edit_response().tab.or_else(|| cx.intents().take(Intent::Tab).then_some(true));
+        if self.tab.is_some()
+            && let Some(text) = cx.text(&TEXT).filter(|text| text.draft.is_some())
+        {
+            // The editor moves focus after all rows have drawn. Finish the preview in this pass, before that move.
+            if text.invalid {
+                cx.cancel(CancelReason::Blur);
+            } else {
+                cx.commit();
+            }
+        }
         while let Some((movement, modifiers)) = cx.intents().take_move() {
             let direction = match movement {
                 NavMove::Up | NavMove::Forward => 1.0,
@@ -137,7 +149,9 @@ impl Component for GrainNumber<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<f64> {
-        cx.edit_response()
+        let mut edit = cx.edit_response();
+        edit.tab = self.tab;
+        edit
     }
 }
 
@@ -177,7 +191,7 @@ pub(super) fn show(ui: &mut Ui, values: &mut [f64]) -> EditEvents<Vec<f64>> {
             let field = Field::new(label.clone())
                 .id_salt(key)
                 .side(SideLabel::new().layout(FieldLayout::Line).scrub(true))
-                .show(ui, |ui, _| GrainNumber { common: Common::new(), value: Bind::given(value).reset(default) }.label(label.clone()).show(ui));
+                .show(ui, |ui, _| GrainNumber { common: Common::new(), value: Bind::given(value).reset(default), tab: None }.label(label.clone()).show(ui));
             if let Some(field) = field.inner {
                 fields[index] = Some(field.response.id);
                 if let Some(forward) = field.tab {

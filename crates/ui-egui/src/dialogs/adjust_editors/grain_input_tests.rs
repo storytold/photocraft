@@ -66,9 +66,10 @@ fn tab_commits_and_selects_each_next_field_then_wraps_to_amount() {
     click(&mut h, amount);
     for (text, committed, next) in [("+9", [9.0, 28.0, 55.0], "Size"), ("50%", [9.0, 50.0, 55.0], "Roughness"), ("999", [9.0, 50.0, 100.0], "Amount")] {
         type_text(&mut h, text);
+        assert!(h.state().live_adjust.is_some(), "{text} previews before Tab");
         key(&mut h, Key::Tab, Modifiers::NONE);
-        assert_eq!(stored(&h), committed);
         assert!(h.get_by_role_and_label(Role::SpinButton, next).accesskit_node().is_focused(), "focus moved to {next}");
+        assert_eq!(stored(&h), committed);
     }
     type_text(&mut h, "-5");
     key(&mut h, Key::Enter, Modifiers::NONE);
@@ -114,7 +115,7 @@ fn scrub(h: &mut AppHarness, label: &str, distance: f32, modifiers: Modifiers) {
     h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers });
     h.run_steps(1);
     h.hover_at(to);
-    h.run_steps(1);
+    h.run_steps(2);
     h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers });
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(3);
