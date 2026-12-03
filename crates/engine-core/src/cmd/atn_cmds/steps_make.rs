@@ -219,24 +219,24 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
         let t = v.as_f64()? * 4096.0;
         ((0.0..=4096.0).contains(&t) && t.fract() == 0.0).then(|| long(t))
     };
-    // `Intr` 4096 as the import reads it back: on a Linear gradient Classic at Smoothness 100 %,
-    // on other shapes the stops as they are. So a Linear step needs `smoothness` 100 (any other
-    // value is not measured, and a Make without it draws its stops as they are), and a Linear Set
-    // also `method` classic: without it the command keeps the layer's own, which the event (it
-    // replaces the whole gradient) cannot say.
+    // `Intr` as the import reads it back. 4096 is Classic at Smoothness 100 % on a Linear
+    // gradient (a Set also needs `method` classic: without it the command keeps the layer's own,
+    // which the event, replacing the whole gradient, cannot say) and the stops as they are on
+    // other shapes. A Linear step without Smoothness or a method leaves `Intr` out, which loads
+    // back as its stops as they are (how the reference application reads that is not measured).
+    // Any other Smoothness is not measured, so it is refused.
     let linear = p.get("style").filter(|v| !v.is_null()).is_none_or(|s| s == "linear");
-    if p.get("method").is_some_and(|m| !m.is_null() && m != "classic") {
-        return None;
-    }
-    match p.get("smoothness").filter(|v| !v.is_null()).map(Value::as_f64) {
-        None if !linear => {}
-        Some(Some(s)) if linear && s == 100.0 => {}
-        _ => return None,
-    }
     let method = p.get("method").filter(|m| !m.is_null());
-    if (!linear && method.is_some()) || (linear && set && method.is_none()) {
+    if method.is_some_and(|m| m != "classic") {
         return None;
     }
+    let intr = match p.get("smoothness").filter(|v| !v.is_null()).map(Value::as_f64) {
+        None if method.is_some() => return None,
+        None if linear => None,
+        None => Some(4096.0),
+        Some(Some(s)) if linear && s == 100.0 && (method.is_some() || !set) => Some(4096.0),
+        _ => return None,
+    };
     let stops = p.get("stops")?.as_array().filter(|s| (2..=1024).contains(&s.len()))?;
     let mids: Vec<f64> = match p.get("midpoints") {
         None | Some(Value::Null) => Vec::new(),
@@ -273,12 +273,11 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
             Some(D::Descriptor(desc("TrnS").with("Opct", pct(o.as_f64()?)).with("Lctn", location(at)?).with("Mdpn", long(50.0))))
         })
         .collect();
-    let grad = desc("Grdn")
-        .with("Nm  ", text("Custom"))
-        .with("GrdF", enm("GrdF", "CstS"))
-        .with("Intr", D::Double(4096.0))
-        .with("Clrs", D::List(clrs))
-        .with("Trns", D::List(trns?));
+    let mut grad = desc("Grdn").with("Nm  ", text("Custom")).with("GrdF", enm("GrdF", "CstS"));
+    if let Some(i) = intr {
+        grad = grad.with("Intr", D::Double(i));
+    }
+    let grad = grad.with("Clrs", D::List(clrs)).with("Trns", D::List(trns?));
     let mut t = desc("gradientLayer");
     if let Some(a) = jnum(p, "angle") {
         t = t.with("Angl", ang(a));

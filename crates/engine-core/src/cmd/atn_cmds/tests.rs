@@ -6349,7 +6349,22 @@ fn gradient_fill_steps_export_and_import_back() {
     let mut expected = set.clone();
     normalise(&mut expected);
     assert_eq!((steps[0].0.as_str(), without_hidden(&steps[0].1)), ("gradient.fill.set", expected));
-    // The two-colour Make plays as the same two stops at full opacity.
+    // The two-colour Make without Smoothness leaves `Intr` out and loads back as the same plain
+    // stops at full opacity, with no method or smoothness; a Linear Set without them likewise.
+    for (id, p) in [
+        ("layer.newFillLayer.gradient", json!({"from": "#ff0000", "to": "#0000ff", "angle": 45})),
+        ("gradient.fill.set", json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]]})),
+    ] {
+        let item = export_item(id, &p, "S").unwrap();
+        let d = item.descriptor.as_ref().unwrap();
+        let t = get_obj(d, "Usng").and_then(|u| get_obj(u, "Type")).or_else(|| get_obj(d, "T   ")).unwrap();
+        assert!(get_obj(t, "Grad").unwrap().get("Intr").is_none(), "{id}");
+        let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(d) else { panic!("did not import") };
+        let p = without_hidden(&steps[0].1);
+        assert!(p.get("method").is_none() && p.get("smoothness").is_none(), "{id}: {p}");
+        assert_eq!(p["stops"], json!([[0, "#ff0000"], [1, "#0000ff"]]), "{id}");
+    }
+    // At Smoothness 100 it loads back as Classic 100.
     let item = export_item("layer.newFillLayer.gradient", &json!({"from": "#ff0000", "to": "#0000ff", "angle": 45, "smoothness": 100}), "S").unwrap();
     let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(item.descriptor.as_ref().unwrap()) else { panic!("did not import") };
     let mut expected = json!({"angle": 45, "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "method": "classic", "smoothness": 100});
@@ -6360,15 +6375,15 @@ fn gradient_fill_steps_export_and_import_back() {
     let item = export_item("layer.newFillLayer.gradient", &p, "S").unwrap();
     let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(item.descriptor.as_ref().unwrap()) else { panic!("did not import") };
     assert_eq!(steps[0].1["stops"], json!([[0.0, "#00ff00"], [1.0, "#ffffff"]]));
-    // What the event cannot hold is refused: a Set without its transparency, a Linear step not at
-    // Smoothness 100 (a Set also needs method classic), Smoothness on another shape, another method, toolbox colours, dragged handles,
-    // a path, a midpoint off a whole percent.
+    // What the event cannot hold is refused: a Set without its transparency, Smoothness other
+    // than 100 or none, a Linear Set at 100 without method classic, a method without Smoothness,
+    // Smoothness on another shape, another method, toolbox colours, dragged handles, a path, a
+    // midpoint off a whole percent.
     for (id, p) in [
         ("gradient.fill.set", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]})),
-        ("gradient.fill.set", json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]]})),
         ("gradient.fill.set", json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "smoothness": 100})),
+        ("gradient.fill.set", json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "method": "classic"})),
         ("gradient.fill.set", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "method": "classic", "smoothness": 0})),
-        ("layer.newFillLayer.gradient", json!({"from": "#ff0000", "to": "#0000ff"})),
         ("layer.newFillLayer.gradient", json!({"from": "#ff0000", "to": "#0000ff", "smoothness": 0})),
         ("gradient.fill.set", json!({"style": "radial", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "smoothness": 100})),
         ("layer.newFillLayer.gradient", json!({"from": "#ff0000", "to": "#0000ff", "method": "perceptual", "smoothness": 100})),
