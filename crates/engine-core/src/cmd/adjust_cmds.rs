@@ -496,15 +496,18 @@ pub(crate) fn brightness_contrast_empty_refusal(s: &Session, p: &Value) -> Resul
     Ok(())
 }
 
+fn targets_layer_pixels(s: &Session, p: &Value) -> Result<bool> {
+    match p.get("target") {
+        Some(target) => Ok(target.as_str() == Some("pixels")),
+        None => Ok(!crate::channel_cmds::edits_channel(s) && crate::color_channels::target(s, p)?.is_none()),
+    }
+}
+
 /// The smart object an adjustment's pixels would go to: the layer the params resolve to (the
 /// active one by default), when the command edits its pixels and that layer is a smart object.
 /// `None` for a mask or channel target, or a layer that is not a smart object.
 pub(crate) fn smart_pixel_target(s: &Session, p: &Value) -> Result<Option<photocraft_doc::LayerId>> {
-    if p.get("target").is_some_and(|t| t.as_str() != Some("pixels"))
-        || crate::channel_cmds::edits_channel(s)
-        || crate::channel_cmds::is_channel_target(p)
-        || crate::color_channels::target(s, p)?.is_some()
-    {
+    if !targets_layer_pixels(s, p)? {
         return Ok(None);
     }
     let Ok(id) = crate::commands::layer_param(s, p) else { return Ok(None) };
@@ -595,7 +598,10 @@ pub(crate) fn adjust_as_filter(
     };
     let mut out = surf.clone();
     if kind == "remapHueRange" {
-        let (from, to) = hue_arcs(p)?;
+        let Ok((from, to)) = hue_arcs(p) else { return Ok(None) };
+        if surf.format().mode != photocraft_doc::ColorMode::Rgb {
+            return Ok(None);
+        }
         hue_range::apply(&mut out, None, canvas, from, to)?;
     } else if kind == "replaceColor" {
         let Ok((c, fuzz, h, sat, l)) = replace_color_params("image.adjustments.replaceColor", p, [0.0, 0.0, 0.0, 1.0]) else { return Ok(None) };
@@ -683,8 +689,7 @@ fn hue_arcs(p: &Value) -> Result<([f32; 2], [f32; 2])> {
 
 fn remap_hue(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, to) = hue_arcs(p)?;
-    if p.get("target").is_some_and(|v| v.as_str() != Some("pixels")) || crate::channel_cmds::edits_channel(s) || crate::color_channels::target(s, p)?.is_some()
-    {
+    if !targets_layer_pixels(s, p)? {
         return Err(bad(REMAP_HUE, "target RGB layer pixels, not a mask or an individual channel"));
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;

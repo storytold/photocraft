@@ -11,6 +11,11 @@ fn home_chat_cannot_inspect_or_edit_the_image_behind_it() {
     assert!(app.visual_png().is_err());
     assert!(app.call("new_layer", &json!({"name":"Hidden"})).is_err());
     app.ui.chrome.home = None;
+    app.jobs.focus = Some(photocraft_engine::jobs::JobId(1));
+    assert!(app.reference("document").is_none());
+    assert!(app.visual_png().is_err());
+    assert!(app.call("new_layer", &json!({"name":"Hidden"})).is_err());
+    app.jobs.focus = None;
     assert!(app.reference("document").is_some());
     let edit = json!({"id":"view.colorSamplers.add","parameters":{"x":7,"y":3}});
     assert!(app.call("read_photo_command", &edit).is_err());

@@ -22,7 +22,7 @@ pub(super) fn available(app: &PhotocraftApp) -> bool {
 }
 
 fn visible_image(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some() && (app.ui.chrome.home != Some(app.session.documents().len()) || !app.jobs.opens.is_empty())
+    app.session.active().is_some() && app.jobs.focus.is_none() && (app.ui.chrome.home != Some(app.session.documents().len()) || !app.jobs.opens.is_empty())
 }
 
 pub(crate) fn has_visible_selection(app: &PhotocraftApp) -> bool {

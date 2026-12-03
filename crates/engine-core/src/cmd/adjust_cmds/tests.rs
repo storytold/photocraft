@@ -550,6 +550,24 @@ fn smart_filters_of(s: &Session) -> Vec<photocraft_doc::SmartFilter> {
 }
 
 #[test]
+fn hue_smart_filter_respects_explicit_pixels_and_skips_invalid_saved_parameters() {
+    let mut s = smart_session();
+    s.execute("select.editInQuickMaskMode", json!({"on":true})).unwrap();
+    let mut p = json!({"scope":"layer","from":[0,360],"to":[0,0]});
+    assert!(s.execute(REMAP_HUE, p.clone()).is_err());
+    p["target"] = json!("pixels");
+    s.execute(REMAP_HUE, p.clone()).unwrap();
+    assert_eq!(smart_filters_of(&s).len(), 1);
+    p["from"] = json!([0, 0]);
+    assert!(s.execute(REMAP_HUE, p.clone()).is_err());
+    s.execute("layer.smartFilter.setVisible", json!({"index":0})).unwrap();
+    let hidden = flatten(&s);
+    s.execute("layer.smartFilter.setParams", json!({"index":0,"params":p})).unwrap();
+    s.execute("layer.smartFilter.setVisible", json!({"index":0})).unwrap();
+    assert_eq!(flatten(&s), hidden);
+}
+
+#[test]
 fn hue_smart_filter_cannot_capture_or_inherit_another_filters_mask() {
     let select = |s: &mut Session| {
         s.execute("select.rect", json!({"x":0,"y":0,"width":12,"height":8})).unwrap();
