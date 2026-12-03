@@ -9,7 +9,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{MemoryStage, SaveKey, saved_value, set_saved_value};
-use photocraft_color::{BlendMode, ColorMode};
+use photocraft_color::BlendMode;
 use photocraft_engine::fill_cmds::REMEMBERED_COLOR;
 use serde_json::{Value, json};
 
@@ -44,11 +44,10 @@ const NO_SELECTION_CONTENTS: &str = "foreground";
 /// refuses masks, alpha channels and Quick Mask).
 fn surroundings_available(app: &PhotocraftApp, target: &Value) -> bool {
     let pixels = !matches!(target.as_str(), Some("mask" | "filterMask" | "vectorMask" | "quickMask")) && target.get("channel").is_none();
-    // An 8-bit Multichannel document without layers writes every ink channel; `edit.fill` refuses Content-Aware
-    // there, so Foreground is the supported default for open and reset (#17479).
-    let layerless_inks = pixels
-        && target.as_str() == Some("pixels")
-        && app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Multichannel && st.doc.layers.is_empty());
+    // An 8-bit Multichannel document whose pixels live only in the ink channels writes every ink
+    // channel; `edit.fill` refuses Content-Aware there, so Foreground is the supported default for
+    // open and reset (#17479). A real layer keeps the ordinary layer path.
+    let layerless_inks = pixels && target.as_str() == Some("pixels") && app.session.active().is_some_and(|st| st.doc.is_multichannel_inks_only());
     pixels && !layerless_inks && app.session.active().is_some_and(|st| st.doc.selection.is_some())
 }
 

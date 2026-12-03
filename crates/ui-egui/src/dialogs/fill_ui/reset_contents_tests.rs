@@ -49,7 +49,7 @@ fn inks_only_app() -> Box<PhotocraftApp> {
     app.run("edit.fill", json!({"contents": "black"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
     app.run("image.mode.multichannel", json!({})).unwrap();
-    assert!(app.session.active().unwrap().doc.layers.is_empty(), "the conversion leaves no layer");
+    assert!(app.session.active().unwrap().doc.is_multichannel_inks_only(), "the conversion leaves only ink pixels");
     app.run("tools.setColors", json!({"foreground": "#808080"})).unwrap();
     app.run("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
     app
@@ -133,6 +133,20 @@ fn a_layerless_multichannel_selection_opens_on_foreground_and_fills() {
     assert_eq!(history(&app), before + 1, "plain OK fills");
     assert_ne!(inks(&app, 8, 8), inside, "the selected ink region took the foreground");
     assert_eq!(inks(&app, 30, 20), outside, "outside the selection keeps its inks");
+}
+
+#[test]
+fn a_multichannel_document_with_layer_pixels_still_defaults_to_content_aware() {
+    let mut app = inks_only_app();
+    {
+        let st = app.session.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(st.doc_mut());
+        let layer = doc.layers.first_mut().expect("the conversion keeps a Background row");
+        layer.surface_mut().expect("a raster surface").write_pixel(0, 0, &[1.0; 4]);
+        assert!(!doc.is_multichannel_inks_only(), "real layer pixels keep the layer path");
+    }
+    let id = open(&mut app);
+    assert_eq!(contents(&app, id), "contentAware", "a real layer can fill from its surroundings");
 }
 
 #[test]
