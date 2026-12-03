@@ -1066,6 +1066,9 @@ mod field_wheel_app_tests;
 mod brush_shift_drag_axis_tests;
 
 #[cfg(test)]
+mod mixer_brush_settings_greyed_tests;
+
+#[cfg(test)]
 mod marquee_tests;
 
 #[cfg(test)]
