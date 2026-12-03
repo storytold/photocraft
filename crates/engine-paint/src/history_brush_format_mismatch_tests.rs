@@ -134,8 +134,8 @@ fn the_live_preview_is_refused_too() {
     }
 }
 
-/// Only the History Brush refuses: the Eraser's Erase to History and Fill › History were not
-/// measured and keep converting the source.
+/// Only the History Brush refuses with these texts: the Eraser's Erase to History was not measured
+/// and keeps converting the source (Fill › History has its own rule, #17463).
 #[test]
 fn other_history_painting_keeps_todays_behaviour() {
     for change in ["image.mode.grayscale", "image.mode.bits16"] {
@@ -143,8 +143,7 @@ fn other_history_painting_keeps_todays_behaviour() {
         s.execute(change, json!({})).unwrap();
         let n = steps(&s);
         s.execute("paint.historyBrush", params(json!({"eraseToHistory": true}))).unwrap();
-        s.execute("edit.fill", json!({"contents": "history", "state": 1})).unwrap();
-        assert_eq!(steps(&s), n + 2, "{change}");
+        assert_eq!(steps(&s), n + 1, "{change}");
         // Only the absence of this tool's texts: the Art History Brush gets its own colour mode
         // refusal in #12826.
         if let Err(e) = s.execute("paint.artHistoryBrush", params(json!({}))) {

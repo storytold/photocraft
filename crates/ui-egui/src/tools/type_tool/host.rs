@@ -3,13 +3,13 @@
 use std::ops::Range;
 
 use craft::behavior::kurbo::Point;
-use craft::text::ui::editor::{CaretLine, EditKind, HostLine, HostRun, StyleKey, TextEditorHost, TextSelection};
+use craft::text::ui::editor::{CaretAffinity, CaretLine, EditKind, HostLine, HostRun, StyleKey, TextEditorHost, TextReplacement, TextSelection};
 use photocraft_doc::LayerId;
 use photocraft_text::warp::{Placement, Warp};
 
-use super::editing::{kern_pair, step_char_metric, toggle_char_style, toggle_hyphenate};
+use super::editing::{kern_pair, selected_styles, step_char_metric, toggle_char_style, toggle_hyphenate};
 use super::layout::{doc_point, hit_at, is_vertical, layout, path_warp};
-use super::{Affine, Arc, PhotocraftApp, TextLayout, byte_of, insertion_style, text_layer};
+use super::{Affine, Arc, PhotocraftApp, TextLayer, TextLayout, byte_of, byte_range, insertion_style, text_layer};
 
 /// A type layer's text, layout and formatting for one editing session. Geometry is in document units.
 pub(crate) struct LayerHost<'a> {
@@ -23,11 +23,43 @@ impl<'a> LayerHost<'a> {
         Self { app, layer }
     }
 
+    /// PhotoCraft's measured horizontal selection shortcuts take 1/5 pt, rather than the shared editor's 2/10.
+    /// Keep its existing behavior for mixed styles, vertical text and the empty-text typing style until measured.
+    fn point_metric_step(&self, selection: TextSelection, by: f32) -> f32 {
+        let Some(text) = self.app.session.active().and_then(|st| text_layer(&st.doc, self.layer)) else { return by };
+        if is_vertical(self.app, self.layer) || !uniform_selection(text, selection.range()) { by } else { by * 0.5 }
+    }
+
     fn laid_out(&mut self) -> Option<Laid> {
         let (l, aff, text) = layout(self.app, self.layer)?;
         let warp = path_warp(self.app, self.layer, &l);
         Some(Laid { l, aff, text, warp })
     }
+}
+
+/// Only the selected runs decide whether values are mixed; unrelated text outside the selection does not.
+fn uniform_selection(text: &TextLayer, range: Range<usize>) -> bool {
+    if range.is_empty() {
+        return false;
+    }
+    let styles = selected_styles(text, range.start, range.end);
+    if styles.first().is_none_or(|first| styles.iter().any(|style| style != first)) {
+        return false;
+    }
+    let (a, b) = byte_range(&text.text, range.start, range.end);
+    let mut at = 0usize;
+    let mut first = None;
+    for run in text.paragraph_runs() {
+        let end = at.saturating_add(run.len);
+        if at < b && end > a {
+            if first.as_ref().is_some_and(|style| style != &run.style) {
+                return false;
+            }
+            first = Some(run.style);
+        }
+        at = end;
+    }
+    first.is_some()
 }
 
 /// The layer's layout with what maps its line space to the document.
@@ -51,6 +83,12 @@ fn chars_before(text: &str, byte: usize) -> usize {
     text.char_indices().take_while(|(i, _)| *i < byte).count()
 }
 
+/// The line that ends at byte `byte` where a soft wrap continues the text on the next line: the line an upstream caret
+/// at `byte` belongs to. `None` away from a soft wrap, where both sides of the caret are one line.
+fn wrap_line(l: &TextLayout, byte: usize) -> Option<usize> {
+    l.lines.windows(2).position(|pair| pair[0].range.end == byte && pair[1].range.start == byte)
+}
+
 /// A line's text without its break, and its chars in `text`.
 fn line_chars<'t>(text: &'t str, bytes: &Range<usize>) -> (&'t str, Range<usize>) {
     let line = text.get(bytes.clone()).unwrap_or("").trim_end_matches(['\n', '\r']);
@@ -63,24 +101,26 @@ impl TextEditorHost for LayerHost<'_> {
         self.app.session.active().and_then(|st| text_layer(&st.doc, self.layer)).map_or("", |t| t.text.as_str())
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
         // A free transform in progress commits before the text changes under it.
         crate::type_transform::finish(self.app);
-        // The engine inserts the whole text, its line breaks as `\n`.
-        insertion_style::replace(self.app, range.start, range.end, text, kind).then(|| insertion_style::stored_chars(text))
+        // The engine inserts the whole text, its line breaks as `\n`; the caret goes after it.
+        let end = range.start + insertion_style::stored_chars(text);
+        insertion_style::replace(self.app, range.start, range.end, text, kind).then(|| TextReplacement::new(range.start..end, TextSelection::caret_at(end)))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
         hit_at(self.app, self.layer, at.x, at.y)
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
         let g = self.laid_out()?;
         let byte = byte_of(&g.text, offset);
+        let upstream = (affinity == CaretAffinity::Upstream).then(|| wrap_line(&g.l, byte)).flatten();
         let (x, top, bot) = if g.l.lines.is_empty() {
             (0.0, -(12.0 * g.l.px_per_pt.max(1.0)), 3.0)
-        } else if let Some(ln) = line.and_then(|i| g.l.lines.get(i)).filter(|ln| byte == ln.range.end) {
-            // At a soft wrap the offset ends this line and starts the next: the caller named this one.
+        } else if let Some(ln) = upstream.and_then(|i| g.l.lines.get(i)) {
+            // At a soft wrap the offset ends this line and starts the next: an upstream caret is at this one's end.
             (ln.x1, ln.baseline - ln.ascent, ln.baseline + ln.descent)
         } else {
             g.l.caret(byte)
@@ -191,16 +231,30 @@ impl TextEditorHost for LayerHost<'_> {
         g.l.lines.get(line).map_or(0..0, |ln| line_chars(&g.text, &ln.range).1)
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
-        let Some((l, _, text)) = layout(self.app, self.layer) else { return offset };
-        // The position along the line stays that of the start offset over every step.
-        let x = l.caret(byte_of(&text, offset)).0;
-        (0..lines.unsigned_abs()).fold(offset, |at, _| photocraft_text::line_step(&l, &text, at, x, lines.signum()))
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
+        let Some((l, _, text)) = layout(self.app, self.layer) else { return (offset, affinity) };
+        let byte = byte_of(&text, offset);
+        // The position along the line stays that of the start caret over every step. An upstream caret at a soft wrap
+        // sits at the end of the line before the wrap, and its steps start from that line.
+        let (x, from) = match (affinity == CaretAffinity::Upstream).then(|| wrap_line(&l, byte)).flatten().and_then(|i| l.lines.get(i)) {
+            Some(ln) => (ln.x1, chars_before(&text, ln.range.start)),
+            None => (l.caret(byte).0, offset),
+        };
+        let at = (0..lines.unsigned_abs()).fold(from, |at, _| photocraft_text::line_step(&l, &text, at, x, lines.signum()));
+        (at, CaretAffinity::Downstream)
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
-        let Some((l, _, text)) = layout(self.app, self.layer) else { return offset };
-        photocraft_text::line_edge(&l, &text, offset, end)
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
+        let Some((l, _, text)) = layout(self.app, self.layer) else { return (offset, affinity) };
+        // An upstream caret at a soft wrap belongs to the line ending there.
+        let from = match (affinity == CaretAffinity::Upstream).then(|| wrap_line(&l, byte_of(&text, offset))).flatten().and_then(|i| l.lines.get(i)) {
+            Some(ln) => chars_before(&text, ln.range.start),
+            None => offset,
+        };
+        let at = photocraft_text::line_edge(&l, &text, from, end);
+        // The end of a soft-wrapped line is also the next line's start: the caret stays on the line it went to the end of.
+        let side = if end && wrap_line(&l, byte_of(&text, at)).is_some() { CaretAffinity::Upstream } else { CaretAffinity::Downstream };
+        (at, side)
     }
 
     fn vertical(&self) -> bool {
@@ -216,8 +270,14 @@ impl TextEditorHost for LayerHost<'_> {
         match key {
             StyleKey::Toggle(which) => toggle_char_style(self.app, which),
             StyleKey::Hyphenate => toggle_hyphenate(self.app),
-            StyleKey::Leading(v) => step_char_metric(self.app, "leadingBy", v),
-            StyleKey::BaselineShift(v) => step_char_metric(self.app, "baselineShiftBy", v),
+            StyleKey::Leading(v) => {
+                let by = self.point_metric_step(selection, v);
+                step_char_metric(self.app, "leadingBy", by);
+            }
+            StyleKey::BaselineShift(v) => {
+                let by = self.point_metric_step(selection, v);
+                step_char_metric(self.app, "baselineShiftBy", by);
+            }
             StyleKey::Tracking(v) => step_char_metric(self.app, "trackingBy", v),
             StyleKey::Kern(v) => kern_pair(self.app, self.layer, selection.caret, v),
             _ => return false,
@@ -236,3 +296,7 @@ pub(crate) fn type_text(app: &mut PhotocraftApp, s: &str) {
     }
     LayerHost::new(app, layer).replace(range, s, EditKind::Typed);
 }
+
+#[cfg(test)]
+#[path = "leading_baseline_step_tests.rs"]
+mod leading_baseline_step_tests;

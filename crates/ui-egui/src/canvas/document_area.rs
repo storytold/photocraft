@@ -105,6 +105,22 @@ pub(super) fn arranged_panes(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usi
     )
 }
 
+/// The inactive document whose main canvas owns a context request in a tiled arrangement.
+pub(super) fn inactive_tiled_document(app: &PhotocraftApp, canvas: egui::Id) -> Option<usize> {
+    let windows = &app.ui.document_windows;
+    let tiled = matches!(windows.arrangement, Some(Arrangement::Tile | Arrangement::TileAllVertically | Arrangement::TileAllHorizontally));
+    if !tiled || windows.docked.len() < 2 {
+        return None;
+    }
+    let active = app.session.active_index()?;
+    windows
+        .docked
+        .iter()
+        .filter_map(|group| group.shown.or_else(|| group.documents.first().copied()))
+        .filter_map(|doc| document_index(app, doc))
+        .find(|&idx| idx != active && CanvasHost::main(idx).canvas_id() == canvas)
+}
+
 /// The arranged canvases' display and drop areas, inside any title and status bars.
 pub(crate) fn arranged_cells(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usize, Rect)>> {
     let mut panes = arranged_panes(app, rect)?;
@@ -311,11 +327,16 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
         }
     }
     if let Some(d) = selected {
+        // The tiles drew before the press activated another one: run the pass again, so this frame already shows the
+        // contextual task bar on the new active tile and not on the tile that was active.
+        if d != active {
+            ui.ctx().request_discard("a pressed tile became the active document");
+        }
         app.session.set_active(d);
     }
     // A clean document can leave the session immediately, so close only after the pane indices were used.
     for id in closing {
-        tabs::close_document(app, ui.ctx(), id);
+        tabs::close_tab(app, ui.ctx(), id);
     }
     true
 }
@@ -323,3 +344,7 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
 #[cfg(test)]
 #[path = "arrange_keeps_zoom_tests.rs"]
 mod arrange_keeps_zoom_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_inactive_right_click_tests.rs"]
+mod eyedropper_inactive_right_click_tests;

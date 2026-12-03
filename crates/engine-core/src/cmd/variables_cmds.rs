@@ -464,24 +464,71 @@ fn split_csv(line: &str, delim: u8) -> Vec<String> {
     out
 }
 
-/// Apply each data set in turn and write it as its own file (a layered PSD unless `format` names
-/// another format), leaving the document as it was. `{dir, format?, extension?(".psd"|".PSD"), dataSets?[names], naming?}` →
-/// `{files:[…],count,warnings:[…]}`.
+/// Apply each data set to a copy of the document and export it, as a layered PSD by default.
+/// Returns the files and encoder warnings, with optional skip/stop results for missing images.
 fn export_as_files(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = p.get("dir").and_then(Value::as_str).ok_or_else(|| bad("file.export.dataSetsAsFiles", "need `dir`"))?.to_string();
     // The directory appears only once the batch has been planned, as it always did, so a batch
     // rejected for colliding names still leaves no directory behind.
     let mut made_dir = false;
-    let exported = export_data_sets_with(s, p, |name, bytes| {
+    let report = export_data_sets_report_with(s, p, |name, bytes| {
         if !made_dir {
             std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("mkdir `{dir}`: {e}")))?;
             made_dir = true;
         }
         crate::file_cmds::write_file(&format!("{dir}/{name}"), bytes)
     })?;
-    let files: Vec<String> = exported.files.iter().map(|name| format!("{dir}/{name}")).collect();
-    let count = files.len();
-    Ok(json!({"files": files, "count": count, "warnings": exported.warnings}))
+    let files: Vec<String> = report.files.iter().map(|name| format!("{dir}/{name}")).collect();
+    Ok(report.json(files))
+}
+
+/// What a data-set export with a `missingImage` mode does when a set's Pixel Replacement image
+/// does not exist (#13767).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MissingImage {
+    /// The export ends with the missing-file error; the files written before it stay (the default).
+    Error,
+    /// The set is left out, listed in `skipped`, and the export goes on.
+    Skip,
+    /// The export ends without an error at that set; the result names it in `stopped`.
+    Stop,
+}
+
+/// The data set a `missingImage: "stop"` export stopped at: its name, its 0-based position in the
+/// batch (the `start` that resumes after it is `index + 1`), how many sets come after it and the
+/// missing-file error it would have ended with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoppedDataSet {
+    pub name: String,
+    pub index: usize,
+    pub remaining: usize,
+    pub error: String,
+}
+
+/// What a data-set export did: the filenames written, in order, the sets left out for a missing
+/// replacement image (`missingImage: "skip"`) and the set a `"stop"` export stopped at.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DataSetsExportReport {
+    pub files: Vec<String>,
+    pub skipped: Vec<String>,
+    pub warnings: Vec<String>,
+    pub stopped: Option<StoppedDataSet>,
+}
+
+impl DataSetsExportReport {
+    /// The command's result, with `files` as the caller names them (joined to its folder).
+    pub fn json(&self, files: Vec<String>) -> Value {
+        let count = files.len();
+        let mut out = json!({"files": files, "count": count, "warnings": self.warnings});
+        // Listed only when a set was left out, so an export without a missing image reads as before.
+        if !self.skipped.is_empty() {
+            out["skipped"] = json!(self.skipped);
+        }
+        if let Some(stop) = &self.stopped {
+            out["stopped"] = json!({"name": stop.name, "index": stop.index, "remaining": stop.remaining, "error": stop.error});
+        }
+        out
+    }
 }
 
 /// The bodies of `file.export.dataSetsAsFiles`, streamed to `write` as a single-component
@@ -489,8 +536,30 @@ fn export_as_files(s: &mut Session, p: &Value) -> Result<Value> {
 /// case of `.psd`), or one file in another `format`. The whole batch is planned first,
 /// so colliding names are rejected before any file is written, and automation writes exactly
 /// these bytes beneath its write root (#3216) — the two paths cannot drift. Returns the
-/// filenames written, in order, and the encoder's warnings.
-pub fn export_data_sets_with(s: &Session, p: &Value, mut write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<DataSetsExported> {
+/// filenames written, in order.
+pub fn export_data_sets_with(s: &Session, p: &Value, write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<Vec<String>> {
+    export_data_sets_report_with(s, p, write).map(|report| report.files)
+}
+
+/// [`export_data_sets_with`] that also says which sets a missing replacement image left out or
+/// stopped at (`missingImage`, #13767). `start` resumes a batch at that 0-based position: the
+/// sets before it are not written, and `{index}` keeps counting from the first set.
+pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<DataSetsExportReport> {
+    let missing = match p.get("missingImage") {
+        None | Some(Value::Null) => MissingImage::Error,
+        Some(v) => match v.as_str() {
+            Some("error") => MissingImage::Error,
+            Some("skip") => MissingImage::Skip,
+            Some("stop") => MissingImage::Stop,
+            _ => return Err(bad("file.export.dataSetsAsFiles", "`missingImage` must be \"error\", \"skip\" or \"stop\"")),
+        },
+    };
+    let start = match p.get("start") {
+        None | Some(Value::Null) => 0,
+        Some(v) => {
+            v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("file.export.dataSetsAsFiles", "`start` must be a whole number from 0"))?
+        }
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let original = st.doc.clone();
     let vars = original.variables.clone();
@@ -498,6 +567,9 @@ pub fn export_data_sets_with(s: &Session, p: &Value, mut write: impl FnMut(&str,
     let sets: Vec<DataSet> = vars.data_sets.iter().filter(|d| wanted.as_ref().is_none_or(|w| w.contains(&d.name))).cloned().collect();
     if sets.is_empty() {
         return Err(bad("file.export.dataSetsAsFiles", "no data sets to export"));
+    }
+    if start >= sets.len() {
+        return Err(bad("file.export.dataSetsAsFiles", format!("`start` {start} is past the last of {} data sets", sets.len())));
     }
     // Judge every image path before anything is written, as Apply Data Set does.
     for set in &sets {
@@ -580,10 +652,23 @@ pub fn export_data_sets_with(s: &Session, p: &Value, mut write: impl FnMut(&str,
         names.push(name);
     }
     let prefix = format!("{format}: ");
-    let mut written = DataSetsExported::default();
-    for (set, name) in sets.iter().zip(&names) {
+    let mut report = DataSetsExportReport::default();
+    for (n, (set, name)) in sets.iter().zip(&names).enumerate().skip(start) {
         let mut doc = (*original).clone();
-        apply_to_doc(&mut doc, &vars, set)?;
+        match apply_to_doc(&mut doc, &vars, set) {
+            Ok(()) => {}
+            // Only a replacement file that does not exist: one that can't be read or decoded is
+            // still an error in every mode.
+            Err(EngineError::Other(m)) if missing != MissingImage::Error && m.starts_with(DATA_SET_FILE_MISSING) => {
+                if missing == MissingImage::Skip {
+                    report.skipped.push(set.name.clone());
+                    continue;
+                }
+                report.stopped = Some(StoppedDataSet { name: set.name.clone(), index: n, remaining: sets.len() - n - 1, error: m });
+                break;
+            }
+            Err(e) => return Err(e),
+        }
         // The shared encoder: linked-file resolution against the document, the encoder's
         // warnings and the allocation checkpoint apply as in Save As. `encode` names its format
         // (`psd: …`); the data set's name replaces it. Other errors (memory) keep their kind.
@@ -592,18 +677,10 @@ pub fn export_data_sets_with(s: &Session, p: &Value, mut write: impl FnMut(&str,
             other => other,
         })?;
         write(name, &bytes)?;
-        written.files.push(name.clone());
-        written.warnings.extend(warnings.into_iter().map(|w| format!("{}: {w}", set.name)));
+        report.files.push(name.clone());
+        report.warnings.extend(warnings.into_iter().map(|w| format!("{}: {w}", set.name)));
     }
-    Ok(written)
-}
-
-/// What [`export_data_sets_with`] wrote: the filenames in order, and the encoder's warnings
-/// (each prefixed with its data set's name).
-#[derive(Debug, Default, Clone)]
-pub struct DataSetsExported {
-    pub files: Vec<String>,
-    pub warnings: Vec<String>,
+    Ok(report)
 }
 
 fn list(s: &mut Session) -> Result<Value> {
@@ -667,7 +744,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.dataSetsAsFiles",
             "Data Sets as Files…",
             &["File", "Export"],
-            "{dir, format?:psd|png|jpg|tif|webp|psb|… (a bare format name), extension?:\".psd\"|\".PSD\" (PSD only), dataSets?[names], naming?:\"{name}|{index}|{document}\"} → {files,count,warnings}: apply each data set and write it as a layered PSD (default) or in another `format`, as Save As writes that format; colliding filenames are rejected before writing (include {index} to disambiguate)",
+            "{dir, format?:psd|png|jpg|tif|webp|psb|… (a bare format name), extension?:\".psd\"|\".PSD\" (PSD only), dataSets?[names], missingImage?:error|skip|stop, start?:n, naming?:\"{name}|{index}|{document}\"} → {files,count,warnings,skipped?,stopped?:{name,index,remaining,error}}: apply each data set and write it as a layered PSD (default) or in another `format`, as Save As writes that format; colliding filenames are rejected before writing (include {index} to disambiguate). Missing replacements error by default, or can be skipped or stop the batch; start resumes from its 0-based index without renumbering files",
             has_data_sets,
             |s, p| export_as_files(s, p)
         ),

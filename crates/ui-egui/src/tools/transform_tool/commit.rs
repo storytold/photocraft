@@ -29,7 +29,10 @@ pub fn commit(app: &mut PhotocraftApp) {
     }
     let Some(mut t) = app.ui.transform.take() else { return };
     let mut preview = app.transform_preview.take();
-    // An untouched box closes without a step: a ⌥⌘T copy or a place stays.
+    // Read before the session's commit.
+    let smart_step = untouched_smart_step(app, &t);
+    let untouched = t.session.is_untouched();
+    // An untouched box closes without a step (on one smart object it adds one, #17911): a ⌥⌘T copy or a place stays.
     let result = match t.session.commit() {
         TransformRequest::Apply(result) => Some(result),
         _ => None,
@@ -52,7 +55,12 @@ pub fn commit(app: &mut PhotocraftApp) {
         crate::cas_transform::commit(app, &t, options);
         return;
     }
-    let Some(result) = result else { return };
+    let Some(result) = result else {
+        if smart_step && untouched {
+            add_untouched_step(app, &t);
+        }
+        return;
+    };
     let rect = [result.rect.x0, result.rect.y0, result.rect.x1, result.rect.y1];
     let quad = result.state.quad.map(|p| [whole_if_noise(p.x), whole_if_noise(p.y)]);
     let interpolation = result.interpolation.id();
@@ -124,6 +132,36 @@ pub fn commit(app: &mut PhotocraftApp) {
         Ok(v) if v.get("changed") == Some(&json!(false)) => {}
         Ok(_) => finish(app, document, LayerId(t.layer), made, true),
         Err(e) => keep_open(app, t, preview, e),
+    }
+}
+
+/// Whether an untouched box of `t` still adds a step when applied: Free Transform's box on one smart object, as the
+/// reference's does (measured 2026-11-29: an embedded smart object, Free Transform and Enter, or the options bar's
+/// commit, adds "Free Transform" with the layer unchanged; on a pixel layer nothing; Esc nothing). Checked before the
+/// session's commit. Everything not measured closes without a step as before: other layer kinds, several layers, a
+/// selection, a path, a mask or channel, a placed or copied layer, the Edit › Transform modes and the Warp phase.
+/// (Edit › Transform › Scale opens the Free box itself here, so it counts as Free Transform.)
+fn untouched_smart_step(app: &PhotocraftApp, t: &FreeTransform) -> bool {
+    use craft::behavior::geometry::TransformMode;
+    use craft::draw::ui::transform::TransformPhase;
+    t.layers.is_empty()
+        && !t.selection
+        && t.path.is_none()
+        && t.target.is_none()
+        && t.made.is_none()
+        && t.content_aware.is_none()
+        && t.session.current_mode() == TransformMode::Free
+        && t.session.phase() == TransformPhase::Box
+        && !crate::frame_tool::frame_transform(t)
+        && app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer))).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)))
+}
+
+/// The step an untouched box on a smart object adds ([`untouched_smart_step`]): an identity transform, so the layer, its
+/// contents and its placement stay as they are. A refusal (a locked layer) ends the box without a step.
+fn add_untouched_step(app: &mut PhotocraftApp, t: &FreeTransform) {
+    let p = json!({"layer": t.layer, "matrix": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]});
+    if let Err(e) = app.run("edit.transform", p) {
+        app.ui.status = e;
     }
 }
 
