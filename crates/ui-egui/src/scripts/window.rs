@@ -515,7 +515,7 @@ fn node(ui: &mut Ui, n: &Value, st: &mut Draw, depth: usize, radios: &[u32], lab
                     // nearest-widget move: a long list's next row may not be laid out yet. The
                     // row to focus is scrolled into view and focused as it is drawn.
                     let row = ui.spacing().interact_size.y;
-                    let nav = ui.id().with(("script-list-nav", id));
+                    let nav = ui.make_persistent_id(("script-list-nav", id));
                     let pending: Option<usize> = ui.data(|d| d.get_temp(nav));
                     let page = ((height / (row + ui.spacing().item_spacing.y)) as usize).max(1);
                     let mut focus_next = None;
@@ -560,7 +560,9 @@ fn node(ui: &mut Ui, n: &Value, st: &mut Draw, depth: usize, radios: &[u32], lab
                         area.show_rows(ui, row, items.len(), draw);
                     }
                     ui.data_mut(|d| match focus_next {
-                        Some(i) => d.insert_temp(nav, i),
+                        Some(i) => {
+                            d.insert_temp(nav, i);
+                        }
                         None => d.remove::<usize>(nav),
                     });
                 })
