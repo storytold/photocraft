@@ -152,6 +152,16 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
+    // The artboard controls share two rows, with the inactive row gated by the checkbox in between.
+    use super::custom_rows::artboard_guides;
+    for key in ["guidesGridAndSlices.guideColor", "guidesGridAndSlices.guideStyle"] {
+        tweak(&mut rules, key, |r| r.group("Guides"));
+    }
+    tweak(&mut rules, artboard_guides::SHOW_INACTIVE, |r| r.group("Guides").custom_rows());
+    for key in [artboard_guides::ACTIVE_COLOR, artboard_guides::INACTIVE_COLOR, artboard_guides::ACTIVE_STYLE, artboard_guides::INACTIVE_STYLE] {
+        tweak(&mut rules, key, |r| r.hidden());
+    }
+
     // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers, and the
     // GPU row draws the adapter, backend and GPU switch together.
     for path in [
@@ -163,6 +173,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "unitsAndRulers.showRulers",
         "performance.useGpu",
         "performance.gpuBackend",
+        "rawDefaults.ignoreXmpSidecars",
     ] {
         tweak(&mut rules, path, |r| r.hidden());
     }
@@ -195,6 +206,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // RAW Defaults › Resolution drops a typed comma and alerts when it clamps (#18027), which the window's own
     // whole-number row does not.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
+    for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
+        tweak(&mut rules, path, |r| r.custom());
+    }
+    tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.custom_rows());
     // The sharpening checkbox uses the saved medium's None value as off. Its two selects stay visible when off.
     tweak(&mut rules, "rawDefaults.sharpenFor", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenAmount", |r| r.label("Amount").custom_rows());
@@ -203,6 +218,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb", "performance.memoryUsagePercent"] {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
+    tweak(&mut rules, "rawDefaults.writeXmpSidecars", |r| r.custom_rows());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
 
@@ -251,8 +267,10 @@ fn label_override(key: &str) -> Option<&'static str> {
         "webpQuality" => "Quality",
         "notificationAutoHide" => "Auto Hide Notifications",
         "notificationDurationSeconds" => "Notification Duration (seconds)",
+        "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
         "bundleNudges" => "Bundle Arrow-Key Nudges",
         "nudgeBundlePauseMs" => "Nudge Bundle Pause (ms)",
+        "showReferencePoint" => "Show Reference Point when using Transform",
         "doNotAppendCopy" => "Do not append \"copy\" to filename when saving a copy",
         "pcraftFullComposite" => "Save Full-Size Composite in .pcraft Files",
         "generatorEnabled" => "Enable Generator",
@@ -261,7 +279,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "gpuMemoryMb" => "GPU Memory (MB, 0 = Automatic)",
         "openInCameraRaw" => "Open in RAW Develop",
         "openAsSmartObject" => "Open as Smart Object",
-        "writeXmpSidecars" => "Write XMP sidecars",
+        "writeXmpSidecars" => "Sidecars",
         _ => return None,
     })
 }

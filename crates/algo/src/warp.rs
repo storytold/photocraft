@@ -1318,25 +1318,36 @@ mod tests {
     /// another folded tile (it would wait on itself, and every tile after it for ever): a warp
     /// that folds some of its tiles, with a mesh big enough to be worth sorting on several
     /// threads, finishes every time.
+    ///
+    /// A stall is one warp that never ends, so the time limit is per warp: it does not depend on
+    /// how many warps run or how loaded the machine is.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_fold_never_stalls_the_thread_pool() {
+        const WARPS: usize = 12;
         let mut src = Surface::new(PixelFormat::RGBA8);
         src.fill_rect(Rect::new(0, 0, 64, 64), &[1.0, 0.0, 0.0, 1.0]);
         let r = Rect::new(0, 0, 2048, 2048);
         // The left quarter folded over the next: a quarter of the tiles hold two layers.
         let fold = |x: f64, y: f64| (if x < 512.0 { 1024.0 - x } else { x }, y);
         let (tx, rx) = std::sync::mpsc::channel();
+        let pools = [8, 16];
         // Pools of its own, so a stall can't take the other tests' pool with it.
         std::thread::spawn(move || {
-            for threads in [8, 16] {
+            for threads in pools {
                 let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() else { return };
-                for _ in 0..12 {
+                for _ in 0..WARPS {
                     pool.install(|| warp_mesh_surface_with(&src, r, &fold, Fold::IN_PLACE, Interp::Nearest, &Interrupt::NONE));
+                    let _ = tx.send(());
                 }
             }
-            let _ = tx.send(());
         });
-        assert!(rx.recv_timeout(std::time::Duration::from_secs(120)).is_ok(), "the warp never finished");
+        for n in 0..pools.len() * WARPS {
+            match rx.recv_timeout(std::time::Duration::from_secs(120)) {
+                Ok(()) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("warp {n} stalled"),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the warp thread ended before warp {n}"),
+            }
+        }
     }
 }
