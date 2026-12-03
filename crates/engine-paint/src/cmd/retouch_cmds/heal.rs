@@ -130,10 +130,15 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<Surface> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let source_doc = crate::history_source::paint_source(st, p, cmd)?;
-    // Here, so the live preview refuses too. Only the History Brush: the Art History Brush and
-    // Erase to History were not measured and keep converting.
-    if cmd == "paint.historyBrush" && !flag(p, "eraseToHistory", false) {
-        crate::history_source::refuse_other_format(st, &source_doc)?;
+    // Check before looking up the layer: an Indexed conversion can replace it.
+    if cmd == "paint.historyBrush" {
+        if flag(p, "eraseToHistory", false) {
+            if source_doc.mode != st.doc.mode {
+                return Err(EngineError::Other(crate::history_source::ERASER_MODE_MISMATCH.into()));
+            }
+        } else {
+            crate::history_source::refuse_other_format(st, &source_doc)?;
+        }
     }
     let missing = || EngineError::Other("the target did not exist (as pixels, a mask or a channel) in that history state".into());
     match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
