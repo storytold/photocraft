@@ -92,9 +92,10 @@ const GRADIENT_DESCRIPTOR: &str = "__atnDescriptor";
 /// A `gradientLayer` descriptor as the params of `layer.newFillLayer.gradient` /
 /// `gradient.fill.set`. Midpoint k belongs to the segment that ends at stop k + 1, as the PSD
 /// reader reads it; all-default midpoints give `[]`, which clears custom ones on a Set. On a
-/// Linear gradient (`Type` Linear or none, Photoshop's default) `Intr` 4096 (Smoothness 100 %)
-/// plays as `method` classic at `smoothness` 100, Classic's eased ramp (#19911). Other shapes were
-/// not measured: `Intr` 4096 plays their stops as they are. None for what the fill does not play:
+/// gradient recorded as Linear (`Type` Linear) `Intr` 4096 (Smoothness 100 %) plays as `method`
+/// classic at `smoothness` 100, Classic's eased ramp (#19911). Other shapes, and a step without
+/// `Type` (a Set of one keeps the layer's shape), were not measured: `Intr` 4096 plays their stops
+/// as they are. None for what the fill does not play:
 /// a Noise gradient, any other smoothness (not measured), a non-classic interpolation, a
 /// transparency midpoint, stops out of order or values out of range.
 fn gradient_params(t: &Descriptor) -> Option<Map<String, Value>> {
@@ -132,7 +133,7 @@ fn gradient_params(t: &Descriptor) -> Option<Map<String, Value>> {
     match g.get("Intr").map(num) {
         None => {}
         Some(Some(i)) if i == 4096.0 => {
-            if p.get("style").is_none_or(|s| s == "linear") {
+            if p.get("style").is_some_and(|s| s == "linear") {
                 p.insert("method".into(), "classic".into());
                 p.insert("smoothness".into(), json!(100));
             }
@@ -224,7 +225,10 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
     // which the event, replacing the whole gradient, cannot say) and the stops as they are on
     // other shapes. A Linear step without Smoothness or a method leaves `Intr` out, which loads
     // back as its stops as they are (how the reference application reads that is not measured).
-    // Any other Smoothness is not measured, so it is refused.
+    // Any other Smoothness is not measured, so it is refused. Smoothness 100 is written with
+    // `Type` Linear, which the import needs: a Make without a style is Linear, a Set without one
+    // keeps the layer's. A Set at 100 also needs its midpoints, as the command keeps the layer's
+    // own where it has none and the event would write the default.
     let linear = p.get("style").filter(|v| !v.is_null()).is_none_or(|s| s == "linear");
     let method = p.get("method").filter(|m| !m.is_null());
     if method.is_some_and(|m| m != "classic") {
@@ -237,6 +241,11 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
         Some(Some(s)) if linear && s == 100.0 && (method.is_some() || !set) => Some(4096.0),
         _ => return None,
     };
+    let smoothed = p.get("smoothness").is_some_and(|v| !v.is_null());
+    let styled = p.get("style").is_some_and(|v| !v.is_null());
+    if smoothed && set && (!styled || p.get("midpoints").is_none_or(Value::is_null)) {
+        return None;
+    }
     let stops = p.get("stops")?.as_array().filter(|s| (2..=1024).contains(&s.len()))?;
     let mids: Vec<f64> = match p.get("midpoints") {
         None | Some(Value::Null) => Vec::new(),
@@ -282,8 +291,10 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
     if let Some(a) = jnum(p, "angle") {
         t = t.with("Angl", ang(a));
     }
-    if let Some(s) = jstr(p, "style") {
-        t = t.with("Type", enm("GrdT", lookup_back(GRADIENT_STYLES, s)?));
+    match jstr(p, "style") {
+        Some(s) => t = t.with("Type", enm("GrdT", lookup_back(GRADIENT_STYLES, s)?)),
+        None if smoothed => t = t.with("Type", enm("GrdT", lookup_back(GRADIENT_STYLES, "linear")?)),
+        None => {}
     }
     if p.get("method").is_some_and(|m| m == "classic") {
         t = t.with("gradientsInterpolationMethod", enm("gradientInterpolationMethodType", "Gcls"));

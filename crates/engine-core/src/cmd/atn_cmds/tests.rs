@@ -6367,7 +6367,8 @@ fn gradient_fill_steps_export_and_import_back() {
     // At Smoothness 100 it loads back as Classic 100.
     let item = export_item("layer.newFillLayer.gradient", &json!({"from": "#ff0000", "to": "#0000ff", "angle": 45, "smoothness": 100}), "S").unwrap();
     let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(item.descriptor.as_ref().unwrap()) else { panic!("did not import") };
-    let mut expected = json!({"angle": 45, "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "method": "classic", "smoothness": 100});
+    // A Make without a style is Linear, which it is written as.
+    let mut expected = json!({"angle": 45, "style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "method": "classic", "smoothness": 100});
     normalise(&mut expected);
     assert_eq!((steps[0].0.as_str(), without_hidden(&steps[0].1)), ("layer.newFillLayer.gradient", expected));
     // Stops replace `from` and `to` when it plays, so a Make with all three exports its stops.
@@ -6376,12 +6377,24 @@ fn gradient_fill_steps_export_and_import_back() {
     let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(item.descriptor.as_ref().unwrap()) else { panic!("did not import") };
     assert_eq!(steps[0].1["stops"], json!([[0.0, "#00ff00"], [1.0, "#ffffff"]]));
     // What the event cannot hold is refused: a Set without its transparency, Smoothness other
-    // than 100 or none, a Linear Set at 100 without method classic, a method without Smoothness,
+    // than 100 or none, a Set at 100 without method classic, its style or its midpoints (the
+    // command keeps the layer's own), a method without Smoothness,
     // Smoothness on another shape, another method, toolbox colours, dragged handles, a path, a
     // midpoint off a whole percent.
     for (id, p) in [
         ("gradient.fill.set", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]})),
-        ("gradient.fill.set", json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "smoothness": 100})),
+        (
+            "gradient.fill.set",
+            json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "smoothness": 100}),
+        ),
+        (
+            "gradient.fill.set",
+            json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "method": "classic", "smoothness": 100}),
+        ),
+        (
+            "gradient.fill.set",
+            json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "method": "classic", "smoothness": 100}),
+        ),
         ("gradient.fill.set", json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "method": "classic"})),
         ("gradient.fill.set", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "method": "classic", "smoothness": 0})),
         ("layer.newFillLayer.gradient", json!({"from": "#ff0000", "to": "#0000ff", "smoothness": 0})),
@@ -6398,17 +6411,22 @@ fn gradient_fill_steps_export_and_import_back() {
 }
 
 /// #19911: a recorded Linear Set at Smoothness 100 (`Intr` 4096) plays Classic, whatever method
-/// the layer had; on another shape it plays the stops as they are, as before. Smoothness 0 was not
-/// measured and stays a Photoshop step.
+/// the layer had; on another shape, or without `Type` (a Set of one keeps the layer's shape), it
+/// plays the stops as they are, as before. Smoothness 0 was not measured and stays a Photoshop
+/// step.
 #[test]
 fn recorded_linear_gradient_fill_set_plays_classic_smoothness() {
     let radial = recorded_gradient([50, 50, 50]);
     let mut linear = radial.clone();
     linear.items.retain(|(k, _)| !k.is("Type"));
     let linear = linear.with("Type", enm("GrdT", "Lnr "));
-    let imp = import(&atn::write(&one_action(vec![gradient_set(radial)])).unwrap()).unwrap();
-    let p = &imp.actions[0].steps[0].params;
-    assert!(p.get("smoothness").is_none() && p.get("method").is_none(), "{p}");
+    let mut no_type = radial.clone();
+    no_type.items.retain(|(k, _)| !k.is("Type"));
+    for t in [radial, no_type] {
+        let imp = import(&atn::write(&one_action(vec![gradient_set(t)])).unwrap()).unwrap();
+        let p = &imp.actions[0].steps[0].params;
+        assert!(p.get("smoothness").is_none() && p.get("method").is_none(), "{p}");
+    }
     let mut grad = get_obj(&linear, "Grad").unwrap().clone();
     grad.items.retain(|(k, _)| !k.is("Intr"));
     let mut smoothness_0 = linear.clone();

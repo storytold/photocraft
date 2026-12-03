@@ -844,12 +844,14 @@ differences that do not change what a step does.
 - A loaded Gradient Fill Make or Set (`gradientLayer`) saves back as the recorded descriptor until
   it is edited. Otherwise it is written from the params: `#rrggbb` stops on 1/4096 locations and
   whole-percent midpoints; a Set also needs its transparency stops, as the event replaces the whole
-  gradient. Midpoint k is the `Mdpn` of stop k + 1 (the first stop's is 50). On a Linear gradient
-  `Intr` 4096 loads as Classic at `smoothness` 100 and is written from it (a Set also needs
-  `method` classic, as the event cannot keep the layer's own). A Linear step without `smoothness`
-  or `method` is written without `Intr` and loads back as its stops as they are; how the reference
-  application reads a gradient without `Intr` is not measured. Other `smoothness` values are not
-  written. On other shapes `Intr` 4096 loads as the stops as they are, and is written for them. A Noise gradient, any other
+  gradient. Midpoint k is the `Mdpn` of stop k + 1 (the first stop's is 50). On a gradient
+  recorded as Linear (`Type` Linear) `Intr` 4096 loads as Classic at `smoothness` 100 and is
+  written from it with `Type` Linear (a Set also needs its style, its midpoints and `method`
+  classic, as the command keeps the layer's own where they are missing). A Linear step without
+  `smoothness` or `method` is written without `Intr` and loads back as its stops as they are; how
+  the reference application reads a gradient without `Intr` is not measured. Other `smoothness`
+  values are not written. On other shapes, and on a step without `Type`, `Intr` 4096 loads as the
+  stops as they are, and is written for other shapes. A Noise gradient, any other
   smoothness, a non-classic interpolation, a transparency midpoint, a midpoint outside
   5..95 %, transparency stops out of range or out of order, and a Set without transparency stops stay
   Photoshop steps.
