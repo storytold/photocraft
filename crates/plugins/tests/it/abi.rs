@@ -165,10 +165,10 @@ fn hostile_modules_fail_quickly() {
     // loaded k8s gate pods, where the same fuel budget took 5s for "infinite loop" and 16s for
     // "memory.grow forever" (a failed grow costs one unit of fuel but more host time than a
     // plain instruction): runs 45080918115, 45089590368, 45117153942, 46784617122,
-    // 46908834939. The only clock that matters is the host's own deadline
-    // (`Limits::wall_time_ms`): a module that runs into it ends with "time budget" instead of
-    // "instruction budget" and fails here, so "quickly" means "well inside the deadline, by the
-    // budget". `wall_clock_budget_stops_runaway_plugins` covers the deadline itself.
+    // 46908834939. A module that runs into the host's wall-clock deadline
+    // (`Limits::wall_time_ms`) ends with "time budget" instead of "instruction budget" and
+    // fails the error check, so no separate timing assertion is needed.
+    // `wall_clock_budget_stops_runaway_plugins` covers the deadline itself.
     let budget = |e: &Error| *e == Error::Limit("instruction budget".into());
     let trap = |what: &'static str| move |e: &Error| matches!(e, Error::Trap(m) if m.contains(what));
     let abi = |e: &Error| matches!(e, Error::Abi(_));
@@ -202,12 +202,10 @@ fn hostile_modules_fail_quickly() {
             Box::new(abi),
         ),
     ];
-    let deadline = Duration::from_millis(Limits::default().wall_time_ms);
     for (name, bytes, expected) in cases {
         let (e, t) = run_err(&bytes, Limits::default());
         eprintln!("{name}: {e} ({t:?})");
         assert!(expected(&e), "{name} was stopped by the wrong thing: {e:?} after {t:?}");
-        assert!(t < deadline, "{name} outlived the host's deadline: {t:?}");
     }
 }
 
