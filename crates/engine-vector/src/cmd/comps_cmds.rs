@@ -201,10 +201,16 @@ fn matches_last_comp(doc: &Document, now: &[CompLayerState]) -> bool {
                 && (!comp.apply_appearance || saved.appearance.is_none() || saved.appearance == live.appearance);
         }
         // An earlier application can already have hidden this layer. Keep the backup that
-        // knows its original visibility. A layer missing from the backup is a new edit.
+        // knows its original visibility while the properties the comp restores still match it.
+        // A layer missing from the backup, or moved or restyled since, is a new edit.
         (!comp.apply_visibility || live.visible == Some(false))
             && doc.last_document_state.as_ref().is_some_and(|backup| {
-                backup_layers.get_or_insert_with(|| backup.states.iter().map(|st| st.layer).collect::<std::collections::HashSet<_>>()).contains(&live.layer)
+                backup_layers
+                    .get_or_insert_with(|| backup.states.iter().map(|st| (st.layer, st)).collect::<std::collections::HashMap<_, _>>())
+                    .get(&live.layer)
+                    .is_some_and(|kept| {
+                        (!comp.apply_position || kept.position == live.position) && (!comp.apply_appearance || kept.appearance == live.appearance)
+                    })
             })
     })
 }

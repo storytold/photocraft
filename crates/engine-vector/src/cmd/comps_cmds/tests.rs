@@ -52,6 +52,28 @@ fn applying_a_comp_hides_new_layers_when_it_records_visibility() {
 }
 
 #[test]
+fn reapplying_after_moving_an_uncaptured_layer_refreshes_the_backup() {
+    let (mut s, _, _) = session(8);
+    let comp = s.execute("layerComp.new", json!({"visibility": false, "position": true, "appearance": false})).unwrap()["comp"].clone();
+    let added = s
+        .edit("add", |doc, _| {
+            let fmt = doc.pixel_format();
+            let mut c = Layer::raster("C", fmt);
+            c.surface_mut().unwrap().fill_rect(Rect::new(20, 4, 28, 12), &photocraft_raster::from_rgba(&fmt, [0.0, 1.0, 0.0, 1.0]));
+            let id = c.id;
+            doc.layers.push(c);
+            Ok(id)
+        })
+        .unwrap();
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    s.execute("layer.translate", json!({"layer": added.0, "dx": 6, "dy": 3})).unwrap();
+    let moved = pos(&s, added);
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+    assert_eq!(pos(&s, added), moved, "the backup keeps the layer where it was moved");
+}
+
+#[test]
 fn capture_apply_visibility_position_appearance_independently() {
     for depth in [8, 16, 32] {
         let (mut s, a, b) = session(depth);
