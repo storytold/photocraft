@@ -91,3 +91,16 @@ fn other_colour_modes_keep_painting_as_today() {
     let mid = gray8(&s, 20, 15);
     assert!(mid > 50 && mid < 200, "Grayscale keeps painting grey: got {mid}");
 }
+
+#[test]
+fn bitmap_pencil_dissolve_darken_lighten_keep_todays_grey() {
+    // Not measured in #17558: these modes keep painting the foreground's grey, not black or white.
+    for (mode, bg, fg) in [("dissolve", "white", "#949494"), ("darken", "white", "#959595"), ("lighten", "black", "#949494")] {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 40, "height": 30, "mode": "bitmap", "background": bg})).unwrap();
+        s.execute("tools.setColors", json!({"foreground": fg, "background": "#ffffff"})).unwrap();
+        click(&mut s, json!({"mode": mode}));
+        let v = gray8(&s, 20, 15);
+        assert!(v > 0 && v < 255, "{mode}: the stroke keeps its grey, got {v}");
+    }
+}

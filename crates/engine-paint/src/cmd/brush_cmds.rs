@@ -296,7 +296,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     // instead of rendering the whole stroke again (the hitch at pen-up).
     let live = s.live_commit.take().filter(|l| l.matches(s, cmd, p, &pts));
     let from_live = live.is_some();
-    let auto_erase_bg = if auto_erase { pencil_bitmap_color(s, raw_bg) } else { raw_bg };
+    let auto_erase_bg = if auto_erase { pencil_bitmap_color(s, brush.mode, raw_bg) } else { raw_bg };
     let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit(label, |doc, _| {
             if let Some(l) = live {
@@ -394,7 +394,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     }
     let colors = crate::color_channels::target(s, p)?;
     if colors.is_none() {
-        brush.color = pencil_bitmap_color(s, pencil_gray_in_doc(s, brush.color));
+        brush.color = pencil_bitmap_color(s, brush.mode, pencil_gray_in_doc(s, brush.color));
     } else if colors.is_some_and(|set| set.len() == 1)
         && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::U8)
         && !brush.erase
@@ -440,10 +440,11 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
 /// The Pencil's colour in a Bitmap document (#17558): pure black when its Grayscale-document ink is
 /// 50 % or more, pure white otherwise. For the default Dot Gain 20 % working gray, 50 % ink gains
 /// 20 % to 70 % ink (linear reflectance Y = 0.30); other gray working spaces threshold at 50 % gray.
-fn pencil_bitmap_color(s: &Session, c: [f32; 4]) -> [f32; 4] {
+/// The Dissolve, Darken and Lighten modes were not measured and keep the colour.
+fn pencil_bitmap_color(s: &Session, mode: photocraft_color::BlendMode, c: [f32; 4]) -> [f32; 4] {
     use crate::color_cmds::ColorExt;
-    use photocraft_color::ColorMode;
-    if !s.active().is_some_and(|st| st.doc.mode == ColorMode::Bitmap) {
+    use photocraft_color::{BlendMode, ColorMode};
+    if !s.active().is_some_and(|st| st.doc.mode == ColorMode::Bitmap) || matches!(mode, BlendMode::Dissolve | BlendMode::Darken | BlendMode::Lighten) {
         return c;
     }
     let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
@@ -765,7 +766,8 @@ impl LiveStroke {
         erase_locked(&mut brush, lock, bg, bg_inks);
         if pencil && flag(p, "autoErase", false) {
             let fg = table.as_ref().map_or(fg, |t| table_color(t, fg));
-            apply_auto_erase(&mut brush, surf, pts.first(), fg, pencil_bitmap_color(s, s.tools.background), bg_inks);
+            let auto_bg = pencil_bitmap_color(s, brush.mode, s.tools.background);
+            apply_auto_erase(&mut brush, surf, pts.first(), fg, auto_bg, bg_inks);
         }
         let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip);
         let symmetry = s.active().and_then(|st| st.symmetry.clone());
