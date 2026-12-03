@@ -67,6 +67,8 @@ fn plain_command_drag_and_outline_drag_keep_their_history_labels() {
     assert_eq!(pixel(&moved, 48), original);
 
     let mut outline = app(Tool::RectMarquee);
+    // Keep the history control independent of the document-center snap.
+    outline.ui.extras.snap = false;
     drag(&mut outline, Modifiers::NONE, Modifiers::NONE);
     assert_eq!(outline.session.active().unwrap().history.undo_label(), Some("Move Selection"));
     assert_eq!(pixel(&outline, 16), original);
