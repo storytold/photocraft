@@ -42,11 +42,28 @@ pub(crate) fn is_shown(app: &PhotocraftApp, id: &str) -> bool {
     app.ui.docking.layout().contains(&id.to_owned())
 }
 
-/// Whether `panel`'s Window menu row is checked: it is in the layout, or, in a column collapsed to icons, its flyout is
-/// open.
+/// Whether `panel` is open: it is in the layout, or, in a column collapsed to icons, its flyout is open. The Window
+/// menu ticks by [`window_menu_checked`].
 pub(crate) fn is_checked(app: &PhotocraftApp, id: &str) -> bool {
     let panel = id.to_owned();
     if app.ui.docking.layout().opens_in_flyout(&panel) { app.ui.flyout.as_ref() == Some(&panel) } else { is_shown(app, id) }
+}
+
+/// Whether `panel`'s Window menu row is checked: it is the active tab of its group, docked or floating, as the
+/// reference application ticks it (#19813); a panel behind another tab is not. A minimized group still ticks its active
+/// tab. Not measured, so as [`is_checked`] has it: a column collapsed to icons ticks the panel whose flyout is open, and
+/// a panel in a stack of entries (no tabs) is ticked while it is in the layout.
+pub(crate) fn window_menu_checked(app: &PhotocraftApp, id: &str) -> bool {
+    let panel = id.to_owned();
+    let layout = app.ui.docking.layout();
+    if layout.opens_in_flyout(&panel) {
+        return app.ui.flyout.as_ref() == Some(&panel);
+    }
+    let Some(place) = layout.place(&panel) else { return false };
+    if let Some(Node::Tabs { panels, active, .. }) = layout.node_of(&place) {
+        return panels.get(*active) == Some(&panel);
+    }
+    layout.group(&place).is_none_or(|group| group.active_panel() == Some(&panel))
 }
 
 /// Whether `panel` shows: the active tab of its group in an expanded column, neither the group minimized nor its column
@@ -1103,3 +1120,7 @@ mod tool_presets_default_width_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod native_tests;
+
+#[cfg(test)]
+#[path = "window_menu_front_tab_check_tests.rs"]
+mod window_menu_front_tab_check_tests;

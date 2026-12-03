@@ -315,7 +315,8 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     Some(match id {
         "window.toggle.dock" => shown("dock"),
         "window.togglePanels" => ["tools", "options", "dock"].into_iter().any(shown),
-        _ => return panel_of(id).map(shown),
+        // A panel's row is ticked while it is the active tab of its group (#19813).
+        _ => return panel_of(id).map(|panel| crate::panel_docking::window_menu_checked(app, panel)),
     })
 }
 
