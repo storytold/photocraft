@@ -164,3 +164,22 @@ fn a_command_shortcut_closes_the_open_blend_list_and_runs() {
     assert!(!list_open(&h), "and closes the list");
     assert_eq!(active_blend(&h), BlendMode::Normal, "the mode is unchanged");
 }
+
+/// A mode hovered in the open list stays previewed while the pointer rests on it: the rows report a hover only when
+/// it moves to another row, so the canvas must not fall back to the document a few frames later.
+#[test]
+fn a_hovered_blend_mode_stays_previewed_while_the_pointer_rests() {
+    let mut h = harness(64, 64);
+    let top = h.state().session.active().unwrap().active_layer.unwrap();
+    open_list(&mut h);
+    let row = h.get_by_label("Multiply").rect();
+    h.hover_at(row.center());
+    h.run_steps(2);
+    let previewed =
+        |h: &mut Harness<'_, Box<PhotocraftApp>>| super::blend_preview::display_doc(h.state_mut(), 0).and_then(|(d, _)| d.layer(top).map(|l| l.blend));
+    assert_eq!(previewed(&mut h), Some(BlendMode::Multiply), "the hovered mode previews");
+    h.run_steps(20);
+    assert_eq!(previewed(&mut h), Some(BlendMode::Multiply), "and keeps previewing while the pointer rests on it");
+    assert!(list_open(&h), "the list is still open");
+    assert_eq!(active_blend(&h), BlendMode::Normal, "nothing is applied");
+}
