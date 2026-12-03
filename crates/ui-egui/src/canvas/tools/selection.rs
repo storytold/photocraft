@@ -275,7 +275,8 @@ impl SelectionProbe for PcSelection {
     fn on_floating(&self, at: Point) -> bool {
         let Some(piece) = &self.piece else { return self.inside_selection(at) };
         let at = Point::new(at.x - f64::from(piece.offset.0), at.y - f64::from(piece.offset.1));
-        piece.outline.as_ref().map_or_else(|| self.inside_selection(at), |outline| covers(outline, at, 0))
+        // A layer-mask piece has no outline of its own and reads the selection, unshifted like every floating piece.
+        piece.outline.as_ref().or(self.selection.as_ref()).is_some_and(|outline| covers(outline, at, 0))
     }
 }
 

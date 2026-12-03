@@ -62,3 +62,56 @@ fn other_zooms_and_shapes_keep_the_plain_hit() {
         }
     }
 }
+
+fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
+    use crate::canvas::{ToolEvent, tool_event};
+    let mods = egui::Modifiers::NONE;
+    tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, mods);
+    tool_event(app, ToolEvent::Move { x: (from[0] + to[0]) / 2.0, y: (from[1] + to[1]) / 2.0, pressure: 1.0 }, mods);
+    tool_event(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, mods);
+    tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, mods);
+}
+
+fn selection_bounds(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
+    app.session.active()?.doc.selection.as_ref().map(|s| s.content_bounds()).filter(|b| !b.is_empty())
+}
+
+/// Done when 2: a press drags the outline exactly where the move-selection cursor shows, and draws elsewhere.
+#[test]
+fn a_press_follows_the_shifted_cursor() {
+    let start = photocraft_geom::Rect::new(450, 250, 750, 450);
+    for (from, moves) in [([450.5, 300.0], false), ([451.5, 300.0], true), ([750.5, 300.0], true), ([751.5, 300.0], false)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+        app.run("select.rect", json!({"x": 450, "y": 250, "width": 300, "height": 200})).unwrap();
+        // The command, not the view field: the harness's first frame would fit the view on screen again.
+        app.run("view.actualPixels", json!({})).unwrap();
+        app.sync_views();
+        app.ui.tool = crate::state::Tool::RectMarquee;
+        drag(&mut app, from, [from[0] - 40.0, from[1] + 60.0]);
+        let after = selection_bounds(&app).expect("a selection after the drag");
+        if moves {
+            assert_eq!(after.width(), start.width(), "a press at {from:?} moves the outline");
+            assert!(after.x0 < start.x0 && after.y0 > start.y0, "the outline moved left and down from {from:?}");
+        } else {
+            assert_ne!(after.width(), start.width(), "a press at {from:?} draws a new selection");
+        }
+    }
+}
+
+/// A floating layer-mask piece has no outline of its own; its hit keeps the plain test like every floating piece.
+#[test]
+fn a_floating_mask_piece_keeps_the_plain_hit() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    app.run("layer.layerMask.revealSelection", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 450, "y": 250, "width": 300, "height": 200})).unwrap();
+    app.run("select.float", json!({"target": "mask"})).unwrap();
+    set_zoom(&mut app, 1.0);
+    let probe = PcSelection::of(&app);
+    assert!(probe.floating(), "the mask part floats");
+    assert!(probe.on_floating(Point::new(450.5, 300.0)), "the first selected column is on the piece");
+    assert!(!probe.on_floating(Point::new(750.5, 300.0)), "the first column past it is off the piece");
+}
