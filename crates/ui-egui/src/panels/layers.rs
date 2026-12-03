@@ -62,6 +62,18 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         panel = panel.start_rename(id);
     }
     let out = panel.show(ui);
+    // A press in the panel marks the key focus it gives the rows as a click's; the mark lasts while the rows keep the
+    // focus, and goes once they lose it with the pointer at rest (Tab elsewhere, a click on another panel).
+    let panel = ui.max_rect();
+    let (pressed_here, pointer_busy) = ctx.input(|i| {
+        let here = i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|at| panel.contains(at));
+        (here, i.pointer.any_down() || i.pointer.any_released())
+    });
+    // A measuring run or a replay reports no focus: only the real run's says where the keys go.
+    if out.requests_taken {
+        app.layers_rows_clicked = pressed_here || (app.layers_rows_clicked && (out.focused || pointer_busy));
+        app.layers_rows_focused = out.focused;
+    }
     if out.requests_taken {
         crate::layer_reveal::take(app);
         app.find_layers_focus = false;
@@ -79,4 +91,29 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         None => app.reorder_preview = None,
     }
     super::layers_events::apply_layers_events(app, &ctx, out.events);
+}
+
+/// The arrow keys of rows a click focused go to the tool, as they do with the canvas focused: the Move tool nudges the
+/// selected layers, a selection tool moves the outline (`move_mods::arrow_key`). A click on a row does not take the
+/// arrows from the canvas in the reference application. A key the tool does not use stays for the rows, and rows
+/// reached with Tab keep their arrows. Runs on the frame's raw input, before the rows' key focus takes the keys.
+pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    if !(app.layers_rows_clicked && app.layers_rows_focused) || ctx.text_edit_focused() {
+        return;
+    }
+    let platform = craft::keymap::Platform::current();
+    let time = raw.time.unwrap_or_else(|| ctx.input(|i| i.time));
+    let outline_open = app.canvas_tools.selection.outline_open();
+    raw.events.retain(|event| {
+        let egui::Event::Key { key, pressed: true, modifiers, .. } = event else { return true };
+        let direction = match key {
+            egui::Key::ArrowLeft => egui::vec2(-1.0, 0.0),
+            egui::Key::ArrowRight => egui::vec2(1.0, 0.0),
+            egui::Key::ArrowUp => egui::vec2(0.0, -1.0),
+            egui::Key::ArrowDown => egui::vec2(0.0, 1.0),
+            _ => return true,
+        };
+        let mods = craft::keymap::Mods::from_egui(modifiers, platform);
+        !crate::move_mods::arrow_key(app, direction, mods, time, outline_open)
+    });
 }

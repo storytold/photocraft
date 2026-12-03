@@ -1,0 +1,66 @@
+//! With the Move tool, an arrow key after a click on Layers panel rows nudges the selected layers, as with the canvas
+//! focused: the click gives the rows key focus, which used to take the arrows to move the panel's selection instead.
+
+use egui::{Event, Modifiers, vec2};
+use egui_kittest::Harness;
+use photocraft_engine::layer_multi_cmds::layer_bounds;
+use serde_json::json;
+
+use crate::state::Tool;
+use crate::{PhotocraftApp, Services};
+
+type Window = Harness<'static, Box<PhotocraftApp>>;
+
+/// The whole window on a document with two filled pixel layers, A and B, and the Move tool.
+fn window() -> Window {
+    let mut w = Harness::builder().with_size(vec2(1400.0, 900.0)).with_pixels_per_point(1.0).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+        for (name, x) in [("A", 20), ("B", 200)] {
+            app.run("layer.new.layer", json!({"name": name})).unwrap();
+            app.run("select.rect", json!({"x": x, "y": 20, "width": 40, "height": 40})).unwrap();
+            app.run("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
+            app.run("select.deselect", json!({})).unwrap();
+        }
+        app.ui.tool = Tool::Move;
+        app
+    });
+    w.run_steps(8);
+    w
+}
+
+fn press_right(w: &mut Window) {
+    for pressed in [true, false] {
+        w.event(Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        w.step();
+    }
+    w.run_steps(3);
+}
+
+/// The left edge of layer `name`'s pixels.
+fn left(w: &Window, name: &str) -> i32 {
+    let st = w.state().session.active().unwrap();
+    layer_bounds(st.doc.layers.iter().find(|l| l.name == name).unwrap()).unwrap().x0
+}
+
+#[test]
+fn an_arrow_after_a_click_on_layer_rows_nudges_the_selected_layers() {
+    for picked in [&["A"][..], &["A", "B"]] {
+        let mut w = window();
+        for (at, name) in picked.iter().enumerate() {
+            let row = crate::layers_panel_nodes::name_point(&w, name);
+            crate::layers_panel_nodes::click(&mut w, row, if at == 0 { Modifiers::NONE } else { Modifiers::COMMAND });
+        }
+        let selected = w.state().session.active().unwrap().selected_layers().to_vec();
+        assert_eq!(selected.len(), picked.len(), "{picked:?}: the clicks select the rows");
+        let before: Vec<i32> = ["A", "B"].iter().map(|n| left(&w, n)).collect();
+        press_right(&mut w);
+        assert_eq!(w.state().session.active().unwrap().selected_layers(), selected.as_slice(), "{picked:?}: the arrow keeps the panel's selection");
+        for (name, was) in ["A", "B"].iter().zip(before) {
+            let moved = left(&w, name) > was;
+            assert_eq!(moved, picked.contains(name), "{picked:?}: {name} moves exactly when it is selected");
+        }
+    }
+}
