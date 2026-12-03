@@ -2,6 +2,9 @@ use serde_json::json;
 
 use super::*;
 
+#[path = "combine_shapes_hidden_top_layer_tests.rs"]
+mod combine_shapes_hidden_top_layer_tests;
+
 #[test]
 fn stroke_validation_rejects_hostile_values_without_editing_history() {
     let mut s = session(100, 80, 8);
@@ -88,7 +91,8 @@ fn gradient_stroke_round_trips_every_gradient_field() {
         "opacityStops": [[1.0, 0.25], [0.0, 1.0]], "midpoints": [0.25], "offset": [0.125, -0.25], "dither": true, "align": false,
     }});
     let r = s.execute("shape.edit", json!({"layer": id, "stroke": {"color": gradient}})).unwrap();
-    let Some(Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align }) = shape(&s, id).stroke.map(|st| st.paint)
+    let Some(Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ }) =
+        shape(&s, id).stroke.map(|st| st.paint)
     else {
         panic!("a gradient stroke")
     };
@@ -1296,12 +1300,11 @@ fn combine_shapes_fails_gracefully() {
         }
     }
     assert_eq!(s.active().unwrap().history.past_len(), history);
-    // Locked layers refuse the merge without touching the document.
+    // Locks do not block the merge (#18452).
     s.execute("layer.lockLayers", json!({"all": true})).unwrap();
     assert!(doc(&s).effective_locks(LayerId(a)).all);
-    let before = doc(&s).clone();
-    assert!(s.execute("layer.combineShapes.unite", json!({})).is_err());
-    assert_eq!(*doc(&s), before);
+    s.execute("layer.combineShapes.unite", json!({})).unwrap();
+    assert!(doc(&s).layer(LayerId(a)).is_none(), "the locked layers merge");
 }
 
 #[test]

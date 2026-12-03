@@ -139,7 +139,21 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     let q = Value::Object(o);
     let st = WebSettings::from_params(&q, cmd)?;
     let (wdoc, _, _) = web_document(&doc, &json!({}), &st)?;
-    let buf = photocraft_compose::flatten(&wdoc);
+    let mut buf = photocraft_compose::flatten(&wdoc);
+    // A new 32-bit RGB document can be untagged. Encode its linear composite
+    // when exporting sRGB PNG. Tagged documents use web_document's ICC conversion.
+    if fmt == "png"
+        && st.convert_to_srgb
+        && doc.mode == photocraft_color::ColorMode::Rgb
+        && doc.depth == photocraft_color::SampleType::F32
+        && doc.icc_profile.is_none()
+    {
+        for [r, g, b, _] in &mut buf.px {
+            *r = photocraft_color::convert::linear_to_srgb(*r);
+            *g = photocraft_color::convert::linear_to_srgb(*g);
+            *b = photocraft_color::convert::linear_to_srgb(*b);
+        }
+    }
     let xmp = web_xmp(&doc, st.metadata);
     let exif = web_exif(&doc, st.metadata);
     let opt = optimize(
@@ -157,3 +171,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     crate::automate_cmds::fire_event(s, "export");
     Ok(json!({"path": path, "format": fmt, "bytes": opt.bytes.len(), "warnings": web_warnings(&st, exif, wdoc.resolution_dpi)}))
 }
+
+#[cfg(test)]
+#[path = "quick_export_32bit_tests.rs"]
+mod quick_export_32bit_tests;

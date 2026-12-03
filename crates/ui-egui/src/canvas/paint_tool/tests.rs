@@ -500,6 +500,8 @@ fn painting_a_group_is_refused_at_the_press_with_a_message() {
             Tool::MagicEraser => "Could not use the magic eraser because the pixels in a group cannot be edited without merging the group.".to_string(),
             Tool::Gradient => "Could not use the gradient tool because the pixels in a group cannot be edited without merging the group.".to_string(),
             Tool::PaintBucket => "Could not use the paint bucket because the pixels in a group cannot be edited without merging the group.".to_string(),
+            // The Clone Stamp's own text with Sample: Current Layer (#12608).
+            Tool::CloneStamp => "Could not use the clone stamp tool because the source is a group.".to_string(),
             _ => format!("Could not use the {} because the target layer is a group.", tool.label()),
         };
         assert_eq!(errors(&app)[seen..], [want], "{tool:?}");

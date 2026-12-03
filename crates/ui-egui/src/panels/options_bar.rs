@@ -8,9 +8,10 @@ use craft::behavior::{EditEvents, IconId, NumberCodec};
 use craft::ui::bars::{Bar, BarHome, BarKind, BarOutput, BarTool};
 use craft::ui::buttons::{IconButton, PopupMark, ToggleButton};
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, MemoProps, MemoView, Outbox, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
+use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
 use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft::ui::text::{NumberField, RangeAlert};
@@ -268,8 +269,8 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut sent = Vec::new();
     let props = LeadProps {
         home_on: on,
-        // With no documents and auto-show on, Home can't be dismissed (there is nothing behind it).
-        home_enabled: documents > 0 || !auto,
+        // Escape can reveal an empty workspace even while auto-show remains on.
+        home_enabled: documents > 0 || !on,
         tool: app.ui.tool,
         warping: app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()),
         out: Outbox::new(&mut sent),
@@ -277,7 +278,7 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let _ = MemoView::new("bar-lead", props, lead_view).show(ui);
     for event in sent {
         match event {
-            LeadEvent::Home => app.ui.chrome.home = if on { None } else { Some(documents) },
+            LeadEvent::Home => crate::canvas::start_screen::toggle_home(app),
             LeadEvent::Reset(reset) => {
                 if let Err(e) = crate::menus::invoke(app, ui.ctx(), reset.command(), json!({})) {
                     app.ui.status = e;
@@ -287,30 +288,34 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The bar lead's view.
+/// The bar lead's view. Its members sit in a row of their own: a memoized view's children take no slots on the bar's
+/// line, so without the row they would stand at the top of the view, the small arrow above the icon's middle (#17946).
 fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
-    let home = BarHome::new(tl!("Home").to_owned(), Bind::given(props.home_on)).enabled(props.home_enabled).show(ui);
-    if home.events.value().is_some() {
-        props.out.send(LeadEvent::Home);
-    }
-    let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).show(ui);
-    // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
-    let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
-    if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
-        props.out.send(LeadEvent::Reset(reset));
-    }
+    let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| {
+        let home = BarHome::new(tl!("Home").to_owned(), Bind::given(props.home_on)).enabled(props.home_enabled).show(ui);
+        if home.events.value().is_some() {
+            props.out.send(LeadEvent::Home);
+        }
+        let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).show(ui);
+        // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
+        let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
+        if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
+            props.out.send(LeadEvent::Reset(reset));
+        }
+    });
 }
 
 /// The Mode, Opacity and Flow of the stamp tools, Healing and Art History: the tool's own brush's, kept per tool like its
 /// size. Art History has no Mode (the engine paints Normal) and no Flow.
 fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     let brush = (*app.session.tools.brush).clone();
-    // An Indexed Color document names the Clone Stamp's and the Pattern Stamp's Normal "Threshold"
-    // (#12613, #12887); the other entries weren't measured there.
-    let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed);
-    let threshold = crate::retouch_ui::clone_stamp_indexed(app) || (tool == Tool::PatternStamp && indexed);
-    // Pattern Stamp's list has Behind, greyed on the Background.
-    let entries = fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), threshold);
+    let doc_mode = app.session.active().map(|st| st.doc.mode);
+    let entries = if tool == Tool::HistoryBrush {
+        fill::history_brush_mode_entries(doc_mode)
+    } else {
+        let threshold = doc_mode == Some(photocraft_doc::ColorMode::Indexed) && matches!(tool, Tool::CloneStamp | Tool::PatternStamp);
+        fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), threshold)
+    };
     if !entries.is_empty() {
         let current = if tool == Tool::Healing && app.ui.tool_options.healing_replace {
             PaintMode::HealingReplace
@@ -495,3 +500,7 @@ mod options_bar_search_button_tests;
 #[cfg(test)]
 #[path = "../options_bar_workspace_switcher_tests.rs"]
 mod options_bar_workspace_switcher_tests;
+
+#[cfg(test)]
+#[path = "options_bar/history_brush_indexed_mode_menu_tests.rs"]
+mod history_brush_indexed_mode_menu_tests;
