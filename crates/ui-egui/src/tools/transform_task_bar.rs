@@ -32,11 +32,13 @@ fn shown_id() -> egui::Id {
 fn open_box(app: &PhotocraftApp) -> Option<&FreeTransform> {
     let active = app.session.active()?;
     let preview = app.transform_preview.as_ref()?;
+    let chrome = craft::ui::shell::chrome_state(app.ctx(), egui::ViewportId::ROOT);
     if !app.ui.panels.context_task_bar
         || app.ui.tool == Tool::Crop
         || app.dialog_open()
-        // Tab in Standard Screen Mode takes the task bar down with the chrome (#16841).
-        || crate::view_cmds::chrome_hiding(app)
+        // Tab hides the editor chrome and Shift+Tab hides the dock while keeping the tool controls.
+        || chrome.chrome_hidden
+        || chrome.panels_hidden
         || preview.doc.id != active.doc.id
         || crate::transform_tool::committing(app).is_some()
     {
@@ -120,3 +122,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
         ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
     }
 }
+
+#[cfg(test)]
+#[path = "task_bar_shift_tab_hide_tests.rs"]
+mod task_bar_shift_tab_hide_tests;
