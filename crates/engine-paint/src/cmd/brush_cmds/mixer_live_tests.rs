@@ -33,7 +33,7 @@ fn mixer_brush_refuses_adjustment_content_and_still_paints_its_mask() {
     let history = current.history.past_len();
     let paint = s.tools.mixer.clone();
     let err = s.execute("paint.mixerBrush", stroke.clone()).unwrap_err();
-    assert!(err.to_string().contains("the target layer has no layer mask"), "{err}");
+    assert_eq!(err.to_string(), "layer has no mask");
     stroke["target"] = json!("pixels");
     let err = s.execute("paint.mixerBrush", stroke).unwrap_err();
     assert_eq!(err.to_string(), refused);
