@@ -1839,3 +1839,67 @@ fn invalid_object_pressure_presence_rejects_the_whole_stroke_without_document_ch
         }
     }
 }
+
+#[test]
+fn sampled_even_tip_symmetry_preserves_mirrored_geometry_in_live_and_committed_strokes() {
+    for depth in [8, 16] {
+        for mode in ["vertical", "horizontal", "dual"] {
+            // Include an axis-coincident original: dropping duplicate passes must not change its anchor.
+            for point in [[55.0, 45.0], [100.0, 80.0]] {
+                let mut s = crate::session();
+                s.execute("file.new", json!({"width":200,"height":160,"depth":depth,"background":"transparent"})).unwrap();
+                s.execute("paint.setSymmetry", json!({"mode":mode,"center":[100,80]})).unwrap();
+                let brush = BrushSettings { size: 40.0, tip: TipShape::Sampled(GrayTile::from_fn(4, 4, |_, _| 1.0)).into(), ..Default::default() };
+                let params = json!({"points":[point],"brush":brush,"color":"#000000","seed":7});
+                let live = LiveStroke::begin(&s, &params).unwrap();
+                s.execute("paint.stroke", params).unwrap();
+                let actual = surface(&s);
+                let st = s.active().unwrap();
+                let preview = live.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+                let tolerance = if depth == 8 { 1.0 / 255.0 + 1e-6 } else { 1.0 / 65535.0 + 1e-6 };
+                assert!(actual.rgba(point[0] as i32, point[1] as i32)[3] > 0.9);
+                for y in 0..160 {
+                    for x in 0..200 {
+                        let alpha = actual.rgba(x, y)[3];
+                        assert!((alpha - preview.rgba(x, y)[3]).abs() <= tolerance, "preview {depth} {mode} {point:?} {x},{y}");
+                        let (mx, my) = match mode {
+                            "vertical" => (199 - x, y),
+                            "horizontal" => (x, 159 - y),
+                            _ => (199 - x, 159 - y),
+                        };
+                        assert!((alpha - actual.rgba(mx, my)[3]).abs() <= tolerance, "mirror {depth} {mode} {point:?} {x},{y}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn enlarged_odd_tip_fringe_stays_clipped_while_shifted_even_tip_survives_live_and_commit() {
+    // Original solid sampled masks; odd output preserves the geometric-anchor crop while
+    // the even source retains the earlier shifted-hotspot fringe fix.
+    for depth in [8, 16] {
+        for source in [1, 4] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width":260,"height":260,"depth":depth,"background":"transparent"})).unwrap();
+            let brush = BrushSettings { size: 128.0, tip: TipShape::Sampled(GrayTile::from_fn(source, source, |_, _| 1.0)).into(), ..Default::default() };
+            let params = json!({"points":[[128.5,128.5]],"brush":brush,"color":"#000000","seed":7});
+            let live = LiveStroke::begin(&s, &params).unwrap();
+            s.execute("paint.stroke", params).unwrap();
+            let actual = surface(&s);
+            let st = s.active().unwrap();
+            let preview = live.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+            assert!(same_pixels(&actual, preview, Rect::new(0, 0, 260, 260)), "live/commit {source}×{source} depth{depth}");
+            for (x, y) in [(34, 128), (128, 34)] {
+                let fringe = actual.rgba(x, y)[3];
+                if source == 1 {
+                    assert_eq!(fringe, 0.0, "an unchanged odd hotspot keeps the original crop");
+                } else {
+                    assert!(fringe > 0.0, "the shifted even hotspot keeps its bilinear fringe");
+                }
+            }
+            assert!(actual.rgba(128, 128)[3] > 0.9);
+        }
+    }
+}
