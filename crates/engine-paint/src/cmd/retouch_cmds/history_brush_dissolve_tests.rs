@@ -123,3 +123,35 @@ fn normal_mode_and_rgb_dissolve_keep_todays_behaviour() {
     let rgb_mid = rgba8(&rgb, CENTRE, CENTRE)[0];
     assert!(rgb_mid > 10 && rgb_mid < 245, "RGB Dissolve keeps today's behaviour: got {rgb_mid}");
 }
+
+/// The live stroke (what the canvas draws, and offers on release) scatters exactly as the command
+/// does without live pixels, in Indexed Color and Bitmap documents.
+#[test]
+fn live_stroke_matches_the_direct_command() {
+    use super::super::{LiveRetouch, LiveRetouchExt};
+    let p = json!({"points": [[CENTRE - 6, CENTRE], [CENTRE + 6, CENTRE]], "size": 40, "hardness": 0, "opacity": 50, "mode": "Dissolve", "snapshot": 0});
+    for (name, make) in [("Indexed", indexed_session as fn() -> Session), ("Bitmap", bitmap_session)] {
+        let mut direct = make();
+        direct.execute("paint.historyBrush", p.clone()).unwrap();
+
+        let mut offered = make();
+        let id = offered.active().unwrap().active_layer.unwrap();
+        let live = LiveRetouch::begin(&offered, "paint.historyBrush", &p).unwrap();
+        let live_px: Vec<_> = (0..80).flat_map(|y| (0..80).map(move |x| (x, y))).map(|(x, y)| live_rgba8(&live, id, x, y)).collect();
+        offered.offer_live_retouch(live).unwrap();
+        let r = offered.execute("paint.historyBrush", p.clone()).unwrap();
+        assert_eq!(r["fromLive"], json!(true), "{name}: the live pixels were taken over");
+
+        let expect: Vec<_> = (0..80).flat_map(|y| (0..80).map(move |x| (x, y))).map(|(x, y)| rgba8(&direct, x, y)).collect();
+        assert!(live_px == expect, "{name}: the live stroke differs from the direct command");
+        let got: Vec<_> = (0..80).flat_map(|y| (0..80).map(move |x| (x, y))).map(|(x, y)| rgba8(&offered, x, y)).collect();
+        assert!(got == expect, "{name}: the committed live stroke differs from the direct command");
+        let scattered = expect.iter().filter(|px| **px != expect[0]).count();
+        assert!(scattered > 0, "{name}: the stroke changed pixels");
+    }
+}
+
+fn live_rgba8(live: &super::super::LiveRetouch, id: photocraft_doc::LayerId, x: i32, y: i32) -> [u8; 4] {
+    let p = live.doc.layer(id).unwrap().surface().unwrap().rgba(x, y);
+    p.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+}

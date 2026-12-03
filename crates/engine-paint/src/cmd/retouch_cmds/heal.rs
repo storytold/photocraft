@@ -169,6 +169,12 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
     }
 }
 
+/// Whether a History Brush stroke scatters whole source pixels (#17839): Dissolve on pixels in an
+/// Indexed Color or Bitmap document. The commit and the live stroke share this condition.
+pub(super) fn history_brush_scatters(mode: BlendMode, p: &Value, doc_mode: photocraft_color::ColorMode) -> bool {
+    mode == BlendMode::Dissolve && super::targets_pixels(p) && matches!(doc_mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap)
+}
+
 /// `paint.historyBrush`: paints the stroke from the `history_source` surface. With `eraseToHistory`
 /// it is the Eraser's Erase to History, and its History row says History Eraser.
 pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
@@ -200,10 +206,7 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         let paint = Region::read(&src, bounds);
         // #17839: in Indexed Color and Bitmap documents, Dissolve scatters whole source pixels
         // with probability coverage × opacity instead of blending.
-        let scatter = mode == BlendMode::Dissolve
-            && super::targets_pixels(p)
-            && matches!(pre.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap);
-        if scatter {
+        if history_brush_scatters(mode, p, pre.mode) {
             let mix =
                 photocraft_paint::retouch::CoverageMix { rect: bounds, cov: &cov, opacity: stroke.brush.opacity, selection: sel, lock_transparency: lock };
             Ok(photocraft_paint::retouch::restore_coverage_dissolve(surf, &mix, &paint, stroke.brush.seed))
