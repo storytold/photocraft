@@ -52,6 +52,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use photocraft_paint::presets::renamed_builtin_group;
 use photocraft_paint::tile::PREVIEW_SIDE;
 use photocraft_paint::{BrushPreset, BrushSettings, GrayTile, Pattern, PresetCaptures, StoredTile, TipShape};
 use serde::{Deserialize, Serialize};
@@ -716,7 +717,12 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
                 store.tips.insert(h.clone(), *sz);
             }
         }
-        presets.extend(items.iter().cloned());
+        presets.extend(items.iter().cloned().map(|mut preset| {
+            if let Some(name) = renamed_builtin_group(&preset.group) {
+                preset.group = name.into();
+            }
+            preset
+        }));
         store.groups.insert(file, Synced { presets: items, tips: hashes, bytes: size, stale });
     }
     store.skipped = skipped;
@@ -924,6 +930,7 @@ impl PresetStore {
             }
         }
         let mut files = Vec::with_capacity(order.len());
+        let mut failed_groups = HashSet::new();
         for (group, idx) in &order {
             let file = group_file_name(group);
             files.push(file.clone());
@@ -935,6 +942,7 @@ impl PresetStore {
                 continue;
             }
             if self.skipped.contains(&file) {
+                failed_groups.insert(group.as_str());
                 self.warnings.push(format!(
                     "Couldn't save brush presets `{}`: {file} could not be read, so it was left unchanged",
                     if group.is_empty() { "(ungrouped)" } else { group }
@@ -943,11 +951,21 @@ impl PresetStore {
             }
             let mut items: Vec<&mut BrushPreset> = std::sync::Arc::make_mut(presets).iter_mut().filter(|p| !p.builtin && p.group == *group).collect();
             if let Err(e) = self.write_group(&file, group, &mut items) {
+                failed_groups.insert(group.as_str());
                 self.warnings.push(format!("Couldn't save brush presets `{}`: {e}", if group.is_empty() { "(ungrouped)" } else { group }));
             }
         }
-        // Groups that are gone.
-        let gone: Vec<String> = self.groups.keys().filter(|f| !files.contains(f)).cloned().collect();
+        // Keep a legacy group until its renamed replacement has been saved. The original
+        // group also keeps its sampled tips referenced if the replacement could not be written.
+        let gone: Vec<String> = self
+            .groups
+            .iter()
+            .filter(|(file, saved)| {
+                !files.contains(file)
+                    && !saved.presets.first().and_then(|preset| renamed_builtin_group(&preset.group)).is_some_and(|group| failed_groups.contains(group))
+            })
+            .map(|(file, _)| file.clone())
+            .collect();
         for f in gone {
             match self.backend.remove(&f) {
                 Ok(()) => drop(self.groups.remove(&f)),
