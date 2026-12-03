@@ -249,6 +249,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "webpQuality" => "Quality",
         "notificationAutoHide" => "Auto Hide Notifications",
         "notificationDurationSeconds" => "Notification Duration (seconds)",
+        "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
         "bundleNudges" => "Bundle Arrow-Key Nudges",
         "nudgeBundlePauseMs" => "Nudge Bundle Pause (ms)",
         "showReferencePoint" => "Show Reference Point when using Transform",
