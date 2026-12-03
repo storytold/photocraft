@@ -54,18 +54,22 @@ fn dropdown(h: &mut Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
     h.query_all(by().role(Role::ListBoxOption)).map(|n| label(&n)).collect()
 }
 
-/// The four categories, in the order the dialog lists them, and the dropdown's own AccessKit value
-/// reads the category in use.
+/// The categories in the order the dialog lists them, and the dropdown's own AccessKit value reads
+/// the category in use. Panel Menus and Taskspaces are declared, but the dialog leaves an empty
+/// category out of the dropdown, and PhotoCraft has no rows for them yet (#14447 and the taskspace
+/// rows of #14315), so today's list is the two that hold rows.
 #[test]
-fn the_shortcuts_for_dropdown_lists_the_four_categories_in_order() {
+fn the_shortcuts_for_dropdown_lists_the_categories_in_order() {
     let mut h = harness();
     open(&mut h);
     let combo = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Show")).expect("the Shortcuts For dropdown");
     assert_eq!(combo.accesskit_node().value().as_deref(), Some("Application Menus"), "the combo box names the category in use");
-    assert_eq!(dropdown(&mut h), ["Application Menus", "Panel Menus", "Tools", "Taskspaces"]);
+    assert_eq!(dropdown(&mut h), ["Application Menus", "Tools"]);
     choose(&mut h, TOOL_AREA);
     let combo = h.query_all_by_role(Role::ComboBox).find(|n| label(n).starts_with("Show")).expect("the Shortcuts For dropdown");
     assert_eq!(combo.accesskit_node().value().as_deref(), Some("Tools"), "the combo box follows the choice");
+    // The four categories the app declares, in the order they are listed once they hold rows.
+    assert_eq!(shortcuts_for().iter().map(|area| area.label).collect::<Vec<_>>(), ["Application Menus", "Panel Menus", "Tools", "Taskspaces"]);
 }
 
 /// The dialog opens on Application Menus: the menu commands are listed, the tool rows are not.
@@ -80,8 +84,8 @@ fn the_dialog_opens_on_application_menus() {
     assert!(!shown.iter().any(|row| row.starts_with("Next ")), "a group's next tool is a tool key, not a menu command: {shown:?}");
 }
 
-/// Switching the category re-scopes the rows: Tools lists the tool rows and leaves the menu
-/// commands out, Panel Menus and Taskspaces list what PhotoCraft has for them.
+/// Switching the category re-scopes the rows: Tools lists the tool rows and leaves the menu commands
+/// out, and switching back lists the menu commands again.
 #[test]
 fn switching_the_category_lists_only_that_category() {
     let mut h = harness();
@@ -91,16 +95,6 @@ fn switching_the_category_lists_only_that_category() {
     let tools = rows(&mut h);
     assert!(tools.iter().any(|row| row.starts_with("Move Tool")), "the tool rows are listed: {tools:?}");
     assert!(!tools.iter().any(|row| row.starts_with("Copy")), "the menu commands are out: {tools:?}");
-
-    choose(&mut h, PANEL_AREA);
-    let panels = rows(&mut h);
-    assert!(panels.iter().any(|row| row == "Actions"), "the panel commands are listed: {panels:?}");
-    assert!(!panels.iter().any(|row| row.starts_with("Move Tool")), "the tool rows are out: {panels:?}");
-
-    choose(&mut h, TASKSPACES_AREA);
-    let taskspaces = rows(&mut h);
-    assert!(taskspaces.iter().any(|row| row.starts_with("Select and Mask")), "the workspaces are listed: {taskspaces:?}");
-    assert!(!taskspaces.iter().any(|row| row.starts_with("Copy")), "the menu commands are out: {taskspaces:?}");
 
     choose(&mut h, MENU_AREA);
     assert_eq!(area(h.state()), MENU_AREA);
@@ -149,6 +143,30 @@ fn every_row_of_the_catalog_has_exactly_one_category() {
     // A tool stays with the tools.
     let pencil = rows.iter().find(|row| row.command.id == "tools.select.pencil").expect("the Pencil row");
     assert_eq!(category_of(pencil), Some(TOOL_AREA));
+}
+
+/// A panel toggle and a workspace-opening command stay under Application Menus, where their menus
+/// list them. Panel Menus holds the panels' own flyout commands and Taskspaces the keys used inside
+/// a workspace; PhotoCraft has neither yet, so only the tool rail leaves Application Menus.
+#[test]
+fn panel_toggles_and_workspace_openers_stay_under_application_menus() {
+    let mut h = harness();
+    open(&mut h);
+    let rows = h.state().prefs_rt.shortcuts.as_ref().expect("the dialog is open").keymap.catalog().to_vec();
+    let of = |id: &str| category_of(rows.iter().find(|row| row.command.id == id).unwrap_or_else(|| panic!("{id} is a row")));
+    assert_eq!(of("window.panel.actions"), Some(MENU_AREA), "Window > Actions keeps its menu place");
+    assert_eq!(of("type.panels.character"), Some(MENU_AREA), "Type > Panels > Character Panel keeps its menu place");
+    assert_eq!(of("select.selectAndMask"), Some(MENU_AREA), "Select > Select and Mask… keeps its menu place");
+    assert_eq!(of("edit.contentAwareFill"), Some(MENU_AREA), "Edit > Content-Aware Fill… keeps its menu place");
+    // Only the tool rail leaves Application Menus for now.
+    assert_eq!(of("tools.select.pencil"), Some(TOOL_AREA));
+    let areas = shortcuts_for();
+    let holds = |id: &str, command: &str| {
+        let row = rows.iter().find(|row| row.command.id == command).expect(command);
+        areas.iter().find(|area| area.id == id).is_some_and(|area| (area.rows)(row))
+    };
+    assert!(!holds(PANEL_AREA, "window.panel.actions"), "Panel Menus waits for the flyout rows (#14447)");
+    assert!(!holds(TASKSPACES_AREA, "select.selectAndMask"), "Taskspaces waits for the keys used inside a workspace");
 }
 
 /// The category the dialog last showed is the one it opens on, including after Cancel.

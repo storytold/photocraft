@@ -48,14 +48,21 @@ fn is_tool(b: &craft::keymap::CommandDef) -> bool {
     matches!(b.kind, craft::keymap::CommandKind::Tool { .. })
 }
 
-/// Whether the command shows or hides a panel.
+/// The commands of the panels' own flyout menus, and the keys used inside a workspace: PhotoCraft has
+/// no rows for either yet (#14447 brings the flyout rows, the taskspace rows of #14315 the keys used
+/// inside a workspace), so these two categories are empty. The panel toggles and the commands that
+/// open a workspace stay under Application Menus, in the menu that lists them.
+const PANEL_ROWS: [&str; 0] = [];
+const TASKSPACE_ROWS: [&str; 0] = [];
+
+/// Whether the command is one of the panel flyout commands.
 fn is_panel(b: &craft::keymap::CommandDef) -> bool {
-    b.command.id.starts_with("window.panel.") || b.command.id.starts_with("type.panels.")
+    PANEL_ROWS.contains(&b.command.id.as_str())
 }
 
-/// Whether the command opens one of the full-window workspaces PhotoCraft has.
+/// Whether the command is a key used inside one of the workspaces.
 fn is_taskspace(b: &craft::keymap::CommandDef) -> bool {
-    crate::dialogs::distort_ui::WORKSPACES.contains(&b.command.id.as_str())
+    TASKSPACE_ROWS.contains(&b.command.id.as_str())
 }
 
 /// Whether the command belongs to the tool rail: a tool, or one of its keys (the group's next tool,
