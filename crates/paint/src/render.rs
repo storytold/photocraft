@@ -319,17 +319,30 @@ impl BrushContext {
         // Only binary, untransformed native/enlarged primary tips were measured. Keep grey,
         // transformed, jittered, dual and reduced-size mip sampling on their existing mapping.
         let b = &self.brush;
+        let sd = &b.shape_dynamics;
         self.pixel_hotspot
             && m.binary
             && !dual
             && !b.dual_brush.enabled
             && !b.aliased
+            && !b.pressure_size
             && d.angle == 0.0
             && d.roundness == 1.0
             && !d.flip_x
             && !d.flip_y
             && d.proj_scale >= 0.999
-            && (!b.shape_dynamics.enabled || b.shape_dynamics.size.jitter == 0.0)
+            // Eligibility belongs to the stroke, not an accidentally axis-aligned dab. Otherwise
+            // Direction or flip jitter switches between anchors by half a scaled source pixel.
+            && (!sd.enabled
+                || (sd.size.control == crate::Control::Off
+                    && sd.size.jitter == 0.0
+                    && sd.angle.control == crate::Control::Off
+                    && sd.angle.jitter == 0.0
+                    && sd.roundness.control == crate::Control::Off
+                    && sd.roundness.jitter == 0.0
+                    && !sd.flip_x_jitter
+                    && !sd.flip_y_jitter
+                    && !sd.brush_projection))
             && m.levels.first().is_some_and(|(w, h, _)| 2.0 * d.radius >= *w.max(h) as f32)
     }
 
@@ -1122,6 +1135,15 @@ impl StrokeRenderer {
             dual_area_left: MAX_STROKE_DAB_AREA,
             refused: false,
         }
+    }
+
+    /// Keep the geometric sampled-tip anchor for a symmetry pass. Reflecting input points
+    /// without reflecting the off-centre pixel hotspot would translate both passes in the same
+    /// direction. All passes, including the original and an axis-coincident stroke, must agree.
+    /// Set this before pushing any points; the ordinary measured single-tip mapping is unchanged.
+    pub fn with_geometric_sampled_anchor(mut self) -> Self {
+        self.ctx.pixel_hotspot = false;
+        self
     }
 
     /// Only paint where a dab can reach inside `clip` (the target's paintable area): a dab whose

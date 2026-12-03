@@ -182,3 +182,54 @@ fn an_enlarged_small_tip_keeps_coverage_past_the_old_centered_square_in_the_real
         assert!((coverage(&surface, 128, 34) - 0.0625).abs() <= tolerance + 1e-6, "the vertical fringe is retained too");
     }
 }
+
+#[test]
+fn direction_control_keeps_one_anchor_across_the_axis_aligned_transition() {
+    let mut b = brush(10, 10, 40.0);
+    b.shape_dynamics.enabled = true;
+    b.shape_dynamics.angle.control = crate::Control::Direction;
+    let points = [StrokePoint::new(60.5, 60.5, 1.0), StrokePoint::new(120.5, 60.5, 1.0), StrokePoint::new(180.5, 61.5, 1.0)];
+    for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
+        let mut actual = StrokeRenderer::new(&b, Some(format), 1.0).record_dabs();
+        actual.push(&points);
+        actual.finish();
+        assert!(actual.dabs().iter().any(|d| d.angle == 0.0));
+        assert!(actual.dabs().iter().any(|d| d.angle != 0.0));
+        // Independent pre-change mapping: formatless BrushContext always uses the geometric anchor.
+        let old = BrushContext::new(&b);
+        for d in actual.dabs().iter().filter(|d| d.angle == 0.0).take(1).chain(actual.dabs().iter().filter(|d| d.angle != 0.0).take(1)) {
+            let rect = rect_around(d, 50.0);
+            assert_eq!(raster(&actual.ctx, d, false, rect), raster(&old, d, false, rect), "angle {}", d.angle);
+        }
+        let mut expected = StrokeRenderer::new(&b, Some(format), 1.0);
+        expected.ctx = old;
+        expected.push(&points);
+        expected.finish();
+        let pre = Surface::new(format);
+        let mut a = pre.clone();
+        let mut e = pre.clone();
+        actual.composite(&pre, &mut a, None, false, true);
+        expected.composite(&pre, &mut e, None, false, true);
+        for y in 30..95 {
+            for x in 30..215 {
+                assert_eq!(a.pixel(x, y), e.pixel(x, y), "{format:?} at {x},{y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn flip_jitter_keeps_the_geometric_anchor_for_both_generated_flip_states() {
+    let mut b = brush(10, 10, 40.0);
+    b.shape_dynamics.enabled = true;
+    b.shape_dynamics.flip_x_jitter = true;
+    let mut renderer = StrokeRenderer::new(&b, Some(PixelFormat::RGBA16), 1.0).record_dabs();
+    renderer.push(&[StrokePoint::new(60.5, 60.5, 1.0), StrokePoint::new(180.5, 60.5, 1.0)]);
+    renderer.finish();
+    let old = BrushContext::new(&b);
+    for flipped in [false, true] {
+        let d = renderer.dabs().iter().find(|d| d.flip_x == flipped).expect("both jitter states occur");
+        let rect = rect_around(d, 50.0);
+        assert_eq!(raster(&renderer.ctx, d, false, rect), raster(&old, d, false, rect), "flip_x={flipped}");
+    }
+}
