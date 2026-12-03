@@ -598,7 +598,7 @@ impl BrushContext {
                 val = texture_combine(b.texture.mode, 1.0, self.texture_at(rect.x0 + (i % w) as i32, rect.y0 + (i / w) as i32), d.depth);
             }
             if wet {
-                val *= wet_factor(1.0 - *dp);
+                val = wet_coverage(val, 1.0 - *dp, None);
             }
             mods[i] = val * d.alpha;
         }
