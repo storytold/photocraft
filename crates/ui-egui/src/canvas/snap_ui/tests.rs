@@ -95,6 +95,33 @@ fn rotate_view_move_excludes_its_own_layer_after_releasing_command() {
 }
 
 #[test]
+fn rotate_view_uses_the_point_picked_layer_for_the_first_snap_sample() {
+    for (first_x, expected_dx) in [(63.0, 3), (323.0, 260)] {
+        let mut app = app_with_box();
+        let st = app.session.active().unwrap();
+        let mover = st.active_layer.unwrap();
+        let target = st.doc.walk().into_iter().find(|(_, _, layer)| layer.name == "target").unwrap().2.id;
+        app.run("layer.select", json!({"layer": target.0})).unwrap();
+        app.ui.tool = Tool::RotateView;
+        app.ui.tool_options.move_auto_select = false;
+        app.ui.extras.snap = true;
+        app.ui.view.show.smart_guides = true;
+
+        tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 60.0, pressure: 1.0 }, egui::Modifiers::COMMAND);
+        assert_eq!(app.session.active().unwrap().active_layer, Some(target), "the point pick waits for the drag");
+        let first = tool_event_response(&mut app, ToolEvent::Move { x: first_x, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE);
+        assert_eq!(app.session.active().unwrap().active_layer, Some(mover), "the drag uses the press modifiers for the pick");
+        assert_eq!(app.canvas_tools.mover.offset().unwrap().0, expected_dx, "the first sample uses the picked layer's exclusions");
+        assert_eq!(has_line(&first.snapped, 300.0), expected_dx == 260, "the previously selected layer remains a snap target");
+
+        let next = tool_event_response(&mut app, ToolEvent::Move { x: 322.0, y: 101.0, pressure: 1.0 }, egui::Modifiers::NONE);
+        assert!(has_line(&next.snapped, 300.0), "the following sample still snaps to the unrelated layer");
+        tool_event(&mut app, ToolEvent::Up { x: 322.0, y: 101.0 }, egui::Modifiers::NONE);
+        assert_eq!(mover_bounds(&app).x0, 300);
+    }
+}
+
+#[test]
 fn rotate_view_move_does_not_draw_a_guide_to_its_own_edge() {
     let mut app = app_with_box();
     app.ui.tool = Tool::RotateView;

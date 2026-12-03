@@ -156,8 +156,8 @@ fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> Arc<SnapTarg
     targets_with_options(app, idx, exclude, options(app))
 }
 
-/// Once a Move gesture owns the press, Smart Guides use its actual kind to exclude targets.
-pub(crate) fn move_guide_targets(app: &PhotocraftApp, idx: usize, mut options: SnapOptions, moving_pixels: bool) -> Arc<SnapTargets> {
+/// Once a Move gesture owns the press, use its actual kind and selection to exclude targets.
+pub(crate) fn move_snap_targets(app: &PhotocraftApp, idx: usize, mut options: SnapOptions, moving_pixels: bool) -> Arc<SnapTargets> {
     options.selection = !selection_moves(app, moving_pixels);
     let exclude = moving_set_for(app, Some(moving_pixels));
     targets_with_options(app, idx, &exclude, options)
