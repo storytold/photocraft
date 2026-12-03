@@ -97,7 +97,18 @@ fn row_presentation(row: Row, context: &RowPresentationContext<'_>, mask_visible
             (context.view.target == ChannelTarget::Composite && !context.quick && !context.mask_targeted)
                 || context.view.color_selection(context.colors).is_some_and(|c| c.contains(k)),
         ),
-        Row::Alpha(i) => (context.doc.channels[i].name.clone(), context.view.alpha_shown(i), context.view.target == ChannelTarget::Alpha(i)),
+        Row::Alpha(i) => {
+            let channel = &context.doc.channels[i];
+            // In a Multichannel document the inks are the colour channels and there is no
+            // composite row: while an ink is the target every ink row is highlighted, as the colour
+            // rows are while the composite is targeted (#19850). The other documents keep the
+            // single targeted row. (The document's mode, not `context.mode`: a Multichannel
+            // document's pixel format is RGB.)
+            let inks_active = context.doc.mode == photocraft_doc::ColorMode::Multichannel
+                && channel.spot.is_some()
+                && matches!(context.view.target, ChannelTarget::Alpha(t) if context.doc.channels.get(t).is_some_and(|c| c.spot.is_some()));
+            (channel.name.clone(), context.view.alpha_shown(i), context.view.target == ChannelTarget::Alpha(i) || inks_active)
+        }
         Row::QuickMask => ("Quick Mask".to_string(), !context.view.quick_mask_hidden, context.view.target == ChannelTarget::Composite),
         Row::LayerMask => (context.masked.map_or_else(String::new, mask_row_name), mask_visible, context.mask_targeted),
     };
@@ -499,3 +510,7 @@ mod tests;
 #[cfg(test)]
 #[path = "channels_indexed_rows_tests.rs"]
 mod channels_indexed_rows_tests;
+
+#[cfg(test)]
+#[path = "channels_multichannel_rows_tests.rs"]
+mod channels_multichannel_rows_tests;

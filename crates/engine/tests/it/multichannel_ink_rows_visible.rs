@@ -1,0 +1,78 @@
+//! #19850, the engine half: after Image › Mode › Multichannel every ink channel starts with its eye
+//! on, and the first ink is the target rather than the composite slot, which has no row there. Before,
+//! the conversion started every ink's eye off and left the target on the composite. How the Channels
+//! panel draws the rows (active, upright names) is tested beside it in `ui-egui`.
+
+use photocraft_engine::{Session, channel_cmds::ChannelTarget};
+use serde_json::json;
+
+/// The test document of the issue at `depth` bits: the left half red, the right half blue.
+fn document(mode: &str, depth: u32) -> Session {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 200, "height": 100, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Halves"})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 100})).unwrap();
+    s.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    s.execute("edit.fill", json!({"contents": "foreground"})).unwrap();
+    s.execute("select.rect", json!({"x": 100, "y": 0, "width": 100, "height": 100})).unwrap();
+    s.tools.foreground = [0.0, 0.0, 1.0, 1.0];
+    s.execute("edit.fill", json!({"contents": "foreground"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s
+}
+
+fn convert(s: &mut Session) -> Vec<String> {
+    s.execute("image.mode.multichannel", json!({})).unwrap()["channels"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn every_ink_has_its_eye_on_and_is_active_after_the_conversion() {
+    for (mode, depth, inks) in
+        [("rgb", 8, vec!["Cyan", "Magenta", "Yellow"]), ("cmyk", 8, vec!["Cyan", "Magenta", "Yellow", "Black"]), ("rgb", 16, vec!["Cyan", "Magenta", "Yellow"])]
+    {
+        let mut s = document(mode, depth);
+        let names = convert(&mut s);
+        assert_eq!(names, inks, "{mode}/{depth}: the ink names");
+        let st = s.active().unwrap();
+        let v = &st.channel_view;
+        for (i, name) in inks.iter().enumerate() {
+            assert!(
+                v.alpha_shown(i),
+                "{mode}/{depth}: {name}'s eye is on (got {} visible of {})",
+                (0..inks.len()).filter(|k| v.alpha_shown(*k)).count(),
+                inks.len()
+            );
+        }
+        assert!(matches!(v.target, ChannelTarget::Alpha(0)), "{mode}/{depth}: an ink is the target, not the composite slot (got {:?})", v.target);
+    }
+}
+
+#[test]
+fn an_alpha_channel_present_before_the_conversion_keeps_its_place_and_eye() {
+    // From CMYK, with an alpha channel present (the issue's second case): the inks come first and
+    // the alpha channel follows them, visible as it was.
+    let mut s = document("cmyk", 8);
+    s.execute("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+    let names = convert(&mut s);
+    assert_eq!(names, ["Cyan", "Magenta", "Yellow", "Black"]);
+    let st = s.active().unwrap();
+    let v = &st.channel_view;
+    assert_eq!(st.doc.channels.len(), 5);
+    assert_eq!(st.doc.channels[4].name, "Alpha 1");
+    for (i, channel) in st.doc.channels.iter().enumerate() {
+        assert!(v.alpha_shown(i), "channel {i} ({}) is visible", channel.name);
+    }
+    // `channel.new` targets the new channel, and it stays targeted across the conversion (#7002):
+    // the eyes are what this item changes.
+    assert!(matches!(v.target, ChannelTarget::Alpha(4)), "Alpha 1 stays the target (got {:?})", v.target);
+}
+
+#[test]
+fn a_document_with_a_single_channel_keeps_todays_behaviour() {
+    // Not measured: a Multichannel document with a single channel. It is listed for the scope of
+    // this test only, to show the measured cases are the ones with several inks.
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 20, "height": 20, "mode": "grayscale", "depth": 8, "background": "white"})).unwrap();
+    let names = convert(&mut s);
+    assert_eq!(names.len(), 1, "one ink");
+}
