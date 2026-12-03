@@ -171,17 +171,56 @@ fn row_span(e: &Ellipse, y: i32, cut: Rect, aa: bool, enc: &[u8; 17]) -> RowSpan
     if ok { RowSpan { lo, full_lo, full_hi, hi } } else { exact }
 }
 
+/// The selection levels the reference application gives the tiny ellipses #18105 measured,
+/// row by row from the top-left pixel: `(width, height, levels, hard)`. No raster rule we tried
+/// (sub-sampled area, flattened outline, filtered or ramped edge) gives all of them, so they are
+/// kept as measured; 4 × 2 is the transpose of 2 × 4, as 3 × 2 is of 2 × 3. `hard`: the hard
+/// edge was measured too and is the pixels at 128 or more (3 × 3 a plus sign, 2 × 3 its middle
+/// row); the other hard edges keep the pixel-centre rule.
+const TINY: [(u32, u32, &[u8], bool); 7] = [
+    (2, 2, &[128; 4], true),
+    (3, 3, &[112, 224, 112, 224, 255, 224, 112, 224, 112], true),
+    (2, 3, &[120, 120, 227, 227, 120, 120], true),
+    (3, 2, &[120, 227, 120, 120, 227, 120], true),
+    (2, 4, &[110, 110, 204, 204, 204, 204, 110, 110], false),
+    (4, 2, &[110, 204, 204, 110, 110, 204, 204, 110], false),
+    (4, 4, &[85, 192, 192, 85, 192, 255, 255, 192, 192, 255, 255, 192, 85, 192, 192, 85], true),
+];
+
+/// [`TINY`]'s levels for an ellipse inscribed in `r` in this mode, if it has them.
+fn tiny_levels(r: Rect, anti_alias: bool) -> Option<&'static [u8]> {
+    TINY.iter().find(|(w, h, _, hard)| (*w, *h) == (r.width(), r.height()) && (anti_alias || *hard)).map(|t| t.2)
+}
+
 /// The Elliptical Marquee's shape: the ellipse inscribed in `r`, cut to `clip`, as a GRAY8
 /// selection. Anti-aliased edge pixels ramp across the edge as in Photoshop ([`Ellipse::ramp`];
 /// an ellipse at most 3 px across keeps the fraction of 4×4 sub-samples inside); without
 /// anti-aliasing a pixel is selected when its centre is inside. An original width or height
-/// of one pixel produces no selection in either mode (#18105).
+/// of one pixel produces no selection in either mode, and the sizes in [`TINY`] get their
+/// measured levels (#18105).
 pub fn ellipse_surface(r: Rect, clip: Rect, anti_alias: bool) -> Surface {
     let mut s = Surface::new(PixelFormat::GRAY8);
     let cut = r.intersect(&clip);
     // The measured one-pixel ellipse is empty, even with a hard edge. Test the original
     // shape, not `cut`: clipping a wider ellipse to one visible column must keep its coverage.
     if cut.is_empty() || r.width() <= 1 || r.height() <= 1 {
+        return s;
+    }
+    if let Some(levels) = tiny_levels(r, anti_alias) {
+        let w = r.width() as usize;
+        for y in cut.y0..cut.y1 {
+            for x in cut.x0..cut.x1 {
+                let level = levels.get((y - r.y0) as usize * w + (x - r.x0) as usize).copied().unwrap_or(0);
+                let level = match level {
+                    _ if anti_alias => level,
+                    128.. => 255,
+                    _ => 0,
+                };
+                if level > 0 {
+                    s.write_pixel(x, y, &[decode8(level)]);
+                }
+            }
+        }
         return s;
     }
     let e = Ellipse::new(r);
