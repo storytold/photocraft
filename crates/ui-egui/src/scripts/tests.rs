@@ -478,6 +478,36 @@ fn a_scripts_file_picker_answers_with_what_the_user_chose() {
     }
 }
 
+/// While a script waits at a file picker, which has no Stop Script, the Stop window stays: a
+/// script that asks again and again can be stopped. A picker answered after the run ended (here
+/// an error) doesn't replace how the run ended in the status bar.
+#[test]
+fn a_run_at_a_file_picker_can_be_stopped_and_a_late_answer_is_nobodys() {
+    let log = Log::default();
+    let files = Arc::new(ScriptedFiles::held());
+    let held = files.clone();
+    let scripts = service(vec![vec![dialog(ScriptDialog::OpenFile, json!({}))]], &log);
+    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::new(Session::new(), crate::Services { files: Some(files), scripts: Some(scripts), ..Default::default() })
+    });
+    start_named(h.state_mut(), "pick.jsx");
+    h.run_steps(4);
+    assert_eq!(held.open(), 1, "the picker is open");
+    h.state_mut().scripts.run.as_mut().unwrap().started_ms -= STOP_AFTER_MS;
+    h.run_steps(4);
+    h.get_by_label("Stop").click();
+    h.run_steps(4);
+    assert_eq!(log.cancels.get(), 1);
+    assert!(!h.state().scripts.running());
+    let ended = h.state().ui.status.clone();
+    assert!(ended.contains("cancelled"), "{ended}");
+    held.answer(Picked::Failed("the disk went away".into()));
+    h.run_steps(4);
+    assert_eq!(h.state().ui.status, ended, "the late answer is nobody's");
+    assert!(log.answers.borrow().is_empty());
+}
+
 /// `file.scripts.run` starts a run however it is reached: the menu, or `engine.execute`'s path
 /// through the app; so does `file.scripts.browse` of a `.jsx`, and one PhotoCraft can't run is
 /// refused with its reason. Without a script service it says no script can run.
@@ -662,6 +692,27 @@ fn a_refused_switch_to_the_target_document_keeps_its_reason() {
 }
 
 /// The work a run asks of the app is bounded, whatever the script's own time.
+/// A script's commands don't fire Script Events, as automation's don't: a bound New Document
+/// event would add layers outside the run's budget.
+#[test]
+fn a_scripts_commands_fire_no_script_events() {
+    let log = Log::default();
+    let mut app = app(vec![vec![Act::Run("file.new", json!({"width": 8, "height": 8}))]], &log);
+    app.session.edit_prefs(|prefs| {
+        prefs.script_events.enabled = true;
+        prefs.script_events.bindings = vec![photocraft_engine::automate_cmds::ScriptBinding {
+            event: "newDocument".into(),
+            script: None,
+            steps: Some(json!([["layer.new.layer", {"name": "From the binding"}]])),
+            name: "Binding".into(),
+        }];
+    });
+    start_named(&mut app, "new.jsx");
+    settle(&mut app);
+    assert_eq!(app.session.active().unwrap().doc.layer_count(), 1, "only the new document's own layer");
+    assert!(app.session.prefs().script_events.enabled, "Script Events are on again after the command");
+}
+
 #[test]
 fn a_runs_work_in_the_app_is_bounded() {
     let mut budget = RunBudget { layers: MAX_RUN_LAYERS - 1, documents: MAX_RUN_DOCUMENTS, ..RunBudget::default() };

@@ -109,6 +109,9 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     if id == "layer.layerMask.moveTo" {
         portable_mask_destination(doc, &mut params);
     }
+    if matches!(id, "layer.new.layer" | "layer.new.group") {
+        portable_group(doc, &mut params);
+    }
     let Some(target) = params.get("layer").and_then(Value::as_u64).map(LayerId) else { return params };
     let Some(obj) = params.as_object_mut() else { return params };
     let only_selected = before.selected.len() <= 1;
@@ -123,6 +126,19 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         obj.insert("layer".into(), Value::String(layer.name.clone()));
     }
     params
+}
+
+/// A New Layer's or New Group's `group` id becomes the group's name when no other layer has it,
+/// as `layer` does: ids are the document's own, and a replay on another document finds the group
+/// by name.
+fn portable_group(doc: &Document, params: &mut Value) {
+    let Some(group) = params.get("group").and_then(Value::as_u64).map(LayerId) else { return };
+    let Some(layer) = doc.layer(group) else { return };
+    if doc.walk().iter().filter(|(_, _, l)| l.name == layer.name).count() == 1
+        && let Some(obj) = params.as_object_mut()
+    {
+        obj.insert("group".into(), Value::String(layer.name.clone()));
+    }
 }
 
 /// A mask drop's `to` id becomes the layer's name, and `toOccurrence` which of several layers of

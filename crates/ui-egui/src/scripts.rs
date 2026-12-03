@@ -212,6 +212,12 @@ impl ScriptCommands for AppCommands<'_> {
         let was = std::mem::replace(&mut self.app.automation_input, self.automation);
         let was_programmatic = std::mem::replace(&mut self.app.programmatic_playback, true);
         let was_gate = std::mem::replace(&mut self.app.session.authorize, self.gate);
+        // Script Events don't fire for a script's commands, as for automation's: what a bound
+        // event would do is outside the run's budget, and a script runs what it means to.
+        let events = self.app.session.prefs().script_events.enabled;
+        if events {
+            self.app.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
+        }
         // A command that panics leaves the app's input provenance as it was, too: the panic goes
         // on to the run's guard once it is put back.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -229,6 +235,9 @@ impl ScriptCommands for AppCommands<'_> {
         self.app.automation_input = was;
         self.app.programmatic_playback = was_programmatic;
         self.app.session.authorize = was_gate;
+        if events {
+            self.app.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
+        }
         let result = match result {
             Ok(result) => result,
             Err(panic) => std::panic::resume_unwind(panic),
@@ -759,6 +768,11 @@ fn ask_picker(app: &mut PhotocraftApp, token: u64, kind: ScriptDialog, args: &Va
     let request = picker_request(kind, args);
     let request = if kind == ScriptDialog::SaveFile { request } else { in_last_dir(app, request) };
     let asked = app.ask_file_answer(request, move |app, chosen| {
+        // The run was stopped meanwhile (and maybe another started): then the answer is nobody's,
+        // and a picker error doesn't replace how the run ended in the status bar.
+        if !app.scripts.run.as_ref().and_then(|a| a.dialog).is_some_and(|open| open.token == token) {
+            return Ok(Value::Null);
+        }
         let text = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
         let value = match chosen {
             Picked::Paths(paths) if multiple => json!(paths.into_iter().map(text).collect::<Vec<_>>()),
@@ -775,7 +789,6 @@ fn ask_picker(app: &mut PhotocraftApp, token: u64, kind: ScriptDialog, args: &Va
             }
             Picked::Cancelled | Picked::Downloaded(_) => Value::Null,
         };
-        // The run was stopped meanwhile (and maybe another started): then the answer is nobody's.
         reply(app, |open| open.token == token, value);
         Ok(Value::Null)
     });
@@ -813,8 +826,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 /// Draw what scripts wrote, and a way to stop a run that is busy without a dialog.
 pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     output_window(app, ctx);
+    // A file picker is the system's or the app's own file dialog, which has no Stop Script: the
+    // Stop window stays, so a script that asks again and again can be stopped.
     if let Some(active) = app.scripts.run.as_mut()
-        && active.dialog.is_none()
+        && active.dialog.is_none_or(|open| open.id.is_none())
     {
         stop_window(ctx, active);
     }

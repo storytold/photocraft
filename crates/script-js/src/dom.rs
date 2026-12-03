@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use boa_engine::object::builtins::JsArray;
 use boa_engine::object::{FunctionObjectBuilder, ObjectInitializer};
-use boa_engine::property::Attribute;
+use boa_engine::property::{Attribute, PropertyKey};
 use boa_engine::{Context, Finalize, JsData, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Trace, js_string};
 use serde_json::{Value, json};
 
@@ -310,6 +310,11 @@ pub(crate) fn live_collection(
     // Refilled by defining its elements, never by assignment: a setter a script put on
     // `Array.prototype` does not run inside the host call.
     let refill = |arr: &JsArray, items: &[JsValue], ctx: &mut Context| -> JsResult<bool> {
+        // Checked before anything is removed: an element that can't be deleted or an array that
+        // takes no new elements would leave the script's array half emptied.
+        if !refillable(arr, items.is_empty(), ctx)? {
+            return Ok(false);
+        }
         if !arr.set(js_string!("length"), 0, false, ctx)? || arr.length(ctx)? != 0 {
             return Ok(false);
         }
@@ -330,6 +335,28 @@ pub(crate) fn live_collection(
     methods(&arr, ctx)?;
     cache(ctx, key, &arr.clone().into());
     Ok(arr.into())
+}
+
+/// Whether a held collection array can be emptied and refilled whole: each of its own elements
+/// can be deleted, and it takes new elements unless it is to stay empty. Read without running
+/// script code: an array's own properties have no getters to run here.
+fn refillable(arr: &JsArray, stays_empty: bool, ctx: &mut Context) -> JsResult<bool> {
+    let obj: &JsObject = arr;
+    if !stays_empty && !obj.is_extensible(ctx)? {
+        return Ok(false);
+    }
+    for key in obj.own_property_keys(ctx)? {
+        if !matches!(key, PropertyKey::Index(_)) {
+            continue;
+        }
+        let descriptor = boa_engine::builtins::object::OrdinaryObject::get_own_property_descriptor(&JsValue::undefined(), &[obj.clone().into(), key.into()], ctx)?;
+        if let Some(d) = descriptor.as_object()
+            && !d.get(js_string!("configurable"), ctx)?.to_boolean()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The cache key of the open documents' collection.
@@ -1085,10 +1112,10 @@ fn sel_deselect(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<Js
     sel_simple(this, ctx, "select.deselect")
 }
 
-/// `selection.select(region)`: the rectangle around the region's `[x, y]` points (replacing
-/// the selection; other selection types and shapes are not supported yet).
 /// `selection.select(region, type, feather, antiAlias)`: the polygon `region` (its corners as
 /// `[x, y]` lengths), combined with the selection as `type` says, feathered by `feather` pixels.
+/// Options left out are a replacement, no feather and anti-aliasing: `select(region)` selects
+/// the polygon too, not the rectangle around it.
 fn sel_select(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let doc = selection_doc(this)?;
     let mode = match arg(args, 1) {

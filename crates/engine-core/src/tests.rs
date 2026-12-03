@@ -1668,6 +1668,27 @@ fn a_new_layer_into_a_layer_that_is_no_group_leaves_a_floating_selection_floatin
     }
 }
 
+/// `type.create` into a layer that can't become text refuses before a floating selection drops:
+/// the pixels stay floating and History gains no step.
+#[test]
+fn type_create_into_a_layer_that_cant_become_text_leaves_a_floating_selection_floating() {
+    let mut s = session_with_doc();
+    let background = s.active().unwrap().doc.layers[0].id.0;
+    s.execute("layer.select", json!({"layer": background})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Pixels"})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 8})).unwrap();
+    let original = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.entries();
+    // The background, and a missing layer.
+    for into in [json!(background), json!(999_999)] {
+        assert!(s.execute("type.create", json!({"x": 0, "y": 0, "text": "T", "layer": into})).is_err(), "{into}");
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{into}: the selection still floats");
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &original), "{into}");
+        assert_eq!(s.active().unwrap().history.entries(), history, "{into}");
+    }
+}
+
 /// A name given to New Layer is the user's, as one given later is: the layer keeps it when it
 /// becomes text in place.
 #[test]
