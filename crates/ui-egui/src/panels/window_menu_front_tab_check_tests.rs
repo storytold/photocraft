@@ -64,6 +64,29 @@ fn choosing_a_background_tab_brings_it_to_the_front_and_moves_the_tick() {
 }
 
 #[test]
+fn measurement_log_notes_and_modifier_keys_follow_the_same_rule() {
+    // Their Window rows are read by their own modules' checks, not the panel rows' one.
+    let mut a = app();
+    let panels = [crate::analysis::MEASUREMENT_LOG, crate::analysis::NOTES, "modifierKeys"];
+    for panel in panels {
+        crate::panel_docking::show_panel(&mut a, panel, Some(true)).unwrap();
+    }
+    for panel in &panels[1..] {
+        invoke(&mut a, "window.panel.move", json!({"panel": panel, "anchor": panels[0]}));
+    }
+    let front: Vec<&str> = panels.iter().copied().filter(|panel| crate::panel_docking::is_front(&a, panel)).collect();
+    assert_eq!(front.len(), 1, "the three share a group, one in front: {front:?}");
+    for panel in panels {
+        if panel == front[0] {
+            assert!(ticked(&mut a, panel), "{panel} is ticked");
+        } else {
+            assert!(behind_another_tab(&a, panel), "{panel} sits behind {}", front[0]);
+            assert!(!ticked(&mut a, panel), "{panel}, behind another tab, is not ticked");
+        }
+    }
+}
+
+#[test]
 fn a_column_collapsed_to_icons_ticks_the_panel_whose_flyout_is_open() {
     let mut a = app();
     invoke(&mut a, "window.panel.iconic", json!({"panel": "color", "iconic": true}));

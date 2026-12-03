@@ -75,7 +75,8 @@ pub fn handles(id: &str) -> bool {
 /// The check mark of a menu id of this module.
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
-        "window.panel.modifierKeys" => Some(panel_docking::is_shown(app, "modifierKeys")),
+        // Ticked as every panel's Window row is: while it is the front tab of its group (#19813).
+        "window.panel.modifierKeys" => Some(panel_docking::window_menu_checked(app, "modifierKeys")),
         CUSTOM_PAR => Some(app.ui.view.pixel_aspect.starts_with("custom:")),
         _ => None,
     }
