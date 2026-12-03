@@ -43,8 +43,7 @@ impl BrushContext {
             }
             None => (0, 1.0, 1.0, 1.0),
         };
-        let (hot_x, hot_y) =
-            if mips.is_some_and(|m| self.uses_pixel_hotspot(m, d, dual)) { ((tw / 2.0).floor() + 0.5, (th / 2.0).floor() + 0.5) } else { (tw / 2.0, th / 2.0) };
+        let (hot_x, hot_y) = reference_hotspot(tw, th, mips.is_some_and(|m| self.uses_pixel_hotspot(m, d, dual)));
         // A pixel offset from the dab centre in tip space: to y-up, project, rotate by -angle, flip.
         let to_tip = |dx: f32, dy: f32| {
             let (mut ux, mut uy) = (dx, -dy);
@@ -130,6 +129,11 @@ impl BrushContext {
             }
         }
     }
+}
+
+// Keep the scalar oracle's calculation independent and use its mapping dimensions unchanged.
+fn reference_hotspot(tw: f32, th: f32, pixel_hotspot: bool) -> (f32, f32) {
+    if pixel_hotspot { ((tw / 2.0).floor() + 0.5, (th / 2.0).floor() + 0.5) } else { (tw / 2.0, th / 2.0) }
 }
 
 fn compare(ctx: &BrushContext, dab: &Dab, dual: bool, rect: Rect, with_depth: bool) {
