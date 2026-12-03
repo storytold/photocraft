@@ -4,7 +4,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, bind_tracked};
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::pickers::Select;
-use photocraft_doc::BlendMode;
+use photocraft_doc::{BlendMode, ColorMode};
 
 use super::labelled;
 use super::paint::PaintMode;
@@ -22,13 +22,13 @@ fn label_of(mode: PaintMode) -> String {
     }
 }
 
-/// The Mode list of `tool` in Photoshop's order, with a rule above each blend group and none first. Behind (Pattern
-/// Stamp) is listed always and enabled by `behind_enabled` (it is greyed on the Background). `threshold` names Normal
-/// "Threshold", as the reference does for the stamps in an Indexed Color document. Empty for a tool without a blend
-/// mode control.
-pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) -> Vec<Entry<PaintMode>> {
-    static CACHE: crate::i18n::LangCache<(Tool, bool, bool), Vec<Entry<PaintMode>>> = crate::i18n::LangCache::new();
-    CACHE.get_or_build((tool, behind_enabled, threshold), || {
+/// The tool's Mode list in blend-group order. Indexed stamps and the restricted History Brush
+/// modes label Normal as Threshold. Behind is disabled on the Background.
+pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, doc_mode: Option<ColorMode>) -> Vec<Entry<PaintMode>> {
+    static CACHE: crate::i18n::LangCache<(Tool, bool, Option<ColorMode>), Vec<Entry<PaintMode>>> = crate::i18n::LangCache::new();
+    CACHE.get_or_build((tool, behind_enabled, doc_mode), || {
+        let greyed = if tool == Tool::HistoryBrush { doc_mode.map_or(&[][..], photocraft_engine::retouch_cmds::history_brush_greyed_modes) } else { &[] };
+        let threshold = !greyed.is_empty() || (doc_mode == Some(ColorMode::Indexed) && matches!(tool, Tool::CloneStamp | Tool::PatternStamp));
         if tool == Tool::Healing {
             // The Healing Brush's measured list (#12101): Normal, Replace, a rule, Multiply,
             // Screen, Darken, Lighten, a rule, Color, Luminosity. Not the blend-group rules: the
@@ -48,8 +48,8 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
                 blend(BlendMode::Luminosity),
             ];
         }
-        let keyed: Vec<BlendKeyEntry<PaintMode>> = if tool == Tool::PatternStamp || tool == Tool::PaintBucket {
-            let choices = if tool == Tool::PatternStamp { crate::brush_mode_menu::pattern_stamp_choices() } else { crate::brush_mode_menu::choices() };
+        let keyed: Vec<BlendKeyEntry<PaintMode>> = if matches!(tool, Tool::PatternStamp | Tool::PaintBucket) || !greyed.is_empty() {
+            let choices = if tool == Tool::PaintBucket { crate::brush_mode_menu::choices() } else { crate::brush_mode_menu::pattern_stamp_choices() };
             choices
                 .into_iter()
                 .filter_map(|((mode, behind), _)| match (mode, behind) {
@@ -74,7 +74,11 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
             key => label_of(key).into(),
         })
         .into_iter()
-        .map(|entry| if matches!(entry.value(), Some(&PaintMode::Behind) | Some(&PaintMode::Clear)) { entry.enabled(behind_enabled) } else { entry })
+        .map(|entry| match entry.value() {
+            Some(PaintMode::Behind | PaintMode::Clear) => entry.enabled(behind_enabled && greyed.is_empty()),
+            Some(PaintMode::Blend(mode)) if greyed.contains(mode) => entry.enabled(false),
+            _ => entry,
+        })
         .collect()
     })
 }
@@ -100,7 +104,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if app.ui.tool != Tool::PaintBucket {
         return;
     }
-    let entries = mode_entries(Tool::PaintBucket, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), false);
+    let entries = mode_entries(Tool::PaintBucket, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), None);
     let sources = [Entry::new(false, tl!("Foreground").to_owned()), Entry::new(true, tl!("Pattern").to_owned())];
     // The Source dropdown stands alone, without a caption, as in the reference.
     Select::new(tl!("Source").to_owned(), bind_tracked!(app.ui.tool_options => bucket_fill_pattern), &sources)
