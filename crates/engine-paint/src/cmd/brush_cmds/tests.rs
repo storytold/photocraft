@@ -230,6 +230,30 @@ fn pencil_is_aliased_and_auto_erases() {
     assert_eq!(rgba(&s, 40, 26), [0.0, 0.0, 0.0, 1.0]);
 }
 
+/// #17769: the Pencil's Flow Jitter block is locked in Brush Settings, so a saved Flow Jitter
+/// must not change a Pencil stroke; the saved brush keeps it for the Brush.
+#[test]
+fn pencil_ignores_a_saved_flow_jitter() {
+    let stroke = json!({"points": [[5, 10.3], [50, 10.3]], "size": 5, "color": "#000000", "seed": 7});
+    let jitter = json!({"transfer": {"enabled": true, "flow": {"jitter": 1.0, "control": "fade", "fadeSteps": 5, "minimum": 0.0}}});
+    let r = Rect::new(0, 0, 60, 30);
+    let mut plain = session(60, 30);
+    plain.execute("paint.pencil", stroke.clone()).unwrap();
+    let mut jittered = session(60, 30);
+    jittered.execute("tools.setBrush", jitter.clone()).unwrap();
+    jittered.execute("paint.pencil", stroke.clone()).unwrap();
+    assert!(same_pixels(&surface(&plain), &surface(&jittered), r), "a saved Flow Jitter changed a Pencil stroke");
+    let saved = jittered.execute("brush.get", json!({})).unwrap();
+    assert_eq!(saved["transfer"]["flow"]["jitter"], json!(1.0), "the saved brush must keep its Flow Jitter");
+    // The Brush still uses it.
+    let mut brush_plain = session(60, 30);
+    brush_plain.execute("paint.stroke", stroke.clone()).unwrap();
+    let mut brush_jittered = session(60, 30);
+    brush_jittered.execute("tools.setBrush", jitter).unwrap();
+    brush_jittered.execute("paint.stroke", stroke).unwrap();
+    assert!(!same_pixels(&surface(&brush_plain), &surface(&brush_jittered), r), "the Brush must still honour Flow Jitter");
+}
+
 /// #13060: in a CMYK document a foreground picked as CMYK inks (a rich black, which its sRGB
 /// stand-in does not convert back to) is painted as those inks, and Pencil Auto Erase recognises
 /// them: a stroke that starts on it paints the background colour, live and committed.
