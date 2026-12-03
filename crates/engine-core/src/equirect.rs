@@ -305,6 +305,11 @@ pub fn view_rect_to_equirect(p: &ViewProjection, r: [f64; 4], iw: u32, ih: u32, 
     let a = (start - pad).floor() as i64;
     let b = (start + len + pad).ceil() as i64;
     let w = iw as i64;
+    // Rounding out can make the span the full width even when the padded length wasn't: one rect, not two that
+    // share a column.
+    if b - a >= w {
+        return vec![[0, v0, w, v1]];
+    }
     let mut out = Vec::new();
     let (a, b) = (a.rem_euclid(w), a.rem_euclid(w) + (b - a));
     if b <= w {
