@@ -127,6 +127,60 @@ class TestCiTestBudget(unittest.TestCase):
             self.assertIn("error: total test time 35.00s exceeds --max-total-secs 20.00s", stderr)
             self.assertNotIn("exceeds --fail-secs", stderr)
 
+    def test_junit_missing_durations_fail_an_enforced_run(self):
+        xml = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="suite" tests="3" failures="0" errors="0">
+    <testcase name="no_time_attr" classname="suite"/>
+    <testcase name="bad_time_attr" classname="suite" time="not-a-number"/>
+    <testcase name="skipped_no_time" classname="suite">
+      <skipped/>
+    </testcase>
+  </testsuite>
+</testsuites>
+"""
+        cases = budget.parse_report(xml)
+        # Skipped tests have no meaningful duration; only the executed ones count as unmeasured.
+        res = budget.evaluate_budget(cases, enforce=True)
+        self.assertEqual([c.name for c in res["unmeasured"]], ["bad_time_attr", "no_time_attr"])
+        self.assertTrue(res["incomplete"])
+        self.assertTrue(res["failed"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "junit.xml"
+            p.write_text(xml, encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, _without_github_actions(), clear=True):
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = budget.main(["--enforce", str(p)])
+            self.assertEqual(rc, 1)
+            stderr = err.getvalue()
+            self.assertIn("no duration reported for 2 executed test(s): suite::bad_time_attr, suite::no_time_attr",
+                          stderr)
+            self.assertIn("the enforced budget cannot be measured", stderr)
+
+    def test_json_missing_durations_fail_an_enforced_run(self):
+        lines = [
+            json.dumps({"type": "test", "event": "ok", "name": "suite$a"}),
+            json.dumps({"type": "test", "event": "failed", "name": "suite$b", "exec_time": "oops"}),
+            json.dumps({"type": "test", "event": "ok", "name": "suite$c", "exec_time": 1.5}),
+            json.dumps({"type": "test", "event": "ignored", "name": "suite$d"}),
+        ]
+        cases = budget.parse_report("\n".join(lines))
+        res = budget.evaluate_budget(cases, enforce=True)
+        self.assertEqual([c.name for c in res["unmeasured"]], ["a", "b"])
+        self.assertTrue(res["incomplete"])
+        self.assertTrue(res["failed"])
+
+    def test_skipped_tests_without_durations_keep_the_run_complete(self):
+        cases = budget.parse_report(json.dumps({"type": "test", "event": "ignored", "name": "suite$only"}))
+        res = budget.evaluate_budget(cases, enforce=True)
+        self.assertTrue(all(c.timing for c in cases))
+        self.assertFalse(res["unmeasured"])
+        self.assertFalse(res["incomplete"])
+        self.assertFalse(res["failed"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,10 +26,21 @@ class TestCase:
     name: str
     seconds: float
     status: str = "passed"
+    # False when the report gave no usable duration for an executed test; a skipped test has no
+    # meaningful duration, so its timing stays available.
+    timing: bool = True
 
     @property
     def full_name(self) -> str:
         return f"{self.suite}::{self.name}" if self.suite else self.name
+
+
+def _seconds(raw) -> tuple[float, bool]:
+    """Return (duration, timing_available); a missing or unparsable duration measures as 0."""
+    try:
+        return float(raw), True
+    except (TypeError, ValueError):
+        return 0.0, False
 
 
 def parse_junit_xml(text: str) -> list[TestCase]:
@@ -43,17 +54,14 @@ def parse_junit_xml(text: str) -> list[TestCase]:
             name = tc.attrib.get("name", "")
             classname = tc.attrib.get("classname", "")
             suite = classname or suite_name
-            time_str = tc.attrib.get("time", "0")
-            try:
-                seconds = float(time_str)
-            except ValueError:
-                seconds = 0.0
+            seconds, timing = _seconds(tc.attrib.get("time"))
             status = "passed"
             if tc.find("failure") is not None or tc.find("error") is not None:
                 status = "failed"
             elif tc.find("skipped") is not None:
                 status = "skipped"
-            cases.append(TestCase(suite=suite, name=name, seconds=seconds, status=status))
+            cases.append(TestCase(suite=suite, name=name, seconds=seconds, status=status,
+                                  timing=timing or status == "skipped"))
     return cases
 
 
@@ -80,13 +88,11 @@ def parse_nextest_json(text: str) -> list[TestCase]:
             suite, name = raw_name.rsplit("::", 1)
         else:
             suite, name = "", raw_name
-        exec_time = obj.get("exec_time", 0.0)
-        try:
-            seconds = float(exec_time)
-        except (TypeError, ValueError):
-            seconds = 0.0
+        exec_time = obj.get("exec_time")
+        seconds, timing = _seconds(exec_time)
         status = {"ok": "passed", "failed": "failed", "ignored": "skipped"}[event]
-        cases.append(TestCase(suite=suite, name=name, seconds=seconds, status=status))
+        cases.append(TestCase(suite=suite, name=name, seconds=seconds, status=status,
+                              timing=timing or status == "skipped"))
     return cases
 
 
@@ -114,18 +120,23 @@ def evaluate_budget(
     total_secs = sum(c.seconds for c in cases)
     warnings = [c for c in ordered if c.seconds > warn_secs]
     over_fail = [c for c in ordered if c.seconds > fail_secs]
+    unmeasured = [c for c in ordered if not c.timing]
     total_exceeded = max_total_secs is not None and total_secs > max_total_secs
     per_test_failed = enforce and bool(over_fail)
-    failed = per_test_failed or total_exceeded
+    # An enforced budget that cannot be measured must not read as a pass.
+    incomplete = enforce and bool(unmeasured)
+    failed = per_test_failed or total_exceeded or incomplete
     return {
         "count": len(cases),
         "total_secs": total_secs,
         "top": ordered[: max(0, top)],
         "warnings": warnings,
         "over_fail": over_fail,
+        "unmeasured": unmeasured,
         "enforce": enforce,
         "per_test_failed": per_test_failed,
         "total_exceeded": total_exceeded,
+        "incomplete": incomplete,
         "failed": failed,
     }
 
@@ -168,6 +179,19 @@ def format_summary(
             f"{prefix_err}total test time {result['total_secs']:.2f}s exceeds --max-total-secs {max_total_secs:.2f}s"
         )
 
+    if result["unmeasured"]:
+        names = ", ".join(tc.full_name for tc in result["unmeasured"])
+        lines.insert(1, f"Executed tests without a reported duration: {len(result['unmeasured'])}")
+        if result["incomplete"]:
+            annotations.append(
+                f"{prefix_err}no duration reported for {len(result['unmeasured'])} executed test(s): {names}; "
+                f"the enforced budget cannot be measured for them"
+            )
+        else:
+            annotations.append(
+                f"{prefix_warn}no duration reported for {len(result['unmeasured'])} executed test(s): {names}"
+            )
+
     return "\n".join(lines) + "\n", annotations
 
 
@@ -179,7 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--warn-secs", type=float, default=10.0, help="warn for tests slower than this (default: 10s)")
     parser.add_argument("--fail-secs", type=float, default=30.0, help="per-test failure threshold when --enforce is set (default: 30s)")
     parser.add_argument("--max-total-secs", type=float, default=None, help="fail if sum of test durations exceeds this")
-    parser.add_argument("--enforce", action="store_true", help="exit non-zero if any test exceeds --fail-secs")
+    parser.add_argument("--enforce", action="store_true",
+                        help="exit non-zero if any test exceeds --fail-secs, or an executed test reports no duration")
     parser.add_argument("--github-actions", action="store_true", default=os.environ.get("GITHUB_ACTIONS") == "true")
     args = parser.parse_args(argv)
 
