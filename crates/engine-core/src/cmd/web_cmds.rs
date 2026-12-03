@@ -14,7 +14,7 @@
 
 use photocraft_algo::quantize::{self, Dither, Forced, PaletteKind};
 use photocraft_doc::slices::{self, ResolvedSlice, SliceKind};
-use photocraft_doc::{DocId, Document, LayerContent, LayerId};
+use photocraft_doc::{ColorMode, DocId, Document, LayerContent, LayerId, SampleType};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -65,6 +65,15 @@ pub fn specs() -> Vec<CommandSpec> {
         s.active().map(|_| ()).ok_or_else(|| "no document open".into())
     }
 
+    fn save_for_web_enabled(s: &Session) -> std::result::Result<(), String> {
+        let doc = &s.active().ok_or("no document open")?.doc;
+        match (doc.mode, doc.depth) {
+            (ColorMode::Multichannel, _) => Err("Save for Web is unavailable in Multichannel mode".into()),
+            (_, SampleType::F32) => Err("Save for Web is unavailable for 32-bit documents".into()),
+            _ => Ok(()),
+        }
+    }
+
     /// Generate ▸ Image Assets needs Preferences ▸ Plug-ins ▸ Enable Generator, as in
     /// Photoshop (where "Enable Generator" is unchecked until turned on).
     fn generator_enabled(s: &Session) -> std::result::Result<(), String> {
@@ -81,7 +90,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["File", "Export"],
             Some("Cmd+Alt+Shift+S"),
             r##"{"preset":"GIF 128 Dithered|JPEG High|PNG-24|…"?,"format":"gif|png8|png24|jpeg|wbmp|webp"="png24","palette":"perceptual|selective|adaptive|restrictive|exact|systemMac|systemWindows|uniform"="selective","colors":2..256=256,"colorTable":["#rrggbb",…]? (fixed opaque source palette, 1–256 entries; 255 with transparency),"colorTableEdits":{"0":"#rrggbb",…}? (replace entries after indexing; requires colorTable),"dither":"none|diffusion|pattern|noise"="diffusion","ditherAmount":0..100=88,"transparency":bool=true,"matte":"#rrggbb|none"="none" (a preset's own: white; formats without transparency go over white),"interlaced":bool=false,"webSnap":0..100=0,"quality":0..100=60 (JPEG, lossy WebP),"lossless":bool=false (WebP),"progressive":bool=false,"optimized":bool=true,"embedIcc":bool=false,"metadata":"none|copyright|copyrightAndContact|allExceptCameraInfo|all"="copyright" (EXIF only with all),"convertToSrgb":bool=true,"width"|"height"|"percent"? (image size),"resample":"bicubic|bilinear|nearest"?,"path":file? (whole image),"folder":folder? (whole image, named after the document; ignored with "path" or "dir"),"dir":folder? (one file per slice in images/),"imagesFolder":relative-folder?="images","html":bool=false,"trustedSliceHtml":bool=false (only for trusted documents; emit raw no-image cell HTML),"slices":"all|user|selected"="all" (selected requires numbers when the document has slices),"numbers":[n]? (slice numbers, each an existing slice; chooses the slices whatever the mode; with `path` or `folder` alone on a document with slices, refused: use `dir`)} → no path/dir: {bytes,width,height,colors,colorTable,transparentIndex} estimate; else {files, html, bytes, warnings}"##,
-            has_doc,
+            save_for_web_enabled,
             save_for_web
         ),
         spec!(
@@ -117,3 +126,6 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "web_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod save_for_web_enabled_tests;

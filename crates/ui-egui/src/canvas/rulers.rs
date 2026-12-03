@@ -116,7 +116,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
     let page = DocRect::new(0.0, 0.0, w, h);
 
-    if app.ui.extras.grid && app.ui.view.extras {
+    if app.ui.extras.grid {
         let major = grid_major_px(&g, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
         let [r, gr, b] = pref_rgb(&g.grid_color, [140, 140, 140]);
         CanvasGrid::new("Grid")
@@ -140,6 +140,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
         (None, Some((list, c))) => (list.clone(), [c.r(), c.g(), c.b()]),
         (None, None) => (doc.guides.clone(), preference),
     };
+    // Canvas guides follow View › Show › Canvas Guides (and Extras). Guides masters that flag (#18533), and the
+    // same gate decides whether guides take clicks and snap.
     let visible = app.ui.extras.guides && app.ui.view.shows(app.ui.view.show.canvas_guides);
     // A guide dragged out of a ruler is placed with the guides hidden, and placing it shows them.
     if !visible && !previewing && ruler.is_none() {
@@ -231,6 +233,8 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
             let params = json!({"orientation": orientation(is_vertical(guide.along)), "position": round(guide.position)});
             status = status.and(app.run("view.newGuide", params).map(drop));
             // A guide placed out of a ruler shows the guides.
+            app.ui.view.extras = true;
+            app.ui.view.show.canvas_guides = true;
             app.ui.extras.guides = true;
         }
         if let Err(e) = status {
