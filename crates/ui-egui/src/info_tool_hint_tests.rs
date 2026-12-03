@@ -27,6 +27,17 @@ fn info_harness() -> Harness<'static, Box<PhotocraftApp>> {
     app_harness(app)
 }
 
+/// The announcements of the next `steps` passes: the app's frame hook takes the runtime's output before each pass,
+/// so they are read after every single pass.
+fn announcements_over(h: &mut Harness<'static, Box<PhotocraftApp>>, steps: usize) -> Vec<String> {
+    let mut announced = Vec::new();
+    for _ in 0..steps {
+        h.run_steps(1);
+        announced.extend(take_output(&h.ctx).announcements);
+    }
+    announced
+}
+
 #[test]
 fn info_gradient_hint_tracks_modifiers_and_leaves_other_tools_alone() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
@@ -42,15 +53,14 @@ fn info_gradient_hint_tracks_modifiers_and_leaves_other_tools_alone() {
 
     let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::default() };
     h.event(Event::ModifiersChanged(command));
-    h.run_steps(4);
+    let announced = announcements_over(&mut h, 4);
     assert!(h.query_by_label(GRADIENT).is_none());
     let move_line = h.get_by_label(MOVE).rect();
     let options_line = h.get_by_label(MOVE_MODIFIERS).rect();
     assert!(move_line.top() < options_line.top());
     let announcement = format!("{MOVE} {MOVE_MODIFIERS}");
-    assert_eq!(take_output(&h.ctx).announcements.iter().filter(|text| **text == announcement).count(), 1);
-    h.run_steps(4);
-    assert!(!take_output(&h.ctx).announcements.contains(&announcement), "holding the modifier does not repeat the hint");
+    assert_eq!(announced.iter().filter(|text| **text == announcement).count(), 1);
+    assert!(!announcements_over(&mut h, 4).contains(&announcement), "holding the modifier does not repeat the hint");
 
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(4);
