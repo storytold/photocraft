@@ -307,7 +307,9 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
             let mut brush = brush;
-            threshold_indexed_bitmap(mode, &mut brush);
+            if cmd == "paint.stroke" && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels {
+                threshold_indexed_bitmap(mode, &mut brush);
+            }
             erase_locked(&mut brush, lock, bg, bg_inks);
             if auto_erase {
                 // A stroke in the table's colour starts on what the foreground painted as.
@@ -717,10 +719,14 @@ impl LiveStroke {
         let sel = doc.selection.clone();
         let table = paint_color_table(&doc, p);
         let canvas = doc.bounds();
+        let mode = doc.mode;
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let clip = paintable_area(canvas, surf);
         let bg = crate::color_cmds::swatch_in_doc(s, s.tools.background);
         let bg_inks = s.tools.picked_role_cmyk(1);
+        if !pencil && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels {
+            threshold_indexed_bitmap(mode, &mut brush);
+        }
         erase_locked(&mut brush, lock, bg, bg_inks);
         if pencil && flag(p, "autoErase", false) {
             let fg = table.as_ref().map_or(fg, |t| table_color(t, fg));

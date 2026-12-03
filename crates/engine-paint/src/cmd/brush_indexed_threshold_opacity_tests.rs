@@ -87,6 +87,32 @@ fn soft_tip_becomes_a_full_hard_disc() {
 }
 
 #[test]
+fn live_preview_matches_indexed_threshold_commit() {
+    for opacity in [0.6, 0.49] {
+        let mut s = indexed();
+        let params = json!({
+            "points": [[20, 40], [60, 40]],
+            "size": 7.0,
+            "hardness": 0.0,
+            "opacity": opacity,
+            "color": "#ff0000",
+            "smoothing": 0.0,
+            "seed": 1,
+        });
+        let preview = super::LiveStroke::begin(&s, &params).unwrap();
+        s.execute("paint.stroke", params).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let live = preview.doc.layer(id).unwrap().surface().unwrap();
+        let committed = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+        for y in 30..50 {
+            for x in 12..68 {
+                assert_eq!(live.rgba(x, y), committed.rgba(x, y), "opacity {opacity} at ({x},{y})");
+            }
+        }
+    }
+}
+
+#[test]
 fn bitmap_opacity_threshold() {
     for (opacity, expect_paint) in [(0.51, true), (0.50, true), (0.49, false)] {
         let mut s = bitmap();
