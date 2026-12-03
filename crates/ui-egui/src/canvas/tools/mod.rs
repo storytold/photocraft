@@ -545,6 +545,7 @@ fn with_rig<R>(
 ) -> R {
     let tool = app.ui.tool;
     let fam = family(tool);
+    let primary = host.is_primary(app);
     let scale_ruler = crate::analysis::canvas::scale_ruler_on(app, host);
     let in_gesture = ToolHost::in_gesture(ctx, host.canvas_id());
     // Tools that own state the app lends nobody are built before the scope takes the app. The Crop tool edits the active
