@@ -683,6 +683,9 @@ fn builder(
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
             .alert_title(tl!("PhotoCraft"));
+        if key == "edit.definePattern" {
+            dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
+        }
         if let Some(canvas) = canvas {
             dialog = dialog.canvas(canvas);
         }
@@ -720,6 +723,7 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let params = params(app, command, spec.params);
     let fields = fields(app, command, &params);
+    let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let captured = if command == MATCH_COLOR {
         json!(app.session.active().map(|st| (st.doc.id, st.active_layer)))
     } else if command == rows::LENS_BLUR {
@@ -730,7 +734,13 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     };
     let reset = reset_values(&params, &fields);
     // Photoshop titles the Scale Effects… dialog with the longer name (#14996).
-    let title = if command == SCALE_EFFECTS { Label::from(tl!("Scale Layer Effects")) } else { dialog_title(command, spec.label) };
+    let title = if command == SCALE_EFFECTS {
+        Label::from(tl!("Scale Layer Effects"))
+    } else if command == "edit.definePattern" {
+        Label::from(tl!("Pattern Name"))
+    } else {
+        dialog_title(command, spec.label)
+    };
     let build = builder(app, command, title, params, reset, preview);
     let id = crate::dialogs::params::open_param(app, command, fields, captured, build);
     if command == MATCH_COLOR {

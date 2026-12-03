@@ -331,19 +331,19 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                     .iter()
                     .filter(|p| crate::symmetry_cmds::SymmetryAxis::has_distinct_mirror(&pts, p))
                     .map(|p| {
-                        let mut renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip);
+                        let mut renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip);
                         renderer.push(p);
                         renderer.finish();
                         renderer
                     })
                     .collect();
+                let pre = surf.clone();
+                let mut original = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip);
+                original.push(&pts);
+                original.finish();
                 if copies.is_empty() {
-                    render_stroke_clipped(surf, &brush, &pts, sel.as_ref(), lock, zoom, Some(clip))
+                    original.composite(&pre, surf, sel.as_ref(), lock, true)
                 } else {
-                    let pre = surf.clone();
-                    let mut original = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip);
-                    original.push(&pts);
-                    original.finish();
                     original.composite_union_many(&copies, &pre, surf, sel.as_ref(), lock)
                 }
             } else {
@@ -799,10 +799,12 @@ impl LiveStroke {
             let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
             apply_auto_erase(&mut brush, surf, pts.first(), fg, bitmap_raw_bg.unwrap_or(s.tools.background), bg_inks);
         }
-        let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip);
         let symmetry = s.active().and_then(|st| st.symmetry.clone());
-        let mirrors: Vec<_> =
-            (0..symmetry.as_ref().map_or(0, |s| s.mirror_count())).map(|_| StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip)).collect();
+        let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip);
+        let renderer = if symmetry.is_some() { renderer.with_geometric_sampled_anchor() } else { renderer };
+        let mirrors: Vec<_> = (0..symmetry.as_ref().map_or(0, |s| s.mirror_count()))
+            .map(|_| StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_geometric_sampled_anchor().with_clip(clip))
+            .collect();
         let mirror_distinct = vec![false; mirrors.len()];
         let pre = surf.clone();
         let mut live = Self {
@@ -1753,7 +1755,7 @@ fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
 /// Map the pixels of `r` that the stroke changed (they differ from `pre`) to their nearest
 /// colour-table entry, as the Indexed Color conversion does with no dither, so painting never
 /// leaves the table (#8669). One tile at a time: a long stroke's bounds can span the canvas.
-fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: &mut Surface, r: Rect) {
+pub(crate) fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: &mut Surface, r: Rect) {
     if table.colors.is_empty() {
         return;
     }
@@ -1859,3 +1861,41 @@ mod define_brush_size_limit_tests;
 
 #[cfg(test)]
 mod define_brush_mask_target_tests;
+
+#[cfg(test)]
+mod preset_tool_options_tests {
+    use serde_json::json;
+
+    #[test]
+    fn preset_commands_keep_options_without_history_and_honor_explicit_tool_capture() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+        let history = s.active().unwrap().history.past_len();
+        for pressure in [false, true] {
+            s.execute(
+                "tools.setBrush",
+                json!({"size": 83, "mode": "Multiply", "opacity": 0.5, "flow": 0.6,
+                "pressureSize": pressure, "pressureOpacity": !pressure}),
+            )
+            .unwrap();
+            for name in ["Grass", "Hard Round", "Chalk"] {
+                for _ in 0..2 {
+                    s.execute("tools.setBrush", json!({"preset": name})).unwrap();
+                    let b = &s.tools.brush;
+                    assert_eq!(
+                        (b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity),
+                        (photocraft_color::BlendMode::Multiply, 0.5, 0.6, pressure, !pressure),
+                        "{name}"
+                    );
+                    assert_eq!(s.active().unwrap().history.past_len(), history);
+                }
+            }
+        }
+        s.execute("brush.presets.save", json!({"name": "With tool options", "toolSettings": true})).unwrap();
+        s.execute("tools.setBrush", json!({"mode": "Normal", "opacity": 0.9, "flow": 0.8, "pressureSize": false, "pressureOpacity": true})).unwrap();
+        s.execute("tools.setBrush", json!({"preset": "With tool options"})).unwrap();
+        let b = &s.tools.brush;
+        assert_eq!((b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity), (photocraft_color::BlendMode::Multiply, 0.5, 0.6, true, false));
+        assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+}
