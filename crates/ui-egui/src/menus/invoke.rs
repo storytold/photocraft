@@ -120,19 +120,23 @@ fn frame_convert_size(doc: &photocraft_doc::Document, layer: &photocraft_doc::La
     (whole(w), whole(h))
 }
 
-/// OK in Add Frame to Layer sends a Width or Height only when it differs from the one the dialog
-/// opened with, so OK with the defaults converts exactly as no size would (#19453): the fields hold
-/// whole pixels, and the outline need not.
-pub(crate) fn drop_unchanged_frame_size(app: &PhotocraftApp, command: &str, params: &mut Value) {
+/// The key of the per-open state holding the size Add Frame to Layer opened with, when Layer › New ›
+/// Convert to Frame opened it without params. A dialog opened on recorded params has no such state.
+const FRAME_OPENED_SIZE: &str = "frameOpenedSize";
+
+/// OK in Add Frame to Layer, opened from the menu without params, sends a Width or Height only when
+/// it differs from the one the dialog opened with, so OK with the defaults converts exactly as no
+/// size would (#19453): the fields hold whole pixels, and the outline need not. A dialog opened
+/// with recorded params keeps its values as they are.
+pub(crate) fn drop_unchanged_frame_size(command: &str, captured: &Value, params: &mut Value) {
     if command != "layer.frame.convert" {
         return;
     }
-    let Some(st) = app.session.active() else { return };
-    let Some(layer) = params.get("layer").and_then(Value::as_u64).and_then(|id| st.doc.layer(photocraft_doc::LayerId(id))) else { return };
-    let (width, height) = frame_convert_size(&st.doc, layer);
+    let Some(opened) = captured.get(FRAME_OPENED_SIZE) else { return };
     let Some(map) = params.as_object_mut() else { return };
-    for (key, default) in [("width", width), ("height", height)] {
-        if map.get(key).and_then(Value::as_f64) == Some(default as f64) {
+    for (at, key) in ["width", "height"].into_iter().enumerate() {
+        let default = opened.get(at).and_then(Value::as_f64);
+        if default.is_some() && map.get(key).and_then(Value::as_f64) == default {
             map.remove(key);
         }
     }
@@ -152,6 +156,7 @@ fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, Stri
     // failed write to a shell-only field cannot leave the visible defaults in place.
     let dialog =
         crate::filter_dialog::open_with_spec(app, id, tl!("Add Frame to Layer"), r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
+    app.framework.captured.insert(id.to_owned(), json!({ FRAME_OPENED_SIZE: [width, height] }));
     Ok(dialog_reply(dialog))
 }
 
