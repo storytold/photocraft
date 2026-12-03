@@ -90,6 +90,11 @@ impl Band {
             let v = [self.buf[t[0] + c], self.buf[t[1] + c], self.buf[t[2] + c], self.buf[t[3] + c]];
             *o = if !v.iter().all(|v| v.is_finite()) {
                 self.buf[near + c]
+            } else if Some(c) == alpha && within.is_some() {
+                // Opacity that is both there and selected: a clear selected tap and an opaque unselected one add none,
+                // where the two interpolated separately would multiply to a quarter.
+                let m = |i: usize| within.map_or(1.0, |m| m.buf[m.tap(xy[i].0, xy[i].1)].clamp(0.0, 1.0));
+                (0..4).map(|i| v[i] * k[i] * m(i)).sum()
             } else if Some(c) == alpha || (alpha.is_none() && within.is_none()) {
                 v[0] * k[0] + v[1] * k[1] + v[2] * k[2] + v[3] * k[3]
             } else if wsum > 0.0 {
@@ -132,7 +137,8 @@ fn over(base: &mut [f32], top: &[f32], ka: f32, alpha: Option<usize>) {
         None => {
             let k = ka.clamp(0.0, 1.0);
             for c in 0..base.len() {
-                base[c] = if k >= 1.0 { top[c] } else { base[c] + (top[c] - base[c]) * k };
+                // A weighted sum, not base + (top − base) · k: `inf − inf` would be NaN.
+                base[c] = if k >= 1.0 { top[c] } else { base[c] * (1.0 - k) + top[c] * k };
             }
         }
     }
@@ -149,7 +155,7 @@ fn clear(px: &mut [f32], k: f32, alpha: Option<usize>, bg: &[f32]) {
         px.copy_from_slice(&bg[..px.len()]);
     } else if bg.len() >= px.len() && k > 0.0 {
         for (c, b) in px.iter_mut().zip(bg) {
-            *c += (*b - *c) * k;
+            *c = *c * (1.0 - k) + *b * k;
         }
     }
 }
@@ -347,7 +353,8 @@ pub fn projected_rotate(s: &mut Session, p: &Value) -> Result<Value> {
                             sb.sample(u, v, &mut m);
                             if m[0] > 0.0 {
                                 src.sample_weighted(u, v, &mut c, alpha, Some(sb));
-                                over(px, &c, m[0], alpha);
+                                // (An alpha layer's sampled opacity already carries the selection.)
+                                over(px, &c, if alpha.is_some() { 1.0 } else { m[0] }, alpha);
                             }
                         }
                         None => {
@@ -387,11 +394,15 @@ pub fn projected_rotate(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({}))
 }
 
-/// The homography taking the four `from` points to the four `to` points (row-major 3×3).
+/// The homography taking the four `from` points to the four `to` points (row-major 3×3, up to scale).
+///
+/// It is solved with `from` taken about its centre: fixing the constant term at 1 in the original coordinates can't
+/// represent a map whose constant term is zero, which is a valid perspective.
 pub fn homography(from: [[f64; 2]; 4], to: [[f64; 2]; 4]) -> Option<[f64; 9]> {
+    let (cx, cy) = (from.iter().map(|q| q[0]).sum::<f64>() / 4.0, from.iter().map(|q| q[1]).sum::<f64>() / 4.0);
     let mut a = [[0f64; 9]; 8];
     for i in 0..4 {
-        let ([x, y], [u, v]) = (from[i], to[i]);
+        let ([x, y], [u, v]) = ([from[i][0] - cx, from[i][1] - cy], to[i]);
         a[2 * i] = [x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y, u];
         a[2 * i + 1] = [0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y, v];
     }
@@ -412,7 +423,8 @@ pub fn homography(from: [[f64; 2]; 4], to: [[f64; 2]; 4]) -> Option<[f64; 9]> {
         }
     }
     let h: Vec<f64> = (0..8).map(|i| a[i][8] / a[i][i]).collect();
-    Some([h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1.0])
+    // Back to the original coordinates: H = H' · T(−centre).
+    Some([h[0], h[1], h[2] - h[0] * cx - h[1] * cy, h[3], h[4], h[5] - h[3] * cx - h[4] * cy, h[6], h[7], 1.0 - h[6] * cx - h[7] * cy])
 }
 
 fn invert3(m: &[f64; 9]) -> Option<[f64; 9]> {
@@ -603,7 +615,15 @@ pub fn projected_place(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.projectedPlace";
     let proj = projection_of(p, CMD)?;
     let quad = quad_of(p, "quad", CMD)?;
-    let from_clip = p.get("source").and_then(Value::as_str) == Some("clipboard");
+    // Layer placement is the default; anything else named must be one of the two sources, not fall through to it.
+    let from_clip = match p.get("source") {
+        None | Some(Value::Null) => false,
+        Some(v) => match v.as_str() {
+            Some("clipboard") => true,
+            Some("layer") => false,
+            _ => return Err(bad(CMD, "`source` must be \"clipboard\" or \"layer\"")),
+        },
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (iw, ih) = (st.doc.size.width as i32, st.doc.size.height as i32);
     let (fw, fh) = (f64::from(iw), f64::from(ih));
@@ -668,7 +688,7 @@ pub fn projected_place(s: &mut Session, p: &Value) -> Result<Value> {
                     };
                     if k > 0.0 {
                         sband.sample_weighted(u, vv, &mut c, alpha, mband.as_ref());
-                        over(px, &c, k, alpha);
+                        over(px, &c, if alpha.is_some() { 1.0 } else { k }, alpha);
                     }
                 }
             }
@@ -888,6 +908,48 @@ mod tests {
     fn px(s: &Session, x: i32, y: i32) -> [f32; 4] {
         let d = s.active().unwrap();
         d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)
+    }
+
+    /// Opacity counts only where a tap is both opaque and selected.
+    #[test]
+    fn a_selected_clear_pixel_beside_an_opaque_unselected_one_adds_no_opacity() {
+        let layer = Band { buf: vec![1.0, 0.0, 1.0, 1.0], w: 2, y0: 0, y1: 1, n: 2 };
+        let sel = Band { buf: vec![1.0, 0.0], w: 2, y0: 0, y1: 1, n: 1 };
+        let mut out = [0f32; 2];
+        layer.sample_weighted(1.0, 0.5, &mut out, Some(1), Some(&sel));
+        assert!(out[1] < 0.01, "no opacity: {out:?}");
+    }
+
+    /// A partial blend with an infinite channel stays infinite, not NaN.
+    #[test]
+    fn a_partial_blend_over_an_infinite_pixel_is_not_nan() {
+        let mut base = [f32::INFINITY, 0.5, 0.5];
+        over(&mut base, &[1.0, 1.0, 1.0], 0.5, None);
+        assert!(!base[0].is_nan(), "{base:?}");
+        let mut px = [f32::INFINITY, 0.5, 0.5];
+        clear(&mut px, 0.5, None, &[0.0, 0.0, 0.0]);
+        assert!(!px[0].is_nan(), "{px:?}");
+    }
+
+    /// A valid perspective whose constant term is zero in the source's own coordinates is still a transform.
+    #[test]
+    fn a_perspective_with_a_zero_constant_term_is_accepted() {
+        let src = [100.0, 100.0, 200.0, 200.0];
+        let quad = [[200.0, 100.0], [100.0, 50.0], [100.0, 100.0], [200.0, 200.0]];
+        let warp = Warp::new(src, quad).expect("a convex quad with positive depth");
+        let [x, y] = warp.back([150.0, 100.0]).expect("inside the source");
+        assert!((100.0..200.0).contains(&x) && (100.0..200.0).contains(&y), "{x},{y}");
+    }
+
+    #[test]
+    fn an_unknown_placement_source_is_refused_before_anything_changes() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 720, "height": 360, "background": "white"})).unwrap();
+        let steps = s.active().unwrap().history.past_len();
+        let view = json!({"yaw": 0.0, "pitch": 0.0, "fov": 60.0, "width": 200, "height": 200});
+        let q = json!([[10, 10], [60, 10], [60, 60], [10, 60]]);
+        assert!(s.execute("layer.projectedPlace", json!({"projection": view, "rect": [100, 100, 150, 150], "quad": q, "source": "paste"})).is_err());
+        assert_eq!(s.active().unwrap().history.past_len(), steps);
     }
 
     #[test]
