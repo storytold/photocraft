@@ -17,6 +17,8 @@ fn app(size: [i32; 2], zoom: f32) -> Box<PhotocraftApp> {
     app.ui.extras.snap = false;
     app.sync_views();
     app.ui.views[0].zoom = zoom;
+    // Centred on the shape, so the probes around it stay on screen at every zoom.
+    app.ui.views[0].center = [100.0 + size[0] as f32 / 2.0, 100.0 + size[1] as f32 / 2.0];
     app.ui.views[0].clear_pending();
     testing::shown(&mut app);
     app
