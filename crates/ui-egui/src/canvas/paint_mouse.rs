@@ -12,6 +12,7 @@ use craft::keymap::Mods;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::prefs::RightClickPaint;
 use photocraft_engine::preset_store::PresetStoreExt;
+use photocraft_engine::presets::PresetsExt;
 
 use crate::PhotocraftApp;
 use crate::canvas_tool_menu::MenuKind;
@@ -97,6 +98,37 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     app.ui.brush_tool = tool;
 }
 
+/// Keep the outgoing brush and its preset when Define Brush Preset will switch to Brush.
+pub(crate) fn brush_before_define(app: &PhotocraftApp) -> Option<(BrushSettings, Option<String>)> {
+    if !matches!(app.ui.tool, Tool::Move | Tool::ColorReplacement | Tool::BackgroundEraser | Tool::SpotHealing | Tool::Healing | Tool::QuickSelection) {
+        return None;
+    }
+    // A Brush in Extra Tools is hidden from the toolbar, even if a shortcut can still select it.
+    let toolbar = app.session.prefs().toolbar.layout().toolbar;
+    if !toolbar.iter().flatten().any(|name| name == "Brush") {
+        return None;
+    }
+    let selected = app.ui.presets_ui.selected.get(crate::panels::preset_browser::TOOL_PRESETS.id);
+    if selected
+        .is_some_and(|name| app.session.presets().tool_presets.iter().any(|preset| &preset.name == name && Tool::from_name(&preset.tool) == Some(app.ui.tool)))
+    {
+        return None;
+    }
+    Some(((*app.session.tools.brush).clone(), app.session.tools.current_preset.clone()))
+}
+
+/// Move a successfully defined preset to Brush, saving the old tool's brush before the switch.
+pub(crate) fn select_defined_brush(app: &mut PhotocraftApp, previous: (BrushSettings, Option<String>)) {
+    let (previous_brush, previous_preset) = previous;
+    let brush = std::mem::replace(&mut *app.session.tools.brush, previous_brush);
+    let preset = std::mem::replace(&mut app.session.tools.current_preset, previous_preset);
+    crate::tool_memory::select(app, Tool::Brush);
+    sync_tool_brush(app);
+    *app.session.tools.brush = brush;
+    app.session.tools.current_preset = preset;
+    app.session.tools.brush_changed();
+}
+
 /// The brush `tool` had when it was last active.
 fn save_brush(app: &mut PhotocraftApp, tool: Tool, brush: BrushSettings) {
     match app.ui.tool_brushes.iter_mut().find(|(t, _)| *t == tool) {
@@ -166,6 +198,8 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
             brush.mixer.load_after_stroke = true;
             brush.mixer.clean_after_stroke = true;
             brush.mixer.sample_all_layers = false;
+            brush.transfer.enabled = true;
+            brush.transfer.flow.control = photocraft_engine::paint::brush::Control::PenPressure;
         }
         Tool::Eraser => {
             (brush.size, brush.hardness, brush.spacing) = ERASER_TOOL_TIP;
@@ -347,6 +381,10 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "define_brush_preset_tool_switch_tests.rs"]
+mod define_brush_preset_tool_switch_tests;
 
 #[cfg(test)]
 #[path = "../pencil_reset_defaults_tests.rs"]

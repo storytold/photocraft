@@ -12,7 +12,9 @@ use craft::ui::rails::{
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
+use photocraft_color::ColorMode;
 use photocraft_doc::ColorIndicates;
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::ToolbarCustomization;
 
 use super::tool_commands;
@@ -157,10 +159,18 @@ fn last_used(slots: &[ToolSlot<Tool>], group_tools: &[Tool]) -> LastUsed<Tool> {
     last
 }
 
-/// The cells of the toolbar's grid: its visible slots and the Edit Toolbar button. The dock column's width in steps goes
+/// The cells of the toolbar's grid: its visible slots and the Edit Toolbar button, the last of them
+/// only while the toolbar's Show flags ask for it (#14622). The dock column's width in steps goes
 /// up to this many content columns.
 pub(crate) fn cells(app: &PhotocraftApp) -> usize {
-    visible_slots(&app.toolbar_slots.get(&app.session.prefs), &[]).len() + 1
+    visible_slots(&app.toolbar_slots.get(&app.session.prefs), &[]).len() + usize::from(app.session.prefs().toolbar.show_more)
+}
+
+/// The toolbar's four Show flags (#14622): its "…" slot, then the footer's colour chips, Quick Mask
+/// button and Screen Mode button.
+fn shown(app: &PhotocraftApp) -> (bool, bool, bool, bool) {
+    let toolbar = &app.session.prefs().toolbar;
+    (toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode)
 }
 
 /// The Edit in Quick Mask Mode command, which the rail's footer shows as a rail button.
@@ -219,15 +229,19 @@ fn quick_mask_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
 /// other side only when they would leave the window.
 const FLYOUTS_OPEN: Side = Side::End;
 
-/// The rail over `slots`, its flyouts and drawer opening on `opens`.
+/// The rail over `slots`, its flyouts and drawer opening on `opens`, with the "…" slot when
+/// `show_more` asks for it.
 fn rail<'a>(
     slots: &'a Tracked<Vec<ToolSlot<Tool>>>,
     current: &'a Tool,
     remembered: &'a Tracked<LastUsed<Tool>>,
     opens: Side,
     editing: bool,
+    show_more: bool,
 ) -> ToolRail<'a, Tool> {
-    let rail = ToolRail::new(Label::Empty, slots, current, remembered).opens(opens).edit_toolbar(tl!("Edit Toolbar…").to_string());
+    let rail = ToolRail::new(Label::Empty, slots, current, remembered).opens(opens);
+    // Without the "…" slot the rail lays out its tool slots alone (#14622).
+    let rail = if show_more { rail.edit_toolbar(tl!("Edit Toolbar…").to_string()) } else { rail };
     // The drawer's open flag is the one source of "editing".
     if editing { rail.editing() } else { rail }
 }
@@ -253,21 +267,32 @@ fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail: RailFooter) {
         MemoView::new("photocraft.toolbar_footer", props, |props: &mut FooterProps<'_>, ui: &mut egui::Ui| footer_now(props.app, ui, props.columns)).show(ui);
 }
 
-/// The footer's content: the colour chips, then the Quick Mask and Screen Mode buttons.
+/// The footer's content: the colour chips, then the Quick Mask and Screen Mode buttons, each drawn only while its Show
+/// flag is on (#14622). The flags live in the preferences, whose revision the footer's version holds.
 fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize) {
-    color_chips(app, ui);
+    let (_, show_colors, show_quick_mask, show_screen_mode) = shown(app);
+    if show_colors {
+        color_chips(app, ui);
+    }
     let modes = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
-        quick_mask_button(app, ui);
-        ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
-    };
-    // The two buttons sit centred in the rail's columns, side by side in two columns.
-    Row::new().fill_width().align(RowAlign::Center).gap(Gap::Tight).show(ui, |ui, _| {
-        if columns > 1 {
-            modes(ui, app);
-        } else {
-            Stack::new().gap(Gap::Tight).show(ui, |ui, _| modes(ui, app));
+        if show_quick_mask {
+            quick_mask_button(app, ui);
         }
-    });
+        if show_screen_mode {
+            ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+        }
+    };
+    // The two buttons sit centred in the rail's columns, side by side in two columns. With neither
+    // shown the footer draws nothing at all.
+    if show_quick_mask || show_screen_mode {
+        Row::new().fill_width().align(RowAlign::Center).gap(Gap::Tight).show(ui, |ui, _| {
+            if columns > 1 {
+                modes(ui, app);
+            } else {
+                Stack::new().gap(Gap::Tight).show(ui, |ui, _| modes(ui, app));
+            }
+        });
+    }
 }
 
 /// What the rail's measured height depends on: the width and room it is laid out in, the slots (the same `Arc` while
@@ -332,7 +357,8 @@ fn measure_now(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32 {
     let remembered = app.toolbar_slots.remembered(last_used(&slots, &app.ui.group_tools));
     let current = app.ui.tool;
     let (opens, editing) = (FLYOUTS_OPEN, app.ui.toolbar_drawer);
-    rail(&slots, &current, &remembered, opens, editing).measure_rail(ui, width, |ui, at| footer(app, ui, at)).y
+    let (show_more, ..) = shown(app);
+    rail(&slots, &current, &remembered, opens, editing, show_more).measure_rail(ui, width, |ui, at| footer(app, ui, at)).y
 }
 
 /// The tool palette: a `ToolRail` over the slots, with the colour chips and then the Quick Mask and Screen Mode buttons
@@ -347,7 +373,8 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let remembered = app.toolbar_slots.remembered(last_used(&slots, &app.ui.group_tools));
     let current = app.ui.tool;
     let (opens, editing) = (FLYOUTS_OPEN, app.ui.toolbar_drawer);
-    let out = rail(&slots, &current, &remembered, opens, editing).show_rail(ui, |ui, at| footer(app, ui, at));
+    let (show_more, ..) = shown(app);
+    let out = rail(&slots, &current, &remembered, opens, editing, show_more).show_rail(ui, |ui, at| footer(app, ui, at));
 
     if let Some(tool) = out.select {
         crate::tool_memory::select(app, tool);
@@ -430,24 +457,51 @@ fn show_drawer(
 /// foreground in front, Default Colors (D) and Switch Colors (X) over them, centred in the tool
 /// column.
 fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
-    let tools = &app.session.tools;
-    // In Quick Mask the chips show the Quick Mask pair in grey, the tone it paints the mask with (#17490).
-    let shown = |c: [f32; 4]| {
-        if !tools.quick_mask_on {
-            return c;
-        }
-        let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0);
-        [g, g, g, c[3]]
-    };
+    let [fg, bg] = chip_colors(app);
     let wells = [
-        PairWell::new(tl!("Set foreground color"), crate::panels::color::srgba(shown(tools.foreground))),
-        PairWell::new(tl!("Set background color"), crate::panels::color::srgba(shown(tools.background))),
+        PairWell::new(tl!("Set foreground color"), crate::panels::color::srgba(fg)),
+        PairWell::new(tl!("Set background color"), crate::panels::color::srgba(bg)),
     ];
     SwatchPair::new(tl!("Colors"), wells, Bind::bound(active))
         .popover(false)
         .click_activates(false)
         .default_button(tl!("Default Foreground and Background Colors (D)"))
         .swap_button(tl!("Switch Foreground and Background Colors (X)"))
+}
+
+/// The foreground and background as the chips draw them. In a Bitmap document each is drawn as
+/// its grey equivalent in the Gray working space (red 255,0,0 as 130,130,130), as in Photoshop;
+/// the stored colours keep their RGB values. Other modes draw the colours as they are (#17605).
+/// In Quick Mask, or with a layer mask or an ordinary alpha channel targeted, every mode draws them in grey (#17490).
+pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
+    let tools = &app.session.tools;
+    let colors = [tools.foreground, tools.background];
+    // The chips show the tone of the current swatches on a mask or an ordinary alpha channel, and in Quick Mask (#17490).
+    if tools.quick_mask_on || app.layer_mask_targeted() || crate::panels::color::alpha_target(app) {
+        return colors.map(|c| {
+            let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]).clamp(0.0, 1.0);
+            [g, g, g, c[3]]
+        });
+    }
+    if app.session.active().is_none_or(|st| st.doc.mode != ColorMode::Bitmap) {
+        return colors;
+    }
+    colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c))
+}
+
+/// A tool colour (stored as sRGB, whatever the RGB working space) through the Gray working space
+/// and back to the sRGB the chips draw in; `None` when a conversion fails.
+fn grey_equivalent(session: &photocraft_engine::Session, c: [f32; 4]) -> Option<[f32; 4]> {
+    let color = session.color();
+    let gray = color.working(ColorMode::Grayscale);
+    let srgb = std::sync::Arc::new(craft::cms::Builtin::Srgb.profile().clone());
+    let opts = craft::cms::TransformOptions { intent: craft::cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let mut g = [0.0f32; 16];
+    craft::cms::cached(&srgb, &gray, opts).ok()?.eval(&[c[0], c[1], c[2]], &mut g).ok()?;
+    let mut out = [0.0f32; 16];
+    craft::cms::cached(&gray, &srgb, opts).ok()?.eval(&[g[0]], &mut out).ok()?;
+    let [r, gr, b] = [out[0], out[1], out[2]];
+    [r, gr, b].iter().all(|v| v.is_finite()).then(|| [r.clamp(0.0, 1.0), gr.clamp(0.0, 1.0), b.clamp(0.0, 1.0), c[3]])
 }
 
 /// The colour chips: a click on a chip opens the Color Picker for that colour (Photoshop).
@@ -478,3 +532,7 @@ fn chip_command(app: &mut PhotocraftApp, id: &str) {
         crate::type_tool::foreground_changed(app);
     }
 }
+
+#[cfg(test)]
+#[path = "../toolbar_bitmap_swatch_tests.rs"]
+mod toolbar_bitmap_swatch_tests;

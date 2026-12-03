@@ -29,6 +29,11 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
         let mut stored = stored.clone();
         // PLAN: `tool_memory::upgrade(&mut Value)` per cx.P6 (tools-w71) does not exist at the base.
         crate::tool_memory::upgrade(&mut stored);
+        let show_reference_point = stored
+            .get_mut("transform")
+            .and_then(Value::as_object_mut)
+            .and_then(|transform| transform.remove("showReferencePoint"))
+            .and_then(|value| value.as_bool());
         let mut cur = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
         if let (Some(c), Some(o)) = (cur.as_object_mut(), stored.as_object()) {
             for (k, v) in o.iter().filter(|(k, _)| !NOT_IN_PRESETS.contains(&k.as_str())) {
@@ -44,6 +49,9 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
         }
         if let Ok(opts) = serde_json::from_value(cur) {
             *app.ui.tool_options = opts;
+            if let Some(show) = show_reference_point {
+                crate::transform_tool::set_reference_point(app, show);
+            }
         }
     }
     // As the options bar does: a crop preset's ratio (or W x H) fits the frame at once.
@@ -62,6 +70,9 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
         .filter(|k| !NOT_IN_PRESETS.contains(k))
         .filter_map(|k| Some(((*k).to_string(), all.get(*k)?.clone())))
         .collect();
+    if let Some(transform) = own.get_mut("transform").and_then(Value::as_object_mut) {
+        transform.insert("showReferencePoint".into(), json!(app.session.prefs().tools.show_reference_point));
+    }
     // Sample All Layers is each tool's own (#5524): store `tool`'s alone.
     if let Some(k) = crate::tool_reset::sample_all_key(tool)
         && let Some(v) = all.get("sample_all").and_then(|m| m.get(&k))

@@ -43,6 +43,9 @@ pub(crate) struct PaintResize {
     key: u64,
     /// The Color Replacement Tolerance when the drag began, put back as it was on a cancel (#17760).
     start_tolerance: Option<f32>,
+    /// The exact starting opacity, restored on cancel only if the drag changed it.
+    start_opacity: f32,
+    opacity_changed: bool,
 }
 
 /// Tools the gesture resizes: every painting tool, and Quick Selection (it has a brush too).
@@ -69,7 +72,8 @@ fn options(app: &PhotocraftApp) -> BrushResizeOptions {
     } else if levels_tolerance(app) {
         options.level(BrushLevel::Opacity).travel(TOLERANCE_TRAVEL)
     } else {
-        options.level(BrushLevel::Opacity).travel(OPACITY_TRAVEL)
+        let travel = if app.session.prefs().tools.disable_brush_opacity_on_hud { 0.0 } else { OPACITY_TRAVEL };
+        options.level(BrushLevel::Opacity).travel(travel)
     };
     // Preferences ▸ Cursors ▸ Brush Preview colour; red, as in Photoshop, when it is unreadable.
     let [r, g, b] =
@@ -120,6 +124,8 @@ impl PaintResize {
         }
         self.key += 1;
         self.start_tolerance = levels_tolerance(app).then_some(tolerance);
+        self.start_opacity = brush.opacity;
+        self.opacity_changed = false;
         self.hud(app, cx);
         true
     }
@@ -186,9 +192,10 @@ impl PaintResize {
     }
 
     /// Sets the brush to the step's values: an `Update` or `Commit` that changed them, or a `Cancel`'s start values.
-    fn apply(&self, app: &mut PhotocraftApp, step: Option<ResizeStep>) {
+    fn apply(&mut self, app: &mut PhotocraftApp, step: Option<ResizeStep>) {
         let Some(step) = step else { return };
-        if !step.changed && step.phase != GesturePhase::Cancel {
+        let cancel = step.phase == GesturePhase::Cancel;
+        if !step.changed && !cancel {
             return;
         }
         let vary = varies_hardness(app);
@@ -203,14 +210,24 @@ impl PaintResize {
             after.hardness = level;
         } else if tolerance {
             // A cancel puts back the exact Tolerance, which the start level rounded to a whole percent.
-            let start = self.start_tolerance.filter(|_| step.phase == GesturePhase::Cancel);
+            let start = self.start_tolerance.filter(|_| cancel);
             app.ui.tool_options.cr_tolerance = start.unwrap_or(level * 100.0);
-        } else {
+        } else if !cancel && !app.session.prefs().tools.disable_brush_opacity_on_hud {
             after.opacity = level;
         }
+        if cancel && self.opacity_changed {
+            after.opacity = self.start_opacity;
+        }
         crate::panels::brush_panel::commit_keyed(app, &before, &after, Some(format!("brush-resize:{}", self.key)));
+        if !cancel {
+            self.opacity_changed |= app.session.tools.brush.opacity.to_bits() != before.opacity.to_bits();
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "brush_hud_disable_opacity_tests.rs"]
+mod brush_hud_disable_opacity_tests;
 
 #[cfg(test)]
 mod tests;
