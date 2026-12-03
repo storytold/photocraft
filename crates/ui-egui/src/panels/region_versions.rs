@@ -243,9 +243,13 @@ fn bar_view(app: &PhotocraftApp) -> Option<u64> {
 
 /// The active document's view as the canvas showed it: its zoom, centre and turn.
 /// The active view's 360° View camera, when it is on.
-fn sphere(app: &PhotocraftApp) -> Option<[u32; 3]> {
+/// The pane's device size is part of it: the Navigator's outline follows it, so a resize alone redraws the panel.
+fn sphere(app: &PhotocraftApp) -> Option<([u32; 3], Option<[u64; 2]>)> {
     let idx = app.session.active_index()?;
-    app.ui.views.get(idx)?.projection.map(|l| [l.yaw.to_bits(), l.pitch.to_bits(), l.fov.to_bits()])
+    let look = app.ui.views.get(idx)?.projection?;
+    let doc = app.session.documents().get(idx)?.doc.id;
+    let size = crate::canvas::view360::pane_size(app.ctx(), doc).map(|[w, h]| [w.to_bits(), h.to_bits()]);
+    Some(([look.yaw.to_bits(), look.pitch.to_bits(), look.fov.to_bits()], size))
 }
 
 fn view(app: &PhotocraftApp) -> Option<[u64; 5]> {

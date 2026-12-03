@@ -18,11 +18,16 @@ const RECT: Rect = Rect { min: Pos2::ZERO, max: pos2(400.0, 300.0) };
 
 /// Runs one pass of the document's canvas with `events`.
 fn pass(app: &mut PhotocraftApp, events: Vec<Event>) {
+    pass_in(app, RECT, events);
+}
+
+/// One pass with the canvas laid out in `rect`.
+fn pass_in(app: &mut PhotocraftApp, rect: Rect, events: Vec<Event>) {
     let ctx = app.ctx().clone();
-    let input = egui::RawInput { screen_rect: Some(RECT), events, ..Default::default() };
+    let input = egui::RawInput { screen_rect: Some(rect), events, ..Default::default() };
     let mut out = ctx.run_ui(input, |ui| {
         let view = app.ui.views[0].clone();
-        crate::canvas::canvas_view(app, ui, CanvasHost::main(0), RECT, view, true);
+        crate::canvas::canvas_view(app, ui, CanvasHost::main(0), rect, view, true);
     });
     out.textures_delta.clear();
 }
@@ -118,6 +123,65 @@ fn a_stroke_holds_the_camera() {
     assert!(look(&app).fov < before.fov, "the zoom asked for mid-stroke runs once it ends");
     pass(&mut app, vec![key(egui::Key::ArrowRight)]);
     assert!(look(&app).yaw > before.yaw, "the keys turn the view again");
+}
+
+/// Space held when the button comes up still ends the stroke that was under way, rather than dropping it.
+#[test]
+fn a_stroke_released_with_space_held_is_still_committed() {
+    let mut app = app(800, 400, Tool::Brush);
+    let c = RECT.center();
+    pass(&mut app, vec![Event::PointerMoved(c)]);
+    pass(&mut app, vec![button(c, true)]);
+    let steps = app.session.documents()[0].history.past_len();
+    pass(&mut app, vec![Event::PointerMoved(c + vec2(20.0, 0.0))]);
+    pass(&mut app, vec![Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+    pass(&mut app, vec![Event::PointerMoved(c + vec2(30.0, 0.0))]);
+    pass(&mut app, vec![button(c + vec2(30.0, 0.0), false)]);
+    pass(&mut app, vec![]);
+    assert_eq!(app.session.documents()[0].history.past_len(), steps + 1);
+}
+
+/// A pane that changes size mid-stroke ends the stroke: its points no longer match the projection it commits with.
+#[test]
+fn a_stroke_ends_when_the_pane_changes_size() {
+    let mut app = app(800, 400, Tool::Brush);
+    let steps = app.session.documents()[0].history.past_len();
+    let c = RECT.center();
+    pass(&mut app, vec![Event::PointerMoved(c)]);
+    pass(&mut app, vec![button(c, true)]);
+    pass(&mut app, vec![Event::PointerMoved(c + vec2(20.0, 0.0))]);
+    assert!(app.view360_stroke.is_some(), "the stroke is live");
+    pass_in(&mut app, Rect::from_min_max(Pos2::ZERO, pos2(300.0, 300.0)), vec![Event::PointerMoved(c + vec2(30.0, 0.0))]);
+    assert!(app.view360_stroke.is_none(), "dropped by the resize");
+    pass(&mut app, vec![button(c + vec2(30.0, 0.0), false)]);
+    assert_eq!(app.session.documents()[0].history.past_len(), steps, "nothing committed");
+}
+
+/// `view.view360` leaves the camera alone while a stroke is drawn, and works again after it.
+#[test]
+fn the_command_waits_for_the_stroke_to_end() {
+    let mut app = app(800, 400, Tool::Brush);
+    let c = RECT.center();
+    pass(&mut app, vec![Event::PointerMoved(c)]);
+    pass(&mut app, vec![button(c, true)]);
+    pass(&mut app, vec![Event::PointerMoved(c + vec2(20.0, 0.0))]);
+    let before = look(&app);
+    assert!(command(&mut app, &json!({"yaw": 40.0})).is_err(), "refused mid-stroke");
+    assert_eq!(look(&app), before);
+    pass(&mut app, vec![button(c + vec2(20.0, 0.0), false)]);
+    pass(&mut app, vec![]);
+    command(&mut app, &json!({"yaw": 40.0})).unwrap();
+    assert!((look(&app).yaw - 40.0).abs() < 1e-3);
+}
+
+/// The Navigator redraws when only the pane's size changes, since its outline follows that size.
+#[test]
+fn a_resize_alone_changes_the_navigator_version() {
+    let mut app = app(800, 400, Tool::Hand);
+    pass(&mut app, vec![]);
+    let before = crate::panels::region_versions::panel(&app, "navigator");
+    pass_in(&mut app, Rect::from_min_max(Pos2::ZERO, pos2(300.0, 300.0)), vec![]);
+    assert_ne!(crate::panels::region_versions::panel(&app, "navigator"), before);
 }
 
 /// A stroke commits to the layer it started on, even when another layer is picked while it is drawn.

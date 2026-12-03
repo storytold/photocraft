@@ -168,6 +168,10 @@ pub(crate) fn command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, Strin
         }
     };
     let (yaw, pitch, fov) = (num("yaw")?, num("pitch")?, num("fov")?);
+    // A stroke being drawn has its points in the camera it began in: the camera waits for the release.
+    if app.view360_stroke.is_some() && (yaw.is_some() || pitch.is_some() || fov.is_some()) && p.get("on").is_none_or(|v| v.as_bool() != Some(false)) {
+        return Err(tl!("The camera can't change while a stroke is being drawn.").into());
+    }
     let view = app.ui.views.get_mut(idx).ok_or("no document open")?;
     let on = match p.get("on") {
         None | Some(Value::Null) => yaw.is_some() || pitch.is_some() || fov.is_some() || view.projection.is_none(),
@@ -225,6 +229,12 @@ pub(crate) struct Stroke360 {
 }
 
 impl Stroke360 {
+    /// Whether the pane is still the size (in device pixels) the stroke's projection was made for.
+    fn projected_at(&self, w: f64, h: f64) -> bool {
+        let at = |k: &str| self.params["projection"][k].as_f64();
+        at("width").is_some_and(|v| (v - w).abs() < 0.5) && at("height").is_some_and(|v| (v - h).abs() < 0.5)
+    }
+
     /// Renders the points that arrived since the last render, and draws the stroke so far over `rect`.
     fn draw(&mut self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect, ppp: f32) {
         let now = ctx.input(|i| i.time);
@@ -352,12 +362,16 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let mut look = view.projection.unwrap_or_default();
     // A stroke being drawn on this canvas holds the camera: its points are in the view it started in.
     let owner = host.canvas_id();
-    let stroking = app.view360_stroke.as_ref().is_some_and(|s| s.owner == owner);
+    let mut stroking = app.view360_stroke.as_ref().is_some_and(|s| s.owner == owner);
     if !stroking {
         take_view_commands(&mut view, &mut look, iw, h_px);
     }
     // The size this view draws at, for the Navigator's outline.
-    ctx.data_mut(|d| d.insert_temp(pane_id(doc.id), [w_px, h_px]));
+    // (Only the document's own canvas: another window of it must not overwrite the size its camera is drawn at.)
+    let own = CanvasHost::primary(app, idx);
+    if (own.idx, own.window) == (host.idx, host.window) {
+        ctx.data_mut(|d| d.insert_temp(pane_id(doc.id), [w_px, h_px]));
+    }
 
     let response = ui.interact(rect, host.canvas_id().with("360"), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
@@ -370,10 +384,19 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
             app.session.set_active(idx);
         }
     }
+    // A press on the canvas while a tool letter is held makes that tool temporary, as on the flat canvas (#2672).
+    if active && !app.dialog_open() && response.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()) {
+        crate::spring_tools::note_canvas_press(app);
+    }
 
     let tool = app.ui.tool;
     let space = ctx.input(|i| i.key_down(egui::Key::Space));
     let gesture = gesture(tool, space);
+    // A pane that changed size or scale since the stroke began no longer matches the projection it will commit with.
+    if stroking && app.view360_stroke.as_ref().is_some_and(|s| !s.projected_at(w_px, h_px)) {
+        app.view360_stroke = None;
+        stroking = false;
+    }
     // Escape drops a stroke being drawn.
     if stroking && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         app.view360_stroke = None;
@@ -399,7 +422,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     if response.has_focus() && !stroking {
         look_keys(&ctx, &mut look);
     }
-    let painting = gesture == Gesture::Paint && active;
+    // A stroke already under way takes its movement and release even when Space has turned the gesture to Look.
+    let painting = (gesture == Gesture::Paint || stroking) && active;
     let looks = !stroking && (response.dragged_by(PointerButton::Middle) || (response.dragged_by(PointerButton::Primary) && !painting));
     let grabbed = host.canvas_id().with("360-grab");
     if looks {
@@ -516,6 +540,11 @@ struct Frame {
     owner: egui::Id,
 }
 
+/// The device-pixel size the document's own canvas last drew its 360° View at.
+pub(crate) fn pane_size(ctx: &egui::Context, doc: DocId) -> Option<[f64; 2]> {
+    ctx.data(|m| m.get_temp::<[f64; 2]>(pane_id(doc)))
+}
+
 /// Where a 360° View pass records the device-pixel size it draws document `doc` at.
 fn pane_id(doc: DocId) -> egui::Id {
     egui::Id::unique(("pc-view360-pane", doc.0))
@@ -577,8 +606,8 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
     }
     let finished = if response.drag_stopped_by(PointerButton::Primary) {
         app.view360_stroke.take().filter(|s| s.doc == doc && s.owner == owner)
-    } else if response.clicked() {
-        // A click is one dab.
+    } else if response.clicked() && app.view360_stroke.is_none() {
+        // A click is one dab. (Space on the focused canvas also reads as a click, which must not add a dab to a stroke under way.)
         response.interact_pointer_pos().and_then(|p| start(app, to_view(p)))
     } else {
         None
