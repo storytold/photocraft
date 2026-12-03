@@ -331,7 +331,8 @@ pub fn paint_projected_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         // Scattering can push a dab (its amount times the tip size) and a Dual Brush tip's radius.
         let size = f64::from(brush.size.max(1.0));
         let scatter = if brush.scattering.enabled { size * f64::from(brush.scattering.scatter.jitter.max(0.0)) } else { 0.0 };
-        let dual = if brush.dual_brush.enabled { f64::from(brush.dual_brush.size.max(0.0)) * 0.5 } else { 0.0 };
+        // A dual dab moves by its scatter times its radius, then reaches out by the radius again.
+        let dual = if brush.dual_brush.enabled { f64::from(brush.dual_brush.size.max(0.0)) * 0.5 * (1.0 + f64::from(brush.dual_brush.scatter.max(0.0))) } else { 0.0 };
         let reach = (size * 0.75 + 4.0 + scatter + dual).ceil();
         let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
         for q in &pts {
