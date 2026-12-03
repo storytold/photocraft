@@ -1639,6 +1639,13 @@ impl StrokeRenderer {
                         if k <= 0.0 {
                             continue;
                         }
+                        if b.threshold_opacity {
+                            // A 50 % switch (#17557): all or nothing, never a blend.
+                            if k < 0.5 {
+                                continue;
+                            }
+                            k = 1.0;
+                        }
                         if b.mode == BlendMode::Dissolve {
                             k = if hash2(x, y, b.seed) < k { 1.0 } else { 0.0 };
                             if k == 0.0 {
