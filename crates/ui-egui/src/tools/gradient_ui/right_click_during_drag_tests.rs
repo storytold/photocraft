@@ -84,8 +84,8 @@ fn a_right_press_mid_drag_makes_the_gradient_there_and_the_release_adds_nothing(
 
 /// Make a document in a refused mode. For the redraw case, retain a fill like one already stored
 /// before the creation guard was introduced.
-fn unsupported_app(mode: ColorMode, redraw: bool) -> Box<PhotocraftApp> {
-    let mut app = app(false);
+fn unsupported_app(mode: ColorMode, redraw: bool, stored_classic: bool) -> Box<PhotocraftApp> {
+    let mut app = app(stored_classic);
     let mut doc = Document::with_background("Unsupported mode", Size::new(200, 150), mode, SampleType::U8, Color::WHITE);
     let old_fill = redraw.then(|| {
         let made = app.session.execute("gradient.fill.create", json!({"from": [140, 32], "to": [170, 32]})).unwrap();
@@ -105,11 +105,14 @@ fn unsupported_app(mode: ColorMode, redraw: bool) -> Box<PhotocraftApp> {
 fn either_drag_ending_refuses_new_and_existing_fills_in_unsupported_modes() {
     for mode in [ColorMode::Indexed, ColorMode::Bitmap, ColorMode::Multichannel] {
         let message = super::cmds::create_mode_refusal(mode).unwrap();
-        for redraw in [false, true] {
+        // A selected Gradient Fill forces live editing even when Classic was selected earlier.
+        for (redraw, stored_classic) in [(false, false), (true, false), (true, true)] {
             for right_press in [false, true] {
-                let mut app = unsupported_app(mode, redraw);
+                let case = format!("{mode:?}, redraw={redraw}, stored Classic={stored_classic}, right press={right_press}");
+                let mut app = unsupported_app(mode, redraw, stored_classic);
                 assert_eq!(crate::canvas::paint_target(&app), json!("pixels"));
                 assert_eq!(super::active_gradient(&app).is_some(), redraw);
+                assert!(super::live_mode(&app), "{case}: edits a Gradient Fill");
                 let (history, before) = (steps(&app), layers(&app));
                 drag_to_b(&mut app);
                 if right_press {
@@ -120,7 +123,6 @@ fn either_drag_ending_refuses_new_and_existing_fills_in_unsupported_modes() {
                 }
                 let dialogs = app.framework.dialogs.open_dialogs();
                 let alerts: Vec<&str> = dialogs.iter().filter_map(|dialog| dialog.fields.as_ref()?.get("message")?.as_str()).collect();
-                let case = format!("{mode:?}, redraw={redraw}, right press={right_press}");
                 assert_eq!(alerts, [message], "{case}: one mode alert");
                 assert!(app.ui.canvas_tool_menu.is_none(), "{case}: no context menu");
                 assert_eq!(steps(&app), history, "{case}: no History entry");
