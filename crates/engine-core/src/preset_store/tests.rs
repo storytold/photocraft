@@ -551,6 +551,9 @@ fn patterns_survive_a_restart() {
     let paper = t.patterns.items.iter().find(|p| p.name == "Paper").unwrap();
     let px = paper.surface.pixel(3, 3);
     assert!((px[0] - 240.0 / 255.0).abs() < 0.01, "{px:?}");
+    // So does the mode it was defined from: the `.pat` file names its pixels, and the index
+    // (#13071) names the source, so a tool that cares about one still sees it after a restart.
+    assert_eq!(paper.source_mode, Some(photocraft_color::ColorMode::Rgb), "defined from an RGB document");
 
     let before = std::fs::metadata(dir.0.join(&pattern_files(&dir)[0])).unwrap().modified().unwrap();
     t.execute("pattern.rename", json!({"pattern": "Grit", "name": "Toner"})).unwrap();
@@ -560,6 +563,136 @@ fn patterns_survive_a_restart() {
 
     let (u, _) = session(&dir);
     assert_eq!(user_patterns(&u), [("Toner".to_string(), 8)]);
+
+    // An index written before the source member: the pattern still loads, whole but with no
+    // source recorded, so nothing written by the older build is lost or refused differently.
+    let index = dir.0.join(PATTERNS_FILE);
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    for entry in manifest["patterns"].as_array_mut().unwrap() {
+        assert!(entry.as_object_mut().unwrap().remove("source_mode").is_some(), "the writer named the member");
+    }
+    std::fs::write(&index, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+    let (older, w) = session(&dir);
+    assert!(w.iter().all(|w| !w.contains("Toner")), "{w:?}");
+    let toner = older.patterns.items.iter().find(|p| p.name == "Toner").cloned().unwrap();
+    assert_eq!(toner.source_mode, None, "an older index records no source");
+    assert_eq!((toner.width, toner.height), (8, 6), "its pixels and size still load");
+}
+
+/// The colour table of the Indexed document a pattern was defined from (#16726) survives a
+/// restart, and an index written before that member loads the pattern with no table.
+#[test]
+fn an_indexed_patterns_colour_table_survives_a_restart() {
+    let dir = TempDir::new("pattern-table");
+    let (mut s, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    define_pattern(&mut s, "Ink", "#c02040", 8);
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();
+    s.execute("edit.definePattern", json!({"name": "Indexed ink", "rect": [0, 0, 4, 4]})).unwrap();
+    let table = s.active().unwrap().doc.color_table.clone();
+    assert!(table.is_some());
+
+    let (t, _) = session(&dir);
+    let ink = t.patterns.items.iter().find(|p| p.name == "Indexed ink").unwrap();
+    assert_eq!(ink.source_mode, Some(photocraft_color::ColorMode::Indexed));
+    assert_eq!(ink.source_table, table, "the table comes back with the pattern");
+    let rgb = t.patterns.items.iter().find(|p| p.name == "Ink").unwrap();
+    assert_eq!(rgb.source_table, None, "an RGB source has no table");
+
+    let index = dir.0.join(PATTERNS_FILE);
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    let mut removed = 0;
+    for entry in manifest["patterns"].as_array_mut().unwrap() {
+        removed += usize::from(entry.as_object_mut().unwrap().remove("source_table").is_some());
+    }
+    assert_eq!(removed, 1, "the writer names the member only where there is a table");
+    std::fs::write(&index, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+    let (older, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let ink = older.patterns.items.iter().find(|p| p.name == "Indexed ink").unwrap();
+    assert_eq!((ink.source_mode, ink.source_table.clone()), (Some(photocraft_color::ColorMode::Indexed), None), "an older index records no table");
+}
+
+/// A small pattern defined from an Indexed document with a full 256-colour table unique to `n`.
+fn indexed_pattern(name: String, n: u32) -> photocraft_doc::Pattern {
+    let fmt = photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8, true);
+    let mut surface = photocraft_raster::Surface::new(fmt);
+    surface.write_region(photocraft_geom::Rect::new(0, 0, 2, 2), &[(n % 251) as f32 / 250.0; 16]);
+    let mut p = photocraft_doc::Pattern::new(name, surface, 2, 2);
+    p.source_mode = Some(photocraft_color::ColorMode::Indexed);
+    let colors = (0..256u32).map(|i| [(i ^ n) as u8, (n >> 8) as u8, (i + n) as u8]).collect();
+    p.source_table = Some(photocraft_doc::ColorTable { colors, transparent: Some((n % 256) as u8) });
+    p
+}
+
+/// #18716 review: a thousand Indexed patterns, each with its own 256-colour table, are saved
+/// and all come back after a restart (the tables no longer push `patterns.json` over its limit).
+#[test]
+fn a_thousand_indexed_patterns_with_full_tables_survive_a_restart() {
+    let mem = MemBackend::default();
+    let mut library = crate::pattern_cmds::PatternLibrary::default();
+    let added: Vec<photocraft_doc::Pattern> = (0..1000).map(|n| indexed_pattern(format!("Indexed {n}"), n)).collect();
+    library.items.extend(added.iter().cloned());
+    let mut files = patterns::PatternFiles::default();
+    let mut warnings = Vec::new();
+    patterns::sync(&mem, &mut files, &library, &mut warnings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (loaded, _) = patterns::load(&mem, &mut warnings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(loaded.len(), added.len(), "every pattern is in the saved index");
+    for (l, p) in loaded.iter().zip(&added) {
+        assert_eq!((&l.pattern.id, &l.pattern.source_mode, &l.pattern.source_table), (&p.id, &p.source_mode, &p.source_table));
+    }
+}
+
+/// #18716 review: a full library ([`patterns::MAX_PATTERNS`] Indexed patterns with 256-colour
+/// tables and 64-character names) fits the index byte limit.
+#[test]
+fn a_full_library_of_indexed_patterns_fits_the_index_limit() {
+    let entries: Vec<patterns::Entry> = (0..patterns::MAX_PATTERNS as u32)
+        .map(|n| {
+            let p = indexed_pattern(format!("{n:0>64}"), n);
+            patterns::Entry {
+                file: format!("pattern-{}.pat", p.id),
+                id: p.id,
+                name: p.name,
+                width: 30_000,
+                height: 30_000,
+                source_mode: p.source_mode,
+                source_table: p.source_table,
+            }
+        })
+        .collect();
+    let bytes = serde_json::to_vec_pretty(&json!({"version": 1, "patterns": entries})).unwrap();
+    assert!(bytes.len() as u64 <= patterns::MAX_PATTERN_INDEX_BYTES, "{} bytes", bytes.len());
+}
+
+/// #18716 review: when the index would be over its byte limit, nothing is written: no pattern
+/// file is left on disk that the index doesn't name.
+#[test]
+fn an_index_over_the_byte_limit_writes_no_pattern_files() {
+    let mem = MemBackend::default();
+    let mut library = crate::pattern_cmds::PatternLibrary::default();
+    // `.pat` names stop at 65,535 UTF-16 units, so it takes several long names.
+    let n = patterns::MAX_PATTERN_INDEX_BYTES as u32 / 60_000 + 1;
+    library.items.extend((0..n).map(|i| indexed_pattern(format!("{i:x<60000}"), i)));
+    let mut files = patterns::PatternFiles::default();
+    let mut warnings = Vec::new();
+    patterns::sync(&mem, &mut files, &library, &mut warnings);
+    assert_eq!(warnings, ["patterns: index byte limit exceeded"]);
+    assert!(mem.files.lock().unwrap().is_empty(), "no asset written without its index entry");
+}
+
+/// A stored source table that isn't whole six-digit hex colours (at most 256) is an error, not
+/// a panic or a wrong table.
+#[test]
+fn a_malformed_stored_colour_table_is_refused() {
+    let entry = |colors: &str| json!({"id": "a", "name": "a", "file": "pattern-a.pat", "source_table": {"colors": colors}});
+    let ok: patterns::Entry = serde_json::from_value(entry("C02040ffffff")).unwrap();
+    assert_eq!(ok.source_table.unwrap().colors, [[0xc0, 0x20, 0x40], [0xff, 0xff, 0xff]]);
+    for bad in ["c0204", "zz2040", "+12040", "c0204é", "ééé", &"000000".repeat(257)] {
+        assert!(serde_json::from_value::<patterns::Entry>(entry(bad)).is_err(), "{bad}");
+    }
 }
 
 fn define_pattern(s: &mut Session, name: &str, color: &str, width: u32) {

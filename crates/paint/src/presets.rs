@@ -39,18 +39,29 @@ fn paper(seed: u32, depth: f32) -> Texture {
 
 fn general(base: &BrushSettings) -> Vec<BrushPreset> {
     let g = |n: &str, b: BrushSettings| preset("General", n, b);
+    let round = |name: &str, brush: BrushSettings| {
+        let mut preset = g(name, brush);
+        preset.captures.size = false;
+        preset
+    };
     // Dense dabs keep large hard-round outlines and pressure-opacity tapers continuous (#8842).
     let hard_round = BrushSettings { spacing: 0.05, ..base.clone() };
     vec![
-        g("Hard Round", BrushSettings { size: 30.0, hardness: 1.0, ..hard_round.clone() }),
-        g("Soft Round", BrushSettings { size: 45.0, hardness: 0.0, ..base.clone() }),
-        g("Hard Round Fine", BrushSettings { size: 5.0, hardness: 1.0, ..hard_round.clone() }),
-        g("Soft Round Large", BrushSettings { size: 300.0, hardness: 0.0, spacing: 0.15, ..base.clone() }),
-        g("Hard Round Pressure Size", BrushSettings { size: 30.0, hardness: 1.0, shape_dynamics: size_dyn(pressure()), ..hard_round.clone() }),
-        g("Soft Round Pressure Size", BrushSettings { size: 45.0, hardness: 0.0, shape_dynamics: size_dyn(pressure()), ..base.clone() }),
-        g("Hard Round Pressure Opacity", BrushSettings { size: 30.0, hardness: 1.0, transfer: transfer(pressure(), Dynamic::default()), ..hard_round.clone() }),
-        g("Soft Round Pressure Opacity", BrushSettings { size: 45.0, hardness: 0.0, transfer: transfer(pressure(), Dynamic::default()), ..base.clone() }),
-        g("Hard Round Pressure Opacity and Flow", BrushSettings { size: 30.0, hardness: 0.9, transfer: transfer(pressure(), pressure_min(0.2)), ..hard_round }),
+        round("Hard Round", BrushSettings { size: 30.0, hardness: 1.0, ..hard_round.clone() }),
+        round("Soft Round", BrushSettings { size: 45.0, hardness: 0.0, ..base.clone() }),
+        round("Hard Round Fine", BrushSettings { size: 5.0, hardness: 1.0, ..hard_round.clone() }),
+        round("Soft Round Large", BrushSettings { size: 300.0, hardness: 0.0, spacing: 0.15, ..base.clone() }),
+        round("Hard Round Pressure Size", BrushSettings { size: 30.0, hardness: 1.0, shape_dynamics: size_dyn(pressure()), ..hard_round.clone() }),
+        round("Soft Round Pressure Size", BrushSettings { size: 45.0, hardness: 0.0, shape_dynamics: size_dyn(pressure()), ..base.clone() }),
+        round(
+            "Hard Round Pressure Opacity",
+            BrushSettings { size: 30.0, hardness: 1.0, transfer: transfer(pressure(), Dynamic::default()), ..hard_round.clone() },
+        ),
+        round("Soft Round Pressure Opacity", BrushSettings { size: 45.0, hardness: 0.0, transfer: transfer(pressure(), Dynamic::default()), ..base.clone() }),
+        round(
+            "Hard Round Pressure Opacity and Flow",
+            BrushSettings { size: 30.0, hardness: 0.9, transfer: transfer(pressure(), pressure_min(0.2)), ..hard_round },
+        ),
         g("Airbrush Soft", BrushSettings { size: 80.0, hardness: 0.0, flow: 0.1, spacing: 0.1, build_up: true, build_up_rate: 25.0, ..base.clone() }),
         g(
             "Airbrush Pressure Flow",
@@ -471,6 +482,10 @@ pub fn builtin_shared() -> std::sync::Arc<Vec<BrushPreset>> {
 pub fn find<'a>(presets: &'a [BrushPreset], name: &str) -> Option<&'a BrushPreset> {
     presets.iter().find(|p| p.name.eq_ignore_ascii_case(name))
 }
+
+#[cfg(test)]
+#[path = "round_presets_keep_size_tests.rs"]
+mod round_presets_keep_size_tests;
 
 #[cfg(test)]
 mod tests {
