@@ -299,8 +299,12 @@ fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, (lo, hi): (f64, f64),
     let env = Env::of(ui);
     let units = env.units();
     let integer = decimals == 0;
-    let shown =
-        NumberField::new(label.to_owned(), Bind::given(Some(value))).range(lo..=hi).step(1.0).codec(NumberCodec::new(units.reader(None), decimals)).show(ui);
+    let shown = NumberField::new(label.to_owned(), Bind::given(Some(value)))
+        .range(lo..=hi)
+        .step(1.0)
+        .whole_only(integer)
+        .codec(NumberCodec::new(units.reader(None), decimals))
+        .show(ui);
     if shown.out_of_range.is_some() {
         let text = env.words::<TextWords>();
         let template = if integer { &text.range_integer } else { &text.range_number };

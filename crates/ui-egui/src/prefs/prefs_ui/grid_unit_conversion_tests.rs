@@ -108,11 +108,17 @@ fn typing_out_of_range_grid_values_clamps_and_names_the_limits() {
     dismiss_alert(&mut h);
     assert_eq!(shown(&h, "Gridline every"), "0.0625");
 
+    let subdivision_range = "An integer between 1 and 100 is required. Closest value inserted.";
     type_number(&mut h, "Subdivisions", "4.6");
+    assert_eq!(alerts(&h), [subdivision_range]);
+    dismiss_alert(&mut h);
     assert_eq!(shown(&h, "Subdivisions"), "5");
-    assert!(alerts(&h).is_empty(), "in-range fractions still round to an integer");
+
+    type_number(&mut h, "Subdivisions", "100");
+    assert!(alerts(&h).is_empty());
+    assert_eq!(shown(&h, "Subdivisions"), "100");
     type_number(&mut h, "Subdivisions", "0");
-    assert_eq!(alerts(&h), ["An integer between 1 and 100 is required. Closest value inserted."]);
+    assert_eq!(alerts(&h), [subdivision_range]);
     dismiss_alert(&mut h);
     assert_eq!(shown(&h, "Subdivisions"), "1");
     apply_window(h.state_mut()).unwrap();
