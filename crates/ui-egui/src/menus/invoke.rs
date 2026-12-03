@@ -587,7 +587,11 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
             app.run("edit.paste", p)
         }
         // Layer › New › Layer… (⇧⌘N) asks first, as in Photoshop; with params it runs as is.
-        crate::new_layer_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => Ok(dialog_reply(crate::new_layer_ui::open(app)?)),
+        crate::new_layer_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) || crate::new_layer_ui::from_footer_request(&params) => {
+            let dialog =
+                if crate::new_layer_ui::from_footer_request(&params) { crate::new_layer_ui::open_from_footer(app)? } else { crate::new_layer_ui::open(app)? };
+            Ok(dialog_reply(dialog))
+        }
         // Layer › New › Layer from Background… asks with the New Layer dialog too (#14819); with params it runs as is.
         crate::dialogs::layer_from_background_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => {
             Ok(dialog_reply(crate::dialogs::layer_from_background_ui::open(app)?))
