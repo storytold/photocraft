@@ -21,7 +21,9 @@ use craft::draw::ui::crop::{CropDocKey, CropDocument, PerspectiveCropBar, Perspe
 use craft::ui::bars::BarOutput;
 use craft::ui::canvas::{CropShield, ToolHostResponse};
 use craft::ui::contract::bind_tracked;
+use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::runtime::edit::cancel_all;
+use craft::ui::sections::DialogRole;
 use photocraft_engine::perspective_crop_cmds::{BITMAP_MODE_ERROR, UNSUPPORTED_LAYERS_ERROR};
 use serde_json::json;
 
@@ -35,6 +37,9 @@ use crate::state::Tool;
 pub struct PerspectiveCrop {
     /// The framework tool: the quad, the clicked corners and the press.
     pub(crate) tool: PerspectiveCropTool,
+    /// The tool whose select command the toolbar's click queued just as "Crop the image?" opened, and the frame it
+    /// opened in: that command is dropped once, so the switch waits for the answer.
+    held: Option<(Tool, u64)>,
 }
 
 /// A quad or corners clicked: what the options bar's Commit and Cancel end.
@@ -98,6 +103,73 @@ pub(crate) fn blocks_menu(app: &PhotocraftApp, id: &str) -> bool {
 /// Drops the quad and the clicked corners.
 pub fn cancel(app: &mut PhotocraftApp) {
     app.canvas_tools.perspective.tool.clear();
+}
+
+/// What the "Crop the image?" prompt asked about (#11969): the tool the toolbar click chose, and the document whose quad
+/// was pending. The answer refuses when another document is active by then.
+pub(crate) struct SwitchTool {
+    tool: Tool,
+    doc: u64,
+}
+
+/// A toolbar click on `tool` while the Perspective Crop has a quad pending asks "Crop the image?" first, as the
+/// reference application does: Crop (the default) commits and switches, Don't Crop drops the quad and switches, Cancel
+/// keeps the tool and the quad. Returns whether it asked: the caller switches at once otherwise. Clicked corners
+/// without a quad don't ask (not measured).
+///
+/// The reference orders this prompt Crop, Cancel, Don't Crop (#11969), so Don't Crop takes the `Other` role: Windows
+/// puts it after Cancel, and the other platforms keep their order (Don't Crop, Cancel, Crop), which was not measured.
+pub(crate) fn ask_before_switch(app: &mut PhotocraftApp, tool: Tool) -> bool {
+    if app.ui.tool != Tool::PerspectiveCrop || tool == Tool::PerspectiveCrop || quad(app).is_none() {
+        return false;
+    }
+    let Some(doc) = app.session.active().map(|st| st.doc.id.0) else { return false };
+    let prompt = StandardPrompt::custom(tl!("Crop the image?").to_owned())
+        .title(tl!("PhotoCraft").to_owned())
+        .button(PromptChoice::Proceed, tl!("Crop").to_owned())
+        .button(PromptChoice::Alternate, tl!("Don't Crop").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .alternate_role(DialogRole::Other)
+        .tag(SwitchTool { tool, doc });
+    // One prompt at a time: a click while a prompt is open leaves it as it is.
+    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+    // The click also queued the tool's select command: it runs a frame later, and `holds` drops it.
+    app.canvas_tools.perspective.held = Some((tool, app.ctx().cumulative_frame_nr()));
+    true
+}
+
+/// Whether the select command for `tool` is the one the toolbar click that opened the prompt queued, so the switch
+/// waits for the answer. A command older than a few frames is another one.
+pub(crate) fn holds(app: &mut PhotocraftApp, tool: Tool) -> bool {
+    let now = app.ctx().cumulative_frame_nr();
+    let held = app.canvas_tools.perspective.held.take();
+    held.is_some_and(|(held, at)| held == tool && now.saturating_sub(at) <= 3)
+}
+
+/// The `PROMPTS` entry: Proceed crops to the quad and switches to the clicked tool, Alternate drops the quad and
+/// switches, Cancel does nothing. A quad the commit refuses (crossing sides) stays, with the Perspective Crop, and the
+/// reason is shown as ↵ shows it. An answer for another document than the one asked about changes nothing. `false` for
+/// another family's answer.
+pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(SwitchTool { tool, doc }) = answer.take_tag::<SwitchTool>() else { return false };
+    if answer.choice == PromptChoice::Cancel {
+        return true;
+    }
+    if app.session.active().map(|st| st.doc.id.0) != Some(doc) {
+        crate::dialogs::alerts::report_error(app, tl!("The document this question was about is no longer the active document, so nothing was cropped."));
+        return true;
+    }
+    if answer.choice == PromptChoice::Proceed {
+        apply(app);
+        // A quad the commit refused is still there: the tool stays with it.
+        if pending(app) {
+            return true;
+        }
+    } else {
+        cancel(app);
+    }
+    crate::tool_memory::select(app, tool);
+    true
 }
 
 /// The Perspective Crop tool for one pass: the framework's pass over the family's state, with the options bar's Show
@@ -260,6 +332,10 @@ pub fn options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         crate::option_cells::range_alert(app, ui, &alert);
     }
 }
+
+#[cfg(test)]
+#[path = "perspective_crop_switch_prompt_tests.rs"]
+mod perspective_crop_switch_prompt_tests;
 
 #[cfg(test)]
 #[path = "perspective_crop_session_keys_tests.rs"]
