@@ -388,6 +388,10 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     use photocraft_color::{ColorMode, SampleType, convert::rgb_to_gray};
 
     let mut brush = pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)?;
+    let block = flag(p, "block", false);
+    if block {
+        brush.smoothing.enabled = false;
+    }
     if is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
         return Ok(brush);
     }
@@ -397,7 +401,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     } else if colors.is_some_and(|set| set.len() == 1)
         && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::U8)
         && !brush.erase
-        && !flag(p, "block", false)
+        && !block
         && !flag(p, "autoErase", false)
     {
         // A single RGB8 component takes the Pencil foreground's luma. The existing channel
@@ -478,8 +482,8 @@ pub fn block_size(zoom: f64) -> f32 {
 
 /// The Eraser's Block mode (`"block": true`): a hard, aliased square of
 /// [`BLOCK_SCREEN_PX`] screen pixels at the stroke's `"zoom"`, i.e. `16 / zoom` document
-/// pixels rounded to whole pixels. Size, opacity, flow, hardness and the brush's dynamics don't
-/// apply (Photoshop); colour, erase, smoothing and the seed are the resolved brush's.
+/// pixels rounded to whole pixels. Size, opacity, flow, hardness and dynamics don't apply.
+/// Colour, erase, smoothing and the seed are the resolved brush's.
 fn block_brush(b: BrushSettings, p: &Value) -> Result<BrushSettings> {
     let zoom = match p.get("zoom") {
         None => 1.0,
@@ -1697,6 +1701,10 @@ mod tests;
 #[cfg(test)]
 #[path = "../pencil_color_channel_grey_tests.rs"]
 mod pencil_color_channel_grey_tests;
+
+#[cfg(test)]
+#[path = "../eraser_block_smoothing_tests.rs"]
+mod eraser_block_smoothing_tests;
 
 #[cfg(test)]
 #[path = "color_replacement_modes_tests.rs"]
