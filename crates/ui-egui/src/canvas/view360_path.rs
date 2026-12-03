@@ -133,7 +133,11 @@ type ViewPoint = (usize, usize, Option<[f64; 2]>, Option<[f64; 2]>, Option<[f64;
 fn view_knots(app: &PhotocraftApp, vp: &ViewProjection) -> Vec<ViewPoint> {
     let Some(st) = app.session.active() else { return Vec::new() };
     let Some(path) = st.doc.work_path.as_ref() else { return Vec::new() };
-    let (iw, ih) = (f64::from(st.doc.size.width), f64::from(st.doc.size.height));
+    knots_of(path, vp, f64::from(st.doc.size.width), f64::from(st.doc.size.height))
+}
+
+/// [`view_knots`] of `path` in an `iw` × `ih` document.
+fn knots_of(path: &Path, vp: &ViewProjection, iw: f64, ih: f64) -> Vec<ViewPoint> {
     let v = |p: photocraft_geom::Point| vp.dir_to_view(equirect_to_dir(p.x, p.y, iw, ih));
     let mut out = Vec::new();
     for (si, sp) in path.subpaths.iter().enumerate() {
@@ -166,7 +170,8 @@ pub(crate) fn draw(app: &PhotocraftApp, ctx: &egui::Context, painter: &egui::Pai
             line(pts.into_iter().map(|q| pass.to_screen(q)).collect(), closed);
         }
         if supported(tool) {
-            for (_, _, a, i, o) in view_knots(app, pass.vp) {
+            // The markers of the path drawn: the one being dragged, so they move with it.
+            for (_, _, a, i, o) in knots_of(path, pass.vp, iw, ih) {
                 let Some(a) = a else { continue };
                 if matches!(tool, Tool::DirectSelection | Tool::ConvertPoint) {
                     for h in [i, o].into_iter().flatten().filter(|h| dist(*h, a) > 0.5) {
@@ -298,20 +303,31 @@ fn edit(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response,
             Tool::DeleteAnchorPoint => near_anchor(q).map(|(_, s, k)| app.run("path.deleteAnchor", json!({"subpath": s, "knot": k}))),
             Tool::ConvertPoint => near_anchor(q).map(|(_, s, k)| app.run("path.convertPoint", json!({"subpath": s, "knot": k}))),
             Tool::AddAnchorPoint => {
-                // The nearest point on a segment, sampled through the view.
+                // The nearest point on a segment as the view draws it: the line between each pair of samples, so a
+                // click on the curve between two far-apart samples still lands.
                 let mut best: Option<(f64, usize, usize, f64)> = None;
+                const N: u32 = 64;
                 for (si, sp) in path.subpaths.iter().enumerate() {
                     for (ki, s) in sp.segments().iter().enumerate() {
                         let s = s.map(|p| [p.x, p.y]);
-                        for i in 1..32 {
-                            let t = f64::from(i) / 32.0;
-                            let [x, y] = bezier(s, t);
-                            if let Some(v) = vp.dir_to_view(equirect_to_dir(x, y, iw, ih)) {
-                                let d = dist(v, q);
-                                if d <= tol && best.is_none_or(|b| d < b.0) {
+                        let at = |i: u32| {
+                            let [x, y] = bezier(s, f64::from(i) / f64::from(N));
+                            vp.dir_to_view(equirect_to_dir(x, y, iw, ih))
+                        };
+                        let mut prev = at(0);
+                        for i in 1..=N {
+                            let next = at(i);
+                            if let (Some(a), Some(b)) = (prev, next) {
+                                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                                let l2 = dx * dx + dy * dy;
+                                let f = if l2 > 0.0 { (((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                                let d = dist([a[0] + dx * f, a[1] + dy * f], q);
+                                let t = (f64::from(i - 1) + f) / f64::from(N);
+                                if d <= tol && t > 0.0 && t < 1.0 && best.is_none_or(|b| d < b.0) {
                                     best = Some((d, si, ki, t));
                                 }
                             }
+                            prev = next;
                         }
                     }
                 }
@@ -412,7 +428,8 @@ fn live_path(ctx: &egui::Context, canvas: egui::Id) -> Option<Path> {
 /// Make Selection, Fill Path and Stroke Path while the active document is in 360° View: the first two count the
 /// path across the ±180° seam, and Stroke Path strokes it with the brush as the view sees it.
 pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    if !matches!(id, "path.toSelection" | "path.fill" | "path.stroke") || params.get("wrap").is_some() {
+    // Params that aren't an object go to the command, which says what's wrong with them.
+    if !matches!(id, "path.toSelection" | "path.fill" | "path.stroke") || params.get("wrap").is_some() || !(params.is_object() || params.is_null()) {
         return None;
     }
     let idx = app.session.active_index()?;
@@ -422,8 +439,17 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
         p["wrap"] = json!(true);
         return Some(app.run(id, p));
     }
-    let ppp = app.canvas_ppp();
-    let (w, h) = (f64::from(app.last_canvas_rect.width() * ppp), f64::from(app.last_canvas_rect.height() * ppp));
+    // Stroke Path with the Brush or the Eraser: the other tools don't stroke a path in this view yet.
+    let erase = match params.get("tool").and_then(Value::as_str).unwrap_or("brush") {
+        "brush" => false,
+        "eraser" => true,
+        other => return Some(Err(crate::i18n::fmt(tl!("Stroke Path with {tool} doesn't work in 360° View yet."), &[("tool", other)]))),
+    };
+    let doc_id = app.session.documents().get(idx)?.doc.id;
+    let [w, h] = super::view360::pane_size(app.ctx(), doc_id).unwrap_or_else(|| {
+        let ppp = app.canvas_ppp();
+        [f64::from(app.last_canvas_rect.width() * ppp), f64::from(app.last_canvas_rect.height() * ppp)]
+    });
     if w < 1.0 || h < 1.0 {
         return None;
     }
@@ -435,17 +461,36 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
         _ => st.doc.work_path.clone(),
     }?;
     let projection = json!({"yaw": look.yaw, "pitch": look.pitch, "fov": look.fov, "width": w, "height": h});
+    // Every contour in one History step, coalesced under a key of this Stroke Path's own.
+    let key = format!("pc-360-stroke-path-{}", app.ctx().cumulative_frame_nr());
+    let mut base = json!({"erase": erase, "zoom": 1.0, "target": crate::canvas::paint_target(app), "projection": projection, "coalesce": key});
+    for k in ["layer", "size", "hardness", "color"] {
+        if let Some(v) = params.get(k) {
+            base[k] = v.clone();
+        }
+    }
+    // Stroke Path's opacity is a percent; the stroke's is 0 to 1.
+    if let Some(o) = params.get("opacity").and_then(Value::as_f64) {
+        base["opacity"] = json!(o / 100.0);
+    }
+    let mut painted = false;
     let mut last = Ok(Value::Null);
     for (pts, closed) in view_polylines(&path, &vp, iw, ih) {
         let mut pts: Vec<[f64; 3]> = pts.iter().map(|q| [q[0], q[1], 1.0]).collect();
         if closed && let Some(f) = pts.first().copied() {
             pts.push(f);
         }
-        let q = json!({"erase": false, "zoom": 1.0, "target": crate::canvas::paint_target(app), "points": pts, "projection": projection});
+        let mut q = base.clone();
+        q["points"] = json!(pts);
         last = app.run("paint.projectedStroke", q);
         if last.is_err() {
+            // Nothing of a failed Stroke Path stays.
+            if painted {
+                let _ = app.run("edit.undo", json!({}));
+            }
             break;
         }
+        painted = true;
     }
     Some(last)
 }

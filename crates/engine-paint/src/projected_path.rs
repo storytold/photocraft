@@ -56,9 +56,11 @@ pub fn view_path_to_equirect(path: &Path, proj: &ViewProjection, iw: f64, ih: f6
     for sp in &path.subpaths {
         let segs = sp.segments();
         if segs.is_empty() {
+            // A lone anchor keeps its handles (a dragged first point's tangent), each next to the converted anchor.
             let knots = sp.knots.iter().map(|k| {
                 let a = to_eq(proj, k.anchor, iw, ih, None);
-                Knot { anchor: a, in_ctrl: a, out_ctrl: a, smooth: k.smooth }
+                let handle = |c: Point| if c == k.anchor { a } else { to_eq(proj, c, iw, ih, Some(a.x)) };
+                Knot { anchor: a, in_ctrl: handle(k.in_ctrl), out_ctrl: handle(k.out_ctrl), smooth: k.smooth }
             });
             subs.push(Subpath { closed: sp.closed, knots: knots.collect(), op: sp.op });
             continue;
@@ -237,5 +239,24 @@ mod tests {
         };
         assert!(at(350.0, 300.0) > 0.9 && at(450.0, 300.0) > 0.9, "both sides of the seam");
         assert!(at(250.0, 300.0) < 0.1 && at(550.0, 300.0) < 0.1 && at(400.0, 150.0) < 0.1, "only inside");
+    }
+
+    /// A Subtract across the seam cuts the Combine before it on both sides of the seam, in Make Selection's
+    /// wrapped fold.
+    #[test]
+    fn a_subtract_across_the_seam_cuts_both_sides() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 360, "height": 180})).unwrap();
+        let rect = |x0: f64, x1: f64, op: &str| json!({"closed": true, "op": op, "knots": [[x0, 60], [x1, 60], [x1, 120], [x0, 120]]});
+        s.execute("path.set", json!({"path": {"subpaths": [rect(350.0, 370.0, "combine"), rect(-5.0, 5.0, "subtract")]}})).unwrap();
+        s.execute("path.toSelection", json!({"wrap": true})).unwrap();
+        let sel = s.active().unwrap().doc.selection.clone().unwrap();
+        let at = |x: i32| {
+            let mut m = [0f32; 1];
+            sel.read_pixel(x, 90, &mut m);
+            m[0]
+        };
+        assert!(at(2) < 0.1 && at(358) < 0.1, "the hole on both sides: {} {}", at(2), at(358));
+        assert!(at(8) > 0.9 && at(352) > 0.9, "the rest stays: {} {}", at(8), at(352));
     }
 }

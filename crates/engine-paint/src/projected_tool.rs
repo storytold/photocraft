@@ -90,6 +90,8 @@ struct Resampler {
     blocks: crate::brush_cmds::projected::Blocks,
     /// The targeted alpha channel, resampled like the layer.
     channel: Option<usize>,
+    /// The History Brush paints the target's mask: its history state is the mask's, not the pixels'.
+    mask_target: bool,
 }
 
 /// Real HDR latlongs carry `inf` (the sun) and `NaN` pixels: the healing solves and patch searches spread one of
@@ -134,11 +136,12 @@ impl Resampler {
         for &id in &self.layers {
             let Some(l) = self.doc.layer(id) else { continue };
             let history = self.history.as_ref().filter(|_| Some(id) == self.target);
+            let (pixels_from, mask_from) = if self.mask_target { (None, history) } else { (history, None) };
             if let (Some(src), Some(out)) = (l.surface(), doc.layer_mut(id).and_then(|l| l.surface_mut())) {
-                fill(src, out, history, &self.proj, self.src_proj.as_ref());
+                fill(src, out, pixels_from, &self.proj, self.src_proj.as_ref());
             }
             if let (Some(m), Some(out)) = (l.mask.as_ref(), doc.layer_mut(id).and_then(|l| l.mask.as_mut())) {
-                fill(&m.surface, &mut out.surface, None, &self.proj, self.src_proj.as_ref());
+                fill(&m.surface, &mut out.surface, mask_from, &self.proj, self.src_proj.as_ref());
             }
         }
         if let (Some(m), Some(out)) = (self.doc.selection.as_ref(), doc.selection.as_mut()) {
@@ -269,6 +272,7 @@ impl ProjectedTool {
             size: (iw, ih),
             blocks: crate::brush_cmds::projected::Blocks::new(view),
             channel,
+            mask_target: crate::channel_cmds::target_of(&params) == crate::channel_cmds::Target::Mask,
         };
         let local = local(&cmd);
         doc.size.width = width as u32;
@@ -362,7 +366,13 @@ impl ProjectedTool {
             return Rect::EMPTY;
         }
         let e = self.reach;
-        let r = Rect::new((x0 - e).floor() as i32, (y0 - e).floor() as i32, (x1 + e).ceil() as i32, (y1 + e).ceil() as i32);
+        // Clipped to the view in floats first: a point far outside it would saturate the integer bounds.
+        let (vx1, vy1) = (f64::from(self.view.x1), f64::from(self.view.y1));
+        let (x0, y0, x1, y1) = ((x0 - e).max(0.0), (y0 - e).max(0.0), (x1 + e).min(vx1), (y1 + e).min(vy1));
+        if !(x0 < x1 && y0 < y1) {
+            return Rect::EMPTY;
+        }
+        let r = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32);
         let b = crate::brush_cmds::projected::BLOCK;
         let down = |v: i32| v.div_euclid(b) * b;
         Rect::new(down(r.x0), down(r.y0), down(r.x1 - 1) + b, down(r.y1 - 1) + b).intersect(&self.view)

@@ -385,9 +385,21 @@ fn wrapped(s: &Session, p: &Value, path: Path) -> Path {
         return path;
     }
     let iw = s.active().map_or(0.0, |d| f64::from(d.doc.size.width));
+    // How far past the image a copy can still reach it: a feather spreads it.
+    let margin = p.get("feather").and_then(Value::as_f64).filter(|f| f.is_finite()).unwrap_or(0.0).max(0.0) + 2.0;
     let mut out = path.clone();
-    for dx in [-iw, iw] {
-        for sp in &path.subpaths {
+    out.subpaths.clear();
+    // Each subpath's copies follow it, so an operation applies to all of them in the same place in the fold: a
+    // Subtract across the seam cuts the Combine before it on both sides.
+    for sp in &path.subpaths {
+        out.subpaths.push(sp.clone());
+        let xs = sp.knots.iter().flat_map(|k| [k.anchor.x, k.in_ctrl.x, k.out_ctrl.x]);
+        let (x0, x1) = xs.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+        for dx in [-iw, iw] {
+            // Only a copy that lands on the image.
+            if x1 + dx < -margin || x0 + dx > iw + margin {
+                continue;
+            }
             let mut sp = sp.clone();
             for k in &mut sp.knots {
                 for q in [&mut k.anchor, &mut k.in_ctrl, &mut k.out_ctrl] {

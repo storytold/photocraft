@@ -59,6 +59,15 @@ impl SphereGradient {
         if dot(c, sub(b, a, 1.0)) < 0.0 {
             c = [-c[0], -c[1], -c[2]];
         }
+        // Bands that can't tell the ends apart (a drag along a level row off the horizon): measure along the drag
+        // itself, by the circle's tangent at the midpoint.
+        if (dot(b, c) - dot(a, c)).abs() < 1e-6 {
+            let mid = norm([a[0] + b[0], a[1] + b[1], a[2] + b[2]])?;
+            c = norm(cross(n, mid))?;
+            if dot(c, sub(b, a, 1.0)) < 0.0 {
+                c = [-c[0], -c[1], -c[2]];
+            }
+        }
         let (th_a, th_b) = (dot(a, c).clamp(-1.0, 1.0).asin(), dot(b, c).clamp(-1.0, 1.0).asin());
         let len = (th_b - th_a).max(1e-9);
         let radial_len = dot(a, b).clamp(-1.0, 1.0).acos().max(1e-9);
@@ -119,6 +128,12 @@ pub fn gradient_look(s: &Session, params: &Value, vp: &ViewProjection, from: [f6
     // A locked layer keeps its transparency: drawn over the document the same only on the opaque background.
     let locked = doc.effective_locks(id).transparency && !doc.is_background(id);
     if !plain || !pixels || doc.selection.is_some() || locked || doc.layer(id)?.surface().is_none() {
+        return None;
+    }
+    // The card draws it over the whole picture: a visible layer above would hide what the release paints.
+    let walk = doc.walk();
+    let at = walk.iter().position(|(_, _, l)| l.id == id)?;
+    if walk[at + 1..].iter().any(|(_, _, l)| l.visible) {
         return None;
     }
     let g = crate::paint_cmds::gradient_setup(s, params).ok()?;
@@ -243,7 +258,9 @@ pub(crate) fn seam_region(img: &mut [[u8; 4]], area: Rect, seed: (i32, i32), tol
         }
     };
     let (xl, xr) = (area.x0, area.x1 - 1);
-    for _ in 0..64 {
+    // Each pass covers at least one more edge pixel, so there are at most two per row: the flood goes on until no
+    // matching pixel across the seam is left, however many crossings it takes.
+    for _ in 0..=2 * h {
         let mut next = None;
         'scan: for yy in 0..h {
             let y = area.y0 + yy as i32;
@@ -332,6 +349,35 @@ mod tests {
 
     /// A vertical drag at yaw 0 from pitch −10° to +10° is level: every latlong row
     /// is constant (the value depends only on latitude), also from a view pitched down 5°.
+    /// A drag along a level row above the horizon runs from the start colour to the end colour, not the start colour
+    /// at both ends.
+    #[test]
+    fn a_level_drag_off_the_horizon_runs_end_to_end() {
+        let vp = ViewProjection::new(Camera { yaw: 0.0, pitch: 0.0, fov: 90.0 }, 800.0, 600.0);
+        let g = SphereGradient::new(&vp, [300.0, 150.0], [500.0, 150.0], GradientShape::Linear).unwrap();
+        let t = |x: f64| g.t(vp.view_to_dir(x, 150.0));
+        assert!(t(300.0) < 0.05 && t(500.0) > 0.95 && (0.3..0.7).contains(&t(400.0)), "{} {} {}", t(300.0), t(400.0), t(500.0));
+    }
+
+    /// The bucket carries across the seam as many times as it takes: 65 separate pixels on the right edge, each
+    /// reached across the seam from the left column.
+    #[test]
+    fn the_seam_flood_reaches_every_crossing() {
+        let (w, h) = (6, 140);
+        let area = Rect::new(0, 0, w, h);
+        let mut img = vec![[255u8, 255, 255, 255]; (w * h) as usize];
+        for y in 0..h {
+            img[(y * w) as usize] = [0, 0, 0, 255];
+        }
+        for k in 0..65 {
+            img[(2 * k * w + w - 1) as usize] = [0, 0, 0, 255];
+        }
+        let r = seam_region(&mut img, area, (0, 0), 0.0, true, false).expect("a region");
+        let filled = (0..65).filter(|k| r.at(w - 1, 2 * k) > 0.0).count();
+        assert_eq!(filled, 65);
+        assert_eq!(r.at(2, 10), 0.0, "the white middle stays out");
+    }
+
     #[test]
     fn a_vertical_drag_at_the_horizon_is_level_all_round() {
         for pitch in [0.0, -5.0] {

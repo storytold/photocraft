@@ -119,7 +119,8 @@ fn what_the_canvas_shows_moves_its_version() {
     assert!(
         moved(&mut app, &|app| {
             let look = crate::canvas::view360::SphereView { yaw: 40.0, ..Default::default() };
-            crate::canvas::view360::note_navigator_move(&app.ctx().clone(), Some(0), look);
+            let doc = app.session.documents()[0].doc.id;
+            crate::canvas::view360::note_navigator_move(&app.ctx().clone(), Some(doc), crate::canvas::view360::SphereView::default(), look);
         }),
         "a Navigator move the canvas has yet to land"
     );
