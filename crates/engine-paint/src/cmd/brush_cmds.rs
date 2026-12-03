@@ -326,7 +326,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             if auto_erase {
                 // A stroke in the table's colour starts on what the foreground painted as.
                 let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
-                // Not in #11940: Pencil Auto Erase keeps the plain background colour.
+                // Not in #11940: Pencil Auto Erase keeps the plain background colour (black/white in Bitmap, #17558).
                 auto_erase_background = Some(apply_auto_erase(
                     &mut brush,
                     surf,
@@ -435,7 +435,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     }
     let colors = crate::color_channels::target(s, p)?;
     if colors.is_none() {
-        brush.color = pencil_gray_in_doc(s, brush.color);
+        brush.color = pencil_bitmap_color(s, pencil_gray_in_doc(s, brush.color));
     } else if colors.is_some_and(|set| set.len() == 1)
         && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::U8)
         && !brush.erase
@@ -892,6 +892,7 @@ impl LiveStroke {
         let bg_inks = s.tools.picked_role_cmyk(1);
         if !pencil && threshold_mode(s, p).is_some() {
             threshold_indexed_bitmap(&mut brush);
+        }
         }
         let bitmap_fg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, fg));
         let bitmap_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, bg));
