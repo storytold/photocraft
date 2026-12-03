@@ -309,12 +309,13 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
 /// size. Art History has no Mode (the engine paints Normal) and no Flow.
 fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     let brush = (*app.session.tools.brush).clone();
-    // An Indexed Color document names the Clone Stamp's and the Pattern Stamp's Normal "Threshold"
-    // (#12613, #12887); the other entries weren't measured there.
-    let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed);
-    let threshold = crate::retouch_ui::clone_stamp_indexed(app) || (tool == Tool::PatternStamp && indexed);
-    // Pattern Stamp's list has Behind, greyed on the Background.
-    let entries = fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), threshold);
+    let doc_mode = app.session.active().map(|st| st.doc.mode);
+    let entries = if tool == Tool::HistoryBrush {
+        fill::history_brush_mode_entries(doc_mode)
+    } else {
+        let threshold = doc_mode == Some(photocraft_doc::ColorMode::Indexed) && matches!(tool, Tool::CloneStamp | Tool::PatternStamp);
+        fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), threshold)
+    };
     if !entries.is_empty() {
         let current = if tool == Tool::Healing && app.ui.tool_options.healing_replace {
             PaintMode::HealingReplace
@@ -499,3 +500,7 @@ mod options_bar_search_button_tests;
 #[cfg(test)]
 #[path = "../options_bar_workspace_switcher_tests.rs"]
 mod options_bar_workspace_switcher_tests;
+
+#[cfg(test)]
+#[path = "options_bar/history_brush_indexed_mode_menu_tests.rs"]
+mod history_brush_indexed_mode_menu_tests;

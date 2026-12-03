@@ -45,6 +45,53 @@ fn ordinary_brush_and_live_preview_follow_the_alpha_display_polarity() {
 }
 
 #[test]
+fn selected_colour_paint_complements_masked_gray_after_input_conversion() {
+    for depth in [8, 16, 32] {
+        for color in [[0.2, 0.7, 0.4, 1.0], [0.8, 0.15, 0.65, 1.0], [0.33, 0.33, 0.33, 1.0]] {
+            let mut levels = Vec::new();
+            for indicates in ["masked", "selected"] {
+                let mut s = crate::session();
+                s.execute("file.new", json!({"width": 64, "height": 32, "mode": "rgb", "depth": depth, "background": "white"})).unwrap();
+                s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
+                s.execute("channel.options", json!({"channel": "Alpha 1", "indicates": indicates})).unwrap();
+                s.tools.foreground = color;
+                let p = params(12.5, &json!({"seed": 5, "size": 21}));
+                let live = crate::brush_cmds::LiveStroke::begin(&s, &p).unwrap();
+                s.execute("paint.stroke", p).unwrap();
+                let doc = &s.active().unwrap().doc;
+                assert_eq!(live.doc.channels[0].surface.read_region(doc.bounds()), doc.channels[0].surface.read_region(doc.bounds()));
+                let surface = &doc.channels[0].surface;
+                let centre: Vec<_> = (10..=14).flat_map(|y| (10..=14).map(move |x| surface.sample_channel(x, y, 0))).collect();
+                s.execute("select.loadSelection", json!({"channel": "Alpha 1"})).unwrap();
+                let selection = s.active().unwrap().doc.selection.as_ref().unwrap();
+                // Load Selection stores GRAY8 even for higher-depth channel planes.
+                let loaded = (10..=14).flat_map(|y| (10..=14).map(move |x| selection.sample_channel(x, y, 0)));
+                assert!(loaded.zip(&centre).all(|(loaded, raw)| (loaded - raw).abs() <= 0.5 / 255.0 + 8.0 * f32::EPSILON));
+                if depth != 32 {
+                    assert!(
+                        centre.iter().all(|v| *v == centre[0]),
+                        "flat upstream gray stays flat after polarity projection: {depth}, {indicates}, {color:?}, {centre:?}"
+                    );
+                }
+                levels.push(centre);
+            }
+            let tolerance = match depth {
+                8 => 1.0 / 255.0,
+                16 => 1.0 / 65535.0,
+                _ => 8.0 * f32::EPSILON,
+            };
+            for (&masked, &selected) in levels[0].iter().zip(&levels[1]) {
+                assert!((masked + selected - 1.0).abs() <= tolerance, "one inversion of the converted gray: {depth}, {color:?}, {masked}, {selected}");
+                if depth == 32 {
+                    let raw_gray = photocraft_color::convert::rgb_to_gray([color[0], color[1], color[2]]);
+                    assert!((masked - raw_gray).abs() <= tolerance, "F32 retains its earlier unquantized input path");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn alpha_display_options_preserve_stored_and_loaded_selection_strength() {
     let mut s = session("masked");
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 8, "height": 8})).unwrap();

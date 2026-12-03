@@ -123,10 +123,10 @@ fn each_tool_resets_and_first_uses_its_own_tip() {
         scramble(&mut a);
         assert_ne!(live(&a), starting(&a, tool), "{tool:?}: the scrambled tip is not its starting tip");
         invoke(&mut a, "tool.reset", json!({}));
-        // The Eraser's Reset Tool keeps Pressure for Size as it was (#17700), and so does the Background
-        // Eraser's (#18058).
+        // The Eraser's Reset Tool keeps Pressure for Size as it was (#17700), and so do the Background
+        // Eraser's (#18058) and the Pencil's (#17768).
         let mut want = starting(&a, tool);
-        want.pressure_size |= matches!(tool, Tool::Eraser | Tool::BackgroundEraser);
+        want.pressure_size |= matches!(tool, Tool::Eraser | Tool::BackgroundEraser | Tool::Pencil);
         assert_eq!(live(&a), want, "{tool:?}: Reset Tool");
 
         // Reset All Tools with the tool active, then with it picked later.
