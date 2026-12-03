@@ -155,8 +155,15 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 super::tabs::close_document(app, ui.ctx(), doc_id);
             }
         }
-        if output.focus_gained && !sampling_press && app.session.active_index() != Some(doc) {
-            app.session.set_active(doc);
+        if output.focus_gained && app.session.active_index() != Some(doc) {
+            if sampling_press {
+                // The window has the OS focus but its document stays inactive for the Eyedropper sample; the next pass
+                // of its canvas that is not such a sample activates it ([`document_window_canvas`]).
+                ui.ctx().data_mut(|d| d.insert_temp(deferred_activation_key(), id));
+            } else {
+                app.session.set_active(doc);
+                ui.ctx().data_mut(|d| d.remove_temp::<u64>(deferred_activation_key()));
+            }
         }
         // A window that took the wanted size shows the whole image: centre it. One the work area capped
         // keeps the zoomed spot.
@@ -288,6 +295,12 @@ struct ShownBar {
     close: bool,
 }
 
+/// The key of the id of the floating window that has the OS focus while its document's activation waits for the
+/// next canvas pass that is not an Eyedropper sample. Only the window that gained the focus last waits.
+fn deferred_activation_key() -> egui::Id {
+    egui::Id::unique("floating document window activation deferred")
+}
+
 /// The canvas of the document window `window` showing document `doc`, drawn in its own viewport.
 /// Returns the view after this frame's input and the canvas rect.
 ///
@@ -309,6 +322,20 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
             && !mods.shift
             && !mods.cmd
             && !mods.ctrl;
+        // A window that took the OS focus with an Eyedropper sample left its document inactive: the first pass that is
+        // not such a sample (a Shift press, a tool switched by shortcut, a modifier held) activates it before the
+        // canvas runs, so its tools act on this document and not on the active one.
+        let mut focused = focused;
+        if !scoped
+            && app.session.active_index() != Some(doc)
+            && !app.dialog_open()
+            && ui.ctx().data(|d| d.get_temp::<u64>(deferred_activation_key())) == Some(window)
+            && ui.input(|i| i.viewport().focused) != Some(false)
+        {
+            app.session.set_active(doc);
+            ui.ctx().data_mut(|d| d.remove_temp::<u64>(deferred_activation_key()));
+            focused = true;
+        }
         let document = app.session.documents().get(doc).map(|state| state.doc.id);
         let (after, canvas) = if scoped && let Some(document) = document {
             super::sampling::in_floating_document(app, document, f64::from(view.zoom), |app| canvas_view(app, ui, host, rect, view, focused))

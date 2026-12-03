@@ -272,3 +272,17 @@ fn floating_hover_and_release_of_another_canvases_drag_do_not_sample_b() {
     desktop.event(true, Event::PointerButton { pos: b, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     assert_eq!(desktop.h.state().session.tools.foreground, selected, "B's release without its own press must not introduce a B pick");
 }
+
+#[test]
+fn a_press_after_an_eyedropper_sample_in_the_focused_window_edits_that_windows_document() {
+    let mut desktop = Desktop::new();
+    desktop.h.state_mut().ui.tool_options.eyedropper.source = SampleSource::All;
+    desktop.click(true, [250.0, 200.0], Modifiers::NONE);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "the sample leaves A active");
+    // Shift skips the scoped sample: the press places a colour sampler, which belongs to the window's document.
+    desktop.click(true, [150.0, 150.0], Modifiers::SHIFT);
+    let app = desktop.h.state();
+    let samplers: Vec<usize> = app.session.documents().iter().map(|state| state.color_samplers.len()).collect();
+    assert_eq!(samplers, [0, 1], "the colour sampler lands in B, never in A");
+    assert_eq!(app.session.active_index(), Some(1), "the focused window's document is active for its next press");
+}
