@@ -752,9 +752,15 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     }
     // The Delete key is Edit › Clear, or deletes the layers when nothing is selected (`delete_key_command`).
     let id = if id == EditCommands::Delete.id() { "edit.clear" } else { id };
+    let cleared = id == "edit.clear";
     let id = clip_key_command(app, delete_key_command(app, id.to_string()));
     // A key that runs another command (Delete, the clip keys) runs it without the fired command's parameters.
     let command = if id == f.command.id { f.command.clone() } else { CommandRef::new(id) };
+    if cleared && command.id == crate::fill_ui::COMMAND {
+        // Delete on the Background opens Fill with its own starting values (#18438).
+        crate::fill_ui::opened_by_delete_key(ctx, || dispatch_as(app, ctx, &command, f.alt_variant));
+        return;
+    }
     dispatch_as(app, ctx, &command, f.alt_variant);
 }
 

@@ -48,20 +48,23 @@ fn has_selection(app: &PhotocraftApp) -> bool {
 /// The Contents the dialog opens on when nothing is remembered, which Alt+Reset also restores: without a selection
 /// Foreground Color, whatever the default is (#17461). A remembered Content-Aware is dropped there too, as the entry is
 /// greyed; neither is saved, so the next open with a selection shows the remembered or default Contents again.
-/// Delete on the Background opens Fill with Content-Aware (#18438).
 fn opening_contents(app: &PhotocraftApp) -> &'static str {
-    if !has_selection(app) {
-        return NO_SELECTION_CONTENTS;
-    }
-    if app.session.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| crate::doc_props_ui::is_background(&st.doc, l))) {
-        return "contentAware";
-    }
-    DEFAULT_CONTENTS
+    if has_selection(app) { DEFAULT_CONTENTS } else { NO_SELECTION_CONTENTS }
 }
 
-#[cfg(test)]
-pub(crate) fn opening_contents_for_test(app: &PhotocraftApp) -> &'static str {
-    opening_contents(app)
+/// Marks the Fill that Delete / Backspace opens with a selection on the Background (#18438).
+fn delete_key_id() -> egui::Id {
+    egui::Id::unique("photocraft.fill.deleteKeyBackground")
+}
+
+/// Runs `f`, which opens Fill for Delete / Backspace with a selection on the Background (#18438): that Fill starts on
+/// Content-Aware, Color Adaptation on, Normal, 100 % and Preserve Transparency off, whatever an earlier Fill
+/// remembered, and doesn't remember its own values. Edit › Fill and its other keys are unchanged.
+pub(crate) fn opened_by_delete_key<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> R {
+    ctx.data_mut(|d| d.insert_temp(delete_key_id(), true));
+    let r = f();
+    ctx.data_mut(|d| d.remove::<bool>(delete_key_id()));
+    r
 }
 
 /// `#rrggbb` of an sRGB colour: the form the engine's colour params take.
@@ -178,6 +181,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let inks = crate::color_picker_ui::ink_value(craft::theme::Srgba::rgb(r, g, b), app.session.tools.picked_role_cmyk(0));
     let mut reset = defaults([r, g, b], first, app.session.tools.picked_role_cmyk(0), preserve);
     reset.set("contents", opening_contents(app));
+    let delete_key = app.ctx().data(|d| d.get_temp::<bool>(delete_key_id())).unwrap_or(false);
     let mut fields = opening_fields(app.ctx(), COMMAND);
     // The picker starts on the remembered fill colour, which the dialog keeps over this one; the foreground until then.
     fields.set("color", FieldValue::Color([r, g, b]));
@@ -186,6 +190,19 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     fields.set(crate::color_picker_ui::ink_field("color"), remembered_inks.unwrap_or(inks));
     remembered_color(app, &mut fields);
     let title = Label::from(tl!("Fill"));
+    if delete_key {
+        fields.set("contents", "contentAware");
+        fields.set("colorAdaptation", true);
+        fields.set("mode", BlendMode::Normal.key().to_string());
+        fields.set("opacity", 100.0);
+        fields.set("preserveTransparency", preserve.unwrap_or(false));
+        return crate::dialogs::params::open_param_unsaved(app, COMMAND, fields, held, move |fields| {
+            ParamDialog::new(COMMAND, title.clone(), rows.clone())
+                .values(Bind::bound(fields))
+                .reset_to(reset.clone())
+                .patterns(crate::panels::preset_browser::pattern_source(patterns.clone()))
+        });
+    }
     open_param(app, COMMAND, fields, held, move |fields| {
         ParamDialog::new(COMMAND, title.clone(), rows.clone())
             .values(Bind::bound(fields))
