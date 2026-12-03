@@ -1214,6 +1214,11 @@ fn finish(
     }
     if let Ok(r) = &outcome {
         report_file_errors(app, command, r);
+        if command == "file.openExrParts" && let Some(path) = params["path"].as_str() {
+            let name = crate::file_open::display_name(path);
+            let what = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &name)]);
+            crate::notices::io_result_warnings(app, r, &what);
+        }
     }
     // A filter that runs as a background job keeps its preview on screen until the job
     // lands (`canvas::committed_filter_preview`) instead of flashing the unfiltered image.
