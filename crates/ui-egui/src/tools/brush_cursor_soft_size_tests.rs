@@ -41,7 +41,7 @@ const MEASURED: [(f32, f32, f32, f32); 4] = [(40.0, 1.0, 41.0, 43.0), (40.0, 0.0
 fn round_rings_match_the_measured_widths() {
     const ZOOM: f32 = 4.0;
     let mut h = harness(Tool::Brush);
-    h.state_mut().ui.views[0].zoom = ZOOM.into();
+    h.state_mut().ui.views[0].zoom = ZOOM;
     for (size, hardness, normal, full) in MEASURED {
         for (painting, measured) in [("normalTip", normal), ("fullSizeTip", full)] {
             let width = 2.0 * ring(&mut h, painting, size, hardness) / ZOOM + STROKE;
