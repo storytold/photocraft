@@ -1133,6 +1133,7 @@ pub fn specs() -> Vec<CommandSpec> {
                             }
                             check_kerning(run).map_err(|msg| bad(command, msg))?;
                             check_size_tracking(run).map_err(|msg| bad(command, msg))?;
+                            crate::commands::check_f32_values(command, run)?;
                             styled_runs.push((a, b, run));
                         }
                     }

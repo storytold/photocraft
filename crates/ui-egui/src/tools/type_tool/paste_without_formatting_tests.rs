@@ -147,6 +147,61 @@ fn paste_without_formatting_pending_font_and_size_survive_paste_and_following_ty
 }
 
 #[test]
+fn paste_without_formatting_keyboard_pending_baseline_survives_paste_and_following_typing() {
+    for (key, shift) in [(egui::Key::ArrowUp, 1.0), (egui::Key::ArrowDown, -1.0)] {
+        let mut app = app(Some("X"));
+        let id = create(&mut app, "World");
+        let original = style_at(&app, id, 0);
+        let ctx = app.ctx().clone();
+        let mut h = egui_kittest::Harness::builder().with_context(ctx).with_size(egui::vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |_cc| app);
+        h.run_steps(4);
+        let ctx = h.ctx.clone();
+        super::super::edit_active(h.state_mut(), &ctx).unwrap();
+        let edit = h.state_mut().ui.text_edit.as_mut().unwrap();
+        (edit.anchor, edit.caret) = (2, 2);
+        h.run_steps(3);
+        let before = h.state().session.active().unwrap().history.entries().len();
+        h.key_press_modifiers(egui::Modifiers::SHIFT | egui::Modifiers::ALT, key);
+        h.run_steps(2);
+        let expected = pending(h.state()).unwrap().style.clone();
+        assert_eq!(expected.baseline_shift_pt, shift);
+        assert_eq!(text(h.state(), id).text, "World");
+        assert_eq!(style_at(h.state(), id, 2), original, "the shortcut changes only the pending caret");
+        assert_eq!(h.state().session.active().unwrap().history.entries().len(), before);
+        paste(h.state_mut());
+        assert_eq!(text(h.state(), id).text, "WoXrld");
+        assert_eq!(style_at(h.state(), id, 2), expected, "pasted text uses the pending shift");
+        super::super::host::type_text(h.state_mut(), "Z");
+        assert_eq!(text(h.state(), id).text, "WoXZrld");
+        assert_eq!(style_at(h.state(), id, 3), expected, "following typed text keeps the same shift");
+        assert_eq!(style_at(h.state(), id, 1), original);
+        assert_eq!(style_at(h.state(), id, 4), original);
+    }
+}
+
+#[test]
+fn paste_without_formatting_rejects_overflowing_variations_atomically() {
+    let mut app = app(None);
+    let id = create(&mut app, "World");
+    let original = text(&app, id).clone();
+    let before = app.session.active().unwrap().history.entries().len();
+    let revision = app.session.active().unwrap().revision;
+    let error = app
+        .session
+        .execute(
+            PASTE_PLAIN,
+            json!({"layer":id,"start":1,"end":3,"text":"XY",
+        "runs":[{"start":1,"end":2,"font":"Arial","size":48},
+            {"start":2,"end":3,"variations":{"wght":1e100}}]}),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("must fit a finite 32-bit number"), "{error}");
+    assert_eq!(text(&app, id), &original, "neither replacement nor the first valid style run is applied");
+    assert_eq!(app.session.active().unwrap().history.entries().len(), before);
+    assert_eq!(app.session.active().unwrap().revision, revision);
+}
+
+#[test]
 fn paste_without_formatting_range_ignores_stale_pending_caret_style() {
     let mut app = app(Some("X"));
     let id = create(&mut app, "World");

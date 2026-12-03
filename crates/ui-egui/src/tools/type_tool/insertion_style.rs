@@ -206,7 +206,8 @@ pub(crate) fn plain_paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, 
     let mut params = json!({"layer": ed.layer, "start": start, "end": ed.caret.max(ed.anchor), "text": text, "coalesce": ed.session});
     if let Some(p) = &pending {
         let mut run = json!({"start": start, "end": start.saturating_add(stored_chars(&text)),
-            "font": p.style.font_family, "weight": p.style.weight, "italic": p.style.italic, "size": p.style.size_pt});
+            "font": p.style.font_family, "weight": p.style.weight, "italic": p.style.italic, "size": p.style.size_pt,
+            "baselineShift": p.style.baseline_shift_pt});
         run["variations"] = p.style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>().into();
         if let Some(face) = &p.style.postscript_name {
             run["postscriptName"] = json!(face);
