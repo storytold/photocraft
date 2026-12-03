@@ -1,6 +1,7 @@
 //! #12200: Reset Tool, Reset All Tools and a fresh first pick give the Pencil a 1 px hard round
-//! tip (size 1, hardness 100 %, angle 0, roundness 100 %, spacing 25 %, both pressure overrides
-//! off, options-bar chip "1"), and a default click at 100.2,100.2 paints only pixel 100,100.
+//! tip (size 1, hardness 100 %, angle 0, roundness 100 %, spacing 25 %, options-bar chip "1"),
+//! and a default click at 100.2,100.2 paints only pixel 100,100. Reset All Tools and a first pick
+//! turn both pressure overrides off; Reset Tool keeps them as they were (#17768).
 
 use egui::Modifiers;
 use serde_json::{Value, json};
