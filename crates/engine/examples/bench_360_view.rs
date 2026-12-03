@@ -57,12 +57,25 @@ fn stroke(n: usize, w: f64, h: f64) -> Vec<[f64; 3]> {
 }
 
 fn time(reps: usize, mut f: impl FnMut() -> Result<(), String>) -> Result<Vec<f64>, String> {
-    f()?; // warm up
+    time_on(reps, &mut (), |_| f(), |_| Ok(()))
+}
+
+/// [`time`] of `f` on `state`, with `after` run on it once each repetition outside the timing (an undo before the
+/// next commit).
+fn time_on<T>(
+    reps: usize,
+    state: &mut T,
+    mut f: impl FnMut(&mut T) -> Result<(), String>,
+    mut after: impl FnMut(&mut T) -> Result<(), String>,
+) -> Result<Vec<f64>, String> {
+    f(state)?; // warm up
+    after(state)?;
     let mut samples = Vec::with_capacity(reps);
     for _ in 0..reps {
         let start = Instant::now();
-        f()?;
+        f(state)?;
         samples.push(start.elapsed().as_secs_f64() * 1000.0);
+        after(state)?;
     }
     Ok(samples)
 }
@@ -109,36 +122,33 @@ fn case(rows: &mut Vec<Value>, o: &Options, (iw, ih): (u32, u32), (w, h): (f64, 
     push(
         rows,
         format!("brush release 200 points {tag}"),
-        &time(o.reps, || {
-            s.execute("paint.projectedStroke", commit.clone()).map_err(e)?;
-            s.execute("edit.undo", json!({})).map(drop).map_err(e)
-        })?,
+        &time_on(o.reps, &mut s, |s| s.execute("paint.projectedStroke", commit.clone()).map(drop).map_err(e), |s| s.execute("edit.undo", json!({})).map(drop).map_err(e))?,
     );
 
     // A dab tool through paint.projectedTool: the view copy, each update, and the release.
     let dodge = json!({"command": "paint.dodge", "params": {"size": 60, "exposure": 50}, "projection": projection});
     push(rows, format!("dodge press {tag}"), &time(o.reps, || ProjectedTool::new(&s, &dodge).map(drop).map_err(e))?);
-    let mut tool = ProjectedTool::new(&s, &dodge).map_err(e)?;
+    // As the Brush: a fresh press that has shown n − 10 points, then the update that adds the last 10, so it pays
+    // for resampling the blocks they reach.
     for n in [50, 200, 800] {
         let pts = stroke(n, w, h);
-        push(
-            rows,
-            format!("dodge update {n} points {tag}"),
-            &time(o.reps, || {
-                std::hint::black_box(tool.preview(&pts));
-                Ok(())
-            })?,
-        );
+        let mut samples = Vec::new();
+        for _ in 0..=o.reps {
+            let mut tool = ProjectedTool::new(&s, &dodge).map_err(e)?;
+            tool.preview(&pts[..n - 10]);
+            let start = Instant::now();
+            std::hint::black_box(tool.preview(&pts));
+            samples.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        samples.remove(0);
+        push(rows, format!("dodge update {n} points {tag}"), &samples);
     }
     let mut commit = dodge.clone();
     commit["points"] = json!(stroke(200, w, h));
     push(
         rows,
         format!("dodge release 200 points {tag}"),
-        &time(o.reps, || {
-            s.execute("paint.projectedTool", commit.clone()).map_err(e)?;
-            s.execute("edit.undo", json!({})).map(drop).map_err(e)
-        })?,
+        &time_on(o.reps, &mut s, |s| s.execute("paint.projectedTool", commit.clone()).map(drop).map_err(e), |s| s.execute("edit.undo", json!({})).map(drop).map_err(e))?,
     );
 
     // The Gradient: the screen draws it while it is dragged (what each update works out for that), or, where it
@@ -168,10 +178,7 @@ fn case(rows: &mut Vec<Value>, o: &Options, (iw, ih): (u32, u32), (w, h): (f64, 
     push(
         rows,
         format!("gradient release {tag}"),
-        &time(o.reps, || {
-            s.execute("paint.projectedTool", commit.clone()).map_err(e)?;
-            s.execute("edit.undo", json!({})).map(drop).map_err(e)
-        })?,
+        &time_on(o.reps, &mut s, |s| s.execute("paint.projectedTool", commit.clone()).map(drop).map_err(e), |s| s.execute("edit.undo", json!({})).map(drop).map_err(e))?,
     );
     Ok(())
 }

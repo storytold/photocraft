@@ -9,8 +9,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if id == "layer.selectUnderCursor" {
         return app.session.active().is_some() && !app.brush_resize.active();
     }
-    if crate::tool_shortcuts::tool(id).is_some() {
-        return true;
+    if let Some(tool) = crate::tool_shortcuts::tool(id) {
+        // As the toolbar: a tool that doesn't work in the active document's 360° View yet can't be picked there.
+        let sphere = app.session.active_index().is_some_and(|i| crate::canvas::view360::is_on(app, i));
+        return !sphere || crate::canvas::view360::works(tool);
     }
     // Fit Artboard on Screen needs a board to fit (the bridged view command carries no engine rule).
     if id == "view.fitArtboardOnScreen" {

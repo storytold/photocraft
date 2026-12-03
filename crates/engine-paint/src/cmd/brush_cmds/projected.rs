@@ -423,6 +423,8 @@ pub struct ProjectedPreview {
     sel: Option<LazyView>,
     /// Where the last update showed the stroke's unfinished end.
     tail: Rect,
+    /// Everything the Brush stroke so far has painted: a restart clears it.
+    body: Rect,
     pub(crate) kind: PreviewKind,
 }
 
@@ -470,7 +472,7 @@ impl ProjectedPreview {
 
     pub(crate) fn with(pre: LazyView, view: Rect, sel: Option<LazyView>, kind: PreviewKind) -> Self {
         let post = pre.out.clone();
-        Self { pre, post, view, sel, tail: Rect::EMPTY, kind }
+        Self { pre, post, view, sel, tail: Rect::EMPTY, body: Rect::EMPTY, kind }
     }
 
     /// Resamples the blocks of `r` the stroke hasn't reached yet, into the view before and after it.
@@ -486,22 +488,26 @@ impl ProjectedPreview {
     /// Render the stroke so far, `points` (view pixels, `[x, y, pressure]`), and return what changed since the last
     /// update. `None` when nothing new shows or the target isn't RGB/gray.
     pub fn render(&mut self, points: &[[f64; 3]]) -> Option<PreviewOverlay> {
-        let pts: Vec<photocraft_paint::StrokePoint> = points.iter().map(|q| photocraft_paint::StrokePoint::new(q[0], q[1], q[2] as f32)).collect();
-        if pts.is_empty() {
+        let convert =
+            |q: &[[f64; 3]]| -> Vec<photocraft_paint::StrokePoint> { q.iter().map(|q| photocraft_paint::StrokePoint::new(q[0], q[1], q[2] as f32)).collect() };
+        if points.is_empty() {
             return None;
         }
         let damage = match &mut self.kind {
             PreviewKind::Brush { brush, lock, live } => {
-                // A shorter stroke than the one so far starts again.
-                if live.as_ref().is_some_and(|(_, n)| *n > pts.len()) {
+                // A shorter stroke than the one so far starts again, and the update clears all it had painted.
+                let mut cleared = Rect::EMPTY;
+                if live.as_ref().is_some_and(|(_, n)| *n > points.len()) {
                     *live = None;
                     self.post = self.pre.out.clone();
+                    cleared = std::mem::take(&mut self.body);
                 }
                 let fmt = self.pre.out.format();
                 let (r, n) = live.get_or_insert_with(|| (Box::new(photocraft_paint::StrokeRenderer::new(brush, Some(fmt), 1.0).record_dabs()), 0));
                 let before = r.dab_count();
-                r.push(&pts[*n..]);
-                *n = pts.len();
+                // Only the points since the last update are converted: the renderer has the rest.
+                r.push(&convert(&points[*n..]));
+                *n = points.len();
                 // Only the blocks the new dabs (and the stroke's unfinished end) reach are resampled, and only their
                 // tiles drawn.
                 let tail = r.tail_preview();
@@ -519,6 +525,12 @@ impl ProjectedPreview {
                 }
                 let sel = self.sel.as_ref().map(|m| &m.out);
                 let mut damage = r.composite(&self.pre.out, &mut self.post, sel, *lock, false);
+                if !damage.is_empty() {
+                    self.body = if self.body.is_empty() { damage } else { self.body.union(&damage) };
+                }
+                if !cleared.is_empty() {
+                    damage = if damage.is_empty() { cleared } else { damage.union(&cleared) };
+                }
                 // What finishing the stroke now would add (a lone first dab, the smoothing catch-up) shows on a copy,
                 // and the next update redraws where it showed.
                 let mut shown = self.post.clone();
@@ -532,7 +544,7 @@ impl ProjectedPreview {
                 return if damage.is_empty() { None } else { overlay(&self.pre.out, &shown, damage) };
             }
             PreviewKind::Clone { brush, .. } => {
-                let stroke = photocraft_paint::Stroke { brush: (**brush).clone(), points: pts };
+                let stroke = photocraft_paint::Stroke { brush: (**brush).clone(), points: convert(points) };
                 // Admitted against the stroke budget before the dense coverage exists, as the commit is.
                 let (bounds, cov) = photocraft_paint::retouch::stroke_coverage_within(&stroke, crate::retouch_cmds::MAX_STROKE_PIXELS)?;
                 let work = bounds.intersect(&self.view);

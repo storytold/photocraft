@@ -260,7 +260,7 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
                 && tile.status.height() > 0.0
             {
                 let id = app.session.documents()[d].doc.id;
-                let zoom = format!("{}%", super::fmt_zoom(v.zoom * 100.0));
+                let zoom = format!("{}%", super::fmt_zoom(shown_zoom(app, d, &v, canvas.height() * ui.ctx().pixels_per_point()) * 100.0));
                 Bar::new("", BarKind::Status).id_salt(("tile-status", id)).show_at(ui, tile.status, |ui, _| {
                     Text::new(zoom.clone()).elide(Elide::End).show(ui);
                 });
@@ -281,8 +281,9 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
             if title.height() <= 0.0 {
                 continue;
             }
+            let h = TilePane::new(pane, heights).canvas.height() * ui.ctx().pixels_per_point();
+            let label = tabs::tab_title_at(app, d, shown_zoom(app, d, &app.ui.views[d], h) * 100.0);
             let doc = &app.session.documents()[d];
-            let label = tabs::tab_title_at(app, d, app.ui.views[d].zoom * 100.0);
             let mut tab = Tab::new(label).id_salt(("tile-title", doc.doc.id)).selected(d == active);
             if app.session.prefs().workspace.large_tabs {
                 tab = tab.large();
@@ -311,3 +312,10 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
 #[cfg(test)]
 #[path = "arrange_keeps_zoom_tests.rs"]
 mod arrange_keeps_zoom_tests;
+
+/// The zoom a tile shows for document `d` in `view`: the flat camera's, or in 360° View the zoom at the centre of a
+/// canvas `h` device pixels tall, as the Navigator reads it. The flat zoom is kept for when the view goes flat again.
+fn shown_zoom(app: &PhotocraftApp, d: usize, view: &crate::state::View, h: f32) -> f32 {
+    let iw = app.session.documents().get(d).map_or(1.0, |st| f64::from(st.doc.size.width.max(1)));
+    view.projection.map_or(view.zoom, |l| l.zoom(iw, f64::from(h)) as f32)
+}

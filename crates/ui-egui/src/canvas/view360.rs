@@ -174,7 +174,7 @@ impl SphereView {
 
     /// The zoom the camera shows at the centre of a view `h` device pixels tall: device pixels per image pixel of an
     /// `iw` wide latlong, 1 being 100%, as the flat view's zoom reads.
-    fn zoom(&self, iw: f64, h: f64) -> f64 {
+    pub(crate) fn zoom(&self, iw: f64, h: f64) -> f64 {
         let half = (f64::from(self.fov).to_radians() / 2.0).tan().max(f64::MIN_POSITIVE);
         h.max(1.0) / 2.0 / half * std::f64::consts::TAU / iw.max(1.0)
     }
@@ -1410,6 +1410,13 @@ pub(crate) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize) 
             look.scale_fov((-dy * 0.002).exp());
         }
     }
+    // Focused (a click, or Tab), the arrow keys look around and Home looks back at the centre, as on the canvas.
+    if response.clicked() {
+        response.request_focus();
+    }
+    if response.has_focus() {
+        look_keys(&ctx, &mut look);
+    }
     // The size the document's 360° View draws at, or the canvas area before it has drawn.
     let doc_id = app.session.documents().get(idx).map(|st| st.doc.id);
     let (canvas, ppp) = (app.last_canvas_rect, app.canvas_ppp());
@@ -1486,27 +1493,34 @@ pub(crate) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize) 
     look.yaw = yaw.unwrap_or(look.yaw);
     look.pitch = pitch.unwrap_or(look.pitch);
     look.fov = fov.unwrap_or(look.fov);
-    if Some(look) != app.ui.views.get(idx).and_then(|v| v.projection) {
-        note_navigator_move(&ctx, app.session.active_index(), look);
+    if let Some(before) = app.ui.views.get(idx).and_then(|v| v.projection).filter(|b| *b != look) {
+        let doc = app.session.documents().get(idx).map(|st| st.doc.id);
+        note_navigator_move(&ctx, doc, before, look);
     }
 }
 
 /// Where the Navigator keeps the camera it was moved to until the next frame.
 const NAVIGATOR_MOVE: &str = "pc-view360-navigator-move";
 
-/// Keeps the camera the Navigator was moved to for document `doc`, to land at the start of the next frame
-/// (`take_navigator_move`), and asks for that frame.
-pub(crate) fn note_navigator_move(ctx: &egui::Context, doc: Option<usize>, look: SphereView) {
-    let p = json!({"on": true, "yaw": look.yaw, "pitch": look.pitch, "fov": look.fov});
+/// Keeps the camera the Navigator moved document `doc` to, from `before`, to land at the start of the next frame
+/// (`take_navigator_move`), and asks for that frame. Only the fields it changed are kept, so a command that sets the
+/// others meanwhile isn't undone.
+pub(crate) fn note_navigator_move(ctx: &egui::Context, doc: Option<DocId>, before: SphereView, look: SphereView) {
+    let mut p = json!({});
+    for (k, was, now) in [("yaw", before.yaw, look.yaw), ("pitch", before.pitch, look.pitch), ("fov", before.fov, look.fov)] {
+        if was != now {
+            p[k] = json!(now);
+        }
+    }
     let frame = ctx.cumulative_frame_nr();
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(NAVIGATOR_MOVE), (frame, doc, p)));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(NAVIGATOR_MOVE), (frame, doc.map(|d| d.0), p)));
     ctx.request_repaint();
 }
 
 /// The camera the Navigator was moved to and has yet to land, for the document area's version: the canvas must run in
 /// the next frame to land it, and would otherwise replay its last one.
 pub(crate) fn navigator_move_key(ctx: &egui::Context) -> Option<(u64, String)> {
-    ctx.data(|d| d.get_temp::<(u64, Option<usize>, Value)>(egui::Id::unique(NAVIGATOR_MOVE))).map(|(frame, _, p)| (frame, p.to_string()))
+    ctx.data(|d| d.get_temp::<(u64, Option<u64>, Value)>(egui::Id::unique(NAVIGATOR_MOVE))).map(|(frame, _, p)| (frame, p.to_string()))
 }
 
 /// Applies the camera the Navigator was moved to in an earlier frame, through the view's command. The canvas and the
@@ -1515,12 +1529,16 @@ pub(crate) fn navigator_move_key(ctx: &egui::Context) -> Option<(u64, String)> {
 /// of the time, which jitters.
 pub(crate) fn take_navigator_move(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let id = egui::Id::unique(NAVIGATOR_MOVE);
-    let Some((frame, doc, p)) = ctx.data(|d| d.get_temp::<(u64, Option<usize>, Value)>(id)) else { return };
-    if frame >= ctx.cumulative_frame_nr() {
+    let Some((frame, doc, p)) = ctx.data(|d| d.get_temp::<(u64, Option<u64>, Value)>(id)) else { return };
+    // A stroke or a transform being drawn holds the camera: the move waits for it to end.
+    if frame >= ctx.cumulative_frame_nr() || app.view360_stroke.is_some() || app.view360_xform.is_some() {
         return;
     }
-    ctx.data_mut(|d| d.remove::<(u64, Option<usize>, Value)>(id));
-    if doc == app.session.active_index() {
+    ctx.data_mut(|d| d.remove::<(u64, Option<u64>, Value)>(id));
+    // Only for the document it was made in, and only while its 360° View is still on.
+    let active = app.session.active_index();
+    let same = active.and_then(|i| app.session.documents().get(i)).map(|st| st.doc.id.0) == doc;
+    if same && active.is_some_and(|i| is_on(app, i)) && p.as_object().is_some_and(|o| !o.is_empty()) {
         let _ = command(app, &p);
     }
 }

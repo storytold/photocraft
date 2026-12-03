@@ -40,9 +40,18 @@ struct Typing {
     text: String,
     /// The field still has to take focus.
     fresh: bool,
-    /// The text as it will be placed, drawn where it will go, and the text it shows.
+    /// Vertical Type: the orientation typing began with, which the text is placed in.
+    vertical: bool,
+    /// The text as it will be placed, drawn where it will go, and the placement it shows (text and settings).
     preview: Option<(egui::TextureHandle, photocraft_geom::Rect)>,
     previewed: String,
+}
+
+/// The `type.create` params the text being typed is placed with: today's Type settings, in its own orientation.
+fn placement(app: &PhotocraftApp, t: &Typing) -> serde_json::Value {
+    let mut p = crate::type_tool::point_text_params(app, t.at[0], t.at[1], &t.text);
+    p["orientation"] = json!(if t.vertical { "vertical" } else { "horizontal" });
+    p
 }
 
 fn typing_id(canvas: egui::Id) -> egui::Id {
@@ -73,7 +82,7 @@ pub(crate) fn finish_typing(app: &mut PhotocraftApp, ctx: &egui::Context, canvas
     if t.text.trim().is_empty() {
         return;
     }
-    let params = crate::type_tool::point_text_params(app, t.at[0], t.at[1], &t.text);
+    let params = placement(app, &t);
     render(app, "type.create", params, pass);
 }
 
@@ -98,7 +107,8 @@ fn type_text(app: &mut PhotocraftApp, ui: &mut egui::Ui, response: &egui::Respon
     {
         // A click elsewhere places the text being typed and starts new text there.
         finish_typing(app, ctx, canvas, pass);
-        let t = Typing { at: pass.to_view(p), screen: p, text: String::new(), fresh: true, preview: None, previewed: String::new() };
+        let vertical = app.ui.tool.is_vertical_type();
+        let t = Typing { at: pass.to_view(p), screen: p, text: String::new(), fresh: true, vertical, preview: None, previewed: String::new() };
         ctx.data_mut(|d| d.insert_temp(typing_id(canvas), t));
     }
     let Some(mut t) = ctx.data(|d| d.get_temp::<Typing>(typing_id(canvas))) else { return };
@@ -125,8 +135,10 @@ fn type_text(app: &mut PhotocraftApp, ui: &mut egui::Ui, response: &egui::Respon
         ctx.data_mut(|d| d.remove::<Typing>(typing_id(canvas)));
         return;
     }
-    if t.text != t.previewed {
-        t.previewed = t.text.clone();
+    // Redrawn when the text or a setting it is placed with (the size in the options bar) changes.
+    let key = placement(app, &t).to_string();
+    if key != t.previewed {
+        t.previewed = key;
         t.preview = preview(app, ctx, &t, pass);
     }
     ctx.data_mut(|d| d.insert_temp(typing_id(canvas), t));
@@ -140,7 +152,7 @@ fn preview(app: &PhotocraftApp, ctx: &egui::Context, t: &Typing, pass: &Pass<'_>
     if t.text.trim().is_empty() {
         return None;
     }
-    let params = crate::type_tool::point_text_params(app, t.at[0], t.at[1], &t.text);
+    let params = placement(app, t);
     let p = json!({"command": "type.create", "params": params, "projection": pass.projection()});
     let o = photocraft_engine::projected_transform::projected_render_preview(&app.session, &p).ok()??;
     let size = [o.rect.width() as usize, o.rect.height() as usize];
@@ -217,6 +229,12 @@ fn shape(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
     if response.drag_stopped() {
         ctx.data_mut(|d| d.remove::<[f64; 2]>(id));
         let Some(g) = drawn else { return };
+        // Path and Pixels modes need a projected branch of their own; say so rather than place a shape layer.
+        if app.ui.tool_options.shape_mode != craft::draw::ui::VectorMode::Shape {
+            app.ui.status = tl!("Path and Pixels modes don't work in 360° View yet. Switch the tool to Shape mode, or turn off View › 360° View.").into();
+            app.ui.status_error = false;
+            return;
+        }
         match crate::vector_ui::tool_create_params(app, tool, &g) {
             Ok(params) => render(app, "shape.create", params, pass),
             Err(e) => {

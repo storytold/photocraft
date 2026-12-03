@@ -1075,6 +1075,18 @@ fn a_rectangle_drawn_in_the_view_is_a_new_layer_there() {
     assert!(pixel(&app, u, v)[3] < 0.1, "empty elsewhere");
 }
 
+/// A shape tool in Path mode places nothing in the view and says why, rather than adding a shape layer.
+#[test]
+fn a_shape_tool_in_path_mode_places_nothing_in_the_view() {
+    let mut app = app(800, 400, Tool::Rectangle);
+    app.ui.tool_options.shape_mode = craft::draw::ui::VectorMode::Path;
+    let layers = app.session.documents()[0].doc.walk().len();
+    let c = RECT.center();
+    drag(&mut app, &[c - vec2(30.0, 20.0), c, c + vec2(30.0, 20.0)]);
+    assert_eq!(app.session.documents()[0].doc.walk().len(), layers, "no layer added");
+    assert!(app.ui.status.contains("360°"), "the status says why: {}", app.ui.status);
+}
+
 /// Four clicks with the Pen and a click back on the first point make a closed Work Path, which Make Selection turns
 /// into a selection of what it encloses in the view.
 #[test]
