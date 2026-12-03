@@ -186,10 +186,13 @@ pub(crate) fn select_result(app: &mut PhotocraftApp, id: LayerId, target: Target
     Ok(())
 }
 pub(crate) fn target(app: &PhotocraftApp, l: &Layer) -> Target {
-    if app.ui.frame_tool.selected != Some(l.id.0) {
-        if app.session.active().is_some_and(|st| st.active_layer != Some(l.id)) { Target::Content } else { Target::Frame }
+    let active = app.session.active().and_then(|st| st.active_layer);
+    if active.is_some_and(|id| l.children().is_some_and(|children| children.iter().any(|child| child.id == id))) {
+        Target::Content
+    } else if active == Some(l.id) && app.ui.frame_tool.selected == Some(l.id.0) && app.ui.frame_tool.target == Target::Both {
+        Target::Both
     } else {
-        app.ui.frame_tool.target
+        Target::Frame
     }
 }
 /// The shape the options bar has chosen.
