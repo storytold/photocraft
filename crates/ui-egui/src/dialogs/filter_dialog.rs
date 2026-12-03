@@ -1214,7 +1214,9 @@ fn finish(
     }
     if let Ok(r) = &outcome {
         report_file_errors(app, command, r);
-        if command == "file.openExrParts" && let Some(path) = params["path"].as_str() {
+        if command == "file.openExrParts"
+            && let Some(path) = params["path"].as_str()
+        {
             let name = crate::file_open::display_name(path);
             let what = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &name)]);
             crate::notices::io_result_warnings(app, r, &what);
