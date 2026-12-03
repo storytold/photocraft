@@ -42,7 +42,7 @@ enum Pixels<'a> {
     /// The composite (or the single layer), always with its alpha.
     Composite,
     /// One layer drawn alone, always with alpha.
-    Layer(Cow<'a, Layer>),
+    Layer(Box<Cow<'a, Layer>>),
 }
 
 /// A channel group: its name (empty for the bare `R`, `G`, `B`, `A`) and pixels.
@@ -123,7 +123,7 @@ fn layer_sources(doc: &Document) -> (Vec<Source<'_>>, Vec<String>) {
             shown.visible = true;
             Cow::Owned(shown)
         };
-        sources.push(Source { name: unique, pixels: Pixels::Layer(layer) });
+        sources.push(Source { name: unique, pixels: Pixels::Layer(Box::new(layer)) });
     }
     let mut warnings = Vec::new();
     if adjustments > 0 {
@@ -253,7 +253,7 @@ impl Bands<'_, '_, '_> {
             let y1 = (y0 + self.band_rows).min(h);
             let rect = Rect::new(0, y0 as i32, self.doc.size.width as i32, y1 as i32);
             // Every layer of the band is drawn with one rendering context.
-            let layers: Vec<&Layer> = self.sources.iter().filter_map(|s| if let Pixels::Layer(l) = &s.pixels { Some(&**l) } else { None }).collect();
+            let layers: Vec<&Layer> = self.sources.iter().filter_map(|s| if let Pixels::Layer(l) = &s.pixels { Some(&***l) } else { None }).collect();
             let mut drawn = if layers.is_empty() { Vec::new() } else { photocraft_compose::render_layers_in(self.doc, &layers, rect) }.into_iter();
             let mut samples = Vec::with_capacity(self.sources.len());
             for source in self.sources {
