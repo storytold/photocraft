@@ -2,6 +2,8 @@
 //! `DocumentWindow` for each floating group of `app.ui.document_windows`, with the document's canvas
 //! as its body.
 
+use std::time::Duration;
+
 use craft::behavior::Monitor;
 use craft::behavior::canvas::zoom::wrapped_canvas;
 use craft::behavior::kurbo::Size;
@@ -22,6 +24,8 @@ use crate::state::View;
 
 /// The smallest a document window gets: the Zoom Resizes Windows wrap never shrinks it below this.
 const MIN_SIZE: Vec2 = vec2(240.0, 160.0);
+/// Leave time for the separate move and resize reports, then follow even late geometry normally.
+const RETURN_RESIZE_SETTLE: Duration = Duration::from_millis(500);
 
 /// Whether a zoom edit in a window asks the window to wrap the image (Preferences › General › Zoom
 /// Resizes Windows): the preference is on, the zoom differs between `before` and `after` (compared
@@ -80,7 +84,14 @@ fn return_resize_enabled(app: &PhotocraftApp) -> bool {
 struct ReturningWindow {
     id: u64,
     doc: DocId,
-    before: Option<Rect>,
+    pending: Option<ReturnPlacement>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ReturnPlacement {
+    before: Rect,
+    deadline: f64,
+    refit: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -110,7 +121,7 @@ fn return_to_standard(ctx: &egui::Context, full_screen: bool, enabled: bool, act
     let remembered = ctx.data(|data| data.get_temp::<ReturnToStandard>(return_key()));
     let request = if enabled {
         match remembered {
-            Some(ReturnToStandard::Hidden) => active_window.map(|(id, doc)| ReturningWindow { id, doc, before: None }),
+            Some(ReturnToStandard::Hidden) => active_window.map(|(id, doc)| ReturningWindow { id, doc, pending: None }),
             // Reopening the OS windows can focus another one before this window has reported its geometry.
             Some(ReturnToStandard::Resize(request)) => Some(request),
             None => None,
@@ -165,7 +176,7 @@ fn fresh_return_placement(before: Rect, requested: Rect, reported: Rect) -> bool
     !placement_changed(requested, reported) || (before.size() - reported.size()).length() > 0.5
 }
 
-/// Retain the sent size until the OS reports a new placement. A dispatch receipt is not a geometry report.
+/// Retain the sent size while the OS settles. If the backend never reports a resize, resume normal tracking.
 fn resize_returned_window(
     app: &mut PhotocraftApp,
     host: &WindowHost,
@@ -173,7 +184,12 @@ fn resize_returned_window(
     container: egui::Id,
     rect: Rect,
     sizes: Option<(Vec2, Vec2)>,
+    zoom_edited: bool,
 ) -> bool {
+    let now = app.ctx().input(|input| input.time);
+    if request.pending.is_some() {
+        return settle_return_dispatch(app, request, rect, reported_window_rect(host, container), now, zoom_edited);
+    }
     if !host.viewports_available() {
         return true;
     }
@@ -187,13 +203,6 @@ fn resize_returned_window(
     if !observed.is_finite() || observed.width() <= 0.0 || observed.height() <= 0.0 {
         return false;
     }
-    if let Some(before) = request.before {
-        if !fresh_return_placement(before, rect, observed) {
-            return false;
-        }
-        store_window_rect(app, request.id, observed);
-        return true;
-    }
     let Some((canvas, wanted)) = sizes else { return false };
     let Some(work) = facts.scale.and_then(|scale| return_work_area(&host.monitors(), outer, scale)) else { return true };
     let frame = (outer.size() - facts.inner.size()).max(Vec2::ZERO);
@@ -202,17 +211,41 @@ fn resize_returned_window(
     if !placement_changed(observed, placed) {
         return true;
     }
-    record_return_dispatch(app, request, observed, placed, host.set_outer(viewport, wanted))
+    record_return_dispatch(app, request, observed, placed, host.set_outer(viewport, wanted), now)
 }
 
 /// Release a refused request. Only a sent request can wait for the OS to report its new geometry.
-fn record_return_dispatch(app: &mut PhotocraftApp, request: &mut ReturningWindow, observed: Rect, placed: Rect, sent: bool) -> bool {
+fn record_return_dispatch(app: &mut PhotocraftApp, request: &mut ReturningWindow, observed: Rect, placed: Rect, sent: bool, now: f64) -> bool {
     if !sent {
         return true;
     }
     store_window_rect(app, request.id, placed);
-    request.before = Some(observed);
+    request.pending = Some(ReturnPlacement { before: observed, deadline: now + RETURN_RESIZE_SETTLE.as_secs_f64(), refit: false });
+    app.ctx().request_repaint_after(RETURN_RESIZE_SETTLE);
     false
+}
+
+fn settle_return_dispatch(
+    app: &mut PhotocraftApp,
+    request: &mut ReturningWindow,
+    wanted: Rect,
+    observed: Option<Rect>,
+    now: f64,
+    zoom_edited: bool,
+) -> bool {
+    let Some(pending) = &mut request.pending else { return true };
+    pending.refit |= zoom_edited;
+    if now < pending.deadline && !observed.is_some_and(|actual| fresh_return_placement(pending.before, wanted, actual)) {
+        return false;
+    }
+    store_window_rect(app, request.id, observed.unwrap_or(pending.before));
+    let refit = pending.refit;
+    request.pending = None;
+    // Recompute at the latest zoom once the earlier placement is no longer in flight.
+    if refit {
+        app.ctx().request_repaint();
+    }
+    !refit
 }
 
 /// The floating document windows, each in its own OS window (or on the fallback layer where there is
@@ -259,6 +292,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut dock = false;
         let mut bar_rect = None;
         let mut return_sizes = None;
+        let mut return_zoom_edited = false;
         let inner = DocumentWindow::new(title).first_placed(rect).overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
             if let Some(bar) = window_title_bar(ui, bar_title.clone()) {
                 if bar.close {
@@ -285,14 +319,16 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // compares with the view the window started the pass with, so both runs file the same ask.
             let (after, canvas) = document_window_canvas(app, ui, id, doc, view.clone(), focused);
             // The view the window's canvas showed this pass, kept by the tool host that ran in it.
-            let returning = request.is_some_and(|request| request.before.is_none());
-            if (returning || wants_wrap(preference, &start, &after))
+            let returning = request.is_some_and(|request| request.pending.is_none());
+            let zoom_edited = wants_wrap(preference, &start, &after);
+            return_zoom_edited |= zoom_edited;
+            if (returning || (request.is_none() && zoom_edited))
                 && let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)
             {
                 let wanted = wrapped_canvas(&drawn, doc_size, canvas);
                 if returning {
                     return_sizes = Some((canvas.size(), wanted));
-                } else if request.is_none() {
+                } else {
                     DocumentWindow::wrap_in(cx, canvas, wanted);
                 }
             }
@@ -309,7 +345,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         if let Some(mut request) = request {
             let done = output.close_requested.is_some()
-                || resize_returned_window(app, &WindowHost::of(ui.ctx()), &mut request, output.response.id, rect, return_sizes);
+                || resize_returned_window(app, &WindowHost::of(ui.ctx()), &mut request, output.response.id, rect, return_sizes, return_zoom_edited);
             remember_return(ui.ctx(), (!done).then_some(request));
         } else {
             follow_os_window(app, ui.ctx(), id, output.response.id);
@@ -422,18 +458,20 @@ fn dropped_on_main(ui: &egui::Ui, window: u64, bar: Rect, target: Option<Rect>) 
 /// without this a move by the title bar or by the OS snapped back at the next pass (#16415). A minimized or maximized
 /// window keeps the normal rect.
 fn follow_os_window(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, container: egui::Id) {
-    let host = WindowHost::of(ctx);
-    let Some(facts) = host.viewport_of(container).and_then(|viewport| host.facts(viewport)) else { return };
+    if let Some(placed) = reported_window_rect(&WindowHost::of(ctx), container) {
+        store_window_rect(app, window, placed);
+    }
+}
+
+fn reported_window_rect(host: &WindowHost, container: egui::Id) -> Option<Rect> {
+    let facts = host.viewport_of(container).and_then(|viewport| host.facts(viewport))?;
     if facts.state != WindowState::Normal {
-        return;
+        return None;
     }
     // The outer origin with the inner size, as the framework places the window: it takes the rect's size as the inner
     // size, so the outer size of a decorated window (the system's title bar) would grow it by its frame every pass.
     let placed = Rect::from_min_size(facts.outer.unwrap_or(facts.inner).min, facts.inner.size());
-    if !placed.is_finite() || placed.width() <= 0.0 || placed.height() <= 0.0 {
-        return;
-    }
-    store_window_rect(app, window, placed);
+    (placed.is_finite() && placed.width() > 0.0 && placed.height() > 0.0).then_some(placed)
 }
 
 fn store_window_rect(app: &mut PhotocraftApp, window: u64, placed: Rect) {
