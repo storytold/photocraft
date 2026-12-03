@@ -265,13 +265,25 @@ pub struct Scanner {
     started: bool,
     /// Any depth is fine: only directives are being found (see [`Self::unbounded`]).
     unbounded: bool,
-    /// The last token was `if`, `while`, `with` or `for` (`true`), or `for await`: a `(` next
-    /// opens its header.
-    header_next: Option<bool>,
-    /// The depth inside each open statement header's `(`, and whether it is a `for`'s. After a
-    /// header's `)` a statement starts, so a `/` there starts a regular expression; `of` is the
-    /// for-of keyword only right inside a `for` header, and a name anywhere else.
-    headers: Vec<(usize, bool)>,
+    /// What a bracket next opens: after `if`, `while`, `with` or `for` (`for await`) a `(` opens
+    /// its header; after a header's `)`, `else`, `do`, `try` or `finally` a `{` opens a block.
+    header_next: Option<Opener>,
+    /// The depth inside each open statement header's `(` or statement block's `{`. After a
+    /// header's `)` or a block's `}` a statement starts, so a `/` there starts a regular
+    /// expression; `of` is the for-of keyword only right inside a `for` header, and a name
+    /// anywhere else.
+    headers: Vec<(usize, Opener)>,
+}
+
+/// What a statement keyword opens with its next bracket (see [`Scanner::headers`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Opener {
+    /// The `(` of `if`, `while` or `with`.
+    Header,
+    /// The `(` of `for`.
+    For,
+    /// A statement block's `{`.
+    Block,
 }
 
 impl Default for Scanner {
@@ -362,8 +374,8 @@ impl Scanner {
 
     /// The open statement headers, each as how far below the current depth its `(` is: what
     /// decides which later `)` closes it, whatever the depth.
-    fn relative_headers(&self) -> impl Iterator<Item = (usize, bool)> + '_ {
-        self.headers.iter().map(|&(depth, is_for)| (self.depth.saturating_sub(depth), is_for))
+    fn relative_headers(&self) -> impl Iterator<Item = (usize, Opener)> + '_ {
+        self.headers.iter().map(|&(depth, opener)| (self.depth.saturating_sub(depth), opener))
     }
 
     fn same_state(&self, o: &Scanner) -> bool {
@@ -385,14 +397,53 @@ impl Scanner {
     }
 
     /// A `(` or `[`; a `(` right after `if`, `while`, `with` or `for` opens its header.
-    fn open_bracket(&mut self, c: char, header_next: Option<bool>) -> bool {
+    fn open_bracket(&mut self, c: char, header_next: Option<Opener>) -> bool {
         let deep = self.open();
         if c == '('
-            && let Some(is_for) = header_next
+            && let Some(opener @ (Opener::Header | Opener::For)) = header_next
         {
-            self.headers.push((self.depth, is_for));
+            self.headers.push((self.depth, opener));
         }
         deep
+    }
+
+    /// A `{`, which opens a statement block right after a header's `)` or `else`, `do`, `try` or
+    /// `finally`.
+    fn open_brace(&mut self, header_next: Option<Opener>) -> bool {
+        if let Some(depth) = self.substitutions.last_mut() {
+            *depth += 1;
+        }
+        let deep = self.open();
+        if header_next == Some(Opener::Block) {
+            self.headers.push((self.depth, Opener::Block));
+        }
+        deep
+    }
+
+    /// A `}`: after a statement block's a statement starts, so a `/` begins a regular
+    /// expression; after an object literal's or a function body's the guess is a division, with
+    /// the other reading followed. The `}` of a template's `${` goes back into the template.
+    fn close_brace(&mut self) {
+        while self.headers.last().is_some_and(|&(d, _)| d > self.depth) {
+            self.headers.pop();
+        }
+        let block = self.headers.last() == Some(&(self.depth, Opener::Block));
+        if block {
+            self.headers.pop();
+        }
+        self.depth = self.depth.saturating_sub(1);
+        self.regex_ok = block;
+        match self.substitutions.last_mut() {
+            Some(0) => {
+                self.substitutions.pop();
+                self.mode = Mode::Template;
+            }
+            Some(depth) => {
+                *depth -= 1;
+                self.ambiguous = !block;
+            }
+            None => self.ambiguous = !block,
+        }
     }
 
     /// A `)` or `]`. After a statement header's `)` a statement starts, so a `/` begins a
@@ -403,9 +454,11 @@ impl Scanner {
         while self.headers.last().is_some_and(|&(d, _)| d > self.depth) {
             self.headers.pop();
         }
-        let header = c == ')' && self.headers.last().is_some_and(|&(d, _)| d == self.depth);
+        let header = c == ')' && self.headers.last().is_some_and(|&(d, o)| d == self.depth && o != Opener::Block);
         if header {
             self.headers.pop();
+            // A `{` next opens the statement's block.
+            self.header_next = Some(Opener::Block);
         }
         self.depth = self.depth.saturating_sub(1);
         self.regex_ok = header;
@@ -415,9 +468,9 @@ impl Scanner {
     /// A name (`bare`: no escape and not a property, so it may be a keyword), after a token
     /// that may have been `break`/`continue` (`label`) or a statement keyword (`header_next`).
     /// Whether it is a keyword before which a `/` starts a regular expression.
-    fn name(&mut self, word: &str, bare: bool, label: bool, header_next: Option<bool>) -> bool {
+    fn name(&mut self, word: &str, bare: bool, label: bool, header_next: Option<Opener>) -> bool {
         // `of` is the for-of keyword only right inside a `for` header.
-        let of_name = word == "of" && self.headers.last() != Some(&(self.depth, true));
+        let of_name = word == "of" && self.headers.last() != Some(&(self.depth, Opener::For));
         let keyword = bare && !of_name && BEFORE_REGEX.contains(&word);
         self.regex_ok = keyword;
         // `of`, `yield` and `await` may be names too, and a label may end its statement: follow
@@ -425,10 +478,11 @@ impl Scanner {
         self.ambiguous = (keyword && ALSO_NAMES.contains(&word)) || (label && !keyword);
         if bare {
             self.header_next = match word {
-                "if" | "while" | "with" => Some(false),
-                "for" => Some(true),
+                "if" | "while" | "with" => Some(Opener::Header),
+                "for" => Some(Opener::For),
                 // `for await (`
-                "await" if header_next == Some(true) => Some(true),
+                "await" if header_next == Some(Opener::For) => Some(Opener::For),
+                "else" | "do" | "try" | "finally" => Some(Opener::Block),
                 _ => None,
             };
         }
@@ -656,29 +710,12 @@ impl Scanner {
                             }
                         }
                         '{' => {
-                            if let Some(depth) = self.substitutions.last_mut() {
-                                *depth += 1;
-                            }
-                            if self.open() {
+                            if self.open_brace(header_next) {
                                 return Scan::Deep;
                             }
                         }
                         ')' | ']' => self.close_bracket(c),
-                        '}' => {
-                            self.depth = self.depth.saturating_sub(1);
-                            self.regex_ok = false;
-                            match self.substitutions.last_mut() {
-                                Some(0) => {
-                                    self.substitutions.pop();
-                                    self.mode = Mode::Template;
-                                }
-                                Some(depth) => {
-                                    *depth -= 1;
-                                    self.ambiguous = true;
-                                }
-                                None => self.ambiguous = true,
-                            }
-                        }
+                        '}' => self.close_brace(),
                         c if space(c) => {
                             (self.ambiguous, self.member, self.label, self.header_next) = (ambiguous, member, label, header_next);
                             bare = was_bare;
@@ -869,7 +906,6 @@ var o = {return: 1}; var q = o.return / 2;";
             "a\u{200c}in /",
             "a\u{301}in /",
             "\u{2118}in /",
-            "if (x) {} /",
             "x = `${a}` /",
             "x = 'q' /",
             "x = /re/g /",
@@ -899,6 +935,11 @@ var o = {return: 1}; var q = o.return / 2;";
             assert_eq!(check_nesting(&format!("{header} /{class}/.test(s);")), Ok(()), "{header}");
         }
         assert_eq!(check_nesting(&format!("x = f(ok) / {}1{};", "(".repeat(MAX_NESTING + 1), ")".repeat(MAX_NESTING + 1))), too_deep(1));
+        // After a statement block's `}` too; after an object literal's the slash divides.
+        for block in ["if (ok) { x(); }", "if (a) {} else { b(); }", "do { x(); } while (ok);", "try {} finally { x(); }", "for (;;) { break; }"] {
+            assert_eq!(check_nesting(&format!("{block} /{class}/.test(s);")), Ok(()), "{block}");
+        }
+        assert_eq!(check_nesting(&format!("x = {{}} / {}1{};", "(".repeat(MAX_NESTING + 1), ")".repeat(MAX_NESTING + 1))), too_deep(1));
         // Readings that disagree on how deep a header's `(` is are not merged into one that
         // takes a later call's `)` for the header's: the division after it is still followed.
         let deep = format!("{}1{}", "(".repeat(MAX_NESTING + 1), ")".repeat(MAX_NESTING + 1));

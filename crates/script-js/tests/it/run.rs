@@ -500,6 +500,15 @@ fn an_object_met_again_during_its_own_conversion_is_empty_as_in_the_engine() {
     let seen = answering(src, &[]);
     assert_eq!(seen.result, Ok(()));
     assert_eq!(seen.dialogs[0].args, json!([seen.lines[0]]));
+    // An array being joined through `Symbol.toPrimitive` (no ordinary conversion of it yet) and
+    // met again converts with its own `toString`, as the engine does.
+    let src = "var a = [], b = [a]; a.push(b); var reads = 0; \
+               Object.defineProperty(a, Symbol.toPrimitive, { get: function () { reads++; return reads === 1 ? Array.prototype.join : undefined; } }); \
+               a.toString = function () { return 'again'; }; \
+               var engine = String(a); reads = 0; alert(a); $.writeln(engine);";
+    let seen = answering(src, &[]);
+    assert_eq!(seen.result, Ok(()));
+    assert_eq!(seen.dialogs[0].args, json!([seen.lines[0]]));
 }
 
 #[test]
@@ -899,7 +908,7 @@ fn a_huge_error_message_is_cut() {
     {
         let m = failure_of(src);
         assert!(m.chars().count() < 2100, "{src}: {} chars", m.chars().count());
-        assert!(m.ends_with("… (cut)"), "{src}: {}", &m[m.len() - 20..]);
+        assert!(m.ends_with("… (cut)"), "{src}: …{}", m.chars().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<String>());
     }
     assert!(failure_of("throw new Error('x'.repeat(1 << 20))").starts_with("Error: xxx"));
     assert!(failure_of("var e = new Error('m'); e.name = 'x'.repeat(1 << 20); throw e").chars().count() < 2100);
