@@ -17,14 +17,16 @@ pub fn stack_image(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode: photoc
 
 fn stack_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode: photocraft_doc::StackMode, svg: Option<bool>) -> Result<SourceImage> {
     use photocraft_algo::stack::Stat;
+    let svg = svg.unwrap_or_else(|| photocraft_io::svg::is_svg(bytes));
     let mut key = cache_key(bytes, fmt);
-    // Keep the filename in the key because fallback import uses it to choose a format.
+    // Keep the filename in the key because fallback import uses it to choose a format, and the
+    // decode path because the same SVGZ bytes decode either way (`SmartObject::svgz_as_vector`).
     // Use a separate domain from entries that predate plain SVG completeness checks.
-    key.0 = *blake3::hash(&[&key.0[..], b"stack-source-v3:", blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes()].concat()).as_bytes();
+    let path: &[u8] = if svg { b"svg" } else { b"import" };
+    key.0 = *blake3::hash(&[&key.0[..], b"stack-source-v3:", blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes(), path].concat()).as_bytes();
     if let Some(img) = cache_get(&key) {
         return Ok(img);
     }
-    let svg = svg.unwrap_or_else(|| photocraft_io::svg::is_svg(bytes));
     let doc = super::decode_source_classified(file_name, bytes, svg)?;
     let layers: &[Layer] = match doc.layers.as_slice() {
         [only] if only.is_group() => only.children().unwrap_or_default(),
