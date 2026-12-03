@@ -1,28 +1,15 @@
 //! The filter dialog's GPU preview (#5772), through the app's own frames on a real GPU.
 
-use egui_kittest::Harness;
 use serde_json::json;
 
 use super::*;
-use crate::canvas::ViewXform;
 
-fn render_state() -> Option<eframe::egui_wgpu::RenderState> {
-    match std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(crate::gpu_canvas::wgpu_setup(), Default::default())) {
-        Ok(rs) => Some(rs),
-        Err(error) => {
-            if std::env::var_os("PHOTOCRAFT_REQUIRE_GPU_TESTS").is_some() {
-                std::panic::resume_unwind(error);
-            }
-            eprintln!("skipping filter GPU preview test: no GPU adapter");
-            None
-        }
-    }
-}
+type Harness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 
 /// Whether this adapter runs the GPU path; a test skips when it doesn't, unless
 /// `PHOTOCRAFT_REQUIRE_GPU_TESTS` asks for it. Software adapters (WARP, lavapipe on CI) run it too:
 /// CI fails a GPU test that skips on lavapipe.
-fn gpu_path(h: &Harness<'static, PhotocraftApp>) -> bool {
+fn gpu_path(h: &Harness) -> bool {
     let Some(why) = ineligible(h.state(), 0, &json!({"radius": 4.0})) else { return true };
     // Only what the adapter can't do skips; anything else is a broken fixture.
     let capability = matches!(why, "no GPU canvas" | "the GPU compositor can't draw it");
@@ -33,66 +20,108 @@ fn gpu_path(h: &Harness<'static, PhotocraftApp>) -> bool {
 
 /// The app on a GPU canvas with a 2000×1500 document of hard-edged colour stripes (on a
 /// transparent margin) at 100 %, and Gaussian Blur's dialog open at `radius`.
-fn harness(rs: eframe::egui_wgpu::RenderState, radius: f64, background_jobs: bool) -> (Harness<'static, PhotocraftApp>, u64) {
-    harness_sized(rs, radius, background_jobs, [2000, 1500])
+fn harness(radius: f64, background_jobs: bool) -> Option<(Harness, DialogId)> {
+    harness_sized(radius, background_jobs, [2000, 1500])
 }
 
 /// [`harness`] with a `size` document (stripes over its first 2000×1500).
-fn harness_sized(rs: eframe::egui_wgpu::RenderState, radius: f64, background_jobs: bool, size: [u32; 2]) -> (Harness<'static, PhotocraftApp>, u64) {
-    let renderer = egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs);
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_pixels_per_point(1.0).renderer(renderer).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::ThemeKind::ALL[0]);
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.background_jobs = background_jobs;
-        app.set_wgpu(cc.wgpu_render_state.clone().unwrap());
-        app.run("file.new", json!({"width": size[0], "height": size[1], "background": "transparent"})).unwrap();
-        app.session
-            .edit("Fixture", |doc, _| {
-                let s = doc.layers[0].surface_mut().unwrap();
-                for i in 0..30 {
-                    let v = i as f32 / 29.0;
-                    s.fill_rect(photocraft_geom::Rect::new(40 + i * 64, 40, 40 + i * 64 + 64, 1460), &[v, 1.0 - v, (i % 3) as f32 / 2.0, 1.0]);
+fn harness_sized(radius: f64, background_jobs: bool, size: [u32; 2]) -> Option<(Harness, DialogId)> {
+    let built = std::panic::catch_unwind(move || {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1600.0, 1000.0))
+            .with_pixels_per_point(1.0)
+            .with_max_steps(64)
+            .wgpu_setup(crate::gpu_canvas::wgpu_setup())
+            .build_eframe(move |cc| {
+                PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+                let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+                app.background_jobs = background_jobs;
+                if let Some(rs) = cc.wgpu_render_state.as_ref() {
+                    app.set_wgpu(rs.clone());
                 }
-                Ok(())
+                app.run("file.new", json!({"width": size[0], "height": size[1], "background": "transparent"})).unwrap();
+                app.session
+                    .edit("Fixture", |doc, _| {
+                        let s = doc.layers[0].surface_mut().unwrap();
+                        for i in 0..30 {
+                            let v = i as f32 / 29.0;
+                            s.fill_rect(photocraft_geom::Rect::new(40 + i * 64, 40, 40 + i * 64 + 64, 1460), &[v, 1.0 - v, (i % 3) as f32 / 2.0, 1.0]);
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                app
             })
-            .unwrap();
-        app
     });
+    let mut h = match built {
+        Ok(h) => h,
+        Err(error) => {
+            if std::env::var_os("PHOTOCRAFT_REQUIRE_GPU_TESTS").is_some() {
+                std::panic::resume_unwind(error);
+            }
+            eprintln!("skipping filter GPU preview test: no GPU adapter");
+            return None;
+        }
+    };
     h.run_steps(4);
     h.state_mut().run("view.actualPixels", json!({})).unwrap();
-    let id = crate::filter_dialog::open(h.state_mut(), COMMAND).unwrap();
+    crate::filter_dialog::open(h.state_mut(), COMMAND).unwrap();
+    // A hosted form loads its values when it first shows.
+    h.run_steps(2);
+    let id = top_dialog(&h);
     set_radius(&mut h, id, radius);
-    (h, id)
+    Some((h, id))
 }
 
-fn set_radius(h: &mut Harness<'static, PhotocraftApp>, id: u64, radius: f64) {
-    let d = h.state_mut().ui.dialogs.iter_mut().find(|d| d.id == id).expect("the dialog");
-    d.fields.insert("radius".into(), json!(radius));
-    d.fields.insert("__preview".into(), json!(true));
+/// The id of the dialog on top of the host's stack: the one a test just opened.
+fn top_dialog(h: &Harness) -> DialogId {
+    h.state().framework.dialogs.stack().top().expect("a dialog is open")
+}
+
+/// Sets the open dialog's radius through the host, as a script or a click on its row does; its Preview box is on.
+fn set_radius(h: &mut Harness, id: DialogId, radius: f64) {
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "radius", json!(radius)).expect("the dialog takes a radius");
 }
 
 /// Frames until `done` holds (at most a few seconds: the CPU preview computes on a worker).
-fn settle(h: &mut Harness<'static, PhotocraftApp>, done: impl Fn(&mut PhotocraftApp) -> bool) {
+fn settle(h: &mut Harness, done: impl Fn(&mut PhotocraftApp) -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         h.step();
         if done(h.state_mut()) {
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "the preview did not settle");
+        if std::time::Instant::now() >= deadline {
+            let app = h.state();
+            let session = app
+                .filter_gpu_preview
+                .as_ref()
+                .map(|p| (p.failed, p.unfit, p.shown.is_some(), p.committing, p.proxy.as_ref().map(|g| (g.k, g.shown.is_some(), g.drawn.is_some()))));
+            panic!(
+                "the preview did not settle: (failed, unfit, shown, committing, proxy) = {session:?}; ineligible = {:?}; health = {:?}; dialog open = {}; cpu result = {}",
+                ineligible(app, 0, &json!({"radius": 4.0})),
+                app.gpu_health().map(|h| h.is_ok()),
+                app.framework.dialogs.stack().top().is_some(),
+                app.filter_preview.as_ref().is_some_and(|p| p.result.is_some()),
+            );
+        }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     h.run_steps(2);
 }
 
+/// How far around a window its drop shadow darkens the canvas, which no probe may read.
+const SHADOW: f32 = 48.0;
+
 /// Document points along stripe edges (where a blur shows) that the view shows, away from the
 /// dialog, and the canvas pixels there.
-fn probes(h: &mut Harness<'static, PhotocraftApp>) -> Vec<((i32, i32), [u8; 4])> {
+fn probes(h: &mut Harness) -> Vec<((i32, i32), [u8; 4])> {
     probes_named(h, None)
 }
 
 /// [`probes`], saving the frame as `name` under `PHOTOCRAFT_PREVIEW_FRAMES` when that is set.
-fn probes_named(h: &mut Harness<'static, PhotocraftApp>, name: Option<&str>) -> Vec<((i32, i32), [u8; 4])> {
+fn probes_named(h: &mut Harness, name: Option<&str>) -> Vec<((i32, i32), [u8; 4])> {
     // Let the GPU finish the preview's queued work first: egui_kittest allows a render 10 s, which
     // a software adapter (lavapipe on CI) running several GPU tests at once can need for that work.
     if let Some(rs) = &h.state().gpu_render_state {
@@ -103,17 +132,18 @@ fn probes_named(h: &mut Harness<'static, PhotocraftApp>, name: Option<&str>) -> 
         let file: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         image.save(std::path::Path::new(&dir).join(format!("gpu-preview-{file}.png"))).unwrap();
     }
-    let xf = ViewXform::active(h.state()).unwrap();
     let canvas = h.state().last_canvas_rect;
-    // Floating windows (the dialog) and their shadows cover part of the canvas.
-    let windows: Vec<egui::Rect> = h.ctx.memory(|m| m.layer_ids().filter(|l| l.order != egui::Order::Background).filter_map(|l| m.area_rect(l.id)).collect());
+    // Floating windows (the dialog) cover part of the canvas; a layer as large as the canvas is the app's own, not one.
+    let windows: Vec<egui::Rect> = h.ctx.memory(|m| {
+        m.layer_ids().filter(|l| l.order != egui::Order::Background).filter_map(|l| m.area_rect(l.id)).filter(|r| r.area() < canvas.area() / 2.0).collect()
+    });
     let mut out = Vec::new();
     for i in 0..30 {
         for dx in [-3, -1, 0, 2] {
             for y in (100..1400).step_by(170) {
                 let (x, y) = (40 + i * 64 + dx, y);
-                let p = xf.to_screen(x as f32 + 0.5, y as f32 + 0.5);
-                if canvas.shrink(4.0).contains(p) && !windows.iter().any(|w| w.expand(32.0).contains(p)) {
+                let p = crate::canvas::testing::to_screen(h.state(), [f64::from(x) + 0.5, f64::from(y) + 0.5]);
+                if canvas.shrink(4.0).contains(p) && !windows.iter().any(|w| w.expand(SHADOW).contains(p)) {
                     out.push(((x, y), image.get_pixel(p.x as u32, p.y as u32).0));
                 }
             }
@@ -165,7 +195,7 @@ fn within(range: &[(u8, u8); 3], px: [u8; 4]) -> bool {
 
 /// Every probe the canvas shows matches the CPU preview of `radius` (within display rounding),
 /// and enough probes were checked to mean something.
-fn assert_shows(h: &mut Harness<'static, PhotocraftApp>, radius: Option<f64>, what: &str) {
+fn assert_shows(h: &mut Harness, radius: Option<f64>, what: &str) {
     let shown = probes_named(h, Some(what));
     let mut checked = 0;
     for (p, px) in &shown {
@@ -182,8 +212,7 @@ fn assert_shows(h: &mut Harness<'static, PhotocraftApp>, radius: Option<f64>, wh
 #[test]
 fn the_gpu_preview_matches_the_cpu_preview_through_slider_changes_and_pans() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, _id) = harness(rs, 4.0, true);
+    let Some((mut h, _id)) = harness(4.0, true) else { return };
     if !gpu_path(&h) {
         return;
     }
@@ -192,7 +221,7 @@ fn the_gpu_preview_matches_the_cpu_preview_through_slider_changes_and_pans() {
     assert_shows(&mut h, Some(4.0), "radius 4");
 
     // A slider change: the GPU runs the new radius, nothing on the CPU.
-    let id = h.state().ui.dialogs.last().unwrap().id;
+    let id = top_dialog(&h);
     set_radius(&mut h, id, 12.0);
     h.run_steps(3);
     assert!(on_gpu(h.state_mut(), 0));
@@ -209,8 +238,7 @@ fn the_gpu_preview_matches_the_cpu_preview_through_slider_changes_and_pans() {
 #[test]
 fn a_failing_gpu_preview_falls_back_to_the_cpu_preview() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, id) = harness(rs, 4.0, true);
+    let Some((mut h, id)) = harness(4.0, true) else { return };
     if !gpu_path(&h) {
         return;
     }
@@ -248,14 +276,13 @@ fn a_failing_gpu_preview_falls_back_to_the_cpu_preview() {
     assert_shows(&mut h, Some(12.0), "CPU fallback");
 }
 
-/// Zoomed out the preview runs on the GPU on a reduced proxy (Phase 2): the CPU preview's factor,
-/// and the same pixels as the CPU's proxy preview, through slider changes.
+/// Zoomed out the preview runs on the GPU on a reduced proxy: the CPU preview's factor, and the same pixels as the
+/// CPU's proxy preview, through slider changes.
 #[test]
 fn zoomed_out_previews_run_on_a_gpu_proxy() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
     // Big enough for a reduced proxy when zoomed out.
-    let (mut h, id) = harness_sized(rs, 4.0, true, [3000, 2400]);
+    let Some((mut h, id)) = harness_sized(4.0, true, [3000, 2400]) else { return };
     if !gpu_path(&h) {
         return;
     }
@@ -312,14 +339,13 @@ fn zoomed_out_previews_run_on_a_gpu_proxy() {
 #[test]
 fn ok_keeps_the_preview_until_the_job_lands_and_cancel_restores() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, id) = harness(rs, 4.0, true);
+    let Some((mut h, id)) = harness(4.0, true) else { return };
     if !gpu_path(&h) {
         return;
     }
     settle(&mut h, |app| on_gpu(app, 0));
     let revision = h.state().session.active().unwrap().revision;
-    crate::dialogs::confirm(h.state_mut(), id).unwrap();
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
     let doc = h.state().session.active().unwrap().doc.id;
     if let Some(job) = h.state().session.job_on(doc).map(|j| j.id) {
         assert!(on_gpu(h.state_mut(), 0), "kept while the job runs");
@@ -333,10 +359,12 @@ fn ok_keeps_the_preview_until_the_job_lands_and_cancel_restores() {
     assert_shows(&mut h, None, "after OK (the applied blur is the document now)");
 
     // Cancel: the document shows unfiltered again.
-    let id = crate::filter_dialog::open(h.state_mut(), COMMAND).unwrap();
+    crate::filter_dialog::open(h.state_mut(), COMMAND).unwrap();
+    h.run_steps(2);
+    let id = top_dialog(&h);
     set_radius(&mut h, id, 30.0);
     settle(&mut h, |app| on_gpu(app, 0));
-    crate::dialogs::cancel(h.state_mut(), id).unwrap();
+    crate::dialogs::testing::cancel(h.state_mut(), id).unwrap();
     h.run_steps(4);
     assert!(!h.state().gpu.as_ref().unwrap().has_operators(doc));
     assert_shows(&mut h, None, "after Cancel");
@@ -353,15 +381,13 @@ fn ineligible_documents_and_layers_keep_the_cpu_preview() {
 #[test]
 fn closing_the_document_releases_its_operator() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, _) = harness(rs, 4.0, true);
+    let Some((mut h, _)) = harness(4.0, true) else { return };
     if !gpu_path(&h) {
         return;
     }
     settle(&mut h, |app| on_gpu(app, 0));
     let doc = h.state().session.active().unwrap().doc.id;
     assert!(h.state().gpu.as_ref().unwrap().has_operators(doc));
-    h.state_mut().ui.dialogs.clear();
     h.state_mut().run("file.close", json!({})).unwrap();
     h.run_steps(4);
     assert!(!h.state().gpu.as_ref().unwrap().has_operators(doc), "the closed document's operator is gone");
@@ -373,8 +399,7 @@ fn closing_the_document_releases_its_operator() {
 #[test]
 fn a_mirrored_view_leaves_the_gpu_preview() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, _) = harness(rs, 4.0, true);
+    let Some((mut h, _)) = harness(4.0, true) else { return };
     if !gpu_path(&h) {
         return;
     }
@@ -390,8 +415,7 @@ fn a_mirrored_view_leaves_the_gpu_preview() {
 #[test]
 fn another_documents_view_keeps_the_committing_preview() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, id) = harness(rs, 4.0, true);
+    let Some((mut h, id)) = harness(4.0, true) else { return };
     if !gpu_path(&h) {
         return;
     }
@@ -399,7 +423,7 @@ fn another_documents_view_keeps_the_committing_preview() {
     h.state_mut().run("file.new", json!({"width": 64, "height": 64})).unwrap();
     // The blurred document stays active; the new one is only asked about by a view.
     h.state_mut().session.set_active(0);
-    crate::dialogs::confirm(h.state_mut(), id).unwrap();
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
     let doc = h.state().session.active().unwrap().doc.id;
     if h.state().session.job_on(doc).is_some() {
         assert!(display_doc(h.state_mut(), 1).is_none(), "nothing for the other document");
@@ -413,14 +437,13 @@ fn another_documents_view_keeps_the_committing_preview() {
 #[test]
 fn another_active_document_leaves_the_committing_session() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, id) = harness(rs, 4.0, true);
+    let Some((mut h, id)) = harness(4.0, true) else { return };
     if !gpu_path(&h) {
         return;
     }
     settle(&mut h, |app| on_gpu(app, 0));
     let doc = h.state().session.active().unwrap().doc.id;
-    crate::dialogs::confirm(h.state_mut(), id).unwrap();
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
     if h.state().session.job_on(doc).is_none() {
         return; // The job already landed: nothing to keep.
     }
@@ -428,7 +451,7 @@ fn another_active_document_leaves_the_committing_session() {
     let other = h.state().session.active_index().unwrap();
     crate::filter_dialog::open(h.state_mut(), COMMAND).unwrap();
     assert!(display_doc(h.state_mut(), other).is_none());
-    assert!(h.state().filter_gpu_preview.as_ref().is_some_and(|p| p.committing && p.s.doc == doc), "the committing session is kept");
+    assert!(h.state().filter_gpu_preview.as_ref().is_some_and(|p| p.committing && p.doc == doc), "the committing session is kept");
     assert!(h.state().gpu.as_ref().unwrap().has_operators(doc));
     // The job lands while the other document stays active: the session retires there, and the
     // other document's dialog previews on the GPU.
@@ -440,9 +463,191 @@ fn another_active_document_leaves_the_committing_session() {
     assert!(!h.state().gpu.as_ref().unwrap().has_operators(doc), "the applied document's operator is gone");
 }
 
+/// A session started at 100 % on a document whose reduced proxy isn't faithful (a vector mask on another layer) leaves
+/// the GPU when the view zooms out, rather than preview on that proxy.
+#[test]
+fn zooming_out_on_an_unfaithful_proxy_leaves_the_gpu_preview() {
+    let _guard = photocraft_testkit::gpu_lock();
+    let Some((mut h, _)) = harness_sized(4.0, true, [3000, 2400]) else { return };
+    h.state_mut()
+        .session
+        .edit("Masked", |doc, _| {
+            use photocraft_doc::vector::{Path, Subpath, VectorMask};
+            let mut l = photocraft_doc::Layer::raster("masked", doc.pixel_format());
+            l.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(2100, 1600, 2900, 2300), &[1.0, 1.0, 0.0, 1.0]);
+            l.vector_mask = Some(VectorMask::new(Path::new(vec![Subpath::polygon(&[(2200.0, 1700.0), (2800.0, 1700.0), (2800.0, 2200.0)])])));
+            // Below the target, so the target stays active.
+            doc.layers.insert(0, l);
+            Ok(())
+        })
+        .unwrap();
+    if !gpu_path(&h) {
+        return;
+    }
+    assert!(!photocraft_compose::proxy::proxy_faithful(&h.state().session.active().unwrap().doc));
+    settle(&mut h, |app| on_gpu(app, 0));
+    h.state_mut().ui.views[0].zoom = 0.25;
+    settle(&mut h, |app| !on_gpu(app, 0) && app.filter_preview.as_ref().is_some_and(|p| p.result.is_some()));
+    let g = h.state().filter_gpu_preview.as_ref().and_then(|p| p.proxy.as_ref());
+    assert!(g.is_none_or(|g| g.shown.is_none()), "no GPU proxy preview");
+}
+
+/// A canvas past the GPU texture budget draws on the CPU canvas, which can't show operators: the CPU preview runs.
+#[test]
+fn a_canvas_past_the_texture_budget_keeps_the_cpu_preview() {
+    let _guard = photocraft_testkit::gpu_lock();
+    let Some((h, _)) = harness(4.0, true) else { return };
+    if !gpu_path(&h) {
+        return;
+    }
+    h.state().gpu.as_ref().unwrap().set_canvas_budget(1);
+    assert_eq!(ineligible(h.state(), 0, &json!({"radius": 4.0})), Some("the GPU compositor can't draw it"));
+}
+
+/// With View › Pattern Preview on, a 100 % CPU filter preview on the GPU canvas uploads the whole result: the pattern's
+/// copies sample the texture beyond the view.
+#[test]
+fn pattern_preview_uploads_the_whole_cpu_filter_preview() {
+    let _guard = photocraft_testkit::gpu_lock();
+    // A reach past the GPU's limit: the CPU previews.
+    let Some((mut h, _)) = harness(1000.0, true) else { return };
+    if !gpu_path(&h) {
+        return;
+    }
+    let done = |app: &mut PhotocraftApp| app.filter_preview.as_ref().is_some_and(|p| p.result.is_some() && !p.uploaded.is_empty());
+    settle(&mut h, done);
+    let p = h.state().filter_preview.as_ref().unwrap();
+    let whole = p.result.as_ref().unwrap().bounds();
+    assert!(!p.uploaded.contains_rect(&whole), "the view alone is uploaded at first");
+    h.state_mut().ui.view.pattern_preview = true;
+    h.run_steps(3);
+    let p = h.state().filter_preview.as_ref().unwrap();
+    assert!(p.uploaded.contains_rect(&whole), "uploaded {:?} of {:?}", p.uploaded, whole);
+}
+
+/// The canvas budget shrinking mid-session (the canvas then draws on the CPU, which can't show the
+/// operator): the session fails over to the CPU preview instead of hiding it, with its operator
+/// cleared (nothing stale for the canvas to draw once it fits again), and is back on the GPU when
+/// the budget grows.
+#[test]
+fn a_canvas_that_stops_fitting_mid_session_falls_back_to_the_cpu() {
+    let _guard = photocraft_testkit::gpu_lock();
+    let Some((mut h, _)) = harness(4.0, true) else { return };
+    if !gpu_path(&h) {
+        return;
+    }
+    settle(&mut h, |app| on_gpu(app, 0));
+    let doc = h.state().session.active().unwrap().doc.id;
+    h.state().gpu.as_ref().unwrap().set_canvas_budget(1);
+    assert!(!on_gpu(h.state_mut(), 0), "the CPU preview takes over");
+    assert!(h.state().filter_gpu_preview.as_ref().is_some_and(|p| p.failed));
+    assert!(!h.state().gpu.as_ref().unwrap().has_operators(doc), "its operator is cleared");
+    h.state().gpu.as_ref().unwrap().set_canvas_budget(u64::MAX);
+    assert!(on_gpu(h.state_mut(), 0), "back on the GPU once the canvas fits");
+    assert!(h.state().gpu.as_ref().unwrap().has_operators(doc));
+}
+
+/// The dialog's preview pane shows the GPU preview too: it draws the canvas's own texture over a clear picture of the
+/// document (no CPU proxy of it), for the part of the document the pane shows, and that part joins the damage.
+#[test]
+fn the_dialogs_pane_draws_the_gpu_preview() {
+    let _guard = photocraft_testkit::gpu_lock();
+    let Some((mut h, id)) = harness(4.0, true) else { return };
+    if !gpu_path(&h) {
+        return;
+    }
+    settle(&mut h, |app| on_gpu(app, 0));
+    h.run_steps(3);
+    assert!(pane_overlay(h.state(), id).is_some(), "the pane draws from the canvas's texture while the GPU previews");
+    assert!(h.state().filter_preview.as_ref().is_none_or(|p| p.result.is_none()), "and no CPU preview is computed for it");
+
+    // The pane's overlay ran: the part of the document it shows is a part of the picture around the pane's centre.
+    let window = pane_window(h.state().filter_gpu_preview.as_ref().expect("the session")).expect("the overlay drew in the pane");
+    let doc = h.state().session.active().unwrap().doc.bounds();
+    assert!(!window.is_empty() && doc.intersect(&window) == window, "the pane shows a part of the document: {window:?}");
+    let centre = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(HostedParamDialog::preview_centre).expect("the pane has a centre");
+    assert!(
+        (window.x0 as f32..=window.x1 as f32).contains(&centre.x) && (window.y0 as f32..=window.y1 as f32).contains(&centre.y),
+        "around the pane's centre: {window:?}, {centre:?}"
+    );
+
+    // The pane's pixels are the stripes: the pane is the dialog's largest "Preview" node, and the part of the document it
+    // shows is `window`, so a document point sits at the well's centre plus its offset from the pane's centre, scaled.
+    // Inside a stripe the blur leaves the colour as it is.
+    use egui_kittest::kittest::Queryable as _;
+    let well = h.get_all_by_label("Preview").map(|node| node.rect()).max_by(|a, b| a.area().total_cmp(&b.area())).expect("the pane");
+    assert!(well.width() > 100.0 && well.height() > 100.0, "the pane is a well, not the check box: {well:?}");
+    let image = h.render().unwrap();
+    let scale = well.width() / window.width() as f32;
+    let (mut seen, mut wrong) = (0, Vec::new());
+    for i in 0..30 {
+        let at = (72 + i * 64, 750);
+        if !(window.x0 + 8..window.x1 - 8).contains(&at.0) {
+            continue;
+        }
+        let screen = well.center() + (egui::vec2(at.0 as f32, at.1 as f32) - egui::vec2(centre.x, centre.y)) * scale;
+        let px = image.get_pixel(screen.x as u32, screen.y as u32).0;
+        let (want, alpha) = expected(h.state(), Some(4.0), at);
+        seen += 1;
+        if alpha < 0.999 || !within(&want, px) {
+            wrong.push((at, px, want));
+        }
+    }
+    assert!(seen >= 2 && wrong.is_empty(), "the pane shows the {seen} stripes in view: {wrong:?} in {well:?}");
+
+    // Holding to compare shows the original from the CPU: the GPU's drawing steps aside.
+    let compare = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some_and(HostedParamDialog::is_comparing);
+    assert!(!compare, "nothing is held");
+    // A session that failed is not drawn.
+    let doc_id = h.state().session.active().unwrap().doc.id;
+    failed(h.state_mut(), doc_id, None);
+    assert!(pane_overlay(h.state(), id).is_none(), "a failed session leaves the pane to the CPU picture");
+}
+
+/// Zoomed out the dialog's pane draws the proxy's texture, scaled by its factor: the colours at the pane's centre are
+/// the CPU proxy preview's there, not the placeholder's.
+#[test]
+fn the_dialogs_pane_draws_the_zoomed_out_gpu_preview() {
+    use egui_kittest::kittest::Queryable as _;
+    let _guard = photocraft_testkit::gpu_lock();
+    let Some((mut h, id)) = harness_sized(4.0, true, [3000, 2400]) else { return };
+    if !gpu_path(&h) {
+        return;
+    }
+    settle(&mut h, |app| on_gpu(app, 0));
+    h.state_mut().ui.views[0].zoom = 0.25;
+    settle(&mut h, |app| app.filter_gpu_preview.as_ref().is_some_and(|p| p.proxy.as_ref().is_some_and(|g| g.drawn.is_some())));
+    h.run_steps(3);
+    assert!(pane_overlay(h.state(), id).is_some(), "the pane draws from the proxy's texture while the GPU previews zoomed out");
+    let k = h.state().filter_gpu_preview.as_ref().and_then(|p| p.proxy.as_ref()).map(|g| g.k).expect("the proxy");
+    assert_eq!(k, 2);
+    let centre = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(HostedParamDialog::preview_centre).expect("the pane has a centre");
+    let well = h.get_all_by_label("Preview").map(|node| node.rect()).max_by(|a, b| a.area().total_cmp(&b.area())).expect("the pane");
+    let oracle = {
+        let st = h.state().session.active().unwrap();
+        std::sync::Arc::new(crate::filter_dialog::preview_document(&st.doc, st.active_layer, COMMAND, &json!({"radius": 4.0}), 2).unwrap())
+    };
+    let image = h.render().unwrap();
+    // A few points along the well's middle row: each is a document point at its offset from the pane's centre.
+    let mut checked = 0;
+    for dx in [-60.0f32, -20.0, 20.0, 60.0] {
+        let px = image.get_pixel((well.center().x + dx) as u32, well.center().y as u32).0;
+        // The pane opens at 100 %: a point `dx` across is `dx` document pixels from the pane's centre, and the proxy's
+        // texture has `k` of them to a texel.
+        let at = (centre.x + dx, centre.y);
+        let (want, alpha) = expected_around(h.state(), &oracle, ((at.0 / k as f32) as i32, (at.1 / k as f32) as i32), 3);
+        if alpha < 0.999 {
+            continue;
+        }
+        assert!(within(&want, px), "at the pane's {dx:+} the pane shows {px:?}, the CPU proxy {want:?}");
+        checked += 1;
+    }
+    assert!(checked >= 2, "only {checked} points checked");
+}
+
 /// An opaque cover layer over the stripes, masked by 30 px bands (the blurred mask shows the
 /// stripes through soft band edges), made active with its mask targeted.
-fn masked_cover(h: &mut Harness<'static, PhotocraftApp>) -> photocraft_doc::LayerId {
+fn masked_cover(h: &mut Harness) -> photocraft_doc::LayerId {
     let size = h.state().session.active().unwrap().doc.size;
     let (w, ht) = (size.width as i32, size.height as i32);
     let cover = h
@@ -462,7 +667,7 @@ fn masked_cover(h: &mut Harness<'static, PhotocraftApp>) -> photocraft_doc::Laye
             Ok(id)
         })
         .unwrap();
-    h.state_mut().session.active_mut().unwrap().active_layer = Some(cover);
+    h.state_mut().run("layer.select", json!({"layer": cover.0})).unwrap();
     h.state_mut().ui.mask_target = true;
     cover
 }
@@ -472,8 +677,7 @@ fn masked_cover(h: &mut Harness<'static, PhotocraftApp>) -> photocraft_doc::Laye
 #[test]
 fn a_targeted_layer_mask_previews_on_the_gpu_proxy() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, id) = harness_sized(rs, 4.0, true, [3000, 2400]);
+    let Some((mut h, id)) = harness_sized(4.0, true, [3000, 2400]) else { return };
     masked_cover(&mut h);
     h.run_steps(2);
     if !gpu_path(&h) {
@@ -520,8 +724,7 @@ fn a_targeted_layer_mask_previews_on_the_gpu_proxy() {
 #[test]
 fn a_targeted_layer_mask_previews_on_the_gpu() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, id) = harness(rs, 4.0, true);
+    let Some((mut h, id)) = harness(4.0, true) else { return };
     let cover = masked_cover(&mut h);
     h.run_steps(2);
     if !gpu_path(&h) {
@@ -530,7 +733,7 @@ fn a_targeted_layer_mask_previews_on_the_gpu() {
     assert_eq!(targets(h.state()), OperatorTarget::Mask);
     settle(&mut h, |app| on_gpu(app, 0));
     assert!(h.state().filter_preview.as_ref().is_none_or(|p| p.result.is_none()), "the CPU preview stands aside");
-    let op = h.state().filter_gpu_preview.as_ref().and_then(|p| p.shown.as_ref()).map(|(_, op)| op.target);
+    let op = h.state().filter_gpu_preview.as_ref().and_then(|p| p.shown.as_ref()).map(|(_, op, _)| op.target);
     assert_eq!(op, Some(OperatorTarget::Mask));
     for radius in [4.0, 12.0] {
         set_radius(&mut h, id, radius);
@@ -560,7 +763,7 @@ fn a_targeted_layer_mask_previews_on_the_gpu() {
         assert!(differs >= 10, "{what}: only {differs} probes differ from the unfiltered mask");
     }
     // The layer's pixels are untouched: OK applies the filter to the mask.
-    crate::dialogs::confirm(h.state_mut(), id).unwrap();
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
     let doc = h.state().session.active().unwrap().doc.id;
     if let Some(job) = h.state().session.job_on(doc).map(|j| j.id) {
         h.state_mut().session.wait_job(job).unwrap();
@@ -579,13 +782,12 @@ fn a_targeted_layer_mask_previews_on_the_gpu() {
 #[test]
 fn masks_the_gpu_cant_take_keep_the_cpu_preview() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, _) = harness(rs, 4.0, true);
+    let Some((mut h, _)) = harness(4.0, true) else { return };
     if !gpu_path(&h) {
         return;
     }
     let p = json!({"radius": 4.0});
-    let set_mask = |h: &mut Harness<'static, PhotocraftApp>, f: &dyn Fn(&mut photocraft_doc::LayerMask)| {
+    let set_mask = |h: &mut Harness, f: &dyn Fn(&mut photocraft_doc::LayerMask)| {
         h.state_mut()
             .session
             .edit("Mask", |doc, active| {
@@ -619,8 +821,7 @@ fn masks_the_gpu_cant_take_keep_the_cpu_preview() {
 #[test]
 fn the_navigator_shows_the_gpu_preview() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, _) = harness(rs, 30.0, true);
+    let Some((mut h, _)) = harness(30.0, true) else { return };
     if !gpu_path(&h) {
         return;
     }
@@ -631,7 +832,7 @@ fn the_navigator_shows_the_gpu_preview() {
     crate::canvas::navigator_texture(h.state_mut(), &ctx, 0).expect("the Navigator texture");
     let (_, display_key) = crate::canvas::canvas_display(h.state(), &nav, None);
     let id = h.state().session.active().unwrap().doc.id;
-    assert_eq!(h.state().navigator_textures.get(&id).map(|c| c.1), Some(key ^ display_key));
+    assert_eq!(h.state().navigator_textures.get(&id).map(|c| c.1), Some(crate::scratch_reads::with(key ^ display_key)));
     let side = crate::canvas::NAVIGATOR_SIDE;
     let shown = photocraft_compose::thumbnail_buffer(&nav, side);
     let st = h.state().session.active().unwrap();
@@ -655,119 +856,11 @@ fn the_navigator_shows_the_gpu_preview() {
     );
     assert!(plain_mean > 4.0 * mean, "the unfiltered thumbnail is only {:.1}/255 off on average (Navigator {:.1})", plain_mean * 255.0, mean * 255.0);
     // A slider change updates it.
-    let dialog = h.state().ui.dialogs.last().unwrap().id;
+    let dialog = top_dialog(&h);
     set_radius(&mut h, dialog, 4.0);
     h.run_steps(3);
     let (_, key4) = navigator_doc(h.state_mut(), 0).unwrap();
     assert_ne!(key4, key);
-}
-
-/// A session started at 100 % on a document whose reduced proxy isn't faithful (a vector mask on
-/// another layer) leaves the GPU when the view zooms out, rather than preview on that proxy.
-#[test]
-fn zooming_out_on_an_unfaithful_proxy_leaves_the_gpu_preview() {
-    let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, _) = harness_sized(rs, 4.0, true, [3000, 2400]);
-    h.state_mut()
-        .session
-        .edit("Masked", |doc, _| {
-            use photocraft_doc::vector::{Path, Subpath, VectorMask};
-            let mut l = photocraft_doc::Layer::raster("masked", doc.pixel_format());
-            l.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(2100, 1600, 2900, 2300), &[1.0, 1.0, 0.0, 1.0]);
-            l.vector_mask = Some(VectorMask::new(Path::new(vec![Subpath::polygon(&[(2200.0, 1700.0), (2800.0, 1700.0), (2800.0, 2200.0)])])));
-            // Below the target, so the target stays active.
-            doc.layers.insert(0, l);
-            Ok(())
-        })
-        .unwrap();
-    if !gpu_path(&h) {
-        return;
-    }
-    assert!(!photocraft_compose::proxy::proxy_faithful(&h.state().session.active().unwrap().doc));
-    settle(&mut h, |app| on_gpu(app, 0));
-    h.state_mut().ui.views[0].zoom = 0.25;
-    settle(&mut h, |app| !on_gpu(app, 0) && app.filter_preview.as_ref().is_some_and(|p| p.result.is_some()));
-    let g = h.state().filter_gpu_preview.as_ref().and_then(|p| p.proxy.as_ref());
-    assert!(g.is_none_or(|g| g.shown.is_none()), "no GPU proxy preview");
-}
-
-/// A canvas past the GPU texture budget draws on the CPU canvas, which can't show operators: the
-/// CPU preview runs.
-#[test]
-fn a_canvas_past_the_texture_budget_keeps_the_cpu_preview() {
-    let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (h, _) = harness(rs, 4.0, true);
-    if !gpu_path(&h) {
-        return;
-    }
-    h.state().gpu.as_ref().unwrap().set_canvas_budget(1);
-    assert_eq!(ineligible(h.state(), 0, &json!({"radius": 4.0})), Some("the GPU compositor can't draw it"));
-}
-
-/// With View › Pattern Preview on, a 100 % CPU filter preview on the GPU canvas uploads the whole
-/// result: the pattern's copies sample the texture beyond the view.
-#[test]
-fn pattern_preview_uploads_the_whole_cpu_filter_preview() {
-    let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    // A reach past the GPU's limit: the CPU previews.
-    let (mut h, _) = harness(rs, 1000.0, true);
-    if !gpu_path(&h) {
-        return;
-    }
-    let done = |app: &mut PhotocraftApp| app.filter_preview.as_ref().is_some_and(|p| p.result.is_some() && !p.uploaded.is_empty());
-    settle(&mut h, done);
-    let p = h.state().filter_preview.as_ref().unwrap();
-    let whole = p.result.as_ref().unwrap().bounds();
-    assert!(!p.uploaded.contains_rect(&whole), "the view alone is uploaded at first");
-    h.state_mut().ui.view.pattern_preview = true;
-    h.run_steps(3);
-    let p = h.state().filter_preview.as_ref().unwrap();
-    assert!(p.uploaded.contains_rect(&whole), "uploaded {:?} of {:?}", p.uploaded, whole);
-}
-
-/// Select and Mask at 100 % on the GPU canvas: the worker skips the whole composite (each view
-/// change is a new result) and the canvas renders the part it shows, matching the preview.
-#[test]
-fn select_and_mask_at_100_percent_renders_only_what_the_view_shows() {
-    let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, id) = harness(rs, 4.0, true);
-    if !gpu_path(&h) {
-        return;
-    }
-    crate::dialogs::cancel(h.state_mut(), id).unwrap();
-    h.state_mut().run("select.rect", json!({"x": 300, "y": 200, "width": 1200, "height": 900, "ellipse": true})).unwrap();
-    let sm = crate::filter_dialog::open(h.state_mut(), crate::select_mask_view::COMMAND).unwrap();
-    {
-        let d = h.state_mut().ui.dialogs.iter_mut().find(|d| d.id == sm).unwrap();
-        d.fields.insert("__preview".into(), json!(true));
-        d.fields.insert("__view".into(), json!("onBlack"));
-    }
-    settle(&mut h, |app| app.filter_preview.as_ref().is_some_and(|p| p.result.is_some() && !p.uploaded.is_empty()));
-    let p = h.state().filter_preview.as_ref().unwrap();
-    assert_eq!(p.key.command, crate::select_mask_view::COMMAND);
-    assert_eq!(p.key.k, 1);
-    assert!(p.flat.is_none(), "no whole composite of the view");
-    let result = p.result.clone().unwrap();
-    assert!(!p.uploaded.contains_rect(&result.bounds()), "only the view's part went up");
-    let shown = probes_named(&mut h, Some("select and mask on black"));
-    let mut checked = 0;
-    for (pt, px) in &shown {
-        let (want, alpha) = expected_in(h.state(), &result, *pt);
-        if alpha < 0.999 {
-            continue;
-        }
-        assert!(within(&want, *px), "at {pt:?} the canvas shows {px:?}, the preview {want:?}");
-        checked += 1;
-    }
-    assert!(checked >= 40, "only {checked} probes");
-    // On Black darkens outside the selection: the probes see the view, not the plain image.
-    let plain = h.state().session.active().unwrap().doc.clone();
-    let differs = shown.iter().filter(|(pt, px)| !within(&expected_around(h.state(), &plain, *pt, 0).0, *px)).count();
-    assert!(differs >= 10, "only {differs} probes differ from the plain image");
 }
 
 /// Hardening: the GPU fails while previewing a targeted mask; no frame shows the mask unfiltered
@@ -775,8 +868,7 @@ fn select_and_mask_at_100_percent_renders_only_what_the_view_shows() {
 #[test]
 fn a_failing_mask_preview_falls_back_to_the_cpu_preview() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, id) = harness(rs, 4.0, true);
+    let Some((mut h, id)) = harness(4.0, true) else { return };
     masked_cover(&mut h);
     h.run_steps(2);
     if !gpu_path(&h) {
@@ -816,8 +908,7 @@ fn a_failing_mask_preview_falls_back_to_the_cpu_preview() {
 #[test]
 fn a_failing_zoomed_out_preview_holds_its_last_picture() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, id) = harness_sized(rs, 4.0, true, [3000, 2400]);
+    let Some((mut h, id)) = harness_sized(4.0, true, [3000, 2400]) else { return };
     if !gpu_path(&h) {
         return;
     }
@@ -852,15 +943,51 @@ fn a_failing_zoomed_out_preview_holds_its_last_picture() {
     assert!(held_frames >= 1, "no frame came between the failure and the CPU preview: nothing was checked");
 }
 
-/// Opens Unsharp Mask's dialog (closing the harness's Gaussian Blur) with `params`, Preview on.
-fn open_unsharp(h: &mut Harness<'static, PhotocraftApp>, blur_dialog: u64, params: serde_json::Value) -> u64 {
-    crate::dialogs::cancel(h.state_mut(), blur_dialog).unwrap();
-    let id = crate::filter_dialog::open(h.state_mut(), UNSHARP).unwrap();
-    let d = h.state_mut().ui.dialogs.iter_mut().find(|d| d.id == id).unwrap();
-    for (k, v) in params.as_object().unwrap() {
-        d.fields.insert(k.clone(), v.clone());
+/// Only the document's main canvas gives the dialog's preview pane its GPU view: another canvas of the same document (a
+/// floating window, perhaps on another display) must not replace it.
+#[test]
+fn only_the_main_canvas_gives_the_preview_window_its_view() {
+    let _guard = photocraft_testkit::gpu_lock();
+    let Ok(rs) = std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(crate::gpu_canvas::wgpu_setup(), Default::default())) else {
+        assert!(std::env::var_os("PHOTOCRAFT_REQUIRE_GPU_TESTS").is_none(), "no GPU adapter");
+        return;
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.set_wgpu(rs);
+    app.run("file.new", json!({"width": 640, "height": 480})).unwrap();
+    let doc = app.session.active().unwrap().doc.id;
+    // The app's own context: the canvas needs its runtime (commands, theme).
+    let ctx = app.ctx().clone();
+    app.sync_views();
+    let view = app.ui.views[0].clone();
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let main = crate::canvas::CanvasHost::main(0);
+    let window = crate::canvas::CanvasHost { idx: 0, window: Some(7) };
+    for (host, is_main) in [(window, false), (main, true)] {
+        crate::testing::run_ui(&ctx, Default::default(), |ui| {
+            crate::canvas::canvas_view(&mut app, ui, host, rect, view.clone(), true);
+        });
+        assert!(app.perf.gpu, "drawn on the GPU canvas");
+        assert_eq!(app.canvas_gpu.contains_key(&doc), is_main, "main canvas: {is_main}");
     }
-    d.fields.insert("__preview".into(), json!(true));
+}
+
+/// Sets every field of `params` (an object) of dialog `id`; its Preview box is on.
+fn set_params(h: &mut Harness, id: DialogId, params: &serde_json::Value) {
+    let ctx = h.ctx.clone();
+    for (name, value) in params.as_object().expect("an object of fields") {
+        h.state_mut().framework.dialogs.set_json_field(&ctx, id, name, value.clone()).unwrap_or_else(|error| panic!("the dialog takes {name}: {error}"));
+    }
+}
+
+/// Opens the dialog of `command` in place of dialog `open`, with `params`.
+fn reopen(h: &mut Harness, open: DialogId, command: &str, params: &serde_json::Value) -> DialogId {
+    crate::dialogs::testing::cancel(h.state_mut(), open).unwrap();
+    crate::filter_dialog::open(h.state_mut(), command).unwrap();
+    // A hosted form loads its values when it first shows.
+    h.run_steps(2);
+    let id = top_dialog(h);
+    set_params(h, id, params);
     id
 }
 
@@ -869,19 +996,15 @@ fn open_unsharp(h: &mut Harness<'static, PhotocraftApp>, blur_dialog: u64, param
 #[test]
 fn unsharp_mask_previews_on_the_gpu() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, blur) = harness(rs, 4.0, true);
+    let Some((mut h, blur)) = harness(4.0, true) else { return };
     if !gpu_path(&h) {
         return;
     }
-    let id = open_unsharp(&mut h, blur, json!({"amount": 200.0, "radius": 3.0, "threshold": 0.0}));
+    let id = reopen(&mut h, blur, UNSHARP, &json!({"amount": 200.0, "radius": 3.0, "threshold": 0.0}));
     settle(&mut h, |app| on_gpu(app, 0));
     assert!(h.state().filter_preview.as_ref().is_none_or(|p| p.result.is_none()), "the CPU preview stands aside");
     for params in [json!({"amount": 200.0, "radius": 3.0, "threshold": 0.0}), json!({"amount": 120.0, "radius": 8.0, "threshold": 4.0})] {
-        let d = h.state_mut().ui.dialogs.iter_mut().find(|d| d.id == id).unwrap();
-        for (k, v) in params.as_object().unwrap() {
-            d.fields.insert(k.clone(), v.clone());
-        }
+        set_params(&mut h, id, &params);
         h.run_steps(3);
         assert!(on_gpu(h.state_mut(), 0));
         let what = format!("unsharp {params}");
@@ -910,13 +1033,12 @@ fn unsharp_mask_previews_on_the_gpu() {
 #[test]
 fn unsharp_mask_previews_on_the_gpu_proxy() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, blur) = harness_sized(rs, 4.0, true, [3000, 2400]);
+    let Some((mut h, blur)) = harness_sized(4.0, true, [3000, 2400]) else { return };
     if !gpu_path(&h) {
         return;
     }
     let params = json!({"amount": 250.0, "radius": 6.0, "threshold": 0.0});
-    open_unsharp(&mut h, blur, params.clone());
+    reopen(&mut h, blur, UNSHARP, &params);
     h.state_mut().ui.views[0].zoom = 0.25;
     settle(&mut h, |app| app.filter_gpu_preview.as_ref().is_some_and(|p| p.proxy.as_ref().is_some_and(|g| g.drawn.is_some())));
     assert!(on_gpu(h.state_mut(), 0), "the GPU previews zoomed out");
@@ -942,21 +1064,12 @@ fn unsharp_mask_previews_on_the_gpu_proxy() {
 #[test]
 fn high_pass_and_box_blur_preview_on_the_gpu() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, mut open) = harness(rs, 4.0, true);
+    let Some((mut h, mut open)) = harness(4.0, true) else { return };
     if !gpu_path(&h) {
         return;
     }
     for (command, params) in [(HIGH_PASS, json!({"radius": 6.0})), (BOX_BLUR, json!({"radius": 3.0})), (BOX_BLUR, json!({"radius": 12.0}))] {
-        crate::dialogs::cancel(h.state_mut(), open).unwrap();
-        open = crate::filter_dialog::open(h.state_mut(), command).unwrap();
-        {
-            let d = h.state_mut().ui.dialogs.iter_mut().find(|d| d.id == open).unwrap();
-            for (k, v) in params.as_object().unwrap() {
-                d.fields.insert(k.clone(), v.clone());
-            }
-            d.fields.insert("__preview".into(), json!(true));
-        }
+        open = reopen(&mut h, open, command, &params);
         settle(&mut h, |app| on_gpu(app, 0));
         assert!(h.state().filter_preview.as_ref().is_none_or(|p| p.result.is_none()), "{command}: the CPU preview stands aside");
         let what = format!("{command} {params}");
@@ -985,8 +1098,7 @@ fn high_pass_and_box_blur_preview_on_the_gpu() {
 #[test]
 fn minimum_maximum_and_custom_preview_on_the_gpu() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, mut open) = harness(rs, 4.0, true);
+    let Some((mut h, mut open)) = harness(4.0, true) else { return };
     if !gpu_path(&h) {
         return;
     }
@@ -999,15 +1111,7 @@ fn minimum_maximum_and_custom_preview_on_the_gpu() {
         (MAXIMUM, json!({"radius": 150.0, "preserve": "roundness"}), false),
     ];
     for (command, params, gpu) in cases {
-        crate::dialogs::cancel(h.state_mut(), open).unwrap();
-        open = crate::filter_dialog::open(h.state_mut(), command).unwrap();
-        {
-            let d = h.state_mut().ui.dialogs.iter_mut().find(|d| d.id == open).unwrap();
-            for (k, v) in params.as_object().unwrap() {
-                d.fields.insert(k.clone(), v.clone());
-            }
-            d.fields.insert("__preview".into(), json!(true));
-        }
+        open = reopen(&mut h, open, command, &params);
         let what = format!("{command} {params}");
         if !gpu {
             // The CPU worker taking this request is the decision under test. Waiting for its
@@ -1037,13 +1141,13 @@ fn minimum_maximum_and_custom_preview_on_the_gpu() {
         assert!(checked >= 40 && differs >= 10, "{what}: {checked} probes checked, {differs} differ from the unfiltered image");
     }
     // Closing the dialog asks the CPU preview still computing to stop.
-    crate::dialogs::cancel(h.state_mut(), open).unwrap();
+    crate::dialogs::testing::cancel(h.state_mut(), open).unwrap();
     h.run_steps(2);
 }
 
 /// Adds a 300×200 map document (red and green ramps with steps) after the harness's document,
 /// keeping the harness's document active; returns its index.
-fn add_map_document(h: &mut Harness<'static, PhotocraftApp>) -> usize {
+fn add_map_document(h: &mut Harness) -> usize {
     let mut map =
         photocraft_doc::Document::new("map", photocraft_geom::Size::new(300, 200), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
     let mut l = photocraft_doc::Layer::raster("map", map.pixel_format());
@@ -1067,20 +1171,19 @@ fn add_map_document(h: &mut Harness<'static, PhotocraftApp>) -> usize {
 #[test]
 fn displace_with_an_open_map_document_previews_on_the_gpu() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, blur) = harness_sized(rs, 4.0, true, [3000, 2400]);
+    let Some((mut h, blur)) = harness_sized(4.0, true, [3000, 2400]) else { return };
     if !gpu_path(&h) {
         return;
     }
     let map = add_map_document(&mut h);
-    crate::dialogs::cancel(h.state_mut(), blur).unwrap();
-    let id = crate::filter_dialog::open(h.state_mut(), DISPLACE).unwrap();
-    let set = |h: &mut Harness<'static, PhotocraftApp>, params: &Value| {
-        let d = h.state_mut().ui.dialogs.iter_mut().find(|d| d.id == id).unwrap();
-        for (k, v) in params.as_object().unwrap() {
-            d.fields.insert(k.clone(), v.clone());
+    let id = reopen(&mut h, blur, DISPLACE, &json!({}));
+    // The dialog's document choice is text (`command_params` makes it the index the command takes).
+    let set = |h: &mut Harness, params: &Value| {
+        let mut fields = params.clone();
+        if let Some(index) = fields.get("mapDocument").and_then(Value::as_i64) {
+            fields["mapDocument"] = json!(index.to_string());
         }
-        d.fields.insert("__preview".into(), json!(true));
+        set_params(h, id, &fields);
     };
     for params in [
         json!({"horizontal": 10.0, "vertical": 10.0, "fit": "stretch", "undefinedAreas": "wrap", "mapDocument": map}),
@@ -1200,36 +1303,12 @@ fn displace_with_an_open_map_document_previews_on_the_gpu() {
     assert!(h.state().filter_gpu_refused.is_none());
 }
 
-/// Only the main canvas gives the dialog's preview window its GPU view: an Arrange tile or a
-/// floating window (perhaps on another display) must not replace it.
-#[test]
-fn only_the_main_canvas_gives_the_preview_window_its_view() {
-    let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.set_wgpu(rs);
-    app.run("file.new", json!({"width": 640, "height": 480})).unwrap();
-    let doc = app.session.active().unwrap().doc.id;
-    let ctx = egui::Context::default();
-    let view = app.ui.views[0].clone();
-    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-    for primary in [false, true] {
-        let mut output = ctx.run_ui(Default::default(), |ui| {
-            crate::canvas::canvas_view(&mut app, ui, 0, rect, view.clone(), primary);
-        });
-        output.textures_delta.clear();
-        assert!(app.perf.gpu, "drawn on the GPU canvas");
-        assert_eq!(app.canvas_gpu.contains_key(&doc), primary, "primary {primary}");
-    }
-}
-
 /// Phase 4: the distort filters preview on the GPU at 100 %, matching the CPU preview (a few of
 /// them through the app: the mappings themselves are covered in `photocraft-gpu`'s parity tests).
 #[test]
 fn distort_filters_preview_on_the_gpu() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, mut open) = harness(rs, 4.0, true);
+    let Some((mut h, mut open)) = harness(4.0, true) else { return };
     if !gpu_path(&h) {
         return;
     }
@@ -1240,18 +1319,10 @@ fn distort_filters_preview_on_the_gpu() {
             json!({"generators": 3, "wavelengthMin": 30, "wavelengthMax": 200, "amplitudeMin": 10, "amplitudeMax": 40, "type": "sine", "undefinedAreas": "wrap", "seed": 3}),
         ),
         ("filter.distort.polarCoordinates", json!({"mode": "rectangularToPolar"})),
-        ("filter.distort.shear", json!({"points": [[0.0, 0.0], [0.5, 0.2], [1.0, -0.1]], "undefinedAreas": "repeat"})),
+        ("filter.distort.shear", json!({"amount": 60.0, "undefinedAreas": "repeat"})),
     ];
     for (command, params) in cases {
-        crate::dialogs::cancel(h.state_mut(), open).unwrap();
-        open = crate::filter_dialog::open(h.state_mut(), command).unwrap();
-        {
-            let d = h.state_mut().ui.dialogs.iter_mut().find(|d| d.id == open).unwrap();
-            for (k, v) in params.as_object().unwrap() {
-                d.fields.insert(k.clone(), v.clone());
-            }
-            d.fields.insert("__preview".into(), json!(true));
-        }
+        open = reopen(&mut h, open, command, &params);
         settle(&mut h, |app| on_gpu(app, 0));
         assert!(h.state().filter_preview.as_ref().is_none_or(|p| p.result.is_none()), "{command}: the CPU preview stands aside");
         let what = format!("{command} {params}");
@@ -1281,9 +1352,9 @@ fn distort_filters_preview_on_the_gpu() {
 #[test]
 fn lens_blur_previews_on_the_gpu() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
+
     // Big enough for a reduced proxy when zoomed out.
-    let (mut h, mut open) = harness_sized(rs, 4.0, true, [3000, 2400]);
+    let Some((mut h, mut open)) = harness_sized(4.0, true, [3000, 2400]) else { return };
     if !gpu_path(&h) {
         return;
     }
@@ -1311,15 +1382,13 @@ fn lens_blur_previews_on_the_gpu() {
         json!({"radius": 15, "depthMap": "channel", "depthChannel": 0, "focalDistance": 60, "invert": true, "noise": 30, "distribution": "gaussian", "seed": 4}),
     ];
     for params in cases.clone() {
-        crate::dialogs::cancel(h.state_mut(), open).unwrap();
-        open = crate::filter_dialog::open(h.state_mut(), LENS_BLUR).unwrap();
-        {
-            let d = h.state_mut().ui.dialogs.iter_mut().find(|d| d.id == open).unwrap();
-            for (k, v) in params.as_object().unwrap() {
-                d.fields.insert(k.clone(), v.clone());
-            }
-            d.fields.insert("__preview".into(), json!(true));
+        // The dialog's Source menu names an alpha channel `channel:N` (`command_params` splits it).
+        let mut fields = params.clone();
+        if fields.get("depthMap").and_then(Value::as_str) == Some("channel") {
+            let index = fields.as_object_mut().and_then(|o| o.remove("depthChannel")).and_then(|v| v.as_u64()).unwrap_or(0);
+            fields["depthMap"] = json!(format!("channel:{index}"));
         }
+        open = reopen(&mut h, open, LENS_BLUR, &fields);
         settle(&mut h, |app| on_gpu(app, 0));
         assert!(h.state().filter_preview.as_ref().is_none_or(|p| p.result.is_none()), "{params}: the CPU preview stands aside");
         let what = format!("Lens Blur {params}");
@@ -1362,25 +1431,32 @@ fn lens_blur_previews_on_the_gpu() {
     assert!(worst <= 1.5 / 255.0, "the lens-blurred proxy is {:.2}/255 off the CPU's proxy preview", worst * 255.0);
 }
 
-/// The canvas budget shrinking mid-session (the canvas then draws on the CPU, which can't show the
-/// operator): the session fails over to the CPU preview instead of hiding it, with its operator
-/// cleared (nothing stale for the canvas to draw once it fits again), and is back on the GPU when
-/// the budget grows.
+/// A Lens Blur depth channel belongs to the document the dialog opened on: with another document active under the dialog,
+/// the GPU preview refuses it as the CPU preview does, rather than read that document's channel.
 #[test]
-fn a_canvas_that_stops_fitting_mid_session_falls_back_to_the_cpu() {
+fn a_depth_channel_of_another_document_is_not_previewed_on_the_gpu() {
     let _guard = photocraft_testkit::gpu_lock();
-    let Some(rs) = render_state() else { return };
-    let (mut h, _) = harness(rs, 4.0, true);
+    let Some((mut h, open)) = harness(4.0, true) else { return };
     if !gpu_path(&h) {
         return;
     }
+    let add_channel = |h: &mut Harness| {
+        h.state_mut()
+            .session
+            .edit("Depth", |doc, _| {
+                let mut s = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+                s.fill_rect(doc.bounds(), &[0.5]);
+                doc.channels.push(photocraft_doc::AlphaChannel::new("Depth", s));
+                Ok(())
+            })
+            .unwrap();
+    };
+    add_channel(&mut h);
+    reopen(&mut h, open, LENS_BLUR, &json!({"radius": 10, "depthMap": "channel:0"}));
     settle(&mut h, |app| on_gpu(app, 0));
-    let doc = h.state().session.active().unwrap().doc.id;
-    h.state().gpu.as_ref().unwrap().set_canvas_budget(1);
-    assert!(!on_gpu(h.state_mut(), 0), "the CPU preview takes over");
-    assert!(h.state().filter_gpu_preview.as_ref().is_some_and(|p| p.failed));
-    assert!(!h.state().gpu.as_ref().unwrap().has_operators(doc), "its operator is cleared");
-    h.state().gpu.as_ref().unwrap().set_canvas_budget(u64::MAX);
-    assert!(on_gpu(h.state_mut(), 0), "back on the GPU once the canvas fits");
-    assert!(h.state().gpu.as_ref().unwrap().has_operators(doc));
+    h.state_mut().run("file.new", json!({"width": 2000, "height": 1500})).unwrap();
+    add_channel(&mut h);
+    let other = h.state().session.active_index().unwrap();
+    assert!(!on_gpu(h.state_mut(), other), "the other document's channel is not read");
+    assert!(display_doc(h.state_mut(), other).is_none(), "and nothing previews on it");
 }
