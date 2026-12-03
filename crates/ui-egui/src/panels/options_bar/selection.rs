@@ -115,7 +115,8 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     {
         reader = reader.group(group);
     }
-    let value = f64::from(app.ui.tool_options.feather);
+    // The stored f32 is off the 0.1 grid (10.1 reads 10.1000004), so a down step would snap back to 10.1.
+    let value = (f64::from(app.ui.tool_options.feather) * 10.0).round() / 10.0;
     let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
     let shown = Field::new(caption.clone())
         .side(SideLabel::new().scrub(true))
