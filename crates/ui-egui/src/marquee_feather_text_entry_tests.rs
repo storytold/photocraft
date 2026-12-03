@@ -107,10 +107,10 @@ fn pixel_suffixes_and_the_cases_not_measured_keep_their_reading() {
         let got = from_seven(&mut f, &app, text);
         assert!((got - expected).abs() < 1e-4, "{text}: Feather {got}, expected {expected}");
     }
-    // Text that is no number still alerts and keeps the old value.
+    // Text that is no number still alerts and keeps the old value. (`abc` is a tool key, #18133; `x` is a unit letter.)
     enter(&mut f, "7");
-    enter(&mut f, "abc");
-    assert!(alerted(&app) && (feather(&app) - 7.0).abs() < 1e-4, "abc keeps 7 with a message");
+    enter(&mut f, "x");
+    assert!(alerted(&app) && (feather(&app) - 7.0).abs() < 1e-4, "x keeps 7 with a message");
 
     // A decimal-dot locale was not measured: a period stays its decimal separator.
     let (mut f, app) = rig("en-US", Tool::RectMarquee);
