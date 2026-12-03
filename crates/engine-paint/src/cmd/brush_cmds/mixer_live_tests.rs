@@ -3,6 +3,28 @@ use super::*;
 use photocraft_color::PixelFormat;
 use std::sync::Arc;
 
+#[test]
+fn mixer_brush_refuses_adjustment_content_and_still_paints_its_mask() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":32,"height":32,"background":"#ffffff"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let current = s.active().unwrap();
+    let adjustment = current.active_layer.unwrap();
+    let history = current.history.past_len();
+    let center = |s: &Session| s.active().unwrap().doc.layer(adjustment).unwrap().mask.as_ref().unwrap().surface.rgba(16, 16)[0];
+    let before = center(&s);
+    let mut stroke = json!({"points":[[16,16]],"size":12,"target":"pixels","wet":0,"mix":0,"load":100,"flow":100,"color":"#000000"});
+    let err = s.execute("paint.mixerBrush", stroke.clone()).unwrap_err();
+    assert_eq!(err.to_string(), "Could not use the Mixer Brush tool because the content of the layer is not directly editable.");
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+    assert_eq!(center(&s), before);
+
+    stroke["target"] = json!("mask");
+    s.execute("paint.mixerBrush", stroke).unwrap();
+    assert!(center(&s) < before, "the black stroke paints the adjustment's mask");
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+}
+
 /// Build format-specific red/green sampling layers and an empty painting target.
 fn fixture(fmt: PixelFormat) -> Session {
     let mut s = crate::session();
