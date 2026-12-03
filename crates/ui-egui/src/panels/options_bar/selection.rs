@@ -115,7 +115,11 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     {
         reader = reader.group(group);
     }
-    let value = f64::from(app.ui.tool_options.feather);
+    let stored = app.ui.tool_options.feather;
+    let value = f64::from(stored);
+    // Recover an exact tenth after f32 storage so NumberField steps from the point on its grid.
+    let tenth = (value * 10.0).round() / 10.0;
+    let value = if tenth as f32 == stored { tenth } else { value };
     let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
     let shown = Field::new(caption.clone())
         .side(SideLabel::new().scrub(true))
