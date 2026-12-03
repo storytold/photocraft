@@ -249,6 +249,10 @@ fn is_hard_rect_within(sel: &Surface, bounds: Rect, limit: u64) -> bool {
 }
 
 pub(super) fn patch(s: &mut Session, p: &Value) -> Result<Value> {
+    // The Normal options bar records this value, but its effect on the solve is unmeasured.
+    if p.get("transparent").is_some_and(|value| !value.is_boolean()) {
+        return Err(bad(CMD, "transparent must be true or false"));
+    }
     if flag(p, "contentAware", false) {
         return patch_content_aware(s, p);
     }
@@ -376,3 +380,7 @@ mod patch_content_aware_fill_tests;
 #[cfg(test)]
 #[path = "patch_destination_selection_tests.rs"]
 mod patch_destination_selection_tests;
+
+#[cfg(test)]
+#[path = "patch_transparent_tests.rs"]
+mod patch_transparent_tests;

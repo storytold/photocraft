@@ -7,7 +7,7 @@ use craft::text::ui::character::{
     StyleOptionValues, StyleOptionsChange, TextAlign, TextStyleOptions,
 };
 use craft::theme::Rgba;
-use photocraft_doc::text::{CharStyle, ParagraphStyle};
+use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
 use serde_json::{Value, json};
 
 use super::{color_picker, run};
@@ -157,7 +157,26 @@ pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
     values.strikethrough = Some(style.strikethrough);
     values.opentype = opentype;
     values.language = style.language.clone();
+    values.digits = Some(digit_name(style.digits).to_string());
     values
+}
+
+/// The engine's `digits` name of a digit style.
+pub(crate) fn digit_name(d: Digits) -> &'static str {
+    match d {
+        Digits::AsTyped => "asTyped",
+        Digits::Western => "western",
+        Digits::Contextual => "contextual",
+        Digits::Devanagari => "devanagari",
+        Digits::Bengali => "bengali",
+        Digits::Gurmukhi => "gurmukhi",
+        Digits::Gujarati => "gujarati",
+        Digits::Odia => "odia",
+        Digits::Tamil => "tamil",
+        Digits::Telugu => "telugu",
+        Digits::Kannada => "kannada",
+        Digits::Malayalam => "malayalam",
+    }
 }
 
 /// The values the Paragraph controls show for `style`.
