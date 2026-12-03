@@ -21,7 +21,7 @@ fn app() -> Box<PhotocraftApp> {
 
 fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
     tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, Modifiers::NONE);
-    tool_event(app, ToolEvent::Move { x: to[0], y: to[1] }, Modifiers::NONE);
+    tool_event(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, Modifiers::NONE);
     assert!(testing::in_gesture(app));
 }
 
