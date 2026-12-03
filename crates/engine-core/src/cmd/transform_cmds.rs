@@ -485,7 +485,7 @@ impl LayerInterpolation {
     }
 
     fn free_transform(doc: &Document, requested: Interp) -> Self {
-        if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && requested == Interp::Bicubic {
+        if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && requested != Interp::Nearest {
             Self { pixels: Interp::Bilinear, other: requested }
         } else {
             Self::uniform(requested)
@@ -564,19 +564,21 @@ fn apply_transform(
         }
         _ => {
             if let Some(surf) = l.surface_mut() {
+                let format = surf.format();
+                let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
                 *surf = match doc_sel {
                     // Only the selected pixels move: lift them, clear them, warp and paste back. The
                     // lifted pixels' own bounds are the edge a stretch repeats (#3773).
                     Some(sel) => {
                         let (lifted, mut rest) = split_selected(surf, sel)?;
-                        let moved = warp_surface_with(&lifted, lifted.content_bounds(), h, interp.pixels, ctl)?.ok_or(EngineError::Cancelled)?;
+                        let moved = warp_surface_with(&lifted, lifted.content_bounds(), h, pixel_interp, ctl)?.ok_or(EngineError::Cancelled)?;
                         composite_over(&mut rest, &moved);
                         rest.prune();
                         rest
                     }
                     None => {
                         let src = surf.content_bounds();
-                        warp_surface_with(surf, src, h, interp.pixels, ctl)?.ok_or(EngineError::Cancelled)?
+                        warp_surface_with(surf, src, h, pixel_interp, ctl)?.ok_or(EngineError::Cancelled)?
                     }
                 };
             }

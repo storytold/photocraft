@@ -96,3 +96,21 @@ fn integer_rgb_free_transform_retains_its_cubic_interpolation() {
         assert!(transformed(&mut session, &target, &scale, None) == cubic);
     }
 }
+
+#[test]
+fn an_integer_surface_in_a_float_document_keeps_its_cubic_sampler() {
+    let target = json!("pixels");
+    let mut session = fixture(32, &target);
+    session
+        .edit("Integer layer", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            *surface = surface.convert(PixelFormat::RGBA8);
+            Ok(())
+        })
+        .unwrap();
+    let scale = json!({"scaleX": 173, "scaleY": 173});
+    let linear = transformed(&mut session, &target, &scale, Some("bilinear"));
+    let cubic = transformed(&mut session, &target, &scale, Some("bicubic"));
+    assert!(cubic != linear);
+    assert!(transformed(&mut session, &target, &scale, None) == cubic);
+}
