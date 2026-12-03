@@ -26,9 +26,25 @@ pub(crate) fn supported(tool: Tool) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 enum Drag {
     /// A marquee from its first point to the pointer, or a lasso through every point.
-    Shape { mode: &'static str, points: Vec<[f64; 2]> },
+    Shape { mode: &'static str, points: Vec<[f64; 2]>, began: Began },
     /// Patch: the selection carried from `start` to the pointer.
-    Patch { start: [f64; 2] },
+    Patch { start: [f64; 2], began: Began },
+}
+
+/// What a drag started with: the tool and the view's size. It commits only if both are still the same when the button
+/// comes up, since its points are in that view and mean what that tool means.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Began {
+    tool: Tool,
+    size: [f64; 2],
+}
+
+impl Drag {
+    fn began(&self) -> Began {
+        match self {
+            Drag::Shape { began, .. } | Drag::Patch { began, .. } => *began,
+        }
+    }
 }
 
 /// What the view of one pass is: its rect and device pixels per point, and its camera.
@@ -133,6 +149,22 @@ pub(crate) fn drawing(ctx: &egui::Context, canvas: egui::Id) -> bool {
     ctx.data(|d| d.get_temp::<Drag>(drag_id(canvas))).is_some()
 }
 
+/// Whether a selection drag of `canvas` goes on: a drag whose tool is no longer a selection one is dropped.
+pub(crate) fn following(ctx: &egui::Context, canvas: egui::Id, selection_tool: bool) -> bool {
+    if !selection_tool {
+        cancel(ctx, canvas);
+    }
+    drawing(ctx, canvas)
+}
+
+/// Drops a selection drag of `canvas`: its tool changed, or this pass isn't a selection one.
+pub(crate) fn cancel(ctx: &egui::Context, canvas: egui::Id) {
+    ctx.data_mut(|d| {
+        d.remove::<Drag>(drag_id(canvas));
+        d.remove::<egui::Vec2>(shift_id(canvas));
+    });
+}
+
 /// The modifiers held when the primary button went down on the view of `canvas`: a drag combines by them, as on the
 /// flat canvas, even if they are let go before it starts.
 fn press_id(canvas: egui::Id) -> egui::Id {
@@ -156,7 +188,18 @@ pub(crate) fn tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui
             d.remove::<egui::Vec2>(shift_id(canvas));
         });
     }
-    let drag: Option<Drag> = ctx.data(|d| d.get_temp(id));
+    let mut drag: Option<Drag> = ctx.data(|d| d.get_temp(id));
+    // A tool switch or a resize mid-drag ends it: it would otherwise commit as a different tool, or in a different view.
+    let now_began = Began { tool, size: [pass.vp.w, pass.vp.h] };
+    if let Some(started) = drag.as_ref().map(Drag::began)
+        && (started.tool != now_began.tool || (started.size[0] - now_began.size[0]).abs() > 0.5 || (started.size[1] - now_began.size[1]).abs() > 0.5)
+    {
+        cancel(ctx, canvas);
+        drag = None;
+        if !ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+    }
     if response.hovered() {
         let inside = tool == Tool::Patch && response.hover_pos().is_some_and(|h| in_selection(app, pass.vp, pass.to_view(h)));
         let moving = matches!(drag, Some(Drag::Patch { .. })) || (inside && drag.is_none());
@@ -164,7 +207,14 @@ pub(crate) fn tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui
     }
     let modifiers = ctx.input(|i| i.modifiers);
     if response.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()) {
-        ctx.data_mut(|d| d.insert_temp(press_id(canvas), modifiers));
+        // The primary-down event's own modifiers: Shift let go in the same input batch still counts.
+        let at_press = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::PointerButton { button: PointerButton::Primary, pressed: true, modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+        });
+        ctx.data_mut(|d| d.insert_temp(press_id(canvas), at_press.unwrap_or(modifiers)));
     }
     let pressed = ctx.data(|d| d.get_temp::<egui::Modifiers>(press_id(canvas))).unwrap_or(modifiers);
     // The Magic Wand selects with a click.
@@ -183,9 +233,9 @@ pub(crate) fn tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui
         let q = pass.to_view(p);
         let patch = tool == Tool::Patch && !pressed.shift && !pressed.alt && in_selection(app, pass.vp, q);
         let d = if patch {
-            Drag::Patch { start: q }
+            Drag::Patch { start: q, began: now_began }
         } else {
-            Drag::Shape { mode: mode(app, if tool == Tool::Patch { Tool::Lasso } else { tool }, pressed), points: vec![q] }
+            Drag::Shape { mode: mode(app, if tool == Tool::Patch { Tool::Lasso } else { tool }, pressed), points: vec![q], began: now_began }
         };
         ctx.data_mut(|x| x.insert_temp(id, d));
     } else if response.clicked_by(PointerButton::Primary) && drag.is_none() {
@@ -197,7 +247,7 @@ pub(crate) fn tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui
     let Some(drag) = ctx.data(|d| d.get_temp::<Drag>(id)) else { return };
     let now = response.interact_pointer_pos().map(|p| pass.to_view(p));
     match drag {
-        Drag::Shape { mode, mut points } => {
+        Drag::Shape { mode, mut points, began } => {
             if let Some(q) = now {
                 match tool {
                     Tool::RectMarquee | Tool::EllipseMarquee => {
@@ -214,10 +264,10 @@ pub(crate) fn tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui
                 return;
             }
             outline(painter, &shape_points(tool, &points, pass), &colors);
-            ctx.data_mut(|d| d.insert_temp(id, Drag::Shape { mode, points }));
+            ctx.data_mut(|d| d.insert_temp(id, Drag::Shape { mode, points, began }));
             ctx.request_repaint();
         }
-        Drag::Patch { start } => {
+        Drag::Patch { start, .. } => {
             let Some(now) = now else { return };
             if response.drag_stopped() {
                 ctx.data_mut(|d| {
