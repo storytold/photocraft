@@ -46,10 +46,11 @@ pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
     let background_id = background.map(|layer| layer.id);
     let mut regions = Vec::new();
     let mut wide = CanvasWide { canvas, mode: doc.mode, layer: false, pixels: false, fill: false };
-    for layer in doc.layers.iter().filter(|l| l.visible && !is_artboard(l) && Some(l.id) != background_id) {
+    // A layer at 0% opacity composites nothing: it neither opens, covers nor hides the Background.
+    for layer in doc.layers.iter().filter(|l| l.visible && l.opacity > 0.0 && !is_artboard(l) && Some(l.id) != background_id) {
         let Some(bounds) = photocraft_compose::composite_bounds(layer, canvas) else {
             wide.layer = true;
-            wide.fill |= matches!(layer.content, LayerContent::Fill(_)) && layer.opacity > 0.0;
+            wide.fill |= matches!(layer.content, LayerContent::Fill(_));
             continue;
         };
         if bounds.is_empty() {

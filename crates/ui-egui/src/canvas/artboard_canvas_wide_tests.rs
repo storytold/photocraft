@@ -242,3 +242,25 @@ fn a_layer_selection_keeps_the_opacity_of_unchanged_tiles_cached() {
         }
     }
 }
+
+/// A canvas-wide layer or group at 0% opacity composites nothing, so a visible Background still
+/// shows around the board (#17309) as the compositor draws it.
+#[test]
+fn a_zero_opacity_canvas_wide_layer_leaves_the_background_open() {
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 100, 100]})).unwrap();
+    let mut doc = (*session.active().unwrap().doc).clone();
+    assert!(doc.background().is_some_and(|layer| layer.visible));
+    assert!(!in_pasteboard(&doc, AROUND), "the Background shows around the board");
+
+    let mut red = pixels(&doc, [1.0, 0.0, 0.0, 1.0]);
+    red.opacity = 0.0;
+    doc.layers.push(red);
+    assert!(!in_pasteboard(&doc, AROUND), "a 0% pixel layer leaves the Background open");
+
+    let mut group = Layer::group("Group", vec![fill()]);
+    group.opacity = 0.0;
+    doc.layers.push(group);
+    assert!(!in_pasteboard(&doc, AROUND), "a 0% group leaves the Background open");
+}
