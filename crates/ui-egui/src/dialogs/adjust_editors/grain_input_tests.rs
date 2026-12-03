@@ -114,6 +114,8 @@ fn scrub(h: &mut AppHarness, label: &str, distance: f32, modifiers: Modifiers) {
     h.event(Event::ModifiersChanged(modifiers));
     h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers });
     h.run_steps(1);
+    h.hover_at(to - vec2(distance.signum(), 0.0));
+    h.run_steps(1);
     h.hover_at(to);
     h.run_steps(2);
     h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers });
@@ -124,9 +126,12 @@ fn scrub(h: &mut AppHarness, label: &str, distance: f32, modifiers: Modifiers) {
 #[test]
 fn label_scrubs_keep_fine_travel_and_reset_only_the_clicked_control() {
     let mut h = grain();
-    scrub(&mut h, "Size", 8.0, Modifiers::NONE);
-    assert_eq!(stored(&h), [42.0, 36.0, 55.0]);
-    scrub(&mut h, "Size", 6.0, Modifiers::SHIFT);
+    let (id, _) = layer(&h);
+    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "size": 6})).unwrap();
+    h.run_steps(3);
+    scrub(&mut h, "Size", 10.0, Modifiers::NONE);
+    assert_eq!(stored(&h), [42.0, 16.0, 55.0]);
+    scrub(&mut h, "Size", 8.0, Modifiers::SHIFT);
     assert_eq!(stored(&h)[1], 96.0);
     scrub(&mut h, "Size", 20.0, Modifiers::ALT);
     assert_eq!(stored(&h)[1], 98.0);
