@@ -51,7 +51,7 @@ pub use variables::{DataSet, DataValue, PixelAlign, PixelMethod, VarKind, Variab
 pub use vector::{
     ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, ShapeLayer, ShapeStroke, StrokeAlign, Subpath, VectorMask,
 };
-pub use video::{Timeline, VideoData, VideoSource};
+pub use video::{Timeline, VideoData, VideoSource, VideoTrack, layer_tracks};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -1302,6 +1302,25 @@ impl Document {
         self.background().is_some_and(|b| b.id == id)
     }
 
+    /// Whether Multichannel image pixels live only in the ink channels. Conversion keeps a
+    /// transparent Background row for the Layers panel; older documents and mode-7 PSDs have no row.
+    /// Real layer pixels must retain their ordinary editing and export paths. Tiles that hold only
+    /// transparent pixels (an edit that wrote nothing) still count as empty.
+    pub fn is_multichannel_inks_only(&self) -> bool {
+        if self.mode != ColorMode::Multichannel {
+            return false;
+        }
+        match self.layers.as_slice() {
+            [] => true,
+            [layer] if self.is_background(layer.id) => layer.surface().is_some_and(|surface| {
+                surface.format() == self.pixel_format()
+                    && surface.default_pixel().iter().all(|&value| value == 0.0)
+                    && (surface.tile_count() == 0 || surface.content_bounds().is_empty())
+            }),
+            _ => false,
+        }
+    }
+
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {
         self.layer_at(self.layers.index().path(id)?)
     }
@@ -1743,6 +1762,9 @@ mod tests {
         assert_eq!(LayerContent::Group(Group { children: Vec::new(), expanded: true, artboard: None, frame_stroke: None }).article(), "a");
     }
 }
+
+#[cfg(test)]
+mod multichannel_ink_image_tests;
 
 #[cfg(test)]
 mod id_tests {

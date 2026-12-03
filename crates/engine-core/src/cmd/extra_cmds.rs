@@ -513,14 +513,30 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
     // `show: false`: an action's `set` step on the Background replays the conversion and keeps
     // its visibility, like the implicit conversions.
     let show = p.get("show").and_then(Value::as_bool).unwrap_or(true);
+    // The New Layer dialog's values (#14819), checked before anything changes.
+    let opts = background_layer_options(p)?;
+    // The modes the New Layer dialog greys are refused, as `layer.new.layer` refuses them.
+    if let Some(mode) = opts.mode {
+        crate::pixel_fill::check_layer_mode_available("layer.new.layerFromBackground", &d.doc, mode)?;
+    }
     // The reference names the state "Make Layer" however the command runs (#16760).
     let id = s.edit("Make Layer", |doc, active| {
         let bg = doc.background().ok_or(EngineError::Other("the document has no Background layer".into()))?;
-        let (id, name) = (bg.id, lowest_free_layer_name(doc, bg.id));
+        // An empty Name gets the default name, as in the dialog.
+        let (id, name) = (bg.id, opts.name.clone().unwrap_or_else(|| lowest_free_layer_name(doc, bg.id)));
         // The name is read before the layer is unlocked, from the other layers' names.
         let l = doc.background_mut().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         unlock_background(l);
         l.name = name;
+        if let Some(mode) = opts.mode {
+            l.blend = mode;
+        }
+        if let Some(opacity) = opts.opacity {
+            l.opacity = opacity;
+        }
+        if let Some(label) = opts.label {
+            l.label = label;
+        }
         // Only this explicit conversion shows a hidden Background, as in the reference
         // application; implicit ones through `background_to_layer` keep its visibility.
         if show {
@@ -532,6 +548,91 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(id)
     })?;
     Ok(json!({"layer": id.0}))
+}
+
+/// What `layer_from_background` refuses before it changes anything, for `Session::precheck`: the colour mode
+/// (checked there because `ifPresent` skips the precondition) and the New Layer dialog's values with a greyed
+/// mode (#14819). Nothing to check with `ifPresent` and no Background, or with no document (the precondition
+/// refuses that).
+pub(crate) fn precheck_layer_from_background(s: &Session, p: &Value) -> Result<()> {
+    let Some(d) = s.active() else { return Ok(()) };
+    if d.doc.background().is_none() && p.get("ifPresent").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    background_convertible_in(d.doc.mode).map_err(EngineError::Other)?;
+    if let Some(mode) = background_layer_options(p)?.mode {
+        crate::pixel_fill::check_layer_mode_available("layer.new.layerFromBackground", &d.doc, mode)?;
+    }
+    Ok(())
+}
+
+/// The `mode` of `layer.new.layerFromBackground`'s params `p` that the desktop app asks about with the reduced New
+/// Layer dialog (Mode Normal, the other values kept) instead of converting, as the reference application shows it
+/// for a mode greyed in `doc` (#18167). Measured in Grayscale and Lab documents only; elsewhere (and headless, where
+/// nothing can ask) the command refuses a greyed mode with an error naming it.
+pub fn layer_from_background_greyed_mode(doc: &Document, p: &Value) -> Option<photocraft_doc::BlendMode> {
+    use photocraft_color::ColorMode::{Grayscale, Lab};
+    if !matches!(doc.mode, Grayscale | Lab) {
+        return None;
+    }
+    // Params the command refuses anyway (a bad colour, an unknown mode) are left to its error.
+    let mode = background_layer_options(p).ok()?.mode?;
+    crate::new_layer::greyed_modes(doc).contains(&mode).then_some(mode)
+}
+
+fn bad_from_background(msg: impl Into<String>) -> EngineError {
+    EngineError::BadParams { cmd: "layer.new.layerFromBackground".into(), msg: msg.into() }
+}
+
+/// The New Layer dialog's values `layer.new.layerFromBackground` takes (#14819), with the names, values and
+/// ranges of `layer.new.layer`. `None`: the param is missing or null, and the layer keeps today's default.
+struct BackgroundLayerOptions {
+    name: Option<String>,
+    label: Option<photocraft_doc::LabelColor>,
+    mode: Option<photocraft_doc::BlendMode>,
+    opacity: Option<f32>,
+}
+
+fn background_layer_options(p: &Value) -> Result<BackgroundLayerOptions> {
+    let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    let name = match given("name") {
+        None => None,
+        Some(v) => {
+            Some(v.as_str().ok_or_else(|| bad_from_background("`name` must be a string"))?.trim_matches(' ')).filter(|n| !n.is_empty()).map(str::to_string)
+        }
+    };
+    let label = match given("color") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(photocraft_doc::LabelColor::from_id)
+                .ok_or_else(|| bad_from_background(format!("`color` must be a layer color id, not {v}")))?,
+        ),
+    };
+    let mode = match given("mode") {
+        None => None,
+        Some(v) => {
+            let name = v.as_str().ok_or_else(|| bad_from_background("`mode` must be a blend mode name"))?;
+            Some(
+                crate::commands::parse_blend(name)
+                    .filter(|m| *m != photocraft_doc::BlendMode::PassThrough)
+                    .ok_or_else(|| bad_from_background(format!("unknown layer blend mode `{name}`")))?,
+            )
+        }
+    };
+    let opacity = match given("opacity") {
+        None => None,
+        Some(v) => {
+            Some(v.as_f64().filter(|o| o.is_finite()).ok_or_else(|| bad_from_background("`opacity` must be a number from 0 to 1"))?.clamp(0.0, 1.0) as f32)
+        }
+    };
+    Ok(BackgroundLayerOptions { name, label, mode, opacity })
+}
+
+/// The name Layer from Background gives `doc`'s Background without a `name`: the New Layer dialog's prefill (#14819).
+/// Without a Background every top-level name counts.
+pub fn layer_from_background_name(doc: &Document) -> String {
+    lowest_free_layer_name(doc, doc.background().map_or(LayerId(u64::MAX), |bg| bg.id))
 }
 
 /// The name `layer_from_background` gives the converted Background: "Layer N" with the lowest N of
@@ -1063,7 +1164,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Layer From Background…",
             &["Layer", "New"],
             None,
-            r##"{"ifPresent":bool=false (true: a document without a Background is left as it is, as a Photoshop action's step needs on an image that opened as a normal layer),"select":bool=true (false: the targeted layer stays targeted),"show":bool=true (true: a hidden Background becomes a visible layer, as the menu command does; false: it keeps its visibility, as an action's step does)}"##,
+            r##"{"ifPresent":bool=false (true: a document without a Background is left as it is, as a Photoshop action's step needs on an image that opened as a normal layer),"select":bool=true (false: the targeted layer stays targeted),"show":bool=true (true: a hidden Background becomes a visible layer, as the menu command does; false: it keeps its visibility, as an action's step does),"name":str?=the lowest free "Layer N" from 0 (empty or spaces: that default),"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":"Normal|Multiply|…"="Normal" (not Pass Through; modes the New Layer dialog greys are an error; in the desktop app a menu request with one in a Grayscale or Lab document opens the dialog with Mode Normal instead),"opacity":0..1=1 (clamped)} (no params: the menu item opens the New Layer dialog)"##,
             has_background,
             layer_from_background
         ),
@@ -1271,3 +1372,11 @@ mod tests;
 #[cfg(test)]
 #[path = "layer_from_background_history_tests.rs"]
 mod layer_from_background_history_tests;
+
+#[cfg(test)]
+#[path = "layer_from_background_dialog_tests.rs"]
+mod layer_from_background_dialog_tests;
+
+#[cfg(test)]
+#[path = "layer_from_background_greyed_mode_tests.rs"]
+mod layer_from_background_greyed_mode_tests;
