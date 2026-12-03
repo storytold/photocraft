@@ -285,10 +285,14 @@ pub struct ToolOptions {
     pub marquee_ratio: [f32; 2],
     #[serde(default = "size_start")]
     pub marquee_size: [f32; 2],
-    /// The unit Fixed Size's Width and Height show (a [`photocraft_engine::prefs::Unit`] name,
-    /// picked by right-clicking them); the size itself stays in pixels (#7910).
+    /// The unit Fixed Size's Width shows (a [`photocraft_engine::prefs::Unit`] name, picked by
+    /// right-clicking it); the size itself stays in pixels (#7910).
     #[serde(default = "default_marquee_unit")]
     pub marquee_unit: String,
+    /// Height's own unit (#18145); `None` (settings saved when both fields shared one) is Width's.
+    /// Read it through [`Self::marquee_height_unit`].
+    #[serde(default)]
+    pub marquee_height_unit: Option<String>,
     /// Slice tool options bar: the same Styles as the marquee's, with the ratio or the size in px
     /// (#8360).
     #[serde(default = "default_marquee_style")]
@@ -614,6 +618,11 @@ impl ToolOptions {
             self.selection_modes.insert(tool.id().into(), mode.min(3));
         }
     }
+
+    /// The unit Fixed Size's Height shows: its own, else (settings from before #18145) Width's.
+    pub fn marquee_height_unit(&self) -> &str {
+        self.marquee_height_unit.as_deref().unwrap_or(&self.marquee_unit)
+    }
 }
 
 impl Default for ToolOptions {
@@ -721,6 +730,7 @@ impl Default for ToolOptions {
             marquee_ratio: ratio_start(),
             marquee_size: size_start(),
             marquee_unit: default_marquee_unit(),
+            marquee_height_unit: None,
             slice_style: default_marquee_style(),
             slice_width: 1.0,
             slice_height: 1.0,

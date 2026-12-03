@@ -296,17 +296,29 @@ fn constraint_of(app: &PhotocraftApp) -> Constraint {
     }
 }
 
-/// The Fixed Size cells: they keep exact pixels and show them in the stored unit.
+/// The framework's kind of the stored unit `name`; pixels for a unit Fixed Size does not offer.
+fn unit_kind(name: &str) -> UnitKind {
+    let unit = Unit::parse(name).unwrap_or_default();
+    FIXED_SIZE_UNITS.iter().find(|(u, _)| *u == unit).map_or(UnitKind::Pixels, |(_, k)| *k)
+}
+
+/// The stored name of the unit `kind` picked from a units menu.
+fn unit_name(kind: UnitKind) -> Option<String> {
+    FIXED_SIZE_UNITS.iter().find(|(_, k)| *k == kind).map(|(unit, _)| unit.name().into())
+}
+
+/// The Fixed Size cells: they keep exact pixels and show Width and Height each in its own stored unit (#18145).
 fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
     let mut constraint = constraint_of(app);
-    let unit = Unit::parse(&app.ui.tool_options.marquee_unit).unwrap_or_default();
-    let kind = FIXED_SIZE_UNITS.iter().find(|(u, _)| *u == unit).map_or(UnitKind::Pixels, |(_, k)| *k);
+    let o = &app.ui.tool_options;
+    let (width_kind, height_kind) = (unit_kind(&o.marquee_unit), unit_kind(o.marquee_height_unit()));
     let entries: Vec<Entry<UnitKind>> = FIXED_SIZE_UNITS.iter().map(|(u, k)| Entry::new(*k, label(unit_text(*u)))).collect();
     let (dpi, size) = app
         .session
         .active()
         .map_or((72.0, PixelSize::new(1, 1)), |d| (f64::from(d.doc.resolution_dpi.max(1.0)), PixelSize::new(d.doc.size.width, d.doc.size.height)));
-    let out = ConstraintFields::new(Bind::bound(&mut constraint)).enabled(enabled).size_units(kind, &entries, dpi, size).show(ui);
+    let out =
+        ConstraintFields::new(Bind::bound(&mut constraint)).enabled(enabled).size_units(width_kind, &entries, dpi, size).height_unit(height_kind).show(ui);
     if out.changed {
         let (style, w, h) = match constraint {
             Constraint::Ratio(w, h) => ("fixedRatio", w, h),
@@ -321,10 +333,14 @@ fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) 
             o.set_marquee_style(style);
         }
     }
-    if let Some(picked) = out.unit_picked
-        && let Some((unit, _)) = FIXED_SIZE_UNITS.iter().find(|(_, k)| *k == picked)
-    {
-        app.ui.tool_options.marquee_unit = unit.name().into();
+    let o = &mut app.ui.tool_options;
+    if let Some(unit) = out.width_unit_picked.and_then(unit_name) {
+        // Height keeps the unit it showed, also where it still followed Width's.
+        o.marquee_height_unit = Some(o.marquee_height_unit().to_owned());
+        o.marquee_unit = unit;
+    }
+    if let Some(unit) = out.height_unit_picked.and_then(unit_name) {
+        o.marquee_height_unit = Some(unit);
     }
 }
 
@@ -499,5 +515,13 @@ mod marquee_held_shift_mode_tests;
 mod marquee_size_unit_label_tests;
 
 #[cfg(test)]
+#[path = "marquee_unit_per_field_tests.rs"]
+mod marquee_unit_per_field_tests;
+
+#[cfg(test)]
 #[path = "marquee_style_pairs_tests.rs"]
 mod marquee_style_pairs_tests;
+
+#[cfg(test)]
+#[path = "marquee_typed_unit_tests.rs"]
+mod marquee_typed_unit_tests;

@@ -232,7 +232,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             transform
         ),
         Tool::RectMarquee | Tool::EllipseMarquee => {
-            reset!(feather, anti_alias, marquee_style, marquee_width, marquee_height, marquee_ratio, marquee_size, marquee_unit)
+            reset!(feather, anti_alias, marquee_style, marquee_width, marquee_height, marquee_ratio, marquee_size, marquee_unit, marquee_height_unit)
         }
         // The single-pixel marquees are never anti-aliased: Feather is their only option.
         Tool::SingleRowMarquee | Tool::SingleColumnMarquee => reset!(feather),
