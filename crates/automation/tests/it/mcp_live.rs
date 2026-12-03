@@ -503,7 +503,11 @@ async fn a_live_target_switch_announces_tools_list_changed() {
     }
     assert!(saw, "client was told tools/list_changed after the switch");
     let after = client.list_all_tools().await.unwrap();
-    assert!(after.iter().all(|t| !t.name.starts_with("ui_") && t.name != "control_call"), "headless live list hides ui tools: {:?}", after.iter().map(|t| &t.name).collect::<Vec<_>>());
+    assert!(
+        after.iter().all(|t| !t.name.starts_with("ui_") && t.name != "control_call"),
+        "headless live list hides ui tools: {:?}",
+        after.iter().map(|t| &t.name).collect::<Vec<_>>()
+    );
     client.cancel().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
