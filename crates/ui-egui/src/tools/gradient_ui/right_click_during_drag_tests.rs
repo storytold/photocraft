@@ -107,28 +107,49 @@ fn either_drag_ending_refuses_new_and_existing_fills_in_unsupported_modes() {
         let message = super::cmds::create_mode_refusal(mode).unwrap();
         // A selected Gradient Fill forces live editing even when Classic was selected earlier.
         for (redraw, stored_classic) in [(false, false), (true, false), (true, true)] {
-            for right_press in [false, true] {
-                let case = format!("{mode:?}, redraw={redraw}, stored Classic={stored_classic}, right press={right_press}");
+            for (right_press, dismiss) in [(false, false), (true, false), (true, true)] {
+                let case = format!("{mode:?}, redraw={redraw}, stored Classic={stored_classic}, right press={right_press}, dismiss={dismiss}");
                 let mut app = unsupported_app(mode, redraw, stored_classic);
                 assert_eq!(crate::canvas::paint_target(&app), json!("pixels"));
                 assert_eq!(super::active_gradient(&app).is_some(), redraw);
                 assert!(super::live_mode(&app), "{case}: edits a Gradient Fill");
                 let (history, before) = (steps(&app), layers(&app));
+                let alert = |app: &PhotocraftApp| {
+                    let dialogs = app.framework.dialogs.open_dialogs();
+                    assert_eq!(dialogs.len(), 1, "{case}: one alert");
+                    let dialog = &dialogs[0];
+                    let text = dialog.fields.as_ref().and_then(|fields| fields.get("message")).and_then(|value| value.as_str());
+                    assert_eq!(text, Some(message), "{case}: the mode alert");
+                    dialog.id
+                };
+                let unchanged = |app: &PhotocraftApp| {
+                    assert!(app.ui.canvas_tool_menu.is_none(), "{case}: no context menu");
+                    assert_eq!(steps(app), history, "{case}: no History entry");
+                    assert!(layers(app) == before, "{case}: layers and fill geometry unchanged");
+                };
                 drag_to_b(&mut app);
                 assert!(app.canvas_tools.gradient.from.is_some(), "{case}: the press reaches the live Gradient tool");
                 assert_eq!(app.canvas_tools.gradient.redraw.is_some(), redraw, "{case}: the drag keeps its captured fill target");
                 if right_press {
                     secondary_click(&mut app, B, Modifiers::NONE);
+                    let id = alert(&app);
+                    unchanged(&app);
+                    assert!(app.canvas_tools.gradient.from.is_none(), "{case}: the right press ends the drag before left release");
+                    if dismiss {
+                        crate::dialogs::testing::confirm(&mut app, id).unwrap();
+                        assert!(app.framework.dialogs.open_dialogs().is_empty(), "{case}: OK closes the alert before left release");
+                    }
                     release(&mut app, C, Modifiers::NONE);
+                    if dismiss {
+                        assert!(app.framework.dialogs.open_dialogs().is_empty(), "{case}: left release opens no new alert");
+                    } else {
+                        assert_eq!(alert(&app), id, "{case}: the original alert stays open after left release");
+                    }
                 } else {
                     release(&mut app, B, Modifiers::NONE);
+                    let _ = alert(&app);
                 }
-                let dialogs = app.framework.dialogs.open_dialogs();
-                let alerts: Vec<&str> = dialogs.iter().filter_map(|dialog| dialog.fields.as_ref()?.get("message")?.as_str()).collect();
-                assert_eq!(alerts, [message], "{case}: one mode alert");
-                assert!(app.ui.canvas_tool_menu.is_none(), "{case}: no context menu");
-                assert_eq!(steps(&app), history, "{case}: no History entry");
-                assert!(layers(&app) == before, "{case}: layers and fill geometry unchanged");
+                unchanged(&app);
             }
         }
     }
