@@ -301,9 +301,8 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
         && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
     let bitmap_fg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, fg));
     let bitmap_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, bg));
-    let bitmap_raw_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, raw_bg));
     let threshold = cmd == "paint.stroke" && threshold_mode(s, p).is_some();
-    let auto_erase_bg = if auto_erase { pencil_bitmap_color(s, brush.mode, raw_bg) } else { raw_bg };
+    let auto_erase_bg = if auto_erase && !pencil_gray_plane(p) { pencil_bitmap_color(s, brush.mode, raw_bg) } else { raw_bg };
     let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit(label, |doc, _| {
             if let Some(l) = live {
@@ -333,7 +332,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                     surf,
                     pts.first(),
                     fg,
-                    bitmap_raw_bg.unwrap_or(raw_bg),
+                    auto_erase_bg,
                     bg_inks,
                     p.get("autoEraseBackground").and_then(Value::as_bool),
                 ));
@@ -430,8 +429,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     if block {
         brush.smoothing.enabled = false;
     }
-    // A mask, an alpha channel or a single colour channel takes the colour as before.
-    if is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
+    if pencil_gray_plane(p) {
         return Ok(brush);
     }
     let colors = crate::color_channels::target(s, p)?;
@@ -450,6 +448,12 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
         brush.color = [gray, gray, gray, alpha];
     }
     Ok(brush)
+}
+
+/// The Pencil paints a layer mask, an alpha channel or the Quick Mask: its colours (foreground
+/// and Auto Erase background) stay as they are, not mapped to the document's mode.
+fn pencil_gray_plane(p: &Value) -> bool {
+    is_mask_target(p) || crate::channel_cmds::is_channel_target(p)
 }
 
 /// The Pencil's colour (straight RGB in the RGB working space) as a Grayscale document takes it
@@ -919,6 +923,7 @@ impl LiveStroke {
         if !pencil && threshold_mode(s, p).is_some() {
             threshold_indexed_bitmap(&mut brush);
         }
+        }
         let bitmap_fg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, fg));
         let bitmap_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, bg));
         if let Some(c) = bitmap_fg {
@@ -932,7 +937,7 @@ impl LiveStroke {
                 surf,
                 pts.first(),
                 fg,
-                pencil_bitmap_color(s, brush.mode, s.tools.background),
+                if pencil_gray_plane(p) { s.tools.background } else { pencil_bitmap_color(s, brush.mode, s.tools.background) },
                 bg_inks,
                 p.get("autoEraseBackground").and_then(Value::as_bool),
             ))

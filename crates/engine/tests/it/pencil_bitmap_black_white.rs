@@ -104,3 +104,21 @@ fn bitmap_pencil_dissolve_darken_lighten_keep_todays_grey() {
         assert!(v > 0 && v < 255, "{mode}: the stroke keeps its grey, got {v}");
     }
 }
+
+#[test]
+fn bitmap_pencil_auto_erase_on_the_quick_mask_keeps_the_raw_background() {
+    // A mask or channel takes the Pencil's colours as they are, not as black or white: Auto Erase
+    // over the foreground there paints the background's own grey (148,148,148).
+    let mut s = bitmap_doc("#000000", "#949494");
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("tools.setColors", json!({"foreground": "#000000", "background": "#949494"})).unwrap();
+    let quick_mask = |s: &Session| {
+        let doc = &s.active().unwrap().doc;
+        (doc.quick_mask.as_ref().unwrap().surface.rgba(20, 15)[0].clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+    click(&mut s, json!({"autoErase": true, "target": "quickMask"}));
+    assert_eq!(quick_mask(&s), 0, "the first click paints the foreground");
+    click(&mut s, json!({"autoErase": true, "target": "quickMask"}));
+    let v = quick_mask(&s);
+    assert!(v > 0 && v < 255, "Auto Erase on the Quick Mask paints the background's grey, got {v}");
+}
