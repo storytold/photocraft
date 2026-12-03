@@ -81,6 +81,26 @@ fn live_gradient_refuses_a_locked_layer_group_or_child() {
 }
 
 #[test]
+fn live_gradient_lock_alert_preserves_the_previous_status() {
+    for was_error in [false, true] {
+        let mut app = app();
+        let layer = new_layer(&mut app, "layer.new.layer", json!({}));
+        lock_all(&mut app, layer);
+        let before = snapshot(&app);
+        app.ui.status = "Previous status".into();
+        app.ui.status_error = was_error;
+
+        drag(&mut app);
+        assert_eq!(alerts(&app), [ALERT]);
+        assert_eq!((app.ui.status.as_str(), app.ui.status_error), ("Previous status", was_error));
+        key(&mut app, Key::Enter, Modifiers::NONE);
+        assert!(alerts(&app).is_empty());
+        assert_eq!((app.ui.status.as_str(), app.ui.status_error), ("Previous status", was_error));
+        assert_eq!(snapshot(&app), before);
+    }
+}
+
+#[test]
 fn partial_locks_still_allow_a_live_gradient_and_existing_automation_keeps_placement() {
     for lock in ["transparency", "pixels", "position"] {
         let mut app = app();

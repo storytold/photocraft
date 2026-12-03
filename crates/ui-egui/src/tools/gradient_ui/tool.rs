@@ -104,6 +104,7 @@ fn snapped(from: [f32; 2], to: [f32; 2], shift: bool) -> [f32; 2] {
 /// Runs the drag `from`→`to` as the active mode does: the live Gradient Fill layer, or the classic paint.
 fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<LayerId>) {
     if live_mode(app) {
+        let status = (app.ui.status.clone(), app.ui.status_error);
         let result = match redraw {
             Some(id) => app.run(cmds::SET, json!({"layer": id.0, "from": from, "to": to})),
             None => {
@@ -113,6 +114,7 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
             }
         };
         if matches!(&result, Err(message) if message == cmds::LOCK_ALL_REFUSAL) {
+            (app.ui.status, app.ui.status_error) = status;
             crate::dialogs::alerts::alert(app, tl!(cmds::LOCK_ALL_REFUSAL));
             return;
         }
