@@ -1123,6 +1123,8 @@ mod artboards_to_pdf_reverse_tests;
 #[cfg(test)]
 mod browse_field_tests;
 #[cfg(test)]
+mod eraser_history_mask_missing_layer_tests;
+#[cfg(test)]
 mod export_data_sets_missing_image_tests;
 #[cfg(test)]
 mod export_quality_tests;
