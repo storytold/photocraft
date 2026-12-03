@@ -646,6 +646,33 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
     }
 }
 
+/// A letter a focused options-bar field would not type (the marquee Feather field, #18133) as the tool key it is
+/// outside the field: a tap (press and release at `at`) of the command the key fires there. That is the tool the user
+/// gave the key, else the letter's group (cycling when its tools share the letter), or with ⇧ the group's next tool.
+/// Nothing for a letter no tool has. The field took the press, so the shortcut runtime never fires it itself.
+pub(crate) fn tap_tool_letter(app: &mut PhotocraftApp, letter: char, shift: bool, at: f64) {
+    let letter = letter.to_ascii_uppercase();
+    let own = Tool::ALL.into_iter().find(|tool| {
+        !crate::tool_shortcuts::uses_default(app, *tool)
+            && crate::shortcuts::effective_shortcut(app, &crate::tool_shortcuts::id(*tool), None).is_some_and(|key| key == letter.to_string())
+    });
+    let group = Tool::ALL.into_iter().filter(|tool| tool.key() == letter && crate::tool_shortcuts::uses_default(app, *tool)).count();
+    let (command, cycle) = match own {
+        Some(tool) if !shift => (CommandRef::new(crate::tool_shortcuts::id(tool)), false),
+        _ if group == 0 => return,
+        _ if shift => (CommandRef::new(next_in_group_id(letter)), false),
+        _ => {
+            let Some(tool) = Tool::ALL.into_iter().find(|tool| tool.key() == letter && crate::tool_shortcuts::uses_default(app, *tool)) else { return };
+            (CommandRef::new(crate::tool_shortcuts::id(tool)), group > 1)
+        }
+    };
+    for phase in [FirePhase::Press, FirePhase::Release] {
+        let mut fired = Fired::new(command.clone(), FireSource::Key, phase, at);
+        fired.cycle = cycle;
+        app.framework.fired.push(fired);
+    }
+}
+
 /// The step a tool letter takes: with Preferences › Tools › Use Shift Key for Tool Switch the plain letter keeps the
 /// group's current tool (Shift+letter is [`next_in_group_id`]'s row); with it off the plain letter cycles a group
 /// whose tools share the letter.
