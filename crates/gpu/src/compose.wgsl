@@ -646,6 +646,16 @@ fn tone_channel(row: i32, v: f32, identity: f32, extrapolate: f32) -> f32 {
     return lut(row, v);
 }
 
+// compose::adjust::TempTint::apply_stage (#18836): the mix (row mrow, nine values) on the
+// encoded channels, then the Temperature / Tint curves (rows crow, crow+1, crow+2).
+fn tt_stage(c: vec3<f32>, crow: i32, mrow: i32) -> vec3<f32> {
+    let m0 = vec3(textureLoad(lut_tex, vec2(0, mrow), 0).r, textureLoad(lut_tex, vec2(1, mrow), 0).r, textureLoad(lut_tex, vec2(2, mrow), 0).r);
+    let m1 = vec3(textureLoad(lut_tex, vec2(3, mrow), 0).r, textureLoad(lut_tex, vec2(4, mrow), 0).r, textureLoad(lut_tex, vec2(5, mrow), 0).r);
+    let m2 = vec3(textureLoad(lut_tex, vec2(6, mrow), 0).r, textureLoad(lut_tex, vec2(7, mrow), 0).r, textureLoad(lut_tex, vec2(8, mrow), 0).r);
+    let m = clamp(vec3(dot(m0, c), dot(m1, c), dot(m2, c)), vec3(0.0), vec3(1.0));
+    return vec3(lut(crow, m.r), lut(crow + 1, m.g), lut(crow + 2, m.b));
+}
+
 fn adjust(c: vec3<f32>) -> vec3<f32> {
     let hdr = (op.flags & F_HDR) != 0u;
     let p0 = op.p0;
@@ -730,7 +740,11 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
         case 9: {                                                              // Vibrance
             // compose::adjust::vibrance_px: linear light (transfer p0.z), Vibrance (p0.x, boost
             // fit p1, p2.xyz) then Saturation (p0.y) towards 0.288 R + 0.712 G; p0.w the ceiling.
-            var l = vec3(t_decode(c.r, p0.z), t_decode(c.g, p0.z), t_decode(c.b, p0.z));
+            // Temperature (p3.x) and Tint (p3.y) come first, on the encoded samples (#18836).
+            var s = c;
+            if (p3.x != 0.0) { s = tt_stage(s, 0, 6); }
+            if (p3.y != 0.0) { s = tt_stage(s, 3, 7); }
+            var l = vec3(t_decode(s.r, p0.z), t_decode(s.g, p0.z), t_decode(s.b, p0.z));
             if (p0.x != 0.0) { l = vibrance_lin(l, p0.x, p1, p2.xyz); }
             if (p0.y != 0.0) {
                 let g = 0.288 * l.r + 0.712 * l.g;

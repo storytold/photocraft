@@ -23,8 +23,8 @@ pub use channels::{
 use channels::{apply_lab, gray_from_srgb_lightness, legacy_brightness_contrast, legacy_brightness_contrast_hdr};
 use color::gradient;
 pub use color::{
-    BalanceCurve, VIBRANCE_BOOST, VIBRANCE_GREY, bayer4, black_white_gray, color_balance_channel, colorize_saturation, hdr_saturation_factor, hsl_to_rgb,
-    hue_range_tables, hue_saturation, hue_saturation_in, lut3d_sample, photo_filter_matrix, range_lightness, rgb_to_hsl, selective_color,
+    BalanceCurve, TempTint, VIBRANCE_BOOST, VIBRANCE_GREY, bayer4, black_white_gray, color_balance_channel, colorize_saturation, hdr_saturation_factor,
+    hsl_to_rgb, hue_range_tables, hue_saturation, hue_saturation_in, lut3d_sample, photo_filter_matrix, range_lightness, rgb_to_hsl, selective_color,
     selective_color_weights, vibrance_lin, vibrance_px,
 };
 #[cfg(test)]
@@ -196,10 +196,13 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 range_lightness(out, dl)
             })
         }
-        Adjustment::Vibrance { vibrance, saturation } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint } => {
             let (v, s) = (*vibrance / 100.0, *saturation / 100.0);
             let hi = if depth == Some(SampleType::F32) { f32::INFINITY } else { 1.0 };
-            map_rgb(buf, |c| vibrance_px(c, v, s, transfer, hi))
+            // Temperature and Tint (#18836) first, on the encoded samples; at 0 they are the
+            // identity, so every Vibrance without them renders exactly as before.
+            let tt = TempTint::new(*temperature / 100.0, *tint / 100.0);
+            map_rgb(buf, |c| vibrance_px(if tt.active { tt.apply(c) } else { c }, v, s, transfer, hi))
         }
         Adjustment::ChannelMixer { cmyk: Some(rows), monochrome, .. } => {
             // A CMYK mixer outside a CMYK document: on the screen colour's separation.

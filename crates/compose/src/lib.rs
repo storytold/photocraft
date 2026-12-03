@@ -237,4 +237,7 @@ mod stroke_tests;
 mod tests;
 
 #[cfg(test)]
+mod adjust_vibrance_temperature_tint_tests;
+
+#[cfg(test)]
 mod advanced_tests;

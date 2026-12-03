@@ -260,6 +260,12 @@ pub enum Adjustment {
     Vibrance {
         vibrance: f32,
         saturation: f32,
+        /// Color Temperature, −100..100 (0 = none) (#18836). Documents saved before this field load it as 0.
+        #[serde(default)]
+        temperature: f32,
+        /// Color Tint, −100..100 (positive toward magenta) (#18836). Loads as 0 when absent.
+        #[serde(default)]
+        tint: f32,
     },
     /// Master hue / saturation / lightness (or the Colorize colour) plus six hue ranges.
     HueSaturation {
