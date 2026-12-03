@@ -766,7 +766,7 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
     let hard_edge = app.ui.tool_options.object_hard_edge;
     let mode = crate::tool_feedback::mode_name(crate::tool_feedback::selection_op(
         Tool::ObjectSelection,
-        app.ui.selection_mode,
+        app.ui.tool_options.selection_mode(Tool::ObjectSelection),
         mods,
         crate::tool_feedback::has_selection(app),
     ));

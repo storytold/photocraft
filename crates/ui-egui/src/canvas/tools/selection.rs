@@ -313,7 +313,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
             // PLAN: assumed `magnetic_lasso_ui::prepare(app: &mut PhotocraftApp, tool: &mut MagneticLassoTool<PcEdges>)` (tools-w64).
             magnetic_lasso_ui::prepare(app, &mut state.magnetic);
         }
-        (PcSelection::of(app), tool, crate::tool_feedback::selection_op(tool, app.ui.selection_mode, Mods::NONE, true), constraint(app))
+        (PcSelection::of(app), tool, crate::tool_feedback::selection_op(tool, app.ui.tool_options.selection_mode(tool), Mods::NONE, true), constraint(app))
     });
     state.marquee.kind(marquee_kind(tool)).operation(bar).constraint(constraint);
     state.lasso.operation(bar);
@@ -941,7 +941,7 @@ mod tests {
         for row in rows() {
             let mut app = app();
             app.ui.tool = row.tool;
-            app.ui.selection_mode = row.bar;
+            app.ui.set_selection_mode(row.bar);
             if let Some([x, y, width, height]) = row.existing {
                 app.run("select.rect", json!({"x": x, "y": y, "width": width, "height": height})).unwrap();
             }
@@ -967,7 +967,7 @@ mod tests {
     fn a_wand_click_off_the_document_keeps_the_selection_in_add_mode() {
         let mut app = app();
         app.ui.tool = Tool::MagicWand;
-        app.ui.selection_mode = 1;
+        app.ui.set_selection_mode(1);
         app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
         tool_event(&mut app, ToolEvent::Down { x: -30.0, y: -30.0, pressure: 1.0 }, Modifiers::NONE);
         tool_event(&mut app, ToolEvent::Up { x: -30.0, y: -30.0 }, Modifiers::NONE);

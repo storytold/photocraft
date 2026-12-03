@@ -974,6 +974,8 @@ mod move_target_default_tests;
 
 #[cfg(test)]
 mod paint_bucket_pasteboard_color_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod selection_mode_per_tool_tests;
 #[cfg(test)]
 mod wand_press_inside_selection_tests;
 

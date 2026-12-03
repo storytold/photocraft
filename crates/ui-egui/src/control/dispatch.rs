@@ -887,7 +887,7 @@ impl PanelSet {
         self.apply_mask_targets(app);
         // Selection tools' options-bar mode: 0 New, 1 Add, 2 Subtract, 3 Intersect.
         if let Some(m) = self.selection_mode {
-            app.ui.selection_mode = m.min(3) as u8;
+            app.ui.set_selection_mode(m.min(3) as u8);
         }
     }
 

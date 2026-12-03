@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use craft::color_ui::ui::EyedropperOptions;
 use craft::draw::ui::crop::{CropSettings, CropSizeFields};
 use craft::draw::ui::{PathOptionsSettings, TransformSettings, VectorMode};
@@ -68,6 +70,9 @@ pub struct ToolOptions {
     /// Sample All Layers, kept per tool as in Photoshop (#5524). Stored under a new key, so the
     /// single shared `sample_all_layers` of older preferences is ignored on load.
     pub sample_all: SampleAllLayers,
+    /// Non-default selection operations by stable tool ID. Missing entries start in New mode.
+    #[plain_data(assume = "a map of owned tool names and integers has no interior mutability")]
+    pub(crate) selection_modes: BTreeMap<String, u8>,
     /// Object Selection › Object Finder: hovering highlights the object a click selects (#4087).
     pub object_finder: bool,
     /// Object Selection › gear › Object Subtract; stored only, today's subtract behaviour is unchanged (#12857).
@@ -542,6 +547,39 @@ impl SampleAllLayers {
     }
 }
 
+impl ToolOptions {
+    /// Tools whose options bars offer New, Add, Subtract and Intersect.
+    pub(crate) fn has_selection_mode(tool: Tool) -> bool {
+        matches!(
+            tool,
+            Tool::RectMarquee
+                | Tool::EllipseMarquee
+                | Tool::SingleRowMarquee
+                | Tool::SingleColumnMarquee
+                | Tool::Lasso
+                | Tool::PolygonLasso
+                | Tool::MagneticLasso
+                | Tool::MagicWand
+                | Tool::ObjectSelection
+                | Tool::Patch
+                | Tool::ContentAwareMove
+        )
+    }
+
+    /// The tool's options-bar operation (0 New, 1 Add, 2 Subtract, 3 Intersect).
+    pub(crate) fn selection_mode(&self, tool: Tool) -> u8 {
+        if Self::has_selection_mode(tool) { self.selection_modes.get(tool.id()).copied().unwrap_or_default() } else { 0 }
+    }
+
+    pub(crate) fn set_selection_mode(&mut self, tool: Tool, mode: u8) {
+        if mode == 0 || !Self::has_selection_mode(tool) {
+            self.selection_modes.remove(tool.id());
+        } else {
+            self.selection_modes.insert(tool.id().into(), mode.min(3));
+        }
+    }
+}
+
 impl Default for ToolOptions {
     fn default() -> Self {
         Self {
@@ -549,6 +587,7 @@ impl Default for ToolOptions {
             contiguous: true,
             anti_alias: true,
             sample_all: SampleAllLayers::default(),
+            selection_modes: BTreeMap::new(),
             object_finder: true,
             object_subtract: true,
             object_finder_mode: ObjectFinderMode::Auto,
