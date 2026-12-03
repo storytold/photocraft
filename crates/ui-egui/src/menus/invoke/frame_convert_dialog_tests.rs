@@ -96,6 +96,37 @@ fn ok_with_the_defaults_converts_as_no_size_does() {
     }
 }
 
+/// A dialog that opens on recorded params (an action step's dialog) sends its Width and Height as
+/// they are, even when they are the outline's whole pixels: only the menu's own defaults drop.
+#[test]
+fn ok_on_recorded_sizes_sends_them_unchanged() {
+    let (mut h, menu_dialog, layer) = dialog(true);
+    let (width, height) = {
+        let fields = fields(h.state(), menu_dialog);
+        // Recorded sizes are whole numbers; the fields ignore a float seed.
+        (fields.number("width").unwrap() as i64, fields.number("height").unwrap() as i64)
+    };
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.is_empty());
+    let recorded = json!({"layer": layer.0, "name": "Text", "width": width, "height": height});
+    let fixed = recorded.as_object().unwrap().clone();
+    crate::filter_dialog::open_with_spec(h.state_mut(), COMMAND, "Add Frame to Layer", r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.is_empty());
+    let from_dialog = frame(h.state(), layer).frame.as_ref().expect("converted").transform.m;
+    h.state_mut().session.undo();
+    h.state_mut().run(COMMAND, recorded).unwrap();
+    let sized = frame(h.state(), layer).frame.as_ref().unwrap().transform.m;
+    h.state_mut().session.undo();
+    h.state_mut().run(COMMAND, json!({"layer": layer.0})).unwrap();
+    let no_size = frame(h.state(), layer).frame.as_ref().unwrap().transform.m;
+    assert_ne!(sized, no_size, "the type outline is not whole pixels, so the recorded size differs from none");
+    assert_eq!(from_dialog, sized, "the recorded Width and Height reach the command");
+}
+
 #[test]
 fn empty_name_ok_uses_the_layer_name_and_one_undo_step() {
     for text in [false, true] {
