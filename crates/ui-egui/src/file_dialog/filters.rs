@@ -6,14 +6,15 @@ use std::path::{Path, PathBuf};
 use craft::host::PickRequest;
 use photocraft_color::{ColorMode, SampleType};
 
-/// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, flat images, and
+/// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita, Affinity and VectorCraft documents, flat images, and
 /// Photoshop brushes (.abr), gradients (.grd), layer styles (.asl), swatches (.aco, .act, .ase) and keyboard shortcut sets
 /// (.kys), which go to the preset libraries and Edit › Keyboard Shortcuts.
+#[rustfmt::skip]
 pub(super) const OPEN_EXTS: &[&str] = &[
     "pcraft", "pdn", "ora", "xcf", "xcfgz", "gz", "kra", "krz", "psd", "psb", "psdt", "png", "jpg", "jpeg", "tif", "tiff", "tx", "webp", "gif", "bmp", "dib",
     "tga", "ico", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "pfm", "pcx", "dds", "xpm", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom",
     "dc3", "iff", "lbm", "ilbm", "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf", "abr", "grd", "asl", "svg",
-    "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub",
+    "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "vectorcraft", "drawcraft",
 ];
 const SVG_EXTS: &[&str] = &["svg", "svgz"];
 
@@ -52,6 +53,7 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("TIFF", &["tif", "tiff"]),
     // maketx render textures (tiled, MIP-mapped TIFF); they open read-only.
     ("TX Texture", &["tx"]),
+    ("VectorCraft", &["vectorcraft", "drawcraft"]),
     ("WebP", &["webp"]),
     ("XPM", &["xpm"]),
     ("Brushes", &["abr"]),
