@@ -111,6 +111,12 @@ fn flip_and_rotate_turn_every_selected_layer_around_the_shared_box() {
     assert_eq!(bounds_of(&s, a), Rect::new(60, 60, 80, 70));
     assert_eq!(bounds_of(&s, b), Rect::new(10, 10, 30, 30));
     s.execute("edit.undo", json!({})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let past = s.active().unwrap().history.past_len();
+    let err = s.execute("edit.transform.flipVertical", json!({"layre": a.0})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `layre`"), "{err}");
+    assert!(s.active().unwrap().doc == before);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
     // A named layer still turns alone, around its own box.
     s.execute("edit.transform.flipVertical", json!({"layer": a.0})).unwrap();
     assert_eq!((bounds_of(&s, a), bounds_of(&s, b)), (Rect::new(10, 10, 30, 20), Rect::new(60, 50, 80, 70)));

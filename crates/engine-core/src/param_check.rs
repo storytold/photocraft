@@ -28,7 +28,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "count.move",
     "count.remove",
     "document.activate",
-    "edit.transform.flipVertical",
     "edit.transform.splitWarpCrosswise",
     "file.automate.batch",
     "file.automate.createDroplet",
@@ -98,6 +97,11 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "type.edit",
     "type.setStyle",
 ];
+
+/// Check documented parameter keys before a caller handles a registered command itself.
+pub fn check_command_parameter_keys(id: &str, params: &Value) -> Result<()> {
+    check(crate::registry::spec(id)?, params)
+}
 
 /// Err when `params` has a key the command's schema does not document.
 pub(crate) fn check(spec: &CommandSpec, params: &Value) -> Result<()> {
