@@ -1027,7 +1027,9 @@ fn engine_data_for(layer: &TextLayer, template: Option<E>, dpi: f32, per_paragra
         sruns.push(E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("StyleSheetData".into(), data)]))]));
         slens.push(E::Int(n as i64));
     }
-    let mut psplit = Vec::new();
+    let mut psplit: Vec<(E, Vec<i64>)> = Vec::new();
+    // The last group that kept any lengths, so heads don't rescan empty groups.
+    let mut last_nonempty: Option<usize> = None;
     let mut at = 0usize;
     for (i, p) in paras.iter().enumerate() {
         // The last run also covers the terminal `\r`.
@@ -1046,10 +1048,13 @@ fn engine_data_for(layer: &TextLayer, template: Option<E>, dpi: f32, per_paragra
         // paragraph started in (its style is the one shown), so no run spans a break.
         if !starts_paragraph && !lens.is_empty() {
             let head = lens.remove(0);
-            match psplit.iter_mut().rev().find_map(|(_, l): &mut (E, Vec<i64>)| l.last_mut()) {
+            match last_nonempty.and_then(|g| psplit.get_mut(g)).and_then(|(_, l)| l.last_mut()) {
                 Some(prev) => *prev += head,
                 None => lens.insert(0, head),
             }
+        }
+        if !lens.is_empty() {
+            last_nonempty = Some(psplit.len());
         }
         psplit.push((sheet, lens));
     }
