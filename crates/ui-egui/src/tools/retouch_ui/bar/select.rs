@@ -27,15 +27,17 @@ fn select_subject(ui: &mut egui::Ui, app: &mut PhotocraftApp, empty: &str) {
     }
 }
 
-/// Quick Selection's options.
+/// Quick Selection's options: first the brush tip's Angle (#12926), the angle the brush picker and
+/// the Brush Settings panel show.
 pub(super) fn quick_selection(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
+    let angle = super::tone::brush_angle(ui, app);
     let (sample_all, enhance_edge) = bind_tracked!(app.ui.tool_options => sample_all.quick_selection, enhance_edge);
     check(ui, tl!("Sample All Layers"), sample_all, true, None);
     check(ui, tl!("Enhance Edge"), enhance_edge, true, None);
     hint(ui, crate::i18n::fmt(tl!("{key} to subtract"), &[("key", &crate::shortcuts::pretty("Alt"))]));
     Divider::vertical().show(ui);
     select_subject(ui, app, tl!("No subject found — try Object Selection or the Lasso"));
-    None
+    angle
 }
 
 /// A row of the Object Selection gear menu.
