@@ -25,12 +25,18 @@ pub fn pixels_locked(app: &PhotocraftApp) -> bool {
 }
 
 /// The Move tool's drag would cut the selected pixels of a layer whose locks refuse it, Lock image pixels included
-/// (`photocraft_engine::float_cmds::locked_for_pixel_drag`, #18131). The arrow-key nudge doesn't ask this.
+/// (`photocraft_engine::float_cmds::locked_for_pixel_drag`, #18131). A piece already floating (an arrow-key nudge
+/// floats it whatever Lock image pixels says) is refused the drag by that lock alone, with the same alert: Lock
+/// position and Lock all never stop a floating piece. The arrow-key nudge doesn't ask this.
 fn pixel_drag_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
-    crate::move_ui::moves_selected_pixels_with(app, Tool::Move)
-        && photocraft_engine::float_cmds::floating(st).is_none()
-        && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::float_cmds::locked_for_pixel_drag(&st.doc, l))
+    if !crate::move_ui::moves_selected_pixels_with(app, Tool::Move) {
+        return false;
+    }
+    match photocraft_engine::float_cmds::floating(st) {
+        Some(f) => st.doc.effective_locks(f.layer).pixels,
+        None => st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::float_cmds::locked_for_pixel_drag(&st.doc, l)),
+    }
 }
 
 /// The layers: any of them locked in place refuses the whole move, and so does a moving group with a locked layer

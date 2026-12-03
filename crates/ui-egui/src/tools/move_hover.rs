@@ -40,6 +40,8 @@ pub(crate) struct Cycle {
     doc: DocId,
     revision: u64,
     at: [i32; 2],
+    /// The tool current when the cycle started: another tool ends it.
+    tool: Tool,
     shown: Option<LayerId>,
 }
 
@@ -48,14 +50,20 @@ pub(crate) struct Cycle {
 const CYCLE_SLACK: i32 = 2;
 
 /// The cycle still in force with the pointer at `at` on revision `revision` of `doc`: `Some(shown)`.
-/// A cycle of another document or revision, or one the pointer moved away from, ends here.
+/// A cycle of another document, revision or tool, or one the pointer moved away from, ends here.
 fn live_cycle(app: &mut PhotocraftApp, doc: DocId, revision: u64, at: [i32; 2]) -> Option<Option<LayerId>> {
     let c = app.move_boundary.as_ref()?;
-    if c.doc == doc && c.revision == revision && (c.at[0] - at[0]).abs() < CYCLE_SLACK && (c.at[1] - at[1]).abs() < CYCLE_SLACK {
+    if c.doc == doc && c.revision == revision && c.tool == app.ui.tool && (c.at[0] - at[0]).abs() < CYCLE_SLACK && (c.at[1] - at[1]).abs() < CYCLE_SLACK {
         return Some(c.shown);
     }
     app.move_boundary = None;
     None
+}
+
+/// A tool switch ends the boundary cycle (#18432): back on the Move tool the outline starts again
+/// on the topmost layer, even if the pointer never moved.
+pub(crate) fn tool_switched(app: &mut PhotocraftApp) {
+    app.move_boundary = None;
 }
 
 /// Whether `id` is one of the two boundary commands; `Some(true)` for Show Previous Layer Boundary.
@@ -101,7 +109,7 @@ pub(crate) fn step(app: &mut PhotocraftApp, at: Option<[f64; 2]>, up: bool) -> R
         let shown = out["layer"].as_u64().map(LayerId);
         // A cycle already in force keeps its pixel, so steps of a resting pointer never drift.
         let at = app.move_boundary.as_ref().map_or(px, |c| c.at);
-        app.move_boundary = Some(Cycle { doc, revision, at, shown });
+        app.move_boundary = Some(Cycle { doc, revision, at, tool: app.ui.tool, shown });
     }
     Ok(out)
 }
@@ -124,6 +132,14 @@ pub(crate) fn cycled_layer(app: &mut PhotocraftApp, p: [f64; 2]) -> Option<Layer
 /// nothing is highlighted: the preference is off, another tool is current, the hover mode is
 /// inactive, the selected pixels move instead, a button is down, or a transform is under way.
 pub(crate) fn target(app: &mut PhotocraftApp, at: Option<[f64; 2]>, command: bool, pressed: bool) -> Option<Rect> {
+    let at = at.filter(|p| p[0].is_finite() && p[1].is_finite()).map(|p| [p[0].floor() as i32, p[1].floor() as i32]);
+    // A pointer that leaves the cycle's pixel ends it (#18432), also while another tool is current,
+    // a button is down or a transform box is open: back to the outline, it starts on the topmost
+    // layer again.
+    let cycle = match (at, app.session.active().map(|st| (st.doc.id, st.revision))) {
+        (Some(px), Some((doc, revision))) => live_cycle(app, doc, revision, px),
+        _ => None,
+    };
     let options = &app.ui.tool_options;
     let hover_enabled = if options.move_auto_select { !command } else { command || options.move_show_transform };
     if !app.session.prefs().tools.show_highlight_on_rollover
@@ -137,11 +153,10 @@ pub(crate) fn target(app: &mut PhotocraftApp, at: Option<[f64; 2]>, command: boo
         app.canvas_hover_layer = None;
         return None;
     }
-    let Some(at) = at.filter(|p| p[0].is_finite() && p[1].is_finite()) else {
+    let Some(at) = at else {
         app.canvas_hover_layer = None;
         return None;
     };
-    let at = [at[0].floor() as i32, at[1].floor() as i32];
     let group = app.ui.tool_options.move_target == "group";
     let st = app.session.active()?;
     let (doc, revision, active) = (st.doc.id, st.revision, st.active_layer);
@@ -155,8 +170,17 @@ pub(crate) fn target(app: &mut PhotocraftApp, at: Option<[f64; 2]>, command: boo
             (target_layer, bounds)
         }
     };
-    // The boundary keys' layer replaces the topmost one while the pointer stays (#18432).
-    let (target_layer, bounds) = match if group { None } else { live_cycle(app, doc, revision, at) } {
+    // The boundary keys' layer replaces the topmost one while the pointer stays (#18432). A layer
+    // with no pixels at the pointer's new pixel is dropped with its cycle: the outline goes back to
+    // the topmost hit, the layer a click there picks (`cycled_layer`).
+    let cycle = cycle.filter(|_| !group).filter(|shown| {
+        let Some(id) = shown else { return true };
+        app.session.active().is_some_and(|st| photocraft_engine::pick_cmds::boundary_candidates(&st.doc, at[0], at[1]).contains(id))
+    });
+    if cycle.is_none() && !group {
+        app.move_boundary = None;
+    }
+    let (target_layer, bounds) = match cycle {
         Some(shown) => {
             let st = app.session.active()?;
             let bounds = shown.and_then(|id| outline(&st.doc, id));

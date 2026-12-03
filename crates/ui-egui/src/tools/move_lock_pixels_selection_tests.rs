@@ -83,6 +83,38 @@ fn a_pixel_locked_layer_without_a_selection_still_moves_as_a_whole() {
     assert!(moved[0] > rect[0] && moved[1] > rect[1], "moved right and down: {rect:?} -> {moved:?}");
 }
 
+/// Sets `id`'s locks without a history step: a piece floating over the document stays valid.
+fn lock_under_float(app: &mut PhotocraftApp, id: LayerId, f: impl Fn(&mut photocraft_doc::Locks)) {
+    let st = app.session.active_mut().unwrap();
+    f(&mut std::sync::Arc::make_mut(st.doc_mut()).layer_mut(id).unwrap().locks);
+    assert!(floating_offset(app).is_some(), "the piece still floats");
+}
+
+#[test]
+fn a_drag_of_a_floating_piece_on_a_pixel_locked_layer_is_refused_with_the_alert() {
+    let (mut app, id) = painted();
+    set_locks(&mut app, id, |l| l.pixels = true);
+    // The arrow-key nudge floats the selected pixels whatever the lock says.
+    let mods = craft::keymap::Mods::from_egui(&Modifiers::NONE, craft::keymap::Platform::current());
+    assert!(crate::move_mods::arrow_key(&mut app, egui::vec2(1.0, 0.0), mods, 0.0, false));
+    let floated = floating_offset(&app);
+    assert!(floated.is_some());
+    assert_eq!(drag_to(&mut app, [40.0, 30.0]), [MESSAGE]);
+    assert_eq!(floating_offset(&app), floated, "the piece stays where the nudge left it");
+}
+
+#[test]
+fn a_floating_piece_with_only_lock_position_or_lock_all_still_drags() {
+    for lock in ["position", "all"] {
+        let (mut app, id) = painted();
+        assert!(drag_to(&mut app, [25.0, 20.0]).is_empty());
+        let floated = floating_offset(&app).unwrap();
+        lock_under_float(&mut app, id, |l| if lock == "position" { l.position = true } else { l.all = true });
+        assert!(drag_to(&mut app, [30.0, 20.0]).is_empty(), "{lock}: no alert");
+        assert!(floating_offset(&app).is_some_and(|o| o.0 > floated.0), "{lock}: the piece moves on");
+    }
+}
+
 /// Not measured, so they keep today's behaviour: the selected pixels float and move.
 #[test]
 fn transparency_lock_with_a_selection_and_the_arrow_nudge_keep_moving_the_pixels() {

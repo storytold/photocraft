@@ -53,8 +53,9 @@ impl Gear {
     }
 
     /// Only Auto-nest Layers can be switched; the others are drawn checked and disabled until their
-    /// behaviour is measured. The Move tool nests layers into and out of boards whatever Auto-nest
-    /// Layers says, as the reference application does (#18155).
+    /// behaviour is measured. A Move drag nests layers into and out of boards whatever Auto-nest
+    /// Layers says, as the reference application does (#18155); the option still controls whether
+    /// an arrow-key nudge does (#18153), which is not measured with it off.
     pub fn enabled(self) -> bool {
         self == Gear::AutoNest
     }

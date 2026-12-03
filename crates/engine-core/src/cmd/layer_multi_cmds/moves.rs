@@ -272,7 +272,7 @@ type Nest = ((usize, usize), LayerId, Option<LayerId>);
 /// `ids` are the moved layers ([`move_targets`]), already at their new positions. Left where they
 /// are: artboards themselves, the Background, empty layers, layers whose board doesn't change, a
 /// group that would nest past [`photocraft_doc::MAX_GROUP_DEPTH`], and layers locked against it
-/// with Lock › Prevent Auto-Nesting on the layer or a group around it. A board with that lock (or
+/// with Lock › Prevent Auto-Nesting or Lock All on the layer or a group around it. A board with that lock (or
 /// Lock All) takes no layer in: one moved onto it stays in its own board while it still overlaps
 /// it, else it goes to the top level (#18156).
 ///
@@ -323,7 +323,13 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
         };
         let clipped = if l.clipped { Vec::new() } else { crate::clip_group::clipped_above(doc, l.id) };
         let group: Vec<&Layer> = std::iter::once(l).chain(clipped.iter().filter_map(|id| doc.layer(*id))).collect();
-        if from == to || group.iter().any(|m| doc.effective_locks(m.id).artboard) {
+        // Prevent Auto-Nesting or Lock All, on the layer or a group around it, keeps it where it is.
+        if from == to
+            || group.iter().any(|m| {
+                let locks = doc.effective_locks(m.id);
+                locks.artboard || locks.all
+            })
+        {
             continue;
         }
         if to.is_some() && group.iter().any(|m| 1 + crate::layer_place::subtree_depth(m) > photocraft_doc::MAX_GROUP_DEPTH) {

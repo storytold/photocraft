@@ -188,6 +188,50 @@ fn a_click_or_drag_after_cycling_takes_the_layer_the_outline_shows() {
 }
 
 #[test]
+fn a_pointer_leaving_the_cycle_ends_it_while_the_outline_is_off() {
+    // A button down, then another tool current: the pointer leaves and comes back to the same pixel.
+    for case in ["pressed", "other tool"] {
+        let (mut h, s) = stack();
+        hover(&mut h, 130.5, 130.5, Modifiers::NONE);
+        assert_eq!(key(&mut h, true), Some(s.red));
+        let app = h.state_mut();
+        if case == "pressed" {
+            assert_eq!(crate::move_hover::target(app, Some([136.5, 130.5]), false, true), None);
+        } else {
+            app.ui.tool = Tool::Brush;
+            assert_eq!(crate::move_hover::target(app, Some([136.5, 130.5]), false, false), None);
+            app.ui.tool = Tool::Move;
+        }
+        assert!(crate::move_hover::target(app, Some([130.5, 130.5]), false, false).is_some());
+        assert_eq!(app.canvas_hover_layer, Some(s.green), "{case}: back on the pixel, the outline starts on the topmost layer");
+    }
+}
+
+#[test]
+fn a_tool_switch_ends_the_cycle() {
+    let (mut h, s) = stack();
+    hover(&mut h, 130.5, 130.5, Modifiers::NONE);
+    assert_eq!(key(&mut h, true), Some(s.red));
+    let app = h.state_mut();
+    crate::tool_memory::select(app, Tool::Brush);
+    crate::tool_memory::select(app, Tool::Move);
+    assert!(crate::move_hover::target(app, Some([130.5, 130.5]), false, false).is_some());
+    assert_eq!(app.canvas_hover_layer, Some(s.green), "the pointer never moved, yet the outline starts on the topmost layer");
+}
+
+#[test]
+fn a_cycled_layer_with_no_pixels_under_the_pointer_gives_way_to_the_topmost() {
+    let (mut h, s) = stack();
+    // Red ends at x = 140: at (139, 139) it has pixels, at (140, 140), one pixel on, it has none.
+    hover(&mut h, 139.5, 139.5, Modifiers::NONE);
+    assert_eq!(key(&mut h, true), Some(s.red));
+    hover(&mut h, 140.5, 140.5, Modifiers::NONE);
+    assert_eq!(shown(&h), Some(s.green), "the outline shows the layer a click there picks");
+    hover(&mut h, 139.5, 139.5, Modifiers::NONE);
+    assert_eq!(shown(&h), Some(s.green), "the dropped cycle doesn't come back");
+}
+
+#[test]
 fn other_tools_keep_the_brush_size_keys() {
     let (mut h, s) = stack();
     h.state_mut().ui.tool = Tool::Brush;

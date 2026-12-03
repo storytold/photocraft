@@ -2,8 +2,11 @@
 //! that now has more than a tenth of its area on it, on top of its stack, in the same "Move" step.
 //! A lock against auto-nesting on the board or on the layer keeps the layer loose, and layers of
 //! other boards are never taken.
+//!
+//! Also `layer.duplicate` with `withLinks`, the ⌥-drag copy these moves start from (#18137): a
+//! `name` names a lone copy, and a copy into a new document refuses the option.
 
-use super::move_board_test_util::{add_named_rect, children, doc, into, select, two_boards};
+use super::move_board_test_util::{add_named_rect, children, doc, into, select, select_all, two_boards};
 use super::*;
 
 struct Doc {
@@ -97,9 +100,58 @@ fn a_lock_against_auto_nesting_keeps_the_layer_loose() {
 }
 
 #[test]
+fn a_lock_all_layer_stays_loose() {
+    let Doc { mut s, b1, d, .. } = setup();
+    select(&mut s, d);
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    select(&mut s, b1);
+    drag(&mut s, 0, 150);
+    assert_eq!(doc(&s).artboard_of(d), None, "Lock All on D: Board1 doesn't take it in");
+}
+
+#[test]
 fn layers_of_other_boards_are_never_taken() {
     let Doc { mut s, b1, b2, c, .. } = setup();
     select(&mut s, b1);
     drag(&mut s, 500, 0);
     assert_eq!(doc(&s).artboard_of(c), Some(b2), "C stays in Board2 under the moved Board1");
+}
+
+/// A 200x200 document holding the loose grey layers `rects`, named "A", "B", … from the bottom.
+fn loose_layers(rects: &[Rect]) -> (Session, Vec<LayerId>) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
+    let ids = rects.iter().zip(["A", "B"]).map(|(r, name)| add_named_rect(&mut s, *r, name)).collect();
+    (s, ids)
+}
+
+#[test]
+fn a_lone_with_links_copy_takes_the_name() {
+    let (mut s, ids) = loose_layers(&[Rect::new(10, 10, 60, 60)]);
+    select(&mut s, ids[0]);
+    let out = s.execute("layer.duplicate", json!({"withLinks": true, "name": "Named"})).unwrap();
+    let copy = LayerId(out["layer"].as_u64().unwrap());
+    assert_ne!(copy, ids[0]);
+    assert_eq!(doc(&s).layer(copy).unwrap().name, "Named", "the one copy gets the name");
+    assert_eq!(doc(&s).layer(ids[0]).unwrap().name, "A", "the original keeps its name");
+}
+
+#[test]
+fn several_with_links_copies_keep_their_own_names() {
+    let (mut s, ids) = loose_layers(&[Rect::new(10, 10, 60, 60), Rect::new(80, 80, 120, 120)]);
+    select_all(&mut s, &ids);
+    let out = s.execute("layer.duplicate", json!({"withLinks": true, "name": "Named"})).unwrap();
+    let copies: Vec<LayerId> = out["layers"].as_array().unwrap().iter().map(|v| LayerId(v.as_u64().unwrap())).collect();
+    assert_eq!(copies.len(), 2);
+    assert!(copies.iter().all(|c| doc(&s).layer(*c).unwrap().name != "Named"), "two copies: neither takes the one name");
+}
+
+#[test]
+fn a_with_links_copy_to_a_new_document_is_refused() {
+    let (mut s, ids) = loose_layers(&[Rect::new(10, 10, 60, 60)]);
+    select(&mut s, ids[0]);
+    let docs = s.documents().len();
+    let err = s.execute("layer.duplicate", json!({"withLinks": true, "document": "new"})).unwrap_err();
+    assert!(err.to_string().contains("withLinks"), "the error names the option: {err}");
+    assert_eq!(s.documents().len(), docs, "no document is made");
 }
