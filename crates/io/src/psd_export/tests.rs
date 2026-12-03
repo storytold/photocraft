@@ -718,9 +718,8 @@ fn export_banded(doc: &Document, options: &PsdExportOptions, banded: Option<usiz
 /// of one gathered whole (ZIP with prediction, 32-bit, the same pixels); RGB, CMYK and Lab; PSD, PSB and a PSD
 /// promoted to PSB; in memory and staged on the scratch disk (then also streamed).
 ///
-/// One test per mode and depth: as one test the five took 33-55 s on the Linux gate and up to
-/// 462 s on a loaded pod, and timed out at 600 s in run 46298320461. Apart, each runs in its own
-/// process and the runner spreads them.
+/// One test per mode and depth so the test runner can run them in parallel. Each needs its own
+/// scratch folder, because `cargo test` runs them as threads of one process.
 fn banded_layers_write_the_bytes_of_whole_ones(mode: ColorMode, depth: SampleType) {
     let dir = std::env::temp_dir().join(format!("pc-psd-banded-{mode:?}-{depth:?}-{}", std::process::id()));
     let doc = banding_document(mode, depth, 203, 157);
