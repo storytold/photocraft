@@ -532,12 +532,17 @@ fn node(ui: &mut Ui, n: &Value, st: &mut Draw, depth: usize, radios: &[u32], lab
                                     if label.clicked() {
                                         chosen = Some(i);
                                     }
+                                    let filter = egui::EventFilter { vertical_arrows: true, ..Default::default() };
                                     if pending == Some(i) {
-                                        label.request_focus();
+                                        // With the filter at once: the next arrow is the list's,
+                                        // not egui's move to the nearest widget (out of the list
+                                        // at its ends).
+                                        ui.memory_mut(|m| m.request_focus_with_filter(label.id, filter));
                                         label.scroll_to_me(None);
+                                        // Painted before it took the focus: shown focused next frame.
+                                        ui.ctx().request_repaint();
                                     }
                                     if label.has_focus() {
-                                        let filter = egui::EventFilter { vertical_arrows: true, ..Default::default() };
                                         ui.memory_mut(|m| m.set_focus_lock_filter(label.id, filter));
                                         focus_next = list_key(ui).and_then(|key| row_after(items, i, key, page)).or(focus_next);
                                     }

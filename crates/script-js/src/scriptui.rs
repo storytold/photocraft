@@ -476,8 +476,10 @@ fn unadd(ctx: &mut Context, list: u32, item: &JsObject) -> JsResult<()> {
     if removed {
         count_items(ctx, -1)?;
     }
+    // Each moved item's `index` follows it. An `index` setter of the script's that throws doesn't
+    // stop the others, nor replace the add's own error, which is the one reported.
     for (i, moved) in after {
-        set(&moved, "index", i as f64, ctx)?;
+        let _ = set(&moved, "index", i as f64, ctx);
     }
     Ok(())
 }
@@ -717,13 +719,15 @@ fn remove(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
         if removed.is_some() {
             count_items(ctx, -1)?;
         }
+        // Published before a `selection` accessor of the script's runs: one that throws leaves
+        // `items` as the list is.
+        sync_items(ctx, id)?;
         if let (Some(removed), Some(obj)) = (removed, this.as_object()) {
             let sel = get(&obj, "selection", ctx)?;
             if sel.as_object().is_some_and(|s| JsObject::equals(&s, &removed)) {
                 set(&obj, "selection", JsValue::null(), ctx)?;
             }
         }
-        sync_items(ctx, id)?;
         return Ok(JsValue::undefined());
     }
     if !kind.container() {
