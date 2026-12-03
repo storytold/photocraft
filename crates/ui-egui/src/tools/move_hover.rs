@@ -92,19 +92,26 @@ pub(crate) fn bracket_command(app: &PhotocraftApp, id: &str) -> Option<&'static 
 /// Runs Show Previous (`up`) or Show Next Layer Boundary with the pointer at `at` (document px):
 /// the outline moves to the next layer with pixels there, or goes away when that is the active
 /// layer. Changes no layer and adds no history state. `{"layer": null}` with no pointer on the
-/// canvas, or after the cycle ended until the pointer moves.
-pub(crate) fn step(app: &mut PhotocraftApp, at: Option<[f64; 2]>, up: bool) -> Result<Value, String> {
+/// canvas, or after the cycle ended until the pointer moves. A `given` layer to step from replaces
+/// the stored cycle: the step starts there, and its result is the cycle at this pointer pixel.
+pub(crate) fn step(app: &mut PhotocraftApp, at: Option<[f64; 2]>, given: Option<LayerId>, up: bool) -> Result<Value, String> {
     let id = if up { PREVIOUS_BOUNDARY } else { NEXT_BOUNDARY };
     let Some(at) = at.filter(|p| p[0].is_finite() && p[1].is_finite()) else { return Ok(json!({"layer": null})) };
-    let Some(st) = app.session.active() else { return app.run(id, json!({"x": at[0], "y": at[1]})) };
+    let Some(st) = app.session.active() else { return app.run(id, json!({"x": at[0], "y": at[1], "from": given.map(|l| l.0)})) };
     let (doc, revision) = (st.doc.id, st.revision);
     let px = [at[0].floor() as i32, at[1].floor() as i32];
-    let from = match live_cycle(app, doc, revision, px) {
-        Some(None) => return Ok(json!({"layer": null})),
-        Some(shown) => shown,
-        None => None,
+    let from = match given {
+        Some(layer) => Some(layer),
+        None => match live_cycle(app, doc, revision, px) {
+            Some(None) => return Ok(json!({"layer": null})),
+            Some(shown) => shown,
+            None => None,
+        },
     };
     let out = app.run(id, json!({"x": at[0], "y": at[1], "from": from.map(|l| l.0)}))?;
+    if given.is_some() {
+        app.move_boundary = None;
+    }
     if out["layers"].as_array().is_some_and(|l| !l.is_empty()) {
         let shown = out["layer"].as_u64().map(LayerId);
         // A cycle already in force keeps its pixel, so steps of a resting pointer never drift.

@@ -954,14 +954,19 @@ fn select_layer_under_cursor(app: &mut PhotocraftApp, ctx: &egui::Context) -> Re
 }
 
 /// Show Previous / Next Layer Boundary at the point the parameters name (`x`, `y`, document px),
-/// else at the pointer over the active canvas (#18432).
+/// else at the pointer over the active canvas (#18432). A non-null `from` steps from that layer
+/// instead of the stored cycle.
 fn boundary_step(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value, up: bool) -> Result<Value, String> {
+    let from = match params.get("from") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(photocraft_doc::LayerId(v.as_u64().ok_or_else(|| "`from` must be a layer id".to_string())?)),
+    };
     let given = params.get("x").and_then(Value::as_f64).zip(params.get("y").and_then(Value::as_f64));
     let at = given.map(|(x, y)| [x, y]).or_else(|| {
         let pointer = ctx.pointer_hover_pos()?;
         crate::canvas::document_display::doc_point_at(app, pointer).map(|p| [p.x, p.y])
     });
-    crate::move_hover::step(app, at, up)
+    crate::move_hover::step(app, at, from, up)
 }
 
 #[cfg(test)]

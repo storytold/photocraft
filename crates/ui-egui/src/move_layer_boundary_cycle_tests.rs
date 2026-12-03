@@ -106,6 +106,42 @@ fn the_two_commands_are_listed_under_tools_and_run_without_the_shell() {
     assert!(session.execute("move.showNextLayerBoundary", json!({"x": 1, "y": 1, "from": "Red"})).is_err(), "a bad from");
 }
 
+/// Show Previous / Next Layer Boundary run through the shell with these parameters; the layer it
+/// gives.
+fn run(h: &mut H, previous: bool, params: serde_json::Value) -> Option<LayerId> {
+    let ctx = h.ctx.clone();
+    let id = if previous { "move.showPreviousLayerBoundary" } else { "move.showNextLayerBoundary" };
+    let out = crate::menus::invoke(h.state_mut(), &ctx, id, params).unwrap();
+    h.run_steps(1);
+    out["layer"].as_u64().map(LayerId)
+}
+
+#[test]
+fn a_given_from_steps_from_that_layer_and_replaces_the_stored_cycle() {
+    let (mut h, s) = stack();
+    hover(&mut h, 130.0, 130.0, Modifiers::NONE);
+    assert_eq!(key(&mut h, true), Some(s.red), "the stored cycle shows Red");
+    // One layer up from Blue is Green; from the stored Red it would be Blue.
+    assert_eq!(run(&mut h, true, json!({"x": 130, "y": 130, "from": s.blue.0})), Some(s.green), "the step starts at the given layer");
+    assert_eq!(shown(&h), Some(s.green), "the result is the cycle now");
+    assert_eq!(key(&mut h, false), Some(s.blue), "the next key steps from the result, not from the old cycle");
+    // Without `from` the stored cycle stays the start: one layer up from Blue.
+    assert_eq!(run(&mut h, true, json!({"x": 130, "y": 130})), Some(s.green));
+    assert_eq!(run(&mut h, true, json!({"x": 130, "y": 130, "from": null})), Some(s.red), "a null `from` is no `from`");
+
+    // A given layer restarts a cycle the active layer ended.
+    let (mut h, s) = stack();
+    h.state_mut().run("layer.select", json!({"layer": s.blue.0})).unwrap();
+    hover(&mut h, 130.0, 130.0, Modifiers::NONE);
+    assert_eq!([key(&mut h, true), key(&mut h, true)], [Some(s.red), None], "Blue is active: the cycle ended");
+    assert_eq!(run(&mut h, true, json!({"x": 130, "y": 130})), None, "without `from` the ended cycle stays ended");
+    assert_eq!(run(&mut h, true, json!({"x": 130, "y": 130, "from": s.green.0})), Some(s.red), "one layer up from Green wraps to Red");
+    assert_eq!(shown(&h), Some(s.red));
+    let ctx = h.ctx.clone();
+    let bad = crate::menus::invoke(h.state_mut(), &ctx, "move.showNextLayerBoundary", json!({"x": 130, "y": 130, "from": "Red"}));
+    assert!(bad.is_err(), "a `from` that is no layer id is refused");
+}
+
 #[test]
 fn brackets_cycle_the_outline_through_the_layers_under_the_pointer() {
     let (mut h, s) = stack();
