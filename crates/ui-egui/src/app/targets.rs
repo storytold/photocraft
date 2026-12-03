@@ -1,5 +1,9 @@
 use super::{PhotocraftApp, Value, mask_thumbs_ui};
 
+#[cfg(test)]
+#[path = "quick_mask_undo_mask_target_tests.rs"]
+mod quick_mask_undo_mask_target_tests;
+
 /// The active layer is an adjustment layer. It has no pixels, so painting and filling it edit its
 /// mask even when its icon thumbnail, not the mask, is the Layers panel's target, as in
 /// Photoshop (#4298).

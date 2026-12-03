@@ -185,6 +185,26 @@ pub(super) fn keep_view_for_undo(s: &mut Session, before: Option<(u64, ChannelVi
     st.undo_channel_views.push((from, to, view));
 }
 
+/// After a step that kept its undo view: redoing it brings back the view it left, so the target
+/// is the one doing the step gives (#19872). Kept as a `(to, to, view)` entry, which no undo
+/// matches (an undo always moves between two different states).
+pub(super) fn keep_view_for_redo(s: &mut Session) {
+    let Some(st) = s.active_mut() else { return };
+    let Some(to) = st.history.row_id(st.history.past_len()) else { return };
+    let view = st.channel_view.clone();
+    st.undo_channel_views.retain(|(from, kept_to, _)| !(*from == to && *kept_to == to));
+    st.undo_channel_views.push((to, to, view));
+}
+
+/// Redo just reached the current state: when it redid a step with a kept redo view, target and
+/// show the channels that step did.
+pub(crate) fn restore_view_after_redo(st: &mut DocState) {
+    let Some(id) = st.history.row_id(st.history.past_len()) else { return };
+    let Some((_, _, view)) = st.undo_channel_views.iter().find(|(from, to, _)| *from == id && *to == id) else { return };
+    st.channel_view = view.clone();
+    fix_view(st);
+}
+
 /// Undo just left the state `left` for the current one: when that undid a step with a kept view,
 /// target and show the channels it did.
 pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
