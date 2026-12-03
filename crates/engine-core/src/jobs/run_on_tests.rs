@@ -7,7 +7,7 @@ use crate::Session;
 
 /// Two documents, the second current; returns the first one's id.
 fn two_documents() -> (Session, DocId) {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     let first = s.active().unwrap().doc.id;
     s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();

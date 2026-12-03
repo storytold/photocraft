@@ -242,7 +242,9 @@ impl GenerativeAi for CraftAi {
         // After the source, mask and prompt, in the order added: the shared layer numbers them
         // from there, and a route that takes none refuses the plan here, before consent.
         let references = request.references.into_iter().map(|png| Payload::inline("image/png", png).map_err(failure)).collect::<Result<Vec<_>, _>>()?;
-        let with_prompt = |prompt: Payload| references.iter().cloned().fold(images.clone().with_input(InputRole::Prompt, prompt), |r, png| r.with_input(InputRole::Reference, png));
+        let with_prompt = |prompt: Payload| {
+            references.iter().cloned().fold(images.clone().with_input(InputRole::Prompt, prompt), |r, png| r.with_input(InputRole::Reference, png))
+        };
         let mut req = with_prompt(Payload::text(request.prompt));
         let mut plan = self.client.plan(&self.role, req.clone()).map_err(failure)?;
         // A blank fill removes what is there. The engine says so as an instruction, which FLUX
