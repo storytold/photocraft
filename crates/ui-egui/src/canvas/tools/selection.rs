@@ -193,6 +193,9 @@ pub(crate) struct PcSelection {
     size: PixelSize,
     has_selection: bool,
     selection: Option<photocraft_raster::Surface>,
+    /// The selection's inside test is shifted one pixel left and up (#18123): measured only for a hard-edged
+    /// rectangle at 100% zoom, so other zooms, feathered edges and other shapes keep the plain test.
+    shifted: bool,
     piece: Option<Piece>,
 }
 
@@ -211,17 +214,35 @@ impl PcSelection {
             (st.doc.id.0 ^ app.session.active_generation(), PixelSize::new(b.width(), b.height()))
         });
         let piece = st.and_then(photocraft_engine::float_cmds::floating).map(|f| Piece { offset: f.offset, outline: f.parts.outline().cloned() });
-        Self { document, size, has_selection: crate::tool_feedback::has_selection(app), selection: st.and_then(|st| st.doc.selection.clone()), piece }
+        let selection = st.and_then(|st| st.doc.selection.clone());
+        let shifted = app.current_zoom() == 1.0 && selection.as_ref().is_some_and(hard_rectangle);
+        Self { document, size, has_selection: crate::tool_feedback::has_selection(app), selection, shifted, piece }
     }
 }
 
-/// Does selection surface `sel` cover document point `at`?
+/// Whether `sel` looks like a hard-edged rectangle: the corners and edge midpoints of its bounds are fully selected.
+/// An ellipse leaves its corners out and a feather softens them.
+fn hard_rectangle(sel: &photocraft_raster::Surface) -> bool {
+    let b = sel.content_bounds();
+    if b.is_empty() {
+        return false;
+    }
+    let (x0, y0, x1, y1) = (b.x0, b.y0, b.x1 - 1, b.y1 - 1);
+    let (mx, my) = (x0 + (x1 - x0) / 2, y0 + (y1 - y0) / 2);
+    [(x0, y0), (x1, y0), (x0, y1), (x1, y1), (mx, y0), (mx, y1), (x0, my), (x1, my)].into_iter().all(|(x, y)| {
+        let mut v = [0.0f32];
+        sel.read_pixel(x, y, &mut v);
+        v[0] >= 1.0
+    })
+}
+
+/// Does selection surface `sel` cover document point `at`, tested `shift` document pixels left and up?
 ///
-/// The hit is one document pixel left and up of `at` (#18123): the move-selection cursor starts on
-/// the second selected column/row, and still shows one pixel past the last selected.
-fn covers(sel: &photocraft_raster::Surface, at: Point) -> bool {
+/// With a shift of one (#18123) the move-selection cursor starts on the second selected column/row, and still
+/// shows one pixel past the last selected.
+fn covers(sel: &photocraft_raster::Surface, at: Point, shift: i32) -> bool {
     let mut v = [0.0f32];
-    sel.read_pixel(at.x.floor() as i32 - 1, at.y.floor() as i32 - 1, &mut v);
+    sel.read_pixel(at.x.floor() as i32 - shift, at.y.floor() as i32 - shift, &mut v);
     v[0] > 0.0
 }
 
@@ -239,7 +260,7 @@ impl SelectionProbe for PcSelection {
     }
 
     fn inside_selection(&self, at: Point) -> bool {
-        self.selection.as_ref().is_some_and(|sel| covers(sel, at))
+        self.selection.as_ref().is_some_and(|sel| covers(sel, at, i32::from(self.shifted)))
     }
 
     fn bounds(&self) -> Option<Rect> {
@@ -254,7 +275,7 @@ impl SelectionProbe for PcSelection {
     fn on_floating(&self, at: Point) -> bool {
         let Some(piece) = &self.piece else { return self.inside_selection(at) };
         let at = Point::new(at.x - f64::from(piece.offset.0), at.y - f64::from(piece.offset.1));
-        piece.outline.as_ref().map_or_else(|| self.inside_selection(at), |outline| covers(outline, at))
+        piece.outline.as_ref().map_or_else(|| self.inside_selection(at), |outline| covers(outline, at, 0))
     }
 }
 
