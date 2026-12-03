@@ -118,11 +118,8 @@ fn background_from_layer_blends_supported_cmyk_on_inks() {
         let lower = doc(&with_fill).layers[0].id;
         with_fill.execute("layer.select", json!({"layer": lower.0})).unwrap();
         let space = photocraft_compose::cmyk_space(doc(&with_fill));
-        let inks = if rgb == [1.0; 3] {
-            [0.0; 4]
-        } else {
-            photocraft_color::convert::with_cmyk_space(space.as_ref(), || photocraft_color::convert::rgb_to_cmyk(rgb))
-        };
+        let inks =
+            if rgb == [1.0; 3] { [0.0; 4] } else { photocraft_color::convert::with_cmyk_space(space.as_ref(), || photocraft_color::convert::rgb_to_cmyk(rgb)) };
         with_fill.execute("layer.newFillLayer.solidColor", json!({"color": color, "cmyk": inks})).unwrap();
         let control = doc(&with_fill);
         assert!(photocraft_compose::cmyk::supports(control), "the comparison renders a real fill in the native ink path");

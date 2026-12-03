@@ -86,10 +86,7 @@ fn blends_with_background(layer: &Layer, mode: ColorMode) -> bool {
     }
     layer.fill_opacity >= 1.0
         || !effects.any(|effect| {
-            matches!(
-                effect,
-                Effect::InnerShadow(_) | Effect::InnerGlow(_) | Effect::Satin(_) | Effect::GradientOverlay { .. } | Effect::PatternOverlay { .. }
-            )
+            matches!(effect, Effect::InnerShadow(_) | Effect::InnerGlow(_) | Effect::Satin(_) | Effect::GradientOverlay { .. } | Effect::PatternOverlay { .. })
         })
 }
 
