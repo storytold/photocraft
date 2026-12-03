@@ -53,6 +53,9 @@ fn enum_param<T: serde::de::DeserializeOwned>(p: &Value, cmd: &str, k: &str, def
 
 /// The active layer must hold pixels (the erasers don't work on type, shapes, smart objects…).
 fn has_pixel_layer(s: &Session) -> std::result::Result<(), String> {
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
+    }
     let d = s.active().ok_or("no document open")?;
     let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
     if matches!(l.content, LayerContent::Raster(_)) {
