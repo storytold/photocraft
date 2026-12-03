@@ -130,3 +130,19 @@ fn the_live_opacity_field_still_takes_the_step() {
     assert!(after.0 < before.0, "the Down arrow lowers the opacity: {} then {}", before.0, after.0);
     assert_eq!(after.1, before.1 + 1, "the step is one history step");
 }
+
+#[test]
+fn a_group_mask_in_the_black_and_white_view_leaves_the_fields_live() {
+    // Not measured (#19801): a group's mask shown alone keeps today's behaviour, the group's
+    // blend mode, Opacity and Fill stay editable.
+    let mut h = harness();
+    h.state_mut().run("layer.new.group", json!({})).unwrap();
+    h.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
+    h.run_steps(3);
+    let st = h.state().session.active().unwrap();
+    assert!(st.doc.layer(st.active_layer.unwrap()).is_some_and(|l| l.is_group() && l.mask.is_some()), "the active layer is a group with a mask");
+    view(&mut h, "gray");
+    let shown = h.state().session.active().and_then(photocraft_engine::mask_view_cmds::current);
+    assert!(shown.is_some(), "the group's mask is shown alone");
+    assert_all(&h, false, "while a group's mask is shown alone in black and white");
+}
