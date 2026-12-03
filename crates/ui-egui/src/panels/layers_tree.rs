@@ -792,12 +792,12 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
                 commands(crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, tree.doc().mode), target.on_selection);
             // #18483: Collapse All Groups is panel-only; insert it after Group from Layers… on rows
             // that gained the common New Layer… entry.
-            if out.iter().any(|e| e.value().is_some_and(|v| v == "layer.new.layer")) {
-                if let Some(i) = out.iter().position(|e| e.value().is_some_and(|v| v == "layer.new.groupFromLayers")) {
-                    let collapse = Entry::new(COLLAPSE_ALL.to_string(), tl!("Collapse All Groups").to_string())
-                        .enabled(app.session.is_enabled("layer.setExpanded"));
-                    out.insert(i + 1, collapse);
-                }
+            if out.iter().any(|e| e.value().is_some_and(|v| v == "layer.new.layer"))
+                && let Some(i) = out.iter().position(|e| e.value().is_some_and(|v| v == "layer.new.groupFromLayers"))
+            {
+                let collapse =
+                    Entry::new(COLLAPSE_ALL.to_string(), tl!("Collapse All Groups").to_string()).enabled(app.session.is_enabled("layer.setExpanded"));
+                out.insert(i + 1, collapse);
             }
             if !short_background {
                 // #18483: Lock Layers…, Rename Layer… and Hide/Show Layers form one block when present.
