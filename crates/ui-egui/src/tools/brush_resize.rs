@@ -27,7 +27,7 @@ use crate::state::Tool;
 const HARDNESS_TRAVEL: f32 = 400.0;
 /// Screen points of vertical drag that take the opacity from 0 % to 100 % when "Vary Round Brush
 /// Hardness on HUD" is off.
-const OPACITY_TRAVEL: f32 = 200.0;
+const OPACITY_TRAVEL: f32 = 400.0;
 /// Screen points of vertical drag that take the Color Replacement Tolerance from 0 % to 100 % when "Vary Round Brush
 /// Hardness on HUD" is off: the reference's 0.25 % per screen point, where 50 points down from 30 % give 43 % (#17760).
 const TOLERANCE_TRAVEL: f32 = 400.0;
@@ -226,3 +226,7 @@ mod color_replacement_tolerance_tests;
 #[cfg(test)]
 #[path = "../brush_resize_hardness_rate_tests.rs"]
 mod brush_resize_hardness_rate_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_opacity_rate_tests.rs"]
+mod brush_resize_opacity_rate_tests;
