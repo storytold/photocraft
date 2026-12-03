@@ -62,7 +62,8 @@ fn width_after(text: &str) -> f32 {
 }
 
 fn near(a: f32, b: f64) -> bool {
-    (f64::from(a) - b).abs() < 1e-5
+    // Stored as f32: 999.999 is off by about 2e-5 there; 1e-4 still tells 1.235 from 1.23456.
+    (f64::from(a) - b).abs() < 1e-4
 }
 
 #[test]
