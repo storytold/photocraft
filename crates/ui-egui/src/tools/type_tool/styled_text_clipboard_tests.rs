@@ -23,15 +23,8 @@ fn text_of(app: &PhotocraftApp, id: LayerId) -> &photocraft_doc::TextLayer {
 
 fn begin_edit(app: &mut PhotocraftApp, id: LayerId) {
     app.ui.tool = crate::state::Tool::Type;
-    app.ui.text_edit = Some(crate::state::TextEdit {
-        layer: id.0,
-        document: None,
-        caret: 0,
-        anchor: 0,
-        session: "styled-clip-test".into(),
-        created: false,
-        mask: false,
-    });
+    app.ui.text_edit =
+        Some(crate::state::TextEdit { layer: id.0, document: None, caret: 0, anchor: 0, session: "styled-clip-test".into(), created: false, mask: false });
 }
 
 fn undo_label(app: &PhotocraftApp) -> Option<String> {
@@ -119,11 +112,7 @@ fn paste_keeps_copied_character_runs_when_clipboard_text_matches() {
 fn copy_renames_the_open_type_edit_history_step() {
     clear_styled_clipboard();
     let mut app = app();
-    let id = app
-        .run("type.create", json!({"text": "Ab", "font": "Inter", "size": 18, "x": 10, "y": 40}))
-        .unwrap()["layer"]
-        .as_u64()
-        .unwrap();
+    let id = app.run("type.create", json!({"text": "Ab", "font": "Inter", "size": 18, "x": 10, "y": 40})).unwrap()["layer"].as_u64().unwrap();
     begin_edit(&mut app, LayerId(id));
     assert!(LayerHost::new(&mut app, LayerId(id)).replace(2..2, "c", EditKind::Typed).is_some());
     assert_eq!(undo_label(&app).as_deref(), Some("Edit Type"));

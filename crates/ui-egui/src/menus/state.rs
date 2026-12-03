@@ -302,9 +302,7 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
         return translated_fade_label(lang, label);
     }
     if id == "edit.undo"
-        && let Some(step) = label.strip_prefix("Undo ").filter(|step| {
-            matches!(*step, "Master Opacity Change" | "Paste Text" | "Copy Text")
-        })
+        && let Some(step) = label.strip_prefix("Undo ").filter(|step| matches!(*step, "Master Opacity Change" | "Paste Text" | "Copy Text"))
     {
         return format!("{} {}", crate::i18n::tr_id(lang, id, "Undo"), crate::i18n::tr(lang, step));
     }

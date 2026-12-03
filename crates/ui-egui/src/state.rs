@@ -27,9 +27,9 @@ use crate::panels::brush_panel::brushes::BrushKey;
 
 pub use color_panel::ColorPanelState;
 pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
-pub use text_edit::{StyledTextClipboard, TextEdit, TypeInsertionStyle, TypeTransform, store_styled_clipboard, styled_clipboard};
 #[cfg(test)]
 pub use text_edit::clear_styled_clipboard;
+pub use text_edit::{StyledTextClipboard, TextEdit, TypeInsertionStyle, TypeTransform, store_styled_clipboard, styled_clipboard};
 pub use tool::Tool;
 pub use tool_options::{ObjectFinderMode, SampleAllLayers, ToolOptions};
 use tool_options::{default_brush_tool, yes};
