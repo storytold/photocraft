@@ -23,7 +23,7 @@ fn click(h: &mut AppHarness, at: Pos2) {
 fn open_fit_menu(h: &mut AppHarness) {
     let opener = h.get_by_role_and_label(Role::Button, TIP).rect().center();
     click(h, opener);
-    let positions = ROWS.map(|label| h.get_by_label(label).rect().top());
+    let positions = ROWS.map(|label| h.get_by_role_and_label(Role::MenuItem, label).rect().top());
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
@@ -50,13 +50,13 @@ fn frame_fit_popup_can_cancel_and_apply_to_the_selected_frame() {
 
     open_fit_menu(&mut h);
     tap(&mut h, Key::Escape, Modifiers::NONE);
-    assert!(h.query_by_label(ROWS[2]).is_none());
+    assert!(h.query_by_role_and_label(Role::MenuItem, ROWS[2]).is_none());
     let state = h.state().session.active().unwrap();
     assert_eq!(state.history.past_len(), history);
     assert_eq!(state.active_layer, Some(LayerId(frame)));
 
     open_fit_menu(&mut h);
-    let center = h.get_by_label(ROWS[2]).rect().center();
+    let center = h.get_by_role_and_label(Role::MenuItem, ROWS[2]).rect().center();
     click(&mut h, center);
     let state = h.state().session.active().unwrap();
     assert_eq!(state.history.past_len(), history + 1);
