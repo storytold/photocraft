@@ -209,11 +209,9 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if id == "select.isolateLayers" {
         return Some(app.session.active().is_some_and(|d| !d.isolated_layers.is_empty()));
     }
-    // Edit › Transform › Warp carries a check while the active layer is warped (a smart object
-    // with a stored warp, or a Warp box open), as the reference's does: picking it then edits
-    // that warp (#9798).
+    // Edit › Transform › Warp is checked while its Warp session is open (#18200).
     if id == "edit.transform.warp" {
-        return Some(crate::transform_tool::warps_active_layer(app));
+        return Some(app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()));
     }
     if let Some(mode) = id.strip_prefix("layer.smartObjects.stackMode.").and_then(StackMode::from_id) {
         let active_layer = app.session.active().and_then(|d| d.doc.layer(d.active_layer?));

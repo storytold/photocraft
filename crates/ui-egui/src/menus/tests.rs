@@ -142,7 +142,7 @@ fn menu_rows_sit_where_photoshop_puts_them_and_show_their_state() {
         ),
         ("Warp on a plain layer", painted_layer, &[Want { id: "edit.transform.warp", checked: Some(false), ..Want::NONE }]),
         ("Warp with its box open (#9798)", warp_box_open, &[Want { id: "edit.transform.warp", checked: Some(true), ..Want::NONE }]),
-        ("Warp stored on a smart object (#9798)", stored_warp, &[Want { id: "edit.transform.warp", checked: Some(true), ..Want::NONE }]),
+        ("Warp stored on a smart object (#18200)", stored_warp, &[Want { id: "edit.transform.warp", checked: Some(false), ..Want::NONE }]),
     ];
     for (name, setup, wants) in cases {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
