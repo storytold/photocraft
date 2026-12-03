@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct PrefPages {
-    general: prefs::General,
+    general: GeneralPage,
     interface: prefs::Interface,
     workspace: prefs::Workspace,
     tools: prefs::Tools,
@@ -35,11 +35,22 @@ pub(super) struct PrefPages {
     integrations: prefs::Integrations,
 }
 
+/// The General page adds a button after its engine-backed settings. Its placeholder never becomes a preference.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct GeneralPage {
+    #[serde(flatten)]
+    settings: prefs::General,
+    reset_warning_dialogs: bool,
+}
+
+pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
+
 impl PrefPages {
     /// The pages of `prefs`.
     pub(super) fn of(prefs: &prefs::Preferences) -> Self {
         PrefPages {
-            general: prefs.general.clone(),
+            general: GeneralPage { settings: prefs.general.clone(), ..Default::default() },
             interface: prefs.interface.clone(),
             workspace: prefs.workspace.clone(),
             tools: prefs.tools.clone(),
@@ -66,6 +77,9 @@ impl PrefPages {
         let mut values = Map::new();
         let mut resets = Vec::new();
         for (key, value) in edits {
+            if key == RESET_WARNING_DIALOGS_ROW {
+                continue;
+            }
             match value {
                 Some(value) => {
                     if let Ok(json) = serde_json::to_value(&value) {
@@ -86,6 +100,9 @@ fn language_label(ctx: &egui::Context, native: &str, code: &str) -> String {
     let can_draw = native.is_ascii() || (ctx.cumulative_pass_nr() > 0 && ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(12.0), native)));
     if can_draw { native.to_string() } else { code.to_string() }
 }
+
+/// The order RAW Defaults lists its color spaces in; a space not named here comes last.
+const RAW_SPACE_ORDER: [&str; 4] = ["adobeRgb", "displayP3", "proPhoto", "srgb"];
 
 /// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
 /// at launch, and the labels and groups the window shows.
@@ -108,7 +125,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
                 let refs: Vec<(&str, &str)> = pairs.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some(options) = prefs::choices(&path) {
-                let labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
+                let mut labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
+                if path == "rawDefaults.colorSpace" {
+                    labelled.sort_by_key(|(id, _)| RAW_SPACE_ORDER.iter().position(|o| o == id).unwrap_or(usize::MAX));
+                }
                 let refs: Vec<(&str, &str)> = labelled.iter().map(|(id, label)| (*id, label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some((lo, hi)) = prefs::range(&path) {
@@ -143,6 +163,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "unitsAndRulers.showRulers",
         "performance.useGpu",
         "performance.gpuBackend",
+        "rawDefaults.ignoreXmpSidecars",
     ] {
         tweak(&mut rules, path, |r| r.hidden());
     }
@@ -165,21 +186,21 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     }
 
     // Rows the app draws itself (`PrefsCustom`).
-    for path in [
-        "performance.memoryUsagePercent",
-        "performance.gpuAdapter",
-        "tools.pressureCurve",
-        "scratchDisks.disks",
-        "fileHandling.recentFiles",
-        "type.favoriteFonts",
-    ] {
+    for path in ["performance.gpuAdapter", "tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
+    // RAW Defaults › Resolution drops a typed comma and alerts when it clamps (#18027), which the window's own
+    // whole-number row does not.
+    tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
+    // The sharpening checkbox uses the saved medium's None value as off. Its two selects stay visible when off.
+    tweak(&mut rules, "rawDefaults.sharpenFor", |r| r.custom_rows());
+    tweak(&mut rules, "rawDefaults.sharpenAmount", |r| r.label("Amount").custom_rows());
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
-    // themes), Rendering Mode's select and the Memory Usage block.
-    for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb"] {
+    // themes), Rendering Mode's select, the Memory Usage block and its labelled percent checkbox.
+    for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb", "performance.memoryUsagePercent"] {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
+    tweak(&mut rules, "rawDefaults.writeXmpSidecars", |r| r.custom_rows());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
 
@@ -192,6 +213,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // The pause that bundles arrow-key nudges means nothing with Bundle Arrow-Key Nudges off.
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
 
+    tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
     rules.into_values().collect()
 }
 
@@ -227,14 +249,19 @@ fn label_override(key: &str) -> Option<&'static str> {
         "webpQuality" => "Quality",
         "notificationAutoHide" => "Auto Hide Notifications",
         "notificationDurationSeconds" => "Notification Duration (seconds)",
+        "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
         "bundleNudges" => "Bundle Arrow-Key Nudges",
         "nudgeBundlePauseMs" => "Nudge Bundle Pause (ms)",
+        "showReferencePoint" => "Show Reference Point when using Transform",
         "doNotAppendCopy" => "Do not append \"copy\" to filename when saving a copy",
         "pcraftFullComposite" => "Save Full-Size Composite in .pcraft Files",
         "generatorEnabled" => "Enable Generator",
         "lowLatencyDrawing" => "Low-Latency Drawing (vsync off, applies at next launch)",
         "sizeLimitMb" => "Scratch Size Limit (MB, 0 = No Limit)",
         "gpuMemoryMb" => "GPU Memory (MB, 0 = Automatic)",
+        "openInCameraRaw" => "Open in RAW Develop",
+        "openAsSmartObject" => "Open as Smart Object",
+        "writeXmpSidecars" => "Sidecars",
         _ => return None,
     })
 }
@@ -259,6 +286,13 @@ pub(super) fn choice_label(v: &str) -> String {
         "ahd" => "AHD (adaptive homogeneity)".into(),
         "mhc" => "Malvar–He–Cutler".into(),
         "cpu" => "CPU (no GPU acceleration)".into(),
+        // The print dialog's name for this space, so one catalog key covers both.
+        "adobeRgb" => "Adobe RGB (1998) compatible".into(),
+        "displayP3" => "Display P3".into(),
+        "proPhoto" => "ProPhoto RGB".into(),
+        "srgb" => "sRGB IEC61966-2.1".into(),
+        "glossy" => "Glossy Paper".into(),
+        "matte" => "Matte Paper".into(),
         v => spelled(v),
     }
 }
@@ -309,3 +343,7 @@ mod language_label_tests {
         assert!(!rules(&ctx).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "../raw_defaults_labels_tests.rs"]
+mod raw_defaults_labels_tests;

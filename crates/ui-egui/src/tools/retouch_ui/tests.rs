@@ -287,7 +287,7 @@ fn dab_tools_send_their_bar_values() {
             let mut app = app();
             stripes(&mut app, 4, "pixels");
             app.run("layer.new.layer", json!({})).unwrap();
-            *app.ui.tool_options.sample_all.slot(tool).unwrap() = all;
+            *app.ui.tool_options.sample_all.slot_mut(tool).unwrap() = all;
             drag(&mut app, tool);
             let a = active(&app).surface().unwrap().rgba(30, 30)[3];
             assert_eq!(a > 0.0, all, "{tool:?} sampleAllLayers={all}: alpha {a}");
@@ -301,7 +301,7 @@ fn dab_tools_send_their_bar_values() {
         for t in
             [Tool::MagicWand, Tool::QuickSelection, Tool::ObjectSelection, Tool::PaintBucket, Tool::MagicEraser, Tool::SpotHealing, Tool::Patch, Tool::Remove]
         {
-            *others.slot(t).unwrap() = true;
+            *others.slot_mut(t).unwrap() = true;
         }
         app.ui.tool_options.sample_all = others;
         assert!(!app.ui.tool_options.sample_all.get(tool));
@@ -309,6 +309,55 @@ fn dab_tools_send_their_bar_values() {
         let a = active(&app).surface().unwrap().rgba(30, 30)[3];
         assert_eq!(a, 0.0, "{tool:?} sampled all layers through another tool's option");
     }
+}
+
+/// The Paint Bucket's Mode reaches the fill: Multiply darkens, Clear erases.
+#[test]
+fn paint_bucket_mode_reaches_the_fill() {
+    let mut app = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.ui.tool = Tool::PaintBucket;
+    app.session.tools.foreground = [0.5, 0.5, 0.5, 1.0];
+    let click = |app: &mut PhotocraftApp| {
+        let m = egui::Modifiers::NONE;
+        tool_event(app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
+        tool_event(app, ToolEvent::Up { x: 20.0, y: 20.0 }, m);
+    };
+    click(&mut app);
+    app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    app.ui.tool_options.bucket_blend_mode = photocraft_color::BlendMode::Multiply;
+    click(&mut app);
+    let px = active(&app).surface().unwrap().rgba(20, 20);
+    assert!((px[0] - 0.5).abs() < 0.02 && px[1] < 0.02, "multiplied: {px:?}");
+    app.ui.tool_options.bucket_clear = true;
+    click(&mut app);
+    assert_eq!(app.session.journal.last().unwrap().1["mode"], "clear");
+    assert!(active(&app).surface().unwrap().rgba(20, 20)[3] < 0.01, "cleared");
+    // Behind (#12531) fills the cleared transparency as Normal would.
+    app.ui.tool_options.bucket_clear = false;
+    app.ui.tool_options.bucket_behind = true;
+    click(&mut app);
+    assert_eq!(app.session.journal.last().unwrap().1["mode"], "behind");
+    let px = active(&app).surface().unwrap().rgba(20, 20);
+    assert!(px[0] > 0.98 && px[3] > 0.98, "filled behind: {px:?}");
+}
+
+/// Behind is greyed on the Background (#12531): a bucket click there turns it off, as the
+/// Brush's Clear is turned off (#11897), so the fill is sent with the blend mode and the
+/// stored option no longer names a mode the Background cannot use.
+#[test]
+fn paint_bucket_behind_turns_off_on_the_background() {
+    let mut app = app();
+    let background = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.ui.tool = Tool::PaintBucket;
+    app.ui.tool_options.bucket_behind = true;
+    app.session.active_mut().unwrap().set_active_layer(Some(background));
+    let m = egui::Modifiers::NONE;
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
+    tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 20.0 }, m);
+    assert!(!app.ui.tool_options.bucket_behind, "Behind turns off on the Background");
+    assert_eq!(app.session.journal.last().unwrap().1["mode"], "Normal");
 }
 
 #[test]
@@ -344,13 +393,14 @@ struct SelectionRow {
 #[test]
 fn selection_tools_send_their_bar_values() {
     let rows = [
-        // A click cannot be a rectangle: it selects at the cursor instead of looking dead.
+        // A click cannot be a rectangle: with Object Finder on it selects the object under the
+        // cursor (#12864 removed the Quick Selection dab the click used when the option was off).
         SelectionRow {
-            name: "Object Selection click without Object Finder",
+            name: "Object Selection click with Object Finder",
             tool: Tool::ObjectSelection,
-            setup: |app| app.ui.tool_options.object_finder = false,
+            setup: |app| app.ui.tool_options.object_finder = true,
             points: &[[50.0, 30.0]],
-            cmd: "select.quick",
+            cmd: "select.object",
             want: json!({}),
         },
         SelectionRow {

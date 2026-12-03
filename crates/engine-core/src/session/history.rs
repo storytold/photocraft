@@ -57,6 +57,7 @@ impl Session {
                 let keep_clean = st.keeps_clean(&before);
                 restore_target(st, layers);
                 channel_cmds::restore_view_after_undo(st, left);
+                crate::symmetry_cmds::restore_symmetry_after_undo(st, left);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
@@ -97,6 +98,7 @@ impl Session {
                 let before = std::mem::replace(st.doc_mut(), d);
                 let keep_clean = st.keeps_clean(&before);
                 restore_target(st, layers);
+                crate::symmetry_cmds::clear_symmetry_after_redo(st);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
