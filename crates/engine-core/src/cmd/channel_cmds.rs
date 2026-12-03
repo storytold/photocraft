@@ -26,6 +26,8 @@ use crate::{DocState, EngineError, Result, Session};
 #[cfg(test)]
 mod quick_mask_invert_history_tests;
 #[cfg(test)]
+mod quick_mask_multichannel_target_tests;
+#[cfg(test)]
 mod tests;
 
 // ---------------------------------------------------------------------------------------------

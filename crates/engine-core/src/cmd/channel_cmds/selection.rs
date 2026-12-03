@@ -219,17 +219,30 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(())
         })?;
         if let Some(st) = s.active_mut() {
-            st.channel_view.target = ChannelTarget::Composite;
-            st.channel_view.quick_mask_hidden = false;
+            let multichannel = st.doc.mode == ColorMode::Multichannel;
+            let v = &mut st.channel_view;
+            let ink = multichannel && matches!(v.target, ChannelTarget::Alpha(_));
+            v.before_quick_mask = ink.then_some(v.target);
+            v.target = ChannelTarget::Composite;
+            v.quick_mask_hidden = false;
         }
     } else {
         // A channel that selects nothing, after entering with a selection, leaves "no pixels
         // selected"; the reply says so for the UI's warning (#17492).
+        let before = super::view_before_step(s);
         let no_pixels = s.edit("Exit Quick Mask", |doc, _| {
             let Some(q) = doc.quick_mask.take() else { return Ok(false) };
             doc.selection = selection_from(doc, &q);
             Ok(!doc.quick_mask_unselected && doc.selection.is_none() && uniform(&read_plane(&q.surface, doc.bounds()), 0.0))
         })?;
+        if let Some(st) = s.active_mut()
+            && let Some(ink) = st.channel_view.before_quick_mask.take()
+            && st.channel_view.target == ChannelTarget::Composite
+        {
+            st.channel_view.target = ink;
+            super::fix_view(st);
+            super::keep_view_for_undo(s, before);
+        }
         if no_pixels {
             return Ok(json!({ "quickMask": false, "noPixels": true }));
         }

@@ -33,6 +33,10 @@ pub struct ChannelView {
     /// Visible alpha channels (missing entries are hidden).
     pub alpha_visible: Vec<bool>,
     pub quick_mask_hidden: bool,
+    /// The ink channel targeted when a Multichannel document entered Quick Mask, targeted
+    /// again on exit (#19853).
+    #[serde(skip)]
+    pub before_quick_mask: Option<ChannelTarget>,
     /// ⌥-click view of the active layer's mask (#196); see [`crate::mask_view_cmds`].
     pub layer_mask: Option<crate::mask_view_cmds::LayerMaskView>,
 }
