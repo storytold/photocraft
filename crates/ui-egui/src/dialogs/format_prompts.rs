@@ -26,6 +26,8 @@ pub struct ParkedSave {
     /// `file.saveAs` for Save As (#2032), `file.saveACopy` for Save a Copy (#4373), and
     /// `file.save` (with no path) for File › Save writing the document's own file (#3531).
     pub record: &'static str,
+    /// The playback paused while File › Package collected TIFF options, if any.
+    pub action_token: Option<u64>,
     /// The format asked about, with what only its answer needs.
     pub format: ParkedFormat,
 }
@@ -81,7 +83,12 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         DialogResult::Ok(FormatOptions::Tiff(options)) if matches!(save.format, ParkedFormat::Tiff(_)) => tiff_options_ui::finish(app, ctx, save, options),
         DialogResult::Ok(FormatOptions::Targa(options)) if matches!(save.format, ParkedFormat::Targa) => targa_options_ui::finish(app, ctx, save, options),
         DialogResult::Ok(FormatOptions::Dds(options)) if matches!(save.format, ParkedFormat::Dds) => dds_options_ui::finish(app, ctx, save, options),
-        _ => canceled(app),
+        _ => {
+            if let Some(token) = save.action_token {
+                crate::actions::abandoned(app, token);
+            }
+            canceled(app)
+        }
     }
 }
 

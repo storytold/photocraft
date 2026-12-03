@@ -1061,7 +1061,13 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
             .is_some_and(|ext| matches!(ext.as_str(), "tif" | "tiff"))
     {
         let dir = params.get("dir").and_then(Value::as_str).ok_or("file.package: missing `dir`")?.to_owned();
-        let dialog = crate::tiff_options_ui::park_package(app, dir)?;
+        let dialog = match crate::tiff_options_ui::park_package(app, dir, token) {
+            Ok(dialog) => dialog,
+            Err(error) => {
+                abandon(app, token);
+                return Err(error);
+            }
+        };
         return Ok(json!({"dialog": dialog.value().to_string()}));
     }
     finish(app, ctx, command, params, &captured, &result, token)

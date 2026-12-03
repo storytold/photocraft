@@ -1655,7 +1655,13 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let out = join(&folder, &format!("{}.{ext}", crate::file_cmds::sanitize(&name)));
     let pdoc = t.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    warnings.extend(crate::file_cmds::save_doc(&pdoc, &out, crate::file_cmds::SaveOpts::from_params(s, p, cmd)?)?);
+    let mut save_params = p.clone();
+    // A native TIFF package must preserve its document layers unless the caller explicitly
+    // requests flattening; the package's copied links are otherwise not useful to the output.
+    if matches!(ext.as_str(), "tif" | "tiff") && !save_params.get("tiffLayers").is_some() {
+        save_params["tiffLayers"] = true.into();
+    }
+    warnings.extend(crate::file_cmds::save_doc(&pdoc, &out, crate::file_cmds::SaveOpts::from_params(s, &save_params, cmd)?)?);
     Ok(json!({"folder": folder, "document": out, "links": copied.iter().map(|(_, t)| t).collect::<Vec<_>>(), "missing": missing, "warnings": warnings}))
 }
 

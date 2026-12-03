@@ -44,7 +44,7 @@ pub fn park(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static 
 pub fn park_dialog(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static str) -> Result<DialogId, String> {
     let doc = app.active_doc_id()?;
     let dialog = HostedFormatOptions::new(app.ctx(), ExportOptionsKind::Dds).initial(FormatOptions::Dds(UiDdsOptions::default()));
-    format_prompts::park(app, ParkedSave { doc, path, copy, record, format: ParkedFormat::Dds }, dialog)
+    format_prompts::park(app, ParkedSave { doc, path, copy, record, action_token: None, format: ParkedFormat::Dds }, dialog)
 }
 
 /// The codec's compression for the framework's.
