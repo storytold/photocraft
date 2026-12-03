@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use craft::imaging::ui::adjust::{AdjustDialogCx, CurvesPanel, HostedAdjustDialog as FrameworkDialog, ToneChannels, TonePicker};
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Show as _, pressed};
+use craft::ui::contract::{Bind, Props as _, Sampler as _, Show as _, pressed};
 use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, StackDialog};
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::runtime::access::{Politeness, announce};

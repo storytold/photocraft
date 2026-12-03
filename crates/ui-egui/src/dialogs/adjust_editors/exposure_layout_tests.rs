@@ -76,8 +76,12 @@ fn alt_reset_keeps_exposure_open_and_escape_cancels() {
     assert!(adjust_dialog::apply_params(h.state_mut(), id, &json!({"exposure": 2.0})));
     h.event(Event::ModifiersChanged(Modifiers::ALT));
     h.run_steps(3);
-    h.get_by_role_and_label(Role::Button, "Reset").click();
-    h.run_steps(3);
+    let reset = h.get_by_role_and_label(Role::Button, "Reset").rect().center();
+    h.event(Event::PointerMoved(reset));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: reset, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::ALT });
+        h.run_steps(1);
+    }
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(3);
     assert_eq!(adjust_dialog::open_params(h.state()).unwrap()["exposure"], json!(0.0));
