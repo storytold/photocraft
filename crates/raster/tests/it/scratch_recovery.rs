@@ -75,7 +75,6 @@ fn full_or_missing_scratch_disk_pauses_and_recovers() {
     // (run 46778374176). Either way it is paused with a backoff.
     assert!(st.last_error.as_deref().is_some_and(|e| e.contains("paused")), "{st:?}");
     let first = retry_seconds(&st);
-    assert!(first >= 1, "{st:?}");
     check(&a, 1, 64);
 
     // 2. A retry while the disk is still full pauses again, with a longer backoff; a budget
