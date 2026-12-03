@@ -74,6 +74,9 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 
 /// Reset Tool: `tool`'s options, its selection mode and its brush.
 fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
+    if tool == Tool::Move {
+        crate::transform_tool::set_reference_point(app, false);
+    }
     if tool == Tool::Frame {
         crate::frame_tool::clear(app);
         app.ui.frame_tool = Default::default();
@@ -108,6 +111,7 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
 
 /// Reset All Tools: every option except Zoom In/Out, the selection mode and every tool's brush.
 fn reset_all(app: &mut PhotocraftApp) {
+    crate::transform_tool::set_reference_point(app, false);
     crate::frame_tool::clear(app);
     app.ui.frame_tool = Default::default();
     let zoom_in = app.ui.tool_options.zoom_in;
@@ -157,8 +161,8 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
         return;
     };
     // Move's `transform` section also holds Free Transform's Legacy choice, the W/H link and the
-    // size unit, which Reset Tool never touched: only the reference point, relative position and
-    // interpolation go back.
+    // size unit, which Reset Tool never touched: relative position and interpolation go back
+    // here, and reset_tool handles the shared visibility preference.
     let transform_before = (tool == Tool::Move).then(|| o.transform.clone());
     for k in keys.iter().filter(|k| !kept.contains(k)) {
         if let Some(v) = d.get(*k) {
@@ -413,13 +417,16 @@ mod tests {
     /// the `transform` section.
     #[test]
     fn reset_tool_on_move_keeps_the_transform_choices_it_never_reset() {
-        let mut o = ToolOptions::default();
-        o.transform.show_reference_point = true;
-        o.transform.relative_position = true;
-        o.transform.legacy = true;
-        o.transform.aspect_linked = false;
-        reset_options(&mut o, Tool::Move);
-        assert!(!o.transform.show_reference_point && !o.transform.relative_position);
+        let mut app = app();
+        app.ui.tool = Tool::Move;
+        app.run("prefs.set", json!({"path": "tools.showReferencePoint", "value": true})).unwrap();
+        app.ui.tool_options.transform.relative_position = true;
+        app.ui.tool_options.transform.legacy = true;
+        app.ui.tool_options.transform.aspect_linked = false;
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, RESET, json!({})).unwrap();
+        let o = &app.ui.tool_options;
+        assert!(!app.session.prefs().tools.show_reference_point && !o.transform.relative_position);
         assert!(o.transform.legacy && !o.transform.aspect_linked);
     }
 
@@ -499,3 +506,7 @@ mod bg_eraser_reset_pressure_tests;
 #[cfg(test)]
 #[path = "zoom_reset_all_keeps_mode_tests.rs"]
 mod zoom_reset_all_keeps_mode_tests;
+
+#[cfg(test)]
+#[path = "pencil_default_pressure_tests.rs"]
+mod pencil_default_pressure_tests;

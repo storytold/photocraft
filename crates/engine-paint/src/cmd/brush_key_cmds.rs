@@ -31,10 +31,12 @@ fn size_step(size: f32, up: bool) -> f32 {
     if up { steps.find(|&next| next > size).unwrap_or(MAX_SIZE) } else { steps.rfind(|&next| next < size).unwrap_or(1.0) }
 }
 
-/// ⇧[ / ⇧]: to the previous or next quarter (0, 25, 50, 75, 100 %).
+/// ⇧[ / ⇧]: to the largest quarter (0, 25, 50, 75, 100 %) below the hardness, or the smallest one
+/// above it (#17694). A hardness within a hair of a quarter counts as that quarter.
 fn hardness_step(hardness: f32, up: bool) -> f32 {
-    let quarter = (hardness * 4.0).round();
-    let next = if up { quarter + 1.0 } else { quarter - 1.0 };
+    let quarters = hardness * 4.0;
+    let quarters = if (quarters - quarters.round()).abs() < 1e-3 { quarters.round() } else { quarters };
+    let next = if up { quarters.floor() + 1.0 } else { quarters.ceil() - 1.0 };
     next.clamp(0.0, 4.0) / 4.0
 }
 
@@ -189,6 +191,10 @@ mod bracket_steps_tests;
 mod brush_hardness_keys_sampled_tests;
 
 #[cfg(test)]
+#[path = "brush_key_cmds/hardness_snap_tests.rs"]
+mod hardness_snap_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -207,7 +213,7 @@ mod tests {
         assert_eq!(size_step(125.0, false), 100.0);
         assert_eq!(size_step(MAX_SIZE, true), MAX_SIZE, "never past the largest brush");
         assert_eq!(hardness_step(0.5, true), 0.75);
-        assert_eq!(hardness_step(0.6, false), 0.25, "snaps to the quarter below the nearest");
+        assert_eq!(hardness_step(0.6, false), 0.5, "goes to the quarter below (#17694)");
         assert_eq!(hardness_step(1.0, true), 1.0);
         assert_eq!(hardness_step(0.0, false), 0.0);
     }

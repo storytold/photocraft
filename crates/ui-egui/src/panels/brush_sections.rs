@@ -233,7 +233,14 @@ impl Pane<'_> {
     /// `Control: [Off ▾] [25] [~]`, with this dynamic's response curve editor under it while it is open.
     /// `angle` offers the direction controls (Photoshop only has them for Angle Jitter).
     fn control_row(&mut self, ui: &mut Ui, id: &'static str, d: &mut Dynamic, angle: bool) {
-        let n = if angle || matches!(d.control, Control::InitialDirection | Control::Direction) { 8 } else { 6 };
+        // Flow and Opacity offer five controls (#17757). A saved controller remains in `d` until the user edits it.
+        let n = if matches!(id, "brush-opacity-ctl" | "brush-flow-ctl") {
+            5
+        } else if angle || matches!(d.control, Control::InitialDirection | Control::Direction) {
+            8
+        } else {
+            6
+        };
         let controls: Vec<DynamicControl<Control>> = CONTROLS[..n]
             .iter()
             .map(|(control, label)| {
@@ -248,11 +255,29 @@ impl Pane<'_> {
         let open = self.app.ui.brush_curves_open.contains(id);
         let shaped = !d.curve.is_linear();
         let mut steps = f64::from(d.fade_steps);
-        let row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped).show(ui);
-        if self.out.note_events(&row.steps) {
-            d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
+        // The chooser restricts new selections, not editing of a loaded Rotation response curve.
+        let legacy_curve = !angle && d.control == Control::Rotation && matches!(id, "brush-opacity-ctl" | "brush-flow-ctl");
+        let mut draw_row = |ui: &mut Ui| {
+            let row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped).show(ui);
+            if self.out.note_events(&row.steps) {
+                d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
+            }
+            row.curve_toggled
+        };
+        let mut curve_toggled = false;
+        if legacy_curve {
+            Row::new().show(ui, |ui, _| {
+                curve_toggled |= draw_row(ui);
+                let toggle = craft::ui::buttons::ToggleButton::new(tl!("Response curve"), Bind::given(open || shaped))
+                    .icon(craft::ui::primitives::IconSpec::svg(craft::behavior::IconId::new("spline")))
+                    .icon_only()
+                    .show(ui);
+                curve_toggled |= !toggle.events.is_empty();
+            });
+        } else {
+            curve_toggled = draw_row(ui);
         }
-        let open = if row.curve_toggled {
+        let open = if curve_toggled {
             if !self.app.ui.brush_curves_open.remove(id) {
                 self.app.ui.brush_curves_open.insert(id);
             }
@@ -260,7 +285,7 @@ impl Pane<'_> {
         } else {
             open
         };
-        let shows_curve = controls.iter().any(|entry| entry.value == d.control && entry.curve);
+        let shows_curve = (legacy_curve && d.control == Control::Rotation) || controls.iter().any(|entry| entry.value == d.control && entry.curve);
         if open && shows_curve {
             let mut points = d.curve.points();
             if self.out.note_events(&pressure_curve_ui::editor(ui, tl!("Response curve"), &mut points)) {

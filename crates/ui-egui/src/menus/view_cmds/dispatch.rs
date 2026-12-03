@@ -1,4 +1,5 @@
 use craft::ui::shell::ScreenMode;
+use photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND;
 use photocraft_engine::prefs::FontPreview;
 
 use super::arrange::{arrange, command as arrange_command, layout_checked};
@@ -132,6 +133,9 @@ pub fn leave_full_screen_without_document(app: &mut PhotocraftApp) {
 }
 
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    if id == SHOW_NAMES_COMMAND {
+        return Some(!app.session.prefs().artboard_names_hidden);
+    }
     let o = &app.ui.view;
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
@@ -344,6 +348,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             o.extras = true;
             app.ui.extras.grid = true;
             app.ui.extras.guides = true;
+            app.session.prefs.edit(|prefs| prefs.artboard_names_hidden = false);
             return Ok(json!(true));
         }
         let slot = show_slot(&mut o.show, k).ok_or("unknown Show item")?;

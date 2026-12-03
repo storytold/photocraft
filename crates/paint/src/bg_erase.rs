@@ -228,10 +228,21 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
             }
         }
         if limits != Limits::Discontiguous {
-            keep_connected(&mut reach, w, h, (cx.clamp(r.x0, r.x1 - 1) - r.x0) as usize, (cy.clamp(r.y0, r.y1 - 1) - r.y0) as usize);
-            for (wv, rv) in weight.iter_mut().zip(&reach) {
-                if *rv <= 0.0 {
+            let (sx, sy) = ((cx.clamp(r.x0, r.x1 - 1) - r.x0) as usize, (cy.clamp(r.y0, r.y1 - 1) - r.y0) as usize);
+            // Contiguous erases what lies behind a partly matching pixel only as strongly as the
+            // weakest pixel on the way from the tip centre (#18063). Find Edges keeps the plain
+            // connected / not connected rule.
+            let barrier = limits == Limits::Contiguous;
+            if barrier {
+                strongest_paths(&mut reach, w, h, sx, sy);
+            } else {
+                keep_connected(&mut reach, w, h, sx, sy);
+            }
+            for (i, wv) in weight.iter_mut().enumerate() {
+                if reach[i] <= 0.0 {
                     *wv = 0.0;
+                } else if barrier && i != sy * w + sx {
+                    *wv = wv.min(path_strength(&reach, w, h, i));
                 }
             }
         }
@@ -265,6 +276,12 @@ fn decontaminate(c: &mut [f32], sampled: &[f32], keep: f32, float: bool) {
         let d = (*v - s * (1.0 - keep)) / keep;
         *v = if d.is_finite() { d.clamp(0.0, hi) } else { v.clamp(0.0, hi) };
     }
+}
+
+/// The 4-neighbours of pixel `i` in a `w` × `h` grid.
+fn neighbours(i: usize, w: usize, h: usize) -> impl Iterator<Item = usize> {
+    let (x, y) = (i % w, i / w);
+    [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)].into_iter().flatten()
 }
 
 /// Zeroes the weights not 4-connected to `(sx, sy)` through non-zero weights.
@@ -303,6 +320,58 @@ fn keep_connected(weight: &mut [f32], w: usize, h: usize, sx: usize, sy: usize) 
     }
 }
 
+/// Like [`keep_connected`], but each kept weight becomes the strength of the strongest path to it:
+/// the largest, over all such paths, of the smallest weight on the path, its own included. The
+/// start pixel itself is not a barrier: it becomes infinite, so it caps nothing.
+fn strongest_paths(weight: &mut [f32], w: usize, h: usize, sx: usize, sy: usize) {
+    use std::collections::BinaryHeap;
+    let n = w * h;
+    let mut best = vec![0.0f32; n];
+    let si = sy * w + sx;
+    if weight.get(si).is_some_and(|v| *v > 0.0) {
+        // Widest-path search, strongest first. Weights are non-negative, whose bit patterns sort
+        // like their values (infinity too). Pixels as strong as the one being visited go on a plain
+        // stack: in a large uniform area that is almost every pixel, so the heap stays small.
+        let mut done = vec![false; n];
+        let mut heap = BinaryHeap::new();
+        best[si] = f32::INFINITY;
+        heap.push((best[si].to_bits(), si));
+        let mut stack = Vec::new();
+        while let Some((bits, i)) = heap.pop() {
+            if done[i] || f32::from_bits(bits) < best[i] {
+                continue;
+            }
+            stack.push(i);
+            while let Some(c) = stack.pop() {
+                if done[c] {
+                    continue;
+                }
+                done[c] = true;
+                let level = best[c];
+                for j in neighbours(c, w, h) {
+                    let v = level.min(weight[j]);
+                    if done[j] || v <= best[j] {
+                        continue;
+                    }
+                    best[j] = v;
+                    if v >= level {
+                        stack.push(j);
+                    } else {
+                        heap.push((v.to_bits(), j));
+                    }
+                }
+            }
+        }
+    }
+    weight.copy_from_slice(&best);
+}
+
+/// How strongly the strongest path from the tip centre reaches pixel `i` before it: the largest
+/// [`strongest_paths`] strength among its 4-neighbours (infinite for the start pixel's neighbours).
+fn path_strength(strength: &[f32], w: usize, h: usize, i: usize) -> f32 {
+    neighbours(i, w, h).map(|j| strength[j]).fold(0.0, f32::max)
+}
+
 #[cfg(test)]
 #[path = "bg_erase_protect_foreground_tests.rs"]
 mod protect_foreground_tests;
@@ -322,6 +391,10 @@ mod decontamination_tests;
 #[cfg(test)]
 #[path = "bg_erase_lowest_pressure_tests.rs"]
 mod lowest_pressure_tests;
+
+#[cfg(test)]
+#[path = "bg_erase_contiguous_barrier_tests.rs"]
+mod contiguous_barrier_tests;
 
 #[cfg(test)]
 mod tests {
