@@ -104,6 +104,9 @@ fn recent_fonts_tab_clamps_and_alerts_but_invalid_text_and_zero_do_not_alert() {
     assert_eq!(h.query_all_by_role(Role::AlertDialog).count(), 0);
     assert_eq!(drafted(&h), 84);
     assert_eq!(field(&h, "en").accesskit_node().value().as_deref(), Some("84"));
+    type_and_tab(&mut h, "en", "2.5");
+    assert_eq!(drafted(&h), 3);
+    dismiss_alert(&mut h, "en");
     type_and_tab(&mut h, "en", "0");
     assert_eq!(h.query_all_by_role(Role::AlertDialog).count(), 0);
     assert_eq!(drafted(&h), 0);

@@ -248,7 +248,12 @@ fn recent_fonts_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let Some((lo, hi)) = prefs::range(RECENT_FONTS) else { return };
     let stored: u32 = draft.get(RECENT_FONTS).unwrap_or_else(|| prefs::TypePrefs::default().recent_fonts);
     let env = Env::of(ui);
-    let codec = NumberCodec::new(env.units().reader(None), 0);
+    let reader = env.units().reader(None);
+    let mut codec = NumberCodec::new(reader.clone(), 0);
+    if env.format().separators() == (',', Some('.')) {
+        // This field drops grouping periods even when they precede fewer than three digits.
+        codec = codec.parse_with(move |text| reader.read(&text.replace('.', ""), Some(f64::from(stored))).ok());
+    }
     let label = Word::keyed("setting.type.recentFonts", "Recent fonts");
     let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).show(ui);
     if let Some(next) = shown.edit.events.landed().copied().flatten()
