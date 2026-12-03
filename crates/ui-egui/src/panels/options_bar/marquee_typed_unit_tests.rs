@@ -9,13 +9,14 @@ use photocraft_engine::prefs::Unit;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::app::framework::BuildApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The options bar of the Rectangular Marquee in Fixed Size, 100 x 50 px in `unit`, over an 800 x 600 px document
 /// at 72 ppi.
 fn harness(unit: Unit) -> H {
-    let mut app = PhotocraftApp::with_context(egui::Context::default(), photocraft_engine::Session::new(), crate::Services::default());
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "resolution": 72})).unwrap();
     app.sync_views();
     app.ui.tool = crate::state::Tool::RectMarquee;
