@@ -891,6 +891,8 @@ pub mod targa_options_ui;
 #[cfg(test)]
 mod tests;
 pub mod tiff_options_ui;
+#[cfg(test)]
+mod vector_mask_trash_skip_tests;
 pub mod vp_ui;
 pub mod wide_angle_ui;
 
