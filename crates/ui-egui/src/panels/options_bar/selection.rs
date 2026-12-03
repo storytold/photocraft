@@ -353,3 +353,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
     }
     true
 }
+
+#[cfg(test)]
+#[path = "marquee_size_unit_label_tests.rs"]
+mod marquee_size_unit_label_tests;
