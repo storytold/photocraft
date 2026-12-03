@@ -170,6 +170,13 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if several_layers_block(&st.doc, st.selected_layers(), id) {
         return true;
     }
+    // Both convert commands remake the layer's text shape, which an open editing session holds the
+    // caret and the selected range in: Photoshop greys them while the Type tool is editing and
+    // enables them again by layer kind once the edit is committed or cancelled (#18339). The other
+    // Type menu entries stay enabled while editing, as they do there.
+    if matches!(id, "type.convertToParagraphText" | "type.convertToPointText") && app.ui.text_edit.is_some() {
+        return true;
+    }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
     // object with a stored warp, as the reference greys them there (#12494, #12942).
     if matches!(
@@ -563,3 +570,7 @@ mod warp_split_enable_tests;
 #[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
 mod several_layers_distort_greyed_tests;
+
+#[cfg(test)]
+#[path = "type_convert_editing_greyed_tests.rs"]
+mod type_convert_editing_greyed_tests;
