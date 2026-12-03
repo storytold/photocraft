@@ -2,14 +2,48 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn old_raw_defaults_keep_the_sidecar_read_only_state() {
-    let old: photocraft_engine::prefs::RawDefaults = serde_json::from_value(json!({"writeXmpSidecars": false})).unwrap();
-    assert!(!old.write_xmp_sidecars);
-    assert!(!old.ignore_xmp_sidecars, "a missing field does not turn legacy read-only into Ignore");
+fn the_raw_preferences_offer_only_the_two_supported_sidecar_choices() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use photocraft_engine::prefs::SavedPrefsExt;
+
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut session = photocraft_engine::Session::new();
+        session.load_prefs_json(r#"{"interface":{"language":"en"},"rawDefaults":{"writeXmpSidecars":false}}"#).unwrap();
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default());
+        crate::prefs::prefs_ui::open_preferences(&mut app, "rawDefaults");
+        app
+    });
+    h.run_steps(4);
+    let sidecars = h.get_by_role_and_label(Role::ComboBox, "Sidecars");
+    assert_eq!(sidecars.accesskit_node().value().as_deref(), Some("Ignore sidecar XMP files"), "old settings that disable writing select Ignore");
+    sidecars.click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Ignore sidecar XMP files").is_some());
+    assert!(h.query_by_label("Use sidecars, write only on Done").is_none());
+    assert!(h.query_by_label("Embed XMP in DNG").is_none());
+    h.get_by_label("Always use sidecar XMP files").click();
+    h.run_steps(4);
+    crate::prefs::prefs_ui::apply_window(h.state_mut()).unwrap();
+    let saved = &h.state().session.prefs().raw_defaults;
+    assert!(saved.write_xmp_sidecars && !saved.ignore_xmp_sidecars, "picking Always switches both saved flags");
 }
 
 #[test]
-fn sidecar_choice_round_trips_and_keeps_legacy_prefs_set_semantics() {
+fn old_raw_defaults_reload_as_the_canonical_ignore_state() {
+    use photocraft_engine::prefs::SavedPrefsExt;
+
+    let mut session = photocraft_engine::Session::new();
+    session.load_prefs_json(r#"{"rawDefaults":{"writeXmpSidecars":false}}"#).unwrap();
+    let mut restored = photocraft_engine::Session::new();
+    restored.load_prefs_json(&session.prefs_to_json()).unwrap();
+    let raw = &restored.prefs().raw_defaults;
+    assert!(!raw.write_xmp_sidecars && raw.ignore_xmp_sidecars, "legacy write opt-outs reload as Ignore");
+}
+
+#[test]
+fn both_sidecar_preferences_select_only_the_two_supported_states() {
     let (mut app, _) = raw_app();
     app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
     assert!(app.session.prefs().raw_defaults.ignore_xmp_sidecars);
@@ -20,22 +54,23 @@ fn sidecar_choice_round_trips_and_keeps_legacy_prefs_set_semantics() {
     assert!(app.session.prefs().raw_defaults.write_xmp_sidecars);
     assert!(!app.session.prefs().raw_defaults.ignore_xmp_sidecars);
 
-    // The intermediate read-only state remains distinguishable from Ignore.
+    // A legacy pair opts out and becomes Ignore instead of exposing a third policy.
     app.run("prefs.set", json!({"values": {"rawDefaults.writeXmpSidecars": false, "rawDefaults.ignoreXmpSidecars": false}})).unwrap();
     assert!(!app.session.prefs().raw_defaults.write_xmp_sidecars);
-    assert!(!app.session.prefs().raw_defaults.ignore_xmp_sidecars);
+    assert!(app.session.prefs().raw_defaults.ignore_xmp_sidecars);
 
-    // Older clients use only writeXmpSidecars: true means use/write sidecars; false means read-only.
-    app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
-    app.run("prefs.set", json!({"path": "rawDefaults.writeXmpSidecars", "value": true})).unwrap();
+    // Either key can select the policy on its own, including through a section object and reset.
+    app.run("prefs.set", json!({"path": "rawDefaults", "value": {"ignoreXmpSidecars": false}})).unwrap();
     assert!(app.session.prefs().raw_defaults.write_xmp_sidecars);
     assert!(!app.session.prefs().raw_defaults.ignore_xmp_sidecars);
     app.run("prefs.set", json!({"path": "rawDefaults.writeXmpSidecars", "value": false})).unwrap();
     assert!(!app.session.prefs().raw_defaults.write_xmp_sidecars);
+    assert!(app.session.prefs().raw_defaults.ignore_xmp_sidecars);
+    app.run("prefs.reset", json!({"path": "rawDefaults.ignoreXmpSidecars"})).unwrap();
+    assert!(app.session.prefs().raw_defaults.write_xmp_sidecars);
     assert!(!app.session.prefs().raw_defaults.ignore_xmp_sidecars);
 
     // A rejected sibling change cannot leave the preference half-normalized.
-    app.run("prefs.set", json!({"path": "rawDefaults.writeXmpSidecars", "value": true})).unwrap();
     assert!(app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.colorSpace": "unsupported"}}),).is_err());
     assert!(app.session.prefs().raw_defaults.write_xmp_sidecars);
     assert!(!app.session.prefs().raw_defaults.ignore_xmp_sidecars);
@@ -83,9 +118,9 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
     assert_eq!((st.doc.size.width, st.doc.size.height), (48, 32), "the no-dialog path ignores the crop too");
     assert_eq!(st.saved_revision, st.revision);
 
-    // Explicit Done is still a user-requested sidecar write in the legacy modes, but Ignore blocks it
-    // before checking whether an adjacent file belongs to PhotoCraft.
+    // The old write preference also opts out of sidecars on explicit Done.
     app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": true})).unwrap();
+    app.run("prefs.set", json!({"path": "rawDefaults.writeXmpSidecars", "value": false})).unwrap();
     let fourth_path = dir.join("IMG_0103.cr2").to_string_lossy().into_owned();
     std::fs::write(&fourth_path, &dng).unwrap();
     open_dialog_at(&mut app, &ctx, &dng, &fourth_path);

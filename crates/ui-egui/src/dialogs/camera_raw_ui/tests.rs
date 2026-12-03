@@ -1021,7 +1021,7 @@ fn a_sidecar_fills_the_dialog_and_open_writes_it_back() {
     assert_eq!(w[0].0, sidecar_path(&raw_path));
     let text = String::from_utf8(w[0].1.clone()).unwrap();
     assert!(text.contains("crs:Exposure2012=\"+1.50\"") && text.contains("crs:Contrast2012=\"+15\"") && text.contains("crs:ShadowTint=\"+20\""), "{text}");
-    // A DNG keeps its settings inside: no sidecar beside it. And the preference turns writing off.
+    // No sidecar is written beside a DNG, and the preference turns off other sidecar writes.
     written.lock().unwrap().clear();
     let dng_path = dir.join("IMG_0009.dng").to_string_lossy().into_owned();
     std::fs::write(&dng_path, &dng).unwrap();
@@ -1038,7 +1038,8 @@ fn a_sidecar_fills_the_dialog_and_open_writes_it_back() {
     open_raw(&mut app, &ctx, raw).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 30}, "commit": true}})).unwrap().unwrap();
     assert!(written.lock().unwrap().is_empty(), "the preference stops the write");
-    // Without the dialog, the sidecar still develops the file.
+    // With sidecars enabled and the dialog off, the sidecar still develops the file.
+    app.run("prefs.set", json!({"path": "rawDefaults.writeXmpSidecars", "value": true})).unwrap();
     app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
     let before = app.session.documents().len();
     app.open_file(&raw_path, &dng).unwrap();
@@ -1474,13 +1475,11 @@ fn save_and_load_settings_round_trip_through_xmp_files() {
     assert_eq!(shown(&app).clarity, 25.0);
 }
 
-/// Done keeps the settings in the raw's sidecar and opens nothing,
-/// even with the preference that writes sidecars on Open turned off.
+/// Done keeps the settings in the raw's sidecar and opens nothing when sidecars are in use.
 #[test]
 fn done_saves_the_sidecar_and_opens_nothing() {
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("done", None);
     let ctx = app.ctx().clone();
-    app.run("prefs.set", json!({"path": "rawDefaults.writeXmpSidecars", "value": false})).unwrap();
     let before = app.session.documents().len();
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
     let set = json!({"contrast": 20, "clarity": 15});

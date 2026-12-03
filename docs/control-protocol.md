@@ -668,10 +668,12 @@ opened). Unknown `ui` or settings properties, non-boolean `before` / `auto` / `c
 least one level apart. Commit dispatches one `filter.cameraRaw` engine command; a failed commit
 keeps the dialog open for correction. Nothing else writes document history.
 
-A raw file opened from a path reads its sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`, Camera
-Raw's `crs:` settings) into the open-time dialog, and Open writes changed settings back
-(Preferences › Camera Raw Defaults › Write xmp sidecars). It never writes beside a DNG, over a
-sidecar another application wrote (a notice says it was kept), or for a control or MCP request.
+With **Always use sidecar XMP files** in Preferences › RAW Defaults › Sidecars, a raw file opened
+from a path reads its sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`) and Open or Done writes changed
+settings back. **Ignore sidecar XMP files** skips those reads and writes. Older settings with
+`rawDefaults.writeXmpSidecars` off select Ignore. PhotoCraft cannot write embedded DNG XMP, and
+does not write a sidecar beside a DNG, over another application's sidecar, or for a control or
+MCP request.
 Open also applies the other Camera Raw Defaults (Sharpen For as part of the Camera Raw step, then
 colour space, bit depth and Open as Smart Object, so the step works on the pixels the dialog
 previewed; Apply auto tone fills the dialog), reported as `defaults` in the commit's reply; the

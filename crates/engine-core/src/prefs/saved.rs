@@ -252,6 +252,9 @@ impl SavedPrefsExt for Session {
     fn set_saved_prefs(&mut self, saved: SavedPrefs) -> Vec<InvalidPref> {
         let SavedPrefs { mut prefs, color_settings, presets } = saved;
         let mut invalid = Vec::new();
+        // The retired read-only mode becomes Ignore, preserving the user's opt-out from automatic writes.
+        let raw = &mut prefs.raw_defaults;
+        raw.set_ignore_sidecars(raw.ignore_xmp_sidecars || !raw.write_xmp_sidecars);
         // An Effect Cache the field no longer accepts (above the 32-bit cap, saved before the cap
         // or by a 64-bit build; a hand-edited 0) loads as the nearest value it does. Otherwise
         // Apply from another Preferences tab, which validates every value, would reject it.
