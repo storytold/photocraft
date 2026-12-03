@@ -14,6 +14,9 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
+use crate::ink::NO_TILT;
+pub use crate::ink::{PEN_MASK_TILT_X, PEN_MASK_TILT_Y, decode_tilt, encode_tilt};
+
 static BARREL_DOWN: AtomicBool = AtomicBool::new(false);
 
 /// The pointer id of the pen last seen, or [`NO_PEN`]. Ids come from a 16-bit field, so
@@ -23,7 +26,6 @@ const NO_PEN: u32 = u32::MAX;
 
 /// The pen's tilt last reported, as [`encode_tilt`] stores it, or [`NO_TILT`].
 static PEN_TILT: AtomicU32 = AtomicU32::new(NO_TILT);
-const NO_TILT: u32 = u32::MAX;
 
 /// The pen end last reported, as [`encode_end`] stores it.
 static PEN_END: AtomicU8 = AtomicU8::new(0);
@@ -128,12 +130,6 @@ pub const WM_POINTERDOWN: u32 = 0x0246;
 pub const WM_POINTERUP: u32 = 0x0247;
 /// `WM_POINTERLEAVE` (winuser.h).
 pub const WM_POINTERLEAVE: u32 = 0x024A;
-
-/// `PEN_MASK_TILT_X` (winuser.h): `POINTER_PEN_INFO::tiltX` is valid.
-pub const PEN_MASK_TILT_X: u32 = 0x00000004;
-
-/// `PEN_MASK_TILT_Y` (winuser.h): `POINTER_PEN_INFO::tiltY` is valid.
-pub const PEN_MASK_TILT_Y: u32 = 0x00000008;
 
 /// `PEN_FLAG_BARREL` (winuser.h): the barrel button of the pen is pressed.
 pub const PEN_FLAG_BARREL: u32 = 0x00000001;
@@ -365,32 +361,9 @@ pub fn take_pen_end() -> Option<bool> {
     decode_end(CONTACT_END.swap(encode_end(None), Ordering::Relaxed)).or_else(pen_end)
 }
 
-/// Pure encoding of the pen's tilt in degrees (`tiltX`, `tiltY`: -90..90, +x to the right, +y
-/// towards the user) for the atomic the hooks share with the UI thread. A tilt the pen does not
-/// report (`pen_mask` without `PEN_MASK_TILT_X`/`_Y`) is 0 on that axis.
-pub fn encode_tilt(pen_mask: u32, tilt_x: i32, tilt_y: i32) -> u32 {
-    let axis = |valid: bool, v: i32| if valid { v.clamp(-90, 90) as i16 as u16 as u32 } else { 0 };
-    axis(pen_mask & PEN_MASK_TILT_X != 0, tilt_x) | (axis(pen_mask & PEN_MASK_TILT_Y != 0, tilt_y) << 16)
-}
-
-/// The tilt [`encode_tilt`] stored, or `None` for [`NO_TILT`].
-pub fn decode_tilt(v: u32) -> Option<(i32, i32)> {
-    (v != NO_TILT).then_some(((v & 0xFFFF) as u16 as i16 as i32, (v >> 16) as u16 as i16 as i32))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tilt_is_packed_clamped_and_masked() {
-        let both = PEN_MASK_TILT_X | PEN_MASK_TILT_Y;
-        assert_eq!(decode_tilt(encode_tilt(both, -35, 60)), Some((-35, 60)));
-        assert_eq!(decode_tilt(encode_tilt(both, -200, 200)), Some((-90, 90)), "clamped to the documented range");
-        assert_eq!(decode_tilt(encode_tilt(PEN_MASK_TILT_X, 20, 45)), Some((20, 0)), "an axis the pen does not report is upright");
-        assert_eq!(decode_tilt(encode_tilt(0, 20, 45)), Some((0, 0)));
-        assert_eq!(decode_tilt(NO_TILT), None, "no pen in range");
-    }
 
     const POINTER_FLAG_INCONTACT: u32 = 0x0004;
     const POINTER_FLAG_FIRSTBUTTON: u32 = 0x0010;
