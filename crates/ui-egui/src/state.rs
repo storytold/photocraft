@@ -483,7 +483,7 @@ pub struct UiState {
     #[serde(skip)]
     pub brush_curves_open: BTreeSet<&'static str>,
     /// Brushes panel: list or grid, zoom, collapsed groups and the search filter. Starts as a list.
-    #[serde(default = "brushes_list")]
+    #[serde(default = "brushes_list", deserialize_with = "crate::brush_panel::brushes::deserialize_state")]
     pub(crate) brushes_panel: Tracked<PresetState<BrushKey>>,
     /// Marquee options-bar mode: 0 new, 1 add, 2 subtract, 3 intersect (modifier keys override).
     #[serde(default)]

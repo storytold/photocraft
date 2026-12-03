@@ -13,6 +13,11 @@ use crate::procedural::{bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_ti
 /// Preset groups, in panel order (#17654).
 pub const GROUPS: [&str; 4] = ["General Brushes", "Dry Media Brushes", "Wet Media Brushes", "Special Effects Brushes"];
 
+/// The current name of a built-in group saved before the Brushes suffix was added.
+pub fn renamed_builtin_group(group: &str) -> Option<&'static str> {
+    ["General", "Dry Media", "Wet Media", "Special Effects"].iter().position(|old| *old == group).map(|index| GROUPS[index])
+}
+
 fn preset(group: &str, name: &str, brush: BrushSettings) -> BrushPreset {
     BrushPreset {
         name: name.to_string(),
