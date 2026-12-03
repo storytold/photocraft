@@ -129,7 +129,7 @@ fn bare_caret_metric_keys_keep_the_other_metric_outside_the_authored_range() {
         edit_at_caret(&mut h, 4);
         press(&mut h, mods, key);
         assert_eq!(runs(&h, id), vec![("ABCDEFGH\nIJKLMNOP".into(), size, shift, None)]);
-        super::host::type_text(h.state_mut(), "X");
+        crate::tools::type_tool::host::type_text(h.state_mut(), "X");
         super::commit(h.state_mut());
         assert_eq!(
             runs(&h, id),
