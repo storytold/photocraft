@@ -94,9 +94,9 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         crate::paint_mouse::sync_tool_brush(app);
         app.ui.tool_brushes.retain(|(t, _)| *t != tool);
         // Reset the tip but keep Pressure for Size and Pressure for Opacity for the Eraser
-        // (#17700) and Art History Brush (#18335). Background Eraser keeps only Size (#18058).
+        // (#17700), Pencil (#17768) and Art History Brush (#18335). Background Eraser keeps only Size (#18058).
         let brush = &app.session.tools.brush;
-        let keep_opacity = matches!(tool, Tool::Eraser | Tool::ArtHistoryBrush);
+        let keep_opacity = matches!(tool, Tool::Eraser | Tool::ArtHistoryBrush | Tool::Pencil);
         let size = (keep_opacity || tool == Tool::BackgroundEraser).then_some(brush.pressure_size);
         let opacity = keep_opacity.then_some(brush.pressure_opacity);
         reset_session_brush(app);
@@ -498,6 +498,10 @@ mod eraser_reset_keeps_pressure_tests;
 #[cfg(test)]
 #[path = "art_history_reset_keeps_pressure_tests.rs"]
 mod art_history_reset_keeps_pressure_tests;
+
+#[cfg(test)]
+#[path = "pencil_reset_keeps_pressure_tests.rs"]
+mod pencil_reset_keeps_pressure_tests;
 
 #[cfg(test)]
 #[path = "bg_eraser_reset_pressure_tests.rs"]
