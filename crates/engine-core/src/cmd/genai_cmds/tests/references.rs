@@ -216,12 +216,13 @@ fn a_recorded_fill_that_had_references_is_refused_not_run_without_them() {
 
 #[test]
 fn a_recorded_fill_with_references_is_refused_when_its_action_plays() {
+    use crate::actions_cmds::ActionsExt;
     let (mut s, f) = selected(fake([0, 0, 255]));
     let a = picture(8, 8, [255, 0, 0], Format::Png);
     s.execute(FILL, json!({"prompt": "a boat", "variations": 1, "references": [entry(&a)]})).unwrap();
     // The step as an action records it: the fill's journal entry.
     let step = s.journal.iter().rev().find(|(id, _)| id == FILL).cloned().expect("the fill is journaled");
-    s.actions.list.push(crate::cmd::actions_cmds::Action::new("Fill", vec![step]));
+    s.actions_mut().list.push(crate::cmd::actions_cmds::Action::new("Fill", vec![step.into()])).unwrap();
     let played = s.execute("actions.play", json!({"action": "Fill"})).unwrap();
     assert!(played.get("failed").is_some(), "the fill step fails: {played}");
     assert_eq!(f.sent.lock().unwrap().len(), 1, "only the recorded fill was sent");
