@@ -310,7 +310,12 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
 fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     let brush = (*app.session.tools.brush).clone();
     let doc_mode = app.session.active().map(|st| st.doc.mode);
-    let entries = fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), doc_mode);
+    let entries = if tool == Tool::HistoryBrush {
+        fill::history_brush_mode_entries(doc_mode)
+    } else {
+        let threshold = doc_mode == Some(photocraft_doc::ColorMode::Indexed) && matches!(tool, Tool::CloneStamp | Tool::PatternStamp);
+        fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), threshold)
+    };
     if !entries.is_empty() {
         let current = if tool == Tool::Healing && app.ui.tool_options.healing_replace {
             PaintMode::HealingReplace
