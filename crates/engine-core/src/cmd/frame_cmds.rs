@@ -174,11 +174,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
             let name = opts.name.clone().unwrap_or_else(|| st.doc.next_layer_name("Frame"));
             let gid = s.edit("Add Frame to Layers", |doc, active| {
                 let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-                let mut image = if background {
-                    crate::smart_cmds::layer_to_smart(doc, layer)?
-                } else {
-                    crate::smart_cmds::empty_layer_to_smart(doc, layer)?
-                };
+                let mut image = if background { crate::smart_cmds::layer_to_smart(doc, layer)? } else { crate::smart_cmds::empty_layer_to_smart(doc, layer)? };
                 image.visible = true;
                 let mut frame = Layer::group(name, vec![image]);
                 opts.apply(&mut frame, false);
