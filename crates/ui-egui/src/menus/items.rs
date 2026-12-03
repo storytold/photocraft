@@ -4,6 +4,7 @@ use craft::menu::{
     Alternate, Customization, ItemKind, ItemRole, LanguageChoice, LanguageLabels, LanguageMenu, LayoutOptions, MenuBar, MenuRole, Node, Platforms, Row, Target,
     ThemeLabels, from_items, layout,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use craft::ui::contract::Tracked;
@@ -328,12 +329,13 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.systemInfo" || i.command.id == "help.about") {
         rows.insert(at, Row::separator(&["Help"]));
     }
-    // Window: the open documents in tab order, after a separator, the active one checked.
+    // Window: number the documents in opening order and keep their commands keyed to current tab positions.
     if let Some(last) = rows.iter().rposition(|i| i.path.first().map(String::as_str) == Some("Window")) {
         let active = app.session.active_index();
-        let docs = app.session.documents().iter().enumerate().map(|(i, st)| {
+        let tabs: HashMap<_, _> = app.session.documents().iter().enumerate().map(|(i, st)| (st.doc.id, (i, st))).collect();
+        let docs = app.session.document_opening_order().iter().filter_map(|id| tabs.get(id)).enumerate().map(|(ordinal, &(i, st))| {
             let current = active == Some(i);
-            Row::new(&["Window"], format!("{DOCUMENT_ITEM}{i}").as_str(), st.doc.name.clone())
+            Row::new(&["Window"], format!("{DOCUMENT_ITEM}{i}").as_str(), format!("{} {}", ordinal + 1, st.doc.name))
                 .kind(ItemKind::Check(current))
                 .enabled(!perspective_crop || current)
         });
