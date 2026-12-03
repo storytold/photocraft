@@ -1314,12 +1314,13 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         picked = Some(name.to_string());
     }
     let reset = flag(p, "reset", false);
+    let allow_zero_opacity = flag(p, "allowZeroOpacity", false);
     if reset {
         b = BrushSettings::default();
     }
     let mut patch = p.clone();
     if let Some(o) = patch.as_object_mut() {
-        for k in ["preset", "reset", "coalesce"] {
+        for k in ["preset", "reset", "coalesce", "allowZeroOpacity"] {
             o.remove(k);
         }
         if let Some(inner) = o.remove("brush") {
@@ -1333,7 +1334,10 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     b = merge_brush(&b, &patch, cmd)?;
     validate_brush(&b, cmd)?;
     // The painting tools' Opacity takes 1-100 %, as in Photoshop: a 0 % brush paints nothing (#11812).
-    b.opacity = b.opacity.max(0.01);
+    // The on-canvas HUD opacity drag is allowed to reach 0 % (#17618).
+    if !allow_zero_opacity {
+        b.opacity = b.opacity.max(0.01);
+    }
     // Loading a stored tip can fail. Finish preparing the brush before changing its identity or
     // foreground colour, so a failed pick leaves the entire current brush state intact.
     s.load_brush_tips(&mut b).map_err(|e| bad(cmd, e))?;
