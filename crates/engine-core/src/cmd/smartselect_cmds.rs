@@ -299,7 +299,20 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
         let refined = matting::refine_surface(smp, &surface, canvas, &ENHANCE, None).map_err(|e| EngineError::Other(e.to_string()))?;
         refined.map(|cut| enhance_rim(&cut, canvas)).transpose().map_err(|e| EngineError::Other(e.to_string()))
     })??;
-    let Some(region) = region else { return apply(s, "Quick Selection", None, m) };
+    let Some(region) = region else {
+        // A click on the pasteboard alone deselects, as one step (#12931). Subtract (not measured)
+        // and finding nothing on the canvas keep `apply`'s "change nothing".
+        let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
+        let off_canvas = pts.iter().all(|&(x, y)| !canvas.contains(x.floor() as i32, y.floor() as i32));
+        if off_canvas && m != SelectionMode::Subtract {
+            s.edit("Quick Selection", |doc, _| {
+                doc.selection = None;
+                Ok(())
+            })?;
+            return Ok(json!({ "selected": false, "changed": true }));
+        }
+        return apply(s, "Quick Selection", None, m);
+    };
     let bounds = region.content_bounds();
     // Only for the layer's pixels as the target: a targeted layer mask or a single channel (not
     // measured) keeps today's result.
@@ -1229,3 +1242,5 @@ mod quick_transparent_tests;
 
 #[cfg(test)]
 mod quick_edge_ring_depth_tests;
+#[cfg(test)]
+mod quick_pasteboard_tests;
