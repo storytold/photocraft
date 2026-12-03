@@ -500,19 +500,16 @@ fn a_canvas_over_the_texture_budget_records_its_reason() {
     assert_eq!(g.harness.state().render_path.history().filter(|c| c.doc == doc).count(), 1, "once, not every frame");
 }
 
-/// Frames until the active document's viewport pages are all available for drawing.
+/// Frames until the active document's viewport pages are all rendered exactly and uploaded.
 fn settle_pages(g: &mut Gpu) {
-    wait_for_pages(g, |app| {
-        let id = app.session.active().expect("document").doc.id;
-        app.streams.get(&id).is_some_and(|s| !s.busy() && s.stats.wanted > 0 && s.stats.ready == s.stats.wanted)
-    });
-}
-
-fn wait_for_pages(g: &mut Gpu, ready: impl Fn(&PhotocraftApp) -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         g.harness.step();
-        if ready(g.harness.state()) {
+        let app = g.harness.state();
+        let id = app.session.active().expect("document").doc.id;
+        // Exact and current, not only held: a quick preview held with no work outstanding is
+        // replaced by its exact page once a worker is free (runs 46638880944, 46939677017).
+        if app.streams.get(&id).is_some_and(|s| s.stats.wanted > 0 && s.settled()) {
             return;
         }
         assert!(std::time::Instant::now() < deadline, "the viewport pages didn't finish");
@@ -599,6 +596,20 @@ fn arrange(g: &mut Gpu, command: &str) {
     g.harness.run_steps(3);
 }
 
+/// Wait for both side-by-side documents without changing which document has focus.
+fn settle_shown_pages(g: &mut Gpu, shown: [DocId; 2]) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        g.harness.step();
+        let app = g.harness.state();
+        if shown.iter().all(|id| app.streams.get(id).is_some_and(|s| s.stats.wanted > 0 && s.settled())) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "the shown viewport pages didn't finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 /// #5332 review: the open documents share one texture budget rather than each having all of
 /// it. A document alone on screen keeps the whole budget; one in a background tab gives its
 /// textures up when the shown one needs the room; and documents shown side by side split it,
@@ -637,8 +648,7 @@ fn open_documents_share_one_texture_budget_with_the_shown_ones_first() {
     assert_eq!(gpu.canvas_fit(&a), Some((set, budget / 2)));
     assert_eq!(gpu.canvas_fit(&b), Some((set, budget - budget / 2)));
     let shown = [a.id, b.id];
-    let exact_pages = |app: &PhotocraftApp| shown.iter().all(|id| app.streams.get(id).is_some_and(|s| s.visible_pages_settled()));
-    wait_for_pages(&mut g, exact_pages);
+    settle_shown_pages(&mut g, shown);
     assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
     let streams = &g.harness.state().streams;
     assert!(streams.contains_key(&a.id) && streams.contains_key(&b.id), "both on pages");
@@ -653,7 +663,7 @@ fn open_documents_share_one_texture_budget_with_the_shown_ones_first() {
     let held = resident(&g);
     g.harness.state_mut().session.set_active(1);
     g.harness.run_steps(3);
-    wait_for_pages(&mut g, exact_pages);
+    settle_shown_pages(&mut g, shown);
     assert_eq!(gpu.canvas_fit(&a), Some((set, budget / 2)));
     assert_eq!(resident(&g), held, "no churn in either document on a switch");
     // Back to tabs: the shown document has the whole budget, and its texture set, again.

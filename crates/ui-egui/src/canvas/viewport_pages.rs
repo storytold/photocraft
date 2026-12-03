@@ -431,14 +431,14 @@ impl Stream {
         !self.jobs.is_empty() || !self.ready.is_empty()
     }
 
-    /// Whether every visible page is exact, current and uploaded. A preview can
-    /// still be waiting for a worker without any work queued in this stream.
+    /// No work outstanding and every page a window wants is on the GPU, exact and current. Not
+    /// `busy` alone: once the quick previews are all held, the exact pages start on a later frame
+    /// (when a worker is free), so for a while there is no work although the pages will change.
     #[cfg(test)]
-    pub(crate) fn visible_pages_settled(&self) -> bool {
-        self.stats.wanted > 0
-            && !self.busy()
+    pub fn settled(&self) -> bool {
+        !self.busy()
             && !self.views.is_empty()
-            && self.views.values().all(|(_, pages)| pages.iter().all(|p| self.pages.get(p).is_some_and(|page| page.exact && !page.dirty)))
+            && self.views.values().flat_map(|(_, wanted)| wanted).all(|p| self.pages.get(p).is_some_and(|q| q.exact && !q.dirty))
     }
 
     /// The finished pages to upload this frame: at most [`UPLOADS_PER_FRAME`], and
@@ -790,7 +790,7 @@ mod tests {
         });
         assert!(!stream.busy());
         assert_eq!(stream.stats.ready, stream.stats.wanted);
-        assert!(!stream.visible_pages_settled());
+        assert!(!stream.settled());
 
         let mut started = Vec::new();
         stream.view(1, &wanted);
@@ -800,11 +800,11 @@ mod tests {
         stream.tx.send(done(id, epoch, true, 4)).unwrap();
         stream.view(1, &wanted);
         stream.update(&wanted, true, |_, _, _, _, _| panic!("nothing left to render"));
-        assert!(!stream.visible_pages_settled(), "the exact result has not been uploaded yet");
+        assert!(!stream.settled(), "the exact result has not been uploaded yet");
         let uploads = stream.take_uploads(&wanted, 16);
         assert_eq!(uploads.len(), 1);
         stream.uploaded(&uploads[0], 100, true);
-        assert!(stream.visible_pages_settled());
+        assert!(stream.settled());
     }
 
     #[test]
