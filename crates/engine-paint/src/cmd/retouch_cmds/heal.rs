@@ -220,10 +220,19 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let paint = Region::read(&src, bounds);
         if threshold {
-            let before = surf.clone();
+            let mut before = surf.clone();
             let mix =
                 photocraft_paint::retouch::CoverageMix { rect: bounds, cov: &cov, opacity: stroke.brush.opacity, selection: sel, lock_transparency: lock };
             let dmg = photocraft_paint::retouch::restore_coverage_threshold(surf, &mix, &paint, mode);
+            // The colour-table pass sets alpha to 0 or 1 and sends alpha below 0.5 to the
+            // transparent entry. Lock Transparent Pixels keeps the alpha the compositor left,
+            // partial alpha included, so map the colours as opaque and put that alpha back after.
+            let composited = lock.then(|| surf.clone());
+            if composited.is_some() {
+                // Both sides, so pixels the stroke left alone still read as unchanged.
+                set_alpha(surf, dmg, None);
+                set_alpha(&mut before, dmg, None);
+            }
             match pre.mode {
                 photocraft_color::ColorMode::Indexed => {
                     if let Some(table) = &pre.color_table {
@@ -236,6 +245,9 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 _ => {}
             }
+            if let Some(kept) = &composited {
+                set_alpha(surf, dmg, Some(kept));
+            }
             Ok(dmg)
         } else {
             Ok(restore_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
@@ -246,6 +258,33 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         r["fromLive"] = json!(true);
     }
     Ok(r)
+}
+
+/// Set the alpha of `surf` over `r` to the alpha of `kept`, or to opaque without one, leaving the
+/// colour channels alone.
+fn set_alpha(surf: &mut Surface, r: Rect, kept: Option<&Surface>) {
+    let fmt = surf.format();
+    if !fmt.alpha || r.is_empty() {
+        return;
+    }
+    let n = fmt.channels();
+    for tc in r.tiles() {
+        let t = tc.rect().intersect(&r);
+        if t.is_empty() || !surf.has_tiles_in(t) {
+            continue;
+        }
+        let mut data = surf.read_region(t);
+        match kept {
+            Some(kept) => {
+                let src = kept.read_region(t);
+                for (q, k) in data.chunks_exact_mut(n).zip(src.chunks_exact(n)) {
+                    q[n - 1] = k[n - 1];
+                }
+            }
+            None => data.chunks_exact_mut(n).for_each(|q| q[n - 1] = 1.0),
+        }
+        surf.write_region(t, &data);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

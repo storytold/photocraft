@@ -192,3 +192,36 @@ fn indexed_live_stroke_is_not_committed_over_the_threshold() {
     s.execute("paint.historyBrush", p).unwrap();
     assert_eq!(snapshot_pixels(&s), before, "Indexed opacity 49 drag changes no pixel, live or not");
 }
+
+#[test]
+fn indexed_threshold_keeps_locked_partial_alpha() {
+    // A layer pixel at partial alpha (as a low-flow drag can leave it) keeps that alpha under Lock
+    // Transparent Pixels, even though the colour table has a transparent entry.
+    let mut s = crate::session();
+    let mut doc = Document::with_background("idx", Size::new(80, 80), ColorMode::Indexed, SampleType::U8, c_rgb(GREY));
+    doc.color_table = Some(ColorTable { colors: vec![GREY, GREEN, RED, [0, 0, 0]], transparent: Some(3) });
+    s.add_document(doc, None);
+    s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#339933"})).unwrap();
+    // The Fill state: the later direct write below lands in the Deselect state.
+    let green_state = s.active().unwrap().history.past_len();
+    s.execute("select.deselect", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    {
+        let st = s.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(st.doc_mut());
+        let surf = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        let px = photocraft_raster::from_rgba(&surf.format(), [1.0, 0.0, 0.0, 0.25]);
+        for y in 0..80 {
+            for x in 0..80 {
+                surf.write_pixel(x, y, &px);
+            }
+        }
+    }
+    s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
+    s.execute("paint.historyBrush", json!({"points": [[40, 40]], "size": 20, "hardness": 100, "opacity": 100, "state": green_state})).unwrap();
+    let px = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(40, 40);
+    assert!(px[0] < 0.5 && px[1] > 0.5, "the click painted the green source, got {px:?}");
+    assert!((px[3] - 0.25).abs() < 0.01, "locked partial alpha kept, got {px:?}");
+}
