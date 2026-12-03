@@ -6264,8 +6264,7 @@ fn gradient_fill_set_imports_midpoints_plays_and_saves_back_unchanged() {
         "style": "radial", "angle": 30,
         "stops": [[0, "#ff0000"], [0.5, "#00ff00"], [1, "#0000ff"]],
         "transparency": [[0, 100], [1, 40]],
-        "midpoints": [0.25, 0.7],
-        "smoothness": 100
+        "midpoints": [0.25, 0.7]
     });
     normalise(&mut expected);
     assert_eq!(without_hidden(&p), expected);
@@ -6344,17 +6343,17 @@ fn gradient_fill_make_imports_plays_and_saves_back_unchanged() {
 /// #10771: PhotoCraft's own Gradient Fill steps export and load back as the same fill.
 #[test]
 fn gradient_fill_steps_export_and_import_back() {
-    let set = json!({"style": "linear", "angle": 45, "stops": [[0, "#ff0000"], [0.25, "#00ff00"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 50]], "midpoints": [0.3, 0.6]});
+    let set = json!({"style": "linear", "angle": 45, "stops": [[0, "#ff0000"], [0.25, "#00ff00"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 50]], "midpoints": [0.3, 0.6], "smoothness": 100});
     let item = export_item("gradient.fill.set", &set, "S").unwrap();
     let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(item.descriptor.as_ref().unwrap()) else { panic!("did not import") };
     let mut expected = set.clone();
-    expected["smoothness"] = json!(0);
+    expected["method"] = json!("classic");
     normalise(&mut expected);
     assert_eq!((steps[0].0.as_str(), without_hidden(&steps[0].1)), ("gradient.fill.set", expected));
     // The two-colour Make plays as the same two stops at full opacity.
     let item = export_item("layer.newFillLayer.gradient", &json!({"from": "#ff0000", "to": "#0000ff", "angle": 45}), "S").unwrap();
     let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(item.descriptor.as_ref().unwrap()) else { panic!("did not import") };
-    let mut expected = json!({"angle": 45, "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "smoothness": 0});
+    let mut expected = json!({"angle": 45, "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "method": "classic", "smoothness": 0});
     normalise(&mut expected);
     assert_eq!((steps[0].0.as_str(), without_hidden(&steps[0].1)), ("layer.newFillLayer.gradient", expected));
     // Stops replace `from` and `to` when it plays, so a Make with all three exports its stops.
@@ -6362,10 +6361,14 @@ fn gradient_fill_steps_export_and_import_back() {
     let item = export_item("layer.newFillLayer.gradient", &p, "S").unwrap();
     let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(item.descriptor.as_ref().unwrap()) else { panic!("did not import") };
     assert_eq!(steps[0].1["stops"], json!([[0.0, "#00ff00"], [1.0, "#ffffff"]]));
-    // What the event cannot hold is refused: a Set without its transparency, toolbox colours,
-    // dragged handles, a path, a midpoint off a whole percent.
+    // What the event cannot hold is refused: a Set without its transparency or (Linear) its
+    // smoothness, Smoothness on another shape, another method, toolbox colours, dragged handles,
+    // a path, a midpoint off a whole percent.
     for (id, p) in [
         ("gradient.fill.set", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]})),
+        ("gradient.fill.set", json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]]})),
+        ("gradient.fill.set", json!({"style": "radial", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "smoothness": 100})),
+        ("layer.newFillLayer.gradient", json!({"from": "#ff0000", "to": "#0000ff", "method": "perceptual", "smoothness": 100})),
         ("gradient.fill.set", json!({"stops": [[0, "foreground"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]]})),
         ("gradient.fill.set", json!({"from": [0, 0], "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]]})),
         ("gradient.fill.set", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [0.333]})),
@@ -6374,6 +6377,30 @@ fn gradient_fill_steps_export_and_import_back() {
     ] {
         assert!(export_item(id, &p, "S").is_none(), "{id}: {p}");
     }
+}
+
+/// #19911: a recorded Linear Set at Smoothness 100 (`Intr` 4096) plays Classic, whatever method
+/// the layer had; on another shape it plays the stops as they are, as before.
+#[test]
+fn recorded_linear_gradient_fill_set_plays_classic_smoothness() {
+    let radial = recorded_gradient([50, 50, 50]);
+    let mut linear = radial.clone();
+    linear.items.retain(|(k, _)| !k.is("Type"));
+    let linear = linear.with("Type", enm("GrdT", "Lnr "));
+    let imp = import(&atn::write(&one_action(vec![gradient_set(radial)])).unwrap()).unwrap();
+    let p = &imp.actions[0].steps[0].params;
+    assert!(p.get("smoothness").is_none() && p.get("method").is_none(), "{p}");
+    let mut s = crate::session();
+    s.execute("actions.load", json!({"data": b64(&atn::write(&one_action(vec![gradient_set(linear)])).unwrap())})).unwrap();
+    let p = &s.actions().list.actions()[0].steps[0].params;
+    assert_eq!((p["method"].as_str(), p["smoothness"].as_f64()), (Some("classic"), Some(100.0)));
+    s.execute("file.new", json!({"width": 16, "height": 12})).unwrap();
+    s.execute("layer.newFillLayer.gradient", json!({"from": "#000000", "to": "#ffffff", "method": "perceptual", "smoothness": 0})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "A"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let photocraft_doc::Fill::Gradient { interpolation, .. } = active_fill(&s) else { panic!("not a gradient") };
+    let i = interpolation.expect("an interpolation record");
+    assert_eq!((i.method.as_str(), i.smoothness), ("classic", 100.0));
 }
 
 /// #10771: a Noise gradient, smoothness below 100 % or a transparency midpoint stay Photoshop
