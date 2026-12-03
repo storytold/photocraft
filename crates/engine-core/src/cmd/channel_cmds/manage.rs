@@ -26,6 +26,18 @@ fn color_value(cmd: &str, p: &Value, key: &str) -> Result<Option<Color>> {
     Ok(Some(Color::rgb(c[0], c[1], c[2])))
 }
 
+/// A new channel is black outside the canvas and the selection. For the usual zero-default
+/// selection, only its stored tiles can contribute; other defaults still fill the canvas.
+fn channel_from_selection(doc: &Document) -> Surface {
+    let fmt = channel_format(doc);
+    let Some(selection) = &doc.selection else { return Surface::new(fmt) };
+    let mut area = doc.bounds();
+    if selection.format() == PixelFormat::GRAY8 && selection.default_bytes() == [0] {
+        area = area.intersect(&selection.tile_bounds());
+    }
+    plane_surface(&sel::mask_from_surface(Some(selection), area), area, fmt)
+}
+
 pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
     let fill = p.get("fill").and_then(Value::as_str).unwrap_or("black").to_string();
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
@@ -38,7 +50,7 @@ pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
         let fmt = channel_format(doc);
         let surface = match fill.as_str() {
             "white" => plane_surface(&vec![1.0; area.width() as usize * area.height() as usize], area, fmt),
-            "selection" => plane_surface(&sel::mask_from_surface(doc.selection.as_ref(), area), area, fmt),
+            "selection" => channel_from_selection(doc),
             _ => Surface::new(fmt),
         };
         let mut ch = AlphaChannel::new(name.clone().unwrap_or_else(|| next_alpha_name(doc, "Alpha")), surface);
@@ -66,13 +78,7 @@ pub(super) fn new_spot(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     let from_sel = p.get("fromSelection").and_then(Value::as_bool).unwrap_or(true);
     let i = s.edit("New Spot Channel", |doc, _| {
-        let area = doc.bounds();
-        let fmt = channel_format(doc);
-        let surface = if from_sel && doc.selection.is_some() {
-            plane_surface(&sel::mask_from_surface(doc.selection.as_ref(), area), area, fmt)
-        } else {
-            Surface::new(fmt)
-        };
+        let surface = if from_sel { channel_from_selection(doc) } else { Surface::new(channel_format(doc)) };
         let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Spot Color"));
         doc.channels.push(AlphaChannel { spot: Some((color, solidity)), ..AlphaChannel::new(name, surface) });
         Ok(doc.channels.len() - 1)
