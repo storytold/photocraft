@@ -86,3 +86,17 @@ fn canvas_and_artboard_guides_stay_plain_toggles() {
     assert_eq!(invoke(&mut app, &ctx, ARTBOARD, json!({})).unwrap(), json!(false));
     assert_eq!(flags(&app), (false, false, Some(false)));
 }
+
+#[test]
+fn canvas_guides_turned_on_after_guides_off_take_clicks() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = app.ctx().clone();
+    app.ui.view.show.canvas_guides = true;
+    app.ui.view.show.artboard_guides = true;
+    invoke(&mut app, &ctx, GUIDES, json!({})).unwrap();
+    assert!(!crate::guide_select::interactive(&app));
+
+    invoke(&mut app, &ctx, CANVAS, json!({})).unwrap();
+    assert!(app.ui.view.show.canvas_guides);
+    assert!(crate::guide_select::interactive(&app), "shown canvas guides must take clicks and snap");
+}

@@ -348,6 +348,10 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             // Showing an item turns Extras back on, as in Photoshop.
             o.extras = true;
         }
+        if k == "canvasGuides" || k == "artboardGuides" {
+            // Guides follows its two kinds, so guide selection and snapping agree with what is drawn (#18533).
+            app.ui.extras.guides = o.show.canvas_guides || o.show.artboard_guides;
+        }
         return Ok(json!(v));
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
