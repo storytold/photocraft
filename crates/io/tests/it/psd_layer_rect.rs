@@ -1,10 +1,10 @@
 //! A resaved PSD keeps each layer record's rect while the layer's pixels still fit inside it,
 //! as Photoshop does, instead of cropping margins that are zero in every channel (#10809).
 
+use craft_psd::testgen;
+use craft_psd::{ChannelData, Compression, LayerRecord, PsdFile, Rect, TaggedBlock, Version};
 use photocraft_doc::{Document, LayerContent};
 use photocraft_io::*;
-use photocraft_psd::testgen;
-use photocraft_psd::{ChannelData, Compression, LayerRecord, PsdFile, Rect, TaggedBlock, Version};
 
 /// A 3×3 pixel layer at x 1..4: an opaque centre pixel, margins zero in every channel.
 fn margins_record() -> LayerRecord {
