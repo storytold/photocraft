@@ -840,4 +840,34 @@ fn turning_the_view_off_ends_a_selection_drag() {
     pass(&mut app, vec![button(b, false)]);
     pass(&mut app, vec![]);
     assert!(app.session.documents()[0].doc.selection.is_none(), "nothing was selected at another camera");
+
+/// A pane that changes size while Free Transform is up ends it: its box is in the pixels of the old size.
+#[test]
+fn free_transform_ends_when_the_pane_resizes() {
+    let mut app = app(800, 400, Tool::Hand);
+    app.last_canvas_rect = RECT;
+    let c = RECT.center();
+    let at = latlong_at(c);
+    spot(&mut app, at, "#ff0000");
+    app.run("select.rect", json!({"x": at[0] - 12.0, "y": at[1] - 12.0, "width": 24, "height": 24})).unwrap();
+    pass(&mut app, vec![]);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert!(app.view360_xform.is_some(), "the transform is up");
+    pass(&mut app, vec![]);
+    assert!(app.view360_xform.is_some(), "it stays up at the same size");
+    pass_in(&mut app, Rect::from_min_max(Pos2::ZERO, pos2(300.0, 200.0)), vec![]);
+    assert!(app.view360_xform.is_none(), "the resize ended it");
+}
+
+/// A paste that fails (an empty clipboard) must not leave the app believing the clipboard was read for a paste.
+#[test]
+fn a_failed_paste_leaves_the_clipboard_flag_alone() {
+    let mut app = app(800, 400, Tool::Hand);
+    app.last_canvas_rect = RECT;
+    *app.session.clipboard = None;
+    app.clip_read_for_paste = false;
+    let ctx = app.ctx().clone();
+    let _ = crate::menus::invoke(&mut app, &ctx, "edit.paste", json!({}));
+    assert!(!app.clip_read_for_paste, "nothing was pasted");
 }

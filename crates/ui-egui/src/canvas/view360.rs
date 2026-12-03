@@ -442,7 +442,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let mut look = view.projection.unwrap_or_default();
     // A stroke being drawn on this canvas holds the camera: its points are in the view it started in.
     let owner = host.canvas_id();
-    let mut stroking = app.view360_stroke.as_ref().is_some_and(|s| s.owner == owner);
+    let stroking = app.view360_stroke.as_ref().is_some_and(|s| s.owner == owner);
     // So does a selection being drawn: it is committed in the view it is drawn in.
     let holding = stroking || super::view360_select::drawing(&ctx, owner) || super::view360_xform::holds_camera(app, idx);
     if !holding {
@@ -478,7 +478,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let selecting = super::view360_select::following(&ctx, owner, gesture(tool, false) == Gesture::Select);
     let gesture = gesture(tool, space);
     if stroking {
-        stroking = keep_stroke(app, &ctx, &response, [w_px, h_px]);
+        keep_stroke(app, &ctx, &response, [w_px, h_px]);
     }
     let to_view = |p: Pos2| -> [f64; 2] { [f64::from((p.x - rect.min.x) * ppp), f64::from((p.y - rect.min.y) * ppp)] };
     let size = [w_px, h_px];
@@ -525,15 +525,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     if !ctx.input(|i| i.pointer.any_down()) {
         ctx.data_mut(|d| d.remove::<[f64; 3]>(grabbed));
     }
-    if gesture == Gesture::Zoom
-        && response.clicked()
-        && let Some(p) = response.interact_pointer_pos()
-    {
-        // Narrow (Alt widens) and look at the click.
-        let vp = ViewProjection::new(look.camera(), w_px, h_px);
-        let [u, v] = vp.view_to_equirect(f64::from((p.x - rect.min.x) * ppp), f64::from((p.y - rect.min.y) * ppp), iw, ih);
-        look.look_at(u, v, iw, ih);
-        look.scale_fov(if ctx.input(|i| i.modifiers.alt) { 1.25 } else { 0.8 });
+    if gesture == Gesture::Zoom && !holding {
+        zoom_click(&ctx, &response, rect, &mut look, [w_px, h_px], [iw, ih]);
     }
     if gesture == Gesture::Look && tool != Tool::Hand && !space && (response.drag_started_by(PointerButton::Primary) || response.clicked()) {
         // Say why the tool did nothing rather than leave it a mystery.
@@ -577,11 +570,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     // With a GPU but no picture the user can't see what an edit would change, so none starts and a stroke being
     // drawn is dropped. (Without any GPU, as in the headless tests, edits still run.)
     let blind = app.gpu.is_some() && !drawn;
-    if blind && stroking {
-        app.view360_stroke = None;
-    }
     let pass = super::view360_select::Pass { rect, ppp, look: &look, vp: &vp };
     super::view360_select::ants(app, &ctx, &painter, host.canvas_id(), idx, &pass);
+    drop_when_blind(app, &ctx, idx, blind, [w_px, h_px]);
     if held && !blind {
         super::view360_xform::transform(app, &ctx, &response, &painter, rect, ppp, idx);
     } else if painting && !blind && gesture == Gesture::Move && !selecting {
@@ -624,6 +615,24 @@ struct Frame {
     owner: egui::Id,
 }
 
+/// With a GPU but no picture, the stroke being drawn and any Free Transform or Move are dropped.
+fn drop_when_blind(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, blind: bool, size: [f64; 2]) {
+    if blind {
+        app.view360_stroke = None;
+        super::view360_xform::cancel_if_asked(app, ctx, idx, size);
+    }
+}
+
+/// The Zoom tool's click: narrow the field of view (Alt widens) and look at the click.
+fn zoom_click(ctx: &egui::Context, response: &egui::Response, rect: Rect, look: &mut SphereView, view: [f64; 2], size: [f64; 2]) {
+    let (Some(p), true) = (response.interact_pointer_pos(), response.clicked()) else { return };
+    let vp = ViewProjection::new(look.camera(), view[0], view[1]);
+    let ppp = ctx.pixels_per_point();
+    let [u, v] = vp.view_to_equirect(f64::from((p.x - rect.min.x) * ppp), f64::from((p.y - rect.min.y) * ppp), size[0], size[1]);
+    look.look_at(u, v, size[0], size[1]);
+    look.scale_fov(if ctx.input(|i| i.modifiers.alt) { 1.25 } else { 0.8 });
+}
+
 /// The device-pixel size the document's own canvas last drew its 360° View at.
 pub(crate) fn pane_size(ctx: &egui::Context, doc: DocId) -> Option<[f64; 2]> {
     ctx.data(|m| m.get_temp::<[f64; 2]>(pane_id(doc)))
@@ -632,11 +641,6 @@ pub(crate) fn pane_size(ctx: &egui::Context, doc: DocId) -> Option<[f64; 2]> {
 /// Where a 360° View pass records the device-pixel size it draws document `doc` at.
 fn pane_id(doc: DocId) -> egui::Id {
     egui::Id::unique(("pc-view360-pane", doc.0))
-}
-
-/// The device-pixel size document `doc`'s 360° View last drew at.
-pub(crate) fn pane_size(ctx: &egui::Context, doc: DocId) -> Option<[f64; 2]> {
-    ctx.data(|d| d.get_temp::<[f64; 2]>(pane_id(doc)))
 }
 
 /// A stroke of the painting tools in the view: started on a press, extended as the pointer moves, shown live and

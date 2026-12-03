@@ -98,7 +98,6 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
 
 fn paste(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize) -> Result<serde_json::Value, String> {
     app.import_os_clipboard()?;
-    app.clip_read_for_paste = true;
     let (cam, vp) = current(app, ctx, idx).ok_or("no projection view")?;
     let b = {
         let clip: &Option<photocraft_engine::edit_cmds::Clip> = &app.session.clipboard;
@@ -106,6 +105,7 @@ fn paste(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize) -> Result<ser
         let b = clip.surface.content_bounds();
         if b.is_empty() { clip.bounds } else { b }
     };
+    app.clip_read_for_paste = true;
     let iw = f64::from(app.session.documents()[idx].doc.size.width);
     // View px per equirect px at the view centre.
     let k = (vp.h / 2.0) / (f64::from(cam.fov).to_radians() / 2.0).tan() * std::f64::consts::TAU / iw;
@@ -214,6 +214,7 @@ pub(crate) fn move_tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: 
             }
         }
     }
+    cancel_if_asked(app, ctx, idx, [f64::from(rect.width() * ppp), f64::from(rect.height() * ppp)]);
     let Some(x) = app.view360_xform.as_mut().filter(|x| x.doc == idx && matches!(x.kind, Kind::Move { .. })) else { return };
     // The release frame's position too: egui stops reporting the drag on it.
     if let (Some(p), Kind::Move { start, q }) = (response.interact_pointer_pos(), &mut x.kind)
@@ -245,6 +246,17 @@ pub(crate) fn move_tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: 
             app.ui.status = e;
             app.ui.status_error = true;
         }
+    }
+}
+
+/// Escape (or a pane that changed size) ends a Free Transform or Move that is up without drawing it, for the case
+/// where no picture is drawn and `transform` / `move_tool` don't run.
+pub(crate) fn cancel_if_asked(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, size: [f64; 2]) {
+    let Some(x) = app.view360_xform.as_ref().filter(|x| x.doc == idx) else { return };
+    let n = |k: &str| x.view[k].as_f64().unwrap_or(0.0);
+    let resized = (n("width") - size[0]).abs() > 0.5 || (n("height") - size[1]).abs() > 0.5;
+    if resized || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        app.view360_xform = None;
     }
 }
 
@@ -359,7 +371,22 @@ pub(crate) fn transform(
     }
     let to_view = |p: Pos2| -> [f64; 2] { [f64::from((p.x - rect.min.x) * ppp), f64::from((p.y - rect.min.y) * ppp)] };
     let to_screen = |q: [f64; 2]| -> Pos2 { rect.min + vec2(q[0] as f32, q[1] as f32) / ppp };
-    let (enter, esc, m) = ctx.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape), i.modifiers));
+    // The transform was set up for one pane size; a pane that changed since no longer matches its quad.
+    let size = [f64::from(rect.width() * ppp), f64::from(rect.height() * ppp)];
+    let resized = app.view360_xform.as_ref().is_some_and(|x| {
+        let n = |k: &str| x.view[k].as_f64().unwrap_or(0.0);
+        (n("width") - size[0]).abs() > 0.5 || (n("height") - size[1]).abs() > 0.5
+    });
+    if resized {
+        app.view360_xform = None;
+        app.ui.status = tl!("Free Transform cancelled because the view changed size").to_string();
+        return true;
+    }
+    let (enter, esc, m) = ctx.input_mut(|i| {
+        let enter = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+        let esc = i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+        (enter, esc, i.modifiers)
+    });
     if esc {
         app.view360_xform = None;
         app.ui.status = tl!("Free Transform cancelled").to_string();
