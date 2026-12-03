@@ -85,8 +85,9 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
     s.edit(label, |doc, _| {
         let sel = doc.selection.clone();
         let mode = doc.mode;
+        let icc = doc.icc_profile.clone();
         let surf = paint_surface(doc, id, p)?;
-        pixels::adjust_surface(surf, &adj, sel.as_ref(), mode).map_err(EngineError::Other)?;
+        pixels::adjust_surface_with_profile(surf, &adj, sel.as_ref(), mode, icc.as_ref()).map_err(EngineError::Other)?;
         Ok(())
     })?;
     Ok(Value::Null)

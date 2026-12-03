@@ -293,7 +293,7 @@ impl<'a> DocCtx<'a> {
     pub fn of(doc: &'a Document) -> Self {
         DocCtx {
             canvas: doc.bounds(),
-            transfer: Transfer::for_document(doc.mode, doc.depth),
+            transfer: Transfer::for_profile(doc.mode, doc.depth, doc.icc_profile.as_ref()),
             light: doc.global_light,
             patterns: &doc.patterns,
             mode: doc.mode,
