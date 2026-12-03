@@ -77,8 +77,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
             let _ = Section::new(tl!("Gradient").to_string()).show(ui, |ui, _| {
                 let now = value.clone();
                 let mut pass = EditEvents::<GradientFill>::new();
-                let mut editor = GradientEditor::new(tl!("Gradient").to_string(), Bind::given(now.stops.clone()))
-                    .shared_selection(Bind::bound(&mut selection));
+                let mut editor = GradientEditor::new(tl!("Gradient").to_string(), Bind::given(now.stops.clone())).shared_selection(Bind::bound(&mut selection));
                 if let Some(color) = sampled {
                     editor = editor.sampled(color);
                 }
@@ -104,14 +103,12 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
                     Text::new(words.angle.clone()).show(ui);
                     let dial = AngleDial::new(Bind::given(now.angle)).label(words.angle.clone()).range(ANGLE_RANGE).show(ui);
                     absorb(&mut pass, lift(dial.events, &now, |fill, angle| fill.angle = angle));
-                    let field =
-                        NumberField::new(words.angle.clone(), Bind::given(Some(now.angle))).unit_kind(UnitKind::Degrees).range(ANGLE_RANGE).show(ui);
+                    let field = NumberField::new(words.angle.clone(), Bind::given(Some(now.angle))).unit_kind(UnitKind::Degrees).range(ANGLE_RANGE).show(ui);
                     absorb(&mut pass, lift(field.edit.events.filter_map(|angle| angle), &now, |fill, angle| fill.angle = angle));
                 });
                 Row::new().show(ui, |ui, _| {
                     Text::new(words.scale.clone()).show(ui);
-                    let field =
-                        NumberField::new(words.scale.clone(), Bind::given(Some(now.scale * 100.0))).range(SCALE_RANGE).unit("%").show(ui);
+                    let field = NumberField::new(words.scale.clone(), Bind::given(Some(now.scale * 100.0))).range(SCALE_RANGE).unit("%").show(ui);
                     absorb(&mut pass, lift(field.edit.events.filter_map(|percent| percent), &now, |fill, percent| fill.scale = percent / 100.0));
                 });
                 Row::new().show(ui, |ui, _| {
