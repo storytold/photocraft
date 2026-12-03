@@ -6,6 +6,7 @@ use photocraft_engine::link_watch::LinkWatchExt;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use craft::imaging::ui::adjust::AdjustmentKind;
 use craft::layers::ui::filter::{EffectKind, FilterBy, FilterKind, LayerAttribute, LayerFilter, SmartKind, SmartSource};
 use craft::layers::ui::panel::MenuTarget;
 use craft::layers::ui::thumbs::{LayerThumb, LayerThumbKind, ThumbContents};
@@ -20,7 +21,7 @@ use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource, thumb_image};
 use craft::ui::runtime::env::Label;
 use photocraft_color::{BlendMode, ColorMode};
-use photocraft_doc::{Document, Effect, Fill, LabelColor, Layer, LayerContent, LayerId};
+use photocraft_doc::{Adjustment, Document, Effect, Fill, LabelColor, Layer, LayerContent, LayerId};
 use photocraft_engine::DocState;
 use serde_json::{Value, json};
 
@@ -360,6 +361,10 @@ impl LayerTree for PhotoLayers {
             LayerContent::Shape(_) => Some(ThumbBadge::Shape),
             _ => None,
         };
+        // Each adjustment shows its own glyph, the one its Adjustments panel button has (#9038).
+        if let LayerContent::Adjustment(adj) = &l.content {
+            info.icon = adjustment_kind(adj).map(AdjustmentKind::icon);
+        }
         if let Some(m) = &l.mask {
             info.masks.push(MaskInfo::new(LayerPart::LayerMask, m.enabled, m.linked));
         }
@@ -386,7 +391,7 @@ impl LayerTree for PhotoLayers {
             }
             FilterBy::SmartObject => match &l.content {
                 LayerContent::Smart(sm) => filter.smart.iter().any(|k| match (k, &sm.source) {
-                    (SmartKind::Linked, photocraft_doc::SmartSource::Linked { .. }) => true,
+                    (SmartKind::Linked, photocraft_doc::SmartSource::Linked { path }) => !self.missing.contains(path),
                     (SmartKind::Missing, photocraft_doc::SmartSource::Linked { path }) => self.missing.contains(path),
                     (SmartKind::Embedded, photocraft_doc::SmartSource::Embedded { .. }) => true,
                     _ => false,
@@ -557,7 +562,11 @@ impl LayerTree for PhotoLayers {
     }
 
     fn label_colors_in_menu(&self, target: &MenuTarget<LayerId>) -> bool {
-        matches!(menu_kind(self, target), MenuKind::Layer(_) | MenuKind::Thumbnail(_))
+        match menu_kind(self, target) {
+            MenuKind::Layer(id) => !crate::layer_menu_ui::short_background_menu(self.doc().mode, self.doc().is_background(id), target.on_selection),
+            MenuKind::Thumbnail(_) => true,
+            _ => false,
+        }
     }
 
     fn hovered(&self) -> Option<LayerId> {
@@ -650,6 +659,8 @@ pub(crate) const MASK_ENHANCE: &str = "layersPanel:enhanceEdge";
 /// a mask thumbnail's menu, a layer thumbnail's, an effects row's, or the empty space's.
 pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<Entry<String>> {
     let has_selection = tree.doc().selection.is_some();
+    let short_background = matches!(menu_kind(tree, target), MenuKind::Layer(id)
+        if crate::layer_menu_ui::short_background_menu(tree.doc().mode, tree.doc().is_background(id), target.on_selection));
     let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool| -> Vec<Entry<String>> {
         let mut out: Vec<Entry<String>> = Vec::new();
         for e in entries {
@@ -664,7 +675,12 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
                         continue;
                     }
                     let enabled = !(on_set && crate::layer_menu_ui::single_layer_only(id)) && crate::menus::is_enabled(app, id);
-                    out.push(Entry::new(id.to_string(), tl!(label).to_string()).enabled(enabled));
+                    let label = if short_background && matches!(id, "layer.quickExportAsPng" | "layer.exportAs") {
+                        crate::shortcuts::command_label(app, label, id)
+                    } else {
+                        tl!(label).to_string()
+                    };
+                    out.push(Entry::new(id.to_string(), label).enabled(enabled));
                 }
             }
         }
@@ -768,13 +784,42 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
         MenuKind::Effects => commands(crate::layer_menu_ui::effects_entries(), false),
         MenuKind::Layer(id) => {
             let Some(l) = tree.layer(&id) else { return Vec::new() };
-            let mut out = commands(crate::layer_menu_ui::entries(l, target.on_selection, has_selection), target.on_selection);
-            out.push(Entry::separator());
-            out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
+            let background = tree.doc().is_background(id);
+            let clip_base = photocraft_engine::layer_multi_cmds::merges_clipping_mask(tree.doc(), id);
+            let mut out =
+                commands(crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, tree.doc().mode), target.on_selection);
+            if !short_background {
+                out.push(Entry::separator());
+                out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
+            }
             out
         }
         MenuKind::None => Vec::new(),
     }
+}
+
+/// The Adjustments panel's kind of `adj`, whose glyph its Layers panel row shows; none for an adjustment kept as
+/// imported, which keeps the generic glyph.
+pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
+    Some(match adj {
+        Adjustment::BrightnessContrast { .. } => AdjustmentKind::BrightnessContrast,
+        Adjustment::Levels { .. } => AdjustmentKind::Levels,
+        Adjustment::Curves { .. } => AdjustmentKind::Curves,
+        Adjustment::Exposure { .. } => AdjustmentKind::Exposure,
+        Adjustment::Vibrance { .. } => AdjustmentKind::Vibrance,
+        Adjustment::HueSaturation { .. } => AdjustmentKind::HueSaturation,
+        Adjustment::ColorBalance { .. } => AdjustmentKind::ColorBalance,
+        Adjustment::BlackWhite { .. } => AdjustmentKind::BlackWhite,
+        Adjustment::PhotoFilter { .. } => AdjustmentKind::PhotoFilter,
+        Adjustment::ChannelMixer { .. } => AdjustmentKind::ChannelMixer,
+        Adjustment::ColorLookup { .. } => AdjustmentKind::ColorLookup,
+        Adjustment::Invert => AdjustmentKind::Invert,
+        Adjustment::Posterize { .. } => AdjustmentKind::Posterize,
+        Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
+        Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
+        Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
+        Adjustment::Unsupported { .. } => return None,
+    })
 }
 
 /// The thumbnails of the active document's rows.

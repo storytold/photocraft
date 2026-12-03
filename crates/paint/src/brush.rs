@@ -870,10 +870,12 @@ impl BrushPreset {
     /// preset's brush ([`BrushSettings::picked_over`]), with the size and tool settings it didn't
     /// capture left as they were.
     pub fn picked_over(&self, current: &BrushSettings) -> BrushSettings {
-        let mut b = self.brush.clone().picked_over(current);
+        let mut b = self.brush.clone();
         if !self.captures.size {
             b.resize_with_dual_brush(current.size);
         }
+        // Copy the locked Dual Brush after scaling the preset's own tip.
+        let mut b = b.picked_over(current);
         if !self.captures.tool_settings {
             b.mode = current.mode;
             b.opacity = current.opacity;

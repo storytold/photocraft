@@ -898,11 +898,22 @@ pub fn edit_job<R: Send + 'static>(
     f: impl FnOnce(&mut Document, &mut Option<LayerId>, &JobCtx) -> Result<R> + Send + 'static,
     finish: impl FnOnce(R) -> Value + Send + 'static,
 ) -> Result<Value> {
+    edit_job_then(s, label, f, move |_, r| Ok(finish(r)))
+}
+
+/// [`edit_job`] whose `finish` also gets the session, once the edit is in history (inline or when
+/// the background job is applied): for view state that follows the edit, like the edit target.
+pub fn edit_job_then<R: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    f: impl FnOnce(&mut Document, &mut Option<LayerId>, &JobCtx) -> Result<R> + Send + 'static,
+    finish: impl FnOnce(&mut Session, R) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
     if !s.jobs.threaded() {
         // Inline: exactly `Session::edit`, as before jobs existed.
         let ctx = s.jobs.inline.clone().unwrap_or_default();
         let r = s.edit(label, |doc, active| f(doc, active, &ctx))?;
-        return Ok(finish(r));
+        return finish(s, r);
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (base, active) = (st.doc.clone(), st.active_layer);
@@ -923,7 +934,7 @@ pub fn edit_job<R: Send + 'static>(
                 *active = new_active;
                 Ok(())
             })?;
-            Ok(finish(r))
+            finish(s, r)
         },
     )
 }

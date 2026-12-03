@@ -71,11 +71,10 @@ pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
     version(app, (item, zoom, message, super::chrome_ui::render_path_label(app), progress))
 }
 
-/// The version of the toolbar's footer: the colour chips' two colours, whether the active document is in Quick Mask and
-/// the screen mode the Screen Mode button shows. A shortcut changed in the keymap reaches the buttons' tooltips through
-/// the framework, which tracks the keymap a view reads.
+/// The version of the toolbar's footer: the colour chips, the active document's Quick Mask state and the screen mode.
+/// A shortcut changed in the keymap reaches the buttons' tooltips through the framework, which tracks the keymap a view reads.
 pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
-    let quick_mask = app.session.active().is_some_and(|st| st.doc.quick_mask.is_some());
+    let quick_mask = super::toolbar::QuickMaskState::of(app);
     version(app, (colours(app), quick_mask, app.ui.view.screen_mode))
 }
 
@@ -125,7 +124,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
-            version(app, (app.hover_doc.map(|at| at.map(f64::to_bits)), app.current_zoom().to_bits(), app.ui.tool_options.eyedropper.size.pixels(), crop))
+            let pointer = app.hover_doc.map(|at| at.map(f64::to_bits));
+            let sample = (app.current_zoom().to_bits(), app.ui.tool_options.eyedropper.size.pixels());
+            version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => version(app, app.ui.shell.latched),
@@ -296,7 +297,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         &ui.selected_guide,
         &ui.direct_selection,
         &ui.hidden_work_path,
-        (&ui.analysis, &ui.slices, &ui.frame_tool, &ui.artboard_tool),
+        (&ui.analysis, ui.analysis.hide_color_samplers, &ui.slices, &ui.frame_tool, &ui.artboard_tool),
     ));
     let sessions =
         (crate::transform_tool::bar_key(app), crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
@@ -313,6 +314,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::canvas::filter_preview::canvas_key(app),
         crate::levels_clipping::canvas_key(app),
         crate::color_range_ui::canvas_key(app),
+        crate::filter_dialog::convert_profile_previewing(app),
     );
     let opening: Vec<_> = crate::jobs_ui::open_tabs(app).into_iter().map(|(job, _, fraction)| (job, fraction.map(f32::to_bits))).collect();
     let display = crate::monitor_status::view_display(app, app.ctx());
@@ -324,7 +326,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         (
             documents,
             views,
-            (windows, ui.tool_options.revision(), tools, picker),
+            (windows, ui.tool_options.revision(), tools, picker, app.session.prefs().artboard_names_hidden),
             sessions,
             editing,
             previews,
