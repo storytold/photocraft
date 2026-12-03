@@ -58,7 +58,7 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
 /// prepares a full mip pyramid merely to display a cursor.
 pub fn sampled_cursor_offset(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Option<[f32; 2]> {
     let t = b.tip.bitmap()?;
-    if !t.is_valid() || t.width % 2 == t.height % 2 || !b.size.is_finite() || b.size <= 0.0 || b.shape_dynamics.enabled || b.pressure_size {
+    if !t.is_valid() || t.width % 2 == t.height % 2 || !b.size.is_finite() || b.size <= 0.0 {
         return None;
     }
     let pixel_hotspot = format.is_some_and(|f| matches!(f.sample, photocraft_color::SampleType::U8 | photocraft_color::SampleType::U16));

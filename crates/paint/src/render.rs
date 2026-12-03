@@ -282,8 +282,9 @@ pub(crate) fn sampled_pixel_hotspot_applies(
     dual: bool,
     pixel_hotspot: bool,
 ) -> bool {
-    // Only binary, untransformed native/enlarged primary tips were measured. Keep grey,
-    // transformed, jittered, dual and reduced-size mip sampling on their existing mapping.
+    // Only binary, static native/enlarged primary tips were measured. Pressure and Shape
+    // Dynamics (even zero jitter) keep the legacy mapping as size or pose changes; the
+    // cursor shares this same eligibility rather than guessing a different exclusion set.
     pixel_hotspot
         && binary
         && !dual
@@ -294,7 +295,8 @@ pub(crate) fn sampled_pixel_hotspot_applies(
         && !d.flip_x
         && !d.flip_y
         && d.proj_scale >= 0.999
-        && (!b.shape_dynamics.enabled || b.shape_dynamics.size.jitter == 0.0)
+        && !b.pressure_size
+        && !b.shape_dynamics.enabled
         && dimensions.is_some_and(|(w, h)| 2.0 * d.radius >= w.max(h) as f32)
 }
 

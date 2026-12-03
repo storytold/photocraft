@@ -218,3 +218,46 @@ fn mixed_axis_cursor_translation_uses_the_exact_renderers_source_hotspot() {
         "unmeasured odd/odd outlines keep their prior geometry"
     );
 }
+
+#[test]
+fn pressure_and_shape_dynamic_tips_keep_the_legacy_hotspot_and_cursor() {
+    for (w, h) in [(10, 9), (9, 10), (10, 10)] {
+        for kind in ["pressure", "shape-zero-jitter", "shape-pressure"] {
+            let mut b = brush(w, h, 10.0);
+            b.pressure_size = kind == "pressure";
+            if kind != "pressure" {
+                b.shape_dynamics.enabled = true;
+                b.shape_dynamics.size.jitter = 0.0;
+                if kind == "shape-pressure" {
+                    b.shape_dynamics.size.control = crate::Control::PenPressure;
+                }
+            }
+            for pressure in [1.0, 0.25] {
+                let stroke = crate::Stroke { brush: b.clone(), points: vec![StrokePoint::new(30.25, 30.5, pressure)] };
+                let generated = crate::dabs(&stroke);
+                let dab = generated.first().expect("the real dynamics path emits a dab");
+                if pressure == 1.0 {
+                    assert_eq!(dab.radius, 5.0, "full pressure exercises the native-size gate");
+                    assert_eq!((dab.angle, dab.roundness), (0.0, 1.0));
+                }
+                let legacy = BrushContext::new(&b);
+                let rect = Rect::new(18, 18, 43, 43);
+                let expected = raster(&legacy, dab, false, rect);
+                assert!(expected.iter().any(|&value| value > 0.0));
+                for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
+                    let context = legacy.clone().for_format(Some(format));
+                    let mips = context.tip.as_deref().unwrap();
+                    assert!(!context.uses_pixel_hotspot(mips, dab, false), "{kind}/{w}x{h}/pressure{pressure}");
+                    assert_eq!(context.sampled_hotspot(mips, dab, false), (w as f32 * 0.5, h as f32 * 0.5));
+                    assert!(crate::outline::sampled_cursor_offset(&b, Some(format)).is_none());
+                    let actual = raster(&context, dab, false, rect);
+                    assert!(
+                        actual.iter().zip(&expected).all(|(a, e)| a.to_bits() == e.to_bits()),
+                        "{kind}/{w}x{h}/pressure{pressure}/{format:?}: preserve formatless legacy sampling"
+                    );
+                    assert_eq!(context.dab_rect(dab, false), legacy.dab_rect(dab, false));
+                }
+            }
+        }
+    }
+}
