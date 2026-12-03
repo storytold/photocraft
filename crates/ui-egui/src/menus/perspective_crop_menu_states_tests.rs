@@ -109,6 +109,10 @@ fn a_complete_quad_gates_file_and_window_actions_until_cleared() {
     assert!(control(&mut app, "ui.menu.invoke", json!({"id": "window.document.1"})).is_err());
     let ctx = app.ctx().clone();
     assert!(crate::menus::invoke(&mut app, &ctx, "window.document.1", json!({})).is_err());
+    for id in ["window.nextDocument", "window.previousDocument"] {
+        assert!(!crate::menus::allows(&app, &CommandRef::new(id)), "{id} is blocked by the shortcut gate");
+        assert!(crate::menus::invoke(&mut app, &ctx, id, json!({})).is_err(), "{id} is blocked through direct invocation");
+    }
     assert_eq!(app.session.active_index(), Some(0));
     assert!(perspective_crop_ui::quad(&app).is_some());
 
@@ -116,4 +120,25 @@ fn a_complete_quad_gates_file_and_window_actions_until_cleared() {
     assert_eq!(states(&mut app), idle);
     control(&mut app, "ui.menu.invoke", json!({"id": "window.document.1"})).unwrap();
     assert_eq!(app.session.active_index(), Some(1));
+}
+
+#[test]
+fn cycling_documents_remains_available_without_a_complete_quad() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    for name in ["First", "Second"] {
+        app.run("file.new", json!({"name": name, "width": 200, "height": 150})).unwrap();
+    }
+    app.sync_views();
+    app.session.set_active(0);
+    app.ui.tool = Tool::PerspectiveCrop;
+    pointer(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 });
+    pointer(&mut app, ToolEvent::Up { x: 20.0, y: 20.0 });
+    assert!(perspective_crop_ui::pending(&app) && perspective_crop_ui::quad(&app).is_none());
+
+    let ctx = app.ctx().clone();
+    for (id, active) in [("window.nextDocument", 1), ("window.previousDocument", 0)] {
+        assert!(crate::menus::allows(&app, &CommandRef::new(id)));
+        crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap();
+        assert_eq!(app.session.active_index(), Some(active));
+    }
 }

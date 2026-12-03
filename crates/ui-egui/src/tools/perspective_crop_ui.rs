@@ -66,6 +66,8 @@ pub(crate) fn menu_available(id: &str, active: usize) -> bool {
         && !matches!(
             id,
             "window.newWindowForDocument"
+                | "window.nextDocument"
+                | "window.previousDocument"
                 | "window.panel.adjustments"
                 | "window.panel.contextualTaskBar"
                 | "window.toggle.contextualTaskBar"
