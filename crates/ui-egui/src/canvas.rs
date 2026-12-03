@@ -119,6 +119,7 @@ pub(crate) use textures::{damage_since, effect_reach, retain_gpu_documents, show
 use textures::{ensure_gpu, redraw_focus};
 #[cfg(test)]
 pub(crate) use tools::selection::floating_outline;
+pub(crate) use transform_controls::frame as transform_controls_frame;
 #[cfg(test)]
 pub(crate) use transform_controls::layer_edges;
 
@@ -236,6 +237,10 @@ mod pattern_drag_tests;
 
 #[cfg(test)]
 mod tabs_tests;
+
+#[cfg(test)]
+#[path = "screen_mode_floating_documents_tests.rs"]
+mod screen_mode_floating_documents_tests;
 
 #[cfg(test)]
 mod canvas_settle_trials;
@@ -809,3 +814,6 @@ mod pen_gesture_owner_tests;
 #[cfg(test)]
 #[path = "path_selection_cursor_tests.rs"]
 mod path_selection_cursor_tests;
+
+#[cfg(test)]
+mod define_brush_preset_eraser_block_tests;

@@ -135,7 +135,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut PerspectiveCrop, _respo
 /// The control reads the frame's keys itself and an applied quad is gone from the tool, so a second pass of the frame
 /// applies nothing of the first.
 pub fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
-    if app.ui.tool != Tool::PerspectiveCrop || app.session.active().is_none() {
+    if app.ui.tool != Tool::PerspectiveCrop || app.session.active().is_none() || app.canvas_tools.perspective.tool.quad().is_none() {
         return;
     }
     let input = input(app);
@@ -215,6 +215,10 @@ pub fn options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 #[cfg(test)]
+#[path = "perspective_crop_session_keys_tests.rs"]
+mod perspective_crop_session_keys_tests;
+
+#[cfg(test)]
 #[path = "perspective_crop_fields_tests.rs"]
 mod perspective_crop_fields_tests;
 
@@ -229,6 +233,10 @@ mod perspective_crop_deselect_tests;
 #[cfg(test)]
 #[path = "perspective_crop_mirrored_tests.rs"]
 mod perspective_crop_mirrored_tests;
+
+#[cfg(test)]
+#[path = "perspective_crop_snap_tests.rs"]
+mod perspective_crop_snap_tests;
 
 #[cfg(test)]
 mod tests {

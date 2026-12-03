@@ -28,7 +28,7 @@ fn rows(app: &PhotocraftApp, foreground: [f32; 3], preserve: Option<bool>) -> Ve
         Param::new("color", tl!("Color:"), ParamKind::color(Some(foreground))),
         Param::new("location", tl!("Location:"), ParamKind::radio(locations, Some("center".into()))),
     ];
-    rows.extend(blending_rows(app, preserve));
+    rows.extend(blending_rows(app, preserve, false));
     rows
 }
 

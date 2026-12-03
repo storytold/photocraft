@@ -331,9 +331,10 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, "Quick Mask can't be a spot channel"));
             }
             s.quick_mask_options = QuickMaskOptions { color: probe.color, opacity: probe.opacity, indicates: probe.indicates };
-            if s.active().is_some_and(|d| d.doc.quick_mask.is_some()) {
+            if let Some(mask) = s.active().and_then(|d| d.doc.quick_mask.as_ref()) {
                 let o = s.quick_mask_options;
-                s.edit("Quick Mask Options", |doc, _| {
+                let label = if p["indicates"].is_string() && mask.indicates != o.indicates { "Invert Quick Mask" } else { "Quick Mask Options" };
+                s.edit(label, |doc, _| {
                     let area = doc.bounds();
                     let fmt = channel_format(doc);
                     let unselected = doc.quick_mask_unselected;

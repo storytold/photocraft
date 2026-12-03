@@ -30,12 +30,13 @@ use craft::ui::runtime::install::WheelModifiers;
 use craft::ui::runtime::{InstallError, InstallSpec};
 use craft::ui::shell::embed;
 use craft::window::policy::Decision;
-// Tests run headless: the desktop pointer Windows tells is the mouse of the machine running them, not the test's
-// pointer, so tests see no desktop services on any platform, as on Linux.
+// Tests run headless: the desktop pointer and mouse buttons Windows tells are those of the machine running them, not
+// the test's, so tests see no desktop services on any platform, as on Linux.
 #[cfg(test)]
 use craft::window::system::NoWindows as Desktop;
 #[cfg(not(test))]
 use craft::window::system::SystemWindows as Desktop;
+use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
 use photocraft_engine::prefs::{AppearanceMode, Preferences, UiDensity};
 use serde_json::Value;
@@ -69,10 +70,15 @@ pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<De
     // PhotoCraft's input always has.
     let wheel = WheelModifiers::new(egui::Modifiers::NONE, egui::Modifiers::SHIFT | egui::Modifiers::COMMAND);
     let wake = ctx.clone();
-    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), Arc::new(Desktop))
-        .wheel(wheel)
-        .app_id(crate::os_window::app_id())
-        .system(SystemReader::start(move || wake.request_repaint()));
+    // Only a window the platform decided a frame for has a desktop behind it. A headless context (integration tests,
+    // benches, the web) gets none: otherwise the held buttons Windows reports (no real button is down) end every
+    // scripted press as a lost release.
+    let desktop: Arc<dyn WindowSystem> = if frame.is_some() { Arc::new(Desktop) } else { Arc::new(NoWindows) };
+    // The same goes for the OS's appearance: a headless context starts no desktop watcher. Each watcher has a worker
+    // thread, and a test binary that runs every test in one process (plain `cargo test` on FreeBSD and Windows) would
+    // otherwise keep one per context until it can spawn no more threads.
+    let system = if frame.is_some() { SystemReader::start(move || wake.request_repaint()) } else { SystemReader::unwatched() };
+    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop).wheel(wheel).app_id(crate::os_window::app_id()).system(system);
     if let Some(decision) = frame {
         spec = spec.frame(decision);
     }
@@ -271,7 +277,8 @@ fn defaults() -> AppDefaults {
     }
 }
 
-/// PhotoCraft's size overrides: Photoshop's panel dock width, and 12-point Label and Mono text in the compact density.
+/// PhotoCraft's size overrides: Photoshop's panel dock width, a roomier dialog margin (twice the panel padding, so
+/// short questions such as "Unsaved changes" do not look cramped), and 12-point Label and Mono text in the compact density.
 const SIZES: &[u8] = include_bytes!("sizes.json");
 
 /// The size overrides, parsed once: the root keeps one `Arc` so the runtime's token and hit-size caches, which key on
@@ -293,6 +300,8 @@ fn base_root() -> RootEnv {
     // The title bar keeps the arrow, also over the menu titles on it, as an OS title bar does: the default open hand
     // shows as Windows' four-way Move cursor (#16993).
     root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
+    // File > New's preset cards: line-art sheets on flat cards, a clipboard on the Clipboard card (#18413).
+    root.values.set(craft::ui::patterns::form_dialogs::PresetCardLook::Glyph);
     root
 }
 
@@ -404,6 +413,8 @@ impl Framework {
             .density(suite_size(session.prefs().interface.density));
         // Read each frame, so a preference change shows at once.
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
+        // Framework tooltips do not consult the egui style delay used by legacy controls.
+        root.tooltips = session.prefs().interface.show_tooltips && session.prefs().tools.show_tooltips;
         root.values.set(craft::ui::canvas::ShowReadouts(session.prefs().tools.show_transformation_values));
         // Length fields read the Point/Pica size from the root; each passes its document's pixels
         // per inch in its own `LengthUnits`.
@@ -764,6 +775,7 @@ impl PhotocraftApp {
         self.framework.held_states = held;
         let gate = crate::menus::command_gate(self);
         let latched = self.ui.shell.latched;
+        crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
         embed::before_input(ctx, |output: FrameOutput| {
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
             self.framework.fired.extend(output.fired);
@@ -821,8 +833,11 @@ impl PrefSections {
                 .filter_map(|key| Some((key.clone(), serde_json::to_value(t.tables.get(key)?).ok()?)))
                 .filter(|(key, value)| session.prefs().sections.get(key) != Some(value))
                 .collect();
+            // Remembered, not a settings edit: no view reads the sections back from the preferences (the components
+            // read them here), so the panels keep their versions and the engine applies nothing. A dialog that
+            // remembers its place writes on every frame of a drag.
             if !changed.is_empty() {
-                session.edit_prefs(|p| p.sections.extend(changed));
+                session.prefs.remember(|p| p.sections.extend(changed));
             }
             for key in written {
                 let rev = session.section_rev(&key);
@@ -974,6 +989,19 @@ mod tests {
         });
         store.sync(&mut session);
         assert_eq!(store.read("one"), None);
+    }
+
+    /// A component's section write is saved, but is no settings edit: the panels' versions hold the settings revision,
+    /// so an edit would rebuild every panel on each frame a dialog that remembers its place is dragged.
+    #[test]
+    fn a_section_write_is_saved_without_a_settings_edit() {
+        let store = PrefSections::default();
+        let mut session = Session::new();
+        let (saved, settings) = (session.prefs.rev(), session.prefs.settings_rev());
+        store.write("one", table(1));
+        store.sync(&mut session);
+        assert_ne!(session.prefs.rev(), saved, "the write reaches the saved preferences");
+        assert_eq!(session.prefs.settings_rev(), settings, "the panels keep their versions");
     }
 
     /// Every theme PhotoCraft has a palette for names a framework built-in.
