@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use egui::accesskit::Role;
 use egui::{Key, Modifiers, Rect, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -44,7 +45,8 @@ fn dock_shown(h: &AppHarness) -> bool {
 }
 
 fn task_bar_shown(h: &AppHarness) -> bool {
-    h.query_all_by_label("Flip Horizontal").next().is_some()
+    let mut bars = h.query_all_by_role_and_label(Role::Group, "Contextual Task Bar");
+    bars.any(|bar| bar.query_by_role_and_label(Role::Button, "Flip Horizontal").is_some())
 }
 
 fn tool_controls_shown(h: &AppHarness) -> bool {
@@ -65,6 +67,7 @@ fn shift_tab_hides_and_restores_the_transform_task_bar_without_editing() {
         shift_tab(&mut h);
         assert_eq!(dock_shown(&h), shown);
         assert_eq!(task_bar_shown(&h), shown);
+        assert_eq!(super::shown_rect(h.state(), &h.ctx).is_some(), shown);
         assert!(tool_controls_shown(&h));
         assert_eq!(h.state().ui.transform.as_ref().map(|transform| transform.id), Some(session));
         let view = &h.state().ui.views[0];
