@@ -6,6 +6,7 @@
 use serde_json::json;
 
 use super::*;
+use crate::retouch_cmds::LiveRetouchExt;
 
 const W: i32 = 48;
 const H: i32 = 16;
@@ -97,10 +98,7 @@ fn pencil_erase_to_history_uses_the_same_footprint_as_the_pencil_eraser() {
         for size in [2, 4, 9] {
             let points = [[12.4, 8.4]];
             let area = |doc: &Document, s: &Session, restored: bool| -> Vec<_> {
-                (2..15)
-                    .flat_map(|y| (6..19).map(move |x| (x, y)))
-                    .filter(|&(x, y)| (layer_rgba(doc, s, x, y)[3] > 0.5) == restored)
-                    .collect()
+                (2..15).flat_map(|y| (6..19).map(move |x| (x, y))).filter(|&(x, y)| (layer_rgba(doc, s, x, y)[3] > 0.5) == restored).collect()
             };
             let mut plain = moved_in_color_mode(depth, mode);
             plain.execute("edit.undo", json!({})).unwrap();
