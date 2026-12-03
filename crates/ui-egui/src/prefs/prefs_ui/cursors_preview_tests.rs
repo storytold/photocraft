@@ -41,13 +41,17 @@ fn image(h: &H, cursor: &PaintedCursor, painting: bool) -> egui::ColorImage {
     cursor_preview_image(Some(&bitmap), 1.0, painting)
 }
 
-fn textures(h: &H, name: &str) -> Vec<TextureId> {
-    fn collect(shape: &Shape, rect: egui::Rect, output: &mut Vec<TextureId>) {
+/// Each 65 x 38 picture painted inside the named group, as its texture and the part of it the mesh
+/// samples: the store packs small pictures into shared pages, so a new picture can keep the page's
+/// texture id and differ only in its place on the page.
+fn textures(h: &H, name: &str) -> Vec<(TextureId, [u32; 4])> {
+    fn collect(shape: &Shape, rect: egui::Rect, output: &mut Vec<(TextureId, [u32; 4])>) {
         match shape {
             Shape::Mesh(mesh) if !mesh.vertices.is_empty() && mesh.vertices.iter().all(|vertex| rect.expand(0.1).contains(vertex.pos)) => {
                 let bounds = mesh.calc_bounds();
                 if (bounds.width() - 65.0).abs() < 0.1 && (bounds.height() - 38.0).abs() < 0.1 {
-                    output.push(mesh.texture_id);
+                    let uv = mesh.vertices.iter().fold(egui::Rect::NOTHING, |uv, vertex| uv.union(egui::Rect::from_min_max(vertex.uv, vertex.uv)));
+                    output.push((mesh.texture_id, [uv.min.x, uv.min.y, uv.max.x, uv.max.y].map(f32::to_bits)));
                 }
             }
             Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, rect, output)),
