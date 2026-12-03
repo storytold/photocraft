@@ -1398,10 +1398,7 @@ pub fn share(app: &mut PhotocraftApp) -> Result<Value, String> {
     let path = dir.join(format!("{stem}.jpg")).to_string_lossy().into_owned();
     let r = app.run("file.export.share", json!({"path": path}))?;
     #[cfg(windows)]
-    robius_share::ShareSheet::new()
-        .add_file(std::path::Path::new(&path))
-        .share()
-        .map_err(|e| e.to_string())?;
+    robius_share::ShareSheet::new().add_file(std::path::Path::new(&path)).share().map_err(|e| e.to_string())?;
     let template = "Exported {path}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("path", r["path"].as_str().unwrap_or_default())]);
     Ok(r)

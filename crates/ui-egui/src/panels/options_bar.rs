@@ -96,6 +96,7 @@ pub(crate) fn edit_key(app: &PhotocraftApp) -> (Option<End>, bool) {
 }
 
 /// The options bar of the active tool. It is the same arrangement in every theme.
+///
 /// Each pass applies the commit or cancel its own bar took; a second pass of a frame applies none of the first pass's.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let tool = app.ui.tool;
@@ -121,9 +122,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
     // A value control of the bar takes the wheel without a click, as the Mode dropdown and the fields did.
     let shown = bar.show(ui, |ui, _| with_env(ui, |set| set.wheel = Some(WheelScope::Free), |ui| body(app, ui)));
-    if share_clicked
-        && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.export.shareJpg", json!({}))
-    {
+    if share_clicked && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.export.shareJpg", json!({})) {
         app.ui.status = e;
     }
     if let Some(ending) = ending {
@@ -180,11 +179,7 @@ fn run_menu_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
 fn share_button(ui: &mut egui::Ui, enabled: bool, clicked: &mut bool) {
     ui.add_enabled_ui(enabled, |ui| {
         let label = "Share";
-        let share = ToggleButton::new(tl!(label), Bind::given(false))
-            .icon(IconId::new("share"))
-            .icon_only()
-            .tooltip(tl!(label).to_owned())
-            .show(ui);
+        let share = ToggleButton::new(tl!(label), Bind::given(false)).icon(IconId::new("share")).icon_only().tooltip(tl!(label).to_owned()).show(ui);
         if share.value().is_some() {
             *clicked = true;
         }

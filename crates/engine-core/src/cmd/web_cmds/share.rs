@@ -8,19 +8,23 @@ use super::{EngineError, Result, Session, Value, bad, json, write_file};
 pub(super) fn share_export(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.export.share";
     let prefs = s.prefs().export.clone();
-    let path = p
-        .get("path")
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| bad(cmd, "missing `path`"))?
-        .to_string();
+    let path = p.get("path").and_then(Value::as_str).filter(|v| !v.is_empty()).ok_or_else(|| bad(cmd, "missing `path`"))?.to_string();
     if !matches!(crate::file_cmds::extension(&path).as_deref(), Some("jpg" | "jpeg")) {
         return Err(bad(cmd, "Share writes .jpg files"));
     }
     let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let metadata = serde_json::to_value(prefs.metadata).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
     let mut o = serde_json::Map::new();
-    o.insert("metadata".into(), json!(if metadata == "all" { "all" } else if metadata == "none" { "none" } else { "copyright" }));
+    o.insert(
+        "metadata".into(),
+        json!(if metadata == "all" {
+            "all"
+        } else if metadata == "none" {
+            "none"
+        } else {
+            "copyright"
+        }),
+    );
     o.insert("convertToSrgb".into(), json!(prefs.convert_to_srgb));
     o.insert("transparency".into(), json!(true));
     o.insert("matte".into(), json!("#ffffff"));
@@ -46,7 +50,6 @@ pub(super) fn share_export(s: &mut Session, p: &Value) -> Result<Value> {
     write_file(&path, &opt.bytes)?;
     Ok(json!({"path": path, "format": "jpg", "bytes": opt.bytes.len(), "warnings": web_warnings(&st, exif, wdoc.resolution_dpi)}))
 }
-
 
 #[cfg(test)]
 mod tests {
