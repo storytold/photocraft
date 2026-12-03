@@ -5,7 +5,7 @@ use craft::window::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopK
 use egui::accesskit::Role;
 use egui::{Rect, Shape, TextureId, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::kittest::Queryable as _;
 
 const TITLE: &str = "Floated @ 85% (RGB/8)";
 
