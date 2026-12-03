@@ -160,7 +160,7 @@ mod tests {
         for (depth, sample) in [(8, photocraft_color::SampleType::U8), (16, photocraft_color::SampleType::U16)] {
             for (profile, want) in [("gray-gamma-2.2", 175.4), ("dot-gain-20-compat", 191.0), ("sgray", 191.0), ("none", 191.0)] {
                 let adjusted = |command: &str, params: Value| {
-                    let mut s = Session::new();
+                    let mut s = crate::session();
                     s.execute("file.new", json!({"width": 3, "height": 1, "mode": "gray", "depth": depth, "background": "white"})).unwrap();
                     s.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
                     s.edit("Gray ramp", |doc, id| {
