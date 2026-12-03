@@ -489,7 +489,9 @@ impl Shared {
         // The watchdog reaps on its next tick; a host that already exited is gone now.
         let status = self.containment.try_wait(&mut lock(&self.child));
         let exit = match status {
-            Ok(None) => return false,
+            // Still running, unless the watchdog decided to stop it meanwhile: it records the
+            // stop before it takes the child to kill it.
+            Ok(None) => return lock(&self.watch).dead,
             Ok(Some(status)) => Exit::of(status),
             Err(_) => Exit { code: None, signal: None },
         };
@@ -553,12 +555,19 @@ impl Shared {
             None => {}
         }
         let tail = lock(&self.stderr);
-        if tail.alloc_failed || w.peak >= self.memory_limit / 10 * 9 {
-            return Failure::memory(self.memory_limit);
-        }
-        let exit = w.exit.unwrap_or(Exit { code: None, signal: None });
-        Failure::crashed(Crash { code: exit.code, signal: exit.signal, cause: cause(exit, &tail) })
+        unstopped(w.exit.unwrap_or(Exit { code: None, signal: None }), &tail, w.peak, self.memory_limit)
     }
+}
+
+/// How a host the app did not stop, and that sent no result, ended: a failed allocation is
+/// memory; a stack overflow the host or the system reported is a crash, however close to the
+/// limit the measured `peak` came; past that, a peak near the limit is memory.
+fn unstopped(exit: Exit, tail: &Tail, peak: u64, memory_limit: u64) -> Failure {
+    let cause = cause(exit, tail);
+    if tail.alloc_failed || (cause != Some(CrashCause::StackOverflow) && peak >= memory_limit / 10 * 9) {
+        return Failure::memory(memory_limit);
+    }
+    Failure::crashed(Crash { code: exit.code, signal: exit.signal, cause })
 }
 
 fn cause(exit: Exit, tail: &Tail) -> Option<CrashCause> {
@@ -825,9 +834,8 @@ fn start_threads(
     let s = shared.clone();
     std::thread::Builder::new().name("script-to-host".into()).spawn(move || write_host(input, &host_rx, &s))?;
     let s = shared.clone();
-    let c = cancel.clone();
     let e = events.clone();
-    std::thread::Builder::new().name("script-from-host".into()).spawn(move || read_host(output, &s, &c, &e, &coalesce))?;
+    std::thread::Builder::new().name("script-from-host".into()).spawn(move || read_host(output, &s, &e, &coalesce))?;
     // Started last: once it runs it reaps the host and waits for the reader to report, so it
     // must not run when a thread before it could not start (the caller reaps the host then, and
     // no reader would ever report).
@@ -1055,22 +1063,21 @@ fn write_host(mut input: ChildStdin, rx: &Receiver<ToHost>, shared: &Shared) {
 }
 
 /// Relay the host's messages, checking each, then report how the run ended.
-fn read_host(mut output: ChildStdout, shared: &Shared, cancel: &AtomicBool, events: &SyncSender<Event>, coalesce: &str) {
+fn read_host(mut output: ChildStdout, shared: &Shared, events: &SyncSender<Event>, coalesce: &str) {
     let reported = relay(&mut output, shared, events, coalesce);
     // The host sent its result or its output ended: whatever it still had queued is void, even
     // before it has exited. Its result is taken in the same step, so a stop from now on does
-    // not replace it; one recorded before still wins.
-    let cancelled = {
+    // not replace it; one recorded before still wins, whether the result was a success or the
+    // script's error.
+    {
         let mut w = lock(&shared.watch);
         w.dead = true;
         w.settled = reported.is_some();
-        cancel.load(Ordering::SeqCst)
-    };
+    }
     let result = match (shared.stopped(), reported) {
         // The app stopped the run: that is how it ended, even if the host's result was queued.
         (Some(failure), _) => Err(failure),
         (None, Some(Ok(()))) => Ok(()),
-        (None, Some(Err(_))) if cancelled => Err(Failure::new(FailureKind::Cancelled, CANCELLED)),
         (None, Some(Err(m))) => Err(Failure::new(FailureKind::Script, m)),
         (None, None) => {
             shared.wait_exit();
@@ -1252,6 +1259,20 @@ mod tests {
 
     /// A stop after the host's result was taken does not replace that result; one before it
     /// is how the run ended.
+    #[test]
+    fn a_reported_stack_overflow_near_the_memory_limit_is_a_crash() {
+        let limit = 1000;
+        let overflow = Exit { code: Some(STATUS_STACK_OVERFLOW), signal: None };
+        let failure = unstopped(overflow, &Tail::default(), limit, limit);
+        assert!(matches!(failure.kind, FailureKind::Crashed(Crash { cause: Some(CrashCause::StackOverflow), .. })), "{}", failure.message);
+        // A peak near the limit with no stack overflow is still memory, and so is a failed
+        // allocation whatever else was seen.
+        let plain = Exit { code: Some(1), signal: None };
+        assert_eq!(unstopped(plain, &Tail::default(), limit, limit).kind, FailureKind::MemoryLimit);
+        let alloc = Tail { alloc_failed: true, ..Tail::default() };
+        assert_eq!(unstopped(overflow, &alloc, 0, limit).kind, FailureKind::MemoryLimit);
+    }
+
     #[test]
     fn a_stop_after_the_result_was_taken_keeps_the_result() {
         let mut w = watch();

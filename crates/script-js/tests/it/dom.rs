@@ -946,6 +946,29 @@ fn a_collection_read_twice_is_the_same_object_and_stays_current() {
     assert_eq!(lines, ["true true true true true true"]);
 }
 
+/// A held collection that can't be emptied and refilled whole is left as it is, and the next read
+/// is a new array: an element made non-configurable, or an array that takes no new elements.
+#[test]
+fn a_held_collection_that_cant_be_refilled_is_left_whole() {
+    let s = session(32, 32);
+    let lines = run(
+        &s,
+        r#"
+        var doc = app.activeDocument;
+        doc.artLayers.add();
+        var a = doc.layers;
+        Object.defineProperty(a, 0, { configurable: false });
+        var b = doc.layers;
+        $.writeln(a.length, ' ', b.length, ' ', a === b, ' ', a[1] === b[1]);
+        var c = doc.layers;
+        Object.preventExtensions(c);
+        var d = doc.layers;
+        $.writeln(c.length, ' ', d.length, ' ', c === d);
+        "#,
+    );
+    assert_eq!(lines, ["2 2 false true", "2 2 false"]);
+}
+
 /// What nearly every published script starts with: `app.bringToFront()`, `$.os`, and `app`'s
 /// properties named bare (`activeDocument`, `preferences`), as Photoshop resolves them.
 #[test]

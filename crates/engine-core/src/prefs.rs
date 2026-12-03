@@ -1715,6 +1715,8 @@ pub struct Preferences {
     /// targets that differ from their defaults, saved as the user toggles them and restored at
     /// launch, as Photoshop keeps them between sessions (#3762). JSON owned by the shell.
     pub view_extras: Value,
+    /// View › Show › Artboard Names, remembered across documents and sessions.
+    pub artboard_names_hidden: bool,
     /// Recently Used Colors (`"#rrggbb"`, newest first), shown by the shape Fill and Stroke
     /// popovers and kept between sessions as in Photoshop. Owned by the shell.
     pub recent_colors: Vec<String>,

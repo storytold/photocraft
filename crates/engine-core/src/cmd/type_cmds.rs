@@ -1040,6 +1040,33 @@ pub fn name_selection_commit(s: &mut Session) {
     }
 }
 
+/// Why layer `into` can't become a text layer in place: it must be an empty pixel layer, not the
+/// background, whose pixels may change (not under Lock All or locked pixels, as a paint).
+fn can_become_text(doc: &photocraft_doc::Document, into: LayerId) -> Result<()> {
+    let locks = doc.effective_locks(into);
+    if locks.all || locks.pixels {
+        let name = doc.layer(into).map_or_else(String::new, |l| l.name.clone());
+        return Err(EngineError::Other(format!("Could not complete your request because the layer \"{name}\" is locked")));
+    }
+    let layer = doc.layer(into).ok_or(EngineError::NoLayer(into))?;
+    let empty = matches!(&layer.content, LayerContent::Raster(surface) if crate::layer_place::shows_no_pixels(surface));
+    if doc.is_background(into) || !empty {
+        return Err(bad("type.create", "only an empty pixel layer that is not the background can become a text layer"));
+    }
+    Ok(())
+}
+
+/// Checks `type.create`'s `layer` before a floating selection drops (dispatch's admission), so a
+/// layer that can't become text refuses with nothing changed. The edit checks it again.
+pub(crate) fn admit(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "type.create" || p.get("layer").is_none_or(Value::is_null) {
+        return Ok(());
+    }
+    let Some(into) = super::explicit_layer(s, p)? else { return Err(bad("type.create", "`layer` must name a layer")) };
+    let Some(d) = s.active() else { return Ok(()) };
+    can_become_text(&d.doc, into)
+}
+
 const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.1..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam""##;
 
 /// The Type commands: create and edit type layers, set styles, fill paths, and the queries about them.
@@ -1050,7 +1077,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"layer":id? (an id or name: an empty pixel layer that becomes this text layer in place, keeping its id and settings),"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal", …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"layer":id? (an id or name: an empty pixel layer that becomes this text layer in place, keeping its id and settings),"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1067,27 +1094,23 @@ pub fn specs() -> Vec<CommandSpec> {
                 let typed = into.and_then(|id| typed_name(s, id));
                 // The reference application names new vertical text after its tool (#12058).
                 let label = if t.orientation == Orientation::Vertical { "New Vertical Type Layer" } else { NEW_TYPE_LAYER_LABEL };
+                let top = if p.get("aboveSelected").and_then(Value::as_bool) == Some(true) && matches!(&t.shape, TextShape::Point) {
+                    s.active().and_then(|st| crate::layer_place::topmost_ungrouped_selection(&st.doc, st.selected_layers()))
+                } else {
+                    None
+                };
                 let id = s.edit(label, |doc, active| {
                     refresh(doc, &mut t);
                     let Some(into) = into else {
-                        let id = crate::layer_place::insert_new(doc, *active, Layer::new(name, LayerContent::Text(t)), crate::layer_place::Place::AutoEditable);
+                        let anchor = top.or(*active);
+                        let id = crate::layer_place::insert_new(doc, anchor, Layer::new(name, LayerContent::Text(t)), crate::layer_place::Place::AutoEditable);
                         *active = Some(id);
                         return Ok(id);
                     };
                     // In place, in this one edit: the layer keeps its id, place and settings, so
                     // nothing is left half done if the caller stops after it.
-                    let background = doc.is_background(into);
-                    // Its content changes: refused under Lock All or locked pixels, as a paint is.
-                    let locks = doc.effective_locks(into);
-                    if locks.all || locks.pixels {
-                        let name = doc.layer(into).map_or_else(String::new, |l| l.name.clone());
-                        return Err(EngineError::Other(format!("Could not complete your request because the layer \"{name}\" is locked")));
-                    }
+                    can_become_text(doc, into)?;
                     let layer = doc.layer_mut(into).ok_or(EngineError::NoLayer(into))?;
-                    let empty = matches!(&layer.content, LayerContent::Raster(surface) if crate::layer_place::shows_no_pixels(surface));
-                    if background || !empty {
-                        return Err(bad("type.create", "only an empty pixel layer that is not the background can become a text layer"));
-                    }
                     layer.content = LayerContent::Text(t);
                     // A name the app gave it ("Layer 3") goes; one the user gave it stays.
                     if given.is_some() || (is_default_layer_name(&layer.name) && typed.as_deref() != Some(layer.name.as_str())) {

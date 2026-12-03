@@ -7,9 +7,9 @@ use craft::text::ui::editor::{CaretAffinity, CaretLine, EditKind, HostLine, Host
 use photocraft_doc::LayerId;
 use photocraft_text::warp::{Placement, Warp};
 
-use super::editing::{kern_pair, step_char_metric, toggle_char_style, toggle_hyphenate};
+use super::editing::{kern_pair, selected_styles, step_char_metric, toggle_char_style, toggle_hyphenate};
 use super::layout::{doc_point, hit_at, is_vertical, layout, path_warp};
-use super::{Affine, Arc, PhotocraftApp, TextLayout, byte_of, insertion_style, text_layer};
+use super::{Affine, Arc, PhotocraftApp, TextLayer, TextLayout, byte_of, byte_range, insertion_style, text_layer};
 
 /// A type layer's text, layout and formatting for one editing session. Geometry is in document units.
 pub(crate) struct LayerHost<'a> {
@@ -23,11 +23,43 @@ impl<'a> LayerHost<'a> {
         Self { app, layer }
     }
 
+    /// PhotoCraft's measured horizontal selection shortcuts take 1/5 pt, rather than the shared editor's 2/10.
+    /// Keep its existing behavior for mixed styles, vertical text and the empty-text typing style until measured.
+    fn point_metric_step(&self, selection: TextSelection, by: f32) -> f32 {
+        let Some(text) = self.app.session.active().and_then(|st| text_layer(&st.doc, self.layer)) else { return by };
+        if is_vertical(self.app, self.layer) || !uniform_selection(text, selection.range()) { by } else { by * 0.5 }
+    }
+
     fn laid_out(&mut self) -> Option<Laid> {
         let (l, aff, text) = layout(self.app, self.layer)?;
         let warp = path_warp(self.app, self.layer, &l);
         Some(Laid { l, aff, text, warp })
     }
+}
+
+/// Only the selected runs decide whether values are mixed; unrelated text outside the selection does not.
+fn uniform_selection(text: &TextLayer, range: Range<usize>) -> bool {
+    if range.is_empty() {
+        return false;
+    }
+    let styles = selected_styles(text, range.start, range.end);
+    if styles.first().is_none_or(|first| styles.iter().any(|style| style != first)) {
+        return false;
+    }
+    let (a, b) = byte_range(&text.text, range.start, range.end);
+    let mut at = 0usize;
+    let mut first = None;
+    for run in text.paragraph_runs() {
+        let end = at.saturating_add(run.len);
+        if at < b && end > a {
+            if first.as_ref().is_some_and(|style| style != &run.style) {
+                return false;
+            }
+            first = Some(run.style);
+        }
+        at = end;
+    }
+    first.is_some()
 }
 
 /// The layer's layout with what maps its line space to the document.
@@ -238,8 +270,14 @@ impl TextEditorHost for LayerHost<'_> {
         match key {
             StyleKey::Toggle(which) => toggle_char_style(self.app, which),
             StyleKey::Hyphenate => toggle_hyphenate(self.app),
-            StyleKey::Leading(v) => step_char_metric(self.app, "leadingBy", v),
-            StyleKey::BaselineShift(v) => step_char_metric(self.app, "baselineShiftBy", v),
+            StyleKey::Leading(v) => {
+                let by = self.point_metric_step(selection, v);
+                step_char_metric(self.app, "leadingBy", by);
+            }
+            StyleKey::BaselineShift(v) => {
+                let by = self.point_metric_step(selection, v);
+                step_char_metric(self.app, "baselineShiftBy", by);
+            }
             StyleKey::Tracking(v) => step_char_metric(self.app, "trackingBy", v),
             StyleKey::Kern(v) => kern_pair(self.app, self.layer, selection.caret, v),
             _ => return false,
@@ -258,3 +296,7 @@ pub(crate) fn type_text(app: &mut PhotocraftApp, s: &str) {
     }
     LayerHost::new(app, layer).replace(range, s, EditKind::Typed);
 }
+
+#[cfg(test)]
+#[path = "leading_baseline_step_tests.rs"]
+mod leading_baseline_step_tests;

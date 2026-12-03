@@ -777,8 +777,9 @@ fn nothing(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
 fn serialize(ctx: &mut Context, window: u32) -> JsResult<Value> {
     let mut budget = MAX_TEXT_UNITS;
     let (default, cancel) = special_buttons(ctx, window)?;
-    element_mut(ctx, window, |e| e.sent_special = Some((default, cancel)))?;
     let mut tree = node(ctx, window, 0, &mut budget, (default, cancel))?;
+    // Recorded once the tree the app is sent is built: a click is judged by what it showed.
+    element_mut(ctx, window, |e| e.sent_special = Some((default, cancel)))?;
     if let Value::Object(m) = &mut tree {
         let palette = element(ctx, window, |e| e.palette)?;
         m.insert("style".into(), json!(if palette { "palette" } else { "dialog" }));

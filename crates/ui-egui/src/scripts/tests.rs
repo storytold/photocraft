@@ -320,6 +320,32 @@ fn an_agent_that_may_not_run_scripts_may_not_answer_their_dialogs() {
     assert_eq!(waits_at(&app), Some(id), "the run still waits");
 }
 
+/// Nor by synthetic input: a click or key that answers the dialog is judged the same way, and
+/// refused, the script gets no answer and is asked again.
+#[test]
+fn an_agents_synthetic_input_is_judged_like_its_answers() {
+    let ctx = egui::Context::default();
+    for kind in [ScriptDialog::Alert, ScriptDialog::Confirm, ScriptDialog::Prompt] {
+        let log = Log::default();
+        let mut app = app(vec![vec![dialog(kind, json!(["Go?"]))]], &log);
+        start_named(&mut app, "ask.jsx");
+        settle(&mut app);
+        app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+        let first = open_id(&app);
+        app.automation_input = true;
+        let _ = crate::dialogs::confirm(&mut app, &ctx, first);
+        app.automation_input = false;
+        assert!(log.answers.borrow().is_empty(), "{kind:?}: the script got no answer");
+        let again = waits_at(&app).expect("the run still waits at a dialog");
+        assert!(app.framework.dialogs.stack().ids().any(|id| id == again), "{kind:?}: it is asked again");
+        assert!(app.scripts.log.iter().any(|l| l.contains("not for agents")), "{kind:?}: the refusal is written");
+        // The user's own answer goes through.
+        crate::dialogs::confirm(&mut app, &ctx, again).unwrap();
+        settle(&mut app);
+        assert_eq!(log.answers.borrow().len(), 1, "{kind:?}");
+    }
+}
+
 /// File › Scripts › Browse… runs the JavaScript file picked; other files stay the engine's.
 #[test]
 fn browse_runs_the_picked_script() {
@@ -378,6 +404,46 @@ fn a_script_browse_runs_keeps_the_engine_gate_it_was_opened_under() {
     assert_eq!(log.starts.borrow().len(), 1, "the picked script ran");
     assert!(layer_names(h.state()).iter().all(|n| n != "late"), "{:?}", layer_names(h.state()));
     assert!(h.state().session.authorize.is_none(), "the gate is put back");
+}
+
+/// A pick answered under another engine gate than the one Browse was opened under runs under
+/// both: what either refuses is refused.
+#[test]
+fn a_script_browse_answered_under_another_gate_keeps_both() {
+    fn refuse_layers(id: &str, _: &Value) -> photocraft_engine::Result<()> {
+        if id == "layer.new.layer" { Err(photocraft_engine::EngineError::Other("not under the opener's gate".into())) } else { Ok(()) }
+    }
+    fn refuse_groups(id: &str, _: &Value) -> photocraft_engine::Result<()> {
+        if id == "layer.new.group" { Err(photocraft_engine::EngineError::Other("not under the answerer's gate".into())) } else { Ok(()) }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gated.jsx");
+    std::fs::write(&path, "1").unwrap();
+    let log = Log::default();
+    let program = vec![Act::Try("layer.new.layer", json!({"name": "layer"})), Act::Try("layer.new.group", json!({"name": "group"}))];
+    let files = Arc::new(ScriptedFiles::held());
+    let held = files.clone();
+    let scripts = service(vec![program], &log);
+    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::new(Session::new(), crate::Services { files: Some(files), scripts: Some(scripts), ..Default::default() })
+    });
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.session.authorize = Some(refuse_layers);
+    crate::menus::invoke(app, &ctx, "file.scripts.browse", json!({})).unwrap();
+    // Answered in a frame under another gate.
+    app.session.authorize = Some(refuse_groups);
+    held.answer(Picked::Paths(vec![path]));
+    h.run_steps(8);
+    h.state_mut().session.authorize = None;
+    h.run_steps(8);
+    assert_eq!(log.starts.borrow().len(), 1, "the picked script ran");
+    let names = layer_names(h.state());
+    assert!(!names.iter().any(|n| n == "layer" || n == "group"), "{names:?}");
+    let log_lines = &h.state().scripts.log;
+    assert!(log_lines.iter().any(|l| l.contains("opener's gate")) && log_lines.iter().any(|l| l.contains("answerer's gate")), "{log_lines:?}");
 }
 
 /// Browse that names a script runs it: judged as running one, whatever Browse itself may do.
@@ -476,6 +542,62 @@ fn a_scripts_file_picker_answers_with_what_the_user_chose() {
         assert_eq!(*log.answers.borrow(), std::slice::from_ref(&want), "{kind:?}");
         assert!(!h.state().scripts.running(), "{kind:?}");
     }
+}
+
+/// A picker that can't open (another file dialog is open) answers the script `null` itself: that
+/// is the app's answer, not automation's, so an agent's policy doesn't refuse it and ask again
+/// forever.
+#[test]
+fn a_picker_that_cant_open_answers_null_whatever_automations_policy() {
+    let log = Log::default();
+    let files = Arc::new(ScriptedFiles::held());
+    let held = files.clone();
+    let scripts = service(vec![vec![dialog(ScriptDialog::OpenFile, json!({}))]], &log);
+    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::new(Session::new(), crate::Services { files: Some(files), scripts: Some(scripts), ..Default::default() })
+    });
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    // Another file dialog is open: Browse's own.
+    crate::menus::invoke(app, &ctx, "file.scripts.browse", json!({})).unwrap();
+    assert_eq!(held.open(), 1);
+    app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+    app.automation_input = true;
+    start_named(app, "pick.jsx");
+    settle(app);
+    app.automation_input = false;
+    assert_eq!(*log.answers.borrow(), [Value::Null]);
+}
+
+/// While a script waits at a file picker, which has no Stop Script, the Stop window stays: a
+/// script that asks again and again can be stopped. A picker answered after the run ended (here
+/// an error) doesn't replace how the run ended in the status bar.
+#[test]
+fn a_run_at_a_file_picker_can_be_stopped_and_a_late_answer_is_nobodys() {
+    let log = Log::default();
+    let files = Arc::new(ScriptedFiles::held());
+    let held = files.clone();
+    let scripts = service(vec![vec![dialog(ScriptDialog::OpenFile, json!({}))]], &log);
+    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::new(Session::new(), crate::Services { files: Some(files), scripts: Some(scripts), ..Default::default() })
+    });
+    start_named(h.state_mut(), "pick.jsx");
+    h.run_steps(4);
+    assert_eq!(held.open(), 1, "the picker is open");
+    h.state_mut().scripts.run.as_mut().unwrap().started_ms -= STOP_AFTER_MS;
+    h.run_steps(4);
+    h.get_by_label("Stop").click();
+    h.run_steps(4);
+    assert_eq!(log.cancels.get(), 1);
+    assert!(!h.state().scripts.running());
+    let ended = h.state().ui.status.clone();
+    assert!(ended.contains("cancelled"), "{ended}");
+    held.answer(Picked::Failed("the disk went away".into()));
+    h.run_steps(4);
+    assert_eq!(h.state().ui.status, ended, "the late answer is nobody's");
+    assert!(log.answers.borrow().is_empty());
 }
 
 /// `file.scripts.run` starts a run however it is reached: the menu, or `engine.execute`'s path
@@ -627,7 +749,7 @@ fn a_run_that_panics_while_pumping_leaves_scripts_usable() {
 
 /// [`AppCommands`] for a run the user started: no gate, the app's input provenance.
 fn commands<'a>(app: &'a mut PhotocraftApp, budget: &'a mut RunBudget) -> AppCommands<'a> {
-    AppCommands { app, automation: false, gate: None, budget }
+    AppCommands { app, automation: false, gate: None, second: None, budget }
 }
 
 /// A command naming its document runs there, whichever document is active when it arrives.
@@ -656,9 +778,36 @@ fn a_refused_switch_to_the_target_document_keeps_its_reason() {
     app.run("file.new", json!({"width": 16, "height": 16, "name": "Second"})).unwrap();
     app.services.automation_command = Some(Box::new(|id, _| if id == "document.activate" { Err("no switching".into()) } else { Ok(()) }));
     let mut budget = RunBudget::default();
-    let mut commands = AppCommands { app: &mut app, automation: true, gate: None, budget: &mut budget };
+    let mut commands = AppCommands { app: &mut app, automation: true, gate: None, second: None, budget: &mut budget };
     let err = commands.execute("layer.new.layer", json!({ON_DOCUMENT: first})).unwrap_err();
     assert!(err.contains("no switching"), "{err}");
+}
+
+/// A script's commands don't fire Script Events, as automation's don't: a bound New Document
+/// event would add layers outside the run's budget.
+#[test]
+fn a_scripts_commands_fire_no_script_events() {
+    let log = Log::default();
+    let mut app = app(vec![vec![Act::Run("file.new", json!({"width": 8, "height": 8}))]], &log);
+    app.session.edit_prefs(|prefs| {
+        prefs.script_events.enabled = true;
+        prefs.script_events.bindings = vec![photocraft_engine::automate_cmds::ScriptBinding {
+            event: "newDocument".into(),
+            script: None,
+            steps: Some(json!([["layer.new.layer", {"name": "From the binding"}]])),
+            name: "Binding".into(),
+        }];
+    });
+    start_named(&mut app, "new.jsx");
+    settle(&mut app);
+    assert_eq!(app.session.active().unwrap().doc.layer_count(), 1, "only the new document's own layer");
+    assert!(app.session.prefs().script_events.enabled, "Script Events are on again after the command");
+    // A script that turns them off itself keeps them off.
+    let mut app = self::app(vec![vec![Act::Run("file.scripts.scriptEventsManager", json!({"enabled": false}))]], &log);
+    app.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
+    start_named(&mut app, "off.jsx");
+    settle(&mut app);
+    assert!(!app.session.prefs().script_events.enabled, "the script's own choice stands");
 }
 
 /// The work a run asks of the app is bounded, whatever the script's own time.
@@ -784,6 +933,30 @@ fn a_scriptui_dialog_answers_its_events_and_stays_between_them() {
     h.run_steps(6);
     assert_eq!(log.answers.borrow().len(), 2);
     assert!(!h.state().scripts.running() && !h.state().dialog_open(), "hidden when the script is done with it");
+}
+
+/// Automation's synthetic input on a ScriptUI dialog is judged as running a script, as its
+/// `ui.dialog.*` requests are: refused, the run gets no event and the same window waits again.
+#[test]
+fn an_agents_synthetic_input_on_a_scriptui_dialog_is_judged() {
+    let log = Log::default();
+    let mut app = app(vec![vec![script_window(0, "0")]], &log);
+    start_named(&mut app, "count.jsx");
+    settle(&mut app);
+    let id = waits_at(&app).expect("the run waits at its window");
+    app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+    app.automation_input = true;
+    // Enter, as synthetic input would press it: the default button's click.
+    let _ = crate::dialogs::confirm(&mut app, &egui::Context::default(), id);
+    settle(&mut app);
+    app.automation_input = false;
+    assert!(log.answers.borrow().is_empty(), "the run got no event");
+    assert_eq!(waits_at(&app), Some(id), "the same window waits again");
+    assert!(app.scripts.log.iter().any(|l| l.contains("not for agents")));
+    // The user's own click goes through.
+    let _ = crate::dialogs::confirm(&mut app, &egui::Context::default(), id);
+    settle(&mut app);
+    assert_eq!(log.answers.borrow().len(), 1);
 }
 
 /// A run whose handler panics while its ScriptUI dialog is open takes the dialog with it: the

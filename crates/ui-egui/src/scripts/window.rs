@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 /// Deepest nesting drawn (the script side allows 16; a deeper tree is refused before it gets
 /// here, so this only guards the drawing).
 const MAX_DRAW_DEPTH: usize = 32;
+/// Rows of a list box laid out whole; a longer list lays out only the rows in view.
+const ALL_ROWS: usize = 1000;
 
 /// What the dialog answers when it closes: only Stop Script closes it from inside. Every other
 /// input is an event for the run, and the dialog stays.
@@ -493,14 +495,16 @@ fn node(ui: &mut Ui, n: &Value, st: &mut Draw, depth: usize, radios: &[u32], lab
                     if let Some(w) = width_of(n) {
                         ui.set_min_width(w);
                     }
-                    // Only the rows in view are laid out, each one row high (a separator too), so
-                    // a long list costs what it shows; each keeps its index among the items.
+                    // Each row one row high (a separator too), its text cut to fit, and keeping its
+                    // index among the items. A list of up to `ALL_ROWS` lays out every row, so the
+                    // keyboard and a screen reader reach each one; a longer one lays out only the
+                    // rows in view, so it costs what it shows.
                     let row = ui.spacing().interact_size.y;
-                    egui::ScrollArea::vertical().id_salt(("script-list", id)).max_height(height).show_rows(ui, row, items.len(), |ui, rows| {
+                    let mut draw = |ui: &mut egui::Ui, rows: std::ops::Range<usize>| {
                         for i in rows {
                             match items[i].as_str() {
                                 Some(t) => {
-                                    let label = ui.add_sized([ui.available_width(), row], egui::Button::selectable(current == Some(i), t));
+                                    let label = ui.add_sized([ui.available_width(), row], egui::Button::selectable(current == Some(i), t).truncate());
                                     if label.clicked() {
                                         chosen = Some(i);
                                     }
@@ -510,7 +514,13 @@ fn node(ui: &mut Ui, n: &Value, st: &mut Draw, depth: usize, radios: &[u32], lab
                                 }
                             }
                         }
-                    });
+                    };
+                    let area = egui::ScrollArea::vertical().id_salt(("script-list", id)).max_height(height);
+                    if items.len() <= ALL_ROWS {
+                        area.show(ui, |ui| draw(ui, 0..items.len()));
+                    } else {
+                        area.show_rows(ui, row, items.len(), draw);
+                    }
                 })
             });
             if let Some(i) = chosen.filter(|i| Some(*i) != current) {
