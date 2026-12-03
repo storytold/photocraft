@@ -349,7 +349,8 @@ fn refillable(arr: &JsArray, stays_empty: bool, ctx: &mut Context) -> JsResult<b
         if !matches!(key, PropertyKey::Index(_)) {
             continue;
         }
-        let descriptor = boa_engine::builtins::object::OrdinaryObject::get_own_property_descriptor(&JsValue::undefined(), &[obj.clone().into(), key.into()], ctx)?;
+        let descriptor =
+            boa_engine::builtins::object::OrdinaryObject::get_own_property_descriptor(&JsValue::undefined(), &[obj.clone().into(), key.into()], ctx)?;
         if let Some(d) = descriptor.as_object()
             && !d.get(js_string!("configurable"), ctx)?.to_boolean()
         {

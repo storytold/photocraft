@@ -24,6 +24,25 @@ pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
     minimum > scheme.rungs[0] && app.current_zoom() <= minimum as f32
 }
 
+/// The layer-opacity History name belongs in Edit > Undo only when Undo reaches that document step.
+pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
+    if crate::vector_ui::pen_can_undo(app)
+        || crate::transform_tool::is_enabled(app, "edit.undo").is_some()
+        || crate::crop_ui::is_enabled(app, "edit.undo").is_some()
+        || crate::caf_ui::owns_history_shortcuts(app)
+        || (app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty())
+    {
+        return None;
+    }
+    if let Some(label) = crate::actions::library::edit_undo_label(app) {
+        return Some(label);
+    }
+    match app.session.active()?.history.undo_label()? {
+        "Master Opacity Change" => Some("Undo Master Opacity Change"),
+        _ => None,
+    }
+}
+
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     // Shortcut-only: the tool host owns presses during a gesture.
     if id == "layer.selectUnderCursor" {
@@ -278,6 +297,11 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     }
     if id == "edit.fade" {
         return translated_fade_label(lang, label);
+    }
+    if id == "edit.undo"
+        && let Some(step) = label.strip_prefix("Undo ").filter(|step| *step == "Master Opacity Change")
+    {
+        return format!("{} {}", crate::i18n::tr_id(lang, id, "Undo"), crate::i18n::tr(lang, step));
     }
     crate::i18n::tr_id(lang, id, label).to_string()
 }

@@ -723,7 +723,7 @@ fn a_run_that_panics_while_pumping_leaves_scripts_usable() {
 
 /// [`AppCommands`] for a run the user started: no gate, the app's input provenance.
 fn commands<'a>(app: &'a mut PhotocraftApp, budget: &'a mut RunBudget) -> AppCommands<'a> {
-    AppCommands { app, automation: false, gate: None, budget }
+    AppCommands { app, automation: false, gate: None, second: None, budget }
 }
 
 /// A command naming its document runs there, whichever document is active when it arrives.
@@ -752,7 +752,7 @@ fn a_refused_switch_to_the_target_document_keeps_its_reason() {
     app.run("file.new", json!({"width": 16, "height": 16, "name": "Second"})).unwrap();
     app.services.automation_command = Some(Box::new(|id, _| if id == "document.activate" { Err("no switching".into()) } else { Ok(()) }));
     let mut budget = RunBudget::default();
-    let mut commands = AppCommands { app: &mut app, automation: true, gate: None, budget: &mut budget };
+    let mut commands = AppCommands { app: &mut app, automation: true, gate: None, second: None, budget: &mut budget };
     let err = commands.execute("layer.new.layer", json!({ON_DOCUMENT: first})).unwrap_err();
     assert!(err.contains("no switching"), "{err}");
 }

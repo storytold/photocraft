@@ -698,6 +698,14 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
 /// through [`dispatch_as`].
 fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = f.command.id.as_str();
+    // A held primary stroke takes the brush size and hardness keys without modifying the stored tip.
+    if f.source == FireSource::Key
+        && matches!(id, "tools.decreaseBrushSize" | "tools.increaseBrushSize" | "tools.decreaseBrushHardness" | "tools.increaseBrushHardness")
+        && crate::canvas::paint_tool::stroking(app).is_some_and(|stroke| matches!(stroke.tool, Tool::Brush | Tool::Pencil | Tool::Eraser | Tool::MixerBrush))
+        && ctx.input(|input| input.pointer.primary_down() && !input.pointer.button_down(egui::PointerButton::Secondary))
+    {
+        return;
+    }
     if f.source == FireSource::Key
         && id == crate::panels::QUICK_MASK
         && app.ui.transform.as_ref().is_some_and(|transform| {
@@ -834,3 +842,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "quick_mask_free_transform_tests.rs"]
 mod quick_mask_free_transform_tests;
+
+#[cfg(test)]
+#[path = "size_keys_during_stroke_tests.rs"]
+mod size_keys_during_stroke_tests;
