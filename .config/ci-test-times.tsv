@@ -3939,7 +3939,12 @@ test	linux	photocraft-ui-egui	8.20	dialogs::adjust_editors::ui_tests::black_whit
 test	linux	photocraft-ui-egui	4.83	dialogs::adjust_editors::ui_tests::cmyk_channel_mixer_is_kept_out_of_the_rgb_editor
 test	linux	photocraft-ui-egui	8.09	dialogs::adjust_editors::ui_tests::color_balance_properties_history_and_reset_like_photoshop
 test	linux	photocraft-ui-egui	4.59	dialogs::adjust_editors::ui_tests::color_lookup_picker_cycles_luts_with_the_mouse_wheel
-test	linux	photocraft-ui-egui	239.65	dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties
+test	linux	photocraft-ui-egui	39.94	dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties::cmyk_8
+test	linux	photocraft-ui-egui	39.94	dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties::gray_8
+test	linux	photocraft-ui-egui	39.94	dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties::lab_16
+test	linux	photocraft-ui-egui	39.94	dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties::rgb_16
+test	linux	photocraft-ui-egui	39.94	dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties::rgb_32
+test	linux	photocraft-ui-egui	39.94	dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties::rgb_8
 test	linux	photocraft-ui-egui	7.32	dialogs::adjust_editors::ui_tests::gradient_map_stop_picker_closed_without_a_colour_changes_nothing
 test	linux	photocraft-ui-egui	8.33	dialogs::adjust_editors::ui_tests::photo_filter_colour_picker_previews_live_cancel_restores_and_ok_is_one_step
 test	linux	photocraft-ui-egui	6.48	dialogs::adjust_editors::ui_tests::properties_white_point_eyedropper_edits_the_layer
@@ -8630,7 +8635,12 @@ test	windows	photocraft-ui-egui	3.34	dialogs::adjust_editors::ui_tests::black_wh
 test	windows	photocraft-ui-egui	1.83	dialogs::adjust_editors::ui_tests::black_white_presets_apply_through_properties_and_undo
 test	windows	photocraft-ui-egui	1.58	dialogs::adjust_editors::ui_tests::black_white_presets_distinguish_manual_edits_from_named_choices
 test	windows	photocraft-ui-egui	1.42	dialogs::adjust_editors::ui_tests::color_balance_properties_history_and_reset_like_photoshop
-test	windows	photocraft-ui-egui	25.05	dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties
+test	windows	photocraft-ui-egui	4.17	dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties::cmyk_8
+test	windows	photocraft-ui-egui	4.17	dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties::gray_8
+test	windows	photocraft-ui-egui	4.17	dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties::lab_16
+test	windows	photocraft-ui-egui	4.17	dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties::rgb_16
+test	windows	photocraft-ui-egui	4.17	dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties::rgb_32
+test	windows	photocraft-ui-egui	4.17	dialogs::adjust_editors::ui_tests::every_adjustment_layer_edits_through_properties::rgb_8
 test	windows	photocraft-ui-egui	1.35	dialogs::adjust_editors::ui_tests::gradient_map_stop_picker_closed_without_a_colour_changes_nothing
 test	windows	photocraft-ui-egui	1.62	dialogs::adjust_editors::ui_tests::photo_filter_colour_picker_previews_live_cancel_restores_and_ok_is_one_step
 test	windows	photocraft-ui-egui	1.17	dialogs::adjust_editors::ui_tests::properties_white_point_eyedropper_edits_the_layer

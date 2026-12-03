@@ -310,10 +310,12 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         // one lands here, the job one in [`crate::jobs_ui`]'s end (#12555).
         Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
         Ok(_) => {}
-        // The Art History Brush's source refusals are alerts with OK, as the press-time ones, and
-        // not in the status bar as well (#12638). They were measured on a layer's pixels only: a
-        // mask or channel target keeps the status bar.
-        Err(e) if tool == Tool::ArtHistoryBrush && pixels && e.starts_with("Could not use the art history brush because") => {
+        // Art History reports source refusals on pixel targets as alerts. Erase to History
+        // reports a source in the wrong colour mode the same way.
+        Err(e)
+            if (tool == Tool::ArtHistoryBrush && pixels && e.starts_with("Could not use the art history brush because"))
+                || (tool == Tool::HistoryBrush && e == photocraft_engine::history_source::ERASER_MODE_MISMATCH) =>
+        {
             app.ui.status.clear();
             app.ui.status_error = false;
             let _ = crate::dialogs::alerts::alert(app, tl!(&e).to_owned());
@@ -568,7 +570,15 @@ pub fn finish_patch(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
         }
         return;
     }
-    let p = json!({"offset": off, "mode": app.ui.tool_options.patch_mode, "target": crate::canvas::paint_target(app)});
+    let mut p = json!({"offset": off, "mode": o.patch_mode, "target": crate::canvas::paint_target(app)});
+    if o.patch_transparent {
+        p["transparent"] = json!(true);
+    }
+    let diffusion = o.patch_diffusion.round().clamp(1.0, 7.0) as u8;
+    // The engine defaults to 5, so the default leaves older recorded steps unchanged.
+    if diffusion != 5 {
+        p["diffusion"] = json!(diffusion);
+    }
     // #12121: on a Type layer the reference asks its rasterize question instead of refusing, and OK
     // applies this very patch on the layer it just rasterized. Only the measured case asks: the
     // layer's own pixels in plain mode, and only on a layer that is actually shown: the engine never

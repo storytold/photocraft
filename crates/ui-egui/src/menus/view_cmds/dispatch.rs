@@ -137,6 +137,10 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(!app.session.prefs().artboard_names_hidden);
     }
     let o = &app.ui.view;
+    // Guides is checked when any guide kind's Show flag is on (#18533).
+    if id == "view.show.guides" {
+        return Some(o.show.canvas_guides || o.show.artboard_guides);
+    }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
         return show_slot(&mut s, k).map(|b| *b);
@@ -173,7 +177,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(app.ui.panels.options_bar);
     }
     if PANEL_IDS.contains(&id) {
-        return Some(crate::panel_docking::toggle_panel(id).is_some_and(|panel| crate::panel_docking::is_checked(app, panel)));
+        return Some(crate::panel_docking::toggle_panel(id).is_some_and(|panel| crate::panel_docking::window_menu_checked(app, panel)));
     }
     if let Some(c) = type_checked(app, id) {
         return Some(c);
@@ -357,6 +361,10 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         if v {
             // Showing an item turns Extras back on, as in Photoshop.
             o.extras = true;
+        }
+        if k == "canvasGuides" || k == "artboardGuides" {
+            // Guides follows its two kinds, so guide selection and snapping agree with what is drawn (#18533).
+            app.ui.extras.guides = o.show.canvas_guides || o.show.artboard_guides;
         }
         return Ok(json!(v));
     }
