@@ -9,9 +9,9 @@ use serde_json::json;
 
 use super::fill::art_history_mode_entries;
 use super::paint::PaintMode;
-use crate::PhotocraftApp;
 use crate::options_bar_mode_wheel_tests::harness;
 use crate::state::Tool;
+use crate::PhotocraftApp;
 
 fn convert(app: &mut PhotocraftApp, mode: ColorMode) {
     match mode {

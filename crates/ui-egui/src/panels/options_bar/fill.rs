@@ -1,16 +1,16 @@
 //! The Paint Bucket's members of the options bar, and the Mode list of the Paint Bucket and the stamp tools.
 
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, bind_tracked};
-use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
+use craft::ui::contract::{bind_tracked, Bind, Entry, Props as _, Show as _};
+use craft::ui::patterns::blend_keys::{blend_entries, BlendKeyEntry};
 use craft::ui::pickers::Select;
 use photocraft_doc::BlendMode;
 
 use super::labelled;
 use super::paint::PaintMode;
-use crate::PhotocraftApp;
 use crate::state::Tool;
 use crate::tools::option_cells::number;
+use crate::PhotocraftApp;
 
 /// The text of a Mode entry.
 fn label_of(mode: PaintMode) -> String {
