@@ -129,6 +129,18 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The stored f32 is off the 0.1 grid (10.1 reads 10.1000004), so a down step would snap back to 10.1.
     let value = (f64::from(app.ui.tool_options.feather) * 10.0).round() / 10.0;
     let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
+    // The keys go to the field's text part, a widget over the field's area of the last pass (it widens as text is typed).
+    let field_id = egui::Id::unique("pc-feather-field");
+    let area = ui.data(|data| data.get_temp::<egui::Rect>(field_id));
+    let focused =
+        ui.memory(|memory| memory.focused()).filter(|id| area.zip(ui.ctx().read_response(*id)).is_some_and(|(area, text)| area.intersects(text.rect)));
+    // The field applies what is typed as it goes: the value from before the edit is what a refused letter gives back.
+    let start_id = field_id.with("start");
+    let start = ui.data_mut(|data| match focused {
+        Some(_) => Some(*data.get_temp_mut_or_insert_with(start_id, || app.ui.tool_options.feather)),
+        None => data.remove_temp::<f32>(start_id).and(None),
+    });
+    let refused = focused.is_some() && refuse_tool_letters(app, ui, &unit_letters(&units));
     let shown = Field::new(caption.clone())
         .side(SideLabel::new().scrub(true))
         .id_salt("feather")
@@ -145,6 +157,31 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         })
         .inner;
     let Some(shown) = shown else { return };
+    // A body can run more than once in a pass; a measuring run lays the field out at no size.
+    if shown.edit.response.rect.is_positive() {
+        ui.data_mut(|data| data.insert_temp(field_id, shown.edit.response.rect));
+    }
+    let invalid_id = shown.edit.response.id.with("invalid-feather-entry");
+    // A refused letter abandons the draft: the commit its focus loss brings, a value or an alert, is dropped.
+    let abandoned_id = field_id.with("abandoned");
+    if let Some(text) = focused.filter(|_| refused) {
+        ui.data_mut(|data| data.insert_temp(abandoned_id, true));
+        if let Some(start) = start {
+            app.ui.tool_options.feather = start;
+        }
+        ui.memory_mut(|memory| memory.surrender_focus(text));
+        return;
+    }
+    if ui.data(|data| data.get_temp::<bool>(abandoned_id)).unwrap_or(false) {
+        let ended = shown.edit.text_lost_focus || shown.value().is_some() || shown.out_of_range.is_some();
+        if ended || focused.is_some() {
+            ui.data_mut(|data| data.remove_temp::<bool>(abandoned_id));
+        }
+        if ended {
+            ui.data_mut(|data| data.insert_temp(invalid_id, false));
+            return;
+        }
+    }
     // An emptied field commits no number; the reference application reads it as 0.
     if let Some(next) = shown.value().copied() {
         app.ui.tool_options.feather = next.unwrap_or(0.0) as f32;
@@ -153,7 +190,6 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         range.decimals = 1..=1;
         crate::tools::option_cells::range_alert(app, ui, &range);
     }
-    let invalid_id = shown.edit.response.id.with("invalid-feather-entry");
     let was_unparsed = ui.data(|data| data.get_temp::<bool>(invalid_id)).unwrap_or(false);
     ui.data_mut(|data| data.insert_temp(invalid_id, shown.edit.unparsed));
     let entered = entered && shown.edit.unparsed;
@@ -169,6 +205,42 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         );
         crate::dialogs::alerts::alert(app, message);
     }
+}
+
+/// The letters a unit typed into Feather can hold: those of the pixel unit's names and of the ruler units' symbols
+/// (`5 cm` keeps its refusal on commit). Picas are left out: their `a` is Path Selection's key.
+fn unit_letters(units: &craft::ui::runtime::env::Units) -> String {
+    let mut letters = String::from("pixels");
+    letters.push_str(&units.symbol(UnitKind::Pixels));
+    letters.push_str(units.name(UnitKind::Pixels).as_str());
+    for kind in [UnitKind::Inches, UnitKind::Centimetres, UnitKind::Millimetres, UnitKind::Points] {
+        letters.push_str(&units.symbol(kind));
+    }
+    letters.to_lowercase()
+}
+
+/// Takes the letters typed into the focused Feather field that no unit holds out of this pass's text, as the reference
+/// application does (#18133): the field's draft is abandoned ([`feather`] drops its commit) and each such letter, with
+/// what was typed after it, taps its tool key. True when one was taken.
+fn refuse_tool_letters(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit_letters: &str) -> bool {
+    let refused = ui.input_mut(|input| {
+        let mut letters = Vec::new();
+        let mut taken = false;
+        for event in &mut input.events {
+            let egui::Event::Text(text) = event else { continue };
+            let from = if taken { Some(0) } else { text.find(|c: char| c.is_ascii_alphabetic() && !unit_letters.contains(c.to_ascii_lowercase())) };
+            let Some(from) = from else { continue };
+            taken = true;
+            letters.extend(text[from..].chars().filter(char::is_ascii_alphabetic));
+            text.truncate(from);
+        }
+        taken.then_some((letters, input.modifiers.shift, input.time))
+    });
+    let Some((letters, shift, at)) = refused else { return false };
+    for letter in letters {
+        crate::shortcut_dispatch::tap_tool_letter(app, letter, shift, at);
+    }
+    true
 }
 
 /// What the Feather field reads when `reader` refuses the text, as the reference application does: a number with an
@@ -409,6 +481,10 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
 #[cfg(test)]
 #[path = "../../marquee_feather_field_tests.rs"]
 mod feather_tests;
+
+#[cfg(test)]
+#[path = "../../marquee_feather_letter_keys_tests.rs"]
+mod feather_letter_keys_tests;
 
 #[cfg(test)]
 #[path = "../../marquee_feather_text_entry_tests.rs"]
