@@ -101,6 +101,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut view = start.clone();
         let mut dock = false;
         let mut bar_rect = None;
+        let mut sampling_press = false;
         let inner = DocumentWindow::new(title).first_placed(rect).overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
             if let Some(bar) = window_title_bar(ui, bar_title.clone()) {
                 if bar.close {
@@ -125,7 +126,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             // A second run of the body in one pass continues from the first run's view; the wrap rule
             // compares with the view the window started the pass with, so both runs file the same ask.
-            let (after, canvas) = document_window_canvas(app, ui, id, doc, view.clone(), focused);
+            let (after, canvas, sampled) = document_window_canvas(app, ui, id, doc, view.clone(), focused);
+            sampling_press |= sampled;
             // The view the window's canvas showed this pass, kept by the tool host that ran in it.
             if wants_wrap(preference, &start, &after)
                 && let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)
@@ -153,7 +155,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 super::tabs::close_document(app, ui.ctx(), doc_id);
             }
         }
-        if output.focus_gained && app.session.active_index() != Some(doc) {
+        if output.focus_gained && !sampling_press && app.session.active_index() != Some(doc) {
             app.session.set_active(doc);
         }
         // A window that took the wanted size shows the whole image: centre it. One the work area capped
@@ -292,12 +294,45 @@ struct ShownBar {
 /// While a framework modal is open in the main viewport, the framework drops presses, keys, wheel
 /// and text in this viewport (`drop_under_modal`) and keeps moves and releases, so the canvas is as
 /// inert as the main one's; no layer of its own is needed here.
-pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, window: u64, doc: usize, view: View, focused: bool) -> (View, Rect) {
-    let mut out = (view.clone(), Rect::NOTHING);
+pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, window: u64, doc: usize, view: View, focused: bool) -> (View, Rect, bool) {
+    let mut out = (view.clone(), Rect::NOTHING, false);
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(crate::theme::Tokens::get(ui.ctx()).canvas)).show(ui, |ui| {
         let rect = ui.available_rect_before_wrap();
         let host = CanvasHost { idx: doc, window: Some(window) };
-        out = (canvas_view(app, ui, host, rect, view, focused).0, rect);
+        let mods = craft::ui::runtime::pointer::mods(ui.ctx());
+        // Only the tool's sampling callbacks use this read target; hover and a gesture owned
+        // by another canvas never sample here. Do not depend on raw egui button transitions:
+        // framework-injected pointer presses must take the same document-scoped path.
+        let scoped = app.ui.tool == crate::state::Tool::Eyedropper
+            && app.session.active_index() != Some(doc)
+            && !app.dialog_open()
+            && !mods.shift
+            && !mods.cmd
+            && !mods.ctrl;
+        let document = app.session.documents().get(doc).map(|state| state.doc.id);
+        let (after, canvas) = if scoped && let Some(document) = document {
+            super::sampling::in_floating_document(app, document, f64::from(view.zoom), |app| canvas_view(app, ui, host, rect, view, focused))
+        } else {
+            canvas_view(app, ui, host, rect, view, focused)
+        };
+        let press = match canvas.press.phase {
+            craft::behavior::PressPhase::Down { start, .. } | craft::behavior::PressPhase::Release { start, click: true, .. }
+                if start.button == craft::behavior::PointerButton::Primary =>
+            {
+                Some(start.origin)
+            }
+            _ => None,
+        };
+        let preserve_active = scoped
+            && press.is_some_and(|at| {
+                canvas.space.as_ref().is_some_and(|space| {
+                    let point = space.view.to_doc(at);
+                    point.x.is_finite()
+                        && point.y.is_finite()
+                        && app.session.documents().get(doc).is_some_and(|state| state.doc.bounds().contains(point.x.floor() as i32, point.y.floor() as i32))
+                })
+            });
+        out = (after, rect, preserve_active);
     });
     out
 }
@@ -331,3 +366,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "eyedropper_floating_window_tests.rs"]
+mod eyedropper_floating_window_tests;
