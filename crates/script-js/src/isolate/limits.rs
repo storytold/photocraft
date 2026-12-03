@@ -46,8 +46,13 @@ pub fn limit_memory(bytes: u64, heap: &HostAllocator) -> Result<(), String> {
     }
     #[cfg(target_os = "linux")]
     {
-        use rustix::process::{Resource, Rlimit, setrlimit};
-        setrlimit(Resource::Data, Rlimit { current: Some(bytes), maximum: Some(bytes) }).map_err(|e| e.to_string())
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        // A limit the host inherited that is already stricter stays: an unprivileged process
+        // can't raise its hard limit, and a lower soft limit was someone's choice.
+        let inherited = getrlimit(Resource::Data);
+        let maximum = inherited.maximum.map_or(bytes, |m| m.min(bytes));
+        let current = inherited.current.map_or(maximum, |c| c.min(maximum));
+        setrlimit(Resource::Data, Rlimit { current: Some(current), maximum: Some(maximum) }).map_err(|e| e.to_string())
     }
     #[cfg(not(target_os = "linux"))]
     Ok(())

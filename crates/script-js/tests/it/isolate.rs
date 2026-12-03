@@ -305,10 +305,14 @@ fn a_dialog_open_when_the_host_dies_is_dropped() {
 
 #[test]
 fn cancel_stops_a_busy_host() {
-    let mut job = IsolatedJob::spawn("for (;;) {}".into(), options("cancel")).unwrap();
-    std::thread::sleep(Duration::from_millis(200));
-    job.cancel();
-    let seen = drive(&mut job, None, &[], |_, _| {});
+    // Cancelled once the script says it is in its loop, so it is busy, not starting.
+    let mut job = IsolatedJob::spawn("$.writeln('busy'); for (;;) {}".into(), options("cancel")).unwrap();
+    let seen = drive(&mut job, None, &[], |j, e| {
+        if matches!(e, Event::Output(line) if line == "busy") {
+            j.cancel();
+        }
+    });
+    assert_eq!(seen.lines, ["busy"]);
     assert_eq!(failure(&seen).kind, FailureKind::Cancelled);
     assert!(seen.elapsed < Duration::from_secs(10), "{:?}", seen.elapsed);
 }
@@ -361,8 +365,9 @@ enum Settle {
     /// Until the reader has queued this many requests, and then until the app holds the host's
     /// requests void (its output ended, its result came, it exited): a request known to have
     /// been queued before it became void. With `release`, that file is made once the requests
-    /// are queued, for a host that waits for it before it goes on.
-    Queued { requests: usize, release: Option<std::path::PathBuf> },
+    /// are queued, for a host that waits for it before it goes on. With `alive`, the host must
+    /// still be running once its requests are void: what made them void was not its exit.
+    Queued { requests: usize, release: Option<std::path::PathBuf>, alive: bool },
 }
 
 /// Write a fixture file the test made the name of: a new file, never through what was already
@@ -387,7 +392,7 @@ fn stand_in(name: &str, frames: &[u8], then: &str, more: &[&std::path::Path], se
     paths.extend_from_slice(more);
     opts.helper = sh(&format!("cat \"$1\"; {then}"), &paths);
     let mut job = IsolatedJob::spawn("1".into(), opts).unwrap();
-    if let Settle::Queued { requests, release } = &settle {
+    if let Settle::Queued { requests, release, alive } = &settle {
         let start = Instant::now();
         while job.requests_queued() < *requests {
             assert!(start.elapsed() < Duration::from_secs(60), "{name}: the host's requests were never queued");
@@ -399,6 +404,15 @@ fn stand_in(name: &str, frames: &[u8], then: &str, more: &[&std::path::Path], se
         while !job.requests_void() {
             assert!(start.elapsed() < Duration::from_secs(60), "{name}: the host's requests never became void");
             std::thread::sleep(Duration::from_millis(5));
+        }
+        if *alive {
+            // Running, not an exited process that is not reaped yet (`Z`).
+            let state = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &job.host_id().to_string()])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+            let running = state.as_deref().is_ok_and(|s| !s.is_empty() && !s.starts_with('Z'));
+            assert!(running, "{name}: the host's requests became void only when it exited");
         }
     }
     let seen = drive(&mut job, None, &[], |_, e| assert!(matches!(e, Event::Finished(_)), "{name}: a request reached the interface: {e:?}"));
@@ -619,11 +633,16 @@ fn a_cancel_outranks_a_queued_result() {
         frames.extend(frame(&json!({"type": "output", "line": "queued"})));
     }
     frames.extend(frame(&json!({"type": "finished", "error": null})));
-    let (mut job, paths) = shell_host("queued", &[("frames", frames)], "cat {frames}; sleep 30");
+    // The stand-in removes `written` once every frame, the result included, is in the pipe
+    // (they fit in it while the interface's queue is full).
+    let (mut job, paths) = shell_host("queued", &[("frames", frames), ("written", Vec::new())], "cat {frames}; rm -f {written}; sleep 30");
     // Nothing is polled before the cancel, and the interface's queue holds far fewer than the
-    // 200 lines before the result, so the result can't have been read yet however this is
-    // scheduled; the wait only lets the queue fill, so the result waits behind it.
-    std::thread::sleep(Duration::from_millis(300));
+    // 200 lines before the result, so the result has been sent but can't have been read.
+    let start = Instant::now();
+    while paths[1].exists() {
+        assert!(start.elapsed() < Duration::from_secs(60), "the stand-in never wrote its result");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     job.cancel();
     let seen = drive(&mut job, None, &[], |_, _| {});
     paths.iter().for_each(|p| drop(std::fs::remove_file(p)));
@@ -910,17 +929,17 @@ fn a_request_still_queued_when_the_host_is_done_is_dropped() {
     // known to be queued before the host is gone.
     let release = std::env::temp_dir().canonicalize().unwrap().join(format!("script-host-release-{}", std::process::id()));
     let _ = std::fs::remove_file(&release);
-    for (name, frames, then, gate) in [
-        // Its output ended while the process lingers on: only the end of its output makes
-        // the request void, not the process ending.
-        ("output closed", command.clone(), "exec 1>&-; sleep 30", None),
+    for (name, frames, then, gate, alive) in [
+        // Its output ended, once its request was queued, while the process lingers on: the end
+        // of its output makes the request void while the host still runs.
+        ("output closed", command.clone(), "while [ ! -e \"$2\" ]; do sleep 0.01; done; exec 1>&-; sleep 30", Some(release.clone()), true),
         // It exited without waiting for the answer.
-        ("exited", command.clone(), "while [ ! -e \"$2\" ]; do sleep 0.01; done; exit 0", Some(release.clone())),
+        ("exited", command.clone(), "while [ ! -e \"$2\" ]; do sleep 0.01; done; exit 0", Some(release.clone()), false),
         // It reported its result without waiting for the answer.
-        ("finished", [command.clone(), finished].concat(), "sleep 30", None),
+        ("finished", [command.clone(), finished].concat(), "sleep 30", None, false),
     ] {
         let more: Vec<&std::path::Path> = gate.iter().map(std::path::PathBuf::as_path).collect();
-        let seen = stand_in("done-host", &frames, then, &more, Settle::Queued { requests: 1, release: gate.clone() });
+        let seen = stand_in("done-host", &frames, then, &more, Settle::Queued { requests: 1, release: gate.clone(), alive });
         report(name, &seen);
         if name == "finished" {
             assert_eq!(seen.result, Ok(()), "{name}");
@@ -1078,9 +1097,9 @@ fn an_interface_that_stops_taking_output_does_not_hold_the_run_forever() {
 /// without a result.
 #[test]
 fn an_answer_too_large_to_send_ends_the_run_with_the_reason() {
-    // Refused before it is encoded: encoding 257 MiB would outlast this limit.
+    // The supervisor's unit tests check it is refused before it is encoded.
     let mut opts = options("huge answer");
-    opts.time_limit = Duration::from_millis(400);
+    opts.time_limit = SLOW_LIMIT;
     let mut job = IsolatedJob::spawn("var s = prompt('Name?'); $.writeln(s.length);".into(), opts).unwrap();
     let huge = "x".repeat(photocraft_script_js::isolate::protocol::MAX_TO_HOST + 1);
     let seen = drive(&mut job, None, &[json!(huge)], |_, _| {});
@@ -1155,4 +1174,25 @@ fn a_poll_with_no_time_limit_still_returns_the_next_event() {
         Some(Event::Output(line)) => assert_eq!(line, "here"),
         other => panic!("{other:?}"),
     }
+}
+
+/// A host started under a hard data limit below its own still runs, under the inherited limit:
+/// an unprivileged process can't raise its hard limit.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_host_under_a_stricter_inherited_data_limit_still_runs() {
+    let mut opts = options("rlimit");
+    opts.time_limit = SLOW_LIMIT;
+    let host = host_program();
+    // 1 GiB, in KiB, as a hard and soft limit, half the default memory limit.
+    let script = format!("ulimit -d {} && exec \"$1\" \"$2\"", (photocraft_script_js::isolate::DEFAULT_MEMORY_LIMIT / 2) >> 10);
+    opts.helper = HelperCommand {
+        program: "sh".into(),
+        args: vec!["-c".into(), script.into(), "limited".into(), host.into_os_string(), photocraft_script_js::isolate::SCRIPT_HOST_FLAG.into()],
+        envs: Vec::new(),
+    };
+    let mut job = IsolatedJob::spawn("$.writeln('ran');".into(), opts).unwrap();
+    let seen = drive(&mut job, None, &[], |_, _| {});
+    assert!(seen.result.is_ok(), "{:?}", seen.result);
+    assert_eq!(seen.lines, ["ran"]);
 }

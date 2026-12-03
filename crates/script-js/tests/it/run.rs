@@ -490,6 +490,19 @@ fn cyclic_arrays_stay_text_and_huge_arrays_are_named_errors() {
 }
 
 #[test]
+fn an_object_met_again_during_its_own_conversion_is_empty_as_in_the_engine() {
+    // `a`'s `toString` is the intrinsic one the first time it is read and a custom one after.
+    // The engine meets `a` again inside `b` while converting it and makes it '' without reading
+    // `toString` again; the host's text agrees with the engine's.
+    let src = "var a = [], b = [a]; a.push(b); var reads = 0; \
+               Object.defineProperty(a, 'toString', { get: function () { reads++; return reads === 1 ? Array.prototype.toString : function () { return 'again'; }; } }); \
+               var engine = String(a); reads = 0; alert(a); $.writeln(engine);";
+    let seen = answering(src, &[]);
+    assert_eq!(seen.result, Ok(()));
+    assert_eq!(seen.dialogs[0].args, json!([seen.lines[0]]));
+}
+
+#[test]
 fn a_non_index_array_property_is_not_a_cycle_or_a_size_error() {
     // A non-index like `a.extra` is not walked: String(a) of an empty array is empty, and the
     // self-reference on `extra` is not a cycle or a size error.

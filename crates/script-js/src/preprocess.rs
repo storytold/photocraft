@@ -239,5 +239,20 @@ mod tests {
         assert_eq!(preprocess(src).unwrap(), "for (const m of /`/g.exec(s)) {}\n\nvar a;");
         let src = "function* g() { yield /`/; }\n#include x";
         assert_eq!(preprocess(src).unwrap_err(), "line 2: #include is not supported yet");
+        // Outside a `for` header `of` is a name even when what a regular expression would read
+        // after it closes on the line: the template keeps its lines.
+        let src = "var of = 4, t; var x = of / (t = `/\n#target x\n`);\n";
+        assert_eq!(preprocess(src).unwrap(), src);
+        // Inside one it is the keyword, `for await` and destructuring included.
+        let src = "for await (const [m] of /`/g.exec(s)) {}\n#target x\nvar a;";
+        assert_eq!(preprocess(src).unwrap(), "for await (const [m] of /`/g.exec(s)) {}\n\nvar a;");
+    }
+
+    #[test]
+    fn a_next_line_after_u0085_in_a_comment_is_not_white_space() {
+        // U+0085 is white space to Rust, not to script: `//@include\u{85}note` is an ordinary
+        // comment, not an include.
+        let src = "//@include\u{85}note\nvar a = 1;\n";
+        assert_eq!(preprocess(src).unwrap(), src);
     }
 }
