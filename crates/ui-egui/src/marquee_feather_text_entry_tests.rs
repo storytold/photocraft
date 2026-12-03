@@ -7,7 +7,7 @@ use std::sync::Arc;
 use craft::host::{AppInfo, Host};
 use craft::i18n::{Digits, I18n, Region};
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::contract::{Role, Show as _, ShowContainer as _};
+use craft::ui::contract::{Role, ShowContainer as _};
 use craft::ui::dialog::HostedAlert;
 use craft::ui::testing::{Fixture, Target};
 use egui::{Key, Modifiers};
