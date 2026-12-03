@@ -4,7 +4,7 @@
 //! shows as the painting tools' trail while it is drawn and is applied on release.
 
 use craft::behavior::IconId;
-use craft::ui::buttons::{IconButton, ToggleButton};
+use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, bind_tracked};
 use craft::ui::display::Divider;
