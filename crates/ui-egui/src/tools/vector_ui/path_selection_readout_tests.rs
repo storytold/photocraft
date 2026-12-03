@@ -82,13 +82,13 @@ fn path_selection_readout_uses_the_region_decimal_with_english_unit_words() {
 #[test]
 fn path_selection_shows_no_readout_without_a_target_or_after_the_owner_changes() {
     let mut app = app();
-    event(&mut app, ToolEvent::Down { x: 40.0, y: 40.0, pressure: 1.0 });
+    let _ = event(&mut app, ToolEvent::Down { x: 40.0, y: 40.0, pressure: 1.0 });
     assert!(drag_to(&mut app, [65.0, 60.0]).readout.is_none());
-    event(&mut app, ToolEvent::Up { x: 65.0, y: 60.0 });
+    let _ = event(&mut app, ToolEvent::Up { x: 65.0, y: 60.0 });
 
     app.run("shape.create", json!({"kind": "rect", "rect": [20, 20, 60, 60], "fill": "#ff0000"})).unwrap();
     let original = path(&app, false).clone();
-    event(&mut app, ToolEvent::Down { x: 40.0, y: 40.0, pressure: 1.0 });
+    let _ = event(&mut app, ToolEvent::Down { x: 40.0, y: 40.0, pressure: 1.0 });
     assert!(drag_to(&mut app, [65.0, 60.0]).readout.is_some());
     app.session.execute("path.set", json!({"name": SAVED, "path": {"subpaths": [{"closed": true, "knots": [[0,0],[10,0],[10,10],[0,10]]}]}})).unwrap();
     assert!(drag_to(&mut app, [70.0, 63.0]).readout.is_none_or(|readout| readout.rows.is_empty()));
