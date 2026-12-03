@@ -88,7 +88,7 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, out: DocumentT
     for event in out.events {
         match event {
             DocumentTabsEvent::Selected(tab) | DocumentTabsEvent::Picked(tab) | DocumentTabsEvent::Activated(tab) => show_tab(app, tab),
-            DocumentTabsEvent::CloseRequested(DocTab::Doc(id)) => close_document(app, ctx, id),
+            DocumentTabsEvent::CloseRequested(DocTab::Doc(id)) => close_tab(app, ctx, id),
             DocumentTabsEvent::CloseRequested(DocTab::Opening(job)) => {
                 let _ = crate::jobs_ui::cancel(app, job);
             }
@@ -120,7 +120,18 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, out: DocumentT
     menu
 }
 
-/// The guarded close shared by the tab strip and a tiled document's title.
+/// The close affordance shared by the tab strip and a tiled document's title.
+pub(super) fn close_tab(app: &mut PhotocraftApp, ctx: &egui::Context, id: DocId) {
+    if app.ui.tool == crate::Tool::PerspectiveCrop
+        && app.session.active().is_some_and(|document| document.doc.id == id)
+        && crate::perspective_crop_ui::quad(app).is_some()
+    {
+        return;
+    }
+    close_document(app, ctx, id);
+}
+
+/// Closes an open document, showing its unsaved-changes prompt when needed.
 pub(super) fn close_document(app: &mut PhotocraftApp, ctx: &egui::Context, id: DocId) {
     if let Some(index) = document_index(app, id) {
         let _ = crate::menus::invoke(app, ctx, "file.close", json!({"document": index}));
@@ -255,15 +266,21 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     };
     let layer = active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default();
     // An Indexed or Bitmap document names only its mode, with no bit depth: "(Index)",
-    // "(Bitmap)" (#17607). A mask target and every other mode keep "RGB/8" and so on.
-    let mode = match (mask || quick_mask, st.doc.mode) {
-        (false, photocraft_doc::ColorMode::Indexed) => "Index".to_string(),
-        (false, photocraft_doc::ColorMode::Bitmap) => "Bitmap".to_string(),
+    // "(Bitmap)" (#17607). Indexed Quick Mask also omits the bit depth (#19009).
+    let mode = match (mask, quick_mask, st.doc.mode) {
+        (_, true, photocraft_doc::ColorMode::Indexed) => model,
+        (false, false, photocraft_doc::ColorMode::Indexed) => "Index".to_string(),
+        (false, false, photocraft_doc::ColorMode::Bitmap) => "Bitmap".to_string(),
         _ => format!("{model}/{}", st.doc.depth.bits()),
     };
     // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
-    format!("{} @ {}% ({layer}{mode}){saving}", titled_name(app, st), fmt_zoom(zoom))
+    let preview = if app.session.active_index() == Some(i) && crate::filter_dialog::convert_profile_previewing(app) {
+        format!("/{}", tl!("Preview"))
+    } else {
+        String::new()
+    };
+    format!("{} @ {}% ({layer}{mode}{preview}){saving}", titled_name(app, st), fmt_zoom(zoom))
 }
 
 /// The document's name as its tab and window title show it: "© name" when File Info marks it
@@ -304,9 +321,21 @@ pub(super) fn move_target_after_filter(visible: &[usize], from: usize, to: usize
 mod file_info_copyright_title_tests;
 
 #[cfg(test)]
+#[path = "../quick_mask_indexed_tab_title_tests.rs"]
+mod quick_mask_indexed_tab_title_tests;
+
+#[cfg(test)]
 #[path = "tab_indexed_bitmap_label_tests.rs"]
 mod tab_indexed_bitmap_label_tests;
 
 #[cfg(test)]
+#[path = "tabs_perspective_crop_close_tests.rs"]
+mod tabs_perspective_crop_close_tests;
+
+#[cfg(test)]
 #[path = "../tab_title_channel_target_tests.rs"]
 mod tab_title_channel_target_tests;
+
+#[cfg(test)]
+#[path = "convert_profile_preview_title_tests.rs"]
+mod convert_profile_preview_title_tests;

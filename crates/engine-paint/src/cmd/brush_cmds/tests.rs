@@ -144,8 +144,9 @@ fn stroke_accepts_full_points_brush_and_preset() {
     let brush = json!({"size": 30, "roundness": 0.2, "pressureSize": false, "spacing": 0.1,
         "shapeDynamics": {"enabled": true, "angle": {"control": "penTilt"}}});
     s.execute("paint.stroke", json!({"points": [[50, 50, 1, 0, -45, 0, 0], [52, 50, 1, 0, -45, 0, 16]], "brush": brush})).unwrap();
-    // Tilt up = 90°: the flat tip stands vertically.
-    assert!(rgba(&s, 50, 40)[3] > 0.9 && rgba(&s, 50, 60)[3] > 0.9 && rgba(&s, 60, 50)[3] < 0.01);
+    // Tilt up gives a 180° horizontal long axis, across the pen's lean (#17627).
+    assert!(rgba(&s, 40, 50)[3] > 0.9 && rgba(&s, 60, 50)[3] > 0.9);
+    assert!(rgba(&s, 50, 40)[3] < 0.01 && rgba(&s, 50, 60)[3] < 0.01);
     // Object points.
     s.execute("paint.stroke", json!({"points": [{"x": 150, "y": 20}, {"x": 180, "y": 20, "pressure": 1.0}], "size": 4, "brush": {"pressureSize": false}}))
         .unwrap();
@@ -228,6 +229,30 @@ fn pencil_is_aliased_and_auto_erases() {
     // Starting elsewhere: paints foreground.
     s.execute("paint.pencil", json!({"points": [[40, 25], [40, 28]], "size": 3, "autoErase": true})).unwrap();
     assert_eq!(rgba(&s, 40, 26), [0.0, 0.0, 0.0, 1.0]);
+}
+
+/// #17769: the Pencil's Flow Jitter block is locked in Brush Settings, so a saved Flow Jitter
+/// must not change a Pencil stroke; the saved brush keeps it for the Brush.
+#[test]
+fn pencil_ignores_a_saved_flow_jitter() {
+    let stroke = json!({"points": [[5, 10.3], [50, 10.3]], "size": 5, "color": "#000000", "seed": 7});
+    let jitter = json!({"transfer": {"enabled": true, "flow": {"jitter": 1.0, "control": "fade", "fadeSteps": 5, "minimum": 0.0}}});
+    let r = Rect::new(0, 0, 60, 30);
+    let mut plain = session(60, 30);
+    plain.execute("paint.pencil", stroke.clone()).unwrap();
+    let mut jittered = session(60, 30);
+    jittered.execute("tools.setBrush", jitter.clone()).unwrap();
+    jittered.execute("paint.pencil", stroke.clone()).unwrap();
+    assert!(same_pixels(&surface(&plain), &surface(&jittered), r), "a saved Flow Jitter changed a Pencil stroke");
+    let saved = jittered.execute("brush.get", json!({})).unwrap();
+    assert_eq!(saved["transfer"]["flow"]["jitter"], json!(1.0), "the saved brush must keep its Flow Jitter");
+    // The Brush still uses it.
+    let mut brush_plain = session(60, 30);
+    brush_plain.execute("paint.stroke", stroke.clone()).unwrap();
+    let mut brush_jittered = session(60, 30);
+    brush_jittered.execute("tools.setBrush", jitter).unwrap();
+    brush_jittered.execute("paint.stroke", stroke).unwrap();
+    assert!(!same_pixels(&surface(&brush_plain), &surface(&brush_jittered), r), "the Brush must still honour Flow Jitter");
 }
 
 /// #13060: in a CMYK document a foreground picked as CMYK inks (a rich black, which its sRGB
@@ -771,7 +796,8 @@ fn works_on_cmyk_and_16_bit() {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 60, "height": 30, "mode": mode, "depth": depth})).unwrap();
         s.execute("paint.stroke", json!({"points": [[5, 15], [55, 15]], "preset": "Chalk", "color": "#000000"})).unwrap();
-        s.execute("paint.pencil", json!({"points": [[5, 5], [55, 5]], "size": 2, "color": "#000000"})).unwrap();
+        // Size 9: a 2 px Pencil paints nothing in 32 bit, as in the reference (#17560).
+        s.execute("paint.pencil", json!({"points": [[5, 5], [55, 5]], "size": 9, "color": "#000000"})).unwrap();
         assert!(rgba(&s, 30, 5)[0] < 0.2, "{mode}/{depth}: {:?}", rgba(&s, 30, 5));
     }
 }

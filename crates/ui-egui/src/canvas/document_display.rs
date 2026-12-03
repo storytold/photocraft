@@ -28,6 +28,10 @@ use photocraft_geom::Rect as DRect;
 #[path = "layer_edges_drawing_tests.rs"]
 mod layer_edges_drawing_tests;
 
+#[cfg(test)]
+#[path = "hand_scroll_all_windows_tests.rs"]
+mod hand_scroll_all_windows_tests;
+
 impl View {
     /// This view as the framework's canvas view of `rect` at `ppp` device pixels per point, mirrored by View › Flip
     /// Horizontal and stretched by View › Pixel Aspect Ratio Correction.
@@ -146,7 +150,7 @@ pub(crate) fn view_follows_pointer(app: &PhotocraftApp, idx: usize) -> bool {
     crate::crop_ui::moves_view(app) && app.session.active_index() == Some(idx)
 }
 
-/// The user's navigation choices from Preferences (General, Tools, Enhanced Controls).
+/// The user's navigation preferences and Hand tool option.
 pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
     let p = app.session.prefs();
     let mut options = NavigationOptions::default();
@@ -154,6 +158,7 @@ pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
     options.animated_zoom = p.general.animated_zoom;
     options.zoom_clicked_point_to_center = p.tools.zoom_clicked_point_to_center;
     options.flick_panning = p.tools.enable_flick_panning;
+    options.scroll_all_windows = app.ui.tool_options.hand_scroll_all;
     options.overscroll = p.tools.overscroll;
     options.pinch_zooms = p.enhanced_controls.zoom_with_trackpad_pinch;
     options.trackpad_rotate = p.enhanced_controls.rotate_view_with_trackpad;
@@ -617,8 +622,10 @@ fn canvas_controls(
     let live = crate::gradient_ui::live_overlay::show(app, ui, rect);
     crate::slice_ui::canvas_controls(ui, app, rect);
     crate::symmetry_ui::canvas_controls(ui, app, rect);
-    crate::perspective_crop_ui::body(app, ui, rect);
-    crate::analysis::canvas::body(app, ui, rect);
+    if primary && app.session.active_index() == Some(host.idx) {
+        crate::perspective_crop_ui::body(app, ui, rect);
+    }
+    crate::analysis::canvas::body(app, ui, rect, host);
     // The frame is the active document's: another document on screen shows none (#18368).
     if primary && app.session.active_index() == Some(host.idx) {
         reported.crop = super::tools::crop::show_frame(app, ui, rect);
@@ -663,6 +670,10 @@ fn canvas_controls(
     }
     live
 }
+
+#[cfg(test)]
+#[path = "../tools/perspective_crop_tiled_panes_tests.rs"]
+mod perspective_crop_tiled_panes_tests;
 
 /// How the document's picture sits on the canvas: the transparency checkerboard under it, its edge, where a reduced or
 /// size-changing picture lies, the pixels past it Crop previews, and View › Pattern Preview's copies around it.
