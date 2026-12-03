@@ -144,8 +144,9 @@ fn stroke_accepts_full_points_brush_and_preset() {
     let brush = json!({"size": 30, "roundness": 0.2, "pressureSize": false, "spacing": 0.1,
         "shapeDynamics": {"enabled": true, "angle": {"control": "penTilt"}}});
     s.execute("paint.stroke", json!({"points": [[50, 50, 1, 0, -45, 0, 0], [52, 50, 1, 0, -45, 0, 16]], "brush": brush})).unwrap();
-    // Tilt up = 90°: the flat tip stands vertically.
-    assert!(rgba(&s, 50, 40)[3] > 0.9 && rgba(&s, 50, 60)[3] > 0.9 && rgba(&s, 60, 50)[3] < 0.01);
+    // Tilt up gives a 180° horizontal long axis, across the pen's lean (#17627).
+    assert!(rgba(&s, 40, 50)[3] > 0.9 && rgba(&s, 60, 50)[3] > 0.9);
+    assert!(rgba(&s, 50, 40)[3] < 0.01 && rgba(&s, 50, 60)[3] < 0.01);
     // Object points.
     s.execute("paint.stroke", json!({"points": [{"x": 150, "y": 20}, {"x": 180, "y": 20, "pressure": 1.0}], "size": 4, "brush": {"pressureSize": false}}))
         .unwrap();
@@ -771,7 +772,8 @@ fn works_on_cmyk_and_16_bit() {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 60, "height": 30, "mode": mode, "depth": depth})).unwrap();
         s.execute("paint.stroke", json!({"points": [[5, 15], [55, 15]], "preset": "Chalk", "color": "#000000"})).unwrap();
-        s.execute("paint.pencil", json!({"points": [[5, 5], [55, 5]], "size": 2, "color": "#000000"})).unwrap();
+        // Size 9: a 2 px Pencil paints nothing in 32 bit, as in the reference (#17560).
+        s.execute("paint.pencil", json!({"points": [[5, 5], [55, 5]], "size": 9, "color": "#000000"})).unwrap();
         assert!(rgba(&s, 30, 5)[0] < 0.2, "{mode}/{depth}: {:?}", rgba(&s, 30, 5));
     }
 }

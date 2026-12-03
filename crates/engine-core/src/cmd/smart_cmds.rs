@@ -148,7 +148,7 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
     }
     let parent = doc.id;
     let contents: Vec<SmartContentsId> = ids.iter().map(|id| smart(doc, *id).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
-    s.edit("Embed All Linked", |doc, _| {
+    s.edit("Embed All Linked Smart Objects", |doc, _| {
         for (id, src) in ids.iter().zip(sources) {
             let sm = smart_mut(doc, *id)?;
             sm.source = src;
@@ -211,6 +211,8 @@ mod contents;
 mod filters;
 mod placing;
 mod rendering;
+#[cfg(test)]
+mod reset_transform_noop_tests;
 mod source;
 
 pub(crate) use contents::on_close;

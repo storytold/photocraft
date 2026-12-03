@@ -9,7 +9,6 @@
 
 use super::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
-use crate::canvas::document_display::CanvasHost;
 use crate::state::Tool;
 use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture, SnapKinds};
 use craft::behavior::kurbo::{self, Point};
@@ -75,6 +74,8 @@ pub(crate) struct MoveLayerDrag {
 #[derive(Default)]
 pub(crate) struct MoveTool {
     run: Option<Run>,
+    /// Rotate View hands over drags while retaining its own click behavior.
+    pending_drag: Option<([f64; 2], Mods)>,
 }
 
 impl MoveTool {
@@ -102,8 +103,8 @@ impl MoveTool {
 }
 
 /// The Move family's tool for a pass (`tools::run`), and the ⌘ stand-in of the families that refuse ⌘.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut MoveTool, _host: CanvasHost) -> FamilyTool<'a> {
-    Box::new(MoveRun { scope, state })
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut MoveTool, drag_only: bool) -> FamilyTool<'a> {
+    Box::new(MoveRun { scope, state, drag_only })
 }
 
 /// The Move tool as the host runs it: the pass's scope over the app, and the tool's own state.
@@ -117,6 +118,7 @@ fn floating(app: &PhotocraftApp) -> bool {
 pub(crate) struct MoveRun<'a> {
     scope: &'a ToolScope<'a>,
     state: &'a mut MoveTool,
+    drag_only: bool,
 }
 
 /// Auto-Select's pick moved the active layer: the Layers panel's reveal honours it (`layer_reveal`).
@@ -326,6 +328,10 @@ impl CanvasTool for MoveRun<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let at = space.view.to_doc(pointer.pos);
+        if self.drag_only {
+            self.state.pending_drag = Some(([at.x, at.y], pointer.mods));
+            return ToolAction::Claimed;
+        }
         let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
         // A double-click on type edits it, as in Photoshop (#1132): only the selected Move tool, not a ⌘ stand-in for
         // another tool, and not while a transform box is open (its double-click commits).
@@ -348,6 +354,11 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if let Some((at, mods)) = self.state.pending_drag.take() {
+            let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
+            let (_, run) = self.scope.with_app(|app| press_at(app, at, mods, style));
+            self.state.run = run;
+        }
         let Some(run) = self.state.run.as_mut() else { return };
         let Some(space) = cx.space() else { return };
         let at = space.view.to_doc(pointer.pos);
@@ -368,6 +379,17 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if self.state.pending_drag.take().is_some() {
+            // Rotate View's double-click still resets the view.
+            if pointer.clicks >= 2
+                && let Some(space) = cx.space()
+            {
+                let mut view = space.view;
+                view.rotation = 0.0;
+                cx.set_view(view);
+            }
+            return;
+        }
         let Some(mut run) = self.state.run.take() else { return };
         let Some(space) = cx.space() else { return };
         let at = space.view.to_doc(pointer.pos);
@@ -407,6 +429,7 @@ impl CanvasTool for MoveRun<'_> {
 
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
         self.state.run = None;
+        self.state.pending_drag = None;
         self.scope.with_app(|app| {
             crate::move_box::cancel(app);
             crate::move_mods::abandon(app);
