@@ -8,7 +8,7 @@ fn xml(models: &str) -> String {
 }
 
 fn perspective(k: f64) -> String {
-    format!(r#"<c:PerspectiveModel c:FocalLengthX="1" c:FocalLengthY="1" c:ImageXCenter="0.5" c:ImageYCenter="0.375" c:RadialDistortParam1="{k}"/>"#)
+    format!(r#"<c:PerspectiveModel c:FocalLengthX="1" c:FocalLengthY="1" c:ImageXCenter="0.5" c:ImageYCenter="0.5" c:RadialDistortParam1="{k}"/>"#)
 }
 
 #[test]
@@ -29,7 +29,7 @@ fn parses_attributes_and_rdf_child_properties() {
 #[test]
 fn camera_coordinates_and_correction_switches() {
     let input = xml(&format!(
-        r#"{}<c:VignetteModel c:FocalLengthX="1" c:FocalLengthY="1" c:ImageYCenter="0.375" c:VignetteModelParam1="-0.4"/><c:ChromaticRedGreenModel c:FocalLengthX="1" c:FocalLengthY="1" c:ImageYCenter="0.375" c:ScaleFactor="1.01"/>"#,
+        r#"{}<c:VignetteModel c:FocalLengthX="1" c:FocalLengthY="1" c:ImageYCenter="0.5" c:VignetteModelParam1="-0.4"/><c:ChromaticRedGreenModel c:FocalLengthX="1" c:FocalLengthY="1" c:ImageYCenter="0.5" c:ScaleFactor="1.01"/>"#,
         perspective(-0.4)
     ));
     let p = parse(input.as_bytes()).unwrap();
@@ -124,5 +124,34 @@ fn nested_optional_models_belong_to_the_enclosing_calibration_entry() {
         assert_eq!(profile.red.unwrap().scale, 1.01);
         let duplicate = xml(&format!("{nested}{optional}"));
         assert!(parse(duplicate.as_bytes()).is_err(), "nested and sibling copies of the same correction remain ambiguous");
+    }
+}
+
+#[test]
+fn rectangular_image_centers_use_their_own_axes_even_away_from_the_origin() {
+    for frame in [Rect::new(0, 0, 400, 300), Rect::new(0, 0, 300, 400), Rect::new(17, -23, 417, 277)] {
+        for center in [[0.5, 0.5], [0.4, 0.6]] {
+            let model = Model { focal: [1.2, 0.9], center, radial: [-0.4, 0.1, -0.01], tangential: [0.003, -0.007], scale: 1.02 };
+            let principal = [f64::from(frame.x0) + center[0] * f64::from(frame.width()), f64::from(frame.y0) + center[1] * f64::from(frame.height())];
+            let (normalized, radius) = model.coordinates(principal, frame);
+            assert!(normalized.iter().all(|value| value.abs() < 1e-12));
+            assert!(radius < 1e-24);
+            let mapped = model.map(principal, frame);
+            for axis in 0..2 {
+                assert!((mapped[axis] - principal[axis]).abs() < 1e-10, "{frame:?}, {center:?}, {mapped:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn square_frame_radial_mapping_keeps_the_existing_focal_units() {
+    let frame = Rect::new(17, -23, 417, 377);
+    let model = Model { focal: [1.0, 1.0], center: [0.5, 0.5], radial: [-0.4, 0.0, 0.0], tangential: [0.0, 0.0], scale: 1.0 };
+    for (point, expected) in [([17.0, -23.0], [57.0, 17.0]), ([417.0, 377.0], [377.0, 337.0]), ([217.0, -23.0], [217.0, -3.0])] {
+        let mapped = model.map(point, frame);
+        for axis in 0..2 {
+            assert!((mapped[axis] - expected[axis]).abs() < 1e-10);
+        }
     }
 }

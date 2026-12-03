@@ -1,5 +1,6 @@
 //! User-supplied Adobe lens profile XML. The perspective camera model uses focal-length
-//! coordinates, with intrinsics normalised by the longest image dimension. See Adobe's
+//! coordinates: focal lengths use the longest image dimension, while image centers use each
+//! axis independently. See Adobe's
 //! *Camera Model* technical report (2010), geometric, lateral CA and vignette models.
 //!
 //! Only a single calibration is accepted. Choosing/interpolating multiple focal lengths,
@@ -27,10 +28,17 @@ pub struct Model {
 }
 
 impl Model {
+    /// Image-center fractions expressed in the focal model's longest-dimension coordinates.
+    fn center_in_focal_frame(&self, frame: Rect) -> [f64; 2] {
+        let d = f64::from(frame.width().max(frame.height()).max(1));
+        [self.center[0] * (f64::from(frame.width()) / d), self.center[1] * (f64::from(frame.height()) / d)]
+    }
+
     fn coordinates(&self, p: [f64; 2], frame: Rect) -> ([f64; 2], f64) {
         let d = f64::from(frame.width().max(frame.height()).max(1));
-        let x = ((p[0] - f64::from(frame.x0)) / d - self.center[0]) / self.focal[0];
-        let y = ((p[1] - f64::from(frame.y0)) / d - self.center[1]) / self.focal[1];
+        let center = self.center_in_focal_frame(frame);
+        let x = ((p[0] - f64::from(frame.x0)) / d - center[0]) / self.focal[0];
+        let y = ((p[1] - f64::from(frame.y0)) / d - center[1]) / self.focal[1];
         ([x, y], x * x + y * y)
     }
 
@@ -42,7 +50,8 @@ impl Model {
         let sx = self.scale * (x * r + 2.0 * p1 * x * y + p2 * (r2 + 2.0 * x * x));
         let sy = self.scale * (y * r + p1 * (r2 + 2.0 * y * y) + 2.0 * p2 * x * y);
         let d = f64::from(frame.width().max(frame.height()).max(1));
-        [f64::from(frame.x0) + d * (self.center[0] + sx * self.focal[0]), f64::from(frame.y0) + d * (self.center[1] + sy * self.focal[1])]
+        let center = self.center_in_focal_frame(frame);
+        [f64::from(frame.x0) + d * (center[0] + sx * self.focal[0]), f64::from(frame.y0) + d * (center[1] + sy * self.focal[1])]
     }
 }
 
