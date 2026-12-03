@@ -135,6 +135,9 @@ struct Element {
     selections: u64,
     children: Vec<u32>,
     parent: Option<u32>,
+    /// Windows: the default and cancel buttons as the window was last sent to the app, which a
+    /// click of the user's is judged by, whatever the values sent with it changed.
+    sent_special: Option<(Option<u32>, Option<u32>)>,
     /// The window this control is in (a window's own id for a window).
     window: u32,
     kind: u8,
@@ -257,6 +260,7 @@ fn create(ctx: &mut Context, kind: Kind, parent: Option<u32>, type_name: &str, t
             sent: None,
             children: Vec::new(),
             parent,
+            sent_special: None,
             window,
             kind: kind.code(),
             palette: false,
@@ -773,6 +777,7 @@ fn nothing(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
 fn serialize(ctx: &mut Context, window: u32) -> JsResult<Value> {
     let mut budget = MAX_TEXT_UNITS;
     let (default, cancel) = special_buttons(ctx, window)?;
+    element_mut(ctx, window, |e| e.sent_special = Some((default, cancel)))?;
     let mut tree = node(ctx, window, 0, &mut budget, (default, cancel))?;
     if let Value::Object(m) = &mut tree {
         let palette = element(ctx, window, |e| e.palette)?;
@@ -1213,7 +1218,7 @@ fn notify(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     };
     let obj = element(ctx, id, |e| e.obj.clone())?;
     if !call_handler(ctx, &obj, &event)? && event == "onClick" && kind == Kind::Button {
-        default_click(ctx, id)?;
+        default_click(ctx, id, None)?;
     }
     Ok(JsValue::undefined())
 }
@@ -1232,9 +1237,14 @@ fn call_handler(ctx: &mut Context, obj: &JsObject, name: &str) -> JsResult<bool>
 
 /// A click on a button without `onClick`: the default button closes with 1, the cancel
 /// button with 2.
-fn default_click(ctx: &mut Context, id: u32) -> JsResult<()> {
+/// `shown`: the window's default and cancel buttons as the app showed them, for a click of the
+/// user's; otherwise they are read now.
+fn default_click(ctx: &mut Context, id: u32, shown: Option<(Option<u32>, Option<u32>)>) -> JsResult<()> {
     let window = element(ctx, id, |e| e.window)?;
-    let (default, cancel) = special_buttons(ctx, window)?;
+    let (default, cancel) = match shown {
+        Some(special) => special,
+        None => special_buttons(ctx, window)?,
+    };
     if default == Some(id) {
         close_window(ctx, window, JsValue::from(RESULT_OK))?;
     } else if cancel == Some(id) {
@@ -1365,10 +1375,31 @@ fn dispatch(ctx: &mut Context, window: u32, answer: &Value) -> JsResult<()> {
         "changing" => "onChanging",
         _ => return Ok(()),
     };
+    // A radio button clicked is the one on in its group: the others beside it go off, a disabled
+    // one too (the user can't edit it, so its value in the event was ignored).
+    if event == "click" && kind == Kind::Radio {
+        select_radio(ctx, id, &obj)?;
+    }
     if !call_handler(ctx, &obj, handler)? && event == "click" && kind == Kind::Button {
-        default_click(ctx, id)?;
+        let shown = element(ctx, window, |e| e.sent_special)?;
+        default_click(ctx, id, shown)?;
     }
     Ok(())
+}
+
+/// Radio button `id` on, and the radio buttons beside it (in the same parent) off.
+fn select_radio(ctx: &mut Context, id: u32, obj: &JsObject) -> JsResult<()> {
+    let siblings = match element(ctx, id, |e| e.parent)? {
+        Some(parent) => element(ctx, parent, |e| e.children.clone())?,
+        None => Vec::new(),
+    };
+    for other in siblings.into_iter().filter(|&o| o != id) {
+        let Ok((kind, other)) = element(ctx, other, |e| (Kind::from_code(e.kind), e.obj.clone())) else { continue };
+        if kind == Kind::Radio {
+            set(&other, "value", false, ctx)?;
+        }
+    }
+    set(obj, "value", true, ctx)
 }
 
 /// `ctor.prototype` is `proto` and `proto.constructor` is `ctor`, as for a class, so

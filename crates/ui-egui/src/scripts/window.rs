@@ -40,8 +40,10 @@ pub(crate) struct ScriptWindow {
     edits: BTreeMap<u32, Value>,
     /// The run waits for the user's event; otherwise its handler runs and the controls are off.
     live: bool,
-    /// The user's event, for the run: `{"event", "id", "values"}`.
-    pending: Option<Value>,
+    /// The user's event, for the run: its name and the control it is on. The values the user
+    /// changed are added when it is taken (`{"event", "id", "values"}`), so a change made after
+    /// the event in the same pass still goes with it.
+    pending: Option<(String, u32)>,
     /// The dialog's open state, put back each pass: Escape and the close box are events.
     open: bool,
     /// Stop Script was asked for from outside a pass (tests that can't reach a lower dialog's
@@ -79,20 +81,20 @@ impl ScriptWindow {
     /// The user's event, once: the run goes on with it and the controls are off until it waits
     /// again.
     pub(crate) fn take_event(&mut self) -> Option<Value> {
-        let event = self.pending.take()?;
+        let (name, target) = self.pending.take()?;
         self.live = false;
-        Some(event)
+        let values: Vec<Value> = self.edits.iter().map(|(k, v)| json!({ "id": k, "value": v })).collect();
+        Some(json!({ "event": name, "id": target, "values": values }))
     }
 
     /// File `name` on control `target`, with the values the user changed, while the run waits.
     /// The first event of a pass is kept, except that a click outranks a `change` before it: an
     /// edit field loses focus to the button clicked, and the edit travels with the click's values.
     fn fire(&mut self, name: &str, target: u32) {
-        if !self.live || self.pending.as_ref().is_some_and(|p| !(name == "click" && p["event"] == "change")) {
+        if !self.live || self.pending.as_ref().is_some_and(|(p, _)| !(name == "click" && p == "change")) {
             return;
         }
-        let values: Vec<Value> = self.edits.iter().map(|(k, v)| json!({ "id": k, "value": v })).collect();
-        self.pending = Some(json!({ "event": name, "id": target, "values": values }));
+        self.pending = Some((name.to_owned(), target));
     }
 
     /// A click of the window's default button while the run waits, for automation's confirm.
@@ -482,7 +484,7 @@ fn node(ui: &mut Ui, n: &Value, st: &mut Draw, depth: usize, radios: &[u32], lab
             Some(picked.response)
         }
         "listbox" => {
-            let items = n["items"].as_array().cloned().unwrap_or_default();
+            let items: &[Value] = n["items"].as_array().map_or(&[], Vec::as_slice);
             let current = st.edits.get(&id).and_then(Value::as_u64).or_else(|| n["selection"].as_u64()).and_then(|i| usize::try_from(i).ok());
             let mut chosen = None;
             let height = n["height"].as_f64().filter(|h| h.is_finite()).map_or(120.0, |h| h.clamp(24.0, 2000.0) as f32);
@@ -491,16 +493,20 @@ fn node(ui: &mut Ui, n: &Value, st: &mut Draw, depth: usize, radios: &[u32], lab
                     if let Some(w) = width_of(n) {
                         ui.set_min_width(w);
                     }
-                    egui::ScrollArea::vertical().id_salt(("script-list", id)).max_height(height).show(ui, |ui| {
-                        for (i, item) in items.iter().enumerate() {
-                            match item.as_str() {
+                    // Only the rows in view are laid out, each one row high (a separator too), so
+                    // a long list costs what it shows; each keeps its index among the items.
+                    let row = ui.spacing().interact_size.y;
+                    egui::ScrollArea::vertical().id_salt(("script-list", id)).max_height(height).show_rows(ui, row, items.len(), |ui, rows| {
+                        for i in rows {
+                            match items[i].as_str() {
                                 Some(t) => {
-                                    if ui.selectable_label(current == Some(i), t).clicked() {
+                                    let label = ui.add_sized([ui.available_width(), row], egui::Button::selectable(current == Some(i), t));
+                                    if label.clicked() {
                                         chosen = Some(i);
                                     }
                                 }
                                 None => {
-                                    ui.separator();
+                                    ui.add_sized([ui.available_width(), row], egui::Separator::default());
                                 }
                             }
                         }
@@ -600,6 +606,20 @@ mod tests {
         assert_eq!((values.get(&4), values.get(&5)), (Some(&json!(false)), Some(&json!(true))), "the radio buttons beside it turn off");
         assert!(w.set_json_field(&ctx, "click", json!(7)).is_err(), "busy: no input until it waits again");
         assert!(!w.json_fields().unwrap()["waiting"].as_bool().unwrap());
+    }
+
+    /// An edit made after the pass's event, before the run takes it, goes with the event: its
+    /// values are the ones changed by the time it is taken.
+    #[test]
+    fn an_edit_after_the_event_goes_with_it() {
+        let ctx = egui::Context::default();
+        let mut w = window();
+        w.set_json_field(&ctx, "6", json!(1)).unwrap();
+        w.set_json_field(&ctx, "1", json!("typed after")).unwrap();
+        let event = w.take_event().unwrap();
+        assert_eq!((&event["event"], &event["id"]), (&json!("change"), &json!(6)));
+        let values: BTreeMap<u64, Value> = event["values"].as_array().unwrap().iter().map(|v| (v["id"].as_u64().unwrap(), v["value"].clone())).collect();
+        assert_eq!((values.get(&6), values.get(&1)), (Some(&json!(1)), Some(&json!("typed after"))));
     }
 
     /// Only controls that are there and enabled take input, and each takes only its kind of value.

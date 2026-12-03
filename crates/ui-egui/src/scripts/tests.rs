@@ -786,6 +786,22 @@ fn a_scriptui_dialog_answers_its_events_and_stays_between_them() {
     assert!(!h.state().scripts.running() && !h.state().dialog_open(), "hidden when the script is done with it");
 }
 
+/// A run whose handler panics while its ScriptUI dialog is open takes the dialog with it: the
+/// next run isn't held by a window nobody waits at.
+#[test]
+fn a_run_that_panics_in_a_handler_closes_its_scriptui_dialog() {
+    let log = Log::default();
+    let mut h = harness(vec![vec![script_window(0, "0"), Act::Run("no.such.command", json!({}))], vec![]], &log, vec![]);
+    start_named(h.state_mut(), "boom.jsx");
+    h.run_steps(4);
+    assert!(waits_at(h.state()).is_some(), "the run waits at its window");
+    shown(&h, "More").click();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.run_steps(4))).is_err();
+    assert!(panicked, "the handler's unknown command panics");
+    assert!(!h.state().scripts.running());
+    assert!(!h.state().dialog_open(), "the window went with the run");
+}
+
 /// Automation lists a ScriptUI dialog with its values and clicks its buttons; an agent whose
 /// policy may not run scripts may not.
 #[test]

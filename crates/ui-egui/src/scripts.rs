@@ -515,8 +515,9 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         Ok(events) => events,
         Err(panic) => {
             // The app's guard reports the panic; the run ends with it, and scripts can still
-            // run afterwards.
+            // run afterwards: what it had open closes, so a later run isn't held by it.
             active.run.cancel();
+            close_dialogs(app, ctx, &active);
             std::panic::resume_unwind(panic);
         }
     };
@@ -574,20 +575,7 @@ fn held(app: &PhotocraftApp) -> bool {
 
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, result: Result<(), String>) {
     let Some(active) = app.scripts.run.take() else { return };
-    // A run that ended at its dialog takes the dialog with it.
-    // A picker's late answer finds no run, and is nobody's.
-    if let Some(Open { kind, id: Some(id), .. }) = active.dialog {
-        app.framework.dialogs.cancel_by_id(ctx, id);
-        // An alert's or a confirmation's result is kept by its instance, and nothing else takes
-        // it; a prompt's goes to its family, which finds no run to answer.
-        if matches!(kind, ScriptDialog::Alert | ScriptDialog::Confirm) {
-            let _ = app.framework.dialogs.take_by_id::<StandardPrompt>(id);
-        }
-    }
-    // Its ScriptUI dialogs go with it, waiting or not.
-    for id in active.windows.values() {
-        close_window(app, ctx, *id);
-    }
+    close_dialogs(app, ctx, &active);
     match &result {
         Ok(()) => {
             let template = "Ran script {name}";
@@ -850,6 +838,22 @@ fn ask_picker(app: &mut PhotocraftApp, token: u64, kind: ScriptDialog, args: &Va
     if asked.is_err() {
         // No file dialog here, or another is open: the script sees a cancelled picker.
         reply(app, |open| open.token == token, Value::Null);
+    }
+}
+
+/// Close what an ended run left open: the dialog it waited at, and its ScriptUI windows, waiting
+/// or not. A picker's late answer finds no run, and is nobody's.
+fn close_dialogs(app: &mut PhotocraftApp, ctx: &egui::Context, active: &Active) {
+    if let Some(Open { kind, id: Some(id), .. }) = active.dialog {
+        app.framework.dialogs.cancel_by_id(ctx, id);
+        // An alert's or a confirmation's result is kept by its instance, and nothing else takes
+        // it; a prompt's goes to its family, which finds no run to answer.
+        if matches!(kind, ScriptDialog::Alert | ScriptDialog::Confirm) {
+            let _ = app.framework.dialogs.take_by_id::<StandardPrompt>(id);
+        }
+    }
+    for id in active.windows.values() {
+        close_window(app, ctx, *id);
     }
 }
 

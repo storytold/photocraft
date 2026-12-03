@@ -923,3 +923,41 @@ fn a_nested_palette_update_is_not_overwritten_by_the_outer_one() {
     let texts: Vec<Value> = last["children"].as_array().unwrap().iter().map(|c| c["text"].clone()).collect();
     assert_eq!(texts[0], json!("new"), "the newer update stands: {texts:?}");
 }
+
+/// A radio button clicked is the one on in its group, even when the one that was on is
+/// disabled: the user can't edit a disabled button, so its value in the event is ignored, and
+/// the click turns it off itself.
+#[test]
+fn a_click_on_a_radio_button_turns_off_a_disabled_one_beside_it() {
+    let src = r#"
+        var w = new Window("dialog", "Pick");
+        var g = w.add("group");
+        var a = g.add("radiobutton", undefined, "A");
+        var b = g.add("radiobutton", undefined, "B");
+        a.value = true;
+        a.enabled = false;
+        w.add("button", undefined, "OK");
+        $.writeln(w.show(), " ", a.value, " ", b.value);
+    "#;
+    // window 0, group 1, A 2, B 3, OK 4.
+    let events = vec![json!({"event": "click", "id": 3, "values": [{"id": 2, "value": false}, {"id": 3, "value": true}]}), json!({"event": "click", "id": 4})];
+    assert_eq!(both(src, events), ["1 false true"]);
+}
+
+/// A click of the default button the app showed closes the dialog with 1, even when the values
+/// sent with it make another button the default.
+#[test]
+fn a_click_on_the_shown_default_button_is_judged_by_the_window_the_user_saw() {
+    let src = r#"
+        var w = new Window("dialog", "Go");
+        var e = w.add("edittext", undefined, "a");
+        var ok = w.add("button", undefined, "OK");
+        var go = w.add("button", undefined, "Go");
+        var typed = "a";
+        Object.defineProperty(e, "text", { get: function () { return typed; }, set: function (v) { typed = v; w.defaultElement = go; } });
+        $.writeln(w.show(), " ", typed);
+    "#;
+    // window 0, edittext 1, OK 2, Go 3. A second answer closes it if the first did not.
+    let events = vec![json!({"event": "click", "id": 2, "values": [{"id": 1, "value": "b"}]}), json!({"event": "close", "id": 0})];
+    assert_eq!(both(src, events), ["1 b"]);
+}
