@@ -791,8 +791,9 @@ fn lasso(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|q| Some((q.get(0)?.as_f64()? as f32, q.get(1)?.as_f64()? as f32))).collect())
         .unwrap_or_default();
-    if pts.len() < 3 {
-        return Err(EngineError::BadParams { cmd: "select.lasso".into(), msg: "needs at least 3 points".into() });
+    // The Polygonal Lasso closes two points into a line that selects nothing (#18113); other outlines need an area.
+    if pts.len() < 3 && !(pts.len() == 2 && b(p, "polygonal", false)) {
+        return Err(EngineError::BadParams { cmd: "select.lasso".into(), msg: "needs at least 3 points (2 with polygonal)".into() });
     }
     // The History step is named after the tool: the Polygonal Lasso sends `polygonal` (Photoshop).
     // The Patch and Content-Aware Move tools draw with this command and send their own name as
