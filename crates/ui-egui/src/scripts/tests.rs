@@ -320,6 +320,32 @@ fn an_agent_that_may_not_run_scripts_may_not_answer_their_dialogs() {
     assert_eq!(waits_at(&app), Some(id), "the run still waits");
 }
 
+/// Nor by synthetic input: a click or key that answers the dialog is judged the same way, and
+/// refused, the script gets no answer and is asked again.
+#[test]
+fn an_agents_synthetic_input_is_judged_like_its_answers() {
+    let ctx = egui::Context::default();
+    for kind in [ScriptDialog::Alert, ScriptDialog::Confirm, ScriptDialog::Prompt] {
+        let log = Log::default();
+        let mut app = app(vec![vec![dialog(kind, json!(["Go?"]))]], &log);
+        start_named(&mut app, "ask.jsx");
+        settle(&mut app);
+        app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+        let first = open_id(&app);
+        app.automation_input = true;
+        let _ = crate::dialogs::confirm(&mut app, &ctx, first);
+        app.automation_input = false;
+        assert!(log.answers.borrow().is_empty(), "{kind:?}: the script got no answer");
+        let again = waits_at(&app).expect("the run still waits at a dialog");
+        assert!(app.framework.dialogs.stack().ids().any(|id| id == again), "{kind:?}: it is asked again");
+        assert!(app.scripts.log.iter().any(|l| l.contains("not for agents")), "{kind:?}: the refusal is written");
+        // The user's own answer goes through.
+        crate::dialogs::confirm(&mut app, &ctx, again).unwrap();
+        settle(&mut app);
+        assert_eq!(log.answers.borrow().len(), 1, "{kind:?}");
+    }
+}
+
 /// File › Scripts › Browse… runs the JavaScript file picked; other files stay the engine's.
 #[test]
 fn browse_runs_the_picked_script() {
@@ -378,6 +404,46 @@ fn a_script_browse_runs_keeps_the_engine_gate_it_was_opened_under() {
     assert_eq!(log.starts.borrow().len(), 1, "the picked script ran");
     assert!(layer_names(h.state()).iter().all(|n| n != "late"), "{:?}", layer_names(h.state()));
     assert!(h.state().session.authorize.is_none(), "the gate is put back");
+}
+
+/// A pick answered under another engine gate than the one Browse was opened under runs under
+/// both: what either refuses is refused.
+#[test]
+fn a_script_browse_answered_under_another_gate_keeps_both() {
+    fn refuse_layers(id: &str, _: &Value) -> photocraft_engine::Result<()> {
+        if id == "layer.new.layer" { Err(photocraft_engine::EngineError::Other("not under the opener's gate".into())) } else { Ok(()) }
+    }
+    fn refuse_groups(id: &str, _: &Value) -> photocraft_engine::Result<()> {
+        if id == "layer.new.group" { Err(photocraft_engine::EngineError::Other("not under the answerer's gate".into())) } else { Ok(()) }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gated.jsx");
+    std::fs::write(&path, "1").unwrap();
+    let log = Log::default();
+    let program = vec![Act::Try("layer.new.layer", json!({"name": "layer"})), Act::Try("layer.new.group", json!({"name": "group"}))];
+    let files = Arc::new(ScriptedFiles::held());
+    let held = files.clone();
+    let scripts = service(vec![program], &log);
+    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::new(Session::new(), crate::Services { files: Some(files), scripts: Some(scripts), ..Default::default() })
+    });
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.session.authorize = Some(refuse_layers);
+    crate::menus::invoke(app, &ctx, "file.scripts.browse", json!({})).unwrap();
+    // Answered in a frame under another gate.
+    app.session.authorize = Some(refuse_groups);
+    held.answer(Picked::Paths(vec![path]));
+    h.run_steps(8);
+    h.state_mut().session.authorize = None;
+    h.run_steps(8);
+    assert_eq!(log.starts.borrow().len(), 1, "the picked script ran");
+    let names = layer_names(h.state());
+    assert!(!names.iter().any(|n| n == "layer" || n == "group"), "{names:?}");
+    let log_lines = &h.state().scripts.log;
+    assert!(log_lines.iter().any(|l| l.contains("opener's gate")) && log_lines.iter().any(|l| l.contains("answerer's gate")), "{log_lines:?}");
 }
 
 /// Browse that names a script runs it: judged as running one, whatever Browse itself may do.
