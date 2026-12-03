@@ -41,7 +41,7 @@ fn draws_guide(shape: &Shape) -> bool {
 }
 
 fn hover(h: &mut Harness<'_, Box<PhotocraftApp>>, point: Pos2, modifiers: Modifiers) -> bool {
-    h.input_mut().modifiers = modifiers;
+    h.event(egui::Event::ModifiersChanged(modifiers));
     h.hover_at(point);
     h.run_steps(2);
     h.output().shapes.iter().any(|shape| draws_guide(&shape.shape))
