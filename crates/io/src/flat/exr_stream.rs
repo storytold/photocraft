@@ -488,9 +488,13 @@ mod tests {
         };
         let inner = named("Inner", [0.2, 0.4, 0.6, 1.0]);
         let mut doc = Document::new("Layers", Size::new(40, 30), ColorMode::Rgb, SampleType::F32);
-        doc.layers =
-            vec![named("Layer 1", [0.8, 0.4, 0.2, 0.5]), Layer::group("G1", vec![inner.clone()]), named("Top", [1.0, 0.0, 0.0, 0.25]), named("Top", [0.0, 1.0, 0.0, 1.0])]
-                .into();
+        doc.layers = vec![
+            named("Layer 1", [0.8, 0.4, 0.2, 0.5]),
+            Layer::group("G1", vec![inner.clone()]),
+            named("Top", [1.0, 0.0, 0.0, 0.25]),
+            named("Top", [0.0, 1.0, 0.0, 1.0]),
+        ]
+        .into();
         let header = |bytes: &[u8]| {
             let part = craft_exr::decode::parts(bytes, &Default::default()).unwrap().remove(0);
             let names: Vec<String> = part.channels.iter().map(|c| c.name.clone()).collect();
@@ -528,7 +532,8 @@ mod tests {
         let mut doc = Document::new("Opaque", Size::new(8, 8), ColorMode::Rgb, SampleType::F32);
         let detail = layer(&[(Rect::from_xywh(2, 2, 4, 4), [0.9, 0.5, 0.1, 0.5])]);
         doc.layers = vec![layer(&[(Rect::from_xywh(0, 0, 8, 8), [0.2, 0.3, 0.45, 1.0])]), detail].into();
-        let renderer = super::super::export_flat_with_renderer(&doc, Format::OpenExr, &ExportOptions::default(), &Interrupt::NONE, Some(&mut crate::CpuRenderer));
+        let renderer =
+            super::super::export_flat_with_renderer(&doc, Format::OpenExr, &ExportOptions::default(), &Interrupt::NONE, Some(&mut crate::CpuRenderer));
         let mut eight = Document::new("Eight", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
         let fmt = eight.pixel_format();
         let mut background = Layer::raster("Background", fmt);

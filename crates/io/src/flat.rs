@@ -1892,9 +1892,7 @@ pub fn export_flat_with_renderer(
     if format == Format::OpenExr && (renderer.is_none() || opts.exr.whole_image().is_none()) && exr_stream::streams(doc) {
         let mut r = exr_stream::export(doc, opts, ctl, 0)?;
         if let Some(renderer) = &mut renderer {
-            renderer.push_diagnostic(
-                "custom renderer unsupported: these OpenEXR options use the CPU compositor; falling back to CPU".into(),
-            );
+            renderer.push_diagnostic("custom renderer unsupported: these OpenEXR options use the CPU compositor; falling back to CPU".into());
             r.warnings.extend(renderer.drain_diagnostics());
         }
         return Ok(r);
