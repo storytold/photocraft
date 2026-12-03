@@ -441,6 +441,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             Some(Prepared::Cpu(prep)) => (None, Some(prep.source(app))),
             None => (None, None),
         };
+        let overlay_bounds = overlay.as_ref().and_then(|prep| prep.preview_bounds);
         let overlay = overlay.map(|prep| prep.source(app));
         let bounds = gpu.as_ref().map(GpuPicture::bounds).or_else(|| composite.as_ref().map(|c| c.bounds())).unwrap_or_else(|| doc.bounds());
         let mapping = (bounds != doc.bounds()).then(|| placement(bounds));
@@ -454,7 +455,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         }
         if let Some(overlay) = &overlay {
             let display = RasterDisplay::new(Label::Empty, overlay as &dyn RasterSource).id_salt("pc-channel-view").picture();
-            let display = match mapping {
+            let overlay_mapping = overlay_bounds.map_or(mapping, |bounds| (bounds != doc.bounds()).then(|| placement(bounds)));
+            let display = match overlay_mapping {
                 Some(frame) => display.mapped(frame, 1),
                 None => display,
             };

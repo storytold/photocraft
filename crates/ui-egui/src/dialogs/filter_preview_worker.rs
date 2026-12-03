@@ -8,10 +8,10 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use photocraft_engine::jobs::JobCtx;
 
-use crate::filter_dialog::FilterPreviewKey;
+use crate::filter_dialog::{FilterPreviewKey, PreparedPreview};
 
 pub(crate) struct Computed {
-    pub result: Option<(std::sync::Arc<photocraft_doc::Document>, photocraft_compose::Buffer)>,
+    pub result: Option<PreparedPreview>,
     pub ms: f64,
 }
 
@@ -97,14 +97,28 @@ impl Worker {
 pub(crate) fn discard_closed(app: &mut crate::PhotocraftApp) {
     use craft::ui::dialog::StackDialog as _;
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    let Some(running) = app.filter_preview_worker.running.as_ref() else { return };
+    let key = &running.key;
+    // A retargeted adjustment can switch to the temporary adjustment layer. Its dialog stays
+    // open, but its previous CPU request no longer has a caller to poll or cancel it.
+    let visible_adjustment = crate::adjust_dialog::open_value(app)
+        .filter(|open| open.id == key.dialog)
+        .and_then(|open| crate::adjust_dialog::hosted(app, open.id))
+        .is_some_and(|dialog| dialog.is_previewing() && !dialog.is_comparing())
+        && app
+            .session
+            .active()
+            .is_some_and(|st| st.doc.id == key.doc && st.revision == key.revision && st.active_layer == key.active && st.channel_view.target == key.target)
+        && app.session.active_index().is_some_and(|idx| !crate::adjust_preview::on_layer(app, idx));
     // An open parameter dialog with its Preview box on keeps the preview alive; a smart filter edit also needs
     // its target, read from the value the open captured.
-    let visible = app.framework.dialogs.stack().ids().any(|id| {
-        let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return false };
-        let Some(key) = dialog.key() else { return false };
-        let captured = crate::dialogs::params::captured(app, key);
-        dialog.is_previewing() && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
-    });
+    let visible = visible_adjustment
+        || app.framework.dialogs.stack().ids().any(|id| {
+            let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return false };
+            let Some(key) = dialog.key() else { return false };
+            let captured = crate::dialogs::params::captured(app, key);
+            dialog.is_previewing() && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
+        });
     if !visible {
         if let Some(r) = &app.filter_preview_worker.running {
             r.job.cancel();
@@ -130,6 +144,7 @@ mod tests {
             command: "image.mode.indexedColor".into(),
             params: json!({"colors": colors}),
             k: 1,
+            overlay_only: false,
             tool_colors: ([0.0, 0.0, 0.0, 1.0], [1.0; 4]),
             scratch: 0,
         }
@@ -238,5 +253,44 @@ mod tests {
         worker.supersede(&key(1, 0, 128), 99_999.0);
         assert!(!job.cancelled());
         let _ = finish(&mut worker);
+    }
+
+    #[test]
+    fn a_hosted_adjustment_keeps_only_the_worker_its_current_target_needs() {
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 16, "height": 16, "background": "transparent"})).unwrap();
+        app.run("edit.fill", json!({"color": "#8040c0"})).unwrap();
+        app.run("channel.target", json!({"channel":"red"})).unwrap();
+        let ctx = app.ctx().clone();
+        for retarget in [false, true] {
+            app.background_jobs = false;
+            let dialog = crate::adjust_dialog::open(&mut app, "image.adjustments.curves").unwrap();
+            crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).expect("the red channel previews on the CPU");
+            let request = app.filter_preview.as_ref().unwrap().key.clone();
+            app.background_jobs = true;
+            let (send_job, job) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            app.filter_preview_worker
+                .start(request, ctx.clone(), move |ctx| {
+                    send_job.send(ctx.clone()).unwrap();
+                    let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+                    Computed { result: None, ms: 0.0 }
+                })
+                .unwrap();
+            let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+
+            discard_closed(&mut app);
+            assert!(!job.cancelled(), "the visible adjustment still needs the worker");
+            if retarget {
+                assert!(crate::adjust_dialog::apply_params(&mut app, dialog, &json!({"target":"pixels"})));
+                assert!(crate::adjust_preview::on_layer(&mut app, 0), "retargeted to the layer preview");
+            } else {
+                crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+            }
+            discard_closed(&mut app);
+            assert!(job.cancelled(), "retargeting to the layer preview or cancelling releases the obsolete worker");
+            release.send(()).unwrap();
+            let _ = finish(&mut app.filter_preview_worker);
+        }
     }
 }
