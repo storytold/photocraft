@@ -873,6 +873,9 @@ pub struct LiveStroke {
     colors: Option<crate::color_channels::ColorChannels>,
     sel: Option<Surface>,
     lock: bool,
+    /// An erase (`erase` or `mode: "clear"`) of a locked Bitmap pixel layer: the preview keeps
+    /// black and white only, as the commit does (`stroke_with`, #17702).
+    bitmap_bw: bool,
     layer: Option<photocraft_doc::LayerId>,
     params: Value,
     /// Where the doc shows the stroke's end as finishing it would draw it (see `push`).
@@ -969,6 +972,7 @@ impl LiveStroke {
             colors: crate::color_channels::target(s, p)?,
             sel,
             lock,
+            bitmap_bw: bitmap_erase && lock,
             layer,
             params: p.clone(),
             tail: Rect::EMPTY,
@@ -1072,12 +1076,7 @@ impl LiveStroke {
             Ok(dmg)
         })?;
         // The preview shows the pixels the commit keeps (see `stroke_with`).
-        let table = paint_color_table(&self.doc, &self.params).or_else(|| {
-            (self.doc.mode == photocraft_color::ColorMode::Bitmap
-                && flag(&self.params, "erase", false)
-                && crate::channel_cmds::target_of(&self.params) == crate::channel_cmds::Target::Pixels)
-                .then(bitmap_bw_table)
-        });
+        let table = paint_color_table(&self.doc, &self.params).or_else(|| self.bitmap_bw.then(bitmap_bw_table));
         if let Some(table) = table {
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
             keep_in_color_table(&table, &self.pre, surf, dmg);
