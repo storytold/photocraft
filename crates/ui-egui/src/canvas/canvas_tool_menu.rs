@@ -2042,11 +2042,8 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
     out
 }
 
-/// Takes an ordinary Eyedropper right-click in an inactive tile and samples supported RGB content.
+/// Takes an ordinary Eyedropper right-click in an inactive tile without changing the active document.
 fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, request: ContextRequest) -> bool {
-    use photocraft_engine::channel_cmds::ChannelTarget;
-    use photocraft_engine::sample_cmds::{SampleLayers, sample_color_at};
-
     if request.source != ContextSource::Pointer
         || request.mods != Mods::NONE
         || !matches!(canvas.press.phase, PressPhase::Release { start, click: true, .. } if start.button == PointerButton::Secondary)
@@ -2056,23 +2053,21 @@ fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, requ
     let Some(idx) = crate::canvas::document_area::inactive_tiled_document(app, canvas.response.id) else { return false };
     // Once the inactive tile owns the click, an unavailable sample must not open a menu for the active document.
     let Some(space) = canvas.space.as_ref().filter(|space| space.view.rect.contains(request.at)) else { return true };
-    let st = &app.session.documents()[idx];
     let point = space.view.to_doc(request.at);
-    if st.doc.mode != ColorMode::Rgb
-        || st.channel_view.target != ChannelTarget::Composite
-        || st.doc.quick_mask.is_some()
-        || photocraft_engine::mask_view_cmds::current(st).is_some()
-    {
+    let size = app.session.documents()[idx].doc.size;
+    if !(0.0..f64::from(size.width)).contains(&point.x) || !(0.0..f64::from(size.height)).contains(&point.y) {
         return true;
     }
-    let options = app.ui.tool_options.eyedropper;
-    let Some(source) = SampleLayers::parse(options.source.id()) else { return true };
-    // Like document.sampleColor, use the document's active layer and device-pixel zoom for the sample box.
-    let zoom = app.ui.views.get(idx).map_or(1.0, |view| f64::from(view.zoom));
-    let [r, g, b, a] = sample_color_at(&st.doc, st.active_layer, point.x, point.y, options.size.pixels(), Some(zoom), source);
-    if a > 0.0 {
-        let _ = app.run("tools.setColors", json!({"foreground": [r, g, b, 1.0]}));
+    let Some(([r, g, b], inks)) = super::sampling::inactive_pick(app, idx, [point.x, point.y]) else {
+        app.ui.status = tl!("There is no color to sample at this point in this tile.").into();
+        app.ui.status_error = true;
+        return true;
+    };
+    let mut params = json!({"foreground": [r, g, b, 1.0]});
+    if let Some(inks) = inks {
+        params["foregroundCmyk"] = json!(inks);
     }
+    let _ = app.run("tools.setColors", params);
     true
 }
 
