@@ -212,7 +212,7 @@ impl StackDialog for Customize {
                 FooterButton::new(tl!("Clear Formats").to_string(), DialogRole::Other),
             ])
             .show(ui, |ui, _, draft| {
-                Text::new(tl!("Drag and drop file formats to customize the available options and order in your Save As and Save a Copy dialogs.").to_string())
+                Text::new(tl!("Drag and drop file formats to customize the saved lists. Save As and Save a Copy still use their standard lists.").to_string())
                     .show(ui);
                 let column_width = Env::of(ui).tokens.tokens().size.plot.width;
                 let (left, right) = ui

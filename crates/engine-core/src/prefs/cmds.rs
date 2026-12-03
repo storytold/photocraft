@@ -317,7 +317,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Customize Save Dialog File Formats…",
             menu: &["Edit"],
             shortcut: None,
-            params: r#"{} or {"list":true} reads both orders; {"enabled":[id,...],"disabled":[id,...]} replaces them"#,
+            params: r#"{"list":true?,"enabled":[str,…]?,"disabled":[str,…]?} (omit all keys or pass list alone to read; pass both orders to replace them)"#,
             enabled: always,
             run: super::save_formats::command,
             journal: false,

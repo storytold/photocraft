@@ -3,7 +3,7 @@
 use egui::accesskit::Role;
 use egui::{Key, Pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use photocraft_engine::Session;
 use photocraft_engine::prefs::SavedPrefsExt;
 use serde_json::json;
@@ -68,6 +68,7 @@ fn save_format_orders_are_atomic_and_survive_reloading_preferences() {
         json!({"enabled": customized.enabled, "disabled": ["gif", "gif"]}),
         json!({"enabled": customized.enabled, "disabled": ["gif", "future"]}),
         json!({"enabled": customized.enabled}),
+        json!({"list": true, "enabled": customized.enabled, "disabled": customized.disabled}),
     ] {
         assert!(session.execute(COMMAND, invalid).is_err());
         assert_eq!(session.execute(COMMAND, json!({"list": true})).unwrap(), json!(customized));

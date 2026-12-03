@@ -658,6 +658,7 @@ edit.preferences.rawDefaults
 edit.preferences.integrations
 edit.keyboardShortcuts
 edit.menus
+edit.customizeSaveFormats
 edit.toolbar
 edit.fade
 edit.purge.undo
