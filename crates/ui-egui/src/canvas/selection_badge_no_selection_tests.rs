@@ -1,6 +1,7 @@
 //! #16816: with nothing selected, Shift, Alt and Shift+Alt leave the Marquees' and the Lassos' pointers as they are,
 //! without the "+", "−" or "×" badge, as in the reference application; with a selection they badge them as before. A
-//! Shift-drag still squares the marquee, and the options bar's mode keeps its badge. Driven through real egui input on
+//! Shift-drag still squares the marquee. The options bar's mode buttons without a selection: #18119
+//! (`marquee_mode_badge_no_selection_tests.rs`). Driven through real egui input on
 //! the real canvas; the assertions read the cursor the tool asked the tool host for.
 
 use craft::behavior::{Cursor, CursorBadge, PaintedCursor};
@@ -58,16 +59,6 @@ fn keys_badge_the_pointer_with_a_selection() {
         assert_eq!(badge(&cursor(&mut h, Modifiers::SHIFT)), Some(CursorBadge::Add), "{tool:?} with Shift");
         assert_eq!(badge(&cursor(&mut h, Modifiers::ALT)), Some(CursorBadge::Subtract), "{tool:?} with Alt");
         assert_eq!(badge(&cursor(&mut h, KEYS[2])), Some(CursorBadge::Intersect), "{tool:?} with Shift+Alt");
-    }
-}
-
-#[test]
-fn the_options_bar_mode_keeps_its_badge_while_nothing_is_selected() {
-    for tool in [Tool::RectMarquee, Tool::Lasso] {
-        let mut h = harness(tool);
-        h.state_mut().ui.selection_mode = 1;
-        assert_eq!(badge(&cursor(&mut h, Modifiers::NONE)), Some(CursorBadge::Add), "{tool:?}: the bar's Add");
-        assert_eq!(badge(&cursor(&mut h, Modifiers::SHIFT)), Some(CursorBadge::Add), "{tool:?}: the bar's Add with Shift");
     }
 }
 
