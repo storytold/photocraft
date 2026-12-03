@@ -190,7 +190,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         let edited_params = if f.command == "filter.blur.shapeBlur" {
             Some(edited_shape_params(s, previous, &new)?)
         } else if f.command == crate::lens_cmds::LENS {
-            Some(crate::lens_cmds::edited_lens_params(s, previous, &new)?)
+            Some(crate::lens_cmds::edited_lens_params(s, &f.params, &new, replace)?)
         } else {
             None
         };

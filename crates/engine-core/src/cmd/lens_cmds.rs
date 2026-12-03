@@ -148,16 +148,17 @@ fn lens_profile(cmd: &str, p: &Value, info: Option<&exif::CameraInfo>) -> Result
 
 /// Merge a Smart Filter edit before rendering, resolving only a changed profile source. Authorize
 /// the merged request before any path read, then retain the new calibration for deterministic replay.
-pub(crate) fn edited_lens_params(s: &Session, previous: &Value, patch: &Value) -> Result<Value> {
-    let mut params = previous.clone();
+pub(crate) fn edited_lens_params(s: &Session, previous: &Value, patch: &Value, replace: bool) -> Result<Value> {
+    // Replacement starts empty, but mode comparisons still need the real previous selectors.
+    let mut params = if replace { json!({}) } else { previous.clone() };
     match (&mut params, patch) {
         (Value::Object(old), Value::Object(new)) => old.extend(new.clone()),
         (slot, value) => *slot = value.clone(),
     }
     let new_source = ["profilePath", "profileXml"].iter().any(|key| patch.get(*key).is_some());
-    let new_mode = ["matchBestProfile", "profile"]
+    let new_mode = [("matchBestProfile", json!(false)), ("profile", json!("none"))]
         .iter()
-        .any(|key| patch.get(*key).is_some() && (patch.get("_lcpProfile").is_none() || previous.get(*key).is_some_and(|old| Some(old) != patch.get(*key))));
+        .any(|(key, default)| patch.get(*key).is_some_and(|value| patch.get("_lcpProfile").is_none() || previous.get(*key).unwrap_or(default) != value));
     if new_source || new_mode {
         if let Value::Object(map) = &mut params {
             map.remove("_lcpProfile");
@@ -750,6 +751,55 @@ mod tests {
         assert_eq!(stored(&s), replaced, "a bad replacement is atomic");
         s.execute("layer.smartFilter.setParams", json!({"params": {"profile": "none"}})).unwrap();
         assert!(stored(&s).get("_lcpProfile").is_none());
+    }
+
+    #[test]
+    fn lcp_smart_filter_replacement_snapshots_change_mode_without_merging_removed_fields() {
+        fn stored(s: &Session) -> Value {
+            let st = s.active().unwrap();
+            let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("smart") };
+            sm.smart_filters[0].params.clone()
+        }
+        for automatic in [false, true] {
+            let mut s = session(8);
+            if automatic {
+                s.edit("test camera metadata", |doc, _| {
+                    doc.metadata.exif = Some(std::sync::Arc::new(exif::build(&exif::CameraInfo { focal_length_35mm: Some(24.0), ..Default::default() })));
+                    Ok(())
+                })
+                .unwrap();
+            }
+            s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+            s.execute(
+                LENS,
+                json!({"profileXml": r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" RadialDistortParam1="0.2"/></CameraProfiles>"#, "correctCA": false}),
+            )
+            .unwrap();
+            let previous = stored(&s);
+            let mut snapshot = previous.clone();
+            snapshot["angle"] = json!(7);
+            if !automatic {
+                snapshot["matchBestProfile"] = json!(false);
+            }
+            s.execute("layer.smartFilter.setParams", json!({"replace": true, "params": snapshot})).unwrap();
+            assert_eq!(stored(&s)["_lcpProfile"], previous["_lcpProfile"], "unchanged selectors, including an echoed default false, retain calibration");
+
+            let mut snapshot = stored(&s);
+            if automatic {
+                snapshot["matchBestProfile"] = json!(true);
+            } else {
+                snapshot["profile"] = json!("generic");
+                snapshot.as_object_mut().unwrap().remove("matchBestProfile");
+            }
+            snapshot["focalLength"] = json!(24);
+            snapshot.as_object_mut().unwrap().remove("correctCA");
+            s.execute("layer.smartFilter.setParams", json!({"replace": true, "params": snapshot})).unwrap();
+            let changed = stored(&s);
+            assert!(changed.get("_lcpProfile").is_none(), "a changed mode discards the echoed calibration");
+            assert_eq!(changed["profile"], "generic");
+            assert_eq!(changed["focalLength"], 24.0);
+            assert!(changed.get("correctCA").is_none(), "replacement must not merge removed settings back in");
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

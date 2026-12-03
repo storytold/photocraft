@@ -107,3 +107,22 @@ fn models_from_distinct_entries_cannot_be_combined_even_at_the_same_focal_length
     ));
     assert!(parse(single.as_bytes()).unwrap().vignette.is_some());
 }
+
+#[test]
+fn nested_optional_models_belong_to_the_enclosing_calibration_entry() {
+    let optional = r#"<c:VignetteModel c:FocalLengthX="1" c:FocalLengthY="1" c:VignetteModelParam1="-0.4"/><c:ChromaticRedGreenModel c:FocalLengthX="1" c:FocalLengthY="1" c:ScaleFactor="1.01"/>"#;
+    for description in [false, true] {
+        let contents = if description {
+            format!(r#"<rdf:Description c:FocalLengthX="1" c:FocalLengthY="1" c:RadialDistortParam1="-0.2">{optional}</rdf:Description>"#)
+        } else {
+            optional.to_owned()
+        };
+        let nested = format!(r#"<c:PerspectiveModel c:FocalLengthX="1" c:FocalLengthY="1" c:RadialDistortParam1="-0.2">{contents}</c:PerspectiveModel>"#);
+        let profile = parse(xml(&nested).as_bytes()).unwrap();
+        assert_eq!(profile.distortion.radial[0], -0.2);
+        assert_eq!(profile.vignette.unwrap().radial[0], -0.4);
+        assert_eq!(profile.red.unwrap().scale, 1.01);
+        let duplicate = xml(&format!("{nested}{optional}"));
+        assert!(parse(duplicate.as_bytes()).is_err(), "nested and sibling copies of the same correction remain ambiguous");
+    }
+}

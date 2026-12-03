@@ -14,6 +14,7 @@ use crate::lens::Sample;
 
 /// A profile is small data, never an unbounded XML document or file read.
 pub const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_DEPTH: usize = 32;
 
 /// One rectilinear camera model, in units of the focal length.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -143,11 +144,34 @@ fn unique<'a>(root: &'a El, key: &str) -> Result<Option<&'a El>, String> {
     Ok(first)
 }
 
+fn correction_model(el: &El) -> bool {
+    matches!(el.name.as_str(), "PerspectiveModel" | "VignetteModel" | "ChromaticGreenModel" | "ChromaticRedGreenModel" | "ChromaticBlueGreenModel")
+}
+
+fn calibration_entry(root: &El, depth: usize) -> Result<Option<&El>, String> {
+    // Match the XML parser's depth bound even if this private walk gains another caller.
+    if depth > MAX_DEPTH {
+        return Err("LCP calibration nesting is too deep".into());
+    }
+    let mut entry = root.elements().any(correction_model).then_some(root);
+    // Optional models inside a correction model belong to its enclosing calibration, not a new
+    // entry. Other branches must still be visited to reject separate optional-only entries.
+    for child in root.elements().filter(|el| !correction_model(el)) {
+        if let Some(nested) = calibration_entry(child, depth + 1)? {
+            if entry.is_some() {
+                return Err("multiple LCP calibration entries are unsupported".into());
+            }
+            entry = Some(nested);
+        }
+    }
+    Ok(entry)
+}
+
 /// Parse bounded XML without DTDs or external entities. Both RDF attributes and child
 /// elements are accepted, independently of the namespace prefix chosen by the writer.
 pub fn parse(bytes: &[u8]) -> Result<Profile, String> {
     let options = Options {
-        limits: Limits { max_input: MAX_BYTES, max_depth: 32, max_nodes: 16_384, max_elements: 8192, max_attrs: 64, max_attrs_total: 32_768 },
+        limits: Limits { max_input: MAX_BYTES, max_depth: MAX_DEPTH, max_nodes: 16_384, max_elements: 8192, max_attrs: 64, max_attrs_total: 32_768 },
         strict: true,
         doctype: Doctype::Reject,
         unknown_entity: UnknownEntity::Error,
@@ -157,15 +181,7 @@ pub fn parse(bytes: &[u8]) -> Result<Profile, String> {
     if root.name != "CameraProfiles" || root.descendants().any(|e| e.name == "FisheyeModel") {
         return Err("expected a rectilinear LCP CameraProfiles document".into());
     }
-    // Correction models must be siblings in one calibration entry. Global per-model uniqueness
-    // alone would mix, for example, distortion at one aperture with vignette at another.
-    let is_model =
-        |name: &str| matches!(name, "PerspectiveModel" | "VignetteModel" | "ChromaticGreenModel" | "ChromaticRedGreenModel" | "ChromaticBlueGreenModel");
-    let mut entries = std::iter::once(&root).chain(root.descendants()).filter(|el| el.elements().any(|child| is_model(&child.name)));
-    let entry = entries.next().ok_or("LCP has no calibration entry")?;
-    if entries.next().is_some() {
-        return Err("multiple LCP calibration entries are unsupported".into());
-    }
+    let entry = calibration_entry(&root, 0)?.ok_or("LCP has no calibration entry")?;
     let geometry = unique(entry, "PerspectiveModel")?.ok_or("LCP has no PerspectiveModel")?;
     let mut focal = 0.0;
     let mut name = "Lens profile".to_owned();
