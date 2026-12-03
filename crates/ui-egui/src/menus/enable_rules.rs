@@ -129,9 +129,47 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
     !any
 }
 
+/// Puppet Warp, Perspective Warp and Content-Aware Scale work on one layer: with two or more
+/// layers selected the reference greys them (#18501). Measured on layers at the top of the stack;
+/// a group among them, or layers inside a group, keep the engine's own rule.
+const ONE_LAYER_DISTORTS: [&str; 3] = ["edit.puppetWarp", "edit.perspectiveWarp", "edit.contentAwareScale"];
+
+fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool {
+    ONE_LAYER_DISTORTS.contains(&id)
+        && selected.len() > 1
+        && selected.iter().all(|l| doc.layer(*l).is_some_and(|layer| !layer.is_group()) && doc.layers.index().parent(*l).is_none())
+}
+
+/// Why a menu item that [`disabled`] greys for the layer selection is refused when it is invoked
+/// anyway (a shortcut, the control channel's `ui.menu.invoke`), before any session opens. A
+/// control call (`{"ui": …}`) for a Puppet Warp or Perspective Warp already open is not refused: it
+/// commits, cancels or edits that session, opened on one layer, whatever is selected since.
+pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<String> {
+    let open = match id {
+        "edit.puppetWarp" => app.distort.puppet.is_some(),
+        "edit.perspectiveWarp" => app.distort.perspective.is_some(),
+        _ => false,
+    };
+    if open && params.get("ui").is_some() {
+        return None;
+    }
+    let st = app.session.active()?;
+    several_layers_block(&st.doc, st.selected_layers(), id).then(|| {
+        let name = match id {
+            "edit.puppetWarp" => "Puppet Warp",
+            "edit.perspectiveWarp" => "Perspective Warp",
+            _ => "Content-Aware Scale",
+        };
+        format!("{name} works on one layer at a time: select a single layer")
+    })
+}
+
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     let Some(st) = app.session.active() else { return false };
     let active = st.active_layer.and_then(|a| st.doc.layer(a));
+    if several_layers_block(&st.doc, st.selected_layers(), id) {
+        return true;
+    }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
     // object with a stored warp, as the reference greys them there (#12494, #12942).
     if matches!(
@@ -175,6 +213,16 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
                 "edit.transform.distort" | "edit.transform.perspective" => text,
                 _ => false,
             };
+        }
+        // Before a box opens, Warp already refuses an ordinary group. A separately targeted mask
+        // still follows its own rule, and artboards keep the existing menu state.
+        if id == "edit.transform.warp"
+            && app.ui.transform.is_none()
+            && active.is_some_and(|layer| layer.is_group() && layer.artboard().is_none())
+            && photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &serde_json::json!({"target": target}))
+                .is_ok_and(|target| target.is_none())
+        {
+            return true;
         }
     }
     // Editable type can be scaled, rotated and skewed but not distorted (#2630): Photoshop greys
@@ -511,3 +559,7 @@ mod tests {
 #[cfg(test)]
 #[path = "warp_split_enable_tests.rs"]
 mod warp_split_enable_tests;
+
+#[cfg(test)]
+#[path = "several_layers_distort_greyed_tests.rs"]
+mod several_layers_distort_greyed_tests;

@@ -393,13 +393,14 @@ struct SelectionRow {
 #[test]
 fn selection_tools_send_their_bar_values() {
     let rows = [
-        // A click cannot be a rectangle: it selects at the cursor instead of looking dead.
+        // A click cannot be a rectangle: with Object Finder on it selects the object under the
+        // cursor (#12864 removed the Quick Selection dab the click used when the option was off).
         SelectionRow {
-            name: "Object Selection click without Object Finder",
+            name: "Object Selection click with Object Finder",
             tool: Tool::ObjectSelection,
-            setup: |app| app.ui.tool_options.object_finder = false,
+            setup: |app| app.ui.tool_options.object_finder = true,
             points: &[[50.0, 30.0]],
-            cmd: "select.quick",
+            cmd: "select.object",
             want: json!({}),
         },
         SelectionRow {

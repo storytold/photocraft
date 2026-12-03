@@ -26,9 +26,9 @@ const OPEN_DOC_REGEN_INTERVAL: std::time::Duration = std::time::Duration::from_m
 const OPEN_DOC_REGEN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// How long a stat of a file on disk stays valid: frames in between never touch the disk.
-#[cfg(all(not(target_arch = "wasm32"), not(test)))]
+#[cfg(not(test))]
 const RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
-#[cfg(all(not(target_arch = "wasm32"), test))]
+#[cfg(test)]
 const RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -81,10 +81,10 @@ impl Stamp {
     }
 
     /// The revision of the file on disk, statted again only when the window gained focus or the last stat is older
-    /// than `RECHECK_INTERVAL`.
+    /// than `recheck`.
     #[cfg(not(target_arch = "wasm32"))]
-    fn disk_revision(&mut self, path: &str, focus_gained: bool) -> Revision {
-        let due = focus_gained || self.disk.as_ref().is_none_or(|d| d.checked.elapsed() >= RECHECK_INTERVAL);
+    fn disk_revision(&mut self, path: &str, focus_gained: bool, recheck: std::time::Duration) -> Revision {
+        let due = focus_gained || self.disk.as_ref().is_none_or(|d| d.checked.elapsed() >= recheck);
         if due {
             let seen = std::fs::metadata(path).ok().map(|m| (m.modified().ok(), m.len()));
             self.disk = Some(DiskStamp { seen, checked: std::time::Instant::now() });
@@ -97,16 +97,23 @@ impl Stamp {
 
     /// The web has no files to stat: the picture only follows its generation.
     #[cfg(target_arch = "wasm32")]
-    fn disk_revision(&mut self, _path: &str, _focus_gained: bool) -> Revision {
+    fn disk_revision(&mut self, _path: &str, _focus_gained: bool, _recheck: std::time::Duration) -> Revision {
         Revision::of(&(self.generation, "web"))
     }
 }
 
 /// The versions of the recent files' pictures. Shared with the app (`PhotocraftApp::thumbnail_cache`), which
 /// invalidates a path when its file is saved, removed from the list or pushed out of it.
-#[derive(Default)]
 pub(crate) struct ThumbnailCache {
     stamps: HashMap<String, Stamp>,
+    /// How long a stat of a file on disk stays valid (`RECHECK_INTERVAL`; a test sets its own).
+    recheck: std::time::Duration,
+}
+
+impl Default for ThumbnailCache {
+    fn default() -> Self {
+        Self { stamps: HashMap::new(), recheck: RECHECK_INTERVAL }
+    }
 }
 
 impl ThumbnailCache {
@@ -164,13 +171,14 @@ impl ThumbSource<ThumbKey> for RecentThumbs<'_> {
         let ThumbKey::Recent(path) = key else { return Revision::new(0) };
         let path = path.to_string_lossy();
         let mut cache = lock(self.cache);
+        let recheck = cache.recheck;
         let stamp = cache.stamps.entry(path.to_string()).or_default();
         // An open document's live picture wins over the file on disk.
         if let Some(st) = self.open_doc(&path) {
             let held = stamp.held_revision(st.revision, &self.ctx);
             return Revision::of(&(stamp.generation, held));
         }
-        stamp.disk_revision(&path, self.focus_gained)
+        stamp.disk_revision(&path, self.focus_gained, recheck)
     }
 
     fn render(&self, key: &ThumbKey, request: &ThumbRequest) -> ThumbRender {
@@ -691,6 +699,9 @@ mod tests {
 
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.push_recent(&path_str);
+        // An interval no test run outlasts: the passes below are inside it however slow the machine is (the
+        // 10 ms test interval ran out on a loaded CI runner, run 46983874718).
+        lock(&app.thumbnail_cache).recheck = std::time::Duration::from_secs(3600);
         let first = revision_of(&app, &path_str);
 
         // A stat would see the missing file and change the revision, so an unchanged one inside the interval
@@ -698,7 +709,8 @@ mod tests {
         std::fs::remove_file(&file_path).unwrap();
         assert_eq!(revision_of(&app, &path_str), first, "a pass within the recheck interval must not touch the disk");
 
-        std::thread::sleep(RECHECK_INTERVAL + std::time::Duration::from_millis(10));
+        // Once the interval is over, the next pass stats the file again.
+        lock(&app.thumbnail_cache).recheck = std::time::Duration::ZERO;
         assert_ne!(revision_of(&app, &path_str), first, "after the interval the missing file is seen");
 
         let _ = std::fs::remove_dir_all(&temp_dir);

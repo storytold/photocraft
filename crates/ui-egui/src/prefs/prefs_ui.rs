@@ -94,3 +94,6 @@ mod shortcut_undo_tests;
 mod tests;
 #[cfg(test)]
 mod tooltips_off_tests;
+
+#[cfg(test)]
+mod grid_unit_conversion_tests;
