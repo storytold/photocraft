@@ -760,7 +760,7 @@ fn batch_quiet_raw_applies_prior_settings_and_workflow_without_touching_inputs()
     assert!(s.batch_open_notices.is_none());
 }
 
-/// #9985: quiet RAW opening crops to the sidecar's crop, as the interactive open does.
+/// Quiet RAW opening applies a saved crop unless RAW Defaults ignores sidecars.
 #[test]
 fn batch_quiet_raw_applies_the_sidecar_crop() {
     use photocraft_raw::testgen::{DngSpec, mosaic, scene};
@@ -771,14 +771,27 @@ fn batch_quiet_raw_applies_the_sidecar_crop() {
     std::fs::write(&path, &bytes).unwrap();
     let crop = photocraft_io::camera_raw_xmp::Crop { top: 0.25, left: 0.125, bottom: 0.75, right: 0.625 };
     let xmp = photocraft_io::camera_raw_xmp::save_with_crop(&photocraft_algo::camera_raw::CameraRaw::default(), Some(crop));
-    std::fs::write(join(&dir, "raw.xmp"), &xmp).unwrap();
+    let sidecar = join(&dir, "raw.xmp");
+    std::fs::write(&sidecar, &xmp).unwrap();
     let mut s = crate::session();
     let output = join(&dir, "out");
-    let p = json!({"input":[path],"output":output,"format":"psd","suppressOpenOptions":true,"suppressWarnings":true,"steps":[]});
-    let result = s.execute("file.automate.batch", p).unwrap();
+    let mut p = json!({"input":[path],"output":output,"format":"psd","suppressOpenOptions":true,"suppressWarnings":true,"steps":[]});
+    let result = s.execute("file.automate.batch", p.clone()).unwrap();
     assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
     let actual = photocraft_io::import("raw.psd", &std::fs::read(join(&output, "raw.psd")).unwrap()).unwrap().document;
     assert_eq!((actual.size.width, actual.size.height), (12, 8), "the 24x16 frame cropped to x 3..15, y 4..12");
+
+    let ignored = join(&dir, "ignored");
+    p["output"] = json!(ignored);
+    // A directory at the sidecar path is refused by the ordinary reader even before XML is parsed.
+    std::fs::rename(&sidecar, join(&dir, "original.xmp")).unwrap();
+    std::fs::create_dir(&sidecar).unwrap();
+    s.execute("prefs.set", json!({"path":"rawDefaults.ignoreXmpSidecars","value":true})).unwrap();
+    let result = s.execute("file.automate.batch", p).unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    let actual = photocraft_io::import("raw.psd", &std::fs::read(join(&ignored, "raw.psd")).unwrap()).unwrap().document;
+    assert_eq!((actual.size.width, actual.size.height), (24, 16), "ignoring sidecars keeps the full RAW extent");
+    assert!(std::path::Path::new(&sidecar).is_dir());
 }
 
 fn tmp(name: &str) -> String {
@@ -2749,7 +2762,7 @@ fn layers_to_files_reports_skipped_layers_without_changing_files() {
     for depth in [8, 16, 32] {
         let dir = tmp(&format!("skipped-layers-{depth}"));
         let mut s = session(4, 4, depth);
-        let adjustment = s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap()["layer"].clone();
+        s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
         s.execute("layer.setProps", json!({"name": "Levels/α"})).unwrap();
         let hidden = s.execute("layer.new.layer", json!({"name": "Levels/α"})).unwrap()["layer"].clone();
         s.execute("layer.setProps", json!({"visible": false})).unwrap();
@@ -2758,27 +2771,21 @@ fn layers_to_files_reports_skipped_layers_without_changing_files() {
         assert_eq!(
             result["skipped"],
             json!([
-                {"layer": hidden, "name": "Levels/α", "reason": "hidden by visibleOnly"},
-                {"layer": adjustment, "name": "Levels/α", "reason": "adjustment layer has no pixels of its own"}
+                {"layer": hidden, "name": "Levels/α", "reason": "hidden by visibleOnly"}
             ])
         );
-        assert_eq!(result["files"], json!([join(&dir, "doc_0002_Background.png")]));
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(result["files"], json!([join(&dir, "doc_0001_Levels_α.png"), join(&dir, "doc_0002_Background.png")]));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         assert_eq!(s.active().unwrap().doc.layers.len(), before.layers.len());
         assert!(!s.active().unwrap().doc.layer(LayerId(hidden.as_u64().unwrap())).unwrap().visible);
         let all = s.execute("file.export.layersToFiles", json!({"dir": dir, "prefix": "all", "visibleOnly": false})).unwrap();
-        assert_eq!(
-            all["skipped"],
-            json!([
-                {"layer": adjustment, "name": "Levels/α", "reason": "adjustment layer has no pixels of its own"}
-            ])
-        );
-        assert_eq!(all["files"], json!([join(&dir, "all_0000_Levels_α.png"), join(&dir, "all_0002_Background.png")]));
+        assert_eq!(all["skipped"], json!([]));
+        assert_eq!(all["files"], json!([join(&dir, "all_0000_Levels_α.png"), join(&dir, "all_0001_Levels_α.png"), join(&dir, "all_0002_Background.png")]));
     }
 }
 
 #[test]
-fn layers_to_files_reports_groups_as_exports_and_failures_as_errors() {
+fn layers_to_files_walks_groups_and_reports_failures_as_errors() {
     let mut s = session(4, 4, 8);
     s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
     s.execute("layer.new.groupFromLayers", json!({"name": "Pack"})).unwrap();
@@ -2790,9 +2797,10 @@ fn layers_to_files_reports_groups_as_exports_and_failures_as_errors() {
         Ok(())
     })
     .unwrap();
-    assert_eq!(names, vec!["doc_0000_Pack.png", "doc_0001_Background.png"]);
+    // Groups are walked (#13957): Pack gets no file, and its adjustment layer is skipped.
+    assert_eq!(names, vec!["doc_0000_Background.png"]);
     assert_eq!(report.files, names);
-    assert!(report.skipped.is_empty(), "a group's adjustment is not an omitted top-level layer");
+    assert_eq!(report.skipped.iter().map(|l| l.reason).collect::<Vec<_>>(), ["adjustment layer has no pixels of its own"]);
     assert_eq!(export_layers_with(&s, &params, |_, _| Ok(())).unwrap(), names, "legacy Rust helper remains compatible");
     assert!(export_layers_report_with(&s, &params, |_, _| Err(EngineError::Other("disk full".into()))).unwrap_err().to_string().contains("disk full"));
     assert!(export_layers_report_with(&s, &json!({"format": "not-a-format"}), |_, _| panic!("must not write")).is_err());
@@ -3416,6 +3424,8 @@ fn only_layered_files_save_in_place() {
 #[test]
 fn openraster_holds_a_document_only_when_it_drops_nothing() {
     let mut s = session(16, 16, 8);
+    // This lossless fixture deliberately has no metadata for OpenRaster to drop.
+    Arc::make_mut(s.active_mut().unwrap().doc_mut()).metadata.xmp = None;
     s.execute("layer.new.layer", json!({})).unwrap();
     let plain = doc(&s).clone();
     for p in ["a.psd", "a.psb", "a.pcraft", "a.ora", "A.ORA"] {

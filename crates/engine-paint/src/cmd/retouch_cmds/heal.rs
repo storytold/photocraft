@@ -2,8 +2,8 @@ use super::clone::{apply_clone_coverage, blend_param, clamp_samples, clone_mappi
 use super::periodic;
 use super::sampling::{SampleLayers, composite_region, sample_all_layers, sample_layers};
 use super::{
-    BlendMode, CompleteParams, Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, Session, Stroke, Surface, Value, apply_coverage, bad,
-    coverage, damage_json, flag, inpaint, json, parse_brush, poisson, reject_huge_stroke, restore_coverage, run_stroke, string,
+    BlendMode, CompleteParams, Document, EngineError, LayerId, MAX_STROKE_PIXELS, PixelFormat, Rect, Region, Result, Session, Stroke, Surface, Value,
+    apply_coverage, bad, coverage, damage_json, flag, inpaint, json, parse_brush, poisson, reject_huge_stroke, restore_coverage, run_stroke, string,
 };
 
 /// Grow a stroke's coverage map by `m` pixels of zero coverage (a Dirichlet boundary for the solve).
@@ -116,12 +116,17 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
 /// The History Brush's source: the targeted surface (pixels, mask, channel) as it was in History
 /// panel row `state` or snapshot `snapshot` (default: the source set in the History panel,
 /// `history.setSource`, else the oldest state still held, the "Open" state unless trimmed).
-/// A layer that did not exist in that state has no pixels there, and the History Brush refuses it
-/// as Photoshop's does. `eraseToHistory` (the Eraser's Erase to History option) paints such a layer
-/// with that layer's own pixels (its opacity not applied) from a state holding a single layer,
-/// Background or not, or past its path with a shape's solid colour, else white, and refuses it
-/// from any other state: observed in Photoshop 27.11.0, where a state with a second layer, even an
-/// empty one, gives an error.
+/// A layer that did not exist in that state has no pixels there. From a state holding a single
+/// pixel layer, Background or not, the History Brush and the Art History Brush paint such a layer
+/// with that layer's pixels at the same document coordinates (#12620, observed in Photoshop
+/// 28.0.0); from any other state they refuse it as Photoshop's do. `eraseToHistory` (the Eraser's
+/// Erase to History option) paints such a layer with that layer's own pixels (its opacity not
+/// applied) from a state holding a single layer, Background or not, or past its path with a
+/// shape's solid colour, else white, and refuses it from any other state: observed in Photoshop
+/// 27.11.0, where a state with a second layer, even an empty one, gives an error. For the two
+/// brushes, a single group, type layer, shape or smart object, or a source in another colour mode
+/// or bit depth (Image › Mode › Indexed Color flattens into a new layer), wasn't measured and is
+/// refused as before.
 pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<Surface> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let source_doc = crate::history_source::paint_source(st, p, cmd)?;
@@ -134,7 +139,12 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
     match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
         Ok(surf) => Ok(surf.clone()),
         Err(_)
-            if flag(p, "eraseToHistory", false) && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && source_doc.layers.len() == 1 =>
+            if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+                && source_doc.layers.len() == 1
+                && (flag(p, "eraseToHistory", false)
+                    || (matches!(cmd, "paint.historyBrush" | "paint.artHistoryBrush")
+                        && (source_doc.mode, source_doc.depth) == (st.doc.mode, st.doc.depth)
+                        && source_doc.layers.first().is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_))))) =>
         {
             let fmt = id.and_then(|id| st.doc.layer(id)).and_then(|l| l.surface()).map(Surface::format).ok_or_else(missing)?;
             let only = source_doc.layers.first().ok_or_else(missing)?;
@@ -159,12 +169,33 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
     }
 }
 
+/// The History Brush has the same restricted blend modes as Fill in Indexed and Bitmap documents.
+pub fn history_brush_greyed_modes(mode: photocraft_color::ColorMode) -> &'static [BlendMode] {
+    use photocraft_color::{ColorMode, SampleType};
+    match mode {
+        ColorMode::Indexed | ColorMode::Bitmap => crate::pixel_fill::greyed_modes(mode, SampleType::U8),
+        _ => &[],
+    }
+}
+
+pub(super) fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
+    const CMD: &str = "paint.historyBrush";
+    let mode = blend_param(p, CMD)?;
+    if !flag(p, "eraseToHistory", false)
+        && let Some(st) = s.active()
+        && history_brush_greyed_modes(st.doc.mode).contains(&mode)
+    {
+        return Err(bad(CMD, format!("{} is unavailable for the History Brush in this color mode", mode.label())));
+    }
+    Ok(mode)
+}
+
 /// `paint.historyBrush`: paints the stroke from the `history_source` surface. With `eraseToHistory`
 /// it is the Eraser's Erase to History, and its History row says History Eraser.
 pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "paint.historyBrush";
     let (stroke, id) = parse_brush(s, p, CMD)?;
-    let mode = blend_param(p, CMD)?;
+    let mode = history_mode(s, p)?;
     // The coverage and the source region below are both dense over the stroke's bounds, so a
     // thin stroke across a large canvas would still ask for the whole box. Refuse it from the
     // points and brush size, before the source surface is cloned or anything is rendered (#4961).
@@ -181,7 +212,12 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let fmt = surf.format();
         let src = if src_surface.format() == fmt { src_surface } else { src_surface.convert(fmt) };
-        let (bounds, cov) = coverage(CMD, &stroke)?;
+        let (bounds, cov) = if erase {
+            coverage(CMD, &stroke)?
+        } else {
+            photocraft_paint::retouch::history_brush_coverage_within(&stroke, MAX_STROKE_PIXELS)
+                .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
+        };
         let paint = Region::read(&src, bounds);
         Ok(restore_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
     })?;
@@ -333,3 +369,7 @@ mod history_brush_transparency_tests;
 #[cfg(test)]
 #[path = "heal_replace_tests.rs"]
 mod heal_replace_tests;
+
+#[cfg(test)]
+#[path = "history_brush_single_layer_source_tests.rs"]
+mod history_brush_single_layer_source_tests;

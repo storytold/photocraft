@@ -4,6 +4,7 @@ use std::ops::RangeInclusive;
 
 use craft::behavior::PixelSize;
 use craft::behavior::geometry::{Constraint, SelectionOperation};
+use craft::color_ui::ui::{SampleSize, SampleSizeSelect};
 use craft::imaging::ui::select::{SelectionOpWords, selection_operations};
 use craft::ui::bars::ConstraintFields;
 use craft::ui::buttons::{Button, ToggleButton};
@@ -140,6 +141,34 @@ fn constraint_of(app: &PhotocraftApp) -> Constraint {
 
 /// The Fixed Size cells: they keep exact pixels and show them in the stored unit.
 fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
+    if !enabled {
+        use craft::behavior::IconId;
+        use craft::ui::bars::BarWords;
+        use craft::ui::buttons::IconButton;
+        use craft::ui::contract::Gap;
+        use craft::ui::layout_components::Row;
+        use craft::ui::pickers::Select;
+
+        // A one-pixel line has no size constraint. Display disabled controls without exposing
+        // or writing the constraint stored for the editable marquees.
+        let words = Env::of(ui).words::<BarWords>();
+        Row::new().gap(Gap::Item).enabled(false).show(ui, |ui, _| {
+            Field::new(words.constraint_style.clone()).id_salt("style").show(ui, |ui, _| {
+                let choices = [Entry::new((), words.constraint_normal.clone())];
+                Select::new(words.constraint_style.clone(), Bind::given(()), &choices).show(ui);
+            });
+            let blank_side = |ui: &mut egui::Ui, key, caption: &Label| {
+                Field::new(caption.clone()).id_salt(key).side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                    NumberField::new(caption.clone(), Bind::given(None::<f64>)).show(ui);
+                });
+            };
+            blank_side(ui, "width", &words.constraint_width);
+            IconButton::new(IconId::new("swap_horizontal")).label(words.constraint_swap.clone()).show(ui);
+            blank_side(ui, "height", &words.constraint_height);
+        });
+        return;
+    }
+
     let mut constraint = constraint_of(app);
     let unit = Unit::parse(&app.ui.tool_options.marquee_unit).unwrap_or_default();
     let kind = FIXED_SIZE_UNITS.iter().find(|(u, _)| *u == unit).map_or(UnitKind::Pixels, |(_, k)| *k);
@@ -148,7 +177,7 @@ fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) 
         .session
         .active()
         .map_or((72.0, PixelSize::new(1, 1)), |d| (f64::from(d.doc.resolution_dpi.max(1.0)), PixelSize::new(d.doc.size.width, d.doc.size.height)));
-    let out = ConstraintFields::new(Bind::bound(&mut constraint)).enabled(enabled).size_units(kind, &entries, dpi, size).show(ui);
+    let out = ConstraintFields::new(Bind::bound(&mut constraint)).size_units(kind, &entries, dpi, size).show(ui);
     if out.changed {
         let (style, w, h) = match constraint {
             Constraint::Ratio(w, h) => ("fixedRatio", w, h),
@@ -165,6 +194,10 @@ fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) 
         app.ui.tool_options.marquee_unit = unit.name().into();
     }
 }
+
+#[cfg(test)]
+#[path = "../../single_line_marquee_options_bar_tests.rs"]
+mod single_line_marquee_options_bar_tests;
 
 /// The English name of a ruler unit in the units menu.
 fn unit_text(unit: Unit) -> &'static str {
@@ -184,11 +217,16 @@ fn marquee(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     operation_segments(app, ui, true);
     divider(ui);
     feather(app, ui);
-    // Photoshop greys Anti-alias for the Rectangular Marquee (its edges are always hard).
-    anti_alias(app, ui, tool == Tool::EllipseMarquee);
+    let sized = matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee);
+    if sized {
+        // Photoshop greys Anti-alias for the Rectangular Marquee (its edges are always hard).
+        anti_alias(app, ui, tool == Tool::EllipseMarquee);
+    } else {
+        let _ = check(ui, label("Anti-alias"), false, false);
+    }
     divider(ui);
     // A single row or column has no style or size: Photoshop greys them.
-    constraint_fields(app, ui, matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee));
+    constraint_fields(app, ui, sized);
     divider(ui);
     select_and_mask(ui);
 }
@@ -274,10 +312,17 @@ fn magnetic_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The Magic Wand: operations, Tolerance, Anti-alias, Contiguous, Sample All Layers, Select Subject
-/// and Select and Mask.
+/// The Magic Wand: operations, Sample Size, Tolerance, Anti-alias, Contiguous, Sample All Layers,
+/// Select Subject and Select and Mask.
 fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     operation_segments(app, ui, true);
+    divider(ui);
+    // The wand's own Sample Size (#11777), not the Eyedropper's shared one.
+    let mut size = SampleSize::from_pixels(app.ui.tool_options.magic_wand_sample_size).unwrap_or_default();
+    SampleSizeSelect::new(Bind::bound(&mut size)).show(ui);
+    if size.pixels() != app.ui.tool_options.magic_wand_sample_size {
+        app.ui.tool_options.magic_wand_sample_size = size.pixels();
+    }
     divider(ui);
     if let Some(next) = number(ui, "tolerance", label("Tolerance"), f64::from(app.ui.tool_options.tolerance), 0.0..=255.0, None, None) {
         app.ui.tool_options.tolerance = next as f32;
