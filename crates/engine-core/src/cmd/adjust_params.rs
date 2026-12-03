@@ -147,3 +147,38 @@ pub fn adjustment_kind(a: &Adjustment) -> &'static str {
         _ => "invert",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photocraft_geom::Rect;
+
+    #[test]
+    fn gray_gamma_22_exposure_command_and_layer_match() {
+        let area = Rect::new(0, 0, 3, 1);
+        for depth in [8, 16] {
+            for (profile, want) in [("gray-gamma-2.2", 175.4), ("dot-gain-20-compat", 191.0), ("sgray", 191.0), ("none", 191.0)] {
+                let adjusted = |command: &str| {
+                    let mut s = Session::new();
+                    s.execute("file.new", json!({"width": 3, "height": 1, "mode": "gray", "depth": depth, "background": "white"})).unwrap();
+                    s.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
+                    s.edit("Gray ramp", |doc, id| {
+                        let surface = doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap();
+                        surface.write_region(area, &[2.0 / 255.0, 1.0, 128.0 / 255.0, 1.0, 240.0 / 255.0, 1.0]);
+                        Ok(())
+                    })
+                    .unwrap();
+                    s.execute(command, json!({"exposure": 1.0})).unwrap();
+                    photocraft_compose::render(&s.active().unwrap().doc, area).px
+                };
+                let pixels = adjusted("image.adjustments.exposure");
+                let layer = adjusted("layer.newAdjustmentLayer.exposure");
+                let quantum = if depth == 8 { 1.0 / 255.0 } else { 1.0 / 65535.0 };
+                for (a, b) in pixels.iter().zip(&layer) {
+                    assert!((a[0] - b[0]).abs() < quantum + f32::EPSILON, "{profile} {depth}-bit: command {a:?}, layer {b:?}");
+                }
+                assert!((pixels[1][0] * 255.0 - want).abs() < 0.6, "{profile} {depth}-bit: {:?}", pixels[1]);
+            }
+        }
+    }
+}
