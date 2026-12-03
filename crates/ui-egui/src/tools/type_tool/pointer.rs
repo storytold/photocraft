@@ -192,7 +192,8 @@ struct BoxDrag {
 }
 
 /// The raw motion decides if there is a box. Snap only its moving corner, using the modifiers
-/// held at press. Each snapped axis keeps the exact target and the existing rounded anchor.
+/// held at press. The preview keeps the raw press point. A snapped axis saves both corners
+/// exactly, while an unsnapped axis keeps the existing rounding for the saved box.
 fn box_drag(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, alt: bool, mods: Mods, snap: Option<&Snap>) -> Option<BoxDrag> {
     if !makes_box(app, [start.x, start.y], [end.x, end.y]) {
         return None;
@@ -201,13 +202,10 @@ fn box_drag(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, alt: bo
         .filter(|_| !alt && app.ui.tool == crate::state::Tool::Type)
         .map_or_else(|| (end, Vec::new()), |snap| snap.point(end, mods, GestureSnap::default()));
     // A target at the anchor (or beyond it) must not collapse or reverse an otherwise valid drag.
-    let accepted =
-        |axis, anchor: f64, raw: f64, target: f64| lines.iter().any(|line| line.along == axis) && (target - anchor.round()) * (raw - anchor).signum() >= 1.0;
+    let accepted = |axis, anchor: f64, raw: f64, target: f64| lines.iter().any(|line| line.along == axis) && (target - anchor) * (raw - anchor).signum() >= 1.0;
     let x = accepted(Axis::Y, start.x, end.x, target.x);
     let y = accepted(Axis::X, start.y, end.y, target.y);
     lines.retain(|line| if line.along == Axis::Y { x } else { y });
-    let anchor = |value: f64, snapped| if snapped { value.round() } else { value };
-    let start = kurbo::Point::new(anchor(start.x, x), anchor(start.y, y));
     let end = kurbo::Point::new(if x { target.x } else { end.x }, if y { target.y } else { end.y });
     let outline = kurbo::Rect::from_points(start, end);
     let saved = |value: f64, snapped| if snapped { value } else { value.round() };

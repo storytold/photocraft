@@ -2,10 +2,11 @@
 
 use craft::behavior::Axis;
 use craft::behavior::geometry::SnapLine;
-use egui::Modifiers;
+use egui::{Modifiers, Pos2, Shape};
 use photocraft_doc::text::TextShape;
 use serde_json::json;
 
+use super::super::{commit, host::type_text};
 use crate::canvas::{ToolEvent, testing, tool_event, tool_event_response};
 use crate::{PhotocraftApp, Tool};
 
@@ -60,6 +61,28 @@ fn has_line(lines: &[SnapLine], axis: Axis, position: f64) -> bool {
     lines.iter().any(|line| line.along == axis && line.position == position)
 }
 
+fn assert_preview(app: &mut PhotocraftApp, [x0, y0]: [f64; 2], [x1, y1]: [f64; 2]) {
+    fn paints_outline(shape: &Shape, expected: &[Pos2; 4]) -> bool {
+        match shape {
+            Shape::Path(path) => {
+                path.closed
+                    && path.points.len() == expected.len()
+                    && path.points.iter().zip(expected).all(|(actual, expected)| actual.distance(*expected) < 0.01)
+            }
+            Shape::Vec(shapes) => shapes.iter().any(|shape| paints_outline(shape, expected)),
+            Shape::PaintChunk(chunk) => chunk.iter().any(|shape| paints_outline(&shape.shape, expected)),
+            _ => false,
+        }
+    }
+
+    app.canvas_tools.frames.as_mut().unwrap().record_paint();
+    testing::frame(app);
+    let mut paint = app.canvas_tools.frames.as_mut().unwrap().take_paint().unwrap();
+    paint.textures_delta.clear();
+    let expected = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|point| testing::to_screen(app, point));
+    assert!(paint.shapes.iter().any(|shape| paints_outline(&shape.shape, &expected)), "the held outline has corners {expected:?}");
+}
+
 #[test]
 fn fractional_press_keeps_its_anchor_and_the_released_edge_matches_the_guides() {
     let mut app = app(Tool::Type);
@@ -67,19 +90,35 @@ fn fractional_press_keeps_its_anchor_and_the_released_edge_matches_the_guides() 
     guide(&mut app, "vertical", 150.25);
     guide(&mut app, "horizontal", 144.75);
     let start = [22.625, 30.625];
+    let states = app.session.active().unwrap().history.entries().len();
     down(&mut app, start, Modifiers::NONE);
+    let free = [120.0, 120.0];
+    assert!(moved(&mut app, free, Modifiers::NONE).is_empty());
+    assert_preview(&mut app, start, free);
     let lines = moved(&mut app, [145.0, 140.0], Modifiers::NONE);
     assert!(has_line(&lines, Axis::Y, 150.25) && has_line(&lines, Axis::X, 144.75), "{lines:?}");
     assert!(!has_line(&lines, Axis::Y, 26.0), "the press does not snap");
 
-    testing::frame(&mut app);
+    assert_preview(&mut app, start, [150.25, 144.75]);
     let held = &app.canvas_tools.last_response.as_ref().unwrap().snapped;
     assert!(has_line(held, Axis::Y, 150.25) && has_line(held, Axis::X, 144.75), "the held preview also reports its guides");
-    // Release a different point that still snaps to the same guides.
+    assert!(moved(&mut app, free, Modifiers::NONE).is_empty());
+    assert_preview(&mut app, start, free);
+    // The release itself finds the same guides again, even after leaving their reach.
     up(&mut app, [146.0, 141.0], Modifiers::NONE);
-    assert_eq!(box_geometry(&app), [23.0, 31.0, 127.25, 113.75]);
+    assert_eq!(box_geometry(&app), [22.625, 30.625, 127.625, 114.125]);
     testing::frame(&mut app);
     assert!(app.canvas_tools.last_response.as_ref().unwrap().snapped.is_empty(), "no guide remains without the drag");
+
+    let layer = photocraft_doc::LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    type_text(&mut app, "Hi");
+    commit(&mut app);
+    let history = app.session.active().unwrap().history.entries();
+    assert_eq!(history.len(), states + 1);
+    assert_eq!(history.last().map(String::as_str), Some("New Type Layer"));
+    app.run("edit.undo", json!({})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    assert!(super::text_layer(doc, layer).is_none(), "one undo removes the new box");
 }
 
 #[test]
