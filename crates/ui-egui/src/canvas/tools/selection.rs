@@ -616,6 +616,10 @@ mod polygon_lasso_two_point_close_tests;
 #[path = "../../polygon_lasso_click_inside_selection_tests.rs"]
 mod polygon_lasso_click_inside_selection_tests;
 
+#[cfg(test)]
+#[path = "lasso_backspace_drag_tests.rs"]
+mod lasso_backspace_drag_tests;
+
 /// Turns what the selection tools reported during the run into engine commands, in order. Each tool's events are
 /// taken once, so a second pass in the same frame finds nothing left to run.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _response: &ToolHostResponse) {
