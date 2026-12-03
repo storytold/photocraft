@@ -116,7 +116,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
 /// The document's properties, with Align and Distribute above them while several layers are selected.
 fn document_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: usize) {
     if selected > 1 {
-        crate::layer_props_ui::selection_align(ui);
+        crate::layer_props_ui::selection_align(app, ui);
     }
     crate::doc_props_ui::properties(app, ui);
 }
