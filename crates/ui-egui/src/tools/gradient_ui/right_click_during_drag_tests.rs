@@ -115,6 +115,8 @@ fn either_drag_ending_refuses_new_and_existing_fills_in_unsupported_modes() {
                 assert!(super::live_mode(&app), "{case}: edits a Gradient Fill");
                 let (history, before) = (steps(&app), layers(&app));
                 drag_to_b(&mut app);
+                assert!(app.canvas_tools.gradient.from.is_some(), "{case}: the press reaches the live Gradient tool");
+                assert_eq!(app.canvas_tools.gradient.redraw.is_some(), redraw, "{case}: the drag keeps its captured fill target");
                 if right_press {
                     secondary_click(&mut app, B, Modifiers::NONE);
                     release(&mut app, C, Modifiers::NONE);
