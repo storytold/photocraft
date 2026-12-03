@@ -12,7 +12,7 @@ use crate::{PhotocraftApp, Services, Tool};
 fn hover(h: &mut Harness<'_, Box<PhotocraftApp>>, point: Pos2) -> Vec<String> {
     h.hover_at(point);
     h.run_steps(45);
-    h.query_all_by_role(Role::Tooltip).filter_map(|node| node.accesskit_node().label().map(str::to_owned)).collect()
+    h.query_all_by_role(Role::Tooltip).filter_map(|node| node.accesskit_node().label()).collect()
 }
 
 #[test]
@@ -22,10 +22,8 @@ fn tool_preset_rows_show_the_full_name_wherever_the_row_is_hovered() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     app.ui.tool = Tool::Brush;
-    app.session.presets_mut().tool_presets = [short, long.as_str()]
-        .into_iter()
-        .map(|name| ToolPreset { name: name.to_owned(), tool: "brush".into(), options: json!({}) })
-        .collect();
+    app.session.presets_mut().tool_presets =
+        [short, long.as_str()].into_iter().map(|name| ToolPreset { name: name.to_owned(), tool: "brush".into(), options: json!({}) }).collect();
     let mut h = app_harness(app);
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "window.panel.toolPresets", json!({"show": true})).unwrap();
@@ -55,5 +53,5 @@ fn tool_preset_rows_show_the_full_name_wherever_the_row_is_hovered() {
     assert_eq!(h.state().ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some(short));
     assert!(hover(&mut h, blank).is_empty());
     assert_eq!(hover(&mut h, trailing), [short]);
-    assert_eq!(h.get_by_label(&short_label).accesskit_node().label(), Some(short_label.as_str()));
+    assert_eq!(h.get_by_label(&short_label).accesskit_node().label().as_deref(), Some(short_label.as_str()));
 }
