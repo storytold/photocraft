@@ -497,7 +497,14 @@ impl CanvasTool for MoveRun<'_> {
                 return Cursor::System(CursorIcon::Default);
             }
             // Only idle Quick Mask entered without a selection was measured; preserve its other cursor cases.
-            if !alt && app.session.active().is_some_and(|st| st.doc.quick_mask.is_some() && st.doc.quick_mask_unselected && st.doc.selection.is_none()) {
+            if !alt
+                && app.session.active().is_some_and(|st| {
+                    st.doc.quick_mask.is_some()
+                        && st.doc.quick_mask_unselected
+                        && st.doc.selection.is_none()
+                        && !matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Alpha(_))
+                })
+            {
                 return Cursor::System(CursorIcon::Default);
             }
             Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move)))
