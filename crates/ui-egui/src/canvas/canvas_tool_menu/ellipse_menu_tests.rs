@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::available;
 use super::line_menu_tests::{greyed, menu, shown};
-use super::tests::{any_dialog, app, harness, open_here, pick, right_click, screen_of};
+use super::tests::{any_dialog, app, harness, open_here, pen_clicks, pick, right_click, screen_of, work_path};
 use crate::PhotocraftApp;
 use crate::canvas::testing;
 use crate::state::Tool;
@@ -193,6 +193,25 @@ fn path_and_pixels_mode_open_no_menu() {
             assert_eq!(opened_at(&mut h, [16.0, 16.0]), (Value::Null, Value::Null), "{mode:?} mode");
         }
     }
+}
+
+/// On a pixel layer with a path active or being drawn, which the reference wasn't measured with,
+/// Shape mode opens no menu, as before.
+#[test]
+fn a_pixel_layer_with_a_path_opens_no_menu() {
+    let mut app = pixel_layer();
+    work_path(&mut app);
+    app.ui.selected_path = Some("work".into());
+    assert_eq!(crate::vector_ui::active_path_name(&app).as_deref(), Some("work"));
+    let mut h = harness(app);
+    assert_eq!(opened_at(&mut h, [16.0, 16.0]), (Value::Null, Value::Null), "an active Work Path");
+
+    let mut app = pixel_layer();
+    pen_clicks(&mut app, &[(2.0, 2.0), (20.0, 2.0), (20.0, 20.0)]);
+    let mut app = ellipse_tool(app, VectorMode::Shape);
+    assert!(super::pen_pending(&app), "the Pen's path is still being drawn");
+    assert!(!open_here(&mut app, Tool::EllipseShape, [16.0, 16.0]), "a pending Pen path");
+    assert!(app.ui.canvas_tool_menu.is_none());
 }
 
 /// Over the layer kinds the reference wasn't measured on, Shape mode opens no menu, as before.
