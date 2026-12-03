@@ -25,8 +25,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "actions.record",
     "brush.presets.move",
     "brush.presets.moveGroup",
-    "count.move",
-    "count.remove",
     "document.activate",
     "edit.transform.flipVertical",
     "edit.transform.splitWarpCrosswise",
