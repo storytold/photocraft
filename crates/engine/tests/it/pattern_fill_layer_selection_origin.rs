@@ -91,3 +91,19 @@ fn a_fill_layer_made_without_a_selection_keeps_its_tiling() {
     assert_eq!(quad(&mut s, 160, 10), Quad::Blue);
     assert_eq!(quad(&mut s, 155, 15), Quad::Black);
 }
+
+#[test]
+fn editing_the_phase_of_a_fill_layer_made_with_a_selection_measures_from_the_document_origin() {
+    let mut s = Session::new();
+    let pat = quad_pattern(&mut s);
+    fill_layer(&mut s, &pat, Some((150, 0, 150, 200)), json!({"phase": [5, 5]}));
+    // Snap to Origin puts a tile at the document origin, not at the selection's corner.
+    let r = s.execute("layer.fill.pattern.set", json!({"phase": [0, 0]})).unwrap();
+    assert_eq!(r["phase"], json!([0.0, 0.0]), "the phase is reported from the document origin");
+    assert_eq!(quad(&mut s, 160, 0), Quad::White, "a tile starts at (160,0)");
+    assert_ne!(quad(&mut s, 150, 0), Quad::White, "no tile starts at the selection's corner");
+    // A phase given to the edit moves the origin as the same phase does when the layer is made.
+    s.execute("layer.fill.pattern.set", json!({"phase": [5, 5]})).unwrap();
+    assert_eq!(quad(&mut s, 165, 5), Quad::White);
+    assert_eq!(quad(&mut s, 165, 15), Quad::Blue);
+}
