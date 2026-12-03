@@ -33,7 +33,7 @@ fn creation() -> Vec<CommandSpec> {
             ["Layer", "New"],
             None,
             r##"{"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent),"position":"above|below"="above" (below: the Layers panel's Cmd/Ctrl-click; never under the Background)} (above the active layer, or inside it when it is an open group; clipped when it lands inside a clipping mask)"##,
-            has_doc,
+            crate::edit_cmds::layer_new_mode_enabled,
             |s, p| {
                 let opts = crate::group_options::GroupOptions::parse("layer.new.group", p)?;
                 let below = crate::group_options::below("layer.new.group", p)?;
@@ -490,7 +490,7 @@ fn props_label(p: &Value) -> &'static str {
         p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "layers" | "coalesce")).collect()).unwrap_or_default();
     match changed.as_slice() {
         ["visible"] => "Layer Visibility",
-        ["opacity"] => "Opacity Change",
+        ["opacity"] => "Master Opacity Change",
         ["fill"] => "Fill Opacity Change",
         ["blend"] => "Blending Change",
         ["name"] => "Rename Layer",

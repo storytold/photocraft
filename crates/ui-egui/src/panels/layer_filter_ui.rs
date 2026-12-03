@@ -144,3 +144,6 @@ mod tests;
 mod kind_mode_tests;
 #[cfg(test)]
 mod psd_embedded_smart_tests;
+
+#[cfg(test)]
+mod smart_linked_excludes_missing_tests;

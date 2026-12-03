@@ -91,22 +91,69 @@ pub fn greyed_modes(mode: ColorMode, depth: SampleType) -> &'static [BlendMode] 
     }
 }
 
+/// The blend modes the reference application greys in its New Layer dialog's Mode list (also the reduced one of
+/// Layer › New › Layer from Background…) for a document of `mode` at `depth` (#17369, #18166). RGB 32-bit and Lab 8-bit
+/// grey as in [`greyed_modes`]; Grayscale greys the colour modes at every depth, plus the 32-bit set at 32 bits, and
+/// Lab 16-bit greys the same as Lab 8-bit. Combinations it wasn't measured in (Duotone, Multichannel, Indexed, Bitmap…)
+/// grey none.
+pub fn greyed_layer_modes(mode: ColorMode, depth: SampleType) -> &'static [BlendMode] {
+    use BlendMode::*;
+    match (mode, depth) {
+        (ColorMode::Grayscale, SampleType::F32) => &[
+            ColorBurn,
+            LinearBurn,
+            DarkerColor,
+            Screen,
+            ColorDodge,
+            LighterColor,
+            Overlay,
+            SoftLight,
+            HardLight,
+            VividLight,
+            LinearLight,
+            PinLight,
+            HardMix,
+            Exclusion,
+            Hue,
+            Saturation,
+            Color,
+            Luminosity,
+        ],
+        (ColorMode::Grayscale, _) => greyed_modes(ColorMode::Grayscale, SampleType::U8),
+        (ColorMode::Lab, _) => greyed_modes(ColorMode::Lab, SampleType::U8),
+        (ColorMode::Rgb, SampleType::F32) => greyed_modes(mode, depth),
+        _ => &[],
+    }
+}
+
 /// An error for `cmd` when `blend` is one of [`greyed_modes`] for `doc`: the dialogs never offer it there.
 pub fn check_mode_available(cmd: &str, doc: &Document, blend: BlendMode) -> Result<()> {
     if !greyed_modes(doc.mode, doc.depth).contains(&blend) {
         return Ok(());
     }
+    Err(unavailable(cmd, doc, blend))
+}
+
+/// An error for `cmd` when `blend` is one of [`greyed_layer_modes`] for `doc`: the New Layer dialogs never offer it.
+pub fn check_layer_mode_available(cmd: &str, doc: &Document, blend: BlendMode) -> Result<()> {
+    if !greyed_layer_modes(doc.mode, doc.depth).contains(&blend) {
+        return Ok(());
+    }
+    Err(unavailable(cmd, doc, blend))
+}
+
+fn unavailable(cmd: &str, doc: &Document, blend: BlendMode) -> EngineError {
     let model = match doc.mode {
         ColorMode::Rgb => "RGB".to_string(),
         ColorMode::Cmyk => "CMYK".to_string(),
         // Their greyed modes hold at every depth, so the depth is not named.
         ColorMode::Indexed => {
-            return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available in Indexed Color documents", blend.label()) });
+            return EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available in Indexed Color documents", blend.label()) };
         }
-        ColorMode::Bitmap => return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available in Bitmap documents", blend.label()) }),
+        ColorMode::Bitmap => return EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available in Bitmap documents", blend.label()) },
         other => format!("{other:?}"),
     };
-    Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available in {model} {}-bit documents", blend.label(), doc.depth.bits()) })
+    EngineError::BadParams { cmd: cmd.into(), msg: format!("{} is not available in {model} {}-bit documents", blend.label(), doc.depth.bits()) }
 }
 
 /// What a pixel of the filled area gets before blending.

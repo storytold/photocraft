@@ -649,7 +649,12 @@ fn begin_drag(app: &mut PhotocraftApp, kind: DragKind) {
     if crate::move_lock::pixels_locked(app) {
         return;
     }
-    run(app, "select.float", json!({"dx": 0, "dy": 0, "copy": copy}));
+    let mut params = json!({"dx": 0, "dy": 0, "copy": copy});
+    // The floating piece captures its history label when the press creates it.
+    if copy {
+        params["stepName"] = json!("Duplicate");
+    }
+    run(app, "select.float", params);
 }
 
 /// The lock message of a pixel drag that could not cut: shown at the first move, never for a click.
@@ -706,6 +711,10 @@ pub(crate) fn shown_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
 #[cfg(test)]
 #[path = "../../single_line_marquee_intersect_empty_tests.rs"]
 mod single_line_marquee_intersect_empty_tests;
+
+#[cfg(test)]
+#[path = "selection_duplicate_history_tests.rs"]
+mod selection_duplicate_history_tests;
 
 #[cfg(test)]
 mod tests {
