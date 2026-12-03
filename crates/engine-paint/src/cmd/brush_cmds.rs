@@ -247,6 +247,37 @@ fn damage_json(s: &mut Session, dmg: Rect) -> Value {
     json!({ "damage": [dmg.x0, dmg.y0, dmg.width(), dmg.height()] })
 }
 
+/// The reference flat 8-bit grey level for an RGB colour painted onto a mask or channel of an 8-
+/// or 16-bit RGB document (#17704): `0.30 R + 0.59 G + 0.11 B` rounded ties-to-even onto an 8-bit
+/// level, so green `0,200,0` writes flat 118, blue `0,0,255` writes 28, red `255,0,0` writes 76,
+/// and every neutral grey stays unchanged (and 8-bit stroke dithering preserves exact 8-bit
+/// levels).
+fn mask_rgb_gray(c: [f32; 4]) -> [f32; 4] {
+    let level = ((0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])) * 255.0).round_ties_even();
+    let g = (level / 255.0).clamp(0.0, 1.0) as f32;
+    [g, g, g, c[3]]
+}
+
+/// Whether `target` on `id` is a measured RGB 8- or 16-bit mask/channel target for the Eraser
+/// (#17704): a non-group layer mask (pixel or adjustment layer), a Masked Areas alpha channel, or
+/// Quick Mask. Smart filter masks, group masks, Selected Areas alpha channels, and non-RGB or
+/// 32-bit documents keep their existing conversion.
+fn is_measured_rgb_mask_erase_target(s: &Session, target: crate::channel_cmds::Target, id: Option<photocraft_doc::LayerId>) -> bool {
+    use crate::channel_cmds::Target;
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::{ColorIndicates, LayerContent};
+    let Some(st) = s.active() else { return false };
+    if st.doc.mode != ColorMode::Rgb || !matches!(st.doc.depth, SampleType::U8 | SampleType::U16) {
+        return false;
+    }
+    match target {
+        Target::QuickMask => true,
+        Target::Alpha(i) => st.doc.channels.get(i).is_some_and(|c| c.spot.is_none() && c.indicates != ColorIndicates::SelectedAreas),
+        Target::Mask => id.and_then(|lid| st.doc.layer(lid)).is_some_and(|l| !matches!(l.content, LayerContent::Group(_))),
+        Target::Pixels | Target::FilterMask => false,
+    }
+}
+
 /// The target layer (`None` for a channel), brush and zoom of a stroke. On a mask or channel the
 /// eraser paints the background colour (Photoshop).
 fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option<photocraft_doc::LayerId>, BrushSettings, f32)> {
@@ -256,7 +287,11 @@ fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option
     let channel = matches!(target, Target::Alpha(_) | Target::QuickMask);
     let gray = is_mask_target(p) || channel || crate::color_channels::target(s, p)?.is_some();
     let id = if channel { None } else { Some(layer_id(s, p)?) };
-    let brush = if gray && brush.erase { target.erase_with_background(s, brush) } else { brush };
+    let is_eraser = brush.erase && !clear_mode(p);
+    let mut brush = if gray && brush.erase { target.erase_with_background(s, brush) } else { brush };
+    if gray && is_eraser && is_measured_rgb_mask_erase_target(s, target, id) {
+        brush.color = mask_rgb_gray(brush.color);
+    }
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
 }
 
@@ -1994,6 +2029,10 @@ mod brush_mask_gray_level_tests;
 #[cfg(test)]
 #[path = "../brush_color_channel_tests.rs"]
 mod brush_color_channel_tests;
+
+#[cfg(test)]
+#[path = "../eraser_mask_gray_level_tests.rs"]
+mod eraser_mask_gray_level_tests;
 
 #[cfg(test)]
 #[path = "color_replacement_modes_tests.rs"]
