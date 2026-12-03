@@ -249,7 +249,7 @@ pub(crate) use dab::DabEffect;
 use dab::DabTool;
 pub use dab::LiveDab;
 use dab::dab_cmd;
-pub use heal::history_brush_greyed_modes;
+pub use heal::{history_brush_greyed_modes, history_mode as history_brush_mode};
 #[cfg(test)]
 use heal::proximity_source_patch;
 use heal::{heal_region, healing_brush, history_brush, history_source, spot_healing};
