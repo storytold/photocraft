@@ -10,7 +10,7 @@
 //!
 //! Patterns are referenced by `"pattern": id | name` (document first, then library).
 
-use photocraft_color::PixelFormat;
+use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::{Color, Document, Fill, Layer, LayerContent, Pattern, Rect};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -271,7 +271,10 @@ fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Val
         Some(n) if !n.trim().is_empty() => n.to_string(),
         _ => default_name(s),
     };
-    let pat = Pattern { source_mode: Some(doc.mode), ..Pattern::new(name, surf, r.width(), r.height()) };
+    // An Indexed document's colour table goes with it, so a Pattern Stamp stroke can tell its own
+    // table from another document's (#16726).
+    let source_table = if doc.mode == ColorMode::Indexed { doc.color_table.clone() } else { None };
+    let pat = Pattern { source_mode: Some(doc.mode), source_table, ..Pattern::new(name, surf, r.width(), r.height()) };
     let id = pat.id.clone();
     let out = info(&pat, (pat.width, pat.height), false, true);
     if !s.patterns.items.iter().any(|q| q.id == id) {
@@ -695,8 +698,15 @@ mod tests {
     fn a_pattern_too_large_to_paint_is_refused_not_allocated() {
         // width × height overflows u32: this panicked (debug) or wrapped (release).
         let mut s = session(8);
-        let huge =
-            Pattern { id: "huge".into(), name: "Huge".into(), width: 65_536, height: 65_536, source_mode: None, surface: Surface::new(PixelFormat::RGBA8) };
+        let huge = Pattern {
+            id: "huge".into(),
+            name: "Huge".into(),
+            width: 65_536,
+            height: 65_536,
+            source_mode: None,
+            source_table: None,
+            surface: Surface::new(PixelFormat::RGBA8),
+        };
         s.patterns.items.push(huge);
         let e = s.execute("brush.texturePattern", json!({"pattern": "huge"})).unwrap_err();
         assert!(e.to_string().contains("would paint nothing") && e.to_string().contains("65536 × 65536"), "{e}");

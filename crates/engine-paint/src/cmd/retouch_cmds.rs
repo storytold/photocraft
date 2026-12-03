@@ -106,6 +106,9 @@ fn has_pixel_layer(s: &Session) -> std::result::Result<(), String> {
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
     }
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
+    }
     let d = s.active().ok_or("no document open")?;
     let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
     if matches!(l.content, LayerContent::Raster(_)) || l.mask.is_some() {
@@ -246,6 +249,7 @@ pub(crate) use dab::DabEffect;
 use dab::DabTool;
 pub use dab::LiveDab;
 use dab::dab_cmd;
+pub use heal::history_brush_greyed_modes;
 #[cfg(test)]
 use heal::proximity_source_patch;
 use heal::{heal_region, healing_brush, history_brush, history_source, spot_healing};

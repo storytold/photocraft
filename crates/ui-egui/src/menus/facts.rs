@@ -136,8 +136,12 @@ struct UiRuleFacts<'a> {
 /// The shell's state the rows show beside the rules: ticks, labels and the lists they name.
 #[derive(MemoProps)]
 struct ShownFacts<'a> {
+    /// Transform menu ticks can change without changing the document or opening a box.
+    last_transform_mode: Option<String>,
+    move_transform_controls: bool,
     extras: crate::state::Extras,
     view: &'a crate::view_cmds::ViewOptions,
+    artboard_names_hidden: bool,
     /// The options, status, menu and contextual task bars.
     bars: (bool, bool, bool, bool),
     palette: bool,
@@ -171,8 +175,11 @@ impl<'a> MenuFacts<'a> {
                 favorite_themes: &prefs.interface.favorite_themes,
             },
             shown: ShownFacts {
+                last_transform_mode: super::state::last_transform_mode(app),
+                move_transform_controls: ui.tool_options.move_show_transform,
                 extras: ui.extras,
                 view: &ui.view,
+                artboard_names_hidden: prefs.artboard_names_hidden,
                 bars: (ui.panels.options_bar, ui.panels.status_bar, ui.panels.menu_bar, ui.panels.context_task_bar),
                 palette: ui.palette.open,
                 theme: (ui.theme.id().as_str(), ui.theme.is_dark()),

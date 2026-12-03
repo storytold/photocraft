@@ -310,10 +310,12 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         // one lands here, the job one in [`crate::jobs_ui`]'s end (#12555).
         Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
         Ok(_) => {}
-        // The Art History Brush's source refusals are alerts with OK, as the press-time ones, and
-        // not in the status bar as well (#12638). They were measured on a layer's pixels only: a
-        // mask or channel target keeps the status bar.
-        Err(e) if tool == Tool::ArtHistoryBrush && pixels && e.starts_with("Could not use the art history brush because") => {
+        // Art History reports source refusals on pixel targets as alerts. Erase to History
+        // reports a source in the wrong colour mode the same way.
+        Err(e)
+            if (tool == Tool::ArtHistoryBrush && pixels && e.starts_with("Could not use the art history brush because"))
+                || (tool == Tool::HistoryBrush && e == photocraft_engine::history_source::ERASER_MODE_MISMATCH) =>
+        {
             app.ui.status.clear();
             app.ui.status_error = false;
             let _ = crate::dialogs::alerts::alert(app, tl!(&e).to_owned());

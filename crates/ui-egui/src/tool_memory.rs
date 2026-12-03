@@ -71,11 +71,21 @@ pub(crate) fn selected(app: &PhotocraftApp) -> Tool {
 
 /// The options that differ from the defaults, as JSON (`Null` when none do).
 fn changed(o: &ToolOptions) -> Value {
-    let (Ok(Value::Object(now)), Ok(Value::Object(def))) = (serde_json::to_value(o), serde_json::to_value(ToolOptions::default())) else {
+    let (Ok(Value::Object(mut now)), Ok(Value::Object(mut def))) = (serde_json::to_value(o), serde_json::to_value(ToolOptions::default())) else {
         return Value::Null;
     };
+    forget_reference_point(&mut now);
+    forget_reference_point(&mut def);
     let diff: Map<String, Value> = now.into_iter().filter(|(k, v)| def.get(k) != Some(v)).collect();
     if diff.is_empty() { Value::Null } else { Value::Object(diff) }
+}
+
+/// Transform visibility is stored in Tools preferences. The framework's TransformSettings
+/// also carries it for drawing, so leave its copy out of remembered tool options.
+fn forget_reference_point(options: &mut Map<String, Value>) {
+    if let Some(transform) = options.get_mut("transform").and_then(Value::as_object_mut) {
+        transform.remove("showReferencePoint");
+    }
 }
 
 /// Remember the selected tool, the tools used last and the options once the user lets go of the
@@ -414,10 +424,11 @@ pub fn restore(app: &mut PhotocraftApp) {
     app.prefs_rt.group_tools = Some(app.ui.group_tools.clone());
     let mut saved = app.session.prefs().tool_options.clone();
     upgrade(&mut saved);
-    if let Some(saved) = saved.as_object()
+    if let Some(saved) = saved.as_object_mut()
         && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
     {
-        for (k, v) in saved {
+        forget_reference_point(saved);
+        for (k, v) in saved.iter() {
             let Some(old) = cur.get(k).cloned() else { continue };
             cur.insert(k.clone(), v.clone());
             if !reads_back(&cur, k) {
@@ -738,10 +749,10 @@ mod tests {
         use craft::behavior::geometry::crop::{CropGuide, GuideShow};
         use craft::draw::ui::crop::{CropFill, CropLength, CropRatio, ResolutionUnit};
         use craft::ui::runtime::env::UnitKind;
+        use photocraft_engine::prefs::SavedPrefsExt;
 
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.session.prefs.edit(|p| {
-            p.tool_options = json!({
+        let legacy = json!({
+            "toolOptions": {
                 "crop_ratio": "2:3",
                 "crop": {"ratio": "original", "deletePixels": false},
                 "crop_content_aware": true,
@@ -757,9 +768,11 @@ mod tests {
                 "magnetic_width": 30.0,
                 "transform_reference_point": true,
                 "pen_rubber_band": true,
-            })
+            }
         });
-        restore(&mut app);
+        let mut session = photocraft_engine::Session::new();
+        assert!(session.load_prefs_json(&legacy.to_string()).unwrap().is_empty());
+        let mut app = PhotocraftApp::new(session, crate::Services::default());
         let o = &app.ui.tool_options;
         assert_eq!(o.crop.ratio, CropRatio::Original, "the new key wins over the old one");
         assert!(!o.crop.delete_pixels);
@@ -771,18 +784,21 @@ mod tests {
         assert_eq!(o.perspective_crop, o.crop.size, "Perspective Crop took the fields the two tools shared");
         assert_eq!((o.eyedropper.size.pixels(), o.eyedropper.source), (5, SampleSource::Current));
         assert_eq!(o.magnetic.width, 30.0);
-        assert!(o.transform.show_reference_point);
+        assert!(app.session.prefs().tools.show_reference_point);
         assert!(o.path_options.rubber_band);
 
         // A save after any change writes the new keys only.
         app.ui.tool_options.tolerance = 1.0;
         let ctx = app.ctx().clone();
         persist(&mut app, &ctx);
-        let saved = app.session.prefs().tool_options.clone();
+        let saved: Value = serde_json::from_str(&app.session.prefs_to_json()).unwrap();
+        let options = &saved["toolOptions"];
         for old in ["crop_ratio", "crop_width", "crop_overlay", "eyedropper_size", "magnetic_width", "transform_reference_point", "pen_rubber_band"] {
-            assert!(saved.get(old).is_none(), "{old} is written back");
+            assert!(options.get(old).is_none(), "{old} is written back");
         }
-        assert!(saved.get("crop").is_some() && saved.get("eyedropper").is_some());
+        assert!(options.get("crop").is_some() && options.get("eyedropper").is_some());
+        assert!(options["transform"].get("showReferencePoint").is_none(), "tool memory has no duplicate reference point setting");
+        assert_eq!(saved["tools"]["showReferencePoint"], json!(true));
 
         // A preset stores only what it changed: `crop_ratio` alone becomes `crop.ratio` alone.
         let mut preset = json!({"crop_ratio": "2:3"});
