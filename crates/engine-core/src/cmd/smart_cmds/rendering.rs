@@ -228,10 +228,14 @@ fn apply_smart_filter(f: &SmartFilter, sm: &SmartObject, cur: &Surface, canvas: 
     if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
 }
 
+fn is_vector_svg(sm: &SmartObject, name: &str, bytes: &[u8]) -> bool {
+    photocraft_io::svg::is_svg(bytes) || (sm.svgz_as_vector && bytes.starts_with(&[0x1f, 0x8b]) && photocraft_io::is_svg_input(name, bytes))
+}
+
 /// The source placed in document pixels, before any smart filter (uncached test oracle).
 #[cfg(test)]
 pub(super) fn place(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject) -> Result<Surface> {
-    place_with_svg(name, bytes, doc, sm, photocraft_io::svg::is_svg(bytes), &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))
+    place_with_svg(name, bytes, doc, sm, is_vector_svg(sm, name, bytes), &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))
 }
 
 fn place_with_svg(
@@ -400,8 +404,8 @@ pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     let bytes = display_source(sm, &bytes);
     let fmt = doc.pixel_format();
     let r = match sm.stack_mode {
-        None if photocraft_io::svg::is_svg(&bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok()?,
-        Some(mode) => stack_image(&name, &bytes, fmt, mode).ok()?.bounds,
+        None if is_vector_svg(sm, &name, &bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok()?,
+        Some(mode) => stack_image_classified(&name, &bytes, fmt, mode, Some(is_vector_svg(sm, &name, &bytes))).ok()?.bounds,
         None => super::source::source_image_classified(&name, &bytes, fmt, false).ok()?.bounds,
     };
     Some([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
@@ -527,7 +531,7 @@ pub fn render_with_warnings_using(sm: &SmartObject, sources: &mut WarningRenderS
         return render(doc, sm).map(|surface| (surface, Vec::new()));
     }
     let Some((name, bytes)) = source_bytes(&doc.metadata, &sm.source) else { return Ok((None, Vec::new())) };
-    if !photocraft_io::svg::is_svg(&bytes) {
+    if !is_vector_svg(sm, &name, &bytes) {
         // Keep the same source snapshot for fallback, including authorized linked reads.
         return render_in_with_source(doc, sm, &JobCtx::new(), Some((name, bytes))).map(|surface| (surface, Vec::new()));
     }
@@ -559,13 +563,13 @@ fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapsho
     let Some((name, original)) = snapshot.or_else(|| source_bytes(&doc.metadata, &sm.source)) else { return Ok(None) };
     let bytes = display_source(sm, &original);
     let (fmt, canvas) = (doc.pixel_format(), doc.bounds());
-    // Plain SVG uses the original strict vector path. Gzip sources use ordinary
-    // file import and native-size pixels, as existing saved objects expect.
-    let is_svg = photocraft_io::svg::is_svg(&bytes);
+    // Older compressed SVGs keep their native-size raster placement.
+    let is_svg = is_vector_svg(sm, &name, &bytes);
     let mut h = blake3::Hasher::new();
     h.update(b"smart-placement-v3:");
     h.update(&stack_cache::placed_key(&bytes, fmt, sm, canvas));
     h.update(blake3::hash(name.as_bytes()).as_bytes());
+    h.update(&[u8::from(is_svg)]);
     if is_svg {
         h.update(&crate::color_cmds::document_profile(doc).to_bytes());
     }

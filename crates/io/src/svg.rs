@@ -83,6 +83,10 @@ const PARSER_STACK_BYTES: usize = 8 << 20;
 /// Largest `.svgz` accepted once inflated (a 1.5 MB gzip can hold 1.5 GB of whitespace).
 pub const MAX_INFLATED_BYTES: u64 = 128 << 20;
 
+/// Private PSD layer block for the compressed SVG vector-rendering option.
+pub(crate) const PSD_VECTOR_SVGZ: [u8; 4] = *b"pcVz";
+pub(crate) const PSD_VECTOR_SVGZ_V1: [u8; 4] = 1_u32.to_be_bytes();
+
 /// Does this look like an SVG document (plain XML; `.svgz` is recognised by its extension)?
 pub fn is_svg(bytes: &[u8]) -> bool {
     craft_svg::sniff::is_svg(bytes)

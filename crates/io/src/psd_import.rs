@@ -724,6 +724,7 @@ impl Ctx<'_> {
             contents_id,
             source: SmartSource::Linked { path: id },
             vector_preview,
+            svgz_as_vector: rec.block(&crate::svg::PSD_VECTOR_SVGZ).is_some_and(|b| b.data.as_slice() == crate::svg::PSD_VECTOR_SVGZ_V1),
             transform,
             smart_filters: stack.filters,
             cache: Some(cache),

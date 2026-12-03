@@ -329,6 +329,8 @@ pub enum ContentM {
         source: SmartSourceM,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vector_preview: Option<VectorPreviewM>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        svgz_as_vector: bool,
         transform: Affine,
         smart_filters: Vec<SmartFilter>,
         cache: Option<SurfaceM>,
@@ -356,6 +358,10 @@ pub struct VectorPreviewM {
 
 fn full_density() -> f32 {
     1.0
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn yes() -> bool {
