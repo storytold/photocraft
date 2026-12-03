@@ -215,11 +215,13 @@ fn quick_select_a_click_on_a_pixel_boundary() {
 
 /// Neighbour (a drag, *not measured* by the issue): a two-point stroke keeps today's result,
 /// footprint growth included. Guard test: it passes before and after the change on purpose.
+/// The bounds are 116 x 40 since #12920 (no partly selected ring outside the drawn mask): 2 px
+/// narrower than the 118 x 42 before it, the fully selected count unchanged.
 #[test]
 fn quick_select_a_drag_keeps_the_settled_footprint() {
     let s = ImageSampler { img: &white_document(), origin: (0, 0) };
     let r = quick_select(&s, Rect::new(0, 0, 800, 600), &[(360.0, 100.0), (440.0, 100.0)], 30.0).expect("a selection");
-    assert_eq!((r.bbox.width() as i32, r.bbox.height() as i32), (118, 42), "drag bbox");
+    assert_eq!((r.bbox.width() as i32, r.bbox.height() as i32), (116, 40), "drag bbox");
     assert_eq!(measure(&r).2, 4044, "drag fully selected pixels");
 }
 
