@@ -305,6 +305,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         .into_iter()
         // Optional parameters the generic dialog can't express keep their defaults.
         .filter(|p| {
+            // These optional profile sources belong to scripting and the batch chooser. The
+            // generic form cannot express an absent path/XML/boolean and would send invalid defaults.
+            if command == photocraft_engine::lens_cmds::LENS && matches!(p.key.as_str(), "profilePath" | "profileXml" | "matchBestProfile") {
+                return false;
+            }
             !(matches!(
                 command,
                 "edit.fade" | "edit.findAndReplaceText" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers"
