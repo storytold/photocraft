@@ -15,6 +15,9 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
+#[path = "grain_input_tests.rs"]
+mod grain_input_tests;
+
 const ALL_KINDS: [&str; 17] = [
     "brightnessContrast",
     "levels",

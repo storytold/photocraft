@@ -17,16 +17,15 @@ use craft::behavior::{EditEvent, EditEvents, Mixed};
 use craft::color_ui::ui::gradient::{ColorStop, GradientStops};
 use craft::draw::ui::gradient::{GradientGroup, GradientItem, GradientMap, GradientMapEditor, GradientMapOutput};
 use craft::imaging::ui::adjust::{
-    AdjustContext, AdjustDialogCx, AdjustField, AdjustSliders, AdjustWords, BlackWhite, BrightnessContrast, BrightnessContrastEditor, ChannelMixer,
-    ChannelMixerEditor, ColorBalance, ColorBalanceEditor, ColorBalanceTone, CurvesPanel, HueSaturation, HueSaturationEditor, Levels, LevelsClip, LevelsPanel,
-    PhotoFilter, PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannels, ToneCurves, ToneSpace,
+    AdjustDialogCx, AdjustField, AdjustSliders, AdjustWords, BlackWhite, BrightnessContrast, BrightnessContrastEditor, ChannelMixer, ChannelMixerEditor,
+    ColorBalance, ColorBalanceEditor, ColorBalanceTone, CurvesPanel, HueSaturation, HueSaturationEditor, Levels, LevelsClip, LevelsPanel, PhotoFilter,
+    PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannels, ToneCurves, ToneSpace,
 };
 use craft::imaging::ui::histogram::{ChannelColor, HistogramData};
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::env::Env;
-use craft::ui::runtime::env::UnitKind;
 use craft::ui::runtime::requests::ColorRequest;
 use egui::Ui;
 use photocraft_doc::LayerId;
@@ -38,6 +37,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 pub(crate) mod black_white_presets;
+mod grain_input;
 mod session;
 pub mod values;
 
@@ -238,22 +238,15 @@ fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: 
 
 /// Grain's editor: the Amount, Size and Roughness sliders, then Monochrome. A toggle of Monochrome is one `Set` of
 /// the whole value, as a slider's reset is.
-fn grain(ui: &mut Ui, values: &mut Vec<f64>, monochrome: &mut bool, context: AdjustContext) -> AdjustOut {
-    let (amount, size, roughness, _) = photocraft_doc::adjust::GRAIN_DEFAULTS;
-    let [amount_key, size_key, roughness_key] = values::GRAIN_KEYS;
-    let percent = |key, label: &'static str, default: f32| AdjustField::new(key, label, 0.0..=100.0, default.into()).unit_kind(UnitKind::Percent);
-    let fields = [percent(amount_key, tl!("Amount"), amount), percent(size_key, tl!("Size"), size), percent(roughness_key, tl!("Roughness"), roughness)];
+fn grain(ui: &mut Ui, values: &mut [f64], monochrome: &mut bool) -> AdjustOut {
     let mono = *monochrome;
-    let mut out = lifted(AdjustSliders::new(tl!("Grain"), &fields, Bind::bound(&mut *values)).context(context).show(ui).events, |values| AdjustValue::Grain {
-        values,
-        monochrome: mono,
-    });
+    let mut out = lifted(grain_input::show(ui, values), |values| AdjustValue::Grain { values, monochrome: mono });
     if let Some(next) = Checkbox::new(Bind::given(mono)).label(tl!("Monochrome").to_owned()).show(ui).value().copied()
         && next != mono
     {
-        let from = AdjustValue::Grain { values: values.clone(), monochrome: mono };
+        let from = AdjustValue::Grain { values: values.to_vec(), monochrome: mono };
         *monochrome = next;
-        let to = AdjustValue::Grain { values: values.clone(), monochrome: next };
+        let to = AdjustValue::Grain { values: values.to_vec(), monochrome: next };
         out.edit.push(EditEvent::set(Mixed::Same(from), to, Arc::from(tl!("Monochrome")), None));
     }
     out
@@ -342,7 +335,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             let out = AdjustSliders::new("Posterize", &fields, Bind::bound(values)).context(context).show(ui);
             lifted(out.events, |values| AdjustValue::Posterize { values })
         }
-        ("grain", AdjustValue::Grain { values, monochrome }) => grain(ui, values, monochrome, context),
+        ("grain", AdjustValue::Grain { values, monochrome }) => grain(ui, values, monochrome),
         ("hueSaturation", AdjustValue::HueSaturation { value }) => {
             let out = HueSaturationEditor::new("Hue/Saturation", Bind::bound(value)).adjusted(&values::hue_saturation_adjusted).context(context).show(ui);
             lifted(out.edit.events, |value| AdjustValue::HueSaturation { value })
