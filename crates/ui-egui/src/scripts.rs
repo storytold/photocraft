@@ -234,7 +234,8 @@ impl ScriptCommands for AppCommands<'_> {
         let was_gate = std::mem::replace(&mut self.app.session.authorize, self.gate);
         // Script Events don't fire for a script's commands, as for automation's: what a bound
         // event would do is outside the run's budget, and a script runs what it means to.
-        let events = self.app.session.prefs().script_events.enabled;
+        // The Script Events command itself sees and sets the real setting.
+        let events = id != "file.scripts.scriptEventsManager" && self.app.session.prefs().script_events.enabled;
         if events {
             self.app.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
         }
@@ -256,7 +257,8 @@ impl ScriptCommands for AppCommands<'_> {
         self.app.automation_input = was;
         self.app.programmatic_playback = was_programmatic;
         self.app.session.authorize = was_gate;
-        if events {
+        // Back on, unless the command turned them on or off itself.
+        if events && !self.app.session.prefs().script_events.enabled {
             self.app.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
         }
         let result = match result {
@@ -652,7 +654,15 @@ fn reply(app: &mut PhotocraftApp, is: impl Fn(&Open) -> bool, value: Value) {
         }
         return;
     }
+    deliver(app, is, value);
+}
+
+/// Answer the dialog the run waits at, when `is` says it is the one answered, unjudged.
+fn deliver(app: &mut PhotocraftApp, is: impl Fn(&Open) -> bool, value: Value) {
     let Some(a) = app.scripts.run.as_mut() else { return };
+    if a.dialog.as_ref().is_none_or(|open| !is(open)) {
+        return;
+    }
     a.dialog = None;
     if let Err(e) = a.run.answer(value) {
         a.run.cancel();
@@ -845,8 +855,10 @@ fn ask_picker(app: &mut PhotocraftApp, token: u64, kind: ScriptDialog, args: &Va
         Ok(Value::Null)
     });
     if asked.is_err() {
-        // No file dialog here, or another is open: the script sees a cancelled picker.
-        reply(app, |open| open.token == token, Value::Null);
+        // No file dialog here, or another is open: the script sees a cancelled picker. The app's
+        // own answer, not automation's, so it is not judged (judged, a refusal would ask again
+        // and fail the same way).
+        deliver(app, |open| open.token == token, Value::Null);
     }
 }
 

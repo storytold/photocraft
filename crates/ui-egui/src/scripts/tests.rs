@@ -544,6 +544,32 @@ fn a_scripts_file_picker_answers_with_what_the_user_chose() {
     }
 }
 
+/// A picker that can't open (another file dialog is open) answers the script `null` itself: that
+/// is the app's answer, not automation's, so an agent's policy doesn't refuse it and ask again
+/// forever.
+#[test]
+fn a_picker_that_cant_open_answers_null_whatever_automations_policy() {
+    let log = Log::default();
+    let files = Arc::new(ScriptedFiles::held());
+    let held = files.clone();
+    let scripts = service(vec![vec![dialog(ScriptDialog::OpenFile, json!({}))]], &log);
+    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::new(Session::new(), crate::Services { files: Some(files), scripts: Some(scripts), ..Default::default() })
+    });
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    // Another file dialog is open: Browse's own.
+    crate::menus::invoke(app, &ctx, "file.scripts.browse", json!({})).unwrap();
+    assert_eq!(held.open(), 1);
+    app.services.automation_command = Some(Box::new(|id, _| if id == "file.scripts.run" { Err("not for agents".into()) } else { Ok(()) }));
+    app.automation_input = true;
+    start_named(app, "pick.jsx");
+    settle(app);
+    app.automation_input = false;
+    assert_eq!(*log.answers.borrow(), [Value::Null]);
+}
+
 /// While a script waits at a file picker, which has no Stop Script, the Stop window stays: a
 /// script that asks again and again can be stopped. A picker answered after the run ended (here
 /// an error) doesn't replace how the run ended in the status bar.
@@ -757,7 +783,6 @@ fn a_refused_switch_to_the_target_document_keeps_its_reason() {
     assert!(err.contains("no switching"), "{err}");
 }
 
-/// The work a run asks of the app is bounded, whatever the script's own time.
 /// A script's commands don't fire Script Events, as automation's don't: a bound New Document
 /// event would add layers outside the run's budget.
 #[test]
@@ -777,8 +802,15 @@ fn a_scripts_commands_fire_no_script_events() {
     settle(&mut app);
     assert_eq!(app.session.active().unwrap().doc.layer_count(), 1, "only the new document's own layer");
     assert!(app.session.prefs().script_events.enabled, "Script Events are on again after the command");
+    // A script that turns them off itself keeps them off.
+    let mut app = self::app(vec![vec![Act::Run("file.scripts.scriptEventsManager", json!({"enabled": false}))]], &log);
+    app.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
+    start_named(&mut app, "off.jsx");
+    settle(&mut app);
+    assert!(!app.session.prefs().script_events.enabled, "the script's own choice stands");
 }
 
+/// The work a run asks of the app is bounded, whatever the script's own time.
 #[test]
 fn a_runs_work_in_the_app_is_bounded() {
     let mut budget = RunBudget { layers: MAX_RUN_LAYERS - 1, documents: MAX_RUN_DOCUMENTS, ..RunBudget::default() };
