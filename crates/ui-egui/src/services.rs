@@ -381,6 +381,9 @@ pub type ClipboardGetFn = Box<dyn FnMut() -> Result<Option<(u32, u32, Vec<u8>)>,
 /// Read original SVG markup for an explicit Paste As. A read error preserves the internal copy.
 pub type ClipboardGetSvgFn = Box<dyn FnMut() -> Result<Option<Vec<u8>>, String>>;
 
+/// Read plain text only for an explicit paste action.
+pub type ClipboardGetTextFn = Box<dyn FnMut() -> Result<Option<String>, String>>;
+
 /// Whether the last clipboard read found no way to reach the OS clipboard at all.
 pub type ClipboardUnreadableFn = Box<dyn Fn() -> bool>;
 
@@ -603,7 +606,7 @@ pub struct Services {
     pub clipboard_set_image: Option<ClipboardSetFn>,
     pub clipboard_get_image: Option<ClipboardGetFn>,
     /// Explicit text-only paste reads. Never called while drawing a menu.
-    pub clipboard_get_text: Option<Box<dyn FnMut() -> Result<Option<String>, String>>>,
+    pub clipboard_get_text: Option<ClipboardGetTextFn>,
     /// Nonblocking text-format availability; false stops the probe while no text edit is active.
     pub clipboard_has_text: Option<Box<dyn Fn(bool) -> bool>>,
     /// SVG text copied by another app: imported only by an explicit pixels/path/shape paste,

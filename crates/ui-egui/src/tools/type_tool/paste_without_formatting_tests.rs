@@ -7,9 +7,11 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 fn app(text: Option<&str>) -> Box<PhotocraftApp> {
     let held = text.map(str::to_owned);
     let available = held.is_some();
-    let mut services = Services::default();
-    services.clipboard_has_text = Some(Box::new(move |wanted| wanted && available));
-    services.clipboard_get_text = Some(Box::new(move || Ok(held.clone())));
+    let services = Services {
+        clipboard_has_text: Some(Box::new(move |wanted| wanted && available)),
+        clipboard_get_text: Some(Box::new(move || Ok(held.clone()))),
+        ..Services::default()
+    };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.run("file.new", json!({"width":400,"height":300})).unwrap();
     app.sync_views();
@@ -44,6 +46,79 @@ fn style_at(app: &PhotocraftApp, id: u64, character: usize) -> photocraft_doc::t
             (start <= byte && byte < offset).then_some(run.style)
         })
         .unwrap()
+}
+
+/// Queue a genuinely changed framework box, as the canvas does before `type_transform::finish` commits it.
+fn changed_box(app: &mut PhotocraftApp, id: u64) -> photocraft_geom::Affine {
+    use craft::behavior::geometry::quad::BoxState;
+    use craft::draw::ui::transform::TransformSession;
+    app.ui.tool = crate::state::Tool::Type;
+    let frame = crate::type_transform::frame(app).unwrap();
+    let original = text(app, id).transform;
+    let changed = photocraft_geom::Affine::translate(20.0, 10.0).mul(&original);
+    let quad = crate::type_transform::quad_of(frame.rect, &changed).unwrap();
+    let st = app.session.active().unwrap();
+    app.ui.type_transform = Some(crate::state::TypeTransform {
+        document: st.doc.id.0,
+        revision: st.revision,
+        original,
+        session: TransformSession::with_state(frame.rect, BoxState::new(quad, frame.state.pivot)),
+        from_reach: false,
+    });
+    assert_ne!(crate::type_transform::current_transform(app, LayerId(id)).unwrap(), original);
+    changed
+}
+
+#[test]
+fn paste_without_formatting_keeps_pending_style_when_finishing_a_changed_box() {
+    let mut app = app(Some("X"));
+    let id = create(&mut app, "World");
+    select(&mut app, id, 2, 2);
+    assert!(set_font(&mut app, &json!({"font":"Arial","size":48,"weight":700})));
+    let expected = pending(&app).unwrap().style.clone();
+    let transform = changed_box(&mut app, id);
+    let revision = app.session.active().unwrap().revision;
+    assert!(pending(&app).is_some(), "the live box has not advanced the revision yet");
+    paste(&mut app);
+    assert!(app.ui.type_transform.is_none(), "paste finishes the real transform session");
+    assert!(app.session.active().unwrap().revision > revision);
+    for (actual, expected) in text(&app, id).transform.m.into_iter().zip(transform.m) {
+        assert!((actual - expected).abs() < 1e-6, "the changed box committed");
+    }
+    assert_eq!(text(&app, id).text, "WoXrld");
+    assert_eq!(style_at(&app, id, 2), expected);
+    assert_eq!(pending(&app).unwrap().style, expected);
+    super::super::host::type_text(&mut app, "Z");
+    assert_eq!(text(&app, id).text, "WoXZrld");
+    assert_eq!(style_at(&app, id, 3), expected);
+}
+
+#[test]
+fn paste_without_formatting_does_not_revive_stale_pending_style_after_a_changed_box() {
+    for stale in ["document", "layer", "session", "caret", "revision"] {
+        let mut app = app(Some("X"));
+        let id = create(&mut app, "World");
+        select(&mut app, id, 2, 2);
+        let original = style_at(&app, id, 1);
+        assert!(set_font(&mut app, &json!({"font":"Arial","size":48})));
+        let p = app.ui.type_insertion_style.as_mut().unwrap();
+        match stale {
+            "document" => p.document += 1,
+            "layer" => p.layer += 1,
+            "session" => p.session.push_str("-stale"),
+            "caret" => p.caret += 1,
+            _ => p.revision += 1,
+        }
+        changed_box(&mut app, id);
+        assert!(pending(&app).is_none(), "{stale}");
+        let revision = app.session.active().unwrap().revision;
+        paste(&mut app);
+        assert!(app.session.active().unwrap().revision > revision, "{stale}: the box committed");
+        assert_eq!(style_at(&app, id, 2), original, "{stale}");
+        assert!(app.ui.type_insertion_style.is_none(), "{stale}");
+        super::super::host::type_text(&mut app, "Z");
+        assert_eq!(style_at(&app, id, 3), original, "{stale}: following typing");
+    }
 }
 
 #[test]

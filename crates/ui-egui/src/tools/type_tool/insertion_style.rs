@@ -146,8 +146,18 @@ pub(crate) fn plain_paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, 
     }
     .filter(|text| !text.is_empty())
     .ok_or("the clipboard holds no text")?;
-    crate::type_transform::finish(app);
     let pending = pending(app).cloned();
+    crate::type_transform::finish(app);
+    // Finishing this edit's box may advance its revision, but cannot transfer a typing style to another caret.
+    let pending = pending.and_then(|mut p| {
+        let st = app.session.active()?;
+        let edit = app.ui.text_edit.as_ref()?;
+        if st.doc.id.0 != p.document || edit.layer != p.layer || edit.session != p.session || edit.caret != edit.anchor || edit.caret != p.caret {
+            return None;
+        }
+        p.revision = st.revision;
+        Some(p)
+    });
     let start = ed.caret.min(ed.anchor);
     let mut params = json!({"layer": ed.layer, "start": start, "end": ed.caret.max(ed.anchor), "text": text, "coalesce": ed.session});
     if let Some(p) = &pending {
