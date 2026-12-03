@@ -197,7 +197,7 @@ impl StackDialog for PrefsDialog {
             },
         );
         self.doc = Some(with_custom.custom(()));
-        if let Some(request) = out.pick_color.or_else(|| self.custom.take_cursor_color()) {
+        if let Some(request) = out.pick_color.or_else(|| self.custom.take_pending_color()) {
             self.pick = Some(request);
         }
         if let Some(message) = ui.data_mut(|data| data.remove_temp::<String>(super::custom_rows::range_alert_id())) {
