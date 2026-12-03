@@ -238,6 +238,11 @@ pub struct Session {
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
     pub coalesce_request: Option<String>,
+    /// Set by the Type tools only while their gesture makes the layer a typing session edits
+    /// (#17921). `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but
+    /// the tools still edit and show their text on that working layer there, and their commit
+    /// decides what it becomes. No command, action, script or automation request sets it.
+    pub type_tool_working_layer: bool,
     /// The outer action's original document/history states, independent of command transactions.
     action_history: Option<action_history::ActionHistory>,
     /// Weak leases expire when every copy of a suspended continuation is abandoned.
