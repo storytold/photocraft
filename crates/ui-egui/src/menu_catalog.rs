@@ -174,6 +174,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit", "Preferences"], "Enhanced Controls…", None, "edit.preferences.enhancedControls"),
     (&["Edit", "Preferences"], "---", None, "---"),
     (&["Edit", "Preferences"], "RAW Defaults…", None, "edit.preferences.rawDefaults"),
+    (&["Edit"], "Customize Save Dialog File Formats…", None, photocraft_engine::prefs::save_formats::COMMAND),
     (&["Image", "Mode"], "Bitmap", None, "image.mode.bitmap"),
     (&["Image", "Mode"], "Grayscale", None, "image.mode.grayscale"),
     (&["Image", "Mode"], "Duotone", None, "image.mode.duotone"),

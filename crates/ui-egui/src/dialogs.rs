@@ -554,6 +554,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::workspace_ui::take,
     crate::kys_import::take,
     crate::prefs_ui::take_presets,
+    save_formats_customize::take,
     crate::prefs_ui::take_window,
     crate::layers_panel_ui::take,
     crate::slice_ui::take,
@@ -902,6 +903,8 @@ pub(crate) mod replace_layer_mask_prompt;
 #[cfg(test)]
 mod rotate_canvas_layout_tests;
 pub(crate) mod rotate_canvas_ui;
+#[path = "save_formats_customize.rs"]
+pub(crate) mod save_formats_customize;
 #[cfg(test)]
 mod scale_effects_layout_tests;
 pub mod screen_picker;

@@ -312,6 +312,16 @@ pub fn specs() -> Vec<CommandSpec> {
             menus,
             true
         ),
+        CommandSpec {
+            id: super::save_formats::COMMAND,
+            label: "Customize Save Dialog File Formats…",
+            menu: &["Edit"],
+            shortcut: None,
+            params: r#"{} or {"list":true} reads both orders; {"enabled":[id,...],"disabled":[id,...]} replaces them"#,
+            enabled: always,
+            run: super::save_formats::command,
+            journal: false,
+        },
         spec!(
             "edit.toolbar",
             "Toolbar…",
