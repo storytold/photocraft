@@ -2,6 +2,10 @@
 //! layer bounds cost a hash lookup per tile instead of a pixel scan per render tile (the CPU
 //! compositor asks for an effect layer's bounds in every tile; the GPU planner every frame).
 
+mod painted;
+
+pub use painted::painted_bounds;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
