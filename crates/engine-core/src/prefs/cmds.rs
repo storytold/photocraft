@@ -186,10 +186,11 @@ fn preferences_section(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Edit › Toolbar: the toolbar's group layout (`toolbar` slots and `extras`, each a list of tool
-/// groups), and the older flat `hidden` list. `loadPreset` reads a `.tbr` toolbar preset into them
-/// first (its lists, where `toolbar` / `extras` aren't given too, and its tool letters, taken with no
-/// conflict check); `savePreset` writes the result as one. A preset that can't be read or written
-/// changes nothing. Returns the resulting layout.
+/// groups), the older flat `hidden` list, and the four Show flags. `loadPreset` reads a `.tbr`
+/// toolbar preset into them first (its lists, where `toolbar` / `extras` aren't given too, its Show
+/// flags, where they aren't given too, and its tool letters, taken with no conflict check);
+/// `savePreset` writes the result as one. A preset that can't be read or written changes nothing.
+/// Returns the resulting layout and the flags in force.
 fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.toolbar";
     let preset = match p.get("loadPreset").filter(|v| !v.is_null()) {
@@ -231,6 +232,25 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(h) = ids("hidden") {
             pr.toolbar.hidden = h;
         }
+        // A preset's Show flags come first, so the ones given here still win.
+        if let Some(preset) = &preset {
+            pr.toolbar.show_more = preset.show_more;
+            pr.toolbar.show_colors = preset.show_colors;
+            pr.toolbar.show_quick_mask = preset.show_quick_mask;
+            pr.toolbar.show_screen_mode = preset.show_screen_mode;
+        }
+        // The four Show flags (#14622): each one given is stored as given, after `reset` has put
+        // every one back on.
+        for (key, shown) in [
+            ("showMore", &mut pr.toolbar.show_more),
+            ("showColors", &mut pr.toolbar.show_colors),
+            ("showQuickMask", &mut pr.toolbar.show_quick_mask),
+            ("showScreenMode", &mut pr.toolbar.show_screen_mode),
+        ] {
+            if let Some(on) = p.get(key).and_then(Value::as_bool) {
+                *shown = on;
+            }
+        }
         if toolbar.is_some() || extras.is_some() {
             let current = pr.toolbar.layout();
             let toolbar = toolbar.clone().unwrap_or_else(|| without_named(&current.toolbar));
@@ -239,7 +259,7 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
             // to the extras, after the lists (and a preset's) are taken; without one the layout is
             // kept as it was given.
             let hidden = ids("hidden").unwrap_or_default();
-            let layout = ToolbarCustomization { toolbar: Some(toolbar), extras: Some(extras), hidden }.layout();
+            let layout = ToolbarCustomization { toolbar: Some(toolbar), extras: Some(extras), hidden, ..Default::default() }.layout();
             pr.toolbar.hidden.clear();
             pr.toolbar.toolbar = Some(layout.toolbar);
             pr.toolbar.extras = Some(layout.extras);
@@ -248,8 +268,16 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
             toolbar_presets::apply_letters(pr, &preset.letters);
         }
     }
-    let layout = next.toolbar.layout();
-    let mut out = json!({"toolbar": layout.toolbar, "extras": layout.extras});
+    let custom = &next.toolbar;
+    let layout = custom.layout();
+    let mut out = json!({
+        "toolbar": layout.toolbar,
+        "extras": layout.extras,
+        "showMore": custom.show_more,
+        "showColors": custom.show_colors,
+        "showQuickMask": custom.show_quick_mask,
+        "showScreenMode": custom.show_screen_mode,
+    });
     // Written before the change is kept, so a target that can't be written changes nothing.
     if let Some(target) = save {
         let bytes = toolbar_presets::write(&next).map_err(|e| bad(cmd, e))?;
@@ -359,7 +387,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Toolbar…",
             ["Edit"],
             None,
-            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"reset":bool=false,"loadPreset":{"path":".tbr"}|{"data":base64}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists and tool letters, then the other params apply; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`)"##,
+            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"reset":bool=false,"loadPreset":{"path":".tbr"}|{"data":base64}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags and tool letters, then the other params apply; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`)"##,
             toolbar,
             true
         ),

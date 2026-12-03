@@ -237,3 +237,7 @@ mod new_layer_modes_gray_lab16_tests;
 #[cfg(test)]
 #[path = "new_layer_collapsed_artboard_tests.rs"]
 mod new_layer_collapsed_artboard_tests;
+
+#[cfg(test)]
+#[path = "new_layer_neutral_fill_artboard_tests.rs"]
+mod new_layer_neutral_fill_artboard_tests;

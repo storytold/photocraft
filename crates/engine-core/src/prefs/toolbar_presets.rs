@@ -105,18 +105,22 @@ fn letter(s: &str) -> Option<char> {
     }
 }
 
-/// A preset as read: the two lists of groups (canonical tool names), and each listed tool's letter
-/// (`None`: no letter) in first-listed order.
-#[derive(Debug, Default, PartialEq)]
+/// A preset as read: the two lists of groups (canonical tool names), each listed tool's letter
+/// (`None`: no letter) in first-listed order, and the four Show flags PhotoCraft has.
+#[derive(Debug, PartialEq)]
 pub(super) struct Preset {
     pub toolbar: Vec<Vec<String>>,
     pub extras: Vec<Vec<String>>,
     pub letters: Vec<(String, Option<char>)>,
+    pub show_more: bool,
+    pub show_colors: bool,
+    pub show_quick_mask: bool,
+    pub show_screen_mode: bool,
 }
 
-/// The preset of `prefs`' toolbar: its layout and each tool's letter in effect. Settings PhotoCraft
-/// has none of yet (the Show toggles, Disable Shortcuts for Hidden Toolbar Extras) are written with
-/// their defaults: shown, off. A layout the file can't hold is an error, not a file `read` refuses.
+/// The preset of `prefs`' toolbar: its layout, its Show flags and each tool's letter in effect.
+/// Settings PhotoCraft has none of yet (Show "Add or generate images", Disable Shortcuts for Hidden
+/// Toolbar Extras) are written with their defaults: shown, off. A layout the file can't hold is an error, not a file `read` refuses.
 pub(super) fn write(prefs: &Preferences) -> Result<Vec<u8>, String> {
     let layout = prefs.toolbar.layout();
     let groups = |groups: &[Vec<String>]| -> Vec<Vec<Tool>> {
@@ -138,15 +142,32 @@ pub(super) fn write(prefs: &Preferences) -> Result<Vec<u8>, String> {
             })
             .collect()
     };
-    tbr::write(&ToolbarPreset { toolbar: groups(&layout.toolbar), extras: groups(&layout.extras), ..ToolbarPreset::default() })
-        .map_err(|e| format!("could not write the toolbar preset: {e}"))
+    let custom = &prefs.toolbar;
+    tbr::write(&ToolbarPreset {
+        show_colors: custom.show_colors,
+        show_quick_mask: custom.show_quick_mask,
+        show_screen_mode: custom.show_screen_mode,
+        show_extras_slot: custom.show_more,
+        toolbar: groups(&layout.toolbar),
+        extras: groups(&layout.extras),
+        ..ToolbarPreset::default()
+    })
+    .map_err(|e| format!("could not write the toolbar preset: {e}"))
 }
 
 /// Read a preset. A file `craft_psd::tbr` refuses is refused; inside the lists, tools that aren't
 /// PhotoCraft's are skipped and a tool listed twice keeps its first place.
 pub(super) fn read(bytes: &[u8]) -> Result<Preset, String> {
     let file = tbr::read(bytes).map_err(|e| format!("could not read the toolbar preset: {e}"))?;
-    let mut preset = Preset::default();
+    let mut preset = Preset {
+        toolbar: Vec::new(),
+        extras: Vec::new(),
+        letters: Vec::new(),
+        show_more: file.show_extras_slot,
+        show_colors: file.show_colors,
+        show_quick_mask: file.show_quick_mask,
+        show_screen_mode: file.show_screen_mode,
+    };
     let mut seen: Vec<&str> = Vec::new();
     let mut names = |groups: &[Vec<Tool>]| -> Vec<Vec<String>> {
         groups

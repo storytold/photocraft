@@ -191,3 +191,23 @@ fn an_extras_list_given_with_a_preset_takes_its_tools_off_the_presets_toolbar() 
     assert_eq!(layout.toolbar, [vec!["Zoom".to_string()]]);
     assert!(layout.extras.iter().flatten().all(|t| t != "Zoom"));
 }
+
+#[test]
+fn a_preset_round_trips_the_show_flags_and_a_given_flag_still_wins() {
+    let mut s = crate::session();
+    s.execute("edit.toolbar", json!({"showMore": false, "showColors": false, "showQuickMask": true, "showScreenMode": false})).unwrap();
+    let bytes = save(&mut s);
+    let file = tbr::read(&bytes).unwrap();
+    assert!(!file.show_extras_slot && !file.show_colors && file.show_quick_mask && !file.show_screen_mode);
+
+    let mut t = crate::session();
+    let r = load(&mut t, &bytes).unwrap();
+    let tb = &t.prefs().toolbar;
+    assert!(!tb.show_more && !tb.show_colors && tb.show_quick_mask && !tb.show_screen_mode);
+    assert_eq!(r["showMore"], json!(false));
+
+    let mut u = crate::session();
+    u.execute("edit.toolbar", json!({"loadPreset": {"data": b64_encode(&bytes)}, "showColors": true})).unwrap();
+    assert!(u.prefs().toolbar.show_colors, "a flag given with the preset applies after it");
+    assert!(!u.prefs().toolbar.show_more);
+}
