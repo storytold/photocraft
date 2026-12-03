@@ -35,8 +35,9 @@ pub fn wrap_deg(a: f64) -> f64 {
     if !a.is_finite() {
         return 0.0;
     }
-    let r = (a + 180.0).rem_euclid(360.0) - 180.0;
-    if r == -180.0 { 180.0 } else { r }
+    // Reduce first: a huge angle loses its low bits when 180 is added to it.
+    let r = a.rem_euclid(360.0);
+    if r > 180.0 { r - 360.0 } else if r == 0.0 { 0.0 } else { r }
 }
 
 impl Camera {
@@ -172,7 +173,14 @@ pub fn rot_from_slice(v: &[f64]) -> Option<Rot> {
     if dot(q[0], cross(q[1], q[2])) <= 0.0 {
         return None;
     }
-    Some(q)
+    // Within the tolerance is not exact: a row a hair off unit length would stretch the sphere, so snap to a true rotation.
+    let unit = |a: [f64; 3]| {
+        let n = dot(a, a).sqrt();
+        [a[0] / n, a[1] / n, a[2] / n]
+    };
+    let r0 = unit(q[0]);
+    let r2 = unit(cross(r0, q[1]));
+    Some([r0, cross(r2, r0), r2])
 }
 
 /// A rotation from a JSON value: exactly nine finite numbers, row-major, orthonormal with a
@@ -442,6 +450,27 @@ mod tests {
                 // The pixel the paint loop visits: rects are half-open, the south pole is the last row.
                 let (pu, pv) = (u.floor() as i64, (v.floor() as i64).min(i64::from(ih) - 1));
                 assert!(rects.iter().any(|q| pu >= q[0] && pu < q[2] && pv >= q[1] && pv < q[3]), "({u},{v}) not in {rects:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_huge_yaw_wraps_by_its_remainder() {
+        // 2^62 is 184 degrees past a whole turn.
+        let w = wrap_deg(2f64.powi(62));
+        assert!((w - (-176.0)).abs() < 1e-6, "{w}");
+        assert_eq!(wrap_deg(-180.0), 180.0);
+        assert_eq!(wrap_deg(180.0), 180.0);
+        assert_eq!(wrap_deg(540.0), 180.0);
+    }
+
+    #[test]
+    fn a_nearly_orthonormal_matrix_comes_back_exactly_orthonormal() {
+        let r = rot_from_slice(&[1.0, 0.0, 0.0, 0.0, 0.9996, 0.0, 0.0, 0.0, 1.0]).expect("close enough");
+        for (i, a) in r.iter().enumerate() {
+            for (j, b) in r.iter().enumerate() {
+                let want = if i == j { 1.0 } else { 0.0 };
+                assert!((dot(*a, *b) - want).abs() < 1e-12, "rows {i} and {j}");
             }
         }
     }
