@@ -290,16 +290,24 @@ fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Val
         }
     }
     let id = pat.id.clone();
-    let out = info(&pat, (pat.width, pat.height), false, true);
-    if let Some(existing) = s.patterns.items.iter_mut().find(|q| q.id == id) {
-        // A .pat round trip retains the ID but drops the source metadata. Explicitly defining
-        // this palette-scoped content again supplies its provenance.
-        if table_id && existing.source_table.is_none() {
-            *existing = pat;
-            s.patterns.stored.remove(&id);
-        }
-    } else {
-        s.patterns.items.push(pat);
+    let embedded = doc.patterns.iter().find(|entry| entry.id == id);
+    let out = info(&pat, (pat.width, pat.height), embedded.is_some(), true);
+    // Painting resolves the document's pattern before the library's. Repair its source metadata
+    // as an undoable edit, keeping the embedded pixels and name as they are.
+    if embedded.is_some_and(|entry| entry.source_table.is_none()) && let Some(table) = &pat.source_table {
+        s.edit("Define Pattern", |doc, _| {
+            for entry in doc.patterns.iter_mut().filter(|entry| entry.id == id && entry.source_table.is_none()) {
+                entry.source_mode = pat.source_mode;
+                entry.source_table = Some(table.clone());
+            }
+            Ok(())
+        })?;
+    }
+    // A .pat round trip retains the ID but drops the source metadata. A new definition
+    // can restore it through the library's normal replacement and cache invalidation path.
+    let existing = s.patterns.items.iter().find(|q| q.id == id);
+    if existing.is_none_or(|entry| table_id && entry.source_table.is_none()) {
+        s.patterns.upsert(pat);
     }
     Ok(json!({"pattern": id, "info": out}))
 }

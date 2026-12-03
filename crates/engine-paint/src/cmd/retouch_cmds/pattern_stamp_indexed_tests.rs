@@ -258,10 +258,27 @@ fn redefining_an_imported_palette_scoped_tile_restores_its_source_table() {
     let stored = s.patterns.items.remove(entry);
     let bytes = photocraft_io::pattern_map::write_pat(&[stored]).unwrap();
     s.execute("pattern.import", json!({"data": photocraft_paint::tile::b64_encode(&bytes)})).unwrap();
+    let fill = s.execute("layer.newFillLayer.pattern", json!({"pattern": id})).unwrap();
+    s.execute("layer.hideLayers", json!({"layer": fill["layer"]})).unwrap();
+    let st = s.active().unwrap();
+    let embedded = st.doc.patterns.iter().find(|p| p.id == id).unwrap().clone();
+    let steps = st.history.past_len();
+    assert_eq!(embedded.source_mode, None);
     assert_eq!(press_refusal(&s, &stroke(&id, false)).as_deref(), Some(INDEXED_REFUSAL));
     let count = s.patterns.items.len();
+    let revision = s.patterns.pixels_rev;
     assert_eq!(define_indexed_quadrants(&mut s), id);
     assert_eq!(s.patterns.items.len(), count);
+    assert_eq!(s.patterns.pixels_rev, revision + 1, "replacing a stored tile invalidates its cached copy");
+    let st = s.active().unwrap();
+    let repaired = st.doc.patterns.iter().find(|p| p.id == id).unwrap();
+    assert_eq!(repaired.name, embedded.name);
+    assert_eq!(repaired.surface.read_region(repaired.rect()), embedded.surface.read_region(embedded.rect()));
+    assert_eq!(st.history.past_len(), steps + 1);
+    assert_eq!(press_refusal(&s, &stroke(&id, false)), None);
+    assert!(s.undo());
+    assert_eq!(press_refusal(&s, &stroke(&id, false)).as_deref(), Some(INDEXED_REFUSAL));
+    assert!(s.redo());
     assert_eq!(press_refusal(&s, &stroke(&id, false)), None);
 }
 
