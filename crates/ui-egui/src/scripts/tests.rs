@@ -167,6 +167,18 @@ fn harness(programs: Vec<Vec<Act>>, log: &Log, answers: Vec<Picked>) -> Harness<
     })
 }
 
+/// A blank line a script writes is a row of the output, between the lines around it.
+#[test]
+fn a_blank_line_written_is_a_row() {
+    let log = Log::default();
+    let lines = ["A", "", "B"].map(|l| Act::Emit(ScriptEvent::Output(l.into())));
+    let mut app = app(vec![lines.into()], &log);
+    start_named(&mut app, "blank.jsx");
+    settle(&mut app);
+    let rows: Vec<&str> = app.scripts.log.iter().map(String::as_str).filter(|l| !l.starts_with('—')).collect();
+    assert_eq!(rows, ["A", "", "B"]);
+}
+
 #[test]
 fn a_run_executes_its_commands_waits_at_a_dialog_and_reports_the_end() {
     let log = Log::default();

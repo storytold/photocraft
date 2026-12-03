@@ -89,7 +89,8 @@ const MAX_RUN_APP_TIME: Duration = Duration::from_secs(30 * 60);
 type Gate = Option<crate::services::AutomationAuthorizeFn>;
 
 /// Why a Browse pick answered under another gate than the one that opened it doesn't run.
-const TWO_GATES: &str = "File › Scripts › Browse… was opened under one automation policy and answered under another. PhotoCraft can't run the file under both, so it ran nothing; answer it under the policy that opened it.";
+const TWO_GATES: &str =
+    "File › Scripts › Browse… was opened under one automation policy and answered under another, so it ran nothing. Open Browse again and pick the file there.";
 
 /// The engine gate a Browse pick runs under: the opener's or the answerer's, whichever there is.
 /// Two different ones are refused, as a paused action's are (`continuation_gate`): a gate is one
@@ -196,7 +197,9 @@ impl Runtime {
 
     /// Keep `text`, one log row per line it holds: the output window lays out rows of one line.
     fn log_line(&mut self, text: &str) {
-        for line in text.lines() {
+        // An empty line is a row too: `lines` gives none for it.
+        let lines: Box<dyn Iterator<Item = &str>> = if text.is_empty() { Box::new(std::iter::once("")) } else { Box::new(text.lines()) };
+        for line in lines {
             let mut chars = line.chars();
             let mut line: String = chars.by_ref().take(LOG_LINE_CHARS).collect();
             if chars.next().is_some() {
