@@ -216,7 +216,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
             run
         });
     let gradients = [library.gradient(ShapePaint::Fill), library.gradient(ShapePaint::Stroke)];
-    let stop = library.stop_requested();
+    let requests = library.requests();
     app.ui.panels.task_bar = place;
     if shown.output.hide {
         app.ui.panels.context_task_bar = false;
@@ -233,7 +233,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
         };
         let _ = crate::shape_fill_ui::open_paint(app, which, Some(t.layer), false, fg);
     }
-    crate::shape_paint_ui::open_requested_stop(app, stop, Some(t.layer), false);
+    crate::shape_paint_ui::apply_requests(app, requests, Some(t.layer), false);
     if let Some((which, gesture)) = run.screen_pick {
         crate::screen_picker::hold(app, &ctx, (PICKER, which), gesture);
     }

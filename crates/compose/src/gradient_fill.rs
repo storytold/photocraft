@@ -198,19 +198,25 @@ fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Opt
     }
 }
 
-fn frame_dims(frame: Rect) -> (f32, f32) {
-    (frame.width().max(1) as f32, frame.height().max(1) as f32)
+/// A frame in document pixels, `[x0, y0, x1, y1]`, possibly fractional: a fill layer's frame is a
+/// [`Rect`], a shape's is its path's bounds.
+fn float_frame(frame: Rect) -> [f32; 4] {
+    [frame.x0 as f32, frame.y0 as f32, frame.x1 as f32, frame.y1 as f32]
+}
+
+fn frame_dims(frame: [f32; 4]) -> (f32, f32) {
+    ((frame[2] - frame[0]).max(1.0), (frame[3] - frame[1]).max(1.0))
 }
 
 /// The centre a gradient is laid out around: the frame's centre moved by `offset`.
-fn centre(offset: (f32, f32), frame: Rect) -> [f32; 2] {
+fn centre(offset: (f32, f32), frame: [f32; 4]) -> [f32; 2] {
     let (w, h) = frame_dims(frame);
-    [frame.x0 as f32 + w / 2.0 + offset.0 * w, frame.y0 as f32 + h / 2.0 + offset.1 * h]
+    [frame[0] + w / 2.0 + offset.0 * w, frame[1] + h / 2.0 + offset.1 * h]
 }
 
 /// The gradient's reach from its centre at scale 1: the full chord for Linear, half the chord
 /// for Reflected, the radius for the others.
-fn unit_reach(style: GradientStyle, angle: f32, frame: Rect) -> f32 {
+fn unit_reach(style: GradientStyle, angle: f32, frame: [f32; 4]) -> f32 {
     let (w, h) = frame_dims(frame);
     let (chord, len) = gradient_units(angle, w, h);
     match style {
@@ -222,6 +228,11 @@ fn unit_reach(style: GradientStyle, angle: f32, frame: Rect) -> f32 {
 
 /// The start and end points (document pixels) of a gradient laid out in `frame`.
 pub fn handles(style: GradientStyle, angle: f32, scale: f32, offset: (f32, f32), frame: Rect) -> ([f32; 2], [f32; 2]) {
+    handles_in(style, angle, scale, offset, float_frame(frame))
+}
+
+/// [`handles`] in a fractional frame `[x0, y0, x1, y1]`.
+pub fn handles_in(style: GradientStyle, angle: f32, scale: f32, offset: (f32, f32), frame: [f32; 4]) -> ([f32; 2], [f32; 2]) {
     let c = centre(offset, frame);
     let (s, co) = angle.to_radians().sin_cos();
     let dir = [co, -s];
@@ -237,8 +248,13 @@ pub fn handles(style: GradientStyle, angle: f32, scale: f32, offset: (f32, f32),
 
 /// The handles of a gradient fill in `frame` (`None` for other fills).
 pub fn fill_handles(f: &Fill, frame: Rect) -> Option<([f32; 2], [f32; 2])> {
+    fill_handles_in(f, float_frame(frame))
+}
+
+/// [`fill_handles`] in a fractional frame `[x0, y0, x1, y1]`.
+pub fn fill_handles_in(f: &Fill, frame: [f32; 4]) -> Option<([f32; 2], [f32; 2])> {
     match f {
-        Fill::Gradient { style, angle, scale, offset, .. } => Some(handles(*style, *angle, *scale, *offset, frame)),
+        Fill::Gradient { style, angle, scale, offset, .. } => Some(handles_in(*style, *angle, *scale, *offset, frame)),
         _ => None,
     }
 }
@@ -247,6 +263,11 @@ pub fn fill_handles(f: &Fill, frame: Rect) -> Option<([f32; 2], [f32; 2])> {
 /// `from` and `to` in `frame` (inverse of [`handles`]). A zero-length drag keeps the direction
 /// of `fallback_angle`.
 pub fn from_handles(style: GradientStyle, from: [f32; 2], to: [f32; 2], frame: Rect, fallback_angle: f32) -> (f32, f32, (f32, f32)) {
+    from_handles_in(style, from, to, float_frame(frame), fallback_angle)
+}
+
+/// [`from_handles`] in a fractional frame `[x0, y0, x1, y1]`.
+pub fn from_handles_in(style: GradientStyle, from: [f32; 2], to: [f32; 2], frame: [f32; 4], fallback_angle: f32) -> (f32, f32, (f32, f32)) {
     let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
     let len = dx.hypot(dy);
     let angle = if len > 1e-4 { (-dy).atan2(dx).to_degrees() } else { fallback_angle };
@@ -256,7 +277,7 @@ pub fn from_handles(style: GradientStyle, from: [f32; 2], to: [f32; 2], frame: R
         _ => from,
     };
     let (w, h) = frame_dims(frame);
-    let offset = ((c[0] - frame.x0 as f32 - w / 2.0) / w, (c[1] - frame.y0 as f32 - h / 2.0) / h);
+    let offset = ((c[0] - frame[0] - w / 2.0) / w, (c[1] - frame[1] - h / 2.0) / h);
     let scale = len / unit_reach(style, angle, frame);
     (angle, scale, offset)
 }

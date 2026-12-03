@@ -539,8 +539,8 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
         .show(ui);
     let fw::ShapePanelOutput { events, pick_color, screen_pick, out_of_range, .. } = output;
     let paint_gradients = [library.gradient(fw::ShapePaint::Fill), library.gradient(fw::ShapePaint::Stroke)];
-    let stop = library.stop_requested();
-    crate::shape_paint_ui::open_requested_stop(app, stop, Some(id), false);
+    let requests = library.requests();
+    crate::shape_paint_ui::apply_requests(app, requests, Some(id), false);
     super::alignment::option(app, ui, Some(id), false, true);
 
     let mut applied = false;

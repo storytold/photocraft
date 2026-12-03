@@ -17,7 +17,7 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 /// The overlay's style for a document fill style: Radial and Angle share the circle the overlay draws.
-fn style_of(style: GradientStyle) -> OverlayStyle {
+pub(super) fn style_of(style: GradientStyle) -> OverlayStyle {
     match style {
         GradientStyle::Linear => OverlayStyle::Linear,
         GradientStyle::Radial => OverlayStyle::Radial,
@@ -53,7 +53,7 @@ fn fill_of(layer: &Layer) -> Option<&Fill> {
 /// committed (the document then holds the value). `at` is the canvas body rect, as the canvas's other controls take
 /// it. A pass applies only its own events, so a second pass in one frame,
 /// which carries none of the first pass's input, runs no command twice.
-pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(LayerId, Fill)> {
+pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(LayerId, LayerContent)> {
     if !live_mode(app) {
         return None;
     }
@@ -89,7 +89,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
         None => {
             let proposed = events.value()?;
             let fill = edited_fill(app, &layer, canvas, cmds::SET, &set_params(layer.id, proposed))?;
-            Some((layer.id, fill))
+            Some((layer.id, LayerContent::Fill(fill)))
         }
     }
 }
