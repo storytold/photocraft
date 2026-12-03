@@ -197,17 +197,22 @@ fn marquee_previews_show_while_dragging_on_white_and_black_at_1x_and_2x() {
     // which the marquee tool paints through `ToolContext::marching_ants`). White on white (#253) hid the light ants
     // and black would hide the dark ones; over grey the test sees both inks at once, so an outline missing either
     // colour fails here as it failed on one of the two documents. (The name is the one CI's slow-test order lists.)
-    // One harness for both scales: the app derives its scale from the window's native one every frame
-    // (`prefs_ui/appearance.rs` `interface_zoom`), so the 2x pass sets that, as a move to a HiDPI display does.
+    // Both shapes paint through the same scale-aware marching-ants painter.
+    // Sample the rectangle at 1× and the curve at 2× by default; the full
+    // sweep also covers each shape at the other scale.
+    let full_sweep = photocraft_testkit::full_sweep();
     let Some(mut h) = harness(1.0) else { return };
     h.run_steps(4);
-    for ppp in [1.0f32, 2.0] {
+    for (ppp, primary) in [(1.0f32, "rectMarquee"), (2.0, "ellipseMarquee")] {
         if let Some(root) = h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT) {
             root.native_pixels_per_point = Some(ppp);
         }
         h.run_steps(4);
         assert_eq!(h.ctx.pixels_per_point(), ppp, "the harness runs at {ppp}x");
         for tool in ["rectMarquee", "ellipseMarquee"] {
+            if tool != primary && !full_sweep {
+                continue;
+            }
             setup(&mut h, GREY, tool);
             let (a, b) = ([100.0, 80.0], [300.0, 220.0]);
             let before = render(&mut h);
@@ -246,8 +251,8 @@ fn marquee_previews_show_while_dragging_on_white_and_black_at_1x_and_2x() {
             }
             // Each move's frame shows the outline where the pointer is now (no stale frame).
             pointer_move(&mut h, 340.0, 250.0);
-            let img = render(&mut h);
             if tool == "rectMarquee" {
+                let img = render(&mut h);
                 let [top, right, ..] = edges(&h, a, [340.0, 250.0]);
                 for (ink, test) in inks() {
                     assert!(coverage(&img, ppp, top.0, top.1, test) > 0.3, "{tool} @{ppp}x: top edge follows the pointer ({ink})");

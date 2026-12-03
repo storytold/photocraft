@@ -81,7 +81,7 @@ pub(super) fn prepare(
     if s.authorize.is_some() || crate::jobs::authorization_installed() {
         return Err(EngineError::Other("RAW sidecar opening requires a trusted session; no implicit read capability is available".into()));
     }
-    let prior = prior_settings(path)?;
+    let prior = if defaults.ignore_xmp_sidecars { None } else { prior_settings(path)? };
     let crop = prior.as_ref().and_then(|(_, crop)| *crop);
     let prior = prior.map(|(settings, _)| settings);
     let mut settings = prior.clone().unwrap_or_default();
@@ -126,12 +126,7 @@ pub(super) fn prepare(
             settings.tint = 0.0;
         }
     }
-    if let Some((amount, radius)) = defaults.sharpen_for.preset()
-        && settings.sharpen_amount == 0.0
-    {
-        settings.sharpen_amount = amount;
-        settings.sharpen_radius = radius;
-    }
+    defaults.apply_output_sharpening(&mut settings);
     Ok(Some((imported, settings)))
 }
 
@@ -162,3 +157,7 @@ pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "raw_defaults_sharpen_tests.rs"]
+mod raw_defaults_sharpen_tests;

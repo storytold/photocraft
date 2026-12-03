@@ -861,7 +861,9 @@ fn combine_targets(s: &Session, p: &Value, narrow: &[&str]) -> Result<Option<Vec
 /// the result is then baked with tolerance `bake`. The other layers are removed; one history step.
 fn merge_shape_layers(s: &mut Session, ids: &[LayerId], op: Option<PathOp>, label: &str, bake: Option<f64>) -> Result<Value> {
     let (&keep, _) = ids.split_last().ok_or_else(|| EngineError::Other("Combine Shapes needs two or more shape layers".into()))?;
-    if let Some(st) = s.active() {
+    // No lock blocks the four Combine Shapes operations; the result is the top layer, with its own locks (#18452).
+    // Merge Shape Components was not measured and still refuses.
+    if let Some(st) = s.active().filter(|_| op.is_none()) {
         for id in ids {
             let locks = st.doc.effective_locks(*id);
             if locks.all || locks.pixels {
@@ -903,6 +905,10 @@ fn merge_shape_layers(s: &mut Session, ids: &[LayerId], op: Option<PathOp>, labe
         vector::flatten::validate_shape(&merged.path, merged.stroke.as_ref()).map_err(|e| bad(label, e))?;
         refresh_shape(&snapshot, &mut merged);
         *sh = merged;
+        // The four Combine Shapes operations show their result even if the top layer was hidden.
+        if op.is_some() {
+            l.visible = true;
+        }
         for id in ids.iter().filter(|id| **id != keep) {
             doc.remove(*id);
         }
@@ -946,6 +952,10 @@ mod triangle_layer_name_tests;
 #[cfg(test)]
 #[path = "triangle_box_geometry_tests.rs"]
 mod triangle_box_geometry_tests;
+
+#[cfg(test)]
+#[path = "combine_shapes_locked_layers_tests.rs"]
+mod combine_shapes_locked_layers_tests;
 
 #[cfg(test)]
 mod arrow_affine_regression_tests {

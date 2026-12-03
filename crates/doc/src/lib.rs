@@ -51,7 +51,7 @@ pub use variables::{DataSet, DataValue, PixelAlign, PixelMethod, VarKind, Variab
 pub use vector::{
     ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, ShapeLayer, ShapeStroke, StrokeAlign, Subpath, VectorMask,
 };
-pub use video::{Timeline, VideoData, VideoSource};
+pub use video::{Timeline, VideoData, VideoSource, VideoTrack, layer_tracks};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -367,6 +367,12 @@ pub enum Fill {
         /// "Align with layer": lay out in the layer's frame (its masks' bounds), else the canvas.
         #[serde(default = "effects::yes")]
         align: bool,
+        /// Photoshop's own gradient (stops, midpoints, Smoothness, method) when the fill keeps
+        /// one (#13557): `stops` (and `opacity_stops`) are then it baked into dense linear stops
+        /// for rendering, with no `midpoints`. Editors show and edit these stops and a PSD save
+        /// writes them; `None` = `stops` are the gradient as edited.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interpolation: Option<Box<effects::GradientInterpolation>>,
     },
     /// A pattern from [`Document::patterns`] (looked up by `id`, then `name`).
     Pattern {
@@ -390,7 +396,19 @@ impl Fill {
     /// A gradient fill with the classic settings: opaque stops at their alpha, 50 % midpoints,
     /// centred, no dither, aligned with the layer.
     pub fn gradient(stops: Vec<(f32, Color)>, angle: f32, scale: f32, style: GradientStyle, reverse: bool) -> Fill {
-        Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops: Vec::new(), midpoints: Vec::new(), offset: (0.0, 0.0), dither: false, align: true }
+        Fill::Gradient {
+            stops,
+            angle,
+            scale,
+            style,
+            reverse,
+            opacity_stops: Vec::new(),
+            midpoints: Vec::new(),
+            offset: (0.0, 0.0),
+            dither: false,
+            align: true,
+            interpolation: None,
+        }
     }
 
     /// This fill with its colours in `mode`'s model (see [`Color::in_mode`]): a fill layer's
@@ -398,7 +416,12 @@ impl Fill {
     pub fn in_mode(mut self, mode: ColorMode) -> Fill {
         match &mut self {
             Fill::Solid(c) => *c = c.in_mode(mode),
-            Fill::Gradient { stops, .. } => stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode)),
+            Fill::Gradient { stops, interpolation, .. } => {
+                stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode));
+                if let Some(source) = interpolation {
+                    source.stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode));
+                }
+            }
             Fill::Pattern { .. } => {}
         }
         self
@@ -422,7 +445,7 @@ impl std::hash::Hash for Fill {
         std::mem::discriminant(self).hash(h);
         match self {
             Fill::Solid(c) => color(h, c),
-            Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align } => {
+            Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
                 stops.len().hash(h);
                 for (at, c) in stops {
                     bits(*at).hash(h);
@@ -435,6 +458,22 @@ impl std::hash::Hash for Fill {
                 opacity_stops.iter().for_each(|(a, b)| [bits(*a), bits(*b)].hash(h));
                 midpoints.len().hash(h);
                 midpoints.iter().for_each(|m| bits(*m).hash(h));
+                interpolation.is_some().hash(h);
+                if let Some(source) = interpolation {
+                    let effects::GradientInterpolation { method, smoothness, stops, midpoints, opacity_stops, opacity_midpoints } = &**source;
+                    (method, bits(*smoothness)).hash(h);
+                    stops.len().hash(h);
+                    for (at, c) in stops {
+                        bits(*at).hash(h);
+                        color(h, c);
+                    }
+                    opacity_stops.len().hash(h);
+                    opacity_stops.iter().for_each(|(a, b)| [bits(*a), bits(*b)].hash(h));
+                    for list in [midpoints, opacity_midpoints] {
+                        list.len().hash(h);
+                        list.iter().for_each(|m| bits(*m).hash(h));
+                    }
+                }
             }
             Fill::Pattern { name, scale, id, angle, link, phase } => {
                 (name, id, link).hash(h);
@@ -1263,6 +1302,25 @@ impl Document {
         self.background().is_some_and(|b| b.id == id)
     }
 
+    /// Whether Multichannel image pixels live only in the ink channels. Conversion keeps a
+    /// transparent Background row for the Layers panel; older documents and mode-7 PSDs have no row.
+    /// Real layer pixels must retain their ordinary editing and export paths. Tiles that hold only
+    /// transparent pixels (an edit that wrote nothing) still count as empty.
+    pub fn is_multichannel_inks_only(&self) -> bool {
+        if self.mode != ColorMode::Multichannel {
+            return false;
+        }
+        match self.layers.as_slice() {
+            [] => true,
+            [layer] if self.is_background(layer.id) => layer.surface().is_some_and(|surface| {
+                surface.format() == self.pixel_format()
+                    && surface.default_pixel().iter().all(|&value| value == 0.0)
+                    && (surface.tile_count() == 0 || surface.content_bounds().is_empty())
+            }),
+            _ => false,
+        }
+    }
+
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {
         self.layer_at(self.layers.index().path(id)?)
     }
@@ -1704,6 +1762,9 @@ mod tests {
         assert_eq!(LayerContent::Group(Group { children: Vec::new(), expanded: true, artboard: None, frame_stroke: None }).article(), "a");
     }
 }
+
+#[cfg(test)]
+mod multichannel_ink_image_tests;
 
 #[cfg(test)]
 mod id_tests {
