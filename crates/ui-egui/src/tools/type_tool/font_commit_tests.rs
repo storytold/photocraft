@@ -220,15 +220,18 @@ fn a_caret_font_choice_preserves_inherited_metrics_outside_the_authored_range() 
                 Ok(())
             })
             .unwrap();
+        // Opening text with a stale rendered cache can already start the coalesced edit.
+        let before = layer(&h.state().session.active().unwrap().doc, id).clone();
+        let past = past_len(&h);
         let ctx = h.ctx.clone();
         super::edit_active(h.state_mut(), &ctx).unwrap();
         select(&mut h, [1, 1]);
         h.run();
-        let before = layer(&h.state().session.active().unwrap().doc, id).clone();
-        let past = past_len(&h);
+        let opened = layer(&h.state().session.active().unwrap().doc, id).clone();
+        let opened_past = past_len(&h);
         choose(&mut h, FONTS[1], "enter");
-        assert_eq!(past_len(&h), past);
-        assert_eq!(layer(&h.state().session.active().unwrap().doc, id), &before);
+        assert_eq!(past_len(&h), opened_past);
+        assert_eq!(layer(&h.state().session.active().unwrap().doc, id), &opened);
 
         surrender_focus(&mut h);
         super::host::type_text(h.state_mut(), "X");
