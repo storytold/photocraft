@@ -36,8 +36,10 @@ fn target_fill_content(app: &mut PhotocraftApp) {
 fn fill_without_mask() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.background_jobs = false;
-    app.ui.layers_settings.options.use_default_masks_on_fill_layers = false;
     app.run("file.new", json!({"width": 120, "height": 80})).unwrap();
+    // Prefs, not the live UI field alone — and after file.new so a new doc does not restore defaults.
+    app.ui.layers_settings.options.use_default_masks_on_fill_layers = false;
+    crate::layers_panel_ui::persist_options(&mut app);
     app.run("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).unwrap();
     let st = app.session.active().unwrap();
     let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
