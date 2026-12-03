@@ -36,6 +36,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["File", "Export"], "Paths to Illustrator…", None, "file.export.pathsToIllustrator"),
     (&["File", "Export"], "Render Video…", None, "file.export.renderVideo"),
     (&["File", "Generate"], "Image Assets", None, "file.generate.imageAssets"),
+    (&["File"], "Share", None, "file.export.shareJpg"),
     (&["File"], "---", None, "---"),
     (&["File"], "Place Embedded…", None, "file.placeEmbedded"),
     (&["File"], "Place Linked…", None, "file.placeLinked"),
@@ -242,7 +243,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Image"], "Trap…", None, "image.trap"),
     (&["Image"], "---", None, "---"),
     (&["Image", "Analysis"], "Set Measurement Scale…", None, "image.analysis.setMeasurementScale"),
-    (&["Image", "Analysis"], "Select Data Points…", None, "image.analysis.selectDataPoints"),
+    (&["Image", "Analysis", "Select Data Points"], "Custom…", None, "image.analysis.selectDataPoints"),
     (&["Image", "Analysis"], "---", None, "---"),
     (&["Image", "Analysis"], "Record Measurements", None, "image.analysis.recordMeasurements"),
     (&["Image", "Analysis"], "---", None, "---"),
@@ -273,6 +274,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer"], "---", None, "---"),
     (&["Layer"], "Rename Layer…", None, "layer.renameLayer"),
     (&["Layer", "Layer Style"], "Blending Options…", None, "layer.layerStyle.blendingOptions"),
+    (&["Layer", "Layer Style"], "---", None, "---"),
     (&["Layer", "Layer Style"], "Bevel & Emboss…", None, "layer.layerStyle.bevelEmboss"),
     (&["Layer", "Layer Style"], "Stroke…", None, "layer.layerStyle.stroke"),
     (&["Layer", "Layer Style"], "Inner Shadow…", None, "layer.layerStyle.innerShadow"),
@@ -364,6 +366,8 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "Smart Objects"], "Convert to Linked…", None, "layer.smartObjects.convertToLinked"),
     (&["Layer", "Smart Objects"], "Convert to Layers", None, "layer.smartObjects.convertToLayers"),
     (&["Layer", "Smart Objects"], "---", None, "---"),
+    (&["Layer", "Smart Objects", "Stack Mode"], "None", None, "layer.smartObjects.stackMode.none"),
+    (&["Layer", "Smart Objects", "Stack Mode"], "---", None, "---"),
     (&["Layer", "Smart Objects", "Stack Mode"], "Entropy", None, "layer.smartObjects.stackMode.entropy"),
     (&["Layer", "Smart Objects", "Stack Mode"], "Kurtosis", None, "layer.smartObjects.stackMode.kurtosis"),
     (&["Layer", "Smart Objects", "Stack Mode"], "Maximum", None, "layer.smartObjects.stackMode.maximum"),
@@ -468,6 +472,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Type", "Anti-Alias"], "---", None, "---"),
     (&["Type", "Anti-Alias"], "Windows LCD", None, "type.antiAlias.windowsLcd"),
     (&["Type", "Anti-Alias"], "Windows", None, "type.antiAlias.windows"),
+    (&["Type"], "---", None, "---"),
     (&["Type", "Orientation"], "Horizontal", None, "type.orientation.horizontal"),
     (&["Type", "Orientation"], "Vertical", None, "type.orientation.vertical"),
     (&["Type", "OpenType"], "Standard Ligatures", None, "type.openType.standardLigatures"),
@@ -524,6 +529,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Type", "Font Preview Size"], "Large", None, "type.fontPreviewSize.large"),
     (&["Type", "Font Preview Size"], "Extra Large", None, "type.fontPreviewSize.extraLarge"),
     (&["Type", "Font Preview Size"], "Huge", None, "type.fontPreviewSize.huge"),
+    (&["Type"], "---", None, "---"),
     (&["Type", "Language Options"], "Default Features", None, "type.languageOptions.defaultFeatures"),
     (&["Type", "Language Options"], "East Asian Features", None, "type.languageOptions.eastAsianFeatures"),
     (&["Type", "Language Options"], "Middle Eastern Features", None, "type.languageOptions.middleEasternFeatures"),
@@ -689,6 +695,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View"], "100%", Some("Cmd+1"), "view.actualPixels"),
     (&["View"], "200%", None, "view.twoHundredPercent"),
     (&["View"], "Print Size", None, "view.printSize"),
+    (&["View"], "Actual Size", None, "view.actualSize"),
     (&["View"], "---", None, "---"),
     (&["View"], "Flip Horizontal", None, "view.flipHorizontal"),
     (&["View", "Screen Mode"], "Standard Screen Mode", None, "view.screenMode.standard"),
@@ -703,6 +710,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View", "Show"], "Guides", Some("Cmd+;"), "view.show.guides"),
     (&["View", "Show"], "Canvas Guides", None, "view.show.canvasGuides"),
     (&["View", "Show"], "Artboard Guides", None, "view.show.artboardGuides"),
+    (&["View", "Show"], "Artboard Names", None, "view.show.artboardNames"),
     (&["View", "Show"], "Count", None, "view.show.count"),
     (&["View", "Show"], "Smart Guides", None, "view.show.smartGuides"),
     (&["View", "Show"], "Slices", None, "view.show.slices"),
@@ -828,3 +836,11 @@ pub const ARRANGE_ICONS: &[(&str, &str)] = &[
     ("window.arrange.sixUp", "arrange-six-up"),
     ("window.arrange.consolidateAllToTabs", "arrange-consolidate-all-to-tabs"),
 ];
+
+#[cfg(test)]
+#[path = "stack_mode_none_position_tests.rs"]
+mod stack_mode_none_position_tests;
+
+#[cfg(test)]
+#[path = "menus/type_menu_groups_tests.rs"]
+mod type_menu_groups_tests;

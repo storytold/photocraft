@@ -2,6 +2,10 @@ use super::paths::{file_name, read_file, stem, template_name};
 use super::{Arc, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, PlaceSteps, Result, Session, Value, json, str_param};
 use crate::color_cmds::ColorExt;
 
+#[cfg(test)]
+#[path = "place_locked_frame_tests.rs"]
+mod place_locked_frame_tests;
+
 /// Replace only the file choice before either authorization gate; malformed params stay invalid.
 pub(crate) fn batch_open_params(s: &Session, id: &str, params: &Value) -> Option<Value> {
     let binding = s.batch_open.as_ref()?;
@@ -43,7 +47,7 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
 /// Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
-    import_at_raw_ppi(s.prefs().raw_defaults.resolution, name, bytes)
+    import_at_raw_ppi(f64::from(s.prefs().raw_defaults.resolution), name, bytes)
 }
 
 pub(super) fn import_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -> Result<Document> {
@@ -154,12 +158,13 @@ pub fn raw_defaults(s: &Session, warnings: &[String], doc: &mut Document) {
 
 /// RAW resolution inherited by nested Batch inputs, or the session preference outside a binding.
 pub(crate) fn raw_open_resolution(s: &Session) -> f64 {
-    s.batch_open.as_ref().map_or_else(|| s.prefs().raw_defaults.resolution, |binding| binding.raw_ppi)
+    s.batch_open.as_ref().map_or_else(|| f64::from(s.prefs().raw_defaults.resolution), |binding| binding.raw_ppi)
 }
 
 fn raw_resolution(ppi: f64, warnings: &[String], doc: &mut Document) {
     if ppi.is_finite() && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
-        doc.resolution_dpi = ppi.clamp(1.0, 10_000.0) as f32;
+        let (lo, hi) = crate::prefs::RawDefaults::RESOLUTION.into_inner();
+        doc.resolution_dpi = ppi.clamp(f64::from(lo), f64::from(hi)) as f32;
     }
 }
 
@@ -395,10 +400,24 @@ impl PlaceInput {
     fn with_file(s: &Session, name: &str, file: PlaceFile, linked: Option<String>, p: &Value) -> Result<Self> {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         let prefs = s.prefs();
+        let mut params = p.clone();
         let frame_id = match p.get("frame") {
             Some(Value::Bool(false)) => None,
             Some(v) if !v.is_null() => Some(LayerId(v.as_u64().ok_or_else(|| EngineError::Other("frame must be a frame id or false".into()))?)),
-            _ => d.active_layer.and_then(|id| crate::frame_cmds::frame_of(&d.doc, id)),
+            _ => d.active_layer.and_then(|id| {
+                // Import Image uses implicit Place Embedded. With Lock All on the selected
+                // frame, place beside it at the canvas centre so the place transform can open.
+                let locked_frame = linked.is_none() && d.doc.layer(id).is_some_and(|layer| layer.frame.is_some() && layer.locks.all);
+                if locked_frame {
+                    if let Some(fields) = params.as_object_mut() {
+                        fields.remove("center");
+                        fields.remove("centerOnSelection");
+                    }
+                    None
+                } else {
+                    crate::frame_cmds::frame_of(&d.doc, id)
+                }
+            }),
         };
         let frame = frame_id
             .map(|id| {
@@ -414,7 +433,8 @@ impl PlaceInput {
             (a.hypot(b), c.hypot(d))
         });
         // Not into a frame, whose image fills the frame.
-        let on_selection = if frame.is_none() && p.get("centerOnSelection").and_then(Value::as_bool) == Some(true) { selection_centre(&d.doc) } else { None };
+        let on_selection =
+            if frame.is_none() && params.get("centerOnSelection").and_then(Value::as_bool) == Some(true) { selection_centre(&d.doc) } else { None };
         let approve = match p.get("approveHighMemory") {
             None | Some(Value::Null) => false,
             Some(Value::Bool(b)) => *b,
@@ -442,7 +462,7 @@ impl PlaceInput {
                 PlaceFile::Path(_) => Some(Arc::clone(&d.doc)),
             },
             frame,
-            params: p.clone(),
+            params,
             file,
             linked,
         })
