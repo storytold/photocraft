@@ -77,17 +77,13 @@ fn enter_with_a_text_field_focused_keeps_committing_the_field() {
     app.ui.tool_options.fill_opacity = 100.0;
     app.sync_views();
     let ctx = app.ctx().clone();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1600.0, 900.0))
-        .with_step_dt(1.0 / 60.0)
-        .with_context(ctx)
-        .build_ui_state(
-            |ui, app| {
-                crate::input::gradient_enter::handle(app, ui.ctx());
-                crate::panels::options_bar(app, ui);
-            },
-            app,
-        );
+    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_step_dt(1.0 / 60.0).with_context(ctx).build_ui_state(
+        |ui, app| {
+            crate::input::gradient_enter::handle(app, ui.ctx());
+            crate::panels::options_bar(app, ui);
+        },
+        app,
+    );
     h.run_steps(4);
     h.get_by_role_and_label(Role::SpinButton, "Opacity").click();
     h.run_steps(2);

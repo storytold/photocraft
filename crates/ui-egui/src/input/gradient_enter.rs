@@ -2,8 +2,8 @@
 
 use egui::{Context, Id, Key, Modifiers};
 
-use crate::state::Tool;
 use crate::PhotocraftApp;
+use crate::state::Tool;
 
 /// Temp flag: Enter closed the picker and is still held, so a later frame of the same press must not reopen it.
 const CLOSED_WHILE_HELD: &str = "photocraft.gradient_enter_picker_closed_while_held";

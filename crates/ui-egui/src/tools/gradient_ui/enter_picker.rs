@@ -4,19 +4,14 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 /// Where the Enter-opened picker is, in screen points; `None` while it is closed.
+#[cfg(test)]
 pub(crate) fn opened_at(app: &PhotocraftApp) -> Option<egui::Pos2> {
     app.gradient.enter_picker.map(|at| egui::pos2(at[0], at[1]))
 }
 
-/// Toggles the Enter-opened picker: closes it when open, else opens it at the pointer (or the canvas centre).
+/// Opens the Enter picker at the pointer (or the canvas centre). Closing is `gradient_enter::handle`'s job.
 pub(crate) fn toggle(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if app.gradient.enter_picker.take().is_some() {
-        return;
-    }
-    let at = ctx
-        .pointer_hover_pos()
-        .or_else(|| ctx.input(|i| i.pointer.latest_pos()))
-        .unwrap_or_else(|| app.last_canvas_rect.center());
+    let at = ctx.pointer_hover_pos().or_else(|| ctx.input(|i| i.pointer.latest_pos())).unwrap_or_else(|| app.last_canvas_rect.center());
     app.gradient.enter_picker = Some([at.x, at.y]);
 }
 
