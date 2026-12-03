@@ -93,8 +93,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "slice.promote",
     "slice.set",
     "style.presets.apply",
-    "swatches.delete",
-    "swatches.use",
     "type.edit",
     "type.setStyle",
 ];
