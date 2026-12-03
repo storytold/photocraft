@@ -1168,6 +1168,9 @@ mod window_options_toggle_tests;
 mod zoom_mode_tests;
 
 #[cfg(test)]
+mod control_ui_pointer_zoom_tests;
+
+#[cfg(test)]
 mod red_eye_context_menu_tests;
 
 #[cfg(test)]
@@ -1184,3 +1187,4 @@ mod file_info_categories_tests;
 
 #[cfg(test)]
 mod quick_mask_exit_alert_tests;
+
