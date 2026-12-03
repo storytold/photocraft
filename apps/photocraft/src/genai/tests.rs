@@ -140,7 +140,7 @@ impl Scene {
 }
 
 fn request() -> FillRequest {
-    FillRequest { source_png: png(8, 8, [10, 20, 30]), mask_png: png(8, 8, [255, 255, 255]), prompt: "a red balloon".into(), references: Vec::new() }
+    FillRequest { source_png: png(8, 8, [10, 20, 30]), mask_png: png(8, 8, [255, 255, 255]), prompt: "a red balloon".into(), blank: false, references: Vec::new() }
 }
 
 /// [`request`] with `n` reference pictures of different sizes.

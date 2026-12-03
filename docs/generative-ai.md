@@ -10,14 +10,15 @@ windows. This page follows the shape the maintainers asked for in issue #41 and 
 Every Craft app works with no AI set up. Until a model is chosen for the catalogue's
 `generative-fill` tool, Generative Fill is greyed out, the options bar has no button for it, and
 nothing is contacted. The selection tools' options bar shows a Generative Fill… button once it can
-run; Preferences › Integrations › Always show the Generative Fill… button in the options bar
-(off by default) shows it before that too, and then it opens the setup.
+run; Preferences › Integrations › Generative AI › Always show the Generative Fill… button in the
+options bar (off by default) shows it before that too, and then it opens the setup.
 
 ## Setting it up
 
 The Craft launcher's Set up AI window is where a model is set up for the whole suite. Until it
-ships, PhotoCraft has a small setup of its own built from the same shared pieces, in
-Edit › Preferences › AI Integrations… › Generative AI:
+ships, PhotoCraft has a small setup of its own built from the same shared pieces: the Generative
+AI window, opened by Set Up Generative AI… (in the Generative Fill dialog while the tool can't run,
+on the options bar's button before setup, and on a failed fill's tag):
 
 - **Generative AI** says whether Generative Fill can run. When it can, it names the model and
   connection and says whether it runs on this computer or online. When it can't, it shows the
@@ -62,21 +63,24 @@ is what tests do so they never touch a person's real settings.
    connection is billed, never a price). Its button says the number too (Generate 3).
 2. If the model runs off this computer and nothing on file covers it, PhotoCraft asks first (see
    [Consent](#consent)). Nothing is sent until the person agrees.
-3. Three variations come back, as in Photoshop. They land in a new group named after the prompt
-   and masked by the selection, one layer per variation (Variation 1, 2, 3), with the first
-   showing. Nothing under it changes; one undo removes it. The three are separate requests, sent
+3. Three variations come back, as in Photoshop. They land in one generative layer named after the
+   prompt, above the active layer, showing the first and keeping all of them. Its mask is the
+   selection grown by 10 px on each side, and its pixels reach further, about 0.31 of the
+   selection's longer side past each edge (measured in the reference application: a 100 × 100 px
+   selection gives a 120 × 120 px mask and 162 × 162 px of content). Nothing under it changes; one
+   undo removes it. The three are separate requests, sent
    side by side; if some fail and others succeed, the successes are kept.
-4. With the group (or one of its variations) active, Properties › Variations shows a thumbnail
-   per variation: click one to show it alone (`layer.generative.selectVariation`, one undo step).
-   Generate More sends the same picture, mask, prompt and any reference pictures again and adds three more
+4. With the generative layer active, Properties › Variations shows a thumbnail per variation,
+   the prompt and Generate. Click a thumbnail and the layer shows that variation
+   (`layer.generative.selectVariation`, one undo step). Generate sends the same picture, mask,
+   prompt and any reference pictures again and adds three more, the first of them showing
    (`layer.generative.more`), also one undo step.
 
 Fills don't wait for each other, and nothing waits for them. Press Generate and the selection is
 let go: select the next thing and start another while the first generates. Each fill in progress
 shows on the canvas (its area under a moving shimmer, with a tag: generating, waiting its turn,
-waiting for your OK, or failed; the time taken; Cancel, Retry, Review…), in the Layers panel (a
-locked row where its group will land) and in the status bar (how many are generating, waiting,
-need your OK or failed; click it for the list). At most 5 fills talk to the service at once; the
+waiting for your OK, or failed; the time taken; Cancel, Retry, Review…). The status bar's job
+readout leaves them to their tags, and Esc doesn't stop them. At most 5 fills talk to the service at once; the
 rest wait their turn. A request the service turns down for its rate limit is started again after
 a pause (what the service asked for, else 4, 8 and 16 s). The result lands where it was started,
 on its own document, without becoming the active layer; it is dropped if the canvas changed size
@@ -86,10 +90,11 @@ meanwhile or the document was closed. Cancel stops a fill's jobs at the service 
 separate areas on its own* (on by default, up to 16 areas): each area becomes its own fill and
 layer, generated side by side, from one prompt. One consent answer covers all of them.
 
-Photoshop keeps its variations inside one generative layer. PhotoCraft uses a group of ordinary
-layers instead, so a PSD round trip needs no format changes and other apps see plain layers. What
-each group was generated from is kept in the session only: after reopening a file the group is an
-ordinary group, and Generate More is off for it.
+The variations live in the layer itself (`Layer::generative`: the prompt, every variation and the
+one shown), so undo, duplicate and PhotoCraft's own format keep them, and a reopened file's layer
+still switches variations and Generates more (rendering what it sends again, since what a fill
+sent is kept in the session only). A PSD gets the layer as the pixel layer it shows: the other
+variations aren't written.
 
 ## What is sent, and where
 
@@ -108,11 +113,14 @@ variation (three requests by default; a metered service bills each one):
   fill goes, opaque black where the picture is kept, partly transparent along a feathered edge.
   Transparent-means-edit is the convention mask-based image models read (OpenAI's image edits,
   ComfyUI's image loader).
-- **The prompt**, or for an empty prompt a fixed instruction to continue the surrounding picture
-  through the masked area.
+- **The prompt**. An empty prompt removes what the selection holds, as in the reference
+  application: most models get a fixed instruction to fill the area with the background behind it
+  (`CONTINUE_PROMPT`). FLUX Fill doesn't follow instructions but paints what its prompt describes,
+  so it is sent a short description of empty background instead (`genai::blank_description`).
 - **Reference pictures**, only when the fill was given some. There is no picker in the app yet:
   they come only from `references` on `edit.generativeFill` (up to 4 PNG, JPEG or WebP pictures
-  of at most 10 MB, 8192 px a side and 40 million pixels). Each is decoded, scaled to at most 2048 px on the long side and sent as a
+  of at most 10 MB, 8192 px a side and 40 million pixels). Each is decoded, scaled to at most
+  2048 px on the long side and sent as a
   new sRGB PNG of its pixels alone, so no location, camera or other metadata leaves the computer.
   An embedded colour profile is not applied yet: the pixels are read as sRGB, so a wide-gamut
   picture can reach the model a little duller than it looks in a colour-managed viewer. The
@@ -135,7 +143,7 @@ variation that failed at the service, and the fill fails only if none is left.
 The result is then colour-matched to the photo around the selection (models relight what they
 redraw: a tone curve fitted outside the selection is undone, and what is left at the edge is
 carried smoothly inward), scaled back into the area, and composited only inside the selection
-through the group's mask. Matching is skipped when the picture around the selection came back
+through the layer's mask. Matching is skipped when the picture around the selection came back
 too different (a mean difference over 0.25: reframed or restyled) or too little of the area lies
 outside the selection. Skipping is never silent: the status line says how many variations it
 skipped when a fill lands, Properties › Variations says so under the variation showing (and when
@@ -167,14 +175,14 @@ pixels out.
 ## Diagnostics
 
 A fill that came back wrong can be looked at as it was before anyone adjusts prompts or blending:
-**Save Fill Diagnostics…** (the Layers panel's menu on a generative layer or a variation, the
-link under Properties › Variations, or the status bar's list for a failed fill) asks for a folder
+**Save Fill Diagnostics…** (the button under Properties › Variations, or
+`layer.generative.saveDiagnostics` with `fill` for a failed fill) asks for a folder
 and writes a new folder there with
 
 - `crop.png`: the area as rendered from the visible layers in sRGB at the request size, before
   the selection was cleared (this is not sent);
 - `source.png`, `mask.png`, `prompt.txt`: exactly what was sent (for an empty prompt, the fixed
-  instruction to continue the picture);
+  instruction; a FLUX model was sent `genai::blank_description`'s words instead);
 - `reference-N.png`: each reference picture exactly as sent, when the fill had any;
 - `returned-N.png` (or `.jpg`, `.webp`): each picture exactly as the service returned it;
 - `composite-N.png`: each placed variation shown alone, over the area, from the document as it is
@@ -200,9 +208,9 @@ their choice in another Craft app meanwhile (PhotoCraft reuses an answer for abo
 drawing the menus doesn't read the settings every frame, and reads it again on a worker thread,
 since the read reaches the keychain, which can block while an unlock prompt is open; only with no
 answer yet, or right after a change made in PhotoCraft's own setup, is it read on the spot). When it can't, the menu item is greyed,
-the reason is the layer's own sentence, and Preferences › AI Integrations is where to fix it.
+the reason is the layer's own sentence, and Set Up Generative AI… is where to fix it.
 
-A fill that fails keeps its tag and row until Retry (sent again as it was started, with the model
+A fill that fails keeps its tag until Retry (sent again as it was started, with the model
 chosen now) or Discard, run from a script or the CLI as well as in the background. At most 8 fills
 wait at once (failed, or for the person's agreement), since each keeps what it sends in memory: a
 new fill is refused until one is retried, sent or discarded. Messages are the layer's, which name the connection and never hold a
@@ -215,7 +223,7 @@ cancelled fill shows nothing.
 | Id | Does |
 |---|---|
 | `edit.generativeFill` | `{prompt?, variations: 1..4 = 3, area?, references?}` fills the selection (or one of its separate areas) |
-| `layer.generative.selectVariation` | `{index, layer?}` shows one variation of a generative layer |
+| `layer.generative.selectVariation` | `{index, layer?}` makes a generative layer show one of its variations |
 | `layer.generative.more` | `{count: 1..4 = 3, layer?}` more variations of a generative layer |
 | `layer.generative.agree` | `{fill, term}` the person agreed to send a fill waiting for consent |
 | `layer.generative.retry` | `{fill}` sends a failed fill again |
