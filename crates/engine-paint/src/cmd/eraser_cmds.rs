@@ -192,6 +192,39 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
 /// The reference application's alert for a colour-channel target that isn't the composite (#12488).
 const CHANNEL_TARGET_REFUSED: &str = "Could not use the background eraser because the target channels do not cover the composite.";
 
+/// The reference application's alert for an alpha channel or the Quick Mask as the target (#18094).
+const ALPHA_TARGET_REFUSED: &str = "Could not use the background eraser because it does not work with alpha channels.";
+
+/// Why `paint.backgroundEraser` with `p` cannot erase its target (#18094): the tool works on a pixel layer's
+/// full colour composite only, so a layer mask (in RGB, Lab or Grayscale at 8/16-bit) gets
+/// [`CHANNEL_TARGET_REFUSED`] and an alpha channel or the Quick Mask [`ALPHA_TARGET_REFUSED`]. `None` when
+/// the stroke may erase or the case was not measured (CMYK mask, 32-bit where #11912's 32-bit alert comes
+/// first, smart filter mask, or a colour-channel set which has its own check). Falls back to the document's
+/// active channel target when `p` gives no `"target"`.
+pub fn background_eraser_target_refusal(s: &Session, p: &Value) -> Option<&'static str> {
+    let st = s.active()?;
+    if st.doc.depth == photocraft_color::SampleType::F32 {
+        return None;
+    }
+    let target = if p.get("target").is_some() {
+        crate::channel_cmds::target_of(p)
+    } else {
+        let injected = crate::channel_cmds::inject_target(s, "paint.backgroundEraser", json!({}));
+        crate::channel_cmds::target_of(&injected)
+    };
+    match target {
+        crate::channel_cmds::Target::Mask
+            if matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Lab | ColorMode::Grayscale)
+                && crate::commands::layer_param(s, p).ok().and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_))) =>
+        {
+            Some(CHANNEL_TARGET_REFUSED)
+        }
+        crate::channel_cmds::Target::Alpha(_) => Some(ALPHA_TARGET_REFUSED),
+        crate::channel_cmds::Target::QuickMask => Some(ALPHA_TARGET_REFUSED),
+        _ => None,
+    }
+}
+
 /// The stroke, settings, layer and colour-channel target of a `paint.backgroundEraser` (shared by
 /// the command and its live preview), after the same checks.
 fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSettings, LayerId, Option<crate::color_channels::ColorChannels>)> {
@@ -213,6 +246,12 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
         foreground_cmyk: picked(0, s.tools.foreground),
         background_cmyk: picked(1, s.tools.background),
     };
+    // Measured (#18094): the target kind comes before the pixel-layer and lock checks, so an alpha
+    // channel or Quick Mask target on any layer gets the alpha alert and a locked layer's mask gets
+    // the composite alert. A hidden target was already refused before the command ran.
+    if let Some(why) = background_eraser_target_refusal(s, p) {
+        return Err(EngineError::Other(why.into()));
+    }
     let id = active_pixel_layer(s, p, CMD)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
@@ -374,3 +413,7 @@ mod channel_target_tests;
 #[cfg(test)]
 #[path = "background_eraser_two_channel_target_tests.rs"]
 mod two_channel_target_tests;
+
+#[cfg(test)]
+#[path = "background_eraser_mask_alpha_target_tests.rs"]
+mod mask_alpha_target_tests;
