@@ -56,10 +56,13 @@ fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
     }
 }
 
-/// The two-point lines painted this frame whose ends sit on `from` and `to` (screen), with their colours, and
-/// whether a filled disc sits on `from`.
+/// The two-point lines painted this frame from a point behind the pointer `to` on the drag's row to `to` (screen),
+/// with their colours, and whether a filled disc sits on such a line's far end. The frame painted the brush end the
+/// stroke had then, a little behind the one `drag_and_hold` reads after it, so the far end is matched by where it
+/// lies (behind the pointer, past `from`'s side), not by its exact place.
 fn lines_between(h: &H, from: Pos2, to: Pos2) -> (Vec<Color32>, bool) {
     let near = |a: Pos2, b: Pos2| a.distance(b) < 1.5;
+    let behind = |a: Pos2| (a.y - to.y).abs() < 1.5 && a.x < to.x - 5.0 && a.x <= from.x + 1.5;
     let mut all = Vec::new();
     for clipped in &h.output().shapes {
         flatten(&clipped.shape, &mut all);
@@ -79,12 +82,12 @@ fn lines_between(h: &H, from: Pos2, to: Pos2) -> (Vec<Color32>, bool) {
             _ => None,
         };
         if let Some((a, b, c)) = line
-            && ((near(a, from) && near(b, to)) || (near(a, to) && near(b, from)))
+            && ((behind(a) && near(b, to)) || (near(a, to) && behind(b)))
         {
             colours.push(c);
         }
         if let Shape::Circle(c) = shape
-            && near(c.center, from)
+            && behind(c.center)
             && c.fill.a() > 0
         {
             dot = true;
