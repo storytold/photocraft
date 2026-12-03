@@ -296,6 +296,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     // instead of rendering the whole stroke again (the hitch at pen-up).
     let live = s.live_commit.take().filter(|l| l.matches(s, cmd, p, &pts));
     let from_live = live.is_some();
+    let auto_erase_bg = if auto_erase { pencil_bitmap_color(s, raw_bg) } else { raw_bg };
     let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit(label, |doc, _| {
             if let Some(l) = live {
@@ -313,8 +314,8 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             if auto_erase {
                 // A stroke in the table's colour starts on what the foreground painted as.
                 let fg = table.as_ref().map_or(fg, |t| table_color(t, fg));
-                // Not in #11940: Pencil Auto Erase keeps the plain background colour.
-                apply_auto_erase(&mut brush, surf, pts.first(), fg, raw_bg, bg_inks);
+                // Not in #11940: Pencil Auto Erase keeps the plain background colour (black/white in Bitmap, #17558).
+                apply_auto_erase(&mut brush, surf, pts.first(), fg, auto_erase_bg, bg_inks);
             }
             let unpainted = table.as_ref().map(|_| surf.clone());
             let damage = if let Some(axis) = &symmetry {
@@ -393,7 +394,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     }
     let colors = crate::color_channels::target(s, p)?;
     if colors.is_none() {
-        brush.color = pencil_gray_in_doc(s, brush.color);
+        brush.color = pencil_bitmap_color(s, pencil_gray_in_doc(s, brush.color));
     } else if colors.is_some_and(|set| set.len() == 1)
         && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::U8)
         && !brush.erase
@@ -434,6 +435,30 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
     }
     let g = out[0].clamp(0.0, 1.0);
     [g, g, g, c[3]]
+}
+
+/// The Pencil's colour in a Bitmap document (#17558): pure black when its Grayscale-document ink is
+/// 50 % or more, pure white otherwise. For the default Dot Gain 20 % working gray, 50 % ink gains
+/// 20 % to 70 % ink (linear reflectance Y = 0.30); other gray working spaces threshold at 50 % gray.
+fn pencil_bitmap_color(s: &Session, c: [f32; 4]) -> [f32; 4] {
+    use crate::color_cmds::ColorExt;
+    use photocraft_color::ColorMode;
+    if !s.active().is_some_and(|st| st.doc.mode == ColorMode::Bitmap) {
+        return c;
+    }
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let dot_gain_20 = s.color().settings.working_gray == craft_cms::Builtin::DotGain20Compat.id();
+    let (dst, cutoff) =
+        if dot_gain_20 { (std::sync::Arc::new(craft_cms::builtin::linear_gray().clone()), 0.30) } else { (s.color().working(ColorMode::Grayscale), 0.5) };
+    let gray = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts)
+        .ok()
+        .and_then(|t| {
+            let mut out = [0.0f32; 16];
+            (t.eval(&[c[0], c[1], c[2]], &mut out).is_ok() && out[0].is_finite()).then(|| out[0].clamp(0.0, 1.0))
+        })
+        .unwrap_or_else(|| photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]));
+    let bw = if gray <= cutoff { 0.0 } else { 1.0 };
+    [bw, bw, bw, c[3]]
 }
 
 /// The Brush's colour on a layer mask of an 8- or 16-bit Grayscale document (#17644): the
@@ -740,7 +765,7 @@ impl LiveStroke {
         erase_locked(&mut brush, lock, bg, bg_inks);
         if pencil && flag(p, "autoErase", false) {
             let fg = table.as_ref().map_or(fg, |t| table_color(t, fg));
-            apply_auto_erase(&mut brush, surf, pts.first(), fg, s.tools.background, bg_inks);
+            apply_auto_erase(&mut brush, surf, pts.first(), fg, pencil_bitmap_color(s, s.tools.background), bg_inks);
         }
         let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip);
         let symmetry = s.active().and_then(|st| st.symmetry.clone());
