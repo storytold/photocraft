@@ -1,12 +1,61 @@
 //! Keyboard shortcuts: the notation and lookup of a command's keys, the clipboard key fix, and the
 //! per-pass entry that runs the commands the runtime's keys fired.
 
+use std::sync::OnceLock;
+
 use craft::keymap::{Chord, Platform};
+use craft::ui::runtime::commands::ClipboardHandle;
 use egui::{Key, KeyboardShortcut, Modifiers};
 use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
+
+/// How a host reads pasteable clipboard text (#18254). Tests and shells that own the OS clipboard
+/// register this so type-edit paste does not wait on a window `RequestPaste` the control channel
+/// never answers. When set, its result wins over a platform fallback (including `None`).
+type ClipboardTextFn = fn() -> Option<String>;
+
+static CLIPBOARD_TEXT: OnceLock<ClipboardTextFn> = OnceLock::new();
+
+/// Register how to read pasteable clipboard text. The first call wins; later calls are ignored.
+pub fn set_clipboard_text_reader(reader: ClipboardTextFn) {
+    let _ = CLIPBOARD_TEXT.set(reader);
+}
+
+/// Clipboard text for a type-edit paste: the installed craft clipboard, else a host reader, else the OS.
+pub(crate) fn type_edit_clipboard_text(ctx: &egui::Context) -> Option<String> {
+    if let Ok(Some(text)) = ClipboardHandle::of(ctx).read_text()
+        && !text.is_empty()
+    {
+        return Some(text);
+    }
+    if let Some(read) = CLIPBOARD_TEXT.get() {
+        return read().filter(|text| !text.is_empty());
+    }
+    os_clipboard_text().filter(|text| !text.is_empty())
+}
+
+/// Plain text on the system clipboard, when this crate can read it without a window paste reply.
+fn os_clipboard_text() -> Option<String> {
+    #[cfg(all(target_os = "windows", not(target_arch = "wasm32")))]
+    {
+        use winsafe::{HWND, prelude::*};
+        let clip = HWND::NULL.OpenClipboard().ok()?;
+        let bytes = clip.GetClipboardData(winsafe::co::CF::UNICODETEXT).ok()?;
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).take_while(|unit| *unit != 0).collect();
+        String::from_utf16(&units).ok()
+    }
+    #[cfg(not(all(target_os = "windows", not(target_arch = "wasm32"))))]
+    {
+        None
+    }
+}
+
+/// Ask the window for clipboard text; a real key press gets `Event::Paste` next frame.
+fn request_type_edit_paste(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+}
 
 /// Parse `Cmd+Shift+N` style strings. `Cmd` maps to ⌘ on macOS and Ctrl elsewhere.
 pub fn parse(s: &str) -> Option<KeyboardShortcut> {
@@ -166,13 +215,18 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
     let text_selected = label_text_selected(ctx);
     let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
     if cfg!(target_os = "linux") {
+        let paste_text = typing.then(|| type_edit_clipboard_text(ctx)).flatten();
         raw.events.retain_mut(|e| {
             let egui::Event::Key { key: Key::Insert, pressed: true, modifiers: m, .. } = *e else { return true };
             match (m.ctrl, m.shift) {
                 (true, false) => *e = egui::Event::Copy,
-                // Text fields need the clipboard text: egui-winit reads it and sends a Paste event.
+                // Text fields need the clipboard text: read it now when a host can (#18254), else ask the window.
                 (false, true) if typing => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    if let Some(text) = paste_text.clone() {
+                        *e = egui::Event::Paste(text);
+                        return true;
+                    }
+                    request_type_edit_paste(ctx);
                     return false;
                 }
                 (false, true) => *e = press(Key::V, Modifiers::COMMAND),
@@ -186,8 +240,10 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
         // makes from the window's key and so never sends as key presses. A ⌘C / ⌘X / ⌘V press
         // here is the Mac menu's key equivalent (AppKit takes the key while Edit › Copy, Cut or
         // Paste is enabled), which a text field ignores: pasting text worked only while
-        // PhotoCraft's own clipboard was empty. Give those presses back as the events; Paste asks
-        // the window for the clipboard text, which arrives as a Paste event next frame.
+        // PhotoCraft's own clipboard was empty. Give those presses back as the events. Paste reads
+        // the clipboard text now when a host can (#18254, automation has no window paste reply);
+        // otherwise it asks the window, which arrives as a Paste event next frame.
+        let paste_text = type_edit_clipboard_text(ctx);
         raw.events.retain_mut(|e| {
             let egui::Event::Key { key, pressed: true, modifiers: m, .. } = *e else { return true };
             if !m.command || m.alt || m.shift {
@@ -197,7 +253,11 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
                 Key::C => *e = egui::Event::Copy,
                 Key::X => *e = egui::Event::Cut,
                 Key::V => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    if let Some(text) = paste_text.clone() {
+                        *e = egui::Event::Paste(text);
+                        return true;
+                    }
+                    request_type_edit_paste(ctx);
                     return false;
                 }
                 _ => {}
