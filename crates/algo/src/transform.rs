@@ -578,6 +578,43 @@ fn sample_crop_bilinear(plan: CropBilinearPlan, at: &impl Fn(i32, i32, usize) ->
     Ok(())
 }
 
+/// Price a crop Keys footprint before visiting source pixels. The caller shares this
+/// source-visit budget across its destination tile, including deeply reduced sparse inputs.
+fn sample_crop_keys(
+    keys: CropKeys,
+    position: [f64; 2],
+    scale: [f64; 2],
+    src_rect: Rect,
+    at: &impl Fn(i32, i32, usize) -> f64,
+    acc: &mut [f64],
+    samples: &mut usize,
+) -> Result<(), photocraft_raster::AllocationError> {
+    let [u, v] = position;
+    let [sx, sy] = scale;
+    let n = acc.len();
+    let xs = keys.spans(u, sx, (src_rect.x0, src_rect.x1 - 1))?;
+    let ys = keys.spans(v, sy, (src_rect.y0, src_rect.y1 - 1))?;
+    let count = |spans: &[crate::resample::CropKeySpan]| -> usize {
+        spans.iter().filter(|s| s.weight != 0.0).fold(0usize, |n, s| n.saturating_add((i64::from(s.end) - i64::from(s.start)).max(0) as usize))
+    };
+    *samples = (*samples).saturating_add(count(&xs).saturating_mul(count(&ys)));
+    if *samples > 1 << 26 {
+        return Err(photocraft_raster::AllocationError::SizeOverflow);
+    }
+    for ys in ys.iter().filter(|s| s.weight != 0.0) {
+        for xs in xs.iter().filter(|s| s.weight != 0.0) {
+            for yy in ys.start..ys.end {
+                for xx in xs.start..xs.end {
+                    for (c, value) in acc.iter_mut().enumerate().take(n) {
+                        *value += at(xx, yy, c) * xs.weight * ys.weight;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A cancelled `ctl` skips the remaining tiles; the caller discards the result.
 fn warp(
     src: &Surface,
@@ -810,29 +847,7 @@ fn warp(
                     }
                     Interp::Bicubic => {
                         if let Some(keys) = crop_keys {
-                            let xs = keys.spans(u, sx, (src_rect.x0, src_rect.x1 - 1))?;
-                            let ys = keys.spans(v, sy, (src_rect.y0, src_rect.y1 - 1))?;
-                            let count = |spans: &[crate::resample::CropKeySpan]| -> usize {
-                                spans
-                                    .iter()
-                                    .filter(|s| s.weight != 0.0)
-                                    .fold(0usize, |n, s| n.saturating_add((i64::from(s.end) - i64::from(s.start)).max(0) as usize))
-                            };
-                            crop_samples = crop_samples.saturating_add(count(&xs).saturating_mul(count(&ys)));
-                            if crop_samples > 1 << 26 {
-                                return Err(photocraft_raster::AllocationError::SizeOverflow);
-                            }
-                            for ys in ys.iter().filter(|s| s.weight != 0.0) {
-                                for xs in xs.iter().filter(|s| s.weight != 0.0) {
-                                    for yy in ys.start..ys.end {
-                                        for xx in xs.start..xs.end {
-                                            for (c, value) in acc.iter_mut().enumerate().take(n) {
-                                                *value += clamped(xx, yy, c) * xs.weight * ys.weight;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            sample_crop_keys(keys, [u, v], [sx, sy], src_rect, &clamped, &mut acc[..n], &mut crop_samples)?;
                         } else {
                             let (ix, iy) = (u.floor() as i32, v.floor() as i32);
                             let (wx, wy) = (bicubic(u - ix as f64), bicubic(v - iy as f64));
