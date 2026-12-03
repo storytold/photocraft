@@ -448,16 +448,51 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
     [g, g, g, c[3]]
 }
 
-/// The Brush's colour on a layer mask of an 8- or 16-bit Grayscale document (#17644): the
-/// foreground's grey in the document's grey space ([`pencil_gray_in_doc`]), as the reference
-/// paints it (RGB 0,200,0 writes 153 with the default Dot Gain 20 % profile), not its luma. The
-/// Eraser (it paints the background colour), other targets, 32-bit documents and other modes
-/// (not measured) keep the colour.
+/// The reference flat 8-bit grey level for an RGB colour painted onto a mask or channel of an 8-
+/// or 16-bit RGB document (#17637): `0.30 R + 0.59 G + 0.11 B` rounded ties-to-even onto an 8-bit
+/// level, so green `0,200,0` writes flat 118, blue `0,0,255` writes 28, red `255,0,0` writes 76,
+/// and every neutral grey stays unchanged (and 8-bit stroke dithering preserves exact 8-bit
+/// levels).
+fn mask_rgb_gray(c: [f32; 4]) -> [f32; 4] {
+    let level = ((0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])) * 255.0).round_ties_even();
+    let g = (level / 255.0).clamp(0.0, 1.0) as f32;
+    [g, g, g, c[3]]
+}
+
+/// The Brush's colour on a mask or channel target:
+/// - In an 8- or 16-bit Grayscale document (#17644), a layer mask takes the foreground's grey in
+///   the document's grey space ([`pencil_gray_in_doc`]), as the reference paints it (RGB 0,200,0
+///   writes 153 with the default Dot Gain 20 % profile).
+/// - In an 8- or 16-bit RGB document (#17637), a non-group layer mask (pixel or adjustment layer),
+///   an alpha channel, or Quick Mask takes the flat reference grey level ([`mask_rgb_gray`]).
+///
+/// The Eraser (it paints the background colour), smart filter masks, group masks, 32-bit
+/// documents and CMYK/Lab modes (not measured) keep the colour.
 fn mask_gray_in_doc(s: &Session, p: &Value, mut brush: BrushSettings) -> BrushSettings {
-    let on_mask = p.get("target").and_then(Value::as_str) == Some("mask");
-    let depth_measured = s.active().is_some_and(|st| st.doc.depth != photocraft_color::SampleType::F32);
-    if on_mask && !brush.erase && depth_measured {
+    use crate::channel_cmds::{Target, target_of};
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::LayerContent;
+
+    if brush.erase {
+        return brush;
+    }
+    let Some(st) = s.active() else { return brush };
+    if st.doc.depth == SampleType::F32 {
+        return brush;
+    }
+    let target = target_of(p);
+    if st.doc.mode == ColorMode::Grayscale && target == Target::Mask {
         brush.color = pencil_gray_in_doc(s, brush.color);
+    } else if st.doc.mode == ColorMode::Rgb {
+        let measured = match target {
+            Target::QuickMask => true,
+            Target::Alpha(i) => st.doc.channels.get(i).is_some_and(|c| c.spot.is_none()),
+            Target::Mask => layer_id(s, p).ok().and_then(|lid| st.doc.layer(lid)).is_some_and(|l| !matches!(l.content, LayerContent::Group(_))),
+            Target::Pixels | Target::FilterMask => false,
+        };
+        if measured {
+            brush.color = mask_rgb_gray(brush.color);
+        }
     }
     brush
 }
@@ -1756,6 +1791,10 @@ mod pencil_color_channel_grey_tests;
 #[cfg(test)]
 #[path = "../eraser_block_smoothing_tests.rs"]
 mod eraser_block_smoothing_tests;
+
+#[cfg(test)]
+#[path = "../brush_mask_gray_level_tests.rs"]
+mod brush_mask_gray_level_tests;
 
 #[cfg(test)]
 #[path = "color_replacement_modes_tests.rs"]
