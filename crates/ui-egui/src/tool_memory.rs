@@ -649,6 +649,13 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     let (lo, hi) = style_range(&o.marquee_style).into_inner();
     fit(&mut o.marquee_width, lo, hi, d.marquee_width);
     fit(&mut o.marquee_height, lo, hi, d.marquee_height);
+    // The pairs Fixed Ratio and Fixed Size keep while another Style is picked.
+    for (pair, style, def) in [(&mut o.marquee_ratio, "fixedRatio", d.marquee_ratio), (&mut o.marquee_size, "fixedSize", d.marquee_size)] {
+        let (lo, hi) = style_range(style).into_inner();
+        for (side, def) in pair.iter_mut().zip(def) {
+            fit(side, lo, hi, def);
+        }
+    }
     if !matches!(o.slice_style.as_str(), "normal" | "fixedRatio" | "fixedSize") {
         o.slice_style = d.slice_style.clone();
     }
