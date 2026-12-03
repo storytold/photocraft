@@ -118,10 +118,20 @@ fn reset_all(app: &mut PhotocraftApp) {
     // Every other painting tool gets its own starting brush. Left without one, it would take the
     // live brush when picked (`sync_tool_brush`), and the tools' starting tips differ (#11810).
     let (live, current) = (app.ui.brush_tool, (*app.session.tools.brush).clone());
+    let quick_selection = app.ui.tool_brushes.iter().find(|(tool, _)| *tool == Tool::QuickSelection).map(|(_, brush)| brush.clone());
     app.ui.tool_brushes = Tool::ALL
         .iter()
         .filter(|t| **t != live && crate::paint_mouse::has_brush_picker(**t))
-        .map(|t| (*t, crate::paint_mouse::fresh_brush(*t, &current)))
+        .map(|t| {
+            // Quick Selection keeps its own hardness, spacing and angle; never used, it gets its
+            // first-use tip (#12929).
+            let brush = match (*t, &quick_selection) {
+                (Tool::QuickSelection, Some(old)) => crate::paint_mouse::fresh_brush(*t, old),
+                (Tool::QuickSelection, None) => crate::paint_mouse::first_quick_selection_brush(&current),
+                _ => crate::paint_mouse::fresh_brush(*t, &current),
+            };
+            (*t, brush)
+        })
         .collect();
 }
 
