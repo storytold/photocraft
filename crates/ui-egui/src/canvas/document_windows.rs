@@ -7,7 +7,7 @@ use craft::behavior::kurbo::Size;
 use craft::host::target::WindowState;
 use craft::ui::canvas::ToolHost;
 use craft::ui::contract::{ShowContainer as _, SizeLimits};
-use craft::ui::runtime::windows::WindowHost;
+use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::ui::shell::{DocumentWindow, ScreenMode, Title, TitleBar, Wrapped};
 use craft::window::policy::Frame;
 use egui::{Rect, Vec2, vec2};
@@ -20,6 +20,50 @@ use crate::state::View;
 
 /// The smallest a document window gets: the Zoom Resizes Windows wrap never shrinks it below this.
 const MIN_SIZE: Vec2 = vec2(240.0, 160.0);
+
+/// A Standard-mode return keeps its document while the OS reopens the two floating windows.
+#[derive(Clone, Copy)]
+struct ScreenModeReturn {
+    document: DocId,
+    eligible: bool,
+    opening_frame: Option<u64>,
+    requested_frame: Option<u64>,
+}
+
+/// Each phase waits for one native host update, not a timer or an unbounded focus retry loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReturnFocus {
+    Request,
+    Wait,
+    Release,
+}
+
+impl ScreenModeReturn {
+    fn retarget(&mut self, document: DocId) {
+        if self.document != document {
+            self.document = document;
+            self.opening_frame = None;
+            self.requested_frame = None;
+        }
+    }
+
+    fn focus_step(&mut self, frame: u64, ready: bool, target_exists: bool, target_focused: bool, other_focused: bool) -> ReturnFocus {
+        let opened = *self.opening_frame.get_or_insert(frame);
+        if let Some(requested) = self.requested_frame {
+            // One completed root frame gives the host its opportunity to deliver the queued focus/attention request.
+            // A denied request must release focus-follow as well (native Wayland can only ask for attention).
+            if (ready && target_focused && !other_focused) || frame > requested { ReturnFocus::Release } else { ReturnFocus::Wait }
+        } else if ready && target_exists {
+            self.requested_frame = Some(frame);
+            ReturnFocus::Request
+        } else if frame > opened {
+            // Both window bodies have had a host update to publish facts; missing facts cannot hold focus forever.
+            ReturnFocus::Release
+        } else {
+            ReturnFocus::Wait
+        }
+    }
+}
 
 /// Whether a zoom edit in a window asks the window to wrap the image (Preferences › General › Zoom
 /// Resizes Windows): the preference is on, the zoom differs between `before` and `after` (compared
@@ -69,13 +113,63 @@ pub(crate) fn full_screen_shows_active(app: &PhotocraftApp) -> bool {
         && super::tabs::docked_document_indices(app).is_empty()
 }
 
+/// Records the last active document while its windows are hidden, and reads the pending Standard-mode return.
+fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) -> Option<ScreenModeReturn> {
+    let return_key = egui::Id::unique("screen mode floating document return");
+    if hidden {
+        // The measurement covers two ordinary floating windows. Keep other layouts and minimized windows on
+        // their existing focus path, and refresh the target when Ctrl+Tab changes it while full screen.
+        let minimized = ctx.input(|i| i.raw.viewports.iter().any(|(id, info)| *id != egui::ViewportId::ROOT && info.minimized == Some(true)));
+        // Once an unmeasured layout was observed, keep that choice while its OS windows are hidden.
+        let eligible = app.session.documents().len() == 2
+            && app.ui.document_windows.floating.len() == 2
+            && !minimized
+            && ctx.data(|data| data.get_temp::<ScreenModeReturn>(return_key).is_none_or(|pending| pending.eligible));
+        let returning = app.session.active().map(|st| ScreenModeReturn { document: st.doc.id, eligible, opening_frame: None, requested_frame: None });
+        ctx.data_mut(|data| match returning {
+            Some(returning) => {
+                data.insert_temp(return_key, returning);
+            }
+            None => {
+                data.remove::<ScreenModeReturn>(return_key);
+            }
+        });
+        return None;
+    }
+    ctx.data_mut(|data| {
+        if app.ui.view.screen_mode == ScreenMode::Standard {
+            let returning = data
+                .get_temp::<ScreenModeReturn>(return_key)
+                // A layout changed during reopening returns to its existing native focus path.
+                .filter(|pending| pending.eligible && app.session.documents().len() == 2 && app.ui.document_windows.floating.len() == 2)
+                .and_then(|mut pending| {
+                    // Ctrl+Tab, menu and control activations own the next focus request just as a pointer choice does.
+                    pending.retarget(app.session.active()?.doc.id);
+                    Some(pending)
+                });
+            if returning.is_none() {
+                data.remove::<ScreenModeReturn>(return_key);
+            }
+            returning
+        } else {
+            data.remove::<ScreenModeReturn>(return_key);
+            None
+        }
+    })
+}
+
 /// The floating document windows, each in its own OS window (or on the fallback layer where there is
 /// none). `ui` is the frame's root `Ui`: `DocumentWindow` is a container shown in a parent. None shows while the
 /// document area shows the active document full screen ([`full_screen_shows_active`]).
 pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    if full_screen_shows_active(app) {
+    let hidden = full_screen_shows_active(app);
+    let mut returning = screen_mode_return(app, ui.ctx(), hidden);
+    if hidden {
         return;
     }
+    let return_key = egui::Id::unique("screen mode floating document return");
+    let (mut target_viewport, mut target_focused, mut other_focused, mut windows_ready) = (None, false, false, true);
+    let (mut focused_document, mut ambiguous_focus) = (None, false);
     let windows: Vec<(u64, Rect)> = app.ui.document_windows.floating.iter().map(|(g, rect)| (g.id, *rect)).collect();
     let mut closed = Vec::new();
     let mut docked = Vec::new();
@@ -83,6 +177,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     for (id, rect) in windows {
         let shown = app.ui.document_windows.floating.iter().find(|(g, _)| g.id == id).and_then(|(g, _)| g.shown.or_else(|| g.documents.first().copied()));
         let Some(doc) = shown.and_then(|d| crate::canvas::tabs::document_index(app, d)) else { continue };
+        let document = app.session.documents()[doc].doc.id;
         let title = format!("{} — window {}", crate::canvas::tabs::titled_name(app, &app.session.documents()[doc]), id);
         // A New Window for Document keeps its own view beside the document's; any other floating window
         // draws the document's own view, which the Navigator, the status bar's zoom and the View commands
@@ -101,7 +196,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut view = start.clone();
         let mut dock = false;
         let mut bar_rect = None;
+        let mut clicked = false;
         let inner = DocumentWindow::new(title).first_placed(rect).overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
+            clicked |= ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed());
             if let Some(bar) = window_title_bar(ui, bar_title.clone()) {
                 if bar.close {
                     cx.request_close();
@@ -153,8 +250,29 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 super::tabs::close_document(app, ui.ctx(), doc_id);
             }
         }
-        if output.focus_gained && app.session.active_index() != Some(doc) {
+        if returning.is_some() && clicked {
+            // A click is an explicit document choice even if the window system has not acknowledged our focus ask.
+            returning = None;
+            ui.ctx().data_mut(|data| data.remove::<ScreenModeReturn>(return_key));
             app.session.set_active(doc);
+        }
+        if output.focus_gained && returning.is_none() && app.session.active_index() != Some(doc) {
+            app.session.set_active(doc);
+        }
+        if output.focused {
+            ambiguous_focus |= focused_document.is_some_and(|focused| focused != document);
+            focused_document = Some(document);
+        }
+        if let Some(returning) = returning {
+            let host = WindowHost::of(ui.ctx());
+            let viewport = host.viewport_of(output.response.id);
+            windows_ready &= viewport.and_then(|viewport| host.facts(viewport)).is_some();
+            if document == returning.document {
+                target_viewport = viewport;
+                target_focused = output.focused;
+            } else {
+                other_focused |= output.focused;
+            }
         }
         // A window that took the wanted size shows the whole image: centre it. One the work area capped
         // keeps the zoomed spot.
@@ -171,6 +289,57 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     for id in closed {
         close_window(app, id);
+    }
+    if let Some(mut returning) = returning {
+        let host = WindowHost::of(ui.ctx());
+        let still_floating = app.ui.document_windows.floating.iter().any(|(group, _)| group.documents.contains(&returning.document));
+        let active = app.session.active().map(|state| state.doc.id);
+        let mut release = !still_floating || !host.viewports_available() || active.is_none();
+        let mut follow_focused = false;
+        if !release {
+            if let Some(active) = active.filter(|active| *active != returning.document) {
+                // An explicit activation inside a window body also wins; collect the new target's facts next pass.
+                returning.retarget(active);
+                ui.ctx().data_mut(|data| data.insert_temp(return_key, returning));
+                ui.ctx().request_repaint();
+            } else {
+                let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+                match returning.focus_step(frame, windows_ready, target_viewport.is_some(), target_focused, other_focused) {
+                    ReturnFocus::Release => {
+                        release = true;
+                        follow_focused = true;
+                    }
+                    ReturnFocus::Request => {
+                        // Ask once, after both bodies, so a window opened later cannot steal the requested focus.
+                        let queued = target_viewport.is_some_and(|viewport| host.act(viewport, WindowAction::Focus));
+                        if queued {
+                            ui.ctx().data_mut(|data| data.insert_temp(return_key, returning));
+                            ui.ctx().request_repaint();
+                        } else {
+                            release = true;
+                            follow_focused = true;
+                        }
+                    }
+                    ReturnFocus::Wait => {
+                        ui.ctx().data_mut(|data| data.insert_temp(return_key, returning));
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+        }
+        if release {
+            ui.ctx().data_mut(|data| data.remove::<ScreenModeReturn>(return_key));
+            // A denied focus request may leave another window focused without a new focus-gained edge.
+            // Reconcile once on release, then future native focus gains use the ordinary path again.
+            if follow_focused
+                && !ambiguous_focus
+                && let Some(doc) = focused_document.and_then(|document| crate::canvas::tabs::document_index(app, document))
+                && app.session.active_index() != Some(doc)
+            {
+                app.session.set_active(doc);
+                ui.ctx().request_repaint();
+            }
+        }
     }
     // A window whose title bar was dropped on the main window's tabs goes back into them, its document in front.
     for (id, doc) in docked {
@@ -331,3 +500,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "screen_mode_return_active_document_tests.rs"]
+mod screen_mode_return_active_document_tests;
