@@ -1019,6 +1019,8 @@ mod move_shift_diagonal_tests;
 #[cfg(test)]
 mod layer_reveal_automation_tests;
 #[cfg(test)]
+mod layers_artboard_row_ctrl_click_tests;
+#[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
 mod layers_rows_tests;
