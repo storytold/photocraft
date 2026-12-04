@@ -2,8 +2,9 @@
 
 use photocraft_algo::transform::{Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_surface, warp_surface_with};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
+use photocraft_doc::text::{Orientation, TextShape};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
-use photocraft_geom::{Affine, Rect};
+use photocraft_geom::{Affine, Point, Rect};
 use photocraft_raster::{Interrupt, Surface};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -347,15 +348,48 @@ fn layers_param(doc: &Document, p: &Value) -> Result<Option<Vec<LayerId>>> {
     Ok(Some(crate::layer_multi_cmds::top_level(doc, &ids)))
 }
 
-/// The box Free Transform opens on the layers `ids` together: their frames ([`transform_frame`])
-/// joined, as Show Transform Controls draws it. Empty when none of them has anything to move.
-pub fn transform_frame_of(doc: &Document, ids: &[LayerId]) -> Rect {
-    ids.iter().filter_map(|id| doc.layer(*id)).map(|l| transform_frame(doc, l)).filter(|b| !b.is_empty()).fold(Rect::EMPTY, |a, b| a.union(&b))
+/// A horizontal paragraph contributes its text box, in document coordinates, to Free Transform.
+fn paragraph_frame(layer: &Layer) -> Option<Rect> {
+    if layer.frame.is_some() {
+        return None;
+    }
+    let LayerContent::Text(text) = &layer.content else { return None };
+    let TextShape::Box { x, y, width, height } = text.shape else { return None };
+    if text.orientation != Orientation::Horizontal || width <= 0.0 || height <= 0.0 || text.transform.inverse().is_none() {
+        return None;
+    }
+    let [x0, y0, width, height] = [x, y, width, height].map(f64::from);
+    let (x1, y1) = (x0 + width, y0 + height);
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| text.transform.apply(Point::new(x, y)));
+    if corners.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+        return None;
+    }
+    let [a, b, c, d] = corners;
+    Some(Rect::new(
+        a.x.min(b.x).min(c.x).min(d.x).floor() as i32,
+        a.y.min(b.y).min(c.y).min(d.y).floor() as i32,
+        a.x.max(b.x).max(c.x).max(d.x).ceil() as i32,
+        a.y.max(b.y).max(c.y).max(d.y).ceil() as i32,
+    ))
 }
 
-/// [`transform_bounds`] of the layers `ids` together.
+/// The box Free Transform opens on the layers `ids` together: their frames joined. Empty when
+/// none of them has anything to move.
+pub fn transform_frame_of(doc: &Document, ids: &[LayerId]) -> Rect {
+    ids.iter()
+        .filter_map(|id| doc.layer(*id))
+        .map(|l| paragraph_frame(l).unwrap_or_else(|| transform_frame(doc, l)))
+        .filter(|b| !b.is_empty())
+        .fold(Rect::EMPTY, |a, b| a.union(&b))
+}
+
+/// The source bounds of a transform command on the layers `ids` together.
 pub fn transform_bounds_of(doc: &Document, ids: &[LayerId]) -> Rect {
-    ids.iter().filter_map(|id| doc.layer(*id)).map(|l| transform_bounds(doc, l)).filter(|b| !b.is_empty()).fold(Rect::EMPTY, |a, b| a.union(&b))
+    ids.iter()
+        .filter_map(|id| doc.layer(*id))
+        .map(|l| paragraph_frame(l).unwrap_or_else(|| transform_bounds(doc, l)))
+        .filter(|b| !b.is_empty())
+        .fold(Rect::EMPTY, |a, b| a.union(&b))
 }
 
 /// The memory (bytes) a single Free Transform warp's result may take: Preferences › Performance ›
@@ -1087,7 +1121,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bicubic" (Photoshop's bicubic variants render as Bicubic),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask moves with its layer)}"##,
+        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bicubic" (Photoshop's bicubic variants render as Bicubic),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask moves with its layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,
@@ -1106,3 +1140,7 @@ mod reconciliation_tests;
 #[cfg(test)]
 #[path = "transform_cmds/transform_float_bilinear_tests.rs"]
 mod transform_float_bilinear_tests;
+
+#[cfg(test)]
+#[path = "transform_paragraph_type_frame_tests.rs"]
+mod transform_paragraph_type_frame_tests;
