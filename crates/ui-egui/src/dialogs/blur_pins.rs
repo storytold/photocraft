@@ -164,17 +164,11 @@ fn seeded(fields: &DialogFields, kind: BlurKind) -> bool {
     fields.contains(if kind == BlurKind::TiltShift { "centerX" } else { "pins" })
 }
 
-/// The pin objects under `pins`, in either form an untagged read gives: `Json(Array)` or `List([Json, ..])`.
+/// The pins under `pins`, whether kept as JSON or read back as untagged field values.
 fn json_pins(fields: &DialogFields) -> Vec<Value> {
     match fields.get("pins") {
         Some(FieldValue::Json(Value::Array(list))) => list.clone(),
-        Some(FieldValue::List(items)) => items
-            .iter()
-            .filter_map(|item| match item {
-                FieldValue::Json(v) => Some(v.clone()),
-                _ => None,
-            })
-            .collect(),
+        Some(FieldValue::List(items)) => items.iter().filter_map(|item| serde_json::to_value(item).ok()).collect(),
         _ => Vec::new(),
     }
 }

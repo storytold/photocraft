@@ -169,6 +169,19 @@ fn sequence_form_pin_opens_at_its_recorded_position() {
     assert_eq!((pins.pins[0].x, pins.pins[0].y, pins.pins[0].amount), (0.25, 0.5, 12.0));
 }
 
+#[test]
+fn deserialized_sequence_pins_survive_opening_and_saving() {
+    let fields: DialogFields = serde_json::from_value(json!({"pins": [[0.25, 0.5, 12.0], [0.75, 0.25, 8.0]]})).unwrap();
+    let bounds = [0.0, 0.0, 100.0, 100.0];
+    let pins = pins_of(&fields, BlurKind::Field, bounds);
+    assert_eq!(pins.pins.len(), 2);
+    assert_eq!((pins.pins[0].x, pins.pins[0].y, pins.pins[0].amount), (0.25, 0.5, 12.0));
+    assert_eq!((pins.pins[1].x, pins.pins[1].y, pins.pins[1].amount), (0.75, 0.25, 8.0));
+    let mut saved = DialogFields::new();
+    write_pins(&pins, |k, v| saved.set(k, v));
+    assert_eq!(pins_of(&saved, BlurKind::Field, bounds).pins, pins.pins);
+}
+
 /// Changes the smart object of the active layer, as an earlier version left its filter or its source.
 fn edit_smart<T>(app: &mut PhotocraftApp, change: impl FnOnce(&mut photocraft_doc::SmartObject) -> T) -> T {
     app.session
