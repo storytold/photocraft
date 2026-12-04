@@ -9,6 +9,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.delete.confirmation",
     "path.deleteAnchor.liveShape",
     "edit.assignProfile.layers",
+    "edit.freeTransform.videoLayer",
     "notes.delete.confirmation",
     "contentAwareMove.noPixelsSelected",
     "contentAwareFill.customSampling",
