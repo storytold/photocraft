@@ -8,14 +8,14 @@
 use std::sync::Arc;
 
 use craft::behavior::Axis;
-use craft::behavior::geometry::{SnapKind, SnapOptions, SnapTargets};
+use craft::behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::ui::canvas::Snap;
 use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_doc::{DocId, LayerId};
 use photocraft_engine::layer_multi_cmds::move_targets;
-use photocraft_engine::snap::{layer_rect, target_rect_of};
+use photocraft_engine::snap::{PointTypeGuides, layer_rect, point_type_guides, target_rect_of};
 
 use crate::PhotocraftApp;
 use crate::app::doc_queries::MovingLayers;
@@ -30,6 +30,8 @@ struct Key {
     exclude: Vec<LayerId>,
     /// The grid step's bits: the preferences change it without a document edit.
     grid: Option<[u64; 2]>,
+    /// Which font data the point-type targets could use, independent of document edits.
+    fonts: Option<(u64, bool)>,
 }
 
 /// The last built targets, kept at `PhotocraftApp::snap_cache`.
@@ -109,6 +111,28 @@ fn grid(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> (Point, Vec2) 
     (Point::ORIGIN, Vec2::new(x, y))
 }
 
+fn add_point_type_targets(targets: &mut SnapTargets, geometry: PointTypeGuides, previous: [f64; 4]) {
+    let [x0, y0, x1, y1] = geometry.glyphs.map(f64::round);
+    let [x, y] = geometry.origin;
+    let [left, top, right, bottom] = previous;
+    let edge = SnapKind::LayerEdge;
+    let center = SnapKind::LayerCenter;
+    for (along, position, kind, span) in [
+        (Axis::X, y, edge, (x, x1.max(x))),
+        (Axis::Y, x, edge, (y, y1.max(y))),
+        (Axis::Y, x0, edge, (y0, y1)),
+        (Axis::Y, x1, edge, (y0, y1)),
+        (Axis::X, y0, edge, (x0, x1)),
+        (Axis::X, y1, edge, (x0, x1)),
+        (Axis::Y, left.midpoint(right), center, (top, bottom)),
+        (Axis::X, top.midpoint(bottom), center, (left, right)),
+    ] {
+        let mut target = SnapTarget::new(along, position, kind);
+        target.span = Some(span);
+        targets.add(target);
+    }
+}
+
 fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[LayerId], grid: (Point, Vec2)) -> SnapTargets {
     let doc = &st.doc;
     let bounds = Rect::new(0.0, 0.0, doc.size.width as f64, doc.size.height as f64);
@@ -122,7 +146,11 @@ fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[Lay
                 continue;
             }
             if let Some(r) = target_rect_of(doc, l) {
-                t.add_rect(Rect::new(r[0], r[1], r[2], r[3]), SnapKind::LayerEdge, SnapKind::LayerCenter);
+                if let Some(geometry) = point_type_guides(doc, l) {
+                    add_point_type_targets(&mut t, geometry, r);
+                } else {
+                    t.add_rect(Rect::new(r[0], r[1], r[2], r[3]), SnapKind::LayerEdge, SnapKind::LayerCenter);
+                }
             }
         }
     }
@@ -143,7 +171,11 @@ pub(crate) fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> A
     let Some(st) = app.session.documents().get(idx) else { return Arc::new(SnapTargets::new()) };
     let options = options(app);
     let grid = grid(app, st);
-    let key = Key { doc: st.doc.id, revision: st.revision, options, exclude: exclude.to_vec(), grid: Some([grid.1.x.to_bits(), grid.1.y.to_bits()]) };
+    let fonts = options.layers.then(|| {
+        let generation = photocraft_text::fonts::shared_generation();
+        (generation, generation != 0 && photocraft_text::try_shared().is_some())
+    });
+    let key = Key { doc: st.doc.id, revision: st.revision, options, exclude: exclude.to_vec(), grid: Some([grid.1.x.to_bits(), grid.1.y.to_bits()]), fonts };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(c) = cache.as_ref().filter(|c| c.key == key) {
         return c.targets.clone();
@@ -209,3 +241,7 @@ pub(crate) fn smart_guide_color(app: &PhotocraftApp) -> Option<DataColor> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "snap_type_baseline_tests.rs"]
+mod snap_type_baseline_tests;
