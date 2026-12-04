@@ -585,12 +585,18 @@ fn a_selection_does_not_narrow_a_type_layers_frame() {
     s.execute("file.new", json!({"width": 200, "height": 120})).unwrap();
     s.execute("type.create", json!({"x": 20, "y": 60, "text": "Hello", "size": 36})).unwrap();
     let whole = active_bounds(&s);
+    // A point type layer's frame is its text box (#20036).
+    let text_box = {
+        let st = s.active().unwrap();
+        transform_frame(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
+    };
     s.execute("select.rect", json!({"x": whole.x0, "y": whole.y0, "width": whole.width() / 2, "height": whole.height()})).unwrap();
     let st = s.active().unwrap();
     let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
     assert_eq!(transform_bounds(&st.doc, l), whole, "the frame is the whole type layer");
     // Corners of the frame moved 10 px right: a pure translation of the whole text.
-    let q = [[whole.x0 + 10, whole.y0], [whole.x1 + 10, whole.y0], [whole.x1 + 10, whole.y1], [whole.x0 + 10, whole.y1]];
+    let b = text_box;
+    let q = [[b.x0 + 10, b.y0], [b.x1 + 10, b.y0], [b.x1 + 10, b.y1], [b.x0 + 10, b.y1]];
     s.execute("edit.transform", json!({"quad": q})).unwrap();
     let moved = active_bounds(&s);
     assert!(moved.x0.abs_diff(whole.x0 + 10) <= 1 && moved.width().abs_diff(whole.width()) <= 1, "{whole:?} -> {moved:?}");
@@ -627,8 +633,10 @@ fn the_frame_is_the_selections_own_bounds() {
     s.execute("file.new", json!({"width": 200, "height": 120})).unwrap();
     s.execute("type.create", json!({"x": 20, "y": 60, "text": "Hello", "size": 36})).unwrap();
     let whole = active_bounds(&s);
+    // A point type layer's frame is its text box (#20036).
+    let text_box = frame(&s).0;
     s.execute("select.rect", json!({"x": whole.x0, "y": whole.y0, "width": whole.width() / 2, "height": whole.height()})).unwrap();
-    assert_eq!(frame(&s), (whole, whole), "type moves whole");
+    assert_eq!(frame(&s), (text_box, whole), "type moves whole");
 }
 
 #[test]
