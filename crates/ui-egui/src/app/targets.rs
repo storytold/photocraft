@@ -81,8 +81,7 @@ impl PhotocraftApp {
             return false;
         }
         // The Mixer Brush with the content targeted does not treat the adjustment as a mask (#17750).
-        let adjustment_mask = adjustment_layer_active(st)
-            && !(self.ui.tool == crate::state::Tool::MixerBrush && !self.ui.mask_target && !layer_mask);
+        let adjustment_mask = adjustment_layer_active(st) && !(self.ui.tool == crate::state::Tool::MixerBrush && !self.ui.mask_target && !layer_mask);
         if self.ui.mask_target || layer_mask || adjustment_mask {
             return true;
         }
