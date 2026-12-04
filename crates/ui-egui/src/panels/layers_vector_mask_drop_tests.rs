@@ -91,3 +91,32 @@ fn a_vector_mask_drop_requires_confirmation_only_for_a_replacement() {
     assert_eq!(shape.path, before.0.unwrap().path);
     assert_eq!(mask(&h, "Source"), None);
 }
+
+#[test]
+fn reset_warning_dialogs_restores_a_dismissed_vector_mask_replacement_prompt() {
+    const PREF: &str = "layer.vectorMask.replace";
+    let mut h = setup();
+    let source = mask(&h, "Source").expect("the source has a vector mask");
+    let target = layer_id(h.state(), "Target");
+    h.state_mut().run("layer.vectorMask.hideAll", json!({"layer": target.0})).unwrap();
+    h.run_steps(3);
+
+    drop_on(&mut h, "Target", Modifiers::ALT);
+    let question = alerts::prompt_tagged::<ReplaceVectorMask>(h.state()).expect("the replacement asks for confirmation");
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, question, "skip", json!(true)).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, question).unwrap();
+    h.run_steps(3);
+    assert_eq!(mask(&h, "Target"), Some(source.clone()));
+    assert_eq!(mask(&h, "Source"), Some(source));
+    assert!(alerts::dismissed(h.state(), PREF));
+
+    drop_on(&mut h, "Target", Modifiers::ALT);
+    assert!(alerts::prompt_tagged::<ReplaceVectorMask>(h.state()).is_none(), "the saved choice suppresses the prompt");
+
+    let reset = h.state_mut().session.execute(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    assert_eq!(reset["reset"], json!(1));
+    assert!(!alerts::dismissed(h.state(), PREF));
+    drop_on(&mut h, "Target", Modifiers::ALT);
+    assert!(alerts::prompt_tagged::<ReplaceVectorMask>(h.state()).is_some(), "the warning returns after reset");
+}
