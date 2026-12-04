@@ -359,6 +359,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     p["target"] = crate::canvas::paint_target(app);
     crate::canvas::unsmoothed_line(&mut p, line);
     let pixels = crate::brush_refusal::pixels_target(&p["target"]);
+    let mask = crate::brush_refusal::mask_target(&p["target"]);
     let result = app.run(cmd, p);
     app.retouch_from_live = matches!(&result, Ok(r) if r.get("fromLive").and_then(Value::as_bool) == Some(true));
     match result {
@@ -374,14 +375,20 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         // one lands here, the job one in [`crate::jobs_ui`]'s end (#12555).
         Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
         Ok(_) => {}
-        // The Art History Brush's source refusals are alerts with OK, for pixel and layer-mask
-        // targets (#12638, #18337), and not in the status bar as well; alpha channel and Quick Mask
-        // targets keep the status bar. Erase to History reports a source in the wrong colour mode
-        // the same way.
+        // The Art History Brush's source refusals are alerts with OK, for pixel and measured
+        // layer-mask targets (#12638, #18337), and not in the status bar as well; alpha channel
+        // and Quick Mask targets keep the status bar. Erase to History reports a source in the
+        // wrong colour mode the same way.
         Err(e)
             if (tool == Tool::ArtHistoryBrush
-                && (pixels || crate::brush_refusal::mask_target(&p["target"]))
-                && e.starts_with("Could not use the art history brush because"))
+                && ((pixels && e.starts_with("Could not use the art history brush because"))
+                    || (mask
+                        && matches!(
+                            e.as_str(),
+                            "Could not use the art history brush because the history state lacks a corresponding channel."
+                                | "Could not use the art history brush because the target layer is hidden."
+                                | "Could not use the art history brush because the layer is locked."
+                        ))))
                 || (tool == Tool::HistoryBrush && e == photocraft_engine::history_source::ERASER_MODE_MISMATCH) =>
         {
             app.ui.status.clear();
