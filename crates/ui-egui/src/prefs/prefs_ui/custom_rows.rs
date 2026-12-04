@@ -16,7 +16,7 @@ use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::preferences::PathSetting;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::{Env, Word, system_appearance};
+use craft::ui::runtime::env::{Env, Label, Word, system_appearance};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::{GroupBox, Section};
 use craft::ui::style::TypeRole;
@@ -24,9 +24,9 @@ use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
-use super::fields::{PrefPages, RESET_WARNING_DIALOGS_ROW, choice_label};
+use super::fields::{PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
 use super::{PhotocraftApp, prefs};
-use craft::ui::patterns::preferences::{CustomSettings, SettingsDraft};
+use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
 use photocraft_engine::prefs::{RawSharpen, RawSharpenAmount};
 
 pub(super) mod artboard_guides;
@@ -124,6 +124,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             "tools.tabletInput" => tablet_input_row(ui, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
+            RECENT_FONTS => recent_fonts_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
@@ -234,12 +235,38 @@ fn choices_of(path: &str) -> Vec<(String, String)> {
 /// A modal validation message left by a custom numeric row for the dialog host.
 #[derive(Clone, Default)]
 pub(super) struct RangeNotice {
-    pub(super) title: &'static str,
+    pub(super) title: Label,
     pub(super) message: String,
+    pub(super) error_icon: bool,
 }
 
 pub(super) fn range_alert_id() -> egui::Id {
     egui::Id::unique("photocraft.preferences.range-alert")
+}
+
+fn recent_fonts_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let Some((lo, hi)) = prefs::range(RECENT_FONTS) else { return };
+    let stored: u32 = draft.get(RECENT_FONTS).unwrap_or_else(|| prefs::TypePrefs::default().recent_fonts);
+    let env = Env::of(ui);
+    let reader = env.units().reader(None);
+    let mut codec = NumberCodec::new(reader.clone(), 0);
+    if env.format().separators() == (',', Some('.')) {
+        // This field drops grouping periods even when they precede fewer than three digits.
+        codec = codec.parse_with(move |text| reader.read(&text.replace('.', ""), Some(f64::from(stored))).ok());
+    }
+    let label = Word::keyed("setting.type.recentFonts", "Recent fonts");
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).show(ui);
+    if let Some(next) = shown.edit.events.landed().copied().flatten()
+        && next as u32 != stored
+    {
+        draft.set(RECENT_FONTS, &(next as u32));
+    }
+    if shown.out_of_range.is_some() {
+        let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
+        let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+        let title = env.words::<PreferencesWords>().title.as_str().to_owned().into();
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title, message, error_icon: true }));
+    }
 }
 
 /// RAW Defaults › Resolution: whole numbers within [`prefs::RawDefaults::RESOLUTION`], as the reference application's
@@ -262,7 +289,7 @@ fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         // The sentence of a value with a unit: the reference words this field's alert with "A value".
         let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
         let message = env.words::<TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
-        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: "PhotoCraft", message }));
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: "PhotoCraft".into(), message, ..Default::default() }));
     }
 }
 
@@ -366,7 +393,7 @@ fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, (lo, hi): (f64, f64),
         let low = units.number_ungrouped(lo, decimals..=decimals);
         let high = units.number_ungrouped(hi, decimals..=decimals);
         let message = template.fill(&[("low", &low), ("high", &high)]);
-        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences"), message }));
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences").into(), message, ..Default::default() }));
     }
     shown.edit.events.landed().cloned().flatten()
 }
@@ -714,3 +741,7 @@ mod cursors_page_layout_tests;
 
 #[cfg(test)]
 mod raw_resolution_alert_tests;
+
+#[cfg(test)]
+#[path = "recent_fonts_range_tests.rs"]
+mod recent_fonts_range_tests;

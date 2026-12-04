@@ -260,7 +260,8 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "New"], "Artboard…", None, "layer.new.artboard"),
     (&["Layer", "New"], "Artboard from Group", None, "layer.new.artboardFromGroup"),
     (&["Layer", "New"], "Artboard from Layers…", None, "layer.new.artboardFromLayers"),
-    (&["Layer", "New"], "Frame from Layers", None, "layer.new.frameFromLayers"),
+    (&["Layer", "New"], "Frame from Layers…", None, "layer.new.frameFromLayers"),
+    (&["Layer", "New"], "Convert to Frame", None, "layer.frame.convert"),
     (&["Layer", "New"], "---", None, "---"),
     (&["Layer", "New"], "Layer Via Copy", Some("Cmd+J"), "layer.new.layerViaCopy"),
     (&["Layer", "New"], "Layer Via Cut", Some("Cmd+Shift+J"), "layer.new.layerViaCut"),
@@ -844,3 +845,7 @@ mod stack_mode_none_position_tests;
 #[cfg(test)]
 #[path = "menus/type_menu_groups_tests.rs"]
 mod type_menu_groups_tests;
+
+#[cfg(test)]
+#[path = "menu_catalog/convert_to_frame_entry_tests.rs"]
+mod convert_to_frame_entry_tests;
