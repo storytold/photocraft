@@ -226,6 +226,9 @@ fn indexed_threshold_keeps_locked_partial_alpha() {
     assert!((px[3] - 0.25).abs() < 0.01, "locked partial alpha kept, got {px:?}");
 }
 
+/// A colour mode's name and the fixture that opens a document in it.
+type NamedSession = (&'static str, fn() -> Session);
+
 /// Every pixel of layer 0 of `doc`, as `snapshot_pixels` reads the session.
 fn doc_pixels(doc: &Document) -> Vec<[u8; 3]> {
     let surf = doc.layers[0].surface().unwrap();
@@ -248,7 +251,7 @@ fn threshold_live_preview_shows_what_is_committed() {
         json!({"points": [[30, 40], [50, 44]], "size": 20, "hardness": 0, "opacity": 40, "snapshot": 0}),
         json!({"points": [[40, 40]], "size": 20, "hardness": 0, "opacity": 100, "flow": 10, "snapshot": 0}),
     ];
-    let sessions: [(&str, fn() -> Session); 2] = [("Indexed", indexed_session), ("Bitmap", || bitmap_session("#ffffff"))];
+    let sessions: [NamedSession; 2] = [("Indexed", indexed_session), ("Bitmap", || bitmap_session("#ffffff"))];
     for (name, session) in sessions {
         for p in &strokes {
             let mut s = session();
