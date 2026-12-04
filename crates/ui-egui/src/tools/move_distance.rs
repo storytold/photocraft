@@ -93,10 +93,12 @@ fn duplicate_drag(app: &PhotocraftApp) -> Option<(Rect, Rect)> {
 /// Shows the measurements over the canvas `rect`, in the Smart Guides colour. `pointer` is the
 /// screen hover position.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, pointer: Option<egui::Pos2>) {
-    let command = craft::ui::runtime::pointer::mods(ui.ctx()).cmd;
+    let modifiers = craft::ui::runtime::pointer::mods(ui.ctx());
+    // Alt reserves hover for duplication. An active duplicate drag still supplies its own distances.
+    let measure_hover = modifiers.cmd && !modifiers.alt;
     let pressed = crate::canvas::tools::in_gesture(app);
     let at = pointer.and_then(|p| crate::canvas::document_display::doc_point_at(app, p)).map(|p| [p.x, p.y]);
-    let Some((a, b)) = current(app, at, command, pressed) else { return };
+    let Some((a, b)) = current(app, at, measure_hover, pressed) else { return };
     let Some(st) = app.session.active() else { return };
     let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
     let ur = &app.session.prefs().units_and_rulers;
@@ -202,3 +204,7 @@ mod tests {
 #[cfg(test)]
 #[path = "move_distance_self_tests.rs"]
 mod move_distance_self_tests;
+
+#[cfg(test)]
+#[path = "move_distance_ctrl_alt_tests.rs"]
+mod move_distance_ctrl_alt_tests;
