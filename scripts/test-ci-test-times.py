@@ -71,6 +71,14 @@ class TestTimes(unittest.TestCase):
         self.assertEqual(times.vanished(old, {'linux': ['bin\tlinux\tgpu::it\t1\t2.00']}), {})
 
 
+    def test_non_numeric_run_is_rejected_before_fetching(self):
+        with patch.object(times.sys, 'argv', ['ci-test-times.py', 'not-a-run']):
+            with patch.object(times, 'gh') as gh:
+                with self.assertRaises(SystemExit) as failure:
+                    times.main()
+                self.assertEqual(failure.exception.code, 2)
+                gh.assert_not_called()
+
     def refresh(self, jobs, table, *, error=None, log=LOG, force=False, status='completed'):
         run = {'event': 'push', 'headBranch': 'main', 'status': status, 'jobs': jobs}
         job_logs = [log] * len(jobs) if isinstance(log, str) else log

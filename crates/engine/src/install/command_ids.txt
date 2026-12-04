@@ -949,6 +949,8 @@ file.package
 file.export.pathsToIllustrator
 edit.installedProfiles
 layer.selectInRect
+move.showPreviousLayerBoundary
+move.showNextLayerBoundary
 layer.pickAt
 layer.selectAbove
 layer.selectBelow
@@ -1020,3 +1022,7 @@ actions.delete
 actions.toggle
 actions.rename
 actions.setColor
+curves.presets.list
+curves.presets.save
+curves.presets.load
+curves.presets.delete

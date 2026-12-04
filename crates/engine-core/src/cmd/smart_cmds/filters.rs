@@ -85,7 +85,17 @@ pub(crate) fn add_smart_filter_in(
         sm.smart_filters.push(sf);
         return refresh_or_fail_in(doc, id, ctx);
     }
-    let bounds = selection.map(Surface::content_bounds).filter(|b| !b.is_empty()).unwrap_or(canvas);
+    // Applied to the cache, not rendered from the source: a Blur Gallery filter's pins are fractions of the canvas, not
+    // of the object, and it is recorded as such.
+    let mut sf = sf;
+    if super::is_blur_gallery(&sf.command)
+        && let Some(map) = sf.params.as_object_mut()
+    {
+        map.insert(super::PIN_SPACE.into(), json!("canvas"));
+    }
+    // A Blur Gallery filter's pins are fractions of the canvas whatever the selection is, as recorded (the re-render and the dialog, which ignores the selection on a smart layer, read them so too).
+    let blur_gallery = super::is_blur_gallery(&sf.command);
+    let bounds = selection.map(Surface::content_bounds).filter(|b| !b.is_empty() && !blur_gallery).unwrap_or(canvas);
     let cache = sm.cache.as_ref().ok_or_else(|| other("smart object has no pixels"))?;
     let out = crate::filters::apply_filter_to_surface_in(&sf.command, &sf.params, cache, bounds, selection, canvas, ctx)?
         .ok_or_else(|| other(format!("unknown filter {}", sf.command)))?;
@@ -220,7 +230,13 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(params) = edited_params {
             f.params = params;
         } else if replace {
+            // A Blur Gallery filter keeps the space its pins were recorded in unless the new params choose one: an
+            // editor that holds the filter's settings may not know it, and dropping it would move the blur.
+            let space = f.params.get(super::PIN_SPACE).cloned().filter(|_| super::is_blur_gallery(&f.command));
             f.params = new;
+            if let (Some(space), Some(map)) = (space, f.params.as_object_mut()) {
+                map.entry(super::PIN_SPACE).or_insert(space);
+            }
         } else {
             match (&mut f.params, new) {
                 (Value::Object(old), Value::Object(n)) => old.extend(n),

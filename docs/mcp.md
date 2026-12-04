@@ -52,7 +52,8 @@ restarts or moves to another port.
 - **`--bridge` (or `PHOTOCRAFT_CONTROL_PORT`):** a `photocraft --control` app, as before.
 
 A session that went headless stays headless until the MCP client restarts it, so documents don't
-move under the agent. In the Flatpak the connection needs
+move under the agent. Save any headless work you want to keep before restarting the session.
+In the Flatpak the connection needs
 `flatpak override --user --share=network ai.storyteller.photocraft`.
 
 When `mcp` starts the app, macOS goes through LaunchServices (`open -a`) and Windows through
