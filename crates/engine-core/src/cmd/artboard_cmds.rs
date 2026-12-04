@@ -443,6 +443,9 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
         let root_at = |o: LayerId| doc.path_of(o).and_then(|path| path.first().copied()).ok_or(EngineError::NoLayer(o));
         let group_at = root_at(id)?;
         let at: Vec<usize> = others.iter().map(|o| root_at(*o)).collect::<Result<_>>()?;
+        // Their clip groups, read before they leave the root, so a moved clipped layer that lands on
+        // the group's own layers is released (as `layer.moveTo` releases it).
+        let clips = crate::clip_group::Before::read(doc, &others);
         let (mut below, mut above) = (Vec::new(), Vec::new());
         for (o, at) in others.iter().zip(at) {
             let layer = doc.remove(*o).ok_or(EngineError::NoLayer(*o))?;
@@ -457,6 +460,9 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
         // As in the reference application, the new artboard is Normal at 100 % whatever the group had.
         l.blend = photocraft_color::BlendMode::Normal;
         l.opacity = 1.0;
+        if !others.is_empty() {
+            crate::clip_group::settle(doc, &others, &clips, false);
+        }
         let shift = fit_canvas(doc);
         *active = Some(id);
         Ok((rect, shift))
@@ -473,10 +479,11 @@ fn is_plain_group(doc: &Document, id: LayerId) -> bool {
 }
 
 /// Does Artboard from Group, called directly with `p`, leave the document alone (its layer is not
-/// a plain group: a no-op, or an error when no layer has that id)? `Session::dispatch`
+/// a group it can convert: a no-op, an error when no layer has that id, or a hidden or fully locked
+/// nested group it refuses)? `Session::dispatch`
 /// then leaves a floating selection floating: no drop and no History step (#14560).
 pub(crate) fn from_group_does_nothing(s: &Session, p: &Value) -> bool {
-    p.is_object() && s.active().is_some_and(|d| crate::commands::layer_param(s, p).is_ok_and(|id| !is_plain_group(&d.doc, id)))
+    p.is_object() && s.active().is_some_and(|d| crate::commands::layer_param(s, p).is_ok_and(|id| group_source(&d.doc, id).is_err()))
 }
 
 /// The selected layers Artboard from Group takes in with the group `id` (#14560), bottom to top:

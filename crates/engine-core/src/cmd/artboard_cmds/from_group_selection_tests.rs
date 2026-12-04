@@ -241,3 +241,65 @@ fn an_artboard_in_the_selection_counts_as_another_group() {
         assert_eq!(board(&d.s, d.group), Some([100, 100, 500, 350]), "{depth} bit: the group's own bounds");
     }
 }
+
+#[test]
+fn a_moved_clipped_layer_leaves_a_base_that_stays_outside() {
+    for depth in [8, 16, 32] {
+        let mut d = document(depth);
+        // "Clip" is clipped to Green, above the group. Only the group and "Clip" are selected.
+        let clip = d
+            .s
+            .edit("Clip", |doc, _| {
+                let mut l = square(doc, "Clip", GREEN, [1.0, 1.0, 0.0, 1.0]);
+                l.clipped = true;
+                Ok(doc.insert_above(None, l))
+            })
+            .unwrap();
+        select(&mut d.s, &[d.group, clip], d.group);
+        d.s.execute(CMD, json!({})).unwrap();
+        assert_eq!(children(&d.s, d.group), ["Red", "Blue", "Clip"], "{depth} bit: Clip moved in");
+        let doc = &d.s.active().unwrap().doc;
+        assert!(!doc.layer(clip).unwrap().clipped, "{depth} bit: Clip no longer clips to Blue; its base Green stayed outside");
+    }
+}
+
+#[test]
+fn a_clipped_layer_moved_in_with_its_base_stays_clipped() {
+    let mut d = document(8);
+    let clip = d
+        .s
+        .edit("Clip", |doc, _| {
+            let mut l = square(doc, "Clip", GREEN, [1.0, 1.0, 0.0, 1.0]);
+            l.clipped = true;
+            Ok(doc.insert_above(None, l))
+        })
+        .unwrap();
+    select(&mut d.s, &[d.group, d.green, clip], d.group);
+    d.s.execute(CMD, json!({})).unwrap();
+    assert_eq!(children(&d.s, d.group), ["Red", "Blue", "Green", "Clip"]);
+    assert!(d.s.active().unwrap().doc.layer(clip).unwrap().clipped, "Clip still clips to Green");
+}
+
+#[test]
+fn a_refused_nested_group_leaves_a_floating_selection_floating() {
+    let mut d = document(8);
+    // "Inner" inside a fully locked "Group 1": Artboard from Group refuses it (#14559).
+    let inner = d
+        .s
+        .edit("Inner", |doc, _| {
+            let inner = Layer::group("Inner", vec![]);
+            let id = inner.id;
+            let g = doc.layer_mut(d.group).unwrap();
+            g.children_mut().unwrap().push(inner);
+            g.locks.all = true;
+            Ok(id)
+        })
+        .unwrap();
+    select(&mut d.s, &[d.green], d.green);
+    d.s.execute("select.rect", json!({"x": 650, "y": 50, "width": 100, "height": 100})).unwrap();
+    d.s.execute("select.float", json!({"dx": 10, "dy": 0})).unwrap();
+    let before = steps(&d.s);
+    assert!(d.s.execute(CMD, json!({"layer": inner.0})).is_err(), "a locked nested group is refused");
+    assert!(crate::float_cmds::floating(d.s.active().unwrap()).is_some(), "the piece still floats");
+    assert_eq!(steps(&d.s), before, "no history step");
+}
