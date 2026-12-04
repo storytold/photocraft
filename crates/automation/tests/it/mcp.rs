@@ -1,5 +1,6 @@
 //! Spin the MCP server in-process (tokio duplex), call tools as a client.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 
 use base64::Engine as _;
@@ -1290,24 +1291,34 @@ async fn bridge_previews_reject_document_indices() {
     assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));
 }
 
-/// Bridge mode runs Replace Contents on the app's active document, so an `index` is refused
-/// before anything reaches the app rather than dropped (it would replace another document's
-/// contents); without one the command is forwarded as before.
+pub(super) const HEADLESS_FILE_TOOLS: [(&str, &str); 5] = [
+    ("doc_place", "path"),
+    ("doc_replace_smart_object", "path"),
+    ("doc_import_data_sets", "path"),
+    ("doc_export_layers", "dir"),
+    ("doc_export_data_sets", "dir"),
+];
+
 #[tokio::test(flavor = "multi_thread")]
-async fn bridge_replace_smart_object_rejects_a_document_index() {
+async fn bridge_hides_and_refuses_headless_file_tools() {
     let (addr, app) = fake_app().await;
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
-    let refused = call(&client, "doc_replace_smart_object", json!({"path": "new.png", "index": 1})).await;
-    assert_eq!(refused.is_error, Some(true), "{}", text(&refused));
-    assert!(text(&refused).contains("index"), "{}", text(&refused));
-    let forwarded = call(&client, "doc_replace_smart_object", json!({"path": "new.png", "layer": 7})).await;
-    assert_ne!(forwarded.is_error, Some(true), "{}", text(&forwarded));
+    // Open the mock app's single connection so it can report everything it saw.
+    assert_eq!(call(&client, "ui_inspect", json!({})).await.is_error, Some(false));
+    let tools = client.list_all_tools().await.unwrap();
+    for (name, argument) in HEADLESS_FILE_TOOLS {
+        assert!(!tools.iter().any(|tool| tool.name == name), "{name}");
+        for params in [json!({(argument): "example"}), json!({(argument): "example", "index": 1})] {
+            let result = call(&client, name, params).await;
+            assert_eq!(result.is_error, Some(true), "{name}: {}", text(&result));
+            assert!(text(&result).contains("headless"), "{name}: {}", text(&result));
+        }
+    }
     client.cancel().await.unwrap();
     let seen = tokio::time::timeout(std::time::Duration::from_secs(5), app).await.unwrap().unwrap();
-    let executed: Vec<&Value> = seen.iter().filter(|request| request["method"] == "engine.execute").collect();
-    assert_eq!(executed.len(), 1, "the indexed call must not reach the app: {seen:?}");
-    assert_eq!(executed[0]["params"]["command"], "layer.smartObjects.replaceContents");
-    assert_eq!(executed[0]["params"]["params"], json!({"path": "new.png", "layer": 7}));
+    let commands: Vec<_> =
+        seen.iter().filter_map(|request| request["method"].as_str()).filter(|method| !matches!(*method, "auth" | "auth.challenge")).collect();
+    assert_eq!(commands, ["ui.inspect"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1581,49 +1592,54 @@ async fn convention_tool_hints_match_what_each_tool_does() {
     const READ: (bool, bool, bool) = (true, false, true);
     const ADDS: (bool, bool, bool) = (false, false, false);
     const EDITS: (bool, bool, bool) = (false, true, false);
-    let expected = [
+    let shared = [
         ("agent_folders", READ),
         ("command_list", READ),
         ("doc_inspect", READ),
         ("session_list", READ),
         ("render_preview", READ),
         ("doc_render_preview", READ),
-        ("ui_inspect", READ),
-        ("ui_screenshot", READ),
         ("jobs_list", READ),
         ("doc_new", ADDS),
         ("doc_open", ADDS),
-        ("doc_place", ADDS),
-        ("doc_export_layers", ADDS),
-        ("doc_export_data_sets", ADDS),
         ("doc_select", (false, false, true)),
         ("doc_save", EDITS),
-        ("doc_replace_smart_object", EDITS),
         ("doc_export", EDITS),
         ("doc_close", EDITS),
-        ("doc_import_data_sets", EDITS),
         ("command_run", EDITS),
         ("command_batch", EDITS),
         ("jobs_cancel", EDITS),
-        ("ui_pointer", EDITS),
-        ("ui_menu_invoke", EDITS),
-        ("ui_set", EDITS),
-        ("control_call", EDITS),
     ];
-    let client = connect(PhotocraftMcp::bridge("127.0.0.1:1", CONTROL_TOKEN).unwrap()).await;
-    let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), expected.len(), "classify every tool here");
-    for tool in tools {
-        let value = serde_json::to_value(&tool).unwrap();
-        let hints = &value["annotations"];
-        let actual = (hints["readOnlyHint"] == true, hints["destructiveHint"] == true, hints["idempotentHint"] == true);
-        let want = expected.iter().find(|(name, _)| *name == tool.name).map(|(_, hints)| *hints);
-        assert_eq!(Some(actual), want, "{}: {hints}", tool.name);
-        assert_eq!(hints["openWorldHint"], false, "{}", tool.name);
-        let description = tool.description.as_deref().unwrap_or_default();
-        assert!(!description.contains("  "), "{}: a run of spaces in {description:?}", tool.name);
+    let headless_only = [
+        ("doc_place", ADDS),
+        ("doc_export_layers", ADDS),
+        ("doc_export_data_sets", ADDS),
+        ("doc_replace_smart_object", EDITS),
+        ("doc_import_data_sets", EDITS),
+    ];
+    let bridge_only =
+        [("ui_inspect", READ), ("ui_screenshot", READ), ("ui_pointer", EDITS), ("ui_menu_invoke", EDITS), ("ui_set", EDITS), ("control_call", EDITS)];
+    for (mode, server, extra) in [
+        ("headless", PhotocraftMcp::headless(), headless_only.as_slice()),
+        ("bridge", PhotocraftMcp::bridge("127.0.0.1:1", CONTROL_TOKEN).unwrap(), bridge_only.as_slice()),
+    ] {
+        let mut expected: BTreeMap<_, _> = shared.iter().chain(extra).copied().collect();
+        let client = connect(server).await;
+        for tool in client.list_all_tools().await.unwrap() {
+            let name = tool.name.as_ref();
+            let (read_only, destructive, idempotent) = expected.remove(name).unwrap_or_else(|| panic!("unexpected or duplicate {mode} tool: {name}"));
+            let value = serde_json::to_value(&tool).unwrap();
+            let hints = &value["annotations"];
+            assert_eq!(hints["readOnlyHint"], read_only, "{mode} {name}: {hints}");
+            assert_eq!(hints["destructiveHint"], destructive, "{mode} {name}: {hints}");
+            assert_eq!(hints["idempotentHint"], idempotent, "{mode} {name}: {hints}");
+            assert_eq!(hints["openWorldHint"], false, "{mode} {name}");
+            let description = tool.description.as_deref().unwrap_or_default();
+            assert!(!description.contains("  "), "{mode} {name}: a run of spaces in {description:?}");
+        }
+        assert!(expected.is_empty(), "missing {mode} tools: {:?}", expected.keys());
+        client.cancel().await.unwrap();
     }
-    client.cancel().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
