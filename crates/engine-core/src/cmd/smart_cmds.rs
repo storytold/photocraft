@@ -148,7 +148,7 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
     }
     let parent = doc.id;
     let contents: Vec<SmartContentsId> = ids.iter().map(|id| smart(doc, *id).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
-    s.edit("Embed All Linked", |doc, _| {
+    s.edit("Embed All Linked Smart Objects", |doc, _| {
         for (id, src) in ids.iter().zip(sources) {
             smart_mut(doc, *id)?.source = src;
             refresh_or_fail(doc, *id)?;
@@ -161,6 +161,13 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
+fn can_update_all_contents(s: &Session) -> std::result::Result<(), String> {
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed) && !doc.walk().iter().any(|(_, _, layer)| matches!(&layer.content, LayerContent::Smart(_))) {
+        return Err("the document has no smart object".into());
+    }
+    Ok(())
+}
 fn has_smart_filters(s: &Session) -> std::result::Result<(), String> {
     if active_smart(s)?.smart_filters.is_empty() { Err("the smart object has no smart filters".into()) } else { Ok(()) }
 }
@@ -172,12 +179,16 @@ fn has_filter_mask(s: &Session) -> std::result::Result<(), String> {
     active_smart(s)?.filter_mask.as_ref().map(|_| ()).ok_or_else(|| "the smart object has no filter mask".into())
 }
 fn convertible(s: &Session) -> std::result::Result<(), String> {
-    let d = s.active().ok_or("no document open")?;
-    let id = d.active_layer.ok_or("no active layer")?;
-    d.doc.layer(id).map(|_| ()).ok_or_else(|| "no active layer".into())
+    let mode = s.active().ok_or("no document open")?.doc.mode;
+    match mode {
+        ColorMode::Bitmap => return Err("Convert to Smart Object is unavailable in Bitmap mode".into()),
+        ColorMode::Indexed => return Err("Convert to Smart Object is unavailable in Indexed Color mode".into()),
+        _ => {}
+    }
+    super::enabled::has_layer(s)
 }
 fn not_smart(s: &Session) -> std::result::Result<(), String> {
-    convertible(s)?;
+    super::enabled::has_layer(s)?;
     if active_smart(s).is_ok() { Err("the layer is already a smart object".into()) } else { Ok(()) }
 }
 
@@ -198,6 +209,8 @@ mod contents;
 mod filters;
 mod placing;
 mod rendering;
+#[cfg(test)]
+mod reset_transform_noop_tests;
 mod source;
 
 pub(crate) use contents::on_close;
@@ -207,7 +220,7 @@ use filters::smart_mut;
 pub(crate) use filters::{add_smart_filter, add_smart_filter_in, filter_mask_paintable, filter_mask_surface, refresh_after_filter_mask_edit};
 use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
 pub use placing::detach_psd;
-pub(crate) use placing::{affine_homography, set_placement, shift_smart, transform_placement};
+pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement, shift_smart, transform_placement};
 use placing::{convert, reset_transform, shift_layer, via_copy};
 pub use placing::{layer_to_smart, layers_to_smart, placement};
 pub use rendering::WarningRenderSources;
@@ -252,7 +265,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.editContents",
             "Edit Contents",
             SO,
-            r##"{"layer":id?} → opens the contents as a new document; saving (layer.smartObjects.saveContents) or closing it updates the smart object"##,
+            r##"{"layer":id?} → opens the contents as a new document; saving it (layer.smartObjects.saveContents) updates the smart object; closing it without saving discards the unsaved edits"##,
             has_smart,
             edit_contents
         ),
@@ -283,7 +296,7 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         spec!("layer.smartObjects.updateModifiedContent", "Update Modified Content", SO, r##"{"layer":id?}"##, has_linked, |s, p| {
             let id = layer_param(s, p)?;
-            s.edit("Update Modified Content", |doc, _| refresh_or_fail(doc, id))?;
+            s.edit("Update Modified Smart Object", |doc, _| refresh_or_fail(doc, id))?;
             Ok(json!({"layer": id.0}))
         }),
         spec!(
@@ -294,14 +307,7 @@ pub fn specs() -> Vec<CommandSpec> {
             |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             crate::link_watch::update_changed
         ),
-        spec!(
-            "layer.smartObjects.updateAllModifiedContent",
-            "Update All Modified Content",
-            SO,
-            "{}",
-            |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
-            |s, _| update_all(s)
-        ),
+        spec!("layer.smartObjects.updateAllModifiedContent", "Update All Modified Content", SO, "{}", can_update_all_contents, |s, _| update_all(s)),
         spec!(
             "layer.smartObjects.convertToLayers",
             "Convert to Layers",
@@ -434,6 +440,8 @@ pub fn specs() -> Vec<CommandSpec> {
 mod stack_cache;
 mod unpack;
 
+#[cfg(test)]
+mod indexed_bitmap_tests;
 #[cfg(test)]
 mod reset_transform_enabled_tests;
 #[cfg(test)]
