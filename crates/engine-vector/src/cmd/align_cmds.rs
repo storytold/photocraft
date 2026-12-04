@@ -8,7 +8,8 @@
 //! ([`photocraft_algo::direct`], `registration`: auto falls back to it, or ask for it). Projections: Auto, Perspective
 //! (homography), Cylindrical and Spherical (rigid motion on the cylinder / sphere, focal length
 //! from the homographies or EXIF), Collage (similarity) and Reposition (translation). The
-//! reference stays put in the planar projections.
+//! reference stays put in the planar projections. Vignette Removal estimates one radial falloff
+//! from the layers' overlaps, as Photomerge does, and divides it out of every aligned layer.
 //!
 //! Auto-Blend gives each selected layer a mask so the composite shows, per pixel, the sharpest
 //! layer (Stack Images, for focus stacking) or one layer per region with seams routed where the
@@ -21,7 +22,7 @@
 //! from focus ([`photocraft_algo::dff`]): black = the bottom layer, white = the top, so that once
 //! on a layer mask it drives Lens Blur's depth map.
 
-use photocraft_algo::panorama::Layout;
+use photocraft_algo::panorama::{Layout, Placement};
 use photocraft_algo::pyramid;
 use photocraft_algo::resample::{crop_surface, translate_surface};
 use photocraft_algo::transform::Interp;
@@ -32,7 +33,9 @@ use photocraft_raster::{Surface, to_rgba};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
-use crate::photo_cmds::{BlendOptions, NO_DETAIL, plane_matrix, register, register_direct, seam_blend, seam_order, warp_placed};
+use crate::photo_cmds::{
+    BlendOptions, NO_DETAIL, estimate_vignette, plane_matrix, register, register_direct, remove_vignette, seam_blend, seam_order, warp_placed,
+};
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -85,6 +88,12 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     let projection = p.get("projection").and_then(Value::as_str).unwrap_or("auto");
     let layout = Layout::parse(projection)
         .ok_or_else(|| bad(cmd, format!("unknown projection `{projection}` (auto|perspective|cylindrical|spherical|collage|reposition)")))?;
+    let vignette = match p.get("vignetteRemoval") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`vignetteRemoval` must be true or false"))?,
+    };
+    // The dialog greys and clears Vignette Removal under Collage and Reposition; a script's request is ignored there too.
+    let vignette = vignette && !matches!(layout, Layout::Collage | Layout::Reposition);
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
     let reference = match p.get("reference").and_then(Value::as_u64) {
@@ -131,7 +140,7 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(l) = moves.iter().find(|&&i| pinned(&doc, ids[i])).and_then(|&i| doc.layer(ids[i])) {
         return Err(EngineError::Other(format!("Auto-Align can't move the locked layer \"{}\"", l.name)));
     }
-    let warped: Vec<(LayerId, Surface, Option<Surface>)> = moves
+    let mut warped: Vec<(LayerId, Surface, Option<Surface>)> = moves
         .iter()
         .map(|&i| {
             let pl = al.placements[i].as_ref().ok_or_else(|| EngineError::Other("Auto-Align lost a layer's placement".into()))?;
@@ -151,6 +160,47 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
             Ok((ids[i], px, mask))
         })
         .collect::<Result<_>>()?;
+    // Vignette Removal (#14197): one falloff for all the aligned layers, from their overlaps, divided out of each. The
+    // reference of a planar layout stays put but is brightened too, unless a lock keeps its pixels.
+    let size = (area.width() as usize, area.height() as usize);
+    let still = (!moves.contains(&ref_idx)).then_some(ref_idx).and_then(|i| Some((i, al.placements[i].as_ref()?)));
+    let mut falloff = None;
+    let mut reference_px = None;
+    let mut warnings: Vec<String> = Vec::new();
+    if vignette {
+        // The reference keeps its own pixels, but its placement carries the lens distortion `k1` that Geometric
+        // Distortion may fit: the estimate reads it warped by that placement, as it reads the layers that moved, and its
+        // correction measures radii in its own pixels, with no distortion.
+        let still_warped = match still {
+            Some((i, pl)) if pl.k1 != 0.0 => {
+                let b = surfs[i].content_bounds();
+                Some(if b.is_empty() { surfs[i].clone() } else { warp_placed(surfs[i], b, (0.0, 0.0), pl, (0.0, 0.0), interp)? })
+            }
+            _ => None,
+        };
+        let mut layers: Vec<(&Surface, &Placement)> = warped.iter().zip(&moves).filter_map(|((_, px, _), &i)| Some((px, al.placements[i].as_ref()?))).collect();
+        layers.extend(still.map(|(i, pl)| (still_warped.as_ref().unwrap_or(surfs[i]), pl)));
+        let v = estimate_vignette(&layers, size)?;
+        if negligible(v) {
+            warnings.push(NO_VIGNETTE.to_owned());
+        } else {
+            for ((_, px, _), &i) in warped.iter_mut().zip(&moves) {
+                if let Some(pl) = al.placements[i].as_ref() {
+                    *px = remove_vignette(px, pl, size, v);
+                }
+            }
+            if let Some((i, pl)) = still {
+                let locks = doc.effective_locks(ids[i]);
+                if locks.all || locks.pixels {
+                    warnings
+                        .push(format!("Vignette Removal left the locked reference layer \"{}\" as it was", doc.layer(ids[i]).map_or("", |l| l.name.as_str())));
+                } else {
+                    reference_px = Some((ids[i], remove_vignette(surfs[i], &Placement { k1: 0.0, ..pl.clone() }, size, v)));
+                }
+            }
+        }
+        falloff = Some(v);
+    }
     // The box the aligned layers end in: the warped ones as warped, the reference as it is. A
     // planar warp's pixels are trimmed to where its content's corners map, so a resampling fringe
     // (or a near-identity warp of identical layers) doesn't grow the canvas by a pixel.
@@ -193,6 +243,12 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
                 m.surface = ms.clone();
             }
         }
+        // The reference's own pixels stay where they are here; the placement below may still move the aligned box.
+        if let Some((id, px)) = &reference_px
+            && let Some(surf) = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.surface_mut()
+        {
+            *surf = px.clone();
+        }
         if let Some(p) = place {
             place_aligned(doc, cmd, &ids, &placed, p, (ex, ey))?;
         }
@@ -213,7 +269,7 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .collect();
     Ok(
-        json!({"reference": reference.0, "layout": al.layout.name(), "registration": used, "focal": al.focal, "rms": al.rms, "aligned": aligned, "failed": failed}),
+        json!({"reference": reference.0, "layout": al.layout.name(), "registration": used, "focal": al.focal, "rms": al.rms, "aligned": aligned, "failed": failed, "vignette": falloff, "warnings": warnings}),
     )
 }
 
@@ -244,7 +300,7 @@ fn mapped_bounds(r: Rect, f: impl Fn(f64, f64) -> (f64, f64)) -> Option<Rect> {
 /// canvas grew by on the left and top). A fully locked reference isn't moved: nothing shifts and
 /// the canvas grows right and down only.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Placement {
+struct CanvasPlacement {
     shift: (i32, i32),
     origin: (i32, i32),
     size: (u32, u32),
@@ -252,7 +308,7 @@ struct Placement {
 
 /// The placement of the `aligned` box on `canvas`; `None` when nothing moves and the canvas keeps
 /// its size (or the box is empty). A canvas past the largest a document may have is refused.
-fn placement(canvas: Rect, aligned: Rect, locked: bool) -> Result<Option<Placement>> {
+fn placement(canvas: Rect, aligned: Rect, locked: bool) -> Result<Option<CanvasPlacement>> {
     if aligned.is_empty() {
         return Ok(None);
     }
@@ -273,7 +329,7 @@ fn placement(canvas: Rect, aligned: Rect, locked: bool) -> Result<Option<Placeme
     let range = || EngineError::Other("Auto-Align's placement is out of range".into());
     let int = |v: i64| i32::try_from(v).map_err(|_| range());
     let size = (u32::try_from(w).map_err(|_| range())?, u32::try_from(h).map_err(|_| range())?);
-    let p = Placement { shift: (int(shift.0)?, int(shift.1)?), origin: (int(origin.0)?, int(origin.1)?), size };
+    let p = CanvasPlacement { shift: (int(shift.0)?, int(shift.1)?), origin: (int(origin.0)?, int(origin.1)?), size };
     Ok((p.shift != (0, 0) || size != (canvas.width(), canvas.height())).then_some(p))
 }
 
@@ -282,7 +338,7 @@ fn placement(canvas: Rect, aligned: Rect, locked: bool) -> Result<Option<Placeme
 /// `extra` more, the canvas takes its new size, a selected (`ids`) Background that moved or no
 /// longer fills the canvas becomes "Layer 0", and an unselected Background grows with white,
 /// whatever its own colour. A selected layer that wasn't placed only follows the canvas origin.
-fn place_aligned(doc: &mut Document, cmd: &str, ids: &[LayerId], placed: &[LayerId], p: Placement, extra: (i32, i32)) -> Result<()> {
+fn place_aligned(doc: &mut Document, cmd: &str, ids: &[LayerId], placed: &[LayerId], p: CanvasPlacement, extra: (i32, i32)) -> Result<()> {
     let old = doc.bounds();
     let grew = p.size != (old.width(), old.height());
     if grew {
@@ -356,6 +412,15 @@ fn clip_unselected(doc: &mut Document, ids: &[LayerId]) -> Result<()> {
         }
     });
     result
+}
+
+/// Auto-Align's warning when Vignette Removal was asked for but the layers' overlaps show no falloff to remove.
+const NO_VIGNETTE: &str = "Vignette Removal found no vignetting to remove: the layers' overlaps don't show any (layers that nearly coincide, as in a focus or exposure bracket, can't show it)";
+
+/// Whether the falloff `log V = a·r² + b·r⁴` changes no pixel by as much as 1% out to the corners (r² = 1): what the
+/// overlaps of layers that nearly coincide leave, where the estimate stays at its prior.
+fn negligible([a, b]: [f64; 2]) -> bool {
+    (0..=10).map(|i| f64::from(i) / 10.0).all(|r2| (a * r2 + b * r2 * r2).abs() < 0.01)
 }
 
 /// The most memory Auto-Blend's working buffers may take past the canvas: a bound independent
@@ -631,7 +696,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "edit.autoAlignLayers",
             "Auto-Align Layers…",
-            r##"{"projection":"auto|perspective|cylindrical|spherical|collage|reposition","reference":layer id?=the locked selected layer, else the bottom selected layer,"geometricCorrection":bool=false,"interpolation":"bicubic|bilinear|nearest","registration":"auto|features|intensity"}"##,
+            r##"{"projection":"auto|perspective|cylindrical|spherical|collage|reposition","reference":layer id?=the locked selected layer, else the bottom selected layer,"geometricCorrection":bool=false,"vignetteRemoval":bool=false (ignored with collage and reposition),"interpolation":"bicubic|bilinear|nearest","registration":"auto|features|intensity"}"##,
             two_layers,
             auto_align
         ),
@@ -656,3 +721,6 @@ mod auto_align_canvas_tests;
 
 #[cfg(test)]
 mod auto_blend_stack_bottom_mask_tests;
+
+#[cfg(test)]
+mod auto_align_vignette_tests;
