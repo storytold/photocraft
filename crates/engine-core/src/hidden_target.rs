@@ -14,6 +14,11 @@ pub const HIDDEN: &str = "Could not complete your request because the target lay
 /// The Art History Brush's own alert text (#12638).
 pub const ART_HISTORY_HIDDEN: &str = "Could not use the art history brush because the target layer is hidden.";
 
+/// The gradient's alerts for a pixel layer's mask it can't draw into (#18637): the layer is hidden, or it has Lock All
+/// (its own or a group's). Measured with the Gradient tool in Gradient mode.
+pub const GRADIENT_MASK_HIDDEN: &str = "Could not use the gradient tool because the target layer mask is hidden.";
+pub const GRADIENT_MASK_LOCKED: &str = "Could not use the gradient tool because the layer is locked.";
+
 /// The Color Replacement tool's alerts for a target it can't recolour (#17782): a pixel layer's
 /// mask, an adjustment layer (its mask or its content), a group's mask, an alpha channel or the
 /// Quick Mask.
@@ -55,6 +60,16 @@ fn shown(doc: &Document, id: LayerId) -> bool {
     doc.path_of(id).is_some_and(|path| (1..=path.len()).all(|n| path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(|l| l.visible)))
 }
 
+/// Whether the current target is an ordinary alpha channel whose own eye is off.
+/// The canvas uses this separately from the general hidden-layer probe, which is shared by painting tools.
+pub fn hidden_alpha_target(s: &Session) -> bool {
+    use crate::channel_cmds::ChannelTarget;
+
+    let Some(st) = s.active() else { return false };
+    let ChannelTarget::Alpha(index) = st.channel_view.target else { return false };
+    st.doc.channels.get(index).is_some_and(|channel| channel.spot.is_none() && !st.channel_view.alpha_shown(index))
+}
+
 /// Why command `id` with `params` must not run: its target layer is hidden, or a Color Replacement
 /// target it can't recolour ([`color_replacement_target`]). `None` for other commands, channel
 /// targets, and visible layers.
@@ -71,6 +86,11 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     {
         return Some(why);
     }
+    if id == "paint.gradient"
+        && let Some(why) = gradient_mask_refusal(s, &params)
+    {
+        return Some(why);
+    }
     if crate::channel_cmds::is_channel_target(&params) {
         return None;
     }
@@ -83,6 +103,26 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     let pixels = crate::channel_cmds::target_of(&params) == crate::channel_cmds::Target::Pixels;
     let why = if id == "paint.artHistoryBrush" && pixels { ART_HISTORY_HIDDEN } else { HIDDEN };
     (st.doc.layer(layer).is_some() && !shown(&st.doc, layer)).then_some(why)
+}
+
+/// Why `paint.gradient` with `params` (its `target` filled in) can't draw into a pixel layer's mask (#18637): the layer is
+/// hidden, else it has Lock All. A hidden or locked adjustment, fill or group layer's mask was not measured and keeps the
+/// generic refusals. These texts are Gradient mode's: a Classic call (`"classic": true`) or one without the flag keeps the
+/// generic refusals too (#18902).
+fn gradient_mask_refusal(s: &Session, params: &Value) -> Option<&'static str> {
+    if params.get("classic").and_then(Value::as_bool) != Some(false) || crate::channel_cmds::target_of(params) != crate::channel_cmds::Target::Mask {
+        return None;
+    }
+    let st = s.active()?;
+    let id = crate::commands::layer_param(s, params).ok()?;
+    let layer = st.doc.layer(id).filter(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)) && l.mask.is_some())?;
+    if !shown(&st.doc, layer.id) {
+        Some(GRADIENT_MASK_HIDDEN)
+    } else if st.doc.effective_locks(layer.id).all {
+        Some(GRADIENT_MASK_LOCKED)
+    } else {
+        None
+    }
 }
 
 /// Why `paint.colorReplacement` with `params` (its `target` filled in) can't recolour its target
@@ -120,6 +160,10 @@ pub fn color_replacement_target(s: &Session, params: &Value) -> Option<&'static 
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "brush_hidden_channel_tests.rs"]
+mod brush_hidden_channel_tests;
 
 #[cfg(test)]
 #[path = "cmd/layer_multi_cmds/move_hidden_in_selection_tests.rs"]
