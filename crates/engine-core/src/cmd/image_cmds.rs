@@ -1251,10 +1251,7 @@ pub(crate) fn discard_mode_vibrance(doc: &mut Document, active: &mut Option<Laye
             !is_vibrance(layer)
         });
     }
-    let parent = active
-        .and_then(|id| doc.path_of(id))
-        .and_then(|path| doc.layer_at(path.split_last()?.1))
-        .map(|layer| layer.id);
+    let parent = active.and_then(|id| doc.path_of(id)).and_then(|path| doc.layer_at(path.split_last()?.1)).map(|layer| layer.id);
     discard(&mut doc.layers);
     if active.is_some_and(|id| doc.layer(id).is_none()) {
         *active = parent.or_else(|| doc.layers.last().map(|layer| layer.id));
@@ -1262,9 +1259,8 @@ pub(crate) fn discard_mode_vibrance(doc: &mut Document, active: &mut Option<Laye
 }
 
 pub(crate) fn mode_change_flatten(p: &Value, command: &str) -> Result<bool> {
-    p.get("flatten").map_or(Ok(false), |value| {
-        value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: command.into(), msg: "`flatten` must be true or false".into() })
-    })
+    p.get("flatten")
+        .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: command.into(), msg: "`flatten` must be true or false".into() }))
 }
 
 fn visible_vibrance(layer: &Layer) -> bool {
@@ -1272,9 +1268,7 @@ fn visible_vibrance(layer: &Layer) -> bool {
 }
 
 fn isolated_vibrance_scope(layer: &Layer) -> bool {
-    layer.blend != BlendMode::PassThrough
-        && layer.frame.is_none()
-        && matches!(&layer.content, LayerContent::Group(group) if group.artboard.is_none())
+    layer.blend != BlendMode::PassThrough && layer.frame.is_none() && matches!(&layer.content, LayerContent::Group(group) if group.artboard.is_none())
 }
 
 /// Include a whole clipping chain with its base, as the compositor does.

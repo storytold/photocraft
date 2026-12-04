@@ -52,8 +52,7 @@ pub(crate) fn layer_composite_bounds_uncropped(solo: &Document) -> Rect {
         })
         .filter(|bounds| !bounds.is_empty())
         .fold(canvas, |a, b| a.union(&b));
-    solo
-        .layers
+    solo.layers
         .iter()
         .filter(|layer| layer.visible)
         .map(|layer| photocraft_compose::composite_bounds(layer, reach).unwrap_or(canvas))
