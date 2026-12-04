@@ -1816,8 +1816,8 @@ fn cmd_h_hides_photocraft_is_an_opt_in_mac_checkbox() {
     h.get_by_label("⌘H Hides PhotoCraft").click();
     h.run_steps(4);
     h.get_by_label("View › Extras uses ⌃⌘H.");
-    assert!(!h.state().session.prefs().interface.cmd_h_hides_app, "nothing is written before Apply");
-    h.get_by_label("Apply").click();
+    assert!(!h.state().session.prefs().interface.cmd_h_hides_app, "nothing is written before OK");
+    h.get_by_label("OK").click();
     h.run_steps(4);
     assert!(h.state().session.prefs().interface.cmd_h_hides_app);
     assert_eq!(stored(&store)["interface"]["cmdHHidesApp"], json!(true));
