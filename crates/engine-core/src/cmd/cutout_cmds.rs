@@ -70,7 +70,11 @@ fn find_subject(
     if let Some(region) = subject::select_subject_with(smp, area, ctl)? {
         return Ok(Some((region, false)));
     }
-    if area == canvas || !doc.layer(id).is_some_and(|l| fills_opaque(l, area)) {
+    let opaque = match doc.layer(id) {
+        Some(l) if area != canvas => fills_opaque(l, area, ctl)?,
+        _ => false,
+    };
+    if !opaque {
         return Ok(None);
     }
     let Some(found) = subject::select_subject_with(smp, canvas, ctl)? else { return Ok(None) };
@@ -81,24 +85,25 @@ fn find_subject(
 }
 
 /// Whether every pixel of `l` in `area` is fully opaque, read in strips of rows.
-fn fills_opaque(l: &Layer, area: Rect) -> bool {
+fn fills_opaque(l: &Layer, area: Rect, ctl: &Interrupt) -> std::result::Result<bool, Cancelled> {
     const ROWS: i32 = 64;
-    let Some(s) = l.surface() else { return false };
+    let Some(s) = l.surface() else { return Ok(false) };
     let n = s.channels();
     if !s.format().alpha || n == 0 || area.is_empty() {
-        return false;
+        return Ok(false);
     }
     let mut buf = Vec::new();
     let mut y = area.y0;
     while y < area.y1 {
+        ctl.check()?;
         let y1 = y.saturating_add(ROWS).min(area.y1);
         s.read_region_into(Rect::new(area.x0, y, area.x1, y1), &mut buf);
         if !buf.chunks_exact(n).all(|p| p.last().is_some_and(|a| *a >= 1.0)) {
-            return false;
+            return Ok(false);
         }
         y = y1;
     }
-    true
+    Ok(true)
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
@@ -300,6 +305,20 @@ mod tests {
         s.set_inline_job_ctx(None);
         s.execute(CMD, json!({})).unwrap();
         assert!(layer(&s, id).mask.is_some());
+    }
+
+    #[test]
+    fn fills_opaque_stops_between_strips_when_cancelled() {
+        let (s, _) = disc(8);
+        let l = layer(&s, active_id(&s));
+        let area = Rect::new(0, 0, 200, 160);
+        let never = || false;
+        assert_eq!(fills_opaque(l, area, &Interrupt::cancel_only(&never)), Ok(true));
+        // Cancelled during the second strip: the remaining strips are not read.
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let second = || calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1;
+        assert_eq!(fills_opaque(l, area, &Interrupt::cancel_only(&second)), Err(Cancelled));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
     }
 
     #[test]
