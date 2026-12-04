@@ -4,9 +4,12 @@ use super::PhotocraftApp;
 use super::items;
 use super::menu_gate;
 
-/// Mnemonic letters of the top-level menus (File F, Edit E, …). A title takes its letter only when
-/// no earlier title took it.
-pub(super) const TOP_PREFERRED: [(&str, char); 10] = [
+/// Mnemonic letters of the top-level menus (File F, Edit E, …) and of the rows whose Photoshop
+/// letter is not the first free one (Alt+L, K links layers; Alt+L, F flattens, #15406). Titles and
+/// submenus are named by their English label, rows by their command id. A preferred letter is held
+/// before any row takes its first free letter, so it only falls back when the shown label lacks it
+/// or an earlier row prefers the same letter.
+pub(super) const PREFERRED: [(&str, char); 15] = [
     ("File", 'F'),
     ("Edit", 'E'),
     ("Image", 'I'),
@@ -17,6 +20,11 @@ pub(super) const TOP_PREFERRED: [(&str, char); 10] = [
     ("View", 'V'),
     ("Window", 'W'),
     ("Help", 'H'),
+    ("image.adjustments.selectiveColor", 'S'),
+    ("image.adjustments.shadowsHighlights", 'H'),
+    ("New Fill Layer", 'W'),
+    ("layer.linkLayers", 'K'),
+    ("layer.flattenImage", 'F'),
 ];
 
 /// Draws the in-window menu bar over the one menu model. Picks are fired commands from
@@ -26,7 +34,7 @@ pub fn menu_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (gate, _) = menu_gate(app);
     let ctx = ui.ctx().clone();
     let model = items::model(app, &ctx);
-    MenuBarUi::new(&model.bar).mnemonics(&TOP_PREFERRED).help_search(true).keyboard(!(gate.modal || gate.recording_shortcut)).show(ui);
+    MenuBarUi::new(&model.bar).mnemonics(&PREFERRED).help_search(true).keyboard(!(gate.modal || gate.recording_shortcut)).show(ui);
 }
 
 /// The commands of the menu model's bar as the command palette lists them, with each path and the English names the model carries. The model's
