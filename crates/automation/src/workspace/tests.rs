@@ -855,6 +855,9 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ".integrations.writeRoot",
         ".",
         "..historyLog.filePath",
+        "scripts",
+        "scripts.entries",
+        ".scripts.entries",
     ] {
         assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": path, "value": {}})).is_err(), "{path}");
     }
@@ -869,6 +872,8 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         "a batch may not grant automation roots either"
     );
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "integrations.controlPort", "value": 7878})).is_ok());
+    // What scripts keep between runs is theirs to set; the Scripts Manager's list is not.
+    assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "scripts.customOptions", "value": {}})).is_ok());
 }
 
 #[test]

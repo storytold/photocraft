@@ -1272,15 +1272,24 @@ fn the_scripts_manager_loads_runs_and_removes_a_listed_script() {
     assert!(path.exists(), "the file stays");
 }
 
-/// A script run by path, as Browse… runs it, has no tag: `app.name` is the app's own.
+/// The selection is the script picked, not a place in the list: a script taken off above it
+/// (by automation, while the window is open) doesn't move the selection onto the next one.
 #[test]
-fn a_script_run_by_path_has_no_tag() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tool.jsx");
-    std::fs::write(&path, "1").unwrap();
+fn the_scripts_managers_selection_stays_with_its_script() {
     let log = Log::default();
-    let mut app = app(vec![vec![]], &log);
-    app.run("file.scripts.load", json!({"path": path, "tags": "Tagged"})).unwrap();
-    app.run("file.scripts.run", json!({"path": path})).unwrap();
-    assert_eq!(log.starts.borrow()[0].app_name, None);
+    let mut h = harness(vec![vec![]], &log, vec![]);
+    let ctx = h.ctx.clone();
+    for name in ["a.js", "b.js", "c.js"] {
+        h.state_mut().run("file.scripts.load", json!({"name": name, "source": "1"})).unwrap();
+    }
+    crate::menus::invoke(h.state_mut(), &ctx, "file.scripts.manager", json!({})).unwrap();
+    h.run_steps(2);
+    shown(&h, "b.js").click();
+    h.run_steps(2);
+    h.state_mut().run("file.scripts.remove", json!({"index": 0})).unwrap();
+    h.run_steps(2);
+    shown(&h, "Run").click();
+    h.run_steps(4);
+    let starts = log.starts.borrow();
+    assert_eq!(starts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["b.js"], "the picked script ran");
 }

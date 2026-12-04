@@ -24,6 +24,8 @@ pub const MAX_TAG_CHARS: usize = 64;
 pub const MAX_STORED_SOURCE: usize = 256 << 10;
 /// Largest total of the script texts the list keeps.
 pub const MAX_STORED_TOTAL: usize = 512 << 10;
+/// Longest name or path a listed script may have, in bytes.
+pub const MAX_NAME_BYTES: usize = 4096;
 
 /// One loaded script.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -45,6 +47,9 @@ pub fn over_limits(entries: &[LoadedScript]) -> Option<String> {
     if entries.len() > MAX_SCRIPTS {
         return Some(format!("the list can hold at most {MAX_SCRIPTS} scripts"));
     }
+    if let Some(why) = entries.iter().find_map(entry_over_limits) {
+        return Some(why);
+    }
     let texts = || entries.iter().filter_map(|e| e.source.as_deref());
     if texts().any(|t| t.len() > MAX_STORED_SOURCE) {
         return Some(format!("a script kept in the list can be at most {} KiB", MAX_STORED_SOURCE >> 10));
@@ -55,10 +60,22 @@ pub fn over_limits(entries: &[LoadedScript]) -> Option<String> {
     None
 }
 
+/// Why one listed script is past the limits a loaded one keeps to: its name, path and tags.
+fn entry_over_limits(e: &LoadedScript) -> Option<String> {
+    if e.name.len() > MAX_NAME_BYTES || e.path.as_ref().is_some_and(|p| p.len() > MAX_NAME_BYTES) {
+        return Some(format!("a listed script's name or path can be at most {MAX_NAME_BYTES} bytes"));
+    }
+    if e.tags.len() > MAX_TAGS || e.tags.iter().any(|t| t.chars().count() > MAX_TAG_CHARS) {
+        return Some(format!("a script can have at most {MAX_TAGS} tags of at most {MAX_TAG_CHARS} characters"));
+    }
+    None
+}
+
 /// `entries` cut to those limits, in order: a saved list past them (from another build, or edited
 /// by hand) loads with the scripts that fit.
 pub(crate) fn within_limits(mut entries: Vec<LoadedScript>) -> Vec<LoadedScript> {
     let mut kept = 0;
+    entries.retain(|e| entry_over_limits(e).is_none());
     entries.retain(|e| {
         let text = e.source.as_deref().map_or(0, str::len);
         let fits = text <= MAX_STORED_SOURCE && kept + text <= MAX_STORED_TOTAL;
@@ -116,6 +133,8 @@ pub(crate) fn index(cmd: &str, s: &Session, p: &Value) -> Result<usize> {
 /// run) and the `app.name` its first tag sets.
 pub(crate) fn listed_run(cmd: &str, s: &Session, i: usize) -> Result<(String, String, Option<String>)> {
     let e = s.prefs().scripts.entries.get(i).cloned().ok_or_else(|| bad(cmd, format!("no script {i} in the list")))?;
+    // As Load checks it: a list set some other way runs only what Load would have listed.
+    runnable(cmd, e.path.as_deref().unwrap_or(&e.name))?;
     let source = match (&e.path, &e.source) {
         (Some(path), _) => read_script(cmd, path)?,
         (None, Some(text)) => text.clone(),
@@ -148,8 +167,8 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
     let tags = tags_from(cmd, p.get("tags").unwrap_or(&Value::Null))?;
     let entry = match (p.get("path").and_then(Value::as_str), p.get("source").and_then(Value::as_str)) {
         (Some(path), None) => {
-            if path.is_empty() {
-                return Err(bad(cmd, "the path is empty"));
+            if path.is_empty() || path.len() > MAX_NAME_BYTES {
+                return Err(bad(cmd, format!("the path must be 1 to {MAX_NAME_BYTES} bytes")));
             }
             runnable(cmd, path)?;
             // A script that can't be read is refused now rather than at its first run.
@@ -158,6 +177,9 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
         }
         (None, Some(source)) => {
             let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "a script's text needs its \"name\""))?;
+            if name.len() > MAX_NAME_BYTES {
+                return Err(bad(cmd, format!("a script's name can be at most {MAX_NAME_BYTES} bytes")));
+            }
             runnable(cmd, name)?;
             let source = source.trim_start_matches('\u{feff}');
             if source.len() > MAX_STORED_SOURCE {
@@ -293,6 +315,18 @@ mod tests {
         assert!(s.prefs().scripts.entries.is_empty());
     }
 
+    /// A script listed some other way than Load (a preferences file) runs only if Load would have
+    /// listed it.
+    #[test]
+    fn a_listed_script_load_would_refuse_does_not_run() {
+        let mut s = session();
+        s.execute("prefs.set", json!({"path": "scripts.entries", "value": [{"name": "c.jsxbin", "source": "1"}, {"name": "x", "path": "/x/notes.txt"}]}))
+            .unwrap();
+        for i in 0..2 {
+            assert!(crate::script_cmds::resolve_in(&s, &json!({"index": i})).is_err(), "{i}");
+        }
+    }
+
     /// The engine alone can't run a listed script either: it says so, after checking the index.
     #[test]
     fn a_run_of_a_listed_script_without_the_app_is_refused_with_its_reason() {
@@ -365,7 +399,11 @@ mod tests {
         let too_long = vec![entry(0, &"x".repeat(MAX_STORED_SOURCE + 1))];
         let too_much: Vec<Value> = (0..=MAX_STORED_TOTAL / MAX_STORED_SOURCE).map(|i| entry(i, &"x".repeat(MAX_STORED_SOURCE))).collect();
         let too_many: Vec<Value> = (0..=MAX_SCRIPTS).map(|i| entry(i, "1")).collect();
-        for entries in [too_long, too_much, too_many] {
+        let many_tags: Vec<String> = (0..=MAX_TAGS).map(|i| i.to_string()).collect();
+        let too_many_tags = vec![json!({"name": "a.js", "source": "1", "tags": many_tags})];
+        let too_long_tag = vec![json!({"name": "a.js", "source": "1", "tags": ["x".repeat(MAX_TAG_CHARS + 1)]})];
+        let too_long_path = vec![json!({"name": "a.js", "path": format!("/{}.js", "x".repeat(MAX_NAME_BYTES))})];
+        for entries in [too_long, too_much, too_many, too_many_tags, too_long_tag, too_long_path] {
             let mut prefs = crate::prefs::Preferences::default();
             assert!(prefs.set("scripts.entries", json!(entries)).is_err(), "set past the limits");
             assert!(prefs.set("scripts", json!({"entries": entries})).is_err(), "set past the limits");

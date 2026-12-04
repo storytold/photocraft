@@ -135,9 +135,11 @@ again for every run, so editing it changes what runs. On the web, where a picked
 the list keeps the script's text (at most 256 KiB a script, 512 KiB in all, and 256 scripts).
 Each script can have tags; the first is the `app.name` it sees when it runs from the list.
 
-Everything the window does is a command, so automation can do it too: `file.scripts.manager`
-(the list), `file.scripts.load`, `file.scripts.remove`, `file.scripts.setTags`, and
-`file.scripts.run` with the script's `index`.
+Everything the window does is a command: `file.scripts.manager` (the list),
+`file.scripts.load`, `file.scripts.remove`, `file.scripts.setTags`, and `file.scripts.run` with
+the script's `index`, so the command line and the control channel can do it too. An agent's
+policy refuses them, as it refuses other File commands, and it may not set the list in the
+preferences either: a script an agent put there would later run as the user's own.
 
 ## Scripts that check the app's name
 
