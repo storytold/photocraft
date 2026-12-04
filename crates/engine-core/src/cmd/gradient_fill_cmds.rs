@@ -675,3 +675,7 @@ mod gradient_fill_selection_tests;
 #[cfg(test)]
 #[path = "gradient_fill_mode_refusal_tests.rs"]
 mod gradient_fill_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_fg_bg_stops_tests.rs"]
+mod gradient_fill_fg_bg_stops_tests;
