@@ -60,9 +60,18 @@ fn general(base: &BrushSettings) -> Vec<BrushPreset> {
         round("Soft Round Pressure Size", BrushSettings { size: 45.0, hardness: 0.0, shape_dynamics: size_dyn(pressure()), ..base.clone() }),
         round("Hard Round Pressure Size", BrushSettings { size: 30.0, hardness: 1.0, shape_dynamics: size_dyn(pressure()), ..hard_round.clone() }),
         round("Soft Round Pressure Opacity", BrushSettings { size: 45.0, hardness: 0.0, transfer: transfer(pressure(), Dynamic::default()), ..base.clone() }),
-        round("Hard Round Pressure Opacity", BrushSettings { size: 30.0, hardness: 1.0, transfer: transfer(pressure(), Dynamic::default()), ..hard_round.clone() }),
-        round("Soft Round Pressure Opacity and Flow", BrushSettings { size: 45.0, hardness: 0.0, transfer: transfer(pressure(), pressure_min(0.2)), ..base.clone() }),
-        round("Hard Round Pressure Opacity and Flow", BrushSettings { size: 30.0, hardness: 0.9, transfer: transfer(pressure(), pressure_min(0.2)), ..hard_round }),
+        round(
+            "Hard Round Pressure Opacity",
+            BrushSettings { size: 30.0, hardness: 1.0, transfer: transfer(pressure(), Dynamic::default()), ..hard_round.clone() },
+        ),
+        round(
+            "Soft Round Pressure Opacity and Flow",
+            BrushSettings { size: 45.0, hardness: 0.0, transfer: transfer(pressure(), pressure_min(0.2)), ..base.clone() },
+        ),
+        round(
+            "Hard Round Pressure Opacity and Flow",
+            BrushSettings { size: 30.0, hardness: 0.9, transfer: transfer(pressure(), pressure_min(0.2)), ..hard_round.clone() },
+        ),
         // Our other General presets stay in this group after the measured pairs.
         round("Hard Round Fine", BrushSettings { size: 5.0, hardness: 1.0, ..hard_round.clone() }),
         round("Soft Round Large", BrushSettings { size: 300.0, hardness: 0.0, spacing: 0.15, ..base.clone() }),
