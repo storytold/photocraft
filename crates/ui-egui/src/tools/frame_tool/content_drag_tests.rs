@@ -21,6 +21,8 @@ fn app() -> (Box<PhotocraftApp>, LayerId) {
     drag(&mut app, [60.0, 60.0], [140.0, 120.0]);
     let frame = frame_id(&app);
     assert!(app.session.active().unwrap().doc.layer(frame).unwrap().children().is_some_and(|c| !c.is_empty()), "the frame took Red");
+    // Drawing leaves the image targeted (#13864); these presses start from the frame, as the other frame tests do.
+    select(&mut app, frame, Target::Frame);
     (app, frame)
 }
 
