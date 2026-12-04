@@ -11,13 +11,10 @@
 //! render-pass blit chain. Documents larger than the device's maximum texture size are split
 //! into tiles.
 //!
-//! Per frame the shader draws, in *device pixels*:
-//! - a soft analytic drop shadow around the document on the pasteboard (erf-blurred box),
-//! - a transparency checkerboard (8 pt squares, grays 255/204, the same size at every zoom)
-//!   under the document, anchored to the document's top-left corner so it moves with the image,
-//! - the document itself, sampled trilinearly when zoomed out, bilinearly between 1× and 2×, and
-//!   with an anti-aliased "sharp nearest" filter at integer scales and ≥ 2×,
-//! - a one-device-pixel pixel grid above 500% zoom, over pixels with content only.
+//! Per frame the shader draws, in *device pixels*, the document's pixels alone, premultiplied: sampled trilinearly
+//! when zoomed out, bilinearly between 1× and 2×, and with an anti-aliased "sharp nearest" filter at integer scales
+//! and ≥ 2×. The framework canvas's `RasterDisplay` draws the checkerboard under them and the edge around them, and
+//! its pixel grid draws over them.
 //!
 //! GPU resources live in the renderer's `callback_resources` type map; the per-frame callback only
 //! carries plain view parameters, so it is `Send + Sync` on every target (including wasm).
@@ -121,10 +118,6 @@ pub struct ViewParams {
     /// Camera rotation in radians, clockwise in Y-down screen space. Rotate around [`Self::center`]
     /// before sampling. Flip stays on the CPU path.
     pub rotation: f32,
-    /// Draw the drop shadow on the pasteboard.
-    pub shadow: bool,
-    /// Draw the pixel grid at high zoom.
-    pub pixel_grid: bool,
     /// Distinguishes views painted in the same frame (main canvas, extra windows).
     pub view_key: u64,
     /// Display transform: 0 none, 1 the document's display LUT (document → monitor profile,
@@ -136,10 +129,6 @@ pub struct ViewParams {
     /// before the display LUT; `None` when off. The display LUT must then leave it out
     /// (`ColorState::gpu_canvas_lut`).
     pub hdr: Option<[f32; 2]>,
-    /// Where this draw puts the document, in document pixels from its own place: `[0, 0]` for the
-    /// document, a whole number of widths and heights for a View › Pattern Preview copy (#1067).
-    /// A copy samples the same texture, so nothing is composited again.
-    pub offset: [f32; 2],
 }
 
 /// When high-bit documents get an `Rgba16Float` canvas texture.
@@ -169,6 +158,15 @@ pub struct GpuCanvas {
     /// [`canvas_budget`], shared with the paint callback's resources: [`GpuCanvas::format_for`]
     /// reads it while the renderer is locked.
     canvas_budget: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The smallest CPU refresh this canvas defers to a background redraw ([`GpuCanvas::refresh_with`],
+    /// [`DEFER_PX`]). Every real canvas starts at the constant; only a test canvas lowers it
+    /// (`set_defer_px`), and it is per canvas so tests running side by side can't change each
+    /// other's threshold (#15370).
+    defer_px: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Side of a [`crate::canvas::background_redraw`] block for this canvas's redraws: that
+    /// module's `BLOCK` until a test asks for a smaller one (`set_redraw_block`), per canvas for
+    /// the same reason.
+    redraw_block: std::sync::Arc<std::sync::atomic::AtomicI32>,
     /// Camera Raw's preview pass, built the first time the dialog asks (#6419).
     camera_raw: crate::camera_raw_gpu::Slot,
     camera_raw_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -225,6 +223,8 @@ impl GpuCanvas {
         let vram = video_memory(&info);
         res.canvas_budget.store(canvas_budget(physical_memory(), vram), Ordering::Relaxed);
         let budget = res.canvas_budget.clone();
+        let defer_px = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(DEFER_PX));
+        let redraw_block = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(crate::canvas::background_redraw::BLOCK));
         rs.renderer.write().callback_resources.insert(res);
         log::info!(
             "gpu canvas: target {:?}, max texture {max}, tile {tile}, 16F canvas {high:?}, video memory {}",
@@ -238,6 +238,8 @@ impl GpuCanvas {
             health,
             vram,
             canvas_budget: budget,
+            defer_px,
+            redraw_block,
             camera_raw: Default::default(),
             camera_raw_started: Default::default(),
             compositor_build: Default::default(),
@@ -415,6 +417,35 @@ impl GpuCanvas {
         self.canvas_budget.store(bytes, Ordering::Relaxed);
     }
 
+    /// Side of the [`crate::canvas::background_redraw`] blocks this canvas's redraws cut into:
+    /// that module's `BLOCK` for every real canvas.
+    pub(crate) fn redraw_block(&self) -> i32 {
+        self.redraw_block.load(Ordering::Relaxed)
+    }
+
+    /// This canvas's threshold for a deferred refresh: [`DEFER_PX`] for every real canvas.
+    #[cfg(test)]
+    pub(crate) fn defer_px(&self) -> u64 {
+        self.defer_px.load(Ordering::Relaxed)
+    }
+
+    /// Let this canvas's background redraws start at `px` instead of [`DEFER_PX`], so a test drives
+    /// the deferred branch ([`GpuCanvas::refresh_with`]) with a document a few hundred pixels
+    /// across instead of a 4 MP one (#15370). Tests only: nothing in Preferences, a command or the
+    /// control channel reaches it, and a real canvas keeps the constant.
+    #[cfg(test)]
+    pub(crate) fn set_defer_px(&self, px: u64) {
+        self.defer_px.store(px, Ordering::Relaxed);
+    }
+
+    /// Cut this canvas's background redraws into `side`-sided blocks instead of
+    /// `BLOCK`, so a small test document still has more blocks to draw than one batch (#15370).
+    /// Tests only, like [`GpuCanvas::set_defer_px`].
+    #[cfg(test)]
+    pub(crate) fn set_redraw_block(&self, side: i32) {
+        self.redraw_block.store(side, Ordering::Relaxed);
+    }
+
     /// Whether `doc`'s display textures fit its share of [`canvas_budget`]; when they don't,
     /// nothing is created for it and it is drawn from viewport pages or on the CPU canvas.
     pub fn fits_canvas(&self, doc: &photocraft_doc::Document) -> bool {
@@ -445,17 +476,6 @@ impl GpuCanvas {
         }
         if let Some(res) = self.rs.renderer.write().callback_resources.get_mut::<Resources>() {
             res.residency.publish(shown);
-        }
-    }
-
-    /// Act as if the driver couldn't build the compositor's pipelines (the DX12 FXC X3507 case,
-    /// #8733): every later refresh goes to the CPU compositor with `msg` as the reason.
-    #[cfg(test)]
-    pub(crate) fn fail_compositor(&self, msg: &str) {
-        let mut r = self.rs.renderer.write();
-        if let Some(res) = r.callback_resources.get_mut::<Resources>() {
-            res.compositor = None;
-            res.compositor_failed = Some(photocraft_gpu::Unsupported(msg.into()));
         }
     }
 
@@ -570,7 +590,7 @@ impl GpuCanvas {
         r.callback_resources.get::<Resources>()?.layer_fit
     }
 
-    /// Set the checkerboard and gamut warning colours.
+    /// Set the gamut warning colours.
     pub fn set_style(&self, style: CanvasStyle) {
         let mut r = self.rs.renderer.write();
         if let Some(res) = r.callback_resources.get_mut::<Resources>() {
@@ -755,7 +775,7 @@ impl GpuCanvas {
         // evicted ones every time (no faster than the CPU, and more memory): the banded CPU
         // compositor does it (in the background on desktop). So does a large damage rect, such
         // as hiding a big layer (#4024); small edits in the view stay on the GPU.
-        let large = region.width() as u64 * region.height() as u64 >= DEFER_PX;
+        let large = region.width() as u64 * region.height() as u64 >= self.defer_px.load(Ordering::Relaxed);
         if region == doc.bounds() || large {
             let needed = comp.working_set(doc, region);
             let fit = LayerFit { doc: doc.id.0, needed, budget: comp.fit_layers(needed, region == doc.bounds()) };
@@ -859,9 +879,10 @@ impl GpuCanvas {
         self.refresh_with(key, doc, damage, display, false)
     }
 
-    /// [`GpuCanvas::refresh`], except that with `defer`, a refresh of at least [`DEFER_PX`] the
-    /// CPU compositor would draw is left to the caller (`background_redraw`): the texture is made
-    /// ready (keeping what it shows when it already fits) and the kind is [`REFRESH_DEFERRED`].
+    /// [`GpuCanvas::refresh`], except that with `defer`, a refresh of at least [`DEFER_PX`] (a test
+    /// canvas's own threshold, `set_defer_px`) the CPU compositor would draw is left to the caller
+    /// (`background_redraw`): the texture is made ready (keeping what it shows when it already fits)
+    /// and the kind is [`REFRESH_DEFERRED`].
     pub fn refresh_with(
         &self,
         key: u64,
@@ -914,7 +935,7 @@ impl GpuCanvas {
         }
         let t0 = now_ms();
         let px = region.width() as u64 * region.height() as u64;
-        if defer && px >= DEFER_PX && self.prepare_texture(key, doc).is_some() {
+        if defer && px >= self.defer_px.load(Ordering::Relaxed) && self.prepare_texture(key, doc).is_some() {
             out.kind = REFRESH_DEFERRED;
             out.px = px;
             return out;
@@ -1061,7 +1082,7 @@ impl GpuCanvas {
 
     /// Set a separately sampled curve/matrix/curve display transform. CMS validates this
     /// representation and provides bounded tables; no profile interpretation lives in the UI.
-    pub fn set_display_matrix_shaper(&self, doc: u64, output: u32, shaper: &craft_cms::GpuMatrixShaper) {
+    pub fn set_display_matrix_shaper(&self, doc: u64, output: u32, shaper: &craft::cms::GpuMatrixShaper) {
         if !self.health.is_ok() {
             return;
         }
@@ -1129,10 +1150,13 @@ impl GpuCanvas {
 }
 
 #[cfg(test)]
-mod mip_tests;
+mod edge_gpu_tests;
 
 #[cfg(test)]
-mod sharp_tests;
+mod mip_gpu_tests;
+
+#[cfg(test)]
+mod sharp_gpu_tests;
 
 #[cfg(test)]
 mod tests;
