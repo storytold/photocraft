@@ -10,6 +10,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDi
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{MemoryStage, SaveKey, saved_value, set_saved_value};
 use photocraft_color::BlendMode;
+use photocraft_engine::fill_cmds::REMEMBERED_COLOR;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -21,11 +22,11 @@ pub const COMMAND: &str = "edit.fill";
 const REMEMBER: &str = "photocraft.dialog.edit.fill";
 const REMEMBER_INKS: &str = "photocraft.dialog.edit.fill.inks";
 
-/// The Contents menu: (param, label), in Photoshop's order. Color reads without an ellipsis: choosing it opens nothing.
+/// The Contents menu: (param, label), in Photoshop's order. Color… opens the Color Picker on every choice (#17470).
 pub const CONTENTS: [(&str, &str); 9] = [
     ("foreground", "Foreground Color"),
     ("background", "Background Color"),
-    ("color", "Color"),
+    ("color", "Color…"),
     ("contentAware", "Content-Aware"),
     ("pattern", "Pattern"),
     ("history", "History"),
@@ -79,21 +80,32 @@ fn quick_mask_greyed_keys() -> impl Iterator<Item = String> {
 }
 
 /// The dialog's rows, with the Preserve Transparency the target forces.
-fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>, preserve: Option<bool>) -> Vec<Param> {
+fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<bool>) -> Vec<Param> {
     let quick_mask = quick_mask(app);
     let contents = CONTENTS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
     let mut contents = Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(app).into())));
     // Content-Aware fills a selection from around it: without one it is listed greyed, as in the reference (#17462).
     // History is greyed whenever `edit.fill` would refuse its source, by the engine's own check (#17464). On the Quick
-    // Mask channel the fill from surroundings and History are greyed too (#17488).
-    let greyed = [
-        ("contentAware", quick_mask || !has_selection(app)),
-        ("history", quick_mask || app.session.active().is_none_or(|st| !photocraft_engine::history_source::fill_source_usable(st))),
-    ];
-    contents = contents.disabled_options(greyed.into_iter().filter(|(_, off)| *off).map(|(key, _)| key));
+    // Mask channel the fill from surroundings and History are greyed too (#17488). Indexed Color and Bitmap documents
+    // also grey the entries `edit.fill` refuses there (#17476).
+    let st = app.session.active();
+    let mut greyed = st.map_or(&[][..], |st| photocraft_engine::fill_cmds::greyed_contents(st.doc.mode)).to_vec();
+    if quick_mask || !has_selection(app) {
+        greyed.push("contentAware");
+    }
+    if quick_mask || st.is_none_or(|st| !photocraft_engine::history_source::fill_source_usable(st)) {
+        greyed.push("history");
+    }
+    greyed.sort_unstable();
+    greyed.dedup();
+    if !greyed.is_empty() {
+        contents = contents.disabled_options(greyed);
+    }
+    // Each choice of Color…, also while it is the current one, opens "Color Picker (Fill Color)" at the colour under
+    // `color`, which has no row of its own (#17470).
+    contents = contents.option_picks_color("color", "color", tl!("Fill Color"));
     let mut rows = vec![
         contents,
-        Param::new("color", tl!("Color:"), ParamKind::color(Some(foreground))).visible_when("contents", "color"),
         Param::new("pattern", tl!("Custom Pattern:"), ParamKind::pattern(first_pattern)).visible_when("contents", "pattern"),
         // Script lays the pattern out tile by tile in the chosen script's own dialog, opened by OK (#17428).
         Param::new("script", tl!("Script"), ParamKind::bool(false)).visible_when("contents", "pattern"),
@@ -104,7 +116,7 @@ fn rows(app: &PhotocraftApp, foreground: [f32; 3], first_pattern: Option<String>
             .beside_previous(),
         Param::new("colorAdaptation", tl!("Color Adaptation"), ParamKind::bool(true)).visible_when("contents", "contentAware"),
     ];
-    rows.extend(blending_rows(app, preserve));
+    rows.extend(blending_rows(app, preserve, true));
     if quick_mask {
         // The modes the document greys stay greyed; the channel adds its own (#17488).
         for row in rows.iter_mut().filter(|row| row.key == "mode") {
@@ -150,14 +162,17 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let [r, g, b, _] = app.session.tools.foreground;
     let first = app.session.patterns.items.first().map(|p| p.id.clone());
     let patterns = crate::panels::preset_browser::pattern_swatches(app);
-    let rows = rows(app, [r, g, b], first.clone(), preserve);
+    let rows = rows(app, first.clone(), preserve);
     let inks = crate::color_picker_ui::ink_value(craft::theme::Srgba::rgb(r, g, b), app.session.tools.picked_role_cmyk(0));
     let mut reset = defaults([r, g, b], first, app.session.tools.picked_role_cmyk(0), preserve);
     reset.set("contents", opening_contents(app));
     let mut fields = opening_fields(app.ctx(), COMMAND);
+    // The picker starts on the remembered fill colour, which the dialog keeps over this one; the foreground until then.
+    fields.set("color", FieldValue::Color([r, g, b]));
     let remembered: Option<DialogFields> = MemoryStage::peek_saved(app.ctx(), &SaveKey::named(REMEMBER_INKS));
     let remembered_inks = remembered.as_ref().and_then(|saved| saved.get(&crate::color_picker_ui::ink_field("color"))).cloned();
     fields.set(crate::color_picker_ui::ink_field("color"), remembered_inks.unwrap_or(inks));
+    remembered_color(app, &mut fields);
     let title = Label::from(tl!("Fill"));
     open_param(app, COMMAND, fields, held, move |fields| {
         ParamDialog::new(COMMAND, title.clone(), rows.clone())
@@ -166,6 +181,25 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
             .reset_to(reset.clone())
             .patterns(crate::panels::preset_browser::pattern_source(patterns.clone()))
     })
+}
+
+/// The colour of the last successful Color fill, from the dialog or a script ([`REMEMBERED_COLOR`]): Color starts on it,
+/// with its inks when the fill gave some (#17471). The dialog opens with its remembered values over `fields`, so the
+/// colour goes into them; Contents and the other choices stay as remembered.
+fn remembered_color(app: &PhotocraftApp, fields: &mut DialogFields) {
+    let Some(entry) = app.session.prefs().dialogs.get(REMEMBERED_COLOR) else { return };
+    let Some(color) = entry.get("color").and_then(Value::as_str).and_then(crate::color_picker_ui::parse_hex) else { return };
+    // The opener's key, which replaces REMEMBER: the one the dialog reads and OK writes.
+    let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
+    let mut saved = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &key).unwrap_or_default();
+    if saved.color("color") != Some(color) {
+        saved.set("color", FieldValue::Color(color));
+        set_saved_value(app.ctx(), &key, Some(saved));
+    }
+    fields.set("color", FieldValue::Color(color));
+    // Always replaced: inks an earlier fill of the same RGB left behind must not ride along with an RGB-only fill.
+    let inks: Option<[f32; 4]> = entry.get("colorCmyk").and_then(|v| serde_json::from_value(v.clone()).ok());
+    fields.set(crate::color_picker_ui::ink_field("color"), crate::color_picker_ui::ink_value(craft::theme::Srgba::from_rgb_array(color), inks));
 }
 
 /// The `edit.fill` params of the dialog's fields: only the options of the chosen contents, and the captured target.
@@ -247,7 +281,17 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
             }
             set_saved_value(ctx, &SaveKey::named(REMEMBER_INKS), Some(inks));
         }
-        Err(e) => crate::notices::error(app, e),
+        Err(e) => report_error(app, e),
+    }
+}
+
+/// Reports a failed `edit.fill` from the Fill dialog or its script dialog: a pattern Indexed Color can't take is an
+/// alert with OK, as in the reference (#17476); anything else goes to the status notice.
+pub(crate) fn report_error(app: &mut PhotocraftApp, e: String) {
+    if e == photocraft_engine::fill_cmds::PATTERN_MODE_REFUSAL {
+        let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::fill_cmds::PATTERN_MODE_REFUSAL));
+    } else {
+        crate::notices::error(app, e);
     }
 }
 
@@ -277,6 +321,8 @@ fn keep_mode(ctx: &egui::Context, key: &str, mode: String) {
 }
 
 #[cfg(test)]
+mod color_entry_tests;
+#[cfg(test)]
 mod content_aware_greyed_tests;
 #[cfg(test)]
 #[path = "fill_history_greyed_tests.rs"]
@@ -285,6 +331,8 @@ mod fill_history_greyed_tests;
 #[path = "fill_quick_mask_greyed_tests.rs"]
 mod fill_quick_mask_greyed_tests;
 #[cfg(test)]
+mod fill_threshold_mode_tests;
+#[cfg(test)]
 mod no_selection_fallback_tests;
 #[cfg(test)]
 mod opacity_alert_tests;
@@ -292,5 +340,7 @@ mod opacity_alert_tests;
 mod opacity_fraction_tests;
 #[cfg(test)]
 mod preserve_transparency_state_tests;
+#[cfg(test)]
+mod scripted_color_tests;
 #[cfg(test)]
 mod tests;
