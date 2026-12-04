@@ -39,14 +39,28 @@ fn annotated(mut tool: Tool) -> Tool {
 
 impl ServerHandler for PhotocraftMcp {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_tool_list_changed().enable_resources().build())
             .with_server_info(Implementation::new("photocraft", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
     }
 
-    async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, McpError> {
-        let tools: Vec<_> = self.tool_router.list_all().into_iter().map(annotated).collect();
-        serde_json::from_value(json!({"resultType":"complete", "ttlMs":600000, "cacheScope":"private", "tools":tools}))
+    async fn list_tools(&self, _: Option<PaginatedRequestParams>, context: RequestContext<RoleServer>) -> Result<ListToolsResult, McpError> {
+        // Live mode: resolve first so a target switch can announce list_changed (#18599).
+        if matches!(&*self.backend, super::Backend::Live(_)) {
+            let _ = self.ready().await;
+            self.notify_toolset_if_changed(&context.peer).await;
+        }
+        let prune = matches!(self.toolset_kind(), Some(super::ToolsetKind::Headless)) && matches!(&*self.backend, super::Backend::Live(_));
+        let tools: Vec<_> = self
+            .tool_router
+            .list_all()
+            .into_iter()
+            .filter(|t| !prune || (!t.name.starts_with("ui_") && t.name.as_ref() != "control_call"))
+            .map(annotated)
+            .collect();
+        // Live targets can switch; don't let clients cache the list past a switch (#18599).
+        let ttl_ms = if matches!(&*self.backend, super::Backend::Live(_)) { 0 } else { 600_000 };
+        serde_json::from_value(json!({"resultType":"complete", "ttlMs":ttl_ms, "cacheScope":"private", "tools":tools}))
             .map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 
@@ -66,6 +80,7 @@ impl ServerHandler for PhotocraftMcp {
         if let Err(error) = self.ready().await {
             return Ok(fail(error).into());
         }
+        self.notify_toolset_if_changed(&context.peer).await;
         if request.name == "command_run" && self.headless_session().is_some() {
             let args = Value::Object(request.arguments.clone().unwrap_or_default());
             let params: RunParams = serde_json::from_value(args).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
@@ -78,7 +93,8 @@ impl ServerHandler for PhotocraftMcp {
     }
 
     async fn list_resources(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListResourcesResult, McpError> {
-        serde_json::from_value(json!({"resultType":"complete", "ttlMs":600000, "cacheScope":"private", "resources":[
+        let ttl_ms = if matches!(&*self.backend, super::Backend::Live(_)) { 0 } else { 600_000 };
+        serde_json::from_value(json!({"resultType":"complete", "ttlMs":ttl_ms, "cacheScope":"private", "resources":[
             {"uri":DOCUMENT, "name":"document", "title":"Active document", "mimeType":"application/json", "description":"Live doc_inspect state, or an empty session."},
             {"uri":COMMANDS, "name":"commands", "title":"Command catalog", "mimeType":"application/json", "description":"Live command_list including enabled state."}
         ]})).map_err(|e| McpError::internal_error(e.to_string(), None))
