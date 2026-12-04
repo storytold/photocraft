@@ -91,9 +91,12 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         return serde_json::json!({"offset": offset});
     }
     let Some(doc) = before.doc.as_deref() else { return params };
+    // Free-size and one-sided crops derive their proportions from the source document's
+    // optical centre, so replay must retain it even when one side was specified.
     if id == "image.perspectiveCrop"
         && s.recording.target.is_some()
-        && ["width", "height", "center"].into_iter().all(|key| params.get(key).is_none_or(Value::is_null))
+        && params.get("center").is_none_or(Value::is_null)
+        && ["width", "height"].into_iter().any(|key| params.get(key).is_none_or(Value::is_null))
         && let Some(object) = params.as_object_mut()
     {
         object.insert("center".into(), json!(crate::perspective_crop_cmds::document_center(doc)));
