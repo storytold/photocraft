@@ -41,7 +41,7 @@ fn forced() -> Vec<(ColorMode, Session)> {
 
 type Plane = (String, bool, Rect, Vec<[f32; 4]>);
 
-/// What a crop left: the canvas size, then per layer and per channel (Multichannel keeps its pixels there) its name,
+/// What a crop left: the canvas size, then per layer and per channel (Multichannel keeps its inks there) its name,
 /// whether it is the Background, its content bounds and its pixels on a grid over the canvas.
 fn snapshot(s: &Session) -> (Size, Vec<Plane>) {
     let doc = &s.active().unwrap().doc;
@@ -87,8 +87,8 @@ fn delete_off_crops_as_delete_on_in_the_forced_modes() {
             p["deleteCroppedPixels"] = json!(true);
             on.execute("image.crop", p).unwrap();
             let what = format!("{mode:?} {crop}");
-            // Multichannel has no layers, only channels.
-            assert_eq!(had_background, mode != ColorMode::Multichannel, "{what}");
+            // Every forced mode starts from a Background, Multichannel too (its conversion keeps the Background row).
+            assert!(had_background, "{what}");
             assert_eq!(off.active().unwrap().doc.background().is_some(), had_background, "{what}: the Background stays a Background");
             assert_eq!(snapshot(&off), snapshot(&on), "{what}: Delete off crops as Delete on");
             let after = entries(&off);
