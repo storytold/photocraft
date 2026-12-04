@@ -1431,6 +1431,9 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             if app.ui.transform.is_some() {
                 return Some(Err("Commit or cancel the transform first".into()));
             }
+            if let Some(why) = app.refuse_place() {
+                return Some(Err(why));
+            }
             let doc = match app.active_doc_id() {
                 Ok(doc) => doc,
                 Err(e) => return Some(Err(e)),
