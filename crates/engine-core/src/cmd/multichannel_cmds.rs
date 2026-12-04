@@ -121,6 +121,8 @@ fn inks_of(doc: &Document) -> Vec<(String, Color, Vec<f32>)> {
 }
 
 fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
+    // The conversion retargets the Channels view; undo brings back the view it started from.
+    let view_before = crate::channel_cmds::view_before_step(s);
     let Some((old, view)) = s.active().map(|st| (st.doc.channels.len(), (st.channel_view.target, st.channel_view.alpha_visible.clone()))) else {
         return Err(EngineError::NoDocument);
     };
@@ -181,6 +183,7 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
         }
         crate::channel_cmds::fix_view(st);
     }
+    crate::channel_cmds::keep_view_for_undo(s, view_before);
     Ok(json!({ "mode": "multichannel", "channels": names }))
 }
 

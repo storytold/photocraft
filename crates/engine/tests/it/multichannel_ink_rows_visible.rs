@@ -78,3 +78,21 @@ fn a_document_with_a_single_channel_keeps_todays_behaviour() {
     let names = convert(&mut s);
     assert_eq!(names.len(), 1, "one ink");
 }
+
+#[test]
+fn undoing_the_conversion_gives_back_the_composite_target() {
+    // The conversion targets the first ink when the composite was the target. Undo brings the RGB
+    // document back with its alpha channel at index 0 again: the composite is the target there,
+    // not that alpha channel (an edit after the undo would otherwise paint into it).
+    let mut s = document("rgb", 8);
+    s.execute("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let before = s.active().unwrap().channel_view.clone();
+    convert(&mut s);
+    assert!(matches!(s.active().unwrap().channel_view.target, ChannelTarget::Alpha(0)), "the first ink is the target after the conversion");
+    s.execute("edit.undo", json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.channels.len(), 1, "undo gives back the RGB document and its alpha channel");
+    assert_eq!(st.channel_view.target, ChannelTarget::Composite, "undo gives back the composite target");
+    assert_eq!(st.channel_view.alpha_visible, before.alpha_visible, "undo gives back the alpha channel's eye");
+}
