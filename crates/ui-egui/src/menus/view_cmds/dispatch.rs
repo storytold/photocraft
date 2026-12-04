@@ -133,9 +133,23 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
 /// Whether every View › Show flag is already off (including Grid and Guides in `extras`).
 fn show_all_off(app: &PhotocraftApp) -> bool {
     let mut show = app.ui.view.show;
-    let show_off = ["layerEdges", "selectionEdges", "targetPath", "pixelGrid", "smartGuides", "brushPreview", "slices", "notes", "mesh", "editPins", "count", "canvasGuides", "artboardGuides"]
-        .iter()
-        .all(|k| show_slot(&mut show, k).is_none_or(|b| !*b));
+    let show_off = [
+        "layerEdges",
+        "selectionEdges",
+        "targetPath",
+        "pixelGrid",
+        "smartGuides",
+        "brushPreview",
+        "slices",
+        "notes",
+        "mesh",
+        "editPins",
+        "count",
+        "canvasGuides",
+        "artboardGuides",
+    ]
+    .iter()
+    .all(|k| show_slot(&mut show, k).is_none_or(|b| !*b));
     show_off && !app.ui.extras.grid && !app.ui.extras.guides
 }
 
