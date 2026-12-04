@@ -52,8 +52,12 @@ fn sample_wrapped(s: &Surface, x: f64, y: f64, w: i32, h: i32, out: &mut [f32], 
         let yy = (y0 + dy).clamp(0, i64::from(h) - 1) as i32;
         for (dx, wx) in [(0, 1.0 - tx), (1, tx)] {
             let xx = (x0 + dx).rem_euclid(i64::from(w)) as i32;
-            s.read_pixel(xx, yy, tmp);
             let k = wx * wy;
+            // A tap with no weight adds nothing, whatever it holds (an infinity times zero is NaN).
+            if k <= 0.0 {
+                continue;
+            }
+            s.read_pixel(xx, yy, tmp);
             let a = if alpha { tmp[n - 1] } else { 1.0 };
             for (c, (o, v)) in out.iter_mut().zip(tmp.iter()).enumerate() {
                 *o += v * k * if alpha && c + 1 < n { a } else { 1.0 };
@@ -133,6 +137,15 @@ pub(crate) fn to_view(target: &Surface, proj: &ViewProjection, r: Rect, iw: i32,
     s
 }
 
+/// How much of the target a stroke takes ([`write_back`]): `amount` per pixel of the damage, 0 to 1; `keep_alpha`
+/// leaves a transparency-locked target's own alpha detail; `erase` makes it the share of each pixel's own alpha the
+/// Eraser removes.
+pub(crate) struct Cover<'a> {
+    pub amount: &'a [f32],
+    pub keep_alpha: bool,
+    pub erase: bool,
+}
+
 /// Write `post − pre` (view space, over `damage`) back into the equirect `target` of `size`
 /// (width, height), scaled by the equirect `selection` coverage when there is one. Returns the
 /// equirect damage.
@@ -143,7 +156,8 @@ pub(crate) fn to_view(target: &Surface, proj: &ViewProjection, r: Rect, iw: i32,
 /// its opacity (and, for the Clone Stamp, the source's alpha): that much of the detail goes too, so a solid stroke
 /// leaves only what it painted, as it does in the flat view. Tools that adjust what is under them (Blur, Dodge, a
 /// blend mode other than Normal) pass none and keep it. The flag with it (a transparency-locked target) keeps the
-/// target's own alpha detail.
+/// target's own alpha detail. With `erase`, `cover` is instead how much the Eraser removes: that fraction of each
+/// pixel's own alpha goes, whatever the view showed there, and the colour stays.
 pub(crate) fn write_back(
     target: &mut Surface,
     proj: &ViewProjection,
@@ -151,7 +165,7 @@ pub(crate) fn write_back(
     damage: Rect,
     (iw, ih): (i32, i32),
     selection: Option<(&Surface, bool)>,
-    cover: Option<(&[f32], bool)>,
+    cover: Option<Cover<'_>>,
 ) -> Rect {
     if damage.is_empty() {
         return Rect::EMPTY;
@@ -171,9 +185,9 @@ pub(crate) fn write_back(
     let (dw, dh) = (i64::from(damage.width()), i64::from(damage.height()));
     let (bw, bh) = ((dw + B - 1) / B, (dh + B - 1) / B);
     let mut blocks = vec![false; (bw * bh).max(0) as usize];
-    let (cover, keep_alpha) = match cover {
-        Some((c, keep)) if c.len() as i64 == dw * dh => (Some(c), keep),
-        _ => (None, false),
+    let (cover, keep_alpha, erase) = match cover {
+        Some(c) if c.amount.len() as i64 == dw * dh => (Some(c.amount), c.keep_alpha, c.erase),
+        _ => (None, false, false),
     };
     let pre_buf = cover.map(|_| pre.read_region(damage));
     for (i, px) in diff.chunks(n).enumerate() {
@@ -247,6 +261,17 @@ pub(crate) fn write_back(
                         }
                         // The detail the view didn't show, `target − pre`, goes as far as the stroke covers; a
                         // transparency-locked layer keeps its alpha.
+                        if erase {
+                            // The Eraser works on the pixel's own alpha: the view's sample of it is only as sharp as the view.
+                            if Some(c) == alpha {
+                                let v = line[i * n + c] * (1.0 - (a[0] * k).clamp(0.0, 1.0));
+                                if v != line[i * n + c] {
+                                    touched = true;
+                                    line[i * n + c] = v;
+                                }
+                            }
+                            continue;
+                        }
                         let keeps = Some(c) == alpha && keep_alpha;
                         let lost = if keeps { 0.0 } else { a[0].clamp(0.0, 1.0) * (line[i * n + c] - was[c]) };
                         let d = (b[c] - if lost.is_finite() { lost } else { 0.0 }) * k;
@@ -460,9 +485,23 @@ pub fn paint_projected_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         // Behind and the Eraser also come in as Normal, but they leave the colour under them alone. A colour with its own
         // alpha paints that much less of an alpha target, so it replaces that much less.
         let opacity = brush.opacity * if post.format().alpha { brush.color[3] } else { 1.0 };
-        let cover: Option<Vec<f32>> = (brush.mode == photocraft_color::BlendMode::Normal && !brush.behind && !brush.erase)
-            .then(|| stroke.coverage_in(damage).into_iter().map(|c| (c * opacity).clamp(0.0, 1.0)).collect());
-        Ok(write_back(surf, &proj, (&pre, &post), damage, (iw, ih), selection.as_ref().map(|m| (m, false)), cover.as_deref().map(|c| (c, lock))))
+        // The Eraser (not turned into a background paint on a locked layer) takes that share of the pixels' own alpha.
+        let erase = brush.erase && post.format().alpha;
+        let cover: Option<Vec<f32>> = if erase {
+            Some(stroke.coverage_in(damage).into_iter().map(|c| (c * brush.opacity).clamp(0.0, 1.0)).collect())
+        } else {
+            (brush.mode == photocraft_color::BlendMode::Normal && !brush.behind && !brush.erase)
+                .then(|| stroke.coverage_in(damage).into_iter().map(|c| (c * opacity).clamp(0.0, 1.0)).collect())
+        };
+        Ok(write_back(
+            surf,
+            &proj,
+            (&pre, &post),
+            damage,
+            (iw, ih),
+            selection.as_ref().map(|m| (m, false)),
+            cover.as_deref().map(|amount| Cover { amount, keep_alpha: lock, erase }),
+        ))
     })?;
     Ok(damage_json(s, dmg))
 }
@@ -566,6 +605,34 @@ pub(crate) mod tests {
             let lum = colours(&s);
             assert!(lum.windows(2).all(|w| (w[0] - w[1]).abs() > 0.9), "{mode} erase={erase} flattened the stripes: {lum:?}");
         }
+    }
+
+    /// A full Eraser dab clears the opaque pixels the view showed as half transparent, and half of one takes half of
+    /// their alpha: the Eraser works on each pixel's own alpha, not on the view's blur of it.
+    #[test]
+    fn the_eraser_takes_its_share_of_each_pixels_own_alpha() {
+        for (opacity, left) in [(1.0, 0.0), (0.5, 0.5)] {
+            let mut s = striped(0.0);
+            let p = json!({
+                "points": [[80, 60], [80, 60]],
+                "size": 30, "hardness": 1.0, "mode": "normal", "erase": true, "opacity": opacity,
+                "projection": {"yaw": 0.0, "pitch": 0.0, "fov": 90.0, "width": 160, "height": 120}
+            });
+            s.execute("paint.projectedStroke", p).unwrap();
+            let a = rgba(&s, 710, 360)[3];
+            assert!((a - left).abs() < 0.05, "opacity {opacity}: alpha {a}, want {left}");
+            assert!(rgba(&s, 710, 360)[0] > 0.99, "the colour stays");
+        }
+    }
+
+    /// A neighbour that isn't a number but has no weight doesn't spoil the sample.
+    #[test]
+    fn a_tap_with_no_weight_is_not_read() {
+        let mut s = Surface::new(photocraft_color::PixelFormat::RGBA32F);
+        s.write_region(Rect::new(0, 0, 2, 1), &[1.0, 0.5, 0.25, 1.0, f32::INFINITY, f32::INFINITY, f32::INFINITY, 1.0]);
+        let (mut out, mut tmp) = ([0f32; 4], [0f32; 4]);
+        sample_wrapped(&s, 0.5, 0.5, 2, 1, &mut out, &mut tmp);
+        assert!(out.iter().all(|v| v.is_finite()) && out[0] == 1.0, "{out:?}");
     }
 
     /// A colour with its own alpha replaces only that much of what was there.

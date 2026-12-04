@@ -12,7 +12,7 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use super::{SampleLayers, bad, blend_param, composite_region, damage_json, parse_brush, run_stroke, sample_layers};
-use crate::brush_cmds::projected::{MAX_VIEW_PIXELS, crop_cov, to_view, write_back};
+use crate::brush_cmds::projected::{Cover, MAX_VIEW_PIXELS, crop_cov, to_view, write_back};
 use crate::equirect::{Camera, Rot, ViewProjection, rot_from_value, view_rect_to_equirect};
 use crate::{Result, Session};
 
@@ -94,7 +94,15 @@ pub(super) fn projected_clone(s: &mut Session, p: &Value) -> Result<Value> {
                 })
                 .collect()
         });
-        Ok(write_back(surf, &proj, (&pre_view, &post), damage, (iw, ih), sel.map(|m| (m, false)), cover.as_deref().map(|c| (c, lock))))
+        Ok(write_back(
+            surf,
+            &proj,
+            (&pre_view, &post),
+            damage,
+            (iw, ih),
+            sel.map(|m| (m, false)),
+            cover.as_deref().map(|amount| Cover { amount, keep_alpha: lock, erase: false }),
+        ))
     })?;
     Ok(json!({ "damage": damage_json(dmg) }))
 }

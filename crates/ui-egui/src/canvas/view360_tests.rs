@@ -408,6 +408,7 @@ fn a_grab_drag_stays_on_the_near_pitch() {
         assert!((l.pitch - last).abs() < 15.0, "pitch jumped {last} → {}", l.pitch);
         last = l.pitch;
     }
+    assert!((f64::from(l.pitch) - MAX_PITCH).abs() < 1.0, "the drag reached the limit: {}", l.pitch);
 }
 
 /// Turning the view off in one document leaves another document's stroke alone, and turning off its own cancels it.

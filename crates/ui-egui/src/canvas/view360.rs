@@ -672,7 +672,7 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
                 "paint.projectedTool",
                 json!({
                     "command": "paint.healingBrush",
-                    "params": {"aligned": o.clone_aligned, "sampleLayer": o.clone_sample, "target": target},
+                    "params": {"aligned": o.clone_aligned, "sampleLayer": o.clone_sample, "target": target, "size": app.session.tools.brush.size},
                     "rotation": rotation.map(|q| q.concat()),
                     "projection": projection,
                 }),
@@ -771,8 +771,12 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
         params["points"] = json!(stroke.points);
         match app.run(stroke.command, params) {
             // Aligned: later strokes keep this stroke's offset on the sphere.
-            Ok(_) if sources => look.clone_rotation = stroke.rotation.filter(|_| app.ui.tool_options.clone_aligned).map(|q| flat(&q)),
-            Ok(_) => {}
+            // (Whether it was a source stroke is the stroke's own, not the tool picked by the time it ends.)
+            Ok(_) => {
+                if let Some(q) = stroke.rotation {
+                    look.clone_rotation = app.ui.tool_options.clone_aligned.then_some(flat(&q));
+                }
+            }
             Err(e) => {
                 app.ui.status = e;
                 app.ui.status_error = true;
