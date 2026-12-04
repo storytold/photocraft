@@ -13,7 +13,7 @@ fn unit(code: &[u8; 4], value: f64) -> D {
 }
 
 fn recorded(center: [f64; 2], corners: [[f64; 2]; 4], coordinate: impl Fn(f64) -> D) -> Descriptor {
-    let point = |class, [x, y]| D::Descriptor(Descriptor::new(class).with("Hrzn", coordinate(x)).with("Vrtc", coordinate(y)));
+    let point = |class, [x, y]: [f64; 2]| D::Descriptor(Descriptor::new(class).with("Hrzn", coordinate(x)).with("Vrtc", coordinate(y)));
     let mut q = Descriptor::new("quadrilateral").with("Cntr", point("Pnt ", center));
     for (key, xy) in ["quadCorner0", "quadCorner1", "quadCorner2", "quadCorner3"].into_iter().zip(corners) {
         q = q.with(key, point("Ofst", xy));
