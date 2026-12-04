@@ -20,7 +20,7 @@
 //! notes, slices and guides follow the affine map closest to the homography (exact when the quad
 //! is a parallelogram).
 
-use photocraft_algo::transform::{Homography, Interp, convex_quad_any_winding, quad_free_size, quad_size, quad_to_rect, warp_surface_clipped_for_crop};
+use photocraft_algo::transform::{Homography, Interp, convex_quad_any_winding, quad_free_size, quad_to_rect, warp_surface_clipped_for_crop};
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerId, LiveShape, Size};
 use photocraft_geom::{Affine, Rect};
@@ -112,8 +112,9 @@ fn crop_center(p: &Value, doc: Option<&Document>) -> Result<[f64; 2]> {
     Ok([x, y])
 }
 
-/// Output size: `width`/`height` in whole px; one alone keeps the quad's proportions; neither
-/// takes the rectangle the quad shows in perspective around the supplied optical centre.
+/// Output size: `width`/`height` in whole px; neither takes the rectangle the quad shows in
+/// perspective around the supplied optical centre ([`quad_free_size`]), and one alone keeps
+/// that rectangle's proportions (#18080).
 fn out_size(p: &Value, q: &[[f64; 2]; 4], center: [f64; 2]) -> Result<(u32, u32)> {
     let side = |key: &str| -> Result<Option<f64>> {
         match p.get(key) {
@@ -125,12 +126,12 @@ fn out_size(p: &Value, q: &[[f64; 2]; 4], center: [f64; 2]) -> Result<(u32, u32)
                 .ok_or_else(|| bad(format!("`{key}` = {v} must be a number of pixels from 1 to {MAX_SIDE}"))),
         }
     };
-    let (qw, qh) = quad_size(q);
+    let (fw, fh) = quad_free_size(q, center);
     let (w, h) = match (side("width")?, side("height")?) {
         (Some(w), Some(h)) => (w, h),
-        (Some(w), None) => (w, w * qh / qw),
-        (None, Some(h)) => (h * qw / qh, h),
-        (None, None) => quad_free_size(q, center),
+        (Some(w), None) => (w, w * fh / fw),
+        (None, Some(h)) => (h * fw / fh, h),
+        (None, None) => (fw, fh),
     };
     let px = |v: f64| -> Result<u32> {
         let v = v.round().max(1.0);
@@ -391,6 +392,10 @@ mod perspective_crop_artboard_rects_tests;
 #[cfg(test)]
 #[path = "perspective_crop_size_tests.rs"]
 mod perspective_crop_size_tests;
+
+#[cfg(test)]
+#[path = "perspective_crop_one_side_tests.rs"]
+mod perspective_crop_one_side_tests;
 
 #[cfg(test)]
 #[path = "perspective_crop_center_tests.rs"]

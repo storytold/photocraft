@@ -2,31 +2,8 @@
 //! other top-level layer, not just above the board it left. An emptied group stays in its board;
 //! layers leaving together keep their order. One "Move" step, undone in one.
 
+use super::move_board_test_util::{add_rect, doc, into, move_layers, pos, top_level, two_boards};
 use super::*;
-
-fn doc(s: &Session) -> &Document {
-    &s.active().unwrap().doc
-}
-
-fn add_rect(s: &mut Session, r: Rect) -> LayerId {
-    s.edit("rect", |doc, active| {
-        let fmt = doc.pixel_format();
-        let mut l = Layer::raster(doc.next_layer_name("Layer"), fmt);
-        l.surface_mut().unwrap().fill_rect(r, &photocraft_raster::from_rgba(&fmt, [0.5, 0.5, 0.5, 1.0]));
-        let id = doc.insert_above(None, l);
-        *active = Some(id);
-        Ok(id)
-    })
-    .unwrap()
-}
-
-fn board(s: &mut Session, rect: [i32; 4], name: &str) -> LayerId {
-    LayerId(s.execute("layer.new.artboard", json!({"rect": rect, "name": name})).unwrap()["layer"].as_u64().unwrap())
-}
-
-fn into(s: &mut Session, id: LayerId, parent: LayerId) {
-    s.execute("layer.moveTo", json!({"layer": id.0, "target": parent.0, "position": "into"})).unwrap();
-}
 
 struct Doc {
     s: Session,
@@ -43,10 +20,7 @@ struct Doc {
 /// The issue's test document: Board1 (50,50-450,450) holds A, B and group G with G1; Board2
 /// (550,50-950,450) holds C; D is a loose layer. Top level from the top: D, Board2, Board1.
 fn setup() -> Doc {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 1000, "height": 700})).unwrap();
-    let b1 = board(&mut s, [50, 50, 400, 400], "Board1");
-    let b2 = board(&mut s, [550, 50, 400, 400], "Board2");
+    let (mut s, b1, b2) = two_boards();
     let a = add_rect(&mut s, Rect::new(100, 100, 200, 200));
     into(&mut s, a, b1);
     let b = add_rect(&mut s, Rect::new(250, 250, 350, 350));
@@ -63,26 +37,6 @@ fn setup() -> Doc {
     let top = top_level(&t.s);
     assert!(pos(&top, b1) < pos(&top, b2) && pos(&top, b2) < pos(&top, d), "top level from the top: D, Board2, Board1");
     t
-}
-
-/// The top-level ids, bottom to top.
-fn top_level(s: &Session) -> Vec<LayerId> {
-    doc(s).layers.iter().map(|l| l.id).collect()
-}
-
-fn pos(ids: &[LayerId], id: LayerId) -> usize {
-    ids.iter().position(|i| *i == id).unwrap()
-}
-
-/// Selects `ids` and drags them by `dx`,`dy` as the Move tool does: one "Move" step.
-fn move_layers(s: &mut Session, ids: &[LayerId], dx: i32, dy: i32) {
-    for (k, id) in ids.iter().enumerate() {
-        s.execute("layer.select", json!({"layer": id.0, "mode": if k == 0 { "replace" } else { "add" }})).unwrap();
-    }
-    let steps = s.active().unwrap().history.past_len();
-    s.execute("layer.translate", json!({"dx": dx, "dy": dy, "nest": true})).unwrap();
-    let hist = &s.active().unwrap().history;
-    assert_eq!((hist.past_len(), hist.undo_label()), (steps + 1, Some("Move")), "one Move step");
 }
 
 #[test]

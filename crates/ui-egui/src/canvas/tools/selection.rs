@@ -39,6 +39,7 @@ pub(crate) struct SelectionTools {
     pub(crate) wand: WandState,
     /// The refusal message of the running pixel drag has been shown (it shows once per drag, at the first move).
     lock_prompted: bool,
+    rectangle: RectangleState,
 }
 
 impl Default for SelectionTools {
@@ -51,11 +52,31 @@ impl Default for SelectionTools {
             magnetic: MagneticLassoTool::new(PcEdges::default()),
             wand: WandState::default(),
             lock_prompted: false,
+            rectangle: RectangleState::default(),
         }
     }
 }
 
 impl SelectionTools {
+    #[cfg(test)]
+    pub(crate) fn set_rectangle_result_for_test(&mut self, document: u64, selection: &photocraft_raster::Surface, value: bool) {
+        let key = (document, selection.generation(), photocraft_raster::spill::read_error_generation());
+        self.rectangle.running = None;
+        self.rectangle.ready = Some((key, value));
+    }
+
+    /// Cancel obsolete work when the active tool or zoom no longer needs the boundary test.
+    pub(crate) fn cancel_rectangle_scan(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(running) = &self.rectangle.running {
+            running.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.rectangle.running = None;
+        }
+    }
+
     /// A Lasso, Polygonal Lasso or Magnetic Lasso outline is open.
     pub(crate) fn outline_open(&self) -> bool {
         [self.lasso.phase(), self.polygon.phase(), self.magnetic.phase()].iter().any(|p| matches!(p, SelectPhase::Outline { .. }))
@@ -186,6 +207,120 @@ struct WandClick {
     operation: SelectionOperation,
 }
 
+type RectangleKey = (u64, u64, u64);
+
+#[cfg(not(target_arch = "wasm32"))]
+struct RunningRectangle {
+    key: RectangleKey,
+    receiver: std::sync::mpsc::Receiver<Result<bool, ()>>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(target_arch = "wasm32")]
+struct RunningRectangle {
+    key: RectangleKey,
+    scan: crate::canvas::rectangle_classifier::RectangleScan,
+}
+
+/// Cached rectangle classification. A result is accepted only for the exact document, pixel and scratch generations.
+#[derive(Default)]
+struct RectangleState {
+    ready: Option<(RectangleKey, bool)>,
+    running: Option<RunningRectangle>,
+}
+
+impl RectangleState {
+    fn poll(&mut self, document: u64, selection: &photocraft_raster::Surface, ctx: &egui::Context) -> bool {
+        let key = (document, selection.generation(), photocraft_raster::spill::read_error_generation());
+        if self.ready.is_some_and(|(k, _)| k != key) {
+            self.ready = None;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(running) = &self.running {
+            if running.key != key {
+                running.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            match running.receiver.try_recv() {
+                Ok(result) => {
+                    if running.key == key && !running.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        self.ready = Some((key, result.unwrap_or(false)));
+                    }
+                    self.running = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if running.key == key && !running.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        self.ready = Some((key, false));
+                    }
+                    self.running = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(running) = &mut self.running {
+            if running.key != key {
+                self.running = None;
+            } else {
+                match running.scan.step(2) {
+                    Ok(Some(value)) => {
+                        self.ready = Some((key, value));
+                        self.running = None;
+                    }
+                    Err(()) => {
+                        self.ready = Some((key, false));
+                        self.running = None;
+                    }
+                    Ok(None) => {}
+                }
+            }
+        }
+        if let Some((_, value)) = self.ready {
+            return value;
+        }
+        if self.running.is_none() {
+            let scan = crate::canvas::rectangle_classifier::RectangleScan::new(selection.clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let wake = ctx.clone();
+                let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let worker_cancel = cancel.clone();
+                if std::thread::Builder::new()
+                    .name("selection-shape".into())
+                    .spawn(move || {
+                        let mut scan = scan;
+                        let result = loop {
+                            if worker_cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                break Err(());
+                            }
+                            match scan.step(8) {
+                                Ok(Some(value)) => break Ok(value),
+                                Ok(None) => {}
+                                Err(()) => break Err(()),
+                            }
+                        };
+                        let _ = tx.send(result);
+                        wake.request_repaint();
+                    })
+                    .is_ok()
+                {
+                    self.running = Some(RunningRectangle { key, receiver: rx, cancel });
+                } else {
+                    self.ready = Some((key, false));
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.running = Some(RunningRectangle { key, scan });
+            }
+        }
+        // Web advances its scan on a later frame; a native worker wakes the UI on completion.
+        #[cfg(target_arch = "wasm32")]
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        false
+    }
+}
+
 /// The active document as the selection tools ask about it. It owns a snapshot (the selection's tiles are shared, so
 /// the copy is cheap) because the tool scope lends the app only inside a closure.
 pub(crate) struct PcSelection {
@@ -217,48 +352,31 @@ impl PcSelection {
         });
         let piece = st.and_then(photocraft_engine::float_cmds::floating).map(|f| Piece { offset: f.offset, outline: f.parts.outline().cloned() });
         let selection = st.and_then(|st| st.doc.selection.clone());
-        let shifted = app.current_zoom() == 1.0 && selection.as_ref().is_some_and(hard_rectangle);
+        let shifted = false;
         let type_layer = st.and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)));
         Self { document, size, has_selection: crate::tool_feedback::has_selection(app), selection, shifted, piece, type_layer }
     }
-}
 
-/// Whether `sel` is a solid hard-edged rectangle: every pixel of its bounds is fully selected. An ellipse leaves its
-/// corners out, a feather softens them and a hole leaves an inner pixel out.
-///
-/// The answer is kept per selection [generation](photocraft_raster::Surface::generation), so the bounds are scanned
-/// once per selection change, not on every pointer event.
-fn hard_rectangle(sel: &photocraft_raster::Surface) -> bool {
-    thread_local!(static LAST: std::cell::Cell<Option<(u64, bool)>> = const { std::cell::Cell::new(None) });
-    let generation = sel.generation();
-    if let Some((g, solid)) = LAST.get()
-        && g == generation
-    {
-        return solid;
+    #[cfg(test)]
+    pub(crate) fn classified_for_test(app: &PhotocraftApp) -> Self {
+        let mut probe = Self::of(app);
+        if app.current_zoom() == 1.0
+            && let Some(selection) = &probe.selection
+        {
+            let mut scan = crate::canvas::rectangle_classifier::RectangleScan::new(selection.clone());
+            loop {
+                match scan.step(8) {
+                    Ok(Some(value)) => {
+                        probe.shifted = value;
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(()) => break,
+                }
+            }
+        }
+        probe
     }
-    let solid = solid_rectangle(sel);
-    LAST.set(Some((generation, solid)));
-    solid
-}
-
-/// [`hard_rectangle`] without the cache: the corners and edge midpoints first, which reject most other shapes at
-/// once, then every row of the bounds.
-fn solid_rectangle(sel: &photocraft_raster::Surface) -> bool {
-    let b = sel.content_bounds();
-    if b.is_empty() {
-        return false;
-    }
-    let (x0, y0, x1, y1) = (b.x0, b.y0, b.x1 - 1, b.y1 - 1);
-    let (mx, my) = (x0 + (x1 - x0) / 2, y0 + (y1 - y0) / 2);
-    let probes = [(x0, y0), (x1, y0), (x0, y1), (x1, y1), (mx, y0), (mx, y1), (x0, my), (x1, my)];
-    if !probes.into_iter().all(|(x, y)| sel.sample_channel(x, y, 0) >= 1.0) {
-        return false;
-    }
-    let mut row = vec![0.0f32; b.width() as usize];
-    (b.y0..b.y1).all(|y| {
-        sel.sample_row_strided(y, b.x0, 1, 0, &mut row);
-        row.iter().all(|&v| v >= 1.0)
-    })
 }
 
 /// Does selection surface `sel` cover document point `at`, tested `shift` document pixels left and up?
@@ -362,14 +480,20 @@ fn constraint(app: &PhotocraftApp) -> Constraint {
 /// The selection family's tool for this pass. Before each run the options bar's operation and style are set on the
 /// tools.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, _host: CanvasHost) -> FamilyTool<'a> {
-    let (probe, tool, bar, constraint) = scope.with_app(|app| {
+    let (mut probe, tool, bar, constraint, zoom) = scope.with_app(|app| {
         let tool = app.ui.tool;
         if tool == Tool::MagneticLasso {
             // PLAN: assumed `magnetic_lasso_ui::prepare(app: &mut PhotocraftApp, tool: &mut MagneticLassoTool<PcEdges>)` (tools-w64).
             magnetic_lasso_ui::prepare(app, &mut state.magnetic);
         }
-        (PcSelection::of(app), tool, crate::tool_feedback::selection_op(tool, app.ui.selection_mode, Mods::NONE, true), constraint(app))
+        (PcSelection::of(app), tool, crate::tool_feedback::selection_op(tool, app.ui.selection_mode, Mods::NONE, true), constraint(app), app.current_zoom())
     });
+    if zoom == 1.0
+        && matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
+        && let Some(selection) = &probe.selection
+    {
+        probe.shifted = state.rectangle.poll(probe.document, selection, scope.ctx());
+    }
     state.marquee.kind(marquee_kind(tool)).operation(bar).constraint(constraint);
     state.lasso.operation(bar);
     state.polygon.operation(bar);
@@ -603,8 +727,13 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             if tool == Tool::PolygonLasso {
                 params["polygonal"] = json!(true);
             }
-            if tool == Tool::Patch {
-                params["historyName"] = json!("Patch Tool");
+            let tool_step = match tool {
+                Tool::Patch => Some("Patch Tool"),
+                Tool::ContentAwareMove => Some("Content-Aware Move Tool"),
+                _ => None,
+            };
+            if let Some(name) = tool_step {
+                params["historyName"] = json!(name);
             }
             run(app, "select.lasso", params);
         }
@@ -1022,3 +1151,26 @@ mod tests {
 #[cfg(test)]
 #[path = "../marquee_type_layer_ctrl_cursor_tests.rs"]
 mod marquee_type_layer_ctrl_cursor_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod rectangle_runtime_tests {
+    use super::*;
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+
+    #[test]
+    fn failed_classification_is_cached_until_the_selection_changes() {
+        let mut selection = photocraft_raster::Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+        let key = (17, selection.generation(), photocraft_raster::spill::read_error_generation());
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Err(())).unwrap();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut state = RectangleState { ready: None, running: Some(RunningRectangle { key, receiver: rx, cancel }) };
+        let ctx = egui::Context::default();
+        assert!(!state.poll(17, &selection, &ctx));
+        assert_eq!(state.ready, Some((key, false)));
+        assert!(!state.poll(17, &selection, &ctx));
+        assert!(state.running.is_none(), "the same failure does not spawn another worker");
+        selection.write_pixel(0, 0, &[1.0]);
+        assert_ne!(selection.generation(), key.1);
+    }
+}

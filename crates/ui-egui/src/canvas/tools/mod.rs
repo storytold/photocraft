@@ -25,8 +25,8 @@ use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton};
 use craft::draw::ui::{CropShown, CropToolPass};
 use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{
-    Autoscroll, CanvasTool, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, StandInKey, ToolAccess, ToolAction, ToolClaims,
-    ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool,
+    Autoscroll, CanvasTool, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, Snap, StandInKey, ToolAccess, ToolAction,
+    ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool,
 };
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::{keys, pointer};
@@ -236,7 +236,7 @@ pub(crate) fn family(tool: Tool) -> Family {
 /// something else to (Hand, Zoom, the crops, Slice, the path and shape tools, the Type tools). Rotate View hands off
 /// only drags, so it keeps the ordinary press behavior around guides and other controls. The
 /// selection tools read ⌘ per press themselves and hand the press to the stand-in (`Ignored`) where ⌘ moves the layer.
-/// `run` installs the Command stand-in by it and the snap targets of the moving set follow it.
+/// `run` installs the Command stand-in by it. Snapping also considers the Rotate View handoff.
 pub(crate) fn takes_command_stand_in(tool: Tool) -> bool {
     !tool.is_type()
         && !matches!(family(tool), Family::Move | Family::Hand | Family::Zoom | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice)
@@ -475,7 +475,8 @@ impl CanvasTool for Preflight<'_, '_> {
 
 impl Preflight<'_, '_> {
     /// The refusals of a painting press: a hidden or locked target, a layer that must be rasterized first, a group, a
-    /// Clone Stamp with no source. Each says why itself; true when the press is refused.
+    /// Clone Stamp with no source, the Spot Healing Brush's Alt-click. Each says why itself; true when the press is
+    /// refused.
     fn refused(&self, pointer: &ToolPointer, at: [f64; 2]) -> bool {
         let tool = self.tool;
         let pressure = pointer.sample.pressure;
@@ -488,7 +489,10 @@ impl Preflight<'_, '_> {
             }
             // Auto-Select's press picks the layer to move, so the hidden active layer is not its target.
             let picks = tool == Tool::Move && !crate::move_ui::moves_selected_pixels_with(app, tool) && app.ui.tool_options.move_auto_select != mods.cmd;
-            (!picks && press_refused(app, tool))
+            // The Spot Healing Brush's Alt-click heals nothing whatever the target is, so its alert comes before the
+            // target-painting refusals (#12563).
+            crate::retouch_ui::spot_healing_alt_click(app, tool, mods)
+                || (!picks && press_refused(app, tool))
                 || crate::rasterize_prompt::intercept(app, tool, at[0], at[1], pressure)
                 || refuse_group(app, tool)
                 || crate::retouch_ui::clone_stamp_without_source(app, tool)
@@ -496,11 +500,13 @@ impl Preflight<'_, '_> {
     }
 }
 
-/// What the canvas body's controls reported for the host's pass of the same frame.
+/// What the canvas body reported for the host's pass of the same frame.
 #[derive(Default)]
 pub(crate) struct BodyShown {
     /// The Crop tool's frame.
     pub(crate) crop: Option<CropShown>,
+    /// The canvas snap supplied to the Rotate View Move stand-in.
+    pub(crate) move_snap: Option<Snap>,
     /// The snap lines of the open Free Transform's box, which its canvas tool hands to the host.
     pub(crate) transform_snapped: Vec<SnapLine>,
     /// The open Free Transform's preview, which the body adds to the canvas's picture slot after the document.
@@ -544,7 +550,7 @@ fn with_rig<R>(
     let transform_open = app.ui.transform.is_some();
     let lends_transform = stand_ins && !scale_ruler && (!in_gesture || tools.gesture_pick == GesturePick::Transform);
     let free_transform = if lends_transform { app.ui.transform.take() } else { None };
-    let BodyShown { crop: crop_shown, transform_snapped, .. } = shown;
+    let BodyShown { crop: crop_shown, move_snap, transform_snapped, .. } = shown;
     let mut transform = free_transform.as_ref().map(|session| crate::transform_tool::canvas_tool(session, transform_snapped));
     // The symmetry session moves into the pass the same way.
     let symmetry_transform = if stand_ins && fam == Family::Paint { app.ui.symmetry_transform.take() } else { None };
@@ -628,7 +634,7 @@ fn with_rig<R>(
                 },
                 Family::Selection => dynamic(boxed.insert(selection::tool(&scope, selection, host))),
                 Family::Move => match mover.take() {
-                    Some(state) => dynamic(boxed.insert(move_tool::tool(&scope, state, false))),
+                    Some(state) => dynamic(boxed.insert(move_tool::tool(&scope, state, false, None))),
                     None => dynamic(boxed.insert(Box::new(NoTool))),
                 },
                 Family::Paint => dynamic(boxed.insert(super::paint_tool::tool(&scope, paint, host))),
@@ -654,7 +660,7 @@ fn with_rig<R>(
             && !dialog_picked
             && let Some(state) = mover.take()
         {
-            command_t = Some(move_tool::tool(&scope, state, rotate_view));
+            command_t = Some(move_tool::tool(&scope, state, rotate_view, move_snap.as_ref()));
         }
         if alt_wanted
             && !dialog_picked
@@ -716,6 +722,12 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let primary = host.is_primary(app);
     let mut tools = std::mem::take(&mut app.canvas_tools);
     let tool = app.ui.tool;
+    if primary
+        && !ToolHost::in_gesture(&ctx, host.canvas_id())
+        && (!matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee) || app.current_zoom() != 1.0)
+    {
+        tools.selection.cancel_rectangle_scan();
+    }
     // A tool switch ends the other lassos' outlines between presses; a gesture keeps its tool (`ToolHost`).
     if primary && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
         tools.selection.end_outlines_but(tool);

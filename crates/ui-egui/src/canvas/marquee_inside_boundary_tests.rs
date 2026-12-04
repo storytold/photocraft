@@ -14,7 +14,7 @@ fn inside_selection_is_shifted_one_pixel_right_and_down() {
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.run("select.rect", json!({"x": 450, "y": 250, "width": 300, "height": 200})).unwrap();
     set_zoom(&mut app, 1.0);
-    let probe = PcSelection::of(&app);
+    let probe = PcSelection::classified_for_test(&app);
 
     let inside = |x: f64, y: f64| probe.inside_selection(Point::new(x, y));
 
@@ -62,7 +62,7 @@ fn other_zooms_and_shapes_keep_the_plain_hit() {
             app.run("select.rect", select).unwrap();
         }
         set_zoom(&mut app, zoom);
-        let probe = PcSelection::of(&app);
+        let probe = PcSelection::classified_for_test(&app);
         let mask = app.session.active().unwrap().doc.selection.clone().unwrap();
         // Across the selection's left and top edges, and the hole's, the hit reads the pixel under the pointer,
         // unshifted.
@@ -100,6 +100,10 @@ fn a_press_follows_the_shifted_cursor() {
         app.run("view.actualPixels", json!({})).unwrap();
         app.sync_views();
         app.ui.tool = crate::state::Tool::RectMarquee;
+        let st = app.session.active().unwrap();
+        let document = st.doc.id.0 ^ app.session.active_generation();
+        let selection = st.doc.selection.clone().unwrap();
+        app.canvas_tools.selection.set_rectangle_result_for_test(document, &selection, true);
         drag(&mut app, from, [from[0] - 40.0, from[1] + 60.0]);
         let after = selection_bounds(&app).expect("a selection after the drag");
         if moves {
@@ -122,8 +126,50 @@ fn a_floating_mask_piece_keeps_the_plain_hit() {
     app.run("select.rect", json!({"x": 450, "y": 250, "width": 300, "height": 200})).unwrap();
     app.run("select.float", json!({"target": "mask"})).unwrap();
     set_zoom(&mut app, 1.0);
-    let probe = PcSelection::of(&app);
+    let probe = PcSelection::classified_for_test(&app);
     assert!(probe.floating(), "the mask part floats");
     assert!(probe.on_floating(Point::new(450.5, 300.0)), "the first selected column is on the piece");
     assert!(!probe.on_floating(Point::new(750.5, 300.0)), "the first column past it is off the piece");
+}
+
+/// A hole or an edge notch away from the eight sampled points is not a hard rectangle.
+#[test]
+fn a_selection_with_a_hole_or_notch_keeps_the_unshifted_hit() {
+    for (x, y, at) in [(500, 300, (501.5, 301.5)), (450, 280, (450.5, 281.5))] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+        app.run("select.rect", json!({"x": 450, "y": 250, "width": 300, "height": 200})).unwrap();
+        app.session
+            .edit("make irregular selection", |doc, _| {
+                doc.selection.as_mut().unwrap().write_pixel(x, y, &[0.0]);
+                Ok(())
+            })
+            .unwrap();
+        set_zoom(&mut app, 1.0);
+        let probe = PcSelection::classified_for_test(&app);
+        assert!(probe.inside_selection(Point::new(at.0, at.1)), "the selected pixel beside ({x}, {y}) uses its own coverage");
+    }
+}
+
+/// Completing the shape check after the press must not change the already chosen drag kind.
+#[test]
+fn classification_completion_during_a_press_keeps_the_drag_kind() {
+    use crate::canvas::{ToolEvent, tool_event};
+    use craft::imaging::ui::select::{DragKind, SelectPhase};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+    app.run("select.rect", json!({"x": 450, "y": 250, "width": 300, "height": 200})).unwrap();
+    app.run("view.actualPixels", json!({})).unwrap();
+    app.sync_views();
+    app.ui.tool = crate::state::Tool::RectMarquee;
+    // Pending uses the unshifted hit, so the first selected column starts an outline drag.
+    tool_event(&mut app, ToolEvent::Down { x: 450.5, y: 300.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    assert!(matches!(app.canvas_tools.selection.marquee.phase(), SelectPhase::Dragging(d) if d.kind == DragKind::Outline));
+    let st = app.session.active().unwrap();
+    let document = st.doc.id.0 ^ app.session.active_generation();
+    let selection = st.doc.selection.clone().unwrap();
+    app.canvas_tools.selection.set_rectangle_result_for_test(document, &selection, true);
+    tool_event(&mut app, ToolEvent::Move { x: 410.5, y: 340.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    assert!(matches!(app.canvas_tools.selection.marquee.phase(), SelectPhase::Dragging(d) if d.kind == DragKind::Outline));
+    tool_event(&mut app, ToolEvent::Up { x: 410.5, y: 340.0 }, egui::Modifiers::NONE);
 }
