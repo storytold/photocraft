@@ -31,6 +31,8 @@ enum Kind {
     Marquee,
     /// The press met a locked layer: nothing moves, and the first drag shows the message.
     Refused,
+    /// A single Background can show an offset and offer conversion on release without moving.
+    Background(crate::move_lock::BackgroundTarget),
 }
 
 /// The gesture in progress, from the press to the release.
@@ -149,6 +151,13 @@ fn rect4(r: photocraft_geom::Rect) -> [f64; 4] {
     [f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)]
 }
 
+fn inside_document(app: &PhotocraftApp, [x, y]: [f64; 2]) -> bool {
+    app.session.active().is_some_and(|state| {
+        let size = state.doc.size;
+        (0.0..f64::from(size.width)).contains(&x) && (0.0..f64::from(size.height)).contains(&y)
+    })
+}
+
 /// The box of what a drag moves, where it is at the press: the selected pixels' outline (the float's
 /// piece once cut), else the union of the frames of what moves: a group carries its layers and linked layers go
 /// along.
@@ -192,6 +201,16 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     if crate::canvas::strokes::multiple_color_target(app) {
         app.ui.status = "Move and transforms on several color channels are not implemented yet".into();
         return (ToolAction::Done, None);
+    }
+    if !standing_in
+        && mods == Mods::NONE
+        && let Some(target) = crate::move_lock::background_target(app)
+        && inside_document(app, p)
+    {
+        let mut run = Run::plain(Kind::Background(target), p);
+        run.gesture = Some(MoveGesture::press(&style, Point::new(p[0], p[1]), mods, Directions::Eight));
+        run.box_rect = moving_box(app, false);
+        return (ToolAction::Claimed, Some(run));
     }
     // Auto-Select (or ⌘-click while it is off) picks the layer under the pointer first, not when
     // the selected pixels move. A stand-in keeps the ordinary point-pick behaviour.
@@ -374,7 +393,7 @@ impl CanvasTool for MoveRun<'_> {
                     self.scope.with_app(crate::move_lock::prompt);
                 }
             }
-            Kind::Layers | Kind::Pixels => self.scope.with_app(|app| follow(run, app, pointer, cx, true)),
+            Kind::Layers | Kind::Pixels | Kind::Background(_) => self.scope.with_app(|app| follow(run, app, pointer, cx, true)),
         }
     }
 
@@ -398,6 +417,12 @@ impl CanvasTool for MoveRun<'_> {
                 crate::move_box::release(app, [at.x, at.y]);
             }
             Kind::Refused => {}
+            Kind::Background(target) => {
+                follow(&mut run, app, pointer, cx, false);
+                if run.moved && crate::move_lock::background_target(app) == Some(target) {
+                    crate::dialogs::move_background_prompt::open(app, target);
+                }
+            }
             Kind::Layers | Kind::Pixels => {
                 // A click (released without leaving its press) never moves: `follow` snaps nothing inside the press.
                 follow(&mut run, app, pointer, cx, false);
@@ -514,7 +539,7 @@ impl CanvasTool for MoveRun<'_> {
     /// A layer or pixel move takes every move from the press, so a move of a few pixels moves; its click is decided by
     /// [`MoveGesture::left_press`] alone.
     fn takes_every_move(&self) -> bool {
-        self.state.run.as_ref().is_some_and(|run| matches!(run.kind, Kind::Layers | Kind::Pixels))
+        self.state.run.as_ref().is_some_and(|run| matches!(run.kind, Kind::Layers | Kind::Pixels | Kind::Background(_)))
     }
 
     fn command_form(&self) -> ToolPath {
