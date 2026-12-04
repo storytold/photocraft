@@ -11,7 +11,9 @@ fn a_warp_box_holding_the_whole_layer_gives_what_compositing_over_the_cleared_la
         let w = Warp::preset(WarpStyle::Flag, 35.0, rect_f(rect));
         // What the warp built before the shortcut: the warp composited over the cleared layer.
         let map = |x: f64, y: f64| w.map(x, y);
-        let warped = warp_mesh_surface_with(&surf, rect, &map, Fold::IN_PLACE, Interp::Bicubic, &Interrupt::NONE).unwrap();
+        // With the kernel the layer's format gives the warp (#17577).
+        let interp = photocraft_algo::warp::warp_interp(Interp::Bicubic, surf.format());
+        let warped = warp_mesh_surface_with(&surf, rect, &map, Fold::IN_PLACE, interp, &Interrupt::NONE).unwrap();
         let mut want = surf.clone();
         crate::pixels::try_clear_surface(&mut want, rect, None).unwrap();
         crate::transform_cmds::composite_over(&mut want, &warped);
@@ -69,6 +71,28 @@ fn warp_style_on_type_is_warp_text() {
     assert_eq!(st.history.past_len(), n + 1);
     let mesh = BezierMesh::identity([0.0, 0.0, 10.0, 10.0], 1, 1).map_points(|p| [p[0] * 2.0, p[1]]);
     assert!(s.execute("edit.transform.warp", json!({"warp": Warp::custom(mesh, [0.0, 0.0, 10.0, 10.0])})).is_err());
+}
+
+/// A style at Bend, H and V 0 takes a stored Warp Text off (#12499): over type the bar offers no
+/// None, so this is how the warp is removed. On unwarped type it changes nothing.
+#[test]
+fn an_unbent_style_on_type_removes_its_warp_text() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 60, "text": "Hi"})).unwrap();
+    let warp = |s: &crate::Session| {
+        let st = s.active().unwrap();
+        let LayerContent::Text(t) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("type") };
+        t.warp.clone()
+    };
+    let r = s.execute("edit.transform.warp", json!({"style": "arc", "bend": 0})).unwrap();
+    assert_eq!(r["changed"], false, "unwarped type stays as it is");
+    s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30})).unwrap();
+    assert!(warp(&s).is_some());
+    let n = s.active().unwrap().history.past_len();
+    s.execute("edit.transform.warp", json!({"style": "flag", "bend": 0})).unwrap();
+    assert!(warp(&s).is_none(), "the Warp Text is off");
+    assert_eq!(s.active().unwrap().history.past_len(), n + 1, "in one step");
 }
 
 /// The seven values of a cylinder over the session's painted box (x 10..60, y 10..40).
