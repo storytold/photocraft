@@ -19,6 +19,9 @@ use crate::state::Tool;
 
 const MOVE: &str = "tools.select.move";
 
+/// The path and bytes of the last file the host was asked to write.
+type Written = Rc<RefCell<Option<(String, Vec<u8>)>>>;
+
 fn app() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
 }
@@ -109,7 +112,7 @@ fn a_damaged_preset_changes_nothing_in_the_dialog() {
 #[test]
 fn save_preset_writes_what_the_dialog_shows() {
     let mut app = app();
-    let written: Rc<RefCell<Option<(String, Vec<u8>)>>> = Rc::default();
+    let written: Written = Rc::default();
     let sink = written.clone();
     app.services.write = Some(Box::new(move |path: &str, bytes: &[u8]| {
         *sink.borrow_mut() = Some((path.to_string(), bytes.to_vec()));
