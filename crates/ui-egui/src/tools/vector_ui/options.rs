@@ -422,18 +422,18 @@ fn picked_gradient(paint: &Paint, base: &photocraft_doc::Fill) -> Option<photocr
 /// The `shape.edit` patch of `change` on the layer `sh`; `None` when the change is no edit. `gradients` are the fill's
 /// and the stroke's [`ChipLibrary::gradient`](crate::shape_paint_ui::ChipLibrary::gradient), which a gradient paint
 /// is laid over.
-fn edit_of(change: &fw::ShapeChange, sh: &photocraft_doc::ShapeLayer, gradients: &[photocraft_doc::Fill; 2]) -> Option<Edit> {
+fn edit_of(change: &fw::ShapeChange, sh: &photocraft_doc::ShapeLayer, gradients: &[photocraft_doc::Fill; 2], inks: [Option<[f32; 4]>; 2]) -> Option<Edit> {
     let plain = |field, patch| Some(Edit { field, patch, recent: None, gradient: None });
     let width_now = sh.stroke.as_ref().map_or(0.0, |s| s.width);
     match change {
         fw::ShapeChange::Fill(paint) => Some(Edit {
             field: "fill",
-            patch: json!({"fill": crate::shape_paint_ui::fill_param(paint, &gradients[0])}),
+            patch: json!({"fill": crate::shape_paint_ui::fill_param(paint, &gradients[0], inks[0])}),
             recent: crate::shape_paint_ui::solid_rgb(paint),
             gradient: picked_gradient(paint, &gradients[0]),
         }),
         fw::ShapeChange::Stroke { paint, width, .. } => {
-            let color = crate::shape_paint_ui::fill_param(paint, &gradients[1]);
+            let color = crate::shape_paint_ui::fill_param(paint, &gradients[1], inks[1]);
             let stroke = if color.is_null() {
                 Value::Null
             } else {
@@ -521,6 +521,7 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
     let groups = crate::shape_gradient_ui::ShapeGradients::groups_of(&app.session.presets().gradients, fg, bg);
     let gradients = crate::shape_gradient_ui::ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg, bg };
     let current = [sh.fill.clone(), sh.stroke.as_ref().map(|s| s.paint.clone())];
+    let cmyk_document = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Cmyk);
     let mut library = crate::shape_paint_ui::ChipLibrary::new(
         &recent_colors,
         &app.session.presets().swatches,
@@ -539,6 +540,7 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
         .show(ui);
     let fw::ShapePanelOutput { events, pick_color, screen_pick, out_of_range, .. } = output;
     let paint_gradients = [library.gradient(fw::ShapePaint::Fill), library.gradient(fw::ShapePaint::Stroke)];
+    let inks = library.inks(cmyk_document);
     super::alignment::option(app, ui, Some(id), false, true);
 
     let mut applied = false;
@@ -547,7 +549,11 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
     let prefix = |field: &str| format!("shape-{doc:?}-{}-{field}", id.0);
     for event in &events {
         let Some(change) = event.value() else { continue };
-        let Some(edit) = edit_of(change, &sh, &paint_gradients) else { continue };
+        let Some(edit) =
+            edit_of(change, &sh, &paint_gradients, if matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. }) { [None; 2] } else { inks })
+        else {
+            continue;
+        };
         let mut patch = edit.patch;
         patch["layer"] = json!(id.0);
         if let Some(key) = history_keys::coalesce(&prefix(edit.field), event) {
