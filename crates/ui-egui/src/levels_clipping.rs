@@ -427,13 +427,19 @@ fn dialog(app: &PhotocraftApp) -> Option<&crate::adjust_dialog::OpenAdjust> {
 /// What the canvas shows of the clipping display, for the document area's version (`region_versions::canvas`): an
 /// open Levels or Curves dialog and its fields, and the layer, end and channel the Properties panel of a Levels or
 /// Curves layer asks for while it draws. Both change with no command.
-pub(crate) fn canvas_key(app: &PhotocraftApp) -> (Option<(craft::ui::dialog::DialogId, String)>, Option<(LayerId, LevelsClip, usize)>) {
+#[derive(Hash)]
+pub(crate) struct CanvasKey {
+    dialog: Option<(craft::ui::dialog::DialogId, String)>,
+    properties: Option<(LayerId, LevelsClip, usize)>,
+}
+
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> CanvasKey {
     let dialog = dialog(app).map(|open| (open.id, crate::adjust_dialog::open_params(app).map(|params| params.to_string()).unwrap_or_default()));
     let properties = app.adjust_session.as_ref().and_then(|record| {
         let end = record.clipping.filter(|_| record.drawn_recently(app.ctx()))?;
         Some((record.layer, end, record.channel))
     });
-    (dialog, properties)
+    CanvasKey { dialog, properties }
 }
 
 /// The display asked for on document `idx`: by an open Levels or Curves dialog, else by the
