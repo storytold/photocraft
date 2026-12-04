@@ -83,8 +83,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "shape.create",
     "shape.edit",
     "style.presets.apply",
-    "swatches.delete",
-    "swatches.use",
     "type.edit",
     "type.setStyle",
 ];
