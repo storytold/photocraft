@@ -154,14 +154,15 @@ mod os {
     /// Shows the dialog in its compact form on `start` and waits for it.
     pub(super) fn ask(start: [u8; 3]) -> super::Answer {
         let mut custom = CUSTOM.lock().map(|c| *c).unwrap_or([[255; 3]; 16]).map(|[r, g, b]| w::COLORREF::from_rgb(r, g, b));
-        let mut cc = w::CHOOSECOLOR::default();
-        cc.hwndOwner = owner();
-        cc.Flags = co::CC::ANYCOLOR | co::CC::RGBINIT;
-        cc.rgbResult = w::COLORREF::from_rgb(start[0], start[1], start[2]);
-        cc.set_lpCustColors(Some(&mut custom));
-        let picked = w::ChooseColor(&mut cc).map_err(|e| e.to_string())?;
-        let result = cc.rgbResult;
-        drop(cc);
+        // The dialog borrows the custom colours only while it is open.
+        let (picked, result) = {
+            let mut cc = w::CHOOSECOLOR::default();
+            cc.hwndOwner = owner();
+            cc.Flags = co::CC::ANYCOLOR | co::CC::RGBINIT;
+            cc.rgbResult = w::COLORREF::from_rgb(start[0], start[1], start[2]);
+            cc.set_lpCustColors(Some(&mut custom));
+            (w::ChooseColor(&mut cc).map_err(|e| e.to_string())?, cc.rgbResult)
+        };
         if let Ok(mut kept) = CUSTOM.lock() {
             *kept = custom.map(|c| [c.GetRValue(), c.GetGValue(), c.GetBValue()]);
         }
