@@ -1,0 +1,192 @@
+//! #19825: dragging a new paragraph box snaps its moving corner through the canvas host.
+
+use craft::behavior::Axis;
+use craft::behavior::geometry::SnapLine;
+use egui::{Modifiers, Pos2, Shape};
+use photocraft_doc::text::TextShape;
+use serde_json::json;
+
+use super::super::{commit, host::type_text};
+use crate::canvas::{ToolEvent, testing, tool_event, tool_event_response};
+use crate::{PhotocraftApp, Tool};
+
+fn app(tool: Tool) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.sync_views();
+    app.ui.views[0].zoom = 1.0;
+    app.ui.views[0].clear_pending();
+    app.ui.tool = tool;
+    app.ui.extras.snap = true;
+    app.ui.extras.guides = true;
+    app.ui.extras.lock_guides = true;
+    app.ui.view.extras = true;
+    app.ui.view.show.canvas_guides = true;
+    app.ui.view.snap_to.guides = true;
+    app.ui.view.snap_to.grid = false;
+    app.ui.view.snap_to.layers = false;
+    app.ui.view.snap_to.document_bounds = false;
+    app
+}
+
+fn guide(app: &mut PhotocraftApp, orientation: &str, position: f64) {
+    app.session.execute("view.newGuide", json!({"orientation": orientation, "position": position})).unwrap();
+}
+
+fn down(app: &mut PhotocraftApp, [x, y]: [f64; 2], modifiers: Modifiers) {
+    tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, modifiers);
+}
+
+fn moved(app: &mut PhotocraftApp, [x, y]: [f64; 2], modifiers: Modifiers) -> Vec<SnapLine> {
+    tool_event_response(app, ToolEvent::Move { x, y, pressure: 1.0 }, modifiers).snapped
+}
+
+fn up(app: &mut PhotocraftApp, [x, y]: [f64; 2], modifiers: Modifiers) {
+    tool_event(app, ToolEvent::Up { x, y }, modifiers);
+}
+
+fn text(app: &PhotocraftApp) -> &photocraft_doc::TextLayer {
+    let edit = app.ui.text_edit.as_ref().expect("the pointer opened the text editor");
+    let st = app.session.active().unwrap();
+    super::text_layer(&st.doc, photocraft_doc::LayerId(edit.layer)).expect("the new layer is live Type")
+}
+
+fn box_geometry(app: &PhotocraftApp) -> [f64; 4] {
+    let text = text(app);
+    let TextShape::Box { width, height, .. } = text.shape else { panic!("a paragraph box was expected") };
+    [text.transform.m[4], text.transform.m[5], f64::from(width), f64::from(height)]
+}
+
+fn has_line(lines: &[SnapLine], axis: Axis, position: f64) -> bool {
+    lines.iter().any(|line| line.along == axis && line.position == position)
+}
+
+fn assert_preview(app: &mut PhotocraftApp, [x0, y0]: [f64; 2], [x1, y1]: [f64; 2]) {
+    fn paints_outline(shape: &Shape, expected: &[Pos2; 4]) -> bool {
+        match shape {
+            Shape::Path(path) => {
+                path.closed
+                    && path.points.len() == expected.len()
+                    && path.points.iter().zip(expected).all(|(actual, expected)| actual.distance(*expected) < 0.01)
+            }
+            Shape::Vec(shapes) => shapes.iter().any(|shape| paints_outline(shape, expected)),
+            Shape::PaintChunk(chunk) => chunk.iter().any(|shape| paints_outline(&shape.shape, expected)),
+            _ => false,
+        }
+    }
+
+    app.canvas_tools.frames.as_mut().unwrap().record_paint();
+    testing::frame(app);
+    let mut paint = app.canvas_tools.frames.as_mut().unwrap().take_paint().unwrap();
+    paint.textures_delta.clear();
+    let expected = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|point| testing::to_screen(app, point));
+    assert!(paint.shapes.iter().any(|shape| paints_outline(&shape.shape, &expected)), "the held outline has corners {expected:?}");
+}
+
+#[test]
+fn fractional_press_keeps_its_anchor_and_the_released_edge_matches_the_guides() {
+    let mut app = app(Tool::Type);
+    guide(&mut app, "vertical", 26.0);
+    guide(&mut app, "vertical", 150.25);
+    guide(&mut app, "horizontal", 144.75);
+    let start = [22.625, 30.625];
+    let states = app.session.active().unwrap().history.entries().len();
+    down(&mut app, start, Modifiers::NONE);
+    let free = [120.0, 120.0];
+    assert!(moved(&mut app, free, Modifiers::NONE).is_empty());
+    assert_preview(&mut app, start, free);
+    let lines = moved(&mut app, [145.0, 140.0], Modifiers::NONE);
+    assert!(has_line(&lines, Axis::Y, 150.25) && has_line(&lines, Axis::X, 144.75), "{lines:?}");
+    assert!(!has_line(&lines, Axis::Y, 26.0), "the press does not snap");
+
+    assert_preview(&mut app, start, [150.25, 144.75]);
+    let held = &app.canvas_tools.last_response.as_ref().unwrap().snapped;
+    assert!(has_line(held, Axis::Y, 150.25) && has_line(held, Axis::X, 144.75), "the held preview also reports its guides");
+    assert!(moved(&mut app, free, Modifiers::NONE).is_empty());
+    assert_preview(&mut app, start, free);
+    // The release itself finds the same guides again, even after leaving their reach.
+    up(&mut app, [146.0, 141.0], Modifiers::NONE);
+    assert_eq!(box_geometry(&app), [22.625, 30.625, 127.625, 114.125]);
+    testing::frame(&mut app);
+    assert!(app.canvas_tools.last_response.as_ref().unwrap().snapped.is_empty(), "no guide remains without the drag");
+
+    let layer = photocraft_doc::LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    type_text(&mut app, "Hi");
+    commit(&mut app);
+    let history = app.session.active().unwrap().history.entries();
+    assert_eq!(history.len(), states + 1);
+    assert_eq!(history.last().map(String::as_str), Some("New Type Layer"));
+    app.run("edit.undo", json!({})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    assert!(super::text_layer(doc, layer).is_none(), "one undo removes the new box");
+}
+
+#[test]
+fn ctrl_is_latched_at_press_and_vertical_type_and_snap_off_keep_their_raw_box() {
+    let ctrl = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND };
+    for (tool, enabled, press, later, expected) in [
+        (Tool::Type, true, ctrl, Modifiers::NONE, [22.0, 30.0, 123.0, 110.0]),
+        (Tool::Type, true, Modifiers::NONE, ctrl, [22.0, 30.0, 128.0, 114.0]),
+        (Tool::Type, false, Modifiers::NONE, Modifiers::NONE, [22.0, 30.0, 123.0, 110.0]),
+        (Tool::VerticalType, true, Modifiers::NONE, Modifiers::NONE, [22.0, 30.0, 123.0, 110.0]),
+    ] {
+        let mut app = app(tool);
+        guide(&mut app, "vertical", 150.0);
+        guide(&mut app, "horizontal", 144.0);
+        app.ui.extras.snap = enabled;
+        down(&mut app, [22.0, 30.0], press);
+        let lines = moved(&mut app, [145.0, 140.0], later);
+        assert_eq!(has_line(&lines, Axis::Y, 150.0), enabled && tool == Tool::Type && press != ctrl, "{tool:?}, {press:?}: {lines:?}");
+        up(&mut app, [145.0, 140.0], later);
+        assert_eq!(box_geometry(&app), expected, "{tool:?}, {press:?}");
+    }
+}
+
+#[test]
+fn nearby_targets_cannot_turn_a_raw_click_into_a_box_or_collapse_a_raw_box() {
+    let mut click = app(Tool::Type);
+    guide(&mut click, "vertical", 28.0);
+    guide(&mut click, "horizontal", 38.0);
+    down(&mut click, [22.0, 30.0], Modifiers::NONE);
+    assert!(moved(&mut click, [24.0, 32.0], Modifiers::NONE).is_empty());
+    up(&mut click, [24.0, 32.0], Modifiers::NONE);
+    let text = text(&click);
+    assert_eq!(text.shape, TextShape::Point);
+    assert_eq!([text.transform.m[4], text.transform.m[5]], [22.0, 30.0]);
+
+    let mut drag = app(Tool::Type);
+    guide(&mut drag, "vertical", 22.0);
+    guide(&mut drag, "horizontal", 144.0);
+    down(&mut drag, [22.0, 30.0], Modifiers::NONE);
+    let lines = moved(&mut drag, [27.0, 140.0], Modifiers::NONE);
+    assert!(!has_line(&lines, Axis::Y, 22.0) && has_line(&lines, Axis::X, 144.0), "{lines:?}");
+    up(&mut drag, [27.0, 140.0], Modifiers::NONE);
+    assert_eq!(box_geometry(&drag), [22.0, 30.0, 5.0, 114.0]);
+}
+
+#[test]
+fn alt_drag_keeps_the_size_dialog_and_control_drag_still_snaps_with_smart_guides_hidden() {
+    let mut alt = app(Tool::Type);
+    guide(&mut alt, "vertical", 150.0);
+    down(&mut alt, [22.0, 30.0], Modifiers::ALT);
+    assert!(moved(&mut alt, [145.0, 140.0], Modifiers::ALT).is_empty());
+    up(&mut alt, [145.0, 140.0], Modifiers::ALT);
+    assert!(alt.ui.text_edit.is_none());
+    assert!(alt.framework.dialogs.open_dialogs().iter().any(|dialog| dialog.key.as_deref().is_some_and(crate::paragraph_text_size::owns)));
+
+    let mut control = app(Tool::Type);
+    control.run("layer.new.layer", json!({"name": "Snap target"})).unwrap();
+    control.run("select.rect", json!({"x": 150, "y": 80, "width": 30, "height": 170})).unwrap();
+    control.run("edit.fill", json!({"contents": "black"})).unwrap();
+    control.run("select.deselect", json!({})).unwrap();
+    control.ui.view.snap_to.layers = true;
+    control.ui.view.show.smart_guides = false;
+    // The moving corner is near the target layer's left edge and centre, outside the Background's snap reach.
+    let reply = testing::control(
+        &mut control,
+        "ui.pointer",
+        json!({"events":[{"kind":"down","x":22,"y":30},{"kind":"move","x":145,"y":161},{"kind":"up","x":145,"y":161}]}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(box_geometry(&control), [22.0, 30.0, 128.0, 135.0]);
+}
