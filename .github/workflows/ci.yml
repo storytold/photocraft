@@ -11,12 +11,20 @@ jobs:
       targets: ""
       craft-fonts-ref: cc9269cd8d8258785dac603fba3122e5d2556795
       dev-debug: "0"
+      lint-cache: false
+      cache-version: v2
       timeout-minutes: 100
       env: |
         PHOTOCRAFT_NO_PRINT=1
+        PHOTOCRAFT_FULL_SWEEP=0
+        PHOTOCRAFT_CI_EXCLUDE=photocraft-web photocraft-web-boot photocraft-gpu
         LPDEST=photocraft-no-such-printer
         CARGO_TARGET_DIR=D:\t
         CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld
         CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE
-      windows-command: |
-        cargo nextest run --locked -p photocraft-ui-egui --lib --profile ci -E 'test(/^prefs::prefs_ui::agents_tests::/)'
+      lint-command: cargo xtask-gate clippy
+      archive-command: cargo xtask-gate archive
+      after-archive-command: cargo xtask-gate doctest
+      test-shards: 6
+      shard-archives: true
+      shard-command: bash scripts/ci-test-shard.sh
