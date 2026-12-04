@@ -48,6 +48,15 @@ fn text(r: &CallToolResult) -> String {
     r.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.clone()).collect::<Vec<_>>().join("\n")
 }
 
+fn assert_gui_unavailable(result: &CallToolResult, tool: &str) {
+    assert_eq!(result.is_error, Some(true));
+    let message = text(result);
+    assert!(message.contains(tool) && message.contains("running headless"), "{message}");
+    assert!(message.contains("Save any headless work you want to keep before restarting"), "{message}");
+    assert!(message.contains("Open PhotoCraft with agent connections allowed") && message.contains("restart this MCP session"), "{message}");
+    assert!(!message.contains("--control") && !message.contains("--bridge"), "{message}");
+}
+
 fn settings_dir(tag: &str) -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);
     let d = std::env::temp_dir().join(format!("pc-mcp-live-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
@@ -284,7 +293,7 @@ async fn launch_starts_the_app_once_and_only_when_agents_may_connect() {
     // without a window, as `mcp` always did.
     let client = connect(PhotocraftMcp::live(config(&dir))).await;
     let r = call(&client, "ui_inspect", json!({})).await;
-    assert!(text(&r).contains("bridge"), "UI tools need the open app: {}", text(&r));
+    assert_gui_unavailable(&r, "ui_inspect");
     let r = call(&client, "command_list", json!({})).await;
     assert_eq!(r.is_error, Some(false), "{}", text(&r));
     assert_eq!(launches.load(Ordering::SeqCst), 0);
@@ -361,10 +370,12 @@ async fn headless_uses_the_app_folders_and_stays_headless() {
     // No read folder was chosen: reads are refused.
     let r = call(&client, "doc_open", json!({"path": "out.pcraft"})).await;
     assert_eq!(r.is_error, Some(true));
+    let r = call(&client, "control_call", json!({"method": "ui.inspect"})).await;
+    assert_gui_unavailable(&r, "control_call");
     // The app starting later doesn't move the documents away from the agent.
     let app = fake_app(&dir, "late");
     let r = call(&client, "ui_inspect", json!({})).await;
-    assert!(text(&r).contains("bridge"), "UI tools stay unavailable in the headless session: {}", text(&r));
+    assert_gui_unavailable(&r, "ui_inspect");
     let r = call(&client, "session_list", json!({})).await;
     assert_eq!(r.is_error, Some(false), "{}", text(&r));
     client.cancel().await.unwrap();

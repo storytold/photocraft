@@ -226,15 +226,26 @@ impl ThumbSource<Row> for ChannelThumbs<'_> {
             }
             Row::Alpha(_) | Row::QuickMask | Row::LayerMask => {
                 let Some(surface) = self.surface(key) else { return ThumbRender::Blank };
+                // An ink channel of a Multichannel document stores ink density (1 = solid ink). Its
+                // thumbnail reads dark where the ink prints, like a CMYK document's colour rows
+                // (#19851); alpha channels and Quick Mask keep showing their stored value.
+                let ink = matches!(key, Row::Alpha(i) if is_multichannel_ink(doc, *i));
                 frame_image(frame, request.side, |x, y| {
                     let v = surface.sample_channel((x0 + x) as i32, (y0 + y) as i32, 0);
-                    let g = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    let shown = if ink { 1.0 - v } else { v };
+                    let g = (shown.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                     [g, g, g, 255]
                 })
             }
         };
         ThumbRender::Ready(image)
     }
+}
+
+/// Whether `doc.channels[i]` is an ink channel of a Multichannel document (its surface stores ink
+/// density, as the reference's ink thumbnails show it).
+fn is_multichannel_ink(doc: &Document, i: usize) -> bool {
+    doc.mode == photocraft_doc::ColorMode::Multichannel && doc.channels.get(i).is_some_and(|c| c.spot.is_some())
 }
 
 /// The inks of a CMYK document's `w`×`h` channel thumbnails, row by row: the document's own

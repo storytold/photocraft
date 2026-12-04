@@ -1119,18 +1119,17 @@ fn move_guide_turns_a_guide() {
     assert_eq!((g.horizontal.clone(), g.vertical.clone()), (vec![30.0, 70.0], vec![]));
 }
 
-/// #2955: the rulers' zero point is set and reset by command, undoable, and bad params are
-/// refused without touching the document.
+/// #2955: the rulers' zero point is set and reset by command, and bad params are refused without
+/// touching the document. Neither adds a history step (#19589).
 #[test]
-fn ruler_origin_is_set_reset_and_undoable() {
+fn ruler_origin_is_set_reset_and_refuses_bad_params() {
     let mut s = session();
     assert_eq!(s.active().unwrap().doc.ruler_origin, [0.0, 0.0]);
     assert_eq!(s.execute("view.setRulerOrigin", json!({"x": 40, "y": 12.5})).unwrap(), json!({"x": 40.0, "y": 12.5}));
     assert_eq!(s.active().unwrap().doc.ruler_origin, [40.0, 12.5]);
     s.execute("view.resetRulerOrigin", json!({})).unwrap();
     assert_eq!(s.active().unwrap().doc.ruler_origin, [0.0, 0.0]);
-    s.undo();
-    assert_eq!(s.active().unwrap().doc.ruler_origin, [40.0, 12.5]);
+    s.execute("view.setRulerOrigin", json!({"x": 40, "y": 12.5})).unwrap();
     for bad in [json!({}), json!({"x": 1}), json!({"x": "a", "y": 2}), json!({"x": 1e300, "y": 0}), json!({"x": -2e7, "y": 0}), json!(null), json!([1, 2])] {
         assert!(s.execute("view.setRulerOrigin", bad.clone()).is_err(), "{bad} is refused");
     }
