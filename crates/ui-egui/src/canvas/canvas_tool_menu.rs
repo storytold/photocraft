@@ -876,6 +876,37 @@ fn several_pixel_layers_selected(app: &PhotocraftApp) -> bool {
     })
 }
 
+/// #19571, measured on the marquee and lasso selection menus: the rows the target layer's state
+/// greys. Rows it leaves out keep their menu-bar rule; Last Filter is greyed only where every filter
+/// is, and otherwise follows the filter's own rule.
+fn selection_rows_greyed_by_layer(app: &PhotocraftApp, command: &str) -> bool {
+    const FILLS: [&str; 5] = ["layer.new.layerViaCut", "edit.fill", "edit.stroke", "edit.contentAwareFill", "edit.deleteAndFillSelection"];
+    const LAST_FILTER: &str = "filter.lastFilter";
+    let Some(st) = app.session.active() else { return false };
+    if st.doc.selection.is_none() {
+        return false;
+    }
+    let selected = st.selected_layers();
+    let Some(layer) = st.active_layer.filter(|_| !selected.is_empty()).and_then(|id| st.doc.layer(id)) else {
+        return matches!(command, "select.selectAndMask" | "layer.new.layerViaCopy" | "edit.freeTransform" | LAST_FILTER) || FILLS.contains(&command);
+    };
+    if selected.len() > 1 {
+        return matches!(command, "select.selectAndMask" | LAST_FILTER) || FILLS.contains(&command);
+    }
+    let locks = st.doc.effective_locks(layer.id);
+    match &layer.content {
+        LayerContent::Text(_) | LayerContent::Smart(_) => command == "edit.freeTransform" || FILLS.contains(&command),
+        LayerContent::Group(_) => command == LAST_FILTER || FILLS.contains(&command),
+        LayerContent::Adjustment(_) => matches!(command, "layer.new.layerViaCut" | "edit.contentAwareFill" | "edit.deleteAndFillSelection"),
+        _ if app.layer_mask_targeted() => matches!(command, "layer.new.layerViaCut" | "edit.deleteAndFillSelection"),
+        _ if !layer.visible => {
+            matches!(command, "select.selectAndMask" | "edit.freeTransform" | "edit.fill" | "edit.stroke" | "edit.contentAwareFill" | LAST_FILTER)
+        }
+        _ if locks.all || locks.pixels => matches!(command, "edit.freeTransform" | "edit.deleteAndFillSelection" | LAST_FILTER),
+        _ => false,
+    }
+}
+
 /// Is a path with at least two points being drawn with the Pen?
 pub(crate) fn pen_pending(app: &PhotocraftApp) -> bool {
     app.ui.pen.as_ref().is_some_and(|p| p.draft.knots.len() >= 2)
@@ -1619,8 +1650,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         MenuKind::Layers { .. } | MenuKind::BrushMode { .. } => return true,
         MenuKind::Tool => {}
     }
-    // #19572: these selection-menu rows stay visible in Indexed and Bitmap documents.
-    if menu.has_selection
+    let marquee_or_lasso_selection = menu.has_selection
         && matches!(
             menu.tool,
             Tool::RectMarquee
@@ -1630,7 +1660,9 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 | Tool::Lasso
                 | Tool::PolygonLasso
                 | Tool::MagneticLasso
-        )
+        );
+    // #19572: these selection-menu rows stay visible in Indexed and Bitmap documents.
+    if marquee_or_lasso_selection
         && app.session.active().is_some_and(|st| {
             st.doc.selection.is_some()
                 && match st.doc.mode {
@@ -1649,6 +1681,10 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 }
         })
     {
+        return false;
+    }
+    // #19571: the same rows grey by the target layer's state, as measured.
+    if marquee_or_lasso_selection && selection_rows_greyed_by_layer(app, command) {
         return false;
     }
     if is_eyedropper(menu) {
@@ -2293,6 +2329,9 @@ mod cam_menu_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 
+#[cfg(test)]
+#[path = "canvas_selection_menu_layer_greying_tests.rs"]
+mod canvas_selection_menu_layer_greying_tests;
 #[cfg(test)]
 #[path = "canvas_selection_menu_mode_greying_tests.rs"]
 mod canvas_selection_menu_mode_greying_tests;
