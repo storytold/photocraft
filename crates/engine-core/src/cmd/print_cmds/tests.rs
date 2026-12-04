@@ -1082,14 +1082,25 @@ fn a_printer_listing_past_its_deadline_is_killed_and_reaped() {
     flood.args(["-c", "head -c 2000000 /dev/zero"]);
     assert_eq!(output_by(flood, soon()), None, "an oversized listing is no answer");
     // A hung lpstat: given up at the deadline, and killed, so nothing is left waiting on it.
+    // The shell records its pid (renamed into place, so it is never read half written) before it
+    // hangs. On a loaded runner it may not even start before a short deadline kills it (run
+    // 46908834939), so the deadline grows until the shell got that far.
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("pid");
-    let mut hung = std::process::Command::new("sh");
-    hung.arg("-c").arg(format!("echo $$ > '{}'; exec sleep 30", pid_file.display()));
-    let started = std::time::Instant::now();
-    assert_eq!(output_by(hung, started + std::time::Duration::from_millis(300)), None);
-    assert!(started.elapsed() < std::time::Duration::from_secs(5), "the deadline must cut the wait short");
-    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let mut pid = None;
+    for wait_ms in [300, 2_000, 10_000] {
+        let wait = std::time::Duration::from_millis(wait_ms);
+        let mut hung = std::process::Command::new("sh");
+        hung.arg("-c").arg(format!("echo $$ > '{0}.part' && mv '{0}.part' '{0}'; exec sleep 30", pid_file.display()));
+        let started = std::time::Instant::now();
+        assert_eq!(output_by(hung, started + wait), None);
+        assert!(started.elapsed() < wait + std::time::Duration::from_secs(5), "the deadline must cut the 30 s wait short");
+        pid = std::fs::read_to_string(&pid_file).ok();
+        if pid.is_some() {
+            break;
+        }
+    }
+    let pid = pid.expect("the hung shell started within 10 s");
     // `kill -0` fails for a process that no longer exists, on every Unix.
     let alive = std::process::Command::new("kill").args(["-0", pid.trim()]).stderr(std::process::Stdio::null()).status().unwrap().success();
     assert!(!alive, "the hung process must be killed and reaped");

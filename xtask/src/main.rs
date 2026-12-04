@@ -5,6 +5,7 @@
 
 mod cache_units;
 mod cargo_env;
+mod changed_test_candidates;
 mod corpus;
 mod corpus_pins;
 #[cfg(feature = "framework-checks")]
@@ -14,6 +15,7 @@ mod layers;
 mod panel_commands;
 mod perf;
 mod pinned;
+mod pr_test_priority;
 mod scorecard;
 mod shards;
 mod stats;
@@ -525,10 +527,20 @@ fn step_tests(o: &CiOptions, panic_hunt: bool) -> Result<(), String> {
     } else {
         let gpu = if o.selection == Selection::All { None } else { Some(read_gpu_filter()?) };
         let shard = match (&o.from, o.shard) {
-            (Some(from), Some(k)) => read_shard_filter(from, k, o.selection)?,
+            (Some(from), Some(k)) => Some(read_shard(from, k, o.selection)?),
             _ => None,
         };
-        c.args(nextest_args(o, panic_hunt, gpu.as_deref(), shard.as_deref()));
+        let filter = shard.as_ref().and_then(shards::Shard::filter);
+        let mut args = nextest_args(o, panic_hunt, gpu.as_deref(), filter.as_deref());
+        if cfg!(target_os = "linux")
+            && !panic_hunt
+            && o.selection == Selection::NoGpu
+            && let (Some(from), Some(shard)) = (&o.from, &shard)
+            && let Some(config) = pr_test_priority::write_config(from, shard)
+        {
+            drop(args.splice(1..1, ["--tool-config-file".into(), config]));
+        }
+        c.args(args);
     }
     let what = shown(&c);
     run(c, &what)
@@ -588,6 +600,17 @@ fn nextest_list(o: &CiOptions, args: &[&str], record: bool) -> Result<serde_json
     serde_json::from_slice(&out).map_err(|e| format!("{what}: bad JSON: {e}"))
 }
 
+/// Arguments for packing a single shard's nextest archive at fast zstd compression.
+fn shard_archive_args(o: &CiOptions, shard: &shards::Shard, file: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = ["nextest", "archive", "--profile", "ci", "--zstd-level", "1"].into_iter().map(Into::into).collect();
+    args.extend(test_build_args(&o.exclude, o.corpus).into_iter().map(Into::into));
+    args.push("-E".into());
+    args.push(shard.archive_filter().into());
+    args.push("--archive-file".into());
+    args.push(file.as_os_str().to_owned());
+    args
+}
+
 /// The gate's build job with per-shard archives: builds the tests, lists them, plans which binaries
 /// (and which parts of the split ones) each shard runs, writes the plan into the target directory
 /// (every archive carries it, .config/nextest.toml) and writes each shard's archive.
@@ -611,29 +634,59 @@ fn build_shard_archives(o: &CiOptions, dir: &Path, name: &str, shards: usize, gp
     };
     let listing = nextest_list(o, &["--run-ignored", "all", "-E", &filter], false)?;
     let (binaries, target) = shards::parse_listing(&listing, gpu_shard)?;
-    let plan = shards::plan(&binaries, &times, shards, gpu_shard)?;
+    let mut plan = shards::plan(&binaries, &times, shards, gpu_shard)?;
+    if cfg!(target_os = "linux") && gpu_shard {
+        match pr_test_priority::select(&root(), &binaries, &listing) {
+            Ok(tests) => {
+                let mut count = 0;
+                for test in tests {
+                    let mut owners = plan.shards[1..].iter_mut().filter(|shard| shard.contains_test(&test));
+                    if let Some(owner) = owners.next()
+                        && owners.next().is_none()
+                    {
+                        owner.prioritized.push(test);
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    eprintln!("PR test priority: {count} exact changed tests in their existing shards");
+                }
+            }
+            Err(message) => eprintln!("note: PR test priority unavailable ({message}); using ordinary order"),
+        }
+    }
     eprint!("{}", plan.summary());
     let plan_path = target.join(shards::PLAN_FILE);
     let json = serde_json::to_string_pretty(&plan).map_err(|e| format!("shard plan: {e}"))?;
     std::fs::write(&plan_path, json).map_err(|e| format!("{}: {e}", plan_path.display()))?;
-    for (k, shard) in plan.shards.iter().enumerate() {
-        let file = dir.join((k + 1).to_string()).join(name);
+    for k in 0..plan.shards.len() {
         std::fs::create_dir_all(dir.join((k + 1).to_string())).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let mut c = cargo();
-        c.args(["nextest", "archive", "--profile", "ci"])
-            .args(test_build_args(&o.exclude, o.corpus))
-            .arg("-E")
-            .arg(shard.archive_filter())
-            .arg("--archive-file")
-            .arg(&file);
-        run(c, &format!("cargo nextest archive (shard {}: {} binaries) --archive-file {}", k + 1, shard.binaries.len(), file.display()))?;
+    }
+    let results: Vec<Result<(), String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = plan
+            .shards
+            .iter()
+            .enumerate()
+            .map(|(k, shard)| {
+                let file = dir.join((k + 1).to_string()).join(name);
+                s.spawn(move || {
+                    let mut c = cargo();
+                    c.args(shard_archive_args(o, shard, &file));
+                    run(c, &format!("cargo nextest archive (shard {}: {} binaries) --archive-file {}", k + 1, shard.binaries.len(), file.display()))
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("cargo nextest archive worker thread panicked".into()))).collect()
+    });
+    for result in results {
+        result?;
     }
     Ok(())
 }
 
 /// Shard `k`'s filterset from the plan its archive carries, extracted to `from`, once the plan is
 /// checked against the archive and the selection.
-fn read_shard_filter(from: &Path, k: usize, selection: Selection) -> Result<Option<String>, String> {
+fn read_shard(from: &Path, k: usize, selection: Selection) -> Result<shards::Shard, String> {
     let read = |path: PathBuf| -> Result<String, String> { std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display())) };
     let plan_path = from.join("target").join(shards::PLAN_FILE);
     let plan: shards::Plan = serde_json::from_str(&read(plan_path.clone())?).map_err(|e| format!("{}: {e}", plan_path.display()))?;
@@ -650,7 +703,7 @@ fn read_shard_filter(from: &Path, k: usize, selection: Selection) -> Result<Opti
         shard.binaries.len(),
         if shard.parts.is_empty() { String::new() } else { format!(", part of {}", shard.parts.keys().cloned().collect::<Vec<_>>().join(", ")) }
     );
-    Ok(shard.filter())
+    Ok(shard.clone())
 }
 
 /// nextest does not run doctests.
@@ -919,5 +972,15 @@ mod ci_tests {
         assert!(gpu_filter(&toml::from_str("[profile.default]").unwrap()).is_err());
         // The workspace's own group exists and parses.
         assert!(read_gpu_filter().unwrap().contains("package(photocraft-gpu)"));
+    }
+
+    #[test]
+    fn shard_archive_args_use_fast_zstd_and_shard_filter() {
+        let o = ci_from_args(&[], vec!["photocraft-web".into()]).unwrap().1;
+        let shard = shards::Shard { binaries: ["photocraft-geom".into()].into_iter().collect(), seconds: 0.1, ..Default::default() };
+        let args: Vec<String> = shard_archive_args(&o, &shard, Path::new("/tmp/1/a.tar.zst")).into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|w| w == ["--zstd-level", "1"]));
+        assert!(args.windows(2).any(|w| w == ["--archive-file", "/tmp/1/a.tar.zst"]));
+        assert!(args.windows(2).any(|w| w == ["-E", "binary_id(=photocraft-geom)"]));
     }
 }
