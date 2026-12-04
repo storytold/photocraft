@@ -23,6 +23,9 @@ use crate::PhotocraftApp;
 /// A Move drag or a Free Transform in progress.
 pub(crate) struct Xform {
     pub(crate) doc: usize,
+    /// The pane (canvas) that draws and drives it: the first one to show it claims it, and no other pane of the
+    /// document is held or cancelled by it.
+    pane: Option<egui::Id>,
     /// The layer the preview shows, which the commit edits whatever is picked meanwhile.
     layer: Option<photocraft_doc::LayerId>,
     pub(crate) kind: Kind,
@@ -121,11 +124,21 @@ fn begin_transform(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize) -> 
     let (cam, vp) = current(app, ctx, idx).ok_or("no projection view")?;
     let view = view_json(&cam, &vp);
     let preview = XformPreview::new(&app.session, &json!({"projection": view})).map_err(|e| e.to_string())?;
-    let rect = preview.content_rect().ok_or("Nothing to transform in the view")?;
+    let rect = preview.content_rect().filter(|r| r[0] < r[2] && r[1] < r[3]).ok_or("Nothing to transform in the view")?;
     let quad = corners(rect);
     let layer = active_layer(app);
-    app.view360_xform =
-        Some(Xform { doc: idx, layer, kind: Kind::Transform { rect, quad, drag: None }, preview, view, texture: None, shown: None, dirty: false, last: 0.0 });
+    app.view360_xform = Some(Xform {
+        doc: idx,
+        pane: None,
+        layer,
+        kind: Kind::Transform { rect, quad, drag: None },
+        preview,
+        view,
+        texture: None,
+        shown: None,
+        dirty: false,
+        last: 0.0,
+    });
     app.ui.status = tl!("Free Transform: drag the handles (Shift: free scale, Ctrl: distort), outside to rotate; Enter applies, Esc cancels.").to_string();
     app.ui.status_error = false;
     Ok(())
@@ -136,17 +149,22 @@ fn corners(r: [f64; 4]) -> [[f64; 2]; 4] {
 }
 
 /// Whether a Free Transform holds the view (no looking around while it is up).
-pub(crate) fn holds_view(app: &PhotocraftApp, idx: usize) -> bool {
-    app.view360_xform.as_ref().is_some_and(|x| x.doc == idx && matches!(x.kind, Kind::Transform { .. }))
+pub(crate) fn holds_view(app: &PhotocraftApp, idx: usize, pane: egui::Id) -> bool {
+    app.view360_xform.as_ref().is_some_and(|x| x.owned_by(idx, pane) && matches!(x.kind, Kind::Transform { .. }))
 }
 
 /// Whether a Free Transform or a Move drag in document `idx` holds the camera: both are worked out in the view they
 /// began in.
-pub(crate) fn holds_camera(app: &PhotocraftApp, idx: usize) -> bool {
-    app.view360_xform.as_ref().is_some_and(|x| x.doc == idx)
+pub(crate) fn holds_camera(app: &PhotocraftApp, idx: usize, pane: egui::Id) -> bool {
+    app.view360_xform.as_ref().is_some_and(|x| x.owned_by(idx, pane))
 }
 
 impl Xform {
+    /// Whether `pane` of document `idx` is the one this belongs to (a transform nobody drew yet belongs to any pane).
+    fn owned_by(&self, idx: usize, pane: egui::Id) -> bool {
+        self.doc == idx && self.pane.is_none_or(|p| p == pane)
+    }
+
     fn redraw(&mut self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect, ppp: f32) {
         let now = ctx.input(|i| i.time);
         if self.dirty && now - self.last >= 0.05 {
@@ -198,6 +216,7 @@ pub(crate) fn move_tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: 
                 let layer = active_layer(app);
                 app.view360_xform = Some(Xform {
                     doc: idx,
+                    pane: Some(pass.canvas),
                     layer,
                     kind: Kind::Move { start: vp.view_to_dir(x, y), q: photocraft_engine::equirect::IDENTITY },
                     preview,
@@ -214,8 +233,8 @@ pub(crate) fn move_tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: 
             }
         }
     }
-    cancel_if_asked(app, ctx, idx, [f64::from(rect.width() * ppp), f64::from(rect.height() * ppp)]);
-    let Some(x) = app.view360_xform.as_mut().filter(|x| x.doc == idx && matches!(x.kind, Kind::Move { .. })) else { return };
+    cancel_if_asked(app, ctx, (idx, pass.canvas), [f64::from(rect.width() * ppp), f64::from(rect.height() * ppp)]);
+    let Some(x) = app.view360_xform.as_mut().filter(|x| x.owned_by(idx, pass.canvas) && matches!(x.kind, Kind::Move { .. })) else { return };
     // The release frame's position too: egui stops reporting the drag on it.
     if let (Some(p), Kind::Move { start, q }) = (response.interact_pointer_pos(), &mut x.kind)
         && (response.dragged() || response.drag_stopped())
@@ -237,8 +256,13 @@ pub(crate) fn move_tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: 
         }
     }
     x.redraw(ctx, painter, rect, ppp);
-    if response.drag_stopped() || !ctx.input(|i| i.pointer.any_down()) {
+    let released = response.drag_stopped();
+    if released || !ctx.input(|i| i.pointer.any_down()) {
         let Some(x) = app.view360_xform.take() else { return };
+        // A release this pane never saw (the button came up elsewhere) ends the drag without turning anything.
+        if !released {
+            return;
+        }
         if let Kind::Move { q, .. } = x.kind
             && q != photocraft_engine::equirect::IDENTITY
             && let Err(e) = app.run("layer.projectedRotate", on_layer(json!({"rotation": q.concat()}), x.layer))
@@ -251,8 +275,8 @@ pub(crate) fn move_tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: 
 
 /// Escape (or a pane that changed size) ends a Free Transform or Move that is up without drawing it, for the case
 /// where no picture is drawn and `transform` / `move_tool` don't run.
-pub(crate) fn cancel_if_asked(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, size: [f64; 2]) {
-    let Some(x) = app.view360_xform.as_ref().filter(|x| x.doc == idx) else { return };
+pub(crate) fn cancel_if_asked(app: &mut PhotocraftApp, ctx: &egui::Context, (idx, pane): (usize, egui::Id), size: [f64; 2]) {
+    let Some(x) = app.view360_xform.as_ref().filter(|x| x.owned_by(idx, pane)) else { return };
     let n = |k: &str| x.view[k].as_f64().unwrap_or(0.0);
     let resized = (n("width") - size[0]).abs() > 0.5 || (n("height") - size[1]).abs() > 0.5;
     if resized || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -264,16 +288,22 @@ const HANDLE: f32 = 5.0;
 
 fn hit(quad: &[[f64; 2]; 4], p: [f64; 2], tol: f64) -> Handle {
     let d = |a: [f64; 2]| ((a[0] - p[0]).powi(2) + (a[1] - p[1]).powi(2)).sqrt();
-    for (i, c) in quad.iter().enumerate() {
-        if d(*c) <= tol {
-            return Handle::Corner(i);
+    // The nearest handle within reach, a corner before an edge middle at the same distance.
+    let mut best: Option<(f64, Handle)> = None;
+    let mut consider = |dist: f64, h: Handle| {
+        if dist <= tol && best.is_none_or(|(b, _)| dist < b) {
+            best = Some((dist, h));
         }
+    };
+    for (i, c) in quad.iter().enumerate() {
+        consider(d(*c), Handle::Corner(i));
     }
     for i in 0..4 {
         let (a, b) = (quad[i], quad[(i + 1) % 4]);
-        if d([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]) <= tol {
-            return Handle::Edge(i);
-        }
+        consider(d([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]), Handle::Edge(i));
+    }
+    if let Some((_, h)) = best {
+        return h;
     }
     if inside_quad(quad, p) { Handle::Inside } else { Handle::Rotate }
 }
@@ -296,6 +326,9 @@ fn inside_quad(q: &[[f64; 2]; 4], p: [f64; 2]) -> bool {
 /// The new quad for dragging `d.handle` from `d.from` to `p`.
 fn dragged(rect: [f64; 4], d: &Drag, p: [f64; 2], shift: bool, ctrl: bool) -> [[f64; 2]; 4] {
     let q = d.quad;
+    if !p.iter().all(|v| v.is_finite()) {
+        return q;
+    }
     let centre = [q.iter().map(|c| c[0]).sum::<f64>() / 4.0, q.iter().map(|c| c[1]).sum::<f64>() / 4.0];
     match d.handle {
         Handle::Inside => q.map(|c| [c[0] + p[0] - d.from[0], c[1] + p[1] - d.from[1]]),
@@ -335,7 +368,8 @@ fn dragged(rect: [f64; 4], d: &Drag, p: [f64; 2], shift: bool, ctrl: bool) -> [[
                     let (ax, ay) = (if i == 0 || i == 3 { rect[2] } else { rect[0] }, if i < 2 { rect[3] } else { rect[1] });
                     let (mut sx, mut sy) = ((s[0] - ax) / (src[i][0] - ax), (s[1] - ay) / (src[i][1] - ay));
                     if !shift {
-                        let k = if sx.abs() > sy.abs() { sx } else { sy };
+                        // One factor for both axes that moves smoothly with the pointer: no jump where the larger one changes.
+                        let k = (sx + sy) / 2.0;
                         (sx, sy) = (k, k);
                     }
                     let (nx, ny) = (ax + (src[i][0] - ax) * sx, ay + (src[i][1] - ay) * sy);
@@ -351,23 +385,21 @@ fn dragged(rect: [f64; 4], d: &Drag, p: [f64; 2], shift: bool, ctrl: bool) -> [[
                 Handle::Edge(2) => r[3] = s[1],
                 _ => r[0] = s[0],
             }
-            corners(r).map(|c| apply_h(&h, c[0], c[1]).unwrap_or(c))
+            // A corner that can't be placed rejects the whole candidate: the last good quad stays.
+            let placed: Vec<[f64; 2]> = corners(r).iter().filter_map(|c| apply_h(&h, c[0], c[1])).filter(|c| c.iter().all(|v| v.is_finite())).collect();
+            <[[f64; 2]; 4]>::try_from(placed).unwrap_or(q)
         }
     }
 }
 
 /// Free Transform in the view: handles, drags, Enter / Esc. Returns whether it took the pointer this frame.
-pub(crate) fn transform(
-    app: &mut PhotocraftApp,
-    ctx: &egui::Context,
-    response: &egui::Response,
-    painter: &egui::Painter,
-    rect: Rect,
-    ppp: f32,
-    idx: usize,
-) -> bool {
-    if !holds_view(app, idx) {
+pub(crate) fn transform(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response, painter: &egui::Painter, pass: &Pass<'_>, idx: usize) -> bool {
+    let (rect, ppp) = (pass.rect, pass.ppp);
+    if !holds_view(app, idx, pass.canvas) {
         return false;
+    }
+    if let Some(x) = app.view360_xform.as_mut() {
+        x.pane.get_or_insert(pass.canvas);
     }
     let to_view = |p: Pos2| -> [f64; 2] { [f64::from((p.x - rect.min.x) * ppp), f64::from((p.y - rect.min.y) * ppp)] };
     let to_screen = |q: [f64; 2]| -> Pos2 { rect.min + vec2(q[0] as f32, q[1] as f32) / ppp };
@@ -418,6 +450,24 @@ pub(crate) fn transform(
         };
         ctx.set_cursor_icon(icon);
     }
+    // The arrow keys nudge the box a device pixel (ten with Shift), through the same check a drag goes through.
+    if drag.is_none() && response.has_focus() {
+        let step = if m.shift { 10.0 } else { 1.0 };
+        for (key, d) in [
+            (egui::Key::ArrowLeft, [-step, 0.0]),
+            (egui::Key::ArrowRight, [step, 0.0]),
+            (egui::Key::ArrowUp, [0.0, -step]),
+            (egui::Key::ArrowDown, [0.0, step]),
+        ] {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key) || i.consume_key(egui::Modifiers::SHIFT, key)) {
+                let n = quad.map(|c| [c[0] + d[0], c[1] + d[1]]);
+                if photocraft_engine::projected_transform::Warp::new(*r, n).is_some() {
+                    *quad = n;
+                    x.dirty = true;
+                }
+            }
+        }
+    }
     if response.drag_started_by(egui::PointerButton::Primary)
         && let Some(p) = ctx.input(|i| i.pointer.press_origin())
     {
@@ -459,6 +509,25 @@ pub(crate) fn transform(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where a corner and an edge middle are both in reach, the nearer one is grabbed.
+    #[test]
+    fn the_nearest_handle_is_the_one_grabbed() {
+        let q = corners([0.0, 0.0, 100.0, 100.0]);
+        // Just right of the top-left corner: the corner is nearer than the middle of the top edge.
+        assert_eq!(hit(&q, [3.0, 0.0], 60.0), Handle::Corner(0));
+        assert_eq!(hit(&q, [97.0, 0.0], 60.0), Handle::Corner(1));
+        assert_eq!(hit(&q, [50.0, 1.0], 10.0), Handle::Edge(0));
+    }
+
+    /// A scale that can't be placed leaves the box where it was.
+    #[test]
+    fn a_scale_that_cannot_be_placed_keeps_the_box() {
+        let rect = [0.0, 0.0, 100.0, 100.0];
+        let d = Drag { handle: Handle::Corner(2), from: [100.0, 100.0], quad: corners(rect) };
+        let q = dragged(rect, &d, [f64::NAN, 50.0], false, false);
+        assert_eq!(q, corners(rect));
+    }
 
     /// An edge pressed beside its handle moves as far as the pointer does, not to where the pointer is.
     #[test]

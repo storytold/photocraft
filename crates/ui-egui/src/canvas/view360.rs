@@ -444,7 +444,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let owner = host.canvas_id();
     let stroking = app.view360_stroke.as_ref().is_some_and(|s| s.owner == owner);
     // So does a selection being drawn: it is committed in the view it is drawn in.
-    let holding = stroking || super::view360_select::drawing(&ctx, owner) || super::view360_xform::holds_camera(app, idx);
+    let holding = stroking || super::view360_select::drawing(&ctx, owner) || super::view360_xform::holds_camera(app, idx, owner);
     if !holding {
         take_view_commands(&mut view, &mut look, iw, h_px);
     }
@@ -497,7 +497,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
         look_keys(&ctx, &mut look);
     }
     // A Free Transform holds the view: no looking around while its box is up.
-    let held = super::view360_xform::holds_view(app, idx);
+    let held = super::view360_xform::holds_view(app, idx, owner);
     // A stroke or selection already under way takes its movement and release even when Space has turned the gesture to Look.
     let painting = (matches!(gesture, Gesture::Paint | Gesture::Select | Gesture::Move) || holding) && active || held;
     let looks = !held && !holding && (response.dragged_by(PointerButton::Middle) || (response.dragged_by(PointerButton::Primary) && !painting));
@@ -570,11 +570,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     // With a GPU but no picture the user can't see what an edit would change, so none starts and a stroke being
     // drawn is dropped. (Without any GPU, as in the headless tests, edits still run.)
     let blind = app.gpu.is_some() && !drawn;
-    let pass = super::view360_select::Pass { rect, ppp, look: &look, vp: &vp };
+    let pass = super::view360_select::Pass { canvas: owner, rect, ppp, look: &look, vp: &vp };
     super::view360_select::ants(app, &ctx, &painter, host.canvas_id(), idx, &pass);
-    drop_when_blind(app, &ctx, idx, blind, [w_px, h_px]);
+    drop_when_blind(app, &ctx, (idx, owner), blind, [w_px, h_px]);
     if held && !blind {
-        super::view360_xform::transform(app, &ctx, &response, &painter, rect, ppp, idx);
+        super::view360_xform::transform(app, &ctx, &response, &painter, &pass, idx);
     } else if painting && !blind && gesture == Gesture::Move && !selecting {
         super::view360_xform::move_tool(app, &ctx, &response, &painter, idx, &pass);
     } else if painting && !blind && (gesture == Gesture::Select || selecting) {
@@ -616,10 +616,10 @@ struct Frame {
 }
 
 /// With a GPU but no picture, the stroke being drawn and any Free Transform or Move are dropped.
-fn drop_when_blind(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, blind: bool, size: [f64; 2]) {
+fn drop_when_blind(app: &mut PhotocraftApp, ctx: &egui::Context, pane: (usize, egui::Id), blind: bool, size: [f64; 2]) {
     if blind {
         app.view360_stroke = None;
-        super::view360_xform::cancel_if_asked(app, ctx, idx, size);
+        super::view360_xform::cancel_if_asked(app, ctx, pane, size);
     }
 }
 

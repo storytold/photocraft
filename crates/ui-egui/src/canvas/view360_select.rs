@@ -49,6 +49,7 @@ impl Drag {
 
 /// What the view of one pass is: its rect and device pixels per point, and its camera.
 pub(crate) struct Pass<'a> {
+    pub canvas: egui::Id,
     pub rect: Rect,
     pub ppp: f32,
     pub look: &'a SphereView,
