@@ -50,7 +50,8 @@ fn direct_matches_legacy_depth_models_edges_centers_and_hdr() {
             let ctx = Ctx { bounds, mode, alpha };
             for method in [RadialMethod::Spin, RadialMethod::Zoom] {
                 for (amount, center) in [(0.0, (0.5, 0.5)), (1.0, (0.5, 0.5)), (20.0, (0.53, -0.17)), (100.0, (0.0, 1.0))] {
-                    let direct = Plan::new(bounds, amount, method, center).filter(&src, out, &ctx, &Interrupt::NONE).expect("valid input");
+                    let direct =
+                        Plan::new(bounds, amount, method, center).with_source_format(format).filter(&src, out, &ctx, &Interrupt::NONE).expect("valid input");
                     let legacy = reference(&src, out, &ctx, amount, method, center);
                     assert_eq!(direct, legacy, "preserve finite upstream samples exactly");
                     let error = premultiplied_max_error(direct, legacy, src.ch, alpha);
@@ -268,7 +269,7 @@ fn pixel_centres_and_grid_lines_ignore_nonfinite_zero_weight_neighbours() {
             let values = if index % 4 == 2 || index / 4 == 2 { [f32::NAN, f32::INFINITY, 0.0, 0.5] } else { [0.75, -0.25, 1.5, 0.5] };
             pixel.copy_from_slice(&values);
         }
-        let src = Source::new(&image, bounds).unwrap();
+        let src = Source::new(&image).unwrap();
         for (dx, y) in [(1.5, 6.5), (1.5, 5.75), (0.75, 6.5), (3.5, 8.5)] {
             let x = origin as f32 + dx;
             let (mut actual, mut expected) = ([0.0; 4], [0.0; 4]);
@@ -277,6 +278,25 @@ fn pixel_centres_and_grid_lines_ignore_nonfinite_zero_weight_neighbours() {
             for (a, b) in actual.into_iter().zip(expected) {
                 assert!(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()), "sample at ({x}, {y}): {a} vs {b}");
             }
+        }
+    }
+}
+
+#[test]
+fn grouped_samples_match_individual_pixels_at_strip_ends_and_large_coordinates() {
+    for origin in [-97, 0, 231, (1 << 23) - 32, i32::MAX - 76] {
+        let rect = Rect::new(origin, -3, origin + 75, 16);
+        let mut src = Image::new(rect, 4);
+        for (i, pixel) in src.data.chunks_exact_mut(4).enumerate() {
+            *pixel.first_chunk_mut::<4>().unwrap() = std::array::from_fn(|c| ((13 * i + 31 * c) % 251) as f32 / 255.0);
+        }
+        let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: true };
+        for method in [RadialMethod::Spin, RadialMethod::Zoom] {
+            let plan = Plan::new(rect, 17.0, method, (0.3, 0.7));
+            let expected = plan.filter(&src, rect, &ctx, &Interrupt::NONE).unwrap();
+            let grouped = plan.with_source_format(PixelFormat::RGBA8);
+            let actual = grouped.filter(&src, rect, &ctx, &Interrupt::NONE).unwrap();
+            assert!(actual.iter().zip(expected).all(|(a, b)| a.to_bits() == b.to_bits()), "origin {origin}, {method:?}");
         }
     }
 }

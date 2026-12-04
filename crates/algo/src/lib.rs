@@ -1388,7 +1388,7 @@ fn apply_tiled_with_impl(
     // cancellation returns None. Source reads keep their upstream semantics.
     let radial = match params {
         FilterParams::RadialBlur { amount, method, quality, center_x, center_y } if prepare_fast_paths => {
-            blur::radial::Plan::for_area(bounds, *amount, *method, *quality, (*center_x, *center_y), area, ctl)
+            blur::radial::Plan::for_area(bounds, *amount, *method, *quality, (*center_x, *center_y), area, ctl).map(|plan| plan.with_source_format(fmt))
         }
         _ => None,
     };

@@ -10,6 +10,8 @@ use photocraft_raster::Interrupt;
 use crate::image::Image;
 use crate::{Ctx, RadialMethod, RadialQuality};
 
+mod integer;
+
 /// Position-independent rotations (Spin) or ray scales (Zoom), prepared once.
 pub(crate) struct Plan {
     center: (f32, f32),
@@ -20,6 +22,7 @@ pub(crate) struct Plan {
     tables: Vec<(f32, f32)>,
     max_intervals: usize,
     valid: bool,
+    integer_transforms: Option<integer::Transforms>,
 }
 
 impl Plan {
@@ -32,6 +35,7 @@ impl Plan {
             tables: Vec::new(),
             max_intervals: 64,
             valid: false,
+            integer_transforms: None,
         })
     }
 
@@ -110,7 +114,21 @@ impl Plan {
                 });
             }
         }
-        Some(Self { center, extent, method, tables, max_intervals, valid: true })
+        Some(Self { center, extent, method, tables, max_intervals, valid: true, integer_transforms: None })
+    }
+
+    pub(crate) fn with_source_format(mut self, format: photocraft_color::PixelFormat) -> Self {
+        if format.alpha
+            && format.channels() == 4
+            && format.sample != photocraft_color::SampleType::F32
+            && self.max_intervals <= 256
+            && self.center.0.abs().max(self.center.1.abs()) <= i32::MAX as f32
+        {
+            // Larger Best tables can contain millions of rotations. Keep their existing
+            // streaming sampler rather than scanning them to size a small working block.
+            self.integer_transforms = integer::Transforms::new(&self.tables);
+        }
+        self
     }
 
     /// `None` on cancellation or invalid image storage or allocation failure. Sampling beyond
@@ -119,13 +137,25 @@ impl Plan {
         if !self.valid || ctl.cancelled() || src.ch == 0 {
             return None;
         }
-        let source = Source::new(src, ctx.bounds)?;
+        let source = Source::new(src)?;
         let len = sample_len(out, src.ch)?;
         let mut result = Vec::new();
         result.try_reserve_exact(len).ok()?;
         result.resize(len, 0.0);
         if out.is_empty() {
             return Some(result);
+        }
+        if let Some(transforms) = &self.integer_transforms
+            && src.ch == 4
+            && ctx.alpha
+            && out.width() >= 4
+        {
+            if transforms.filter(self, &source, out, ctl, &mut result).is_some() {
+                return Some(result);
+            }
+            if ctl.cancelled() {
+                return None;
+            }
         }
         match src.ch {
             1 => self.dispatch_fixed::<1>(&source, out, ctx.alpha, ctl, &mut result),
@@ -224,20 +254,14 @@ fn sample_len(rect: Rect, channels: usize) -> Option<usize> {
 struct Source<'a> {
     image: &'a Image,
     width: usize,
-    interior_x: std::ops::Range<f32>,
-    interior_y: std::ops::Range<f32>,
 }
 
 impl<'a> Source<'a> {
-    fn new(image: &'a Image, frame: Rect) -> Option<Self> {
+    fn new(image: &'a Image) -> Option<Self> {
         if image.ch == 0 || sample_len(image.rect, image.ch)? != image.data.len() {
             return None;
         }
-        // Within this range truncating (position - 0.5) gives the lower pixel,
-        // both neighbours exist and the half-pixel endpoints are representable.
-        let interior = |start: i32, end: i32| start.max(0) as f32 + 0.5..end.saturating_sub(1).min(1 << 23) as f32 + 0.5;
-        let bounds = image.rect.intersect(&frame);
-        Some(Self { image, width: image.rect.width() as usize, interior_x: interior(bounds.x0, bounds.x1), interior_y: interior(bounds.y0, bounds.y1) })
+        Some(Self { image, width: image.rect.width() as usize })
     }
 
     #[inline]
@@ -269,10 +293,6 @@ fn taps(x: f32, y: f32) -> Option<[(i64, i64, f32); 4]> {
 
 #[inline]
 fn sample_fixed<const N: usize, const ALPHA: bool>(src: &Source<'_>, x: f32, y: f32, acc: &mut [f32; N]) {
-    if N == 4 && ALPHA && src.interior_x.contains(&x) && src.interior_y.contains(&y) {
-        sample_rgba_interior(src, x, y, acc);
-        return;
-    }
     let Some(taps) = taps(x, y) else { return };
     let mut sample = [0.0; N];
     for (x, y, weight) in taps {
@@ -296,42 +316,6 @@ fn sample_fixed<const N: usize, const ALPHA: bool>(src: &Source<'_>, x: f32, y: 
         }
     }
     accumulate_sample(acc, &sample, ALPHA);
-}
-
-#[inline]
-fn sample_rgba_interior(src: &Source<'_>, x: f32, y: f32, acc: &mut [f32]) {
-    let (fx, fy) = (x - 0.5, y - 0.5);
-    let (ix, iy) = (fx as i32, fy as i32);
-    let (ax, ay) = (fx - ix as f32, fy - iy as f32);
-    let rect = src.image.rect;
-    let i = (i64::from(iy) - i64::from(rect.y0)) as usize * src.width + (i64::from(ix) - i64::from(rect.x0)) as usize;
-    let pixels = src.image.data.as_chunks::<4>().0;
-    let top = &pixels[i..i + 2];
-    let bottom = &pixels[i + src.width..i + src.width + 2];
-    let mut sum = [0.0; 4];
-    let mut add = |[r, g, b, a]: [f32; 4], weight: f32| {
-        for (total, value) in sum.iter_mut().zip([r * a, g * a, b * a, a]) {
-            *total += value * weight;
-        }
-    };
-    add(top[0], (1.0 - ax) * (1.0 - ay));
-    // A zero-weight neighbour may contain NaN or infinity in a floating-point layer.
-    if ax > 0.0 {
-        add(top[1], ax * (1.0 - ay));
-    }
-    if ay > 0.0 {
-        add(bottom[0], (1.0 - ax) * ay);
-        if ax > 0.0 {
-            add(bottom[1], ax * ay);
-        }
-    }
-    if sum[3] == 1.0 {
-        for (total, value) in acc.iter_mut().zip(sum) {
-            *total += value;
-        }
-    } else {
-        accumulate_sample(acc, &sum, true);
-    }
 }
 
 #[inline]
