@@ -115,10 +115,10 @@ fn any_other_tool_without_a_brush_switches_to_brush_too() {
     }
 }
 
-/// Neighbour: with no document open the pick still runs as today - the preset loads and is current,
-/// and there is no History to add to.
+/// Neighbour: with no document open the pick switches and loads the same way - there is just no
+/// History to add to.
 #[test]
-fn a_preset_pick_without_a_document_loads_the_preset_as_today() {
+fn a_preset_pick_without_a_document_switches_and_loads_the_preset() {
     let mut app = app_with(Tool::Move, false);
     let commands = app.session.journal.len();
     apply_events(&mut app, vec![PresetEvent::select(preset(), Mods::default())], &rows());
@@ -127,8 +127,9 @@ fn a_preset_pick_without_a_document_loads_the_preset_as_today() {
     assert_eq!(app.ui.tool, Tool::Brush, "the tool switch is not bound to a document");
 }
 
-/// Neighbour: only a preset pick switches. Renaming, deleting or moving a preset, and the Size
-/// field's `tools.setBrush`, leave the tool as it is.
+/// Neighbour: only a preset pick switches. Renaming, deleting and a folder row leave the tool as
+/// it is. (The panel's Size field is not in this path at all: it commits through
+/// `set_size`/`commit_keyed`, never through `apply_events`.)
 #[test]
 fn other_panel_events_never_switch_the_tool() {
     let mut app = app_with(Tool::Move, true);
@@ -140,4 +141,57 @@ fn other_panel_events_never_switch_the_tool() {
     assert_eq!(app.ui.tool, Tool::Move, "a delete keeps the tool");
     run_picks(&mut app, vec![BrushPick::Select(BrushKey::Folder { group: "G".into(), folder: Vec::new() })], &rows());
     assert_eq!(app.ui.tool, Tool::Move, "picking a folder row keeps the tool");
+}
+
+/// Neighbour: with the Brush taken off the toolbar there is no Brush to switch to, so the pick
+/// loads into the tool that is active, as before (#18237 makes the same allowance for Define Brush
+/// Preset).
+#[test]
+fn a_preset_pick_stays_on_the_tool_when_brush_is_hidden_from_the_toolbar() {
+    let mut app = app_with(Tool::Move, true);
+    app.session.edit_prefs(|prefs| prefs.toolbar.hidden.push("Brush Tool".to_owned()));
+    let history = history_len(&app);
+    apply_events(&mut app, vec![PresetEvent::select(preset(), Mods::default())], &rows());
+    assert_eq!(app.ui.tool, Tool::Move, "no Brush slot, so no switch");
+    assert_preset_loaded(&app);
+    assert_eq!(history_len(&app), history, "no new History state");
+}
+
+/// Neighbour: the switch waits for a pick that can actually load. `tools.setBrush` promises that a
+/// failed pick leaves the current brush state intact, so a preset that is not there must not
+/// already have moved the user to Brush with a swapped brush.
+#[test]
+fn a_pick_of_a_preset_that_is_not_there_never_switches_the_tool() {
+    let mut app = app_with(Tool::Move, true);
+    let before = (*app.session.tools.brush).clone();
+    let missing = BrushKey::Preset("Not there".into());
+    apply_events(&mut app, vec![PresetEvent::select(missing.clone(), Mods::default())], &[missing]);
+    assert_eq!(app.ui.tool, Tool::Move, "a pick that cannot load never switches");
+    assert_eq!(app.session.tools.current_preset, None, "the current preset stays as it was");
+    assert_eq!(*app.session.tools.brush, before, "the brush is untouched");
+    assert!(app.ui.status.contains("no brush preset named"), "the command still ran and refused: {:?}", app.ui.status);
+}
+
+/// The picker's closing double click reports one `Activate`; the panel's `Activate` only runs when
+/// the preset is not the current one. Both cases keep the one rule: it switches exactly when the
+/// pick is the preset-loading command.
+#[test]
+fn the_activate_route_follows_the_select_rule() {
+    // A preset that is not current: `Activate` runs `tools.setBrush` like a pick does, so it switches.
+    let mut app = app_with(Tool::Move, true);
+    let history = history_len(&app);
+    run_picks(&mut app, vec![BrushPick::Activate(preset())], &rows());
+    assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some("tools.setBrush"), "the Activate pick ran the command");
+    assert_eq!(app.ui.tool, Tool::Brush, "a not-current preset switches as Select does");
+    assert_preset_loaded(&app);
+    assert_eq!(history_len(&app), history, "no new History state");
+
+    // The preset already current: `Activate` runs no command, so nothing switches.
+    let mut app = app_with(Tool::Move, true);
+    app.run("tools.setBrush", json!({"preset": "Plain"})).unwrap();
+    let (commands, history) = (app.session.journal.len(), history_len(&app));
+    run_picks(&mut app, vec![BrushPick::Activate(preset())], &rows());
+    assert_eq!(app.session.journal.len(), commands, "already current: no command runs");
+    assert_eq!(app.ui.tool, Tool::Move, "no pick, so no switch");
+    assert_eq!(history_len(&app), history, "no new History state");
 }

@@ -254,8 +254,10 @@ pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>
 pub(crate) fn apply_events(app: &mut PhotocraftApp, events: Vec<PresetEvent<BrushKey>>, rows: &[BrushKey]) {
     for event in events {
         if let Some((id, params)) = command_of(app, event, rows) {
-            if id == "tools.setBrush" && params.get("preset").is_some() {
-                brush_tool_for_pick(app);
+            if id == "tools.setBrush" {
+                if let Some(name) = params.get("preset").and_then(Value::as_str) {
+                    brush_tool_for_pick(app, name);
+                }
             }
             run_or_status(app, id, params);
         }
@@ -266,8 +268,17 @@ pub(crate) fn apply_events(app: &mut PhotocraftApp, events: Vec<PresetEvent<Brus
 /// the preset lands in a tool that can paint with it, as the reference application does. A tool that
 /// already has the options-bar brush chip keeps it and takes the preset as before. The switch adds no
 /// History state: it changes no document, and the pick stays the one journaled command.
-fn brush_tool_for_pick(app: &mut PhotocraftApp) {
-    if crate::paint_mouse::has_brush_picker(app.ui.tool) {
+///
+/// Two picks do not switch: one naming a preset that is not in the list, because `tools.setBrush`
+/// refuses it and promises a failed pick leaves the brush state intact, and one with no Brush slot on
+/// the toolbar - a Brush hidden in Extra Tools is not there to switch to, as in #18237. It reads
+/// `app.ui.tool` and not `tool_memory::selected`: only the panel and the picker call this, both from
+/// a click in the Brushes panel or its picker, where no spring-loaded or pen-eraser tool is held.
+fn brush_tool_for_pick(app: &mut PhotocraftApp, name: &str) {
+    if crate::paint_mouse::has_brush_picker(app.ui.tool)
+        || !app.session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name))
+        || !app.session.prefs().toolbar.layout().toolbar.iter().flatten().any(|n| n == "Brush")
+    {
         return;
     }
     crate::tool_memory::select(app, crate::state::Tool::Brush);
