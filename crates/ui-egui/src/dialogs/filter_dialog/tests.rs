@@ -1923,3 +1923,6 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
     assert_eq!(app.session.documents()[0].history.past_len(), steps[0] + 1, "Lens Blur ran on the first document");
     assert_eq!(app.session.documents()[1].history.past_len(), steps[1], "the second document is untouched");
 }
+
+#[path = "lens_correction_defaults_tests.rs"]
+mod lens_correction_defaults_tests;

@@ -20,7 +20,7 @@
 //! notes, slices and guides follow the affine map closest to the homography (exact when the quad
 //! is a parallelogram).
 
-use photocraft_algo::transform::{Homography, Interp, convex_quad_any_winding, quad_free_size, quad_size, quad_to_rect, warp_surface_clipped};
+use photocraft_algo::transform::{Homography, Interp, convex_quad_any_winding, quad_free_size, quad_size, quad_to_rect, warp_surface_clipped_for_crop};
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerId, LiveShape, Size};
 use photocraft_geom::{Affine, Rect};
@@ -97,9 +97,23 @@ fn corners(p: &Value) -> Result<[[f64; 2]; 4]> {
     Ok(q)
 }
 
+pub(crate) fn document_center(doc: &Document) -> [f64; 2] {
+    [f64::from(doc.size.width) / 2.0, f64::from(doc.size.height) / 2.0]
+}
+
+fn crop_center(p: &Value, doc: Option<&Document>) -> Result<[f64; 2]> {
+    let Some(value) = p.get("center").filter(|value| !value.is_null()) else { return Ok(doc.map_or([0.0; 2], document_center)) };
+    let invalid = || bad("`center` must be two finite [x, y] coordinates in document pixels");
+    let Some([x, y]) = value.as_array().map(Vec::as_slice) else { return Err(invalid()) };
+    let (Some(x), Some(y)) = (x.as_f64(), y.as_f64()) else { return Err(invalid()) };
+    if !(x.is_finite() && y.is_finite()) {
+        return Err(invalid());
+    }
+    Ok([x, y])
+}
+
 /// Output size: `width`/`height` in whole px; one alone keeps the quad's proportions; neither
-/// takes the rectangle the quad shows in perspective ([`quad_free_size`], `center` being the
-/// document's centre).
+/// takes the rectangle the quad shows in perspective around the supplied optical centre.
 fn out_size(p: &Value, q: &[[f64; 2]; 4], center: [f64; 2]) -> Result<(u32, u32)> {
     let side = |key: &str| -> Result<Option<f64>> {
         match p.get(key) {
@@ -221,7 +235,7 @@ fn warp_gray(s: &Surface, h: &Homography, interp: Interp, clip: Rect) -> Result<
     }
     let mut tmp = Surface::new(PixelFormat::new(fmt.mode, fmt.sample, true));
     tmp.try_write_region(src, &lifted)?;
-    let warped = warp_surface_clipped(&tmp, src, h, interp, clip)?;
+    let warped = warp_surface_clipped_for_crop(&tmp, src, h, interp, clip)?;
     let b = warped.content_bounds().intersect(&clip);
     if !b.is_empty() {
         let px = crate::allocation::read_region(&warped, b, WHAT)?;
@@ -241,7 +255,7 @@ fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Interp, clip: Rect,
         match &mut l.content {
             LayerContent::Group(g) => warp_layers(&mut g.children, h, interp, clip, bg, None)?,
             LayerContent::Raster(surf) => {
-                let warped = warp_surface_clipped(surf, surf.content_bounds(), h, interp, clip)?;
+                let warped = warp_surface_clipped_for_crop(surf, surf.content_bounds(), h, interp, clip)?;
                 *surf = if background {
                     // The Background stays opaque: the mapped pixels over the background colour.
                     let mut base = Surface::new(surf.format());
@@ -297,7 +311,7 @@ fn map_samplers(points: &[[f64; 2]], h: &Homography, (w, ht): (u32, u32)) -> Vec
 
 fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
     let q = corners(p)?;
-    let center = s.active().map_or([0.0; 2], |d| [f64::from(d.doc.size.width) / 2.0, f64::from(d.doc.size.height) / 2.0]);
+    let center = crop_center(p, s.active().map(|d| d.doc.as_ref()))?;
     let (w, h) = out_size(p, &q, center)?;
     let res = resolution(p)?;
     let interp = interpolation(p)?;
@@ -363,7 +377,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Perspective Crop",
         menu: &[],
         shortcut: None,
-        params: r##"{"corners":[[x,y],[x,y],[x,y],[x,y]] (top-left, top-right, bottom-right, bottom-left; a convex quad, document px),"width":px,"height":px,"resolution":ppi,"interpolation":"bicubic|bilinear|nearest"="bicubic"} → {width,height,resolution,corners} (the quad is mapped onto an upright width x height canvas, all layers, one undo step; no width/height: the rectangle the quad shows in perspective, one alone keeps its proportions; when the quad is a rectangle at any angle, rectangle shape layers and Color Fill layers are kept, their stroke widths scaled by the mean axis scale, and other shape and fill layers are rasterized; any other quad holding a shape or fill layer rasterizes every layer's vector data, vector masks included, and without one vector masks follow the closest affine map; refused with the tool's alert, and nothing changes: a document holding a type layer or a smart object anywhere, hidden or inside a group included, answers "Could not use the perspective crop tool because the image contains unsupported layers types.", a Bitmap mode document "Could not use the perspective crop tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).")"##,
+        params: r##"{"corners":[[x,y],[x,y],[x,y],[x,y]] (top-left, top-right, bottom-right, bottom-left; a convex quad, document px),"width":px,"height":px,"resolution":ppi,"interpolation":"bicubic|bilinear|nearest"="bicubic","center":[x,y]? (optical centre in document px for automatic size; default: document centre)} → {width,height,resolution,corners} (the quad is mapped onto an upright width x height canvas, all layers, one undo step; no width/height: the rectangle the quad shows in perspective, one alone keeps its proportions; when the quad is a rectangle at any angle, rectangle shape layers and Color Fill layers are kept, their stroke widths scaled by the mean axis scale, and other shape and fill layers are rasterized; any other quad holding a shape or fill layer rasterizes every layer's vector data, vector masks included, and without one vector masks follow the closest affine map; refused with the tool's alert, and nothing changes: a document holding a type layer or a smart object anywhere, hidden or inside a group included, answers "Could not use the perspective crop tool because the image contains unsupported layers types.", a Bitmap mode document "Could not use the perspective crop tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).")"##,
         enabled: has_doc,
         run: perspective_crop,
         journal: true,
@@ -377,6 +391,10 @@ mod perspective_crop_artboard_rects_tests;
 #[cfg(test)]
 #[path = "perspective_crop_size_tests.rs"]
 mod perspective_crop_size_tests;
+
+#[cfg(test)]
+#[path = "perspective_crop_center_tests.rs"]
+mod perspective_crop_center_tests;
 
 #[cfg(test)]
 mod tests {
