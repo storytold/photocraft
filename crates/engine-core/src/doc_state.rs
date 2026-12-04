@@ -33,7 +33,7 @@ pub struct DocState {
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
     /// states New Channel or Calculations started from and made (#14683). View state, not history.
-    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView)>,
+    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, channel_cmds::ChannelView)>,
     /// The painting symmetry undo brings back, by the step it belongs to: the ids of the history
     /// states Delete Path started from and made, when the path deleted was its source (#17384).
     /// Tool state, not history.

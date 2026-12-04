@@ -121,14 +121,31 @@ fn undoing_the_enter_targets_the_ink_again() {
 }
 
 #[test]
-fn undoing_a_delete_or_move_in_quick_mask_keeps_the_saved_ink() {
+fn undoing_or_redoing_a_delete_or_move_in_quick_mask_keeps_the_saved_ink() {
     for (cmd, params) in [("channel.delete", json!({"channel": "Cyan"})), ("channel.move", json!({"channel": "Magenta", "to": 2}))] {
-        let mut s = multichannel();
-        s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
-        s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-        s.execute(cmd, params).unwrap();
-        assert!(s.undo());
-        s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
-        assert_eq!(targeted_name(&s).as_deref(), Some("Magenta"), "{cmd}");
+        for redo in [false, true] {
+            let mut s = multichannel();
+            s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+            s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+            s.execute(cmd, params.clone()).unwrap();
+            assert!(s.undo());
+            if redo {
+                assert!(s.redo());
+            }
+            s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+            assert_eq!(targeted_name(&s).as_deref(), Some("Magenta"), "{cmd}, redo: {redo}");
+        }
     }
+}
+
+#[test]
+fn redoing_the_exit_targets_the_ink_again() {
+    let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+    let ink = view(&s).target;
+    quick_mask_round_trip(&mut s);
+    assert!(s.undo());
+    assert!(s.redo());
+    assert!(s.active().unwrap().doc.quick_mask.is_none());
+    assert_eq!(view(&s).target, ink);
 }
