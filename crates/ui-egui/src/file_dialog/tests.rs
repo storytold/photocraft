@@ -77,6 +77,7 @@ fn last_request(files: &ScriptedFiles) -> PickRequest {
     files.requests().pop().expect("a request")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn retry_with_system_picker_pending(app: &mut PhotocraftApp) -> DialogId {
     // Keep the scripted file service, but make the same in-app chooser available as on desktop.
     app.services.file_panels.get_or_insert_with(|| craft::dialogs::service::FileService::new(craft::host::Wake::none()).1);
@@ -90,6 +91,7 @@ fn retry_with_system_picker_pending(app: &mut PhotocraftApp) -> DialogId {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
 fn hidden_system_picker_recovers_the_original_save_once() {
     let (mut app, files, written) = app();
     let ctx = app.ctx().clone();
@@ -123,6 +125,7 @@ fn hidden_system_picker_recovers_the_original_save_once() {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
 fn hidden_system_picker_can_keep_waiting_and_accept_a_native_answer() {
     let (mut app, files, written) = app();
     let ctx = app.ctx().clone();
