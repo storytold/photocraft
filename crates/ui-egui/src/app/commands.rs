@@ -139,6 +139,10 @@ impl PhotocraftApp {
             return actions::library::undo(self);
         }
         let t0 = gpu_canvas::now_ms();
+        // Reject an ordinary Paste with no target before reading the operating system clipboard.
+        if id == "edit.paste" && self.session.active().is_none() {
+            return Err(photocraft_engine::EngineError::NoDocument.to_string());
+        }
         // The OS clipboard is read only on an explicit paste, never in the background (privacy, CPU).
         if matches!(id, "edit.paste" | "edit.pasteSpecial.pasteInPlace" | "file.newFromClipboard") {
             let paste_as = if id == "edit.paste" {
