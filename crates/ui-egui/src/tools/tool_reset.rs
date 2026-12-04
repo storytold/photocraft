@@ -1,8 +1,8 @@
 //! Reset Tool and Reset All Tools (#2825), as in Photoshop: right-click the tool icon at the far
 //! left of the options bar. Reset Tool puts the current tool's options back to their defaults
 //! (all but the few it keeps, [`kept_by_reset_tool`]);
-//! Reset All Tools asks first ("Reset all tools to their default settings?"), then resets every
-//! tool's options.
+//! Reset All Tools asks first ("Restore the defaults for every tool?", under the app's name with
+//! a warning icon), then resets every tool's options.
 //!
 //! Both are shell commands (`tool.reset`, `tool.resetAll`) that the control channel can run.
 //! `tool.resetAll` opens the confirmation as a hosted prompt (`ui.dialog.confirm` /
@@ -20,6 +20,7 @@
 //! others), keeping the colours. Tools without options (Rotate View, Ruler, Note, …) have
 //! nothing to reset.
 
+use craft::behavior::IconId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use serde_json::{Value, json};
 
@@ -45,8 +46,9 @@ pub fn invoke(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Resul
             Some(Ok(json!({"reset": "all"})))
         }
         RESET_ALL => {
-            let prompt = StandardPrompt::custom(tl!("Reset all tools to their default settings?"))
-                .title(tl!("Reset All Tools"))
+            let prompt = StandardPrompt::custom(tl!("Restore the defaults for every tool?"))
+                .title(tl!("PhotoCraft"))
+                .icon(IconId::new("warning"))
                 .button(PromptChoice::Proceed, tl!("OK"))
                 .button(PromptChoice::Cancel, tl!("Cancel"))
                 .tag(ResetAllTools);
@@ -118,6 +120,12 @@ fn reset_all(app: &mut PhotocraftApp) {
     *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
     app.ui.artboard_tool = Default::default();
     app.ui.selection_mode = 0;
+    // Toolbar slots show each group's default tool again (#18193).
+    app.ui.group_tools.clear();
+    app.prefs_rt.group_tools = Some(Vec::new());
+    if app.session.prefs().group_tools.as_array().is_some_and(|a| !a.is_empty()) {
+        app.session.prefs.remember(|p| p.group_tools = json!([]));
+    }
     reset_session_brush(app);
     // Every other painting tool gets its own starting brush. Left without one, it would take the
     // live brush when picked (`sync_tool_brush`), and the tools' starting tips differ (#11810).
@@ -252,7 +260,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Hand => reset!(hand_scroll_all),
         Tool::SpotHealing => reset!(spot_type),
         Tool::Healing => reset!(clone_aligned, clone_sample, healing_replace),
-        Tool::Patch => reset!(patch_mode, patch_content_aware, patch_structure, patch_color),
+        Tool::Patch => reset!(patch_mode, patch_transparent, patch_diffusion, patch_content_aware, patch_structure, patch_color),
         Tool::ContentAwareMove => reset!(cam_mode, cam_structure, cam_color, cam_transform_on_drop),
         Tool::RedEye => reset!(red_eye_pupil_size, red_eye_darken),
         Tool::CloneStamp => reset!(clone_aligned, clone_sample),
@@ -514,3 +522,11 @@ mod zoom_reset_all_keeps_mode_tests;
 #[cfg(test)]
 #[path = "pencil_default_pressure_tests.rs"]
 mod pencil_default_pressure_tests;
+
+#[cfg(test)]
+#[path = "../reset_all_tools_alert_tests.rs"]
+mod reset_all_tools_alert_tests;
+
+#[cfg(test)]
+#[path = "reset_all_tools_toolbar_slots_tests.rs"]
+mod reset_all_tools_toolbar_slots_tests;
