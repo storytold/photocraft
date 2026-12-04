@@ -349,3 +349,11 @@ mod background_eraser_target_cursor_tests;
 #[cfg(test)]
 #[path = "colour_tool_channel_target_cursor_tests.rs"]
 mod colour_tool_channel_target_cursor_tests;
+
+#[cfg(test)]
+#[path = "selection_badge_no_selection_tests.rs"]
+mod selection_badge_no_selection_tests;
+
+#[cfg(test)]
+#[path = "marquee_mode_badge_no_selection_tests.rs"]
+mod marquee_mode_badge_no_selection_tests;
