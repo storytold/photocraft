@@ -67,7 +67,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "layer.moveTo",
     "layer.new.artboard",
     "layer.select",
-    "layer.toggleMaskOverlay",
     "layer.videoLayers.interpretFootage",
     "layer.videoLayers.newVideoLayerFromFile",
     "layer.videoLayers.replaceFootage",
