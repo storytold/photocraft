@@ -1012,10 +1012,53 @@ fn same_kind(a: &Effect, b: &Effect) -> bool {
 }
 /// Upper bound on the effects one `layer.layerStyle.replace` call accepts, so an
 /// automation mistake can't ask for an unbounded document change.
-const MAX_EFFECTS: usize = 256;
+pub(crate) const MAX_EFFECTS: usize = 256;
 
 /// The most strokes `add` puts on one layer: the Layer Style dialog's limit (#15140).
 pub(crate) const MAX_STROKES: usize = 10;
+
+/// The effect one `layer.layerStyle.replace` entry (`{kind, params, fx?}`) builds, before its
+/// pattern is resolved: the snapshot `fx` edited with `params`, or a new effect from `params`.
+/// Save Actions writes the same effects the step plays (#17071).
+pub(crate) fn entry_effect(e: &Value) -> Result<Effect> {
+    const CMD: &str = "layer.layerStyle.replace";
+    let kind = e.get("kind").and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect needs a `kind` string"))?;
+    let mut params = match e.get("params") {
+        None | Some(Value::Null) => json!({}),
+        Some(Value::Object(_)) => e.get("params").cloned().unwrap_or_default(),
+        Some(_) => return Err(bad(CMD, "`params` must be an object")),
+    };
+    let fx = match e.get("fx") {
+        Some(fx_json) => {
+            let mut fx: Effect = serde_json::from_value(fx_json.clone()).map_err(|err| bad(CMD, format!("bad effect snapshot: {err}")))?;
+            if kind_of(&fx) != kind {
+                return Err(bad(CMD, format!("effect snapshot is a {}, not `{kind}`", kind_of(&fx))));
+            }
+            if let Effect::GradientOverlay { gradient, interpolation, .. } = &fx {
+                let stops = interpolation.as_ref().map_or(&gradient.stops, |s| &s.stops);
+                if exact_stops(&params).as_ref() == Some(stops)
+                    && let Some(o) = params.as_object_mut()
+                {
+                    o.remove("stops");
+                }
+                let opacity = interpolation.as_ref().filter(|s| !s.opacity_stops.is_empty()).map_or(&gradient.opacity_stops, |s| &s.opacity_stops);
+                if opacity_stops_param(&params, CMD).ok().flatten().as_ref() == Some(opacity)
+                    && let Some(o) = params.as_object_mut()
+                {
+                    o.remove("opacityStops");
+                }
+            }
+            check_gradient_params(&params, CMD)?;
+            overlay_effect(&mut fx, &params);
+            fx
+        }
+        None => {
+            check_gradient_params(&params, CMD)?;
+            effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?
+        }
+    };
+    Ok(fx)
+}
 
 /// Applies blending options, effects, and shared light changes in one history step.
 /// Each entry builds an effect from `params`, or edits the snapshot it carried
@@ -1033,41 +1076,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
     let mut list = Vec::with_capacity(entries.len());
     let mut pats = Vec::new();
     for e in entries {
-        let kind = e.get("kind").and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect needs a `kind` string"))?;
-        let mut params = match e.get("params") {
-            None | Some(Value::Null) => json!({}),
-            Some(Value::Object(_)) => e.get("params").cloned().unwrap_or_default(),
-            Some(_) => return Err(bad(CMD, "`params` must be an object")),
-        };
-        let fx = match e.get("fx") {
-            Some(fx_json) => {
-                let mut fx: Effect = serde_json::from_value(fx_json.clone()).map_err(|err| bad(CMD, format!("bad effect snapshot: {err}")))?;
-                if kind_of(&fx) != kind {
-                    return Err(bad(CMD, format!("effect snapshot is a {}, not `{kind}`", kind_of(&fx))));
-                }
-                if let Effect::GradientOverlay { gradient, interpolation, .. } = &fx {
-                    let stops = interpolation.as_ref().map_or(&gradient.stops, |s| &s.stops);
-                    if exact_stops(&params).as_ref() == Some(stops)
-                        && let Some(o) = params.as_object_mut()
-                    {
-                        o.remove("stops");
-                    }
-                    let opacity = interpolation.as_ref().filter(|s| !s.opacity_stops.is_empty()).map_or(&gradient.opacity_stops, |s| &s.opacity_stops);
-                    if opacity_stops_param(&params, CMD).ok().flatten().as_ref() == Some(opacity)
-                        && let Some(o) = params.as_object_mut()
-                    {
-                        o.remove("opacityStops");
-                    }
-                }
-                check_gradient_params(&params, CMD)?;
-                overlay_effect(&mut fx, &params);
-                fx
-            }
-            None => {
-                check_gradient_params(&params, CMD)?;
-                effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?
-            }
-        };
+        let fx = entry_effect(e)?;
         let (fx, pat) = crate::pattern_cmds::resolve_effect(s, fx)?;
         if let Some(pat) = pat {
             pats.push(pat);
