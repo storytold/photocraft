@@ -242,6 +242,17 @@ fn sampled(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Srgba> {
 pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     let Some((id, key)) = app.dialog_dropper.clone() else { return false };
     let options = app.ui.tool_options.eyedropper;
+    if let Some((gray, rgb)) = crate::canvas::sampling::multichannel_ink_gray(app, at, options.size) {
+        use craft::color_ui::ui::PickedColor;
+        use craft::theme::ModelValues;
+
+        let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { return false };
+        let alpha = picker.current().map_or(1.0, |picked| picked.color.a);
+        let color = Srgba::from_rgb_array(rgb).with_alpha(alpha);
+        // The framework's Gray model stores ink percentage, so white is 0% and black is 100%.
+        picker.set_color(PickedColor::in_model(color, ModelValues::new("gray", &[(1.0 - gray) * 100.0])));
+        return true;
+    }
     // The foreground and background pickers sample with the Eyedropper's Sample Size and Sample, as the tool itself
     // (#16746); the other pickers sample every layer, the composite when the native read has nothing.
     let toolbar = matches!(crate::color_picker_ui::target(app, id), Some(PickTarget::Foreground | PickTarget::Background));
@@ -365,3 +376,7 @@ pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
         DialogPick::Locator => Cursor::Painted(PaintedCursor::Locator),
     }
 }
+
+#[cfg(test)]
+#[path = "color_picker_multichannel_sample_tests.rs"]
+mod color_picker_multichannel_sample_tests;
