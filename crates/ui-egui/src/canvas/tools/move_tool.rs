@@ -11,7 +11,7 @@ use super::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
 use crate::canvas::snap_ui;
 use crate::state::Tool;
-use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture, SnapKinds};
+use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture, SnapKinds, SnapLine};
 use craft::behavior::kurbo::{self, Point};
 use craft::behavior::{Axis, CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::{Chord, Key, Mods};
@@ -312,9 +312,16 @@ fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect
     cx.add_snapped(lines);
 }
 
-/// Each axis takes its nearest alignment from the glyph box or the baseline origin.
+/// Each axis takes its nearest alignment from the glyph edges, the old layer center, or the baseline origin.
 /// The same target set, view-scaled reach and suspend key as the ordinary Move drag apply.
-fn snap_moving_type(app: &PhotocraftApp, cx: &mut ToolContext<'_>, guides: &PointTypeGuides, delta: kurbo::Vec2, mods: Mods) -> kurbo::Vec2 {
+fn snap_moving_type(
+    app: &PhotocraftApp,
+    cx: &mut ToolContext<'_>,
+    guides: &PointTypeGuides,
+    box_rect: Option<[f64; 4]>,
+    delta: kurbo::Vec2,
+    mods: Mods,
+) -> kurbo::Vec2 {
     let (Some(idx), Some(space)) = (app.session.active_index(), cx.space()) else { return kurbo::Vec2::ZERO };
     let options = snap_ui::snap(app, idx).options();
     if !(options.on || options.smart_guides) {
@@ -326,22 +333,41 @@ fn snap_moving_type(app: &PhotocraftApp, cx: &mut ToolContext<'_>, guides: &Poin
     let (delta, reach) = if options.on { (delta, reach) } else { (kurbo::Vec2::new(delta.x.round(), delta.y.round()), EXACT) };
     let targets = snap_ui::targets(app, idx, &snap_ui::moving_set(app));
     let [x0, y0, x1, y1] = guides.glyphs;
-    let (edge_delta, edge_lines) = targets.snap_rect(kurbo::Rect::new(x0, y0, x1, y1) + delta, reach);
+    let edges = targets.snap_rect_edges_of(kurbo::Rect::new(x0, y0, x1, y1) + delta, reach, SnapKinds::ALL, &[Axis::Y, Axis::X]);
+    let center = box_rect.map(|[x0, y0, x1, y1]| {
+        let rect = kurbo::Rect::new(x0, y0, x1, y1) + delta;
+        let center = rect.center();
+        let mut offset = kurbo::Vec2::ZERO;
+        let mut lines = Vec::new();
+        for (along, at, extent, component) in [(Axis::Y, center.x, (rect.y0, rect.y1), &mut offset.x), (Axis::X, center.y, (rect.x0, rect.x1), &mut offset.y)] {
+            if let Some(target) = targets.nearest_within(along, at, Some(extent), reach, SnapKinds::ALL) {
+                *component = target.position - at;
+                let span = target.span.map(|(lo, hi)| (lo.min(extent.0), hi.max(extent.1)));
+                lines.push(SnapLine { along, position: target.position, kind: target.kind, span });
+            }
+        }
+        (offset, lines)
+    });
     let [x, y] = guides.origin;
     let origin = Point::new(x, y) + delta;
     let (snapped, origin_lines) = targets.snap_point(origin, reach);
     let origin_delta = snapped - origin;
-    let wins = |along, point: f64, edge: f64| {
-        origin_lines.iter().any(|line| line.along == along) && (point.abs() < edge.abs() || !edge_lines.iter().any(|line| line.along == along))
+    let candidates = [Some(edges), center, Some((origin_delta, origin_lines))];
+    let mut correction = |along, distance: fn(kurbo::Vec2) -> f64| {
+        let mut best: Option<(f64, &[SnapLine])> = None;
+        for (delta, lines) in candidates.iter().flatten() {
+            let d = distance(*delta);
+            // Keep edges before centers at ties, like the ordinary Move rectangle.
+            if lines.iter().any(|line| line.along == along) && best.is_none_or(|(old, _)| d.abs() < old.abs() - 1e-9) {
+                best = Some((d, lines));
+            }
+        }
+        let Some((d, lines)) = best else { return 0.0 };
+        cx.add_snapped(lines.iter().filter(|line| line.along == along).copied());
+        d
     };
-    let (origin_x, origin_y) = (wins(Axis::Y, origin_delta.x, edge_delta.x), wins(Axis::X, origin_delta.y, edge_delta.y));
-    let use_origin = |along| if along == Axis::Y { origin_x } else { origin_y };
-    cx.add_snapped(edge_lines.iter().filter(|line| !use_origin(line.along)).copied());
-    cx.add_snapped(origin_lines.iter().filter(|line| use_origin(line.along)).copied());
-    if !options.on {
-        return kurbo::Vec2::ZERO;
-    }
-    kurbo::Vec2::new(if origin_x { origin_delta.x } else { edge_delta.x }, if origin_y { origin_delta.y } else { edge_delta.y })
+    let offset = kurbo::Vec2::new(correction(Axis::Y, |d| d.x), correction(Axis::X, |d| d.y));
+    if options.on { offset } else { kurbo::Vec2::ZERO }
 }
 
 /// The drag to `pointer`: the ⇧ lock, the snap of the moving box, the ⌥ duplicate and, while the button is down
@@ -359,7 +385,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     }
     let mut delta = gesture.value().delta;
     if let Some(guides) = &run.type_guides {
-        delta += snap_moving_type(app, cx, guides, delta, pointer.mods);
+        delta += snap_moving_type(app, cx, guides, run.box_rect, delta, pointer.mods);
     } else if let Some(b) = run.box_rect {
         delta += cx.snap_rect(kurbo::Rect::new(b[0] + delta.x, b[1] + delta.y, b[2] + delta.x, b[3] + delta.y));
     }

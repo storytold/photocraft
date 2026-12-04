@@ -94,6 +94,41 @@ fn moving_point_type_can_snap_its_baseline_to_another_layers_edge() {
 }
 
 #[test]
+fn moving_point_type_still_snaps_the_previous_layer_center() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 900, "height": 700, "resolution": 72, "background": "transparent"})).expect("open the document");
+    let created = app.run("type.create", json!({"x": 400, "y": 300, "text": "Hxg", "font": "Inter", "size": 60})).expect("make the moving text");
+    let id = LayerId(created["layer"].as_u64().expect("the moving layer id"));
+    let st = app.session.active().expect("the active document");
+    let [_, top, _, bottom] = super::tree_rect(&st.doc, id).expect("the previous moving box");
+    let target = top.midpoint(bottom) + 100.0;
+    let guides = point_type_guides(&st.doc, st.doc.layer(id).expect("the moving type")).expect("the type geometry");
+    assert!([guides.glyphs[1], guides.glyphs[3], guides.origin[1]].into_iter().all(|y| (y + 103.0 - target).abs() > 8.0));
+    app.run("view.newGuide", json!({"orientation": "horizontal", "position": target})).expect("place a guide at the legacy center alignment");
+    app.sync_views();
+    app.ui.views[0].zoom = 1.0;
+    app.ui.views[0].center = [450.0, 350.0];
+    app.ui.views[0].clear_pending();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.view.show.canvas_guides = true;
+    app.ui.view.snap_to.guides = true;
+    app.ui.view.snap_to.layers = false;
+    app.ui.view.snap_to.grid = false;
+    app.ui.view.snap_to.document_bounds = false;
+    app.ui.extras.guides = true;
+    app.ui.extras.snap = true;
+
+    tool_event(&mut app, ToolEvent::Down { x: 421.0, y: 280.0, pressure: 1.0 }, Modifiers::NONE);
+    let moved = tool_event_response(&mut app, ToolEvent::Move { x: 421.0, y: 383.0, pressure: 1.0 }, Modifiers::NONE);
+    assert!(moved.snapped.iter().any(|line| line.along == Axis::X && line.kind == SnapKind::Guide && line.position == target));
+    tool_event(&mut app, ToolEvent::Up { x: 421.0, y: 383.0 }, Modifiers::NONE);
+    let st = app.session.active().expect("the active document");
+    let [_, top, _, bottom] = super::tree_rect(&st.doc, id).expect("the translated moving box");
+    assert_eq!(top.midpoint(bottom), target);
+}
+
+#[test]
 fn paragraph_and_vertical_type_keep_the_existing_target_geometry() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 900, "height": 700})).expect("open the document");
