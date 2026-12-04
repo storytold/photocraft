@@ -483,6 +483,8 @@ fn tool_presets_keep_finite_hdr_colors_and_leave_absent_colors_unchanged() {
 #[test]
 fn crop_presets_are_tool_presets_that_persist() {
     let mut s = crate::session();
+    // The default set's own Crop presets stay through all of this.
+    let builtin = s.presets().tool_presets.iter().filter(|p| p.tool == "crop").count();
     let opts =
         json!({"toolOptions": {"crop_ratio": "whr", "crop_width": "4 in", "crop_height": "5 in", "crop_resolution": "300", "crop_resolution_unit": "px/in"}});
     s.execute("tool.presets.new", json!({"name": "4 x 5 in 300 ppi", "tool": "crop", "options": opts})).unwrap();
@@ -491,15 +493,15 @@ fn crop_presets_are_tool_presets_that_persist() {
     let mut t = crate::session();
     t.load_prefs_json(&s.prefs_to_json()).unwrap();
     let v = t.execute("tool.presets.list", json!({"tool": "crop"})).unwrap();
-    assert_eq!(v["presets"].as_array().unwrap().len(), 2);
+    assert_eq!(v["presets"].as_array().unwrap().len(), builtin + 2);
     let r = t.execute("tool.presets.select", json!({"preset": "4 x 5 in 300 ppi"})).unwrap();
     assert_eq!(r["options"]["toolOptions"]["crop_width"], "4 in");
     // Deleting several is all or nothing.
     assert!(t.execute("tool.presets.edit", json!({"action": "delete", "preset": ["4 x 5 in 300 ppi", "missing"]})).is_err());
-    assert_eq!(t.presets().tool_presets.iter().filter(|p| p.tool == "crop").count(), 2);
+    assert_eq!(t.presets().tool_presets.iter().filter(|p| p.tool == "crop").count(), builtin + 2);
     let r = t.execute("tool.presets.edit", json!({"action": "delete", "preset": ["4 x 5 in 300 ppi 2", "4 x 5 in 300 ppi", "4 x 5 in 300 ppi"]})).unwrap();
     assert_eq!(r["deleted"], 2);
-    assert!(t.presets().tool_presets.iter().all(|p| p.tool != "crop"));
+    assert_eq!(t.presets().tool_presets.iter().filter(|p| p.tool == "crop").count(), builtin);
 }
 
 #[test]
@@ -640,6 +642,32 @@ fn gradient_preset_click_on_a_locked_shape_changes_nothing() {
     assert!(err.contains("locked"), "{err}");
     assert_eq!(shape_fill(&s, id), before);
     assert_eq!(s.presets().gradient.name, gradient);
+}
+
+#[test]
+fn gradient_selection_rejects_a_misspelled_apply_flag_before_editing_the_shape() {
+    let mut s = session(8);
+    let id = LayerId(s.execute("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
+    let fill = shape_fill(&s, id);
+    let gradient = s.presets().gradient.to_json();
+    let past = s.active().unwrap().history.past_len();
+
+    let error = s.execute("gradient.presets.select", json!({"preset": "Red 01", "applyToLyaer": false})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `applyToLyaer`"), "{error}");
+    assert_eq!(s.presets().gradient.to_json(), gradient);
+    assert_eq!(shape_fill(&s, id), fill);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+
+    let result = s
+        .execute(
+            "gradient.presets.select",
+            json!({"name": "Proof", "stops": ["#112233", "background"], "transparency": [[0, 100], [1, 25]], "applyToLayer": false}),
+        )
+        .unwrap();
+    assert_eq!(result["current"]["name"], "Proof");
+    assert_eq!(result["current"]["transparency"], json!([[0.0, 100.0], [1.0, 25.0]]));
+    assert_eq!(shape_fill(&s, id), fill);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
 }
 
 // ------------------------------------------------------------------ persistence
