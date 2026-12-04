@@ -311,6 +311,55 @@ fn dab_tools_send_their_bar_values() {
     }
 }
 
+/// The Paint Bucket's Mode reaches the fill: Multiply darkens, Clear erases.
+#[test]
+fn paint_bucket_mode_reaches_the_fill() {
+    let mut app = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.ui.tool = Tool::PaintBucket;
+    app.session.tools.foreground = [0.5, 0.5, 0.5, 1.0];
+    let click = |app: &mut PhotocraftApp| {
+        let m = egui::Modifiers::NONE;
+        tool_event(app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
+        tool_event(app, ToolEvent::Up { x: 20.0, y: 20.0 }, m);
+    };
+    click(&mut app);
+    app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    app.ui.tool_options.bucket_blend_mode = photocraft_color::BlendMode::Multiply;
+    click(&mut app);
+    let px = active(&app).surface().unwrap().rgba(20, 20);
+    assert!((px[0] - 0.5).abs() < 0.02 && px[1] < 0.02, "multiplied: {px:?}");
+    app.ui.tool_options.bucket_clear = true;
+    click(&mut app);
+    assert_eq!(app.session.journal.last().unwrap().1["mode"], "clear");
+    assert!(active(&app).surface().unwrap().rgba(20, 20)[3] < 0.01, "cleared");
+    // Behind (#12531) fills the cleared transparency as Normal would.
+    app.ui.tool_options.bucket_clear = false;
+    app.ui.tool_options.bucket_behind = true;
+    click(&mut app);
+    assert_eq!(app.session.journal.last().unwrap().1["mode"], "behind");
+    let px = active(&app).surface().unwrap().rgba(20, 20);
+    assert!(px[0] > 0.98 && px[3] > 0.98, "filled behind: {px:?}");
+}
+
+/// Behind is greyed on the Background (#12531): a bucket click there turns it off, as the
+/// Brush's Clear is turned off (#11897), so the fill is sent with the blend mode and the
+/// stored option no longer names a mode the Background cannot use.
+#[test]
+fn paint_bucket_behind_turns_off_on_the_background() {
+    let mut app = app();
+    let background = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.ui.tool = Tool::PaintBucket;
+    app.ui.tool_options.bucket_behind = true;
+    app.session.active_mut().unwrap().set_active_layer(Some(background));
+    let m = egui::Modifiers::NONE;
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
+    tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 20.0 }, m);
+    assert!(!app.ui.tool_options.bucket_behind, "Behind turns off on the Background");
+    assert_eq!(app.session.journal.last().unwrap().1["mode"], "Normal");
+}
+
 #[test]
 fn retouch_strokes_paint_the_targeted_mask() {
     // #207: with the mask targeted, retouching changes the mask, never the pixels.
@@ -344,13 +393,14 @@ struct SelectionRow {
 #[test]
 fn selection_tools_send_their_bar_values() {
     let rows = [
-        // A click cannot be a rectangle: it selects at the cursor instead of looking dead.
+        // A click cannot be a rectangle: with Object Finder on it selects the object under the
+        // cursor (#12864 removed the Quick Selection dab the click used when the option was off).
         SelectionRow {
-            name: "Object Selection click without Object Finder",
+            name: "Object Selection click with Object Finder",
             tool: Tool::ObjectSelection,
-            setup: |app| app.ui.tool_options.object_finder = false,
+            setup: |app| app.ui.tool_options.object_finder = true,
             points: &[[50.0, 30.0]],
-            cmd: "select.quick",
+            cmd: "select.object",
             want: json!({}),
         },
         SelectionRow {
@@ -820,6 +870,31 @@ fn history_source_caption_names_the_source() {
     app.run("edit.undo", json!({})).unwrap();
     app.run("paint.pencil", json!({"points": [[10, 10]], "size": 1, "color": "#0000ff"})).unwrap();
     assert!(matches!(source_caption(&app), SourceCaption::Deleted), "discarded redo state");
+}
+
+/// The bar names a state source as the History panel's row does (§16): the Content-Aware Move step names are
+/// translated, a snapshot the user named the same way stays literal.
+#[test]
+fn history_source_caption_translates_application_step_names_only() {
+    use crate::retouch_ui::bar::history::{SourceCaption, source_caption};
+
+    let catalog = "\tContent-Aware Move Tool\tOutil Déplacement basé sur le contenu\n";
+    let french = crate::i18n::fixture_lang("fr", catalog);
+    let named = |app: &PhotocraftApp| match source_caption(app) {
+        SourceCaption::Named(name) => name,
+        _ => String::new(),
+    };
+    let mut app = app();
+    app.run("select.lasso", json!({"points": [[4, 4], [20, 4], [4, 20]], "historyName": "Content-Aware Move Tool"})).unwrap();
+    let row = app.session.active().unwrap().history.entries().iter().position(|s| s == "Content-Aware Move Tool").unwrap();
+    app.run("history.setSource", json!({"state": row})).unwrap();
+    assert_eq!(named(&app), "Content-Aware Move Tool");
+    assert_eq!(crate::i18n::with_language(french, || named(&app)), "Outil Déplacement basé sur le contenu");
+
+    app.run("history.newSnapshot", json!({"name": "Content-Aware Move Tool"})).unwrap();
+    let snapshot = app.session.active().unwrap().snapshots().last().map(|s| s.id).unwrap();
+    app.run("history.setSource", json!({"snapshot": snapshot})).unwrap();
+    assert_eq!(crate::i18n::with_language(french, || named(&app)), "Content-Aware Move Tool", "a snapshot name stays literal");
 }
 
 /// An empty Clone Source slot refuses to paint, as with no source at all: the ⌥-click point left

@@ -256,6 +256,9 @@ pub(crate) fn has_filterable_layer(s: &Session) -> std::result::Result<(), Strin
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
     }
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
+    }
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
     let l = d.doc.layer(id).ok_or("no active layer")?;
