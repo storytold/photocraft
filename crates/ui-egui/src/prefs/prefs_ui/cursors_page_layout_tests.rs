@@ -62,9 +62,9 @@ fn three_groups_have_ordered_radios_title_case_labels_and_only_implemented_contr
     assert_eq!(check(&h, ONLY), (true, false));
     assert!(preview.query_all_by_label("Brush Preview Color").next().is_some());
     for (label, expected) in [
-        (CROSSHAIR, "Always show crosshair in center of brush cursor"),
-        (ONLY, "Switch to only a crosshair while painting to improve performance with large brushes"),
-        ("Brush Preview Color", "Color to use for brush editing preview"),
+        (CROSSHAIR, "Draws a crosshair at the center of the brush outline."),
+        (ONLY, "Shows just a crosshair during a stroke, which keeps large brushes responsive."),
+        ("Brush Preview Color", "The color of the preview shown while you edit a brush."),
     ] {
         assert_eq!(h.get_by_label(label).accesskit_node().description().as_deref(), Some(expected));
     }

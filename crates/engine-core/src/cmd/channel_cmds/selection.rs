@@ -168,6 +168,19 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
 // ---------------------------------------------------------------------------------------------
 // Quick Mask
 
+pub const BITMAP_QUICK_MASK_REFUSAL: &str = "Could not complete the command because there are no channels available.";
+
+/// Refuse entry before a floating selection drops. The command stays enabled so it can show the alert.
+pub(crate) fn admit_quick_mask(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "select.editInQuickMaskMode"
+        && p.get("on").and_then(Value::as_bool).unwrap_or(true)
+        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Bitmap && st.doc.quick_mask.is_none())
+    {
+        return Err(EngineError::Other(BITMAP_QUICK_MASK_REFUSAL.into()));
+    }
+    Ok(())
+}
+
 /// Quick Mask channel for the current selection: white where selected. No selection is an empty
 /// mask that shows no colour: white (nothing masked, as in Photoshop) when the colour indicates
 /// masked areas, black (nothing selected) when it indicates selected areas. White and "no
