@@ -685,7 +685,8 @@ fn reset_transform_needs_a_smart_object_and_undoes_in_one_step() {
     assert!(s.execute("layer.smartObjects.resetTransform", json!({"layer": u64::MAX})).is_err());
     assert!(s.execute("layer.smartObjects.resetTransform", json!({"layer": "nope"})).is_err());
     // A locked layer can't be moved.
-    s.execute("layer.lockLayers", json!({"layer": id, "position": true})).unwrap();
+    assert_eq!(s.active().unwrap().selected_layers(), &[LayerId(id)]);
+    s.execute("layer.lockLayers", json!({"position": true})).unwrap();
     let locked = active_smart(&s).transform;
     assert!(s.execute("layer.smartObjects.resetTransform", json!({})).is_err());
     assert_eq!(active_smart(&s).transform, locked, "the placement is left alone");

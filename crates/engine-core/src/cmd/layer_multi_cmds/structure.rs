@@ -470,7 +470,8 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, label: &
         let relink = if as_set { relink_copy_set } else { relink_copies };
         relink(doc, &copies)?;
         // The block can put a group's copy deeper than the group itself.
-        check_group_depth(doc, label)?;
+        let depth_label = if label == "Duplicate Layer" { "Duplicate Layers" } else { label };
+        check_group_depth(doc, depth_label)?;
         let a = new_active.or(copies.last().copied());
         *active = a;
         Ok((copies, a))
